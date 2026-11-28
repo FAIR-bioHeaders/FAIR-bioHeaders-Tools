@@ -163,7 +163,7 @@ def _classify_links(data, parent_paths):
             )
             continue
         try:
-            st = os.stat(name)
+            os.stat(name)
         except OSError as error:
             candidates.append(
                 {
