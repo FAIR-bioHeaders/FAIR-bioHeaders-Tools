@@ -263,7 +263,16 @@ def build_fragment(
             "</supplementary-material>"
         )
     lines.append("</jats-fragment>")
-    return "\n".join(lines) + "\n"
+    import xml.etree.ElementTree as ET
+
+    fragment = "\n".join(lines) + "\n"
+    try:
+        ET.fromstring(fragment)
+    except ET.ParseError as error:
+        raise ValueError(
+            f"projection fragment is not well-formed XML: {error}"
+        ) from error
+    return fragment
 
 
 def context_issues(context):
