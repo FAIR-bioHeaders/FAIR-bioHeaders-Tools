@@ -63,3 +63,14 @@ Not yet built (open acceptance criteria of #169): the HTML microdata preview
 and full public-API documentation pass (PR-C). Production Janeway
 compatibility is gated by Q3b (specification #292, round NPP-3) and is
 **not** claimed here.
+
+### Count units and historical fixture parity
+
+L50/L90 count contigs; scaffoldL50/scaffoldL90 count scaffolds. They carry no
+`bp` suffix. N50/N90 and their scaffold counterparts remain lengths in bp.
+The accepted `efa67d71` harness/golden incorrectly appends bp to the four
+L-statistics. Its vendored bytes and SHA-256 provenance remain unchanged;
+parity tests apply exactly those four label corrections before comparison.
+This is a documented renderer correction, not a new schema or profile adoption.
+A corrected owning-harness/golden revision must be reviewed upstream before
+any deliberate repin; current output does not repeat the incorrect units.

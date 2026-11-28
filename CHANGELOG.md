@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- NPP JATS projection: render L50/L90 and scaffold L50/L90 as counts, without
+  incorrect bp labels. Preserve historical fixture/provenance bytes and record
+  the four-row correction explicitly in parity checks (PR #221).
+
 - Project 14 Phase 1 (development branch, not released): a Rust
   read/validate/verify engine in a Cargo workspace under `crates/`
   (FAIR-bioHeaders-Tools#212, #213, specs/006-rust-core-read-verify), with a C

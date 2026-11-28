@@ -5,7 +5,7 @@
 
 The golden vector is the MAINTAINER-ACCEPTED fixture byte-for-byte: rendering
 the accepted source under the harness's exact binding comment must reproduce
-the accepted ``output-jats.xml`` with zero diff, and the production binding
+the accepted ``output-jats.xml`` with the four documented L-statistic unit fixes, and the production binding
 banner may differ ONLY on that one line. Surface parity (journal vs preprint
 context over the same bytes) is the #292 2026-11-21 rule. Guard cases reuse the
 accepted failure fixtures; a blocked projection is never silently rewritten
@@ -59,7 +59,16 @@ def harness_comment():
 
 
 def golden_fragment():
-    return (FIX / "output-jats.xml").read_text(encoding="utf-8")
+    # Preserve the digest-pinned historical fixture. Its four L-statistic rows
+    # incorrectly label counts as bp; compare with that exact, scoped correction
+    # until the owning specification adopts a corrected fixture revision.
+    text = (FIX / "output-jats.xml").read_text(encoding="utf-8")
+    for field in ("L50", "L90", "scaffoldL50", "scaffoldL90"):
+        value = source()["vitalStats"][field]
+        before = f"<th>vitalStats.{field}</th><td>{value} (bp)</td>"
+        assert text.count(before) == 1
+        text = text.replace(before, f"<th>vitalStats.{field}</th><td>{value}</td>")
+    return text
 
 
 def test_golden_byte_identity_under_harness_binding():
@@ -86,7 +95,7 @@ def test_production_banner_differs_only_on_the_binding_line():
     ours = npp_jats.build_fragment(
         source(), digest, table_id="fh-metadata-synthetic-example"
     ).splitlines()
-    golden = golden_lines()
+    golden = golden_fragment().splitlines()
     assert len(ours) == len(golden)
     diffs = [i for i, (a, b) in enumerate(zip(ours, golden)) if a != b]
     assert diffs == [1]  # only the generator identity line
@@ -128,6 +137,12 @@ def test_units_and_order_preserved():
     lines = frag.splitlines()
     stats = [ln for ln in lines if "N50" in ln and "<tr>" in ln]
     assert stats and all("(bp)" in ln for ln in stats)
+    root = ET.fromstring(frag)
+    rows = {
+        row.findtext("th"): row.findtext("td") for row in root.findall(".//tbody/tr")
+    }
+    for field in ("L50", "L90", "scaffoldL50", "scaffoldL90"):
+        assert rows[f"vitalStats.{field}"] == str(source()["vitalStats"][field])
     order = [
         ln.split("<th>")[1].split("</th>")[0] for ln in lines if ln.startswith("<tr>")
     ]

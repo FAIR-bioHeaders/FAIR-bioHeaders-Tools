@@ -60,14 +60,10 @@ def escape_attr(value):
 UNIT_LABELS = (
     {  # units asserted by the contract itself (FORMAT.md vitalStats definitions)
         "totalBasePairs": "bp",
-        "L50": "bp",
         "N50": "bp",
-        "L90": "bp",
         "N90": "bp",
         "scaffoldN50": "bp",
         "scaffoldN90": "bp",
-        "scaffoldL50": "bp",
-        "scaffoldL90": "bp",
         "gcContent": "% of A+C+G+T+U",
     }
 )
