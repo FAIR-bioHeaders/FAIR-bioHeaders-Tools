@@ -719,10 +719,20 @@ def test_malformed_candidate_metadata_is_structured_not_fatal(tmp_path):
     # else survives
     from bioheaders import fhr as fhr_factory
 
+    # build a fully valid candidate, then inject an accessionID SCALAR line:
+    # combine() would refuse to generate this (schema), but a submitted file
+    # can contain it, and _parent's own checksum recomputation keeps the
+    # candidate usable - exactly the review's reproduction shape
     cand_rec = json.loads((ROOT / "examples/minimal.fhr.json").read_text())
-    cand_rec["accessionID"] = 5  # malformed by contract, parseable by yaml
+    good = combine(fhr_factory(**cand_rec), b">chr9\nACGT\n", "fasta").decode()
+    lines = good.splitlines(keepends=True)
+    for i, ln in enumerate(lines):
+        if ln.startswith(";~schema:"):
+            lines.insert(i + 1, ";~accessionID: 5\n")
+            lines.insert(i + 2, ";~seqcol_id: AbCdEfGhIjKlMnOpQrStUv\n")
+            break
     cand = tmp_path / "cand.fhr.fasta"
-    cand.write_bytes(combine(fhr_factory(**cand_rec), b">chr9\nACGT\n", "fasta"))
+    cand.write_text("".join(lines), encoding="utf-8")
 
     d = fhr_factory()
     d.__dict__["genomeReference"] = {
@@ -732,4 +742,7 @@ def test_malformed_candidate_metadata_is_structured_not_fatal(tmp_path):
     rows, cands = npp_report._classify_links(d, [cand])
     assert cands[0]["usable"] is True, cands[0]
     assert rows[-1]["link"] == "genomeReference"
+    # the reference has a seqcol to compare and the candidate now carries a
+    # seqcol STRING plus an accessionID INT -> the comparator walks into the
+    # int accessionID and would crash unguarded
     assert rows[-1]["state"] == "candidate-error", rows
