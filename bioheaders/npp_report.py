@@ -568,10 +568,25 @@ def render_text(report):
             else ""
         ),
         f"parent links: {report['layers']['parent_links']['outcome']}{link_note}",
+    ]
+    projection = report["layers"].get("projection")
+    if projection is not None:
+        fields.append(f"projection: {projection['outcome']}")
+        fields.extend(
+            f"projection issue: {issue}" for issue in projection.get("issues", [])
+        )
+        if "artifact" in projection:
+            fields.append(f"projection artifact: {projection['artifact']}")
+        if "disclaimer" in projection:
+            fields.append(f"projection scope: {projection['disclaimer']}")
+    fields += [
         f"stable during report: {report['input']['stable_during_report']}",
         f"not run: {', '.join(report['not_run'])}",
         f"profile: {report['profile']['name']} {report['profile']['profile_version']} "
         f"@ {report['profile']['accepted_commit'][:9]}",
         f"outcome: {report['outcome']}",
     ]
-    return "\n".join(selection.escape_controls(line) for line in fields)
+    return "\n".join(
+        selection.escape_controls(line.replace("\r", r"\r").replace("\n", r"\n"))
+        for line in fields
+    )
