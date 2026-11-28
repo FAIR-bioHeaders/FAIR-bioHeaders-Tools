@@ -30,7 +30,63 @@ Builds are deterministic: same bytes, same report (no clocks, no network).
 candidates count as `pass-unchecked-parents`), `1` a layer failed or the input
 could not be read, `2` usage.
 
-Not yet built (open acceptance criteria of #169): the JATS table fragment
-emitter bound to the accepted crosswalk (PR-B), the HTML microdata preview and
-full public-API documentation pass (PR-C). Production Janeway compatibility is
-gated by Q3b (specification #292, round NPP-3) and is **not** claimed here.
+## JATS projection layer (PR-B, this build)
+
+```console
+$ bioheaders npp book.fhr.fasta --context publication.yaml --jats-out table.xml
+```
+
+`--context` adds a FOURTH, fully separate layer, `projection`, to the report:
+`pass` (artifact written, artifact sha256 recorded), `blocked` (issues listed,
+no partial artifact), or absent when no context is given (the PR-A `not_run`
+placeholder remains). Attempted projections are removed from `not_run` even
+when blocked, and `--text` shows their outcome, issues and artifact scope with
+terminal control characters escaped. Prerequisites are enforced, never assumed: the schema AND
+integrity layers must pass, the input must have remained stable during the report,
+and a bounded-memory physical snapshot must match the report’s SHA-256 and size.
+The snapshot is scanned again to match its logical checksum, so the projected
+metadata and digest come from the same captured bytes. The fragment binds the VERIFIED recomputed
+digest - never the header's declared one. Rendering follows the accepted
+crosswalk exactly: every leaf must exist in the reviewed table or the render
+refuses; the vendored profile and fixture bytes are drift-guarded against
+`bioheaders/npp_profile/provenance.json` (authority: specification commit
+`efa67d71…`, profile `0.1.0-draft.2`, `official: false`). Journal and
+preprint contexts over identical bytes render byte-identically (the #292
+2026-11-21 surface-parity rule). Identity guards from the accepted slice
+block, never merge: agency unpinned, article/dataset DOI conflation,
+article-DOI conflicts, declared-vs-verified checksum mismatch.
+
+**A produced fragment is evidence of deterministic projection only.** It is
+not a JATS-schema validation (well-formedness of our fragment is checked;
+conformance inside a venue's full article flow is not), not registration,
+not deposit, not publication, and not production Janeway compatibility.
+The Janeway plugin must never register dataset DOIs; dataset-record
+projections, where built at all, are prepared artifacts for the data
+repository (maintainer decision 2026-11-26).
+
+Not yet built (open acceptance criteria of #169): the HTML microdata preview
+and full public-API documentation pass (PR-C). Production Janeway
+compatibility is gated by Q3b (specification #292, round NPP-3) and is
+**not** claimed here.
+
+### Count units and historical fixture parity
+
+L50/L90 count contigs; scaffoldL50/scaffoldL90 count scaffolds. They carry no
+`bp` suffix. N50/N90 and their scaffold counterparts remain lengths in bp.
+The accepted `efa67d71` harness/golden incorrectly appends bp to the four
+L-statistics. Its vendored bytes and SHA-256 provenance remain unchanged;
+parity tests apply exactly those four label corrections before comparison.
+This is a documented renderer correction, not a new schema or profile adoption.
+[Specification #307](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/307)
+tracks the owning harness/golden correction. Its new revision must be reviewed before
+any deliberate repin; current output does not repeat the incorrect units.
+
+Context YAML uses the toolkit's metadata byte, node and depth bounds and rejects
+aliases and duplicate keys. Active URLs must pass the complete link guard;
+rejected values remain plain table text. XML character references preserve
+carriage returns in text and whitespace in attributes rather than letting XML
+normalization silently change supplied values.
+
+DOI collision/conflict guards compare equivalent bare, `doi:` and DOI-resolver
+spellings case-insensitively, reusing the assembly-export resolver parser.
+This comparison never rewrites a supplied identifier in the output.

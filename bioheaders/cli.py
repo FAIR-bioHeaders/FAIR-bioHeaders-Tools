@@ -2246,14 +2246,123 @@ def _npp_arguments(parser):
         action="store_true",
         help="render a human-readable summary instead of the JSON report",
     )
+    parser.add_argument(
+        "--context",
+        metavar="FILE",
+        help="publication context YAML for the JATS projection layer (validated "
+        "against the accepted slice's context contract; the projection is a "
+        "separate outcome and never overrides integrity or schema results)",
+    )
+    parser.add_argument(
+        "--jats-out",
+        metavar="FILE",
+        help="where to write the JATS table fragment (required with --context)",
+    )
+
+
+def _npp_projection(args, report):
+    """Add the SEPARATE projection layer; never touches schema/integrity results.
+
+    Prerequisites enforced here, not assumed: a fragment is only produced over
+    a record whose schema AND integrity layers passed, with the digest taken
+    from the verified recomputation. Identity guards from the accepted slice
+    (agency pinned, no DOI conflation, declared-vs-verified checksum) can only
+    BLOCK the projection; blocked states are explicit outcomes. The artifact is
+    an offline deliverable: no registration, no deposit, no publication.
+    """
+    import hashlib
+
+    from . import npp_jats
+
+    # An attempted projection is an executed layer, including when blocked.
+    report["not_run"].pop("jats_projection", None)
+    integrity = report["layers"]["integrity"]
+    schema = report["layers"]["schema"]
+    if (
+        schema["outcome"] != "valid"
+        or integrity["outcome"] != "pass"
+        or report["input"].get("stable_during_report") is not True
+    ):
+        report["layers"]["projection"] = {
+            "outcome": "blocked",
+            "issues": [
+                "PREREQUISITE: schema and integrity must pass and the input must "
+                "be stable during verification before any projection is claimed"
+            ],
+        }
+    else:
+        try:
+            with Path(args.context).open("rb") as context_input:
+                context_bytes = context_input.read(MAX_METADATA_BYTES + 1)
+            if len(context_bytes) > MAX_METADATA_BYTES:
+                raise ValueError("publication context exceeds metadata size limit")
+            context = load_yaml(context_bytes.decode("utf-8"))
+        except Exception as error:
+            report["layers"]["projection"] = {
+                "outcome": "blocked",
+                "issues": [f"CONTEXT_UNREADABLE: {type(error).__name__}: {error}"],
+            }
+        else:
+            fragment, issues = npp_jats.project_file(
+                args.input,
+                context,
+                integrity["recomputed_sha512_256"],
+                expected_physical_sha256=report["input"]["sha256_physical"],
+                expected_physical_bytes=report["input"]["bytes"],
+            )
+            if issues:
+                report["layers"]["projection"] = {
+                    "outcome": "blocked",
+                    "issues": issues,
+                }
+            else:
+                out = Path(args.jats_out)
+                try:
+                    write_output(
+                        out,
+                        lambda output: output.write(fragment),
+                        "w",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                except OSError as error:
+                    report["layers"]["projection"] = {
+                        "outcome": "blocked",
+                        "issues": [
+                            f"OUTPUT_UNWRITABLE: {type(error).__name__}: {error}"
+                        ],
+                    }
+                    report["outcome"] = "fail"
+                    return
+                report["layers"]["projection"] = {
+                    "outcome": "pass",
+                    "artifact": str(out),
+                    "artifact_sha256": hashlib.sha256(
+                        fragment.encode("utf-8")
+                    ).hexdigest(),
+                    "disclaimer": (
+                        "offline artifact only: not registration, deposit, publication, "
+                        "JATS-schema validation or production compatibility"
+                    ),
+                }
+    if report["layers"]["projection"]["outcome"] != "pass":
+        report["outcome"] = "fail"
 
 
 def _npp(args):
-    """Layered verification report for the adopted NPP slice (prototype PR-A)."""
+    """Layered verification report for the adopted NPP slice (prototype)."""
     import json
 
     from . import npp_report
 
+    if args.context and not args.jats_out:
+        print("ERROR: --jats-out is required with --context", file=sys.stderr)
+        return 2
+    if args.context and _output_is_input(
+        args.jats_out, [args.input, args.context, *args.parents]
+    ):
+        print("ERROR: --jats-out must differ from all input files", file=sys.stderr)
+        return 2
     try:
         report = npp_report.build_report(
             args.input, args.parents, require_all=not args.no_require_all
@@ -2261,6 +2370,8 @@ def _npp(args):
     except ValueError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
+    if args.context:
+        _npp_projection(args, report)
     if args.text:
         print(npp_report.render_text(report))
     else:
