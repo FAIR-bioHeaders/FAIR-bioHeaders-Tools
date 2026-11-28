@@ -76,5 +76,7 @@ def test_notice_quotations_are_literal_source_substrings():
 
     xlink_src = (DATA / "xsd" / "standard-modules" / "xlink.xsd").read_text()
     header_start = xlink_src.index("<!-- METS XLink Schema")
-    header_block = xlink_src[header_start : xlink_src.index("<schema", header_start)].rstrip("\n")
+    header_block = xlink_src[
+        header_start : xlink_src.index("<schema", header_start)
+    ].rstrip("\n")
     assert header_block in notice
