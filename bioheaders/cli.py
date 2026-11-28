@@ -2259,7 +2259,9 @@ def _npp(args):
             args.input, args.parents, require_all=not args.no_require_all
         )
     except ValueError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        # the error string embeds the caller-supplied path: escape before it
+        # reaches a terminal (review #219 finding 6)
+        print(f"ERROR: {selection.escape_controls(str(error))}", file=sys.stderr)
         return 1
     if args.text:
         print(npp_report.render_text(report))

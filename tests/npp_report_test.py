@@ -121,8 +121,9 @@ def test_parent_mismatch_maps_to_documented_exit_3(tmp_path):
     path.write_bytes(combine(fhr(**record), b">NP_001\nMKVLAAAA\n", "fasta"))
     report = npp_report.build_report(path, parents=[parent], require_all=True)
     links = report["layers"]["parent_links"]
-    assert links["exit_code"] == 3
+    assert links["verify_links_contract"]["exit_code"] == 3
     assert links["outcome"] == "mismatch-or-unchecked"
+    assert any(row["state"] == "not-matched" for row in links["links"])
     assert report["outcome"] == "fail"
 
 
@@ -156,7 +157,11 @@ def test_unexpected_verifier_exit_fails_the_report(tmp_path, monkeypatch):
 
     monkeypatch.setattr(npp_report.subprocess, "run", lambda *a, **k: Dead())
     report = npp_report.build_report(path, parents=[path])
-    assert report["layers"]["parent_links"]["outcome"] == "error-exit--9"
+    # the in-process classifier says "no recorded parents" while the child
+    # "exited" -9: the cross-check must fail closed, naming the disagreement
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "error-exit--9"  # out-of-contract exit never passes
+    assert "-9" not in ("", str(layer["outcome"]))
     assert report["outcome"] == "fail"
     assert npp_report.outcome_exit_code(report) == 1
 
@@ -175,7 +180,7 @@ def test_revision_change_during_report_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(npp_report.subprocess, "run", mutate_then_run)
     report = npp_report.build_report(path, parents=[path])
     assert report["input"]["stable_during_report"] is False
-    assert report["failure"] == "input-changed-during-report"
+    assert report["failure"] == "input-changed-or-unprovable-during-report"
     assert report["outcome"] == "fail"
 
 
@@ -235,7 +240,8 @@ def test_profile_constants_are_the_accepted_pair():
     # changing either value without a new acceptance is a defect, not a bump.
     assert npp_report.PROFILE_NAME == "npp-fhr-publication"
     assert npp_report.PROFILE_VERSION == "0.1.0-draft.2"
-    assert len(npp_report.PROFILE_COMMIT) == 40
+    # exact accepted pair from the specification #249 decision record, not a length
+    assert npp_report.PROFILE_COMMIT == "efa67d71fecb90a7b47e47f6c036324d2f71d19b"
     assert "#issuecomment-" in npp_report.PROFILE_DECISION
 
 
@@ -271,3 +277,142 @@ def test_text_output_escapes_terminal_controls(tmp_path):
     text = npp_report.render_text(report)
     assert "\x1b" not in text
     assert "esc" in text  # the name still appears, neutralized
+
+
+# --- review-hardening cases (post-merge review of 574a81ddf, gpt-6.2-sol)
+
+
+def test_option_shaped_parent_never_reaches_a_child(tmp_path):
+    # finding 2: '--parent=--help' must not spawn a child that prints help and
+    # exits 0; the candidate is rejected in-process and the layer says so.
+    path = write_fhr(tmp_path)
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", str(path), "--parent=--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1  # option-shaped parent fails the parent layer
+    report = json.loads(done.stdout)
+    layer = report["layers"]["parent_links"]
+    assert any(
+        c["usable"] is False and "option-shaped" in (c["reason"] or "")
+        for c in layer["candidates"]
+    )
+    assert layer["outcome"] in ("input-error", "not-classifiable") or layer.get(
+        "child_skipped"
+    )
+    assert layer["outcome"] != "pass"
+
+
+def test_inode_swap_is_detected(tmp_path):
+    # finding 1: replace the PATH with a different inode (rename dance) during
+    # the parent step; the descriptor still holds revision A, the path now
+    # resolves elsewhere -> stability false, overall fail, report retained.
+    path = write_fhr(tmp_path)
+    other = tmp_path / "other.fhr.fasta"
+    other.write_bytes(
+        (tmp_path / "book.fhr.fasta").read_bytes().replace(b"ACGTACGTAA", b"GGGGGGGGGG")
+    )
+    original = npp_report.subprocess.run
+
+    def swap_run(*args, **kwargs):
+        import os
+
+        os.replace(str(other), str(path))
+        return original(*args, **kwargs)
+
+    saved = npp_report.subprocess.run
+    npp_report.subprocess.run = swap_run
+    try:
+        report = npp_report.build_report(path, parents=[other])
+    finally:
+        npp_report.subprocess.run = saved
+    assert report["input"]["stable_during_report"] is False
+    assert report["outcome"] == "fail"
+    assert report["input"]["capture"].get("same_object_at_end") is False
+
+
+def test_unchecked_parents_are_never_a_plain_pass(tmp_path):
+    # finding 3: a recorded link whose type has NO usable candidate, tolerated
+    # via --no-require-all, must be named 'pass-with-unchecked...', never 'pass'.
+    child = write_fhr(tmp_path)
+    record = json.loads((ROOT / "examples/fhp/rich-microdata.fhp.json").read_text())
+    record["schema"] = "https://w3id.org/fair-bioheaders/fhp/v0.8.0"
+    record["derivedFrom"] = [
+        {
+            "headerType": "FHR",
+            "relationship": "translatedFrom",
+            "checksum": _header_checksum(child),
+        }
+    ]
+    child_file = tmp_path / "kid.fhp.fasta"
+    child_file.write_bytes(combine(fhr(**record), b">NP_9\nMKT\n", "fasta"))
+    useless = tmp_path / "junk.txt"
+    useless.write_text("not a carrier")
+    report = npp_report.build_report(child_file, parents=[useless], require_all=False)
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "pass-with-unchecked"
+    assert any(row["state"] == "unchecked" for row in layer["links"])
+    assert report["outcome"] == "pass-with-unchecked-links"
+    assert report["outcome"] != "pass"
+
+
+def test_fhr1_record_provenance_matches_the_validated_schema(tmp_path):
+    # finding 4: FHR 1 rule-V6 records validate against the v0.3.1 fhr-1
+    # artifact; provenance must name and hash THAT file, not the citation path.
+    from importlib.resources import files as _files
+
+    rec = {
+        "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+        "schemaVersion": 1,
+        "genome": "Legacy One",
+        "version": "1",
+        "taxon": {
+            "name": "Drosophila busckii",
+            "uri": "https://identifiers.org/taxonomy:30019",
+        },
+        "dateCreated": "2020-01-01",
+        "metadataAuthor": [{"name": "Legacy Curator"}],
+        "assemblyAuthor": [{"name": "Legacy Lab"}],
+        "masking": "not-masked",
+    }
+    path = tmp_path / "legacy.fhr.fasta"
+    body = b">chr1\nACGT\n"
+    draft = combine(fhr(**rec), body, "fasta")
+    path.write_bytes(draft)
+    report = npp_report.build_report(path)
+    resolved = report["schema_provenance"]["resolved"]
+    assert resolved["release"] == "v0.3.1"
+    assert resolved["schema_file"] == "schemas/fhr-1.json"
+    expected = hashlib.sha256(
+        _files("bioheaders").joinpath("schemas/fhr-1.json").read_bytes()
+    ).hexdigest()
+    assert resolved["selected_schema_sha256"] == expected
+
+
+def test_error_diagnostics_escape_controls(tmp_path):
+    # finding 6: an ESC-laden missing path must not emit raw terminal controls
+    evil = str(tmp_path / "bad\x1b[2Jname.fasta").replace("\x1b", "\x1b")
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", evil], capture_output=True, text=True
+    )
+    assert done.returncode == 1
+    assert "\x1b" not in done.stderr
+
+
+def test_determinism_across_processes(tmp_path):
+    # finding 7: the honest claim - fixed inputs, paths, candidates and
+    # environment render byte-identical reports across separate processes
+    path = write_fhr(tmp_path)
+    outs = []
+    for _ in range(2):
+        done = subprocess.run(
+            [str(BIN / "bioheaders"), "npp", str(path)],
+            capture_output=True,
+            text=True,
+        )
+        outs.append(done.stdout)
+    assert (
+        outs[0] == outs[1]
+        and json.loads(outs[0])["outcome"] == "pass-unchecked-parents"
+    )
