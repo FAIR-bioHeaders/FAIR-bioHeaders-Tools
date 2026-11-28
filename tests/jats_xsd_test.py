@@ -96,6 +96,7 @@ def _slices():
 
 def build_notice() -> bytes:
     out = (DATA / "NOTICE.template.md").read_bytes()
+    check_template(out)
     for marker, slice_bytes in zip(
         (b"{{MATHML_COPYRIGHT}}", b"{{MATHML_AUTHOR}}", b"{{XLINK_HEADER}}"), _slices()
     ):
@@ -105,18 +106,55 @@ def build_notice() -> bytes:
     return out
 
 
-def test_template_contains_no_fences_or_stray_markers():
-    template = (DATA / "NOTICE.template.md").read_bytes()
-    assert b"```text" not in template and b"~~~" not in template
-    for marker in (b"{{MATHML_COPYRIGHT}}", b"{{MATHML_AUTHOR}}", b"{{XLINK_HEADER}}"):
-        assert template.count(marker) == 1
-    import re as _re
+_FENCE_MARKERS = (b"```", b"~~~")
+_MARKERS = (b"{{MATHML_COPYRIGHT}}", b"{{MATHML_AUTHOR}}", b"{{XLINK_HEADER}}")
 
-    assert [m.group(0) for m in _re.finditer(rb"\{\{[A-Z_]+\}\}", template)] == [
-        b"{{MATHML_COPYRIGHT}}",
-        b"{{MATHML_AUTHOR}}",
-        b"{{XLINK_HEADER}}",
-    ]
+
+def check_template(template: bytes) -> None:
+    """Structural rules the template must satisfy (v9, review #223).
+
+    Fences are rejected in ANY Markdown form - three or more backticks or
+    tildes, tagged or untagged, however opened - because the derived notice
+    must contain exactly the three quotation fences that build_notice()
+    inserts and nothing else.
+    """
+    for marker in _MARKERS:
+        assert (
+            template.count(marker) == 1
+        ), f"template needs exactly one {marker!r} slot"
+    assert re.findall(rb"\{\{[A-Z_]+\}\}", template) == list(
+        _MARKERS
+    ), "unexpected/renamed markers"
+    for pat in _FENCE_MARKERS:
+        assert pat not in template, (
+            f"fence-like sequence {pat!r} found in template - the derived notice "
+            "may contain ONLY the three generated quotation fences"
+        )
+
+
+def test_template_satisfies_structural_rules():
+    check_template((DATA / "NOTICE.template.md").read_bytes())
+
+
+def test_template_check_rejects_all_fence_forms():
+    """Each bypass the reviewer demonstrated, plus the classes around them."""
+    template = (DATA / "NOTICE.template.md").read_bytes()
+    cases = {
+        "untagged backtick fence": b"\n```\nhidden quote\n```\n",
+        "xml-tagged fence": b"\n```xml\n<frag/>\n```\n",
+        "text-tagged fence": b"\n```text\nquotation\n```\n",
+        "tilde fence": b"\n~~~\nhidden\n~~~\n",
+        "tilde tagged": b"\n~~~text\nhidden\n~~~\n",
+        "longer fence run": b"\n````\nhidden\n````\n",
+        "inline-ish opener at line end": b"\nprose ```\n",
+    }
+    for name, insertion in cases.items():
+        mutated = template + insertion
+        try:
+            check_template(mutated)
+        except AssertionError:
+            continue
+        raise AssertionError(f"template check accepted {name}")
 
 
 def test_notice_is_the_regenerated_artifact():
