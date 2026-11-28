@@ -344,7 +344,9 @@ def project(
 ):
     """Return (fragment_or_None, issues). Non-empty issues block projection."""
     issues = context_issues(context)
-    issues += semantic_issues(source, context, source_digest, declared_digest)
+    if issues:
+        return None, issues
+    issues = semantic_issues(source, context, source_digest, declared_digest)
     if issues:
         return None, issues
     try:
