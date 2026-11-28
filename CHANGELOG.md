@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- NPP reports hash and scan a single private disk-backed capture, fail initial
+  identity errors and observed source changes, classify genome references with
+  the verifier's comparator, and retain completed layers on subprocess launch
+  failures. Merge current JATS rendering without dropping link classifications.
+
 - NPP identity guards compare DOI case/prefix/resolver spellings using the
   existing assembly-export resolver parser, without rewriting supplied values.
   Equivalent article DOIs no longer bypass collision checks or create a false

@@ -2367,8 +2367,12 @@ def _npp(args):
         report = npp_report.build_report(
             args.input, args.parents, require_all=not args.no_require_all
         )
-    except ValueError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+    except (OSError, ValueError) as error:
+        # the error string embeds the caller-supplied path: escape controls AND
+        # collapse newlines so diagnostics cannot forge extra stderr lines
+        # (review #221/#222 P3: escape_controls preserves LF by design)
+        safe = " ".join(str(error).split())
+        print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
         return 1
     if args.context:
         _npp_projection(args, report)
