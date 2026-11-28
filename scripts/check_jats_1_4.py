@@ -73,10 +73,14 @@ BACK_SHELL = (
     "<body><sec><p>x</p></sec></body><back>{payload}</back></article>"
 )
 
-HISTORY_SHELL = FRONT_SHELL.replace("<pub-date><year>2026</year></pub-date><volume>1</volume>{payload}",
-                                    "<pub-date><year>2026</year></pub-date><volume>1</volume><history>{payload}</history>")
-SUPP_SHELL = BACK_SHELL.replace("<back>{payload}</back>",
-                                "<back><supplementary-materials>{payload}</supplementary-materials></back>")
+HISTORY_SHELL = FRONT_SHELL.replace(
+    "<pub-date><year>2026</year></pub-date><volume>1</volume>{payload}",
+    "<pub-date><year>2026</year></pub-date><volume>1</volume><history>{payload}</history>",
+)
+SUPP_SHELL = BACK_SHELL.replace(
+    "<back>{payload}</back>",
+    "<back><supplementary-materials>{payload}</supplementary-materials></back>",
+)
 
 # element -> (context shell, expected NOW against the accepted draft.2 bytes)
 # "pass" = must validate; "defect" = must FAIL, registered in EXPECTED_CURRENT_DEFECTS
@@ -84,7 +88,10 @@ CASES = {
     "table-wrap": (BODY_SHELL, "pass"),
     "kwd-group": (FRONT_SHELL, "defect"),  # kwd/@specific-use illegal in JATS 1.4
     "funding-group": (FRONT_SHELL, "pass"),
-    "date": (HISTORY_SHELL, "defect"),  # golden child order year,month,dday violates JATS (day?, month?, year)
+    "date": (
+        HISTORY_SHELL,
+        "defect",
+    ),  # golden child order year,month,dday violates JATS (day?, month?, year)
     "related-object": (BODY_SHELL, "pass"),  # legal in body/sec content
     "supplementary-material": (PARA_SHELL, "pass"),  # para-level position inside sec/p
 }
@@ -103,10 +110,10 @@ EXPECTED_CURRENT_DEFECTS = {
         "correction; corrected-copy control below proves position/payload are otherwise legal"
     ),
     "kwd-group": (
-        "accepted 0.1.0-draft.2 emits <kwd specific-use=\"uri\">; JATS 1.4 allows no "
+        'accepted 0.1.0-draft.2 emits <kwd specific-use="uri">; JATS 1.4 allows no '
         "specific-use on kwd - specification #308 / PR #309 corrects the owning lane; "
         "flip this case to pass in the re-pin PR after #309 merges"
-    )
+    ),
 }
 # extra negatives: elements in contexts JATS forbids (schema must reject)
 MISUSE_CASES = {
@@ -145,14 +152,24 @@ def main(argv=None):
     for name, (tag, shell) in CORRECTED_CONTROLS.items():
         payload = extract(frag, tag).replace(' specific-use="uri"', "")
         if tag == "date":  # reorder children to the JATS date-model: day, month, year
-            get = lambda c: re.search(rf"<{c}>(\d+)</{c}>", payload)
-            payload = '<date date-type="data-creation">' + "".join(
-                f"<{c}>{get(c).group(1)}</{c}>"
-                for c in ("day", "month", "year") if get(c)
-            ) + "</date>"
+
+            def child(tag_name, text=payload):
+                return re.search(rf"<{tag_name}>(\d+)</{tag_name}>", text)
+
+            payload = (
+                '<date date-type="data-creation">'
+                + "".join(
+                    f"<{c}>{child(c).group(1)}</{c}>"
+                    for c in ("day", "month", "year")
+                    if child(c)
+                )
+                + "</date>"
+            )
         if list(xs.iter_errors(shell.format(payload=payload))):
-            failures.append(f"control {name}: corrected copy still fails - "
-                            "the registered defect is not localized to the noted attribute/order")
+            failures.append(
+                f"control {name}: corrected copy still fails - "
+                "the registered defect is not localized to the noted attribute/order"
+            )
         results[name] = "pass(ok)"
     for name, (shell, tag) in MISUSE_CASES.items():
         payload = extract(frag, tag)
@@ -165,8 +182,10 @@ def main(argv=None):
     for line in failures:
         print("MISMATCH:", line)
     status = "OK" if not failures else "FAILED"
-    print(f"{status}: JATS 1.4 Archiving offline validation "
-          f"({len(CASES)} context cases, {len(MISUSE_CASES)} misuse negatives)")
+    print(
+        f"{status}: JATS 1.4 Archiving offline validation "
+        f"({len(CASES)} context cases, {len(MISUSE_CASES)} misuse negatives)"
+    )
     return 0 if not failures else 1
 
 
