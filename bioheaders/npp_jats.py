@@ -232,10 +232,16 @@ def build_fragment(
         + "</date>"
     )
     accession = source.get("accessionID") or {}
+    url = accession.get("url", "")
+    accession_link = (
+        f'<ext-link ext-link-type="uri" xlink:href="{escape_attr(url)}">'
+        f"{escape(url)}</ext-link>"
+        if link_ok(url)
+        else ""
+    )
     lines.append(
         f'<related-object object-type="dataset" document-id="{escape_attr(accession.get("name", source["genome"]))}"'
-        f' content-type="genome-assembly"><ext-link ext-link-type="uri"'
-        f' xlink:href="{escape_attr(accession.get("url", ""))}">{escape(accession.get("url", ""))}</ext-link>'
+        f' content-type="genome-assembly">{accession_link}'
         f" {escape(source['genome'])} version {escape(str(source['version']))}</related-object>"
     )
     if source.get("funding"):
