@@ -19,7 +19,7 @@ Layers are decided independently and reported separately:
 | --- | --- | --- |
 | `schema` | version-aware bundled selection; contracts outside the bundle raise `UnsupportedSchemaVersion` | `valid` / `invalid` / `refused-unsupported-schema` |
 | `integrity` | header SHA-512/256 vs recomputed over the exact bytes | `pass` / `fail` / `absent` |
-| `parent_links` | the documented `verify-links` exit-code contract (0/1/2/3); message text is captured as data, never parsed for logic | `pass` / `mismatch-or-unchecked` / `input-error` / `usage-error` / `not-run` |
+| `parent_links` | in-process link classification cross-checked with `verify-links` exit codes (0/1/2/3); messages are data, never verdicts | `pass` / `pass-with-unchecked` / `mismatch` / `mismatch-or-unchecked` / `input-error` / `usage-error` / `not-classifiable` / `classifier-disagreement` / `launch-error` / `error-exit-N` / `not-run` |
 | `not_run` | biology, live services, JATS projection | always explicit; absence never reads as success |
 
 The report binds the input (`bytes`, `sha256`, header checksum), toolkit version,
@@ -38,12 +38,23 @@ The separate parent verifier rereads source/candidate paths; a swap and revert
 inside those reads cannot be excluded on every filesystem. Use read-only
 snapshots for adversarial inputs. Reports expose this limitation in known_limits.
 
+A report reads the physical source up to three times: capture, closing descriptor
+digest, and closing path digest. The last read is skipped after an identity
+mismatch. The captured file is scanned separately; all passes use bounded memory.
+Input and closing-path opens are nonblocking and descriptor-checked for regular
+files before reading, so a substituted FIFO cannot stall these opens.
+
 Builds are deterministic for fixed bytes, paths, file metadata, candidates and
 environment (no clocks or network).
 
-**Exit codes:** `0` executed layers pass (recorded parents unchecked without
-candidates count as `pass-unchecked-parents`), `1` a layer failed or the input
-could not be read, `2` usage.
+**Overall outcomes and exit codes:** the explicit exit-0 set is `pass`,
+`pass-unchecked-parents` (no candidates supplied), and `pass-with-unchecked-links`
+(tolerated recorded links remain unchecked under `--no-require-all`). The
+corresponding parent layer is `not-run` or `pass-with-unchecked`, respectively;
+neither means every parent matched. `fail` exits 1; input failures before a
+report can be built also exit 1. CLI usage errors exit 2. Unknown overall outcome
+values never receive exit 0. `error-exit-N` records an unexpected verifier code
+(including a negative signal return); `launch-error` records no exit code.
 
 ## JATS projection layer (PR-B, this build)
 

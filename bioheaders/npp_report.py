@@ -44,6 +44,7 @@ Scope notes (FAIR-bioHeaders-Tools#169, specification #249/#292):
 
 import hashlib
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,7 @@ _CHUNK = 1 << 20
 # verify-links exit codes. 0 is pass ONLY when the in-process classifier also
 # says every recorded link matched or was legitimately unchecked-tolerated.
 _LINKS_KNOWN = {0, 1, 2, 3}
+_PASS_OUTCOMES = {"pass", "pass-unchecked-parents", "pass-with-unchecked-links"}
 _SCHEMA_FAILURES = {"invalid", "refused-unsupported-schema"}
 
 
@@ -245,7 +247,7 @@ def _classify_links(data, parent_paths):
                     "matched": "matched",
                     "not matched": "not-matched",
                     "not checked": "unchecked",
-                }[status],
+                }.get(status, "not-classifiable"),
                 "detail": matched if matched else detail,
             }
         )
@@ -277,10 +279,14 @@ def build_report(path, parents=(), require_all=True, kind=None):
         raise ValueError(f"{path}: not a readable file (the report binds exact bytes)")
     kind = kind or file_format(str(target))
 
-    fd = os.open(str(target), os.O_RDONLY)
+    fd = os.open(str(target), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     capture = None
     try:
         fd_stat = os.fstat(fd)
+        if not stat.S_ISREG(fd_stat.st_mode):
+            raise ValueError(
+                f"{path}: not a regular file (the report binds exact bytes)"
+            )
         # Copy once to private disk-backed storage. Hash and scan that exact
         # capture, never two separate reads of a mutable source descriptor.
         capture = tempfile.TemporaryFile(mode="w+b")
@@ -451,7 +457,9 @@ def build_report(path, parents=(), require_all=True, kind=None):
         else:
             rows, candidates = _classify_links(data, parents)
             states = {row["state"] for row in rows}
-            if "not-matched" in states:
+            if "not-classifiable" in states:
+                classified = "not-classifiable"
+            elif "not-matched" in states:
                 classified = "mismatch"
             elif "unchecked" in states and require_all:
                 classified = "mismatch-or-unchecked"
@@ -570,15 +578,28 @@ def build_report(path, parents=(), require_all=True, kind=None):
         try:
             sha_fd_after, _ = _fd_digest_and_identity(fd)
             path_stat_after = os.stat(str(target))
-            with open(str(target), "rb") as f:
-                h = hashlib.sha256()
-                for chunk in iter(lambda: f.read(_CHUNK), b""):
-                    h.update(chunk)
-                sha_path_after = h.hexdigest()
             same_object = (fd_stat.st_dev, fd_stat.st_ino) == (
                 path_stat_after.st_dev,
                 path_stat_after.st_ino,
             )
+            sha_path_after = None
+            if same_object:
+                # A failed identity cannot become stable; do not reread a new
+                # object. Recheck the opened path descriptor to close the stat /
+                # open race, without ever blocking on a substituted FIFO.
+                path_fd = os.open(
+                    str(target), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                )
+                try:
+                    opened = os.fstat(path_fd)
+                    same_object = stat.S_ISREG(opened.st_mode) and (
+                        opened.st_dev,
+                        opened.st_ino,
+                    ) == (fd_stat.st_dev, fd_stat.st_ino)
+                    if same_object:
+                        sha_path_after, _ = _fd_digest_and_identity(path_fd)
+                finally:
+                    os.close(path_fd)
             fd_stat_after = os.fstat(fd)
             stable = (
                 same_object_at_start
@@ -627,7 +648,7 @@ def build_report(path, parents=(), require_all=True, kind=None):
 
 def outcome_exit_code(report):
     """Map a report to the toolkit's documented exit-code family."""
-    return 0 if report["outcome"].startswith("pass") else 1
+    return 0 if report["outcome"] in _PASS_OUTCOMES else 1
 
 
 def render_text(report):

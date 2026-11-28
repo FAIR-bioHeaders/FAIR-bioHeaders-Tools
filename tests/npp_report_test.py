@@ -605,3 +605,41 @@ def test_fifo_candidate_cannot_hang_the_report(tmp_path):
     assert layer["outcome"] == "input-error"
     assert "non-regular" in layer["child_skipped"]
     assert done.returncode == 1
+
+
+def test_input_fifo_swap_is_rejected_without_blocking(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+
+    path = write_fhr(tmp_path)
+    real_open = os.open
+
+    def swap_before_open(name, flags, *args, **kwargs):
+        if str(name) == str(path):
+            assert flags & os.O_NONBLOCK
+            path.unlink()
+            os.mkfifo(path)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(npp_report.os, "open", swap_before_open)
+    with pytest.raises(ValueError, match="not a regular file"):
+        npp_report.build_report(path)
+
+
+def test_unknown_genome_reference_status_fails_closed(tmp_path, monkeypatch):
+    import bioheaders.cli as cli
+
+    child = write_fhr(tmp_path)
+    monkeypatch.setattr(
+        cli, "genome_reference_result", lambda *a: ("new-state", "unknown", [])
+    )
+    data = fhr(genomeReference={"seqcol_id": "synthetic"})
+    rows, _ = npp_report._classify_links(data, [child])
+    assert rows[0]["state"] == "not-classifiable"
+
+
+def test_unknown_pass_like_outcome_never_gets_exit_zero():
+    assert npp_report.outcome_exit_code({"outcome": "pass-but-unverified"}) == 1
+    for outcome in ("pass", "pass-unchecked-parents", "pass-with-unchecked-links"):
+        assert npp_report.outcome_exit_code({"outcome": outcome}) == 0
