@@ -15,6 +15,7 @@ projection layer.
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -628,3 +629,58 @@ def test_distinct_unrecognized_doi_strings_are_not_equal_unknown_keys():
     record["scholarlyArticle"] = "10.5555/c d"
     fragment, issues = npp_jats.project(record, ctx, record["checksum"])
     assert fragment is None and any("ARTICLE_DOI_CONFLICT" in issue for issue in issues)
+
+
+def test_fhr20_record_is_out_of_pinned_scope_and_blocked():
+    # Review P2: the vendored slice pins FHR 2.1; a VALID FHR 2.0 record must be
+    # refused, not rendered under a 2.1 mapping. The real verified digest is
+    # supplied so the refusal comes from the SCOPE gate, not an earlier guard.
+    f20 = ROOT / "tests/fixtures/assess/fhr-valid.fhr.fasta"
+    frag, issues = npp_jats.project_file(f20, context(), fasta_digest(f20.read_bytes()))
+    assert frag is None
+    assert any("PROJECTION_REFUSED" in i and "2.1" in i for i in issues), issues
+
+
+def test_missing_profile_resource_blocks_instead_of_raising(tmp_path, monkeypatch):
+    import bioheaders.npp_jats as nj
+
+    def broken(name, *, binary=False):
+        raise FileNotFoundError(name)
+
+    monkeypatch.setattr(nj, "_read_resource", broken)
+    frag, issues = npp_jats.project(source(), context(), "digest")
+    assert frag is None and any(
+        "unreadable" in i or "PROJECTION_REFUSED" in i for i in issues
+    )
+
+
+def test_row_order_preserves_nested_object_grouping():
+    # The implemented, honest guarantee: input traversal keeps nested objects
+    # grouped (contributor rows adjacent), and the accepted golden pins the
+    # exact order. A flat crosswalk-order sort was tried and rejected because
+    # it destroys that grouping.
+    import re as _re
+
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    frag = npp_jats.build_fragment(source(), digest)
+    bases = [
+        " ".join(
+            _re.sub(r"\[\d+\]", "[]", ln.split("<th>")[1].split("</th>")[0]).split()
+        )
+        for ln in frag.splitlines()
+        if ln.startswith("<tr><th>")
+    ]
+    # every contributor uri row is adjacent to its own block, never re-sorted
+    for i, b in enumerate(bases):
+        if b == "metadataAuthor[].uri" and i > 0:
+            assert bases[i - 1] in (
+                "metadataAuthor[].name",
+                "metadataAuthor[].uri",
+            ), bases[max(0, i - 2) : i + 2]
+    # and the golden IS the order contract for this slice:
+    golden_bases = [
+        _re.sub(r"\[\d+\]", "[]", ln.split("<th>")[1].split("</th>")[0])
+        for ln in golden_fragment().splitlines()
+        if ln.startswith("<tr><th>")
+    ]
+    assert bases == golden_bases

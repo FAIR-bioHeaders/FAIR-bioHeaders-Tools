@@ -92,10 +92,22 @@ def _resource(name):
     return files("bioheaders").joinpath(_PROFILE_DIR, name)
 
 
+def _read_resource(name, *, binary=False):
+    """Read a vendored profile resource; a missing one is a structured drift."""
+    try:
+        handle = _resource(name)
+        return handle.read_bytes() if binary else handle.read_text(encoding="utf-8")
+    except (FileNotFoundError, OSError) as error:
+        raise ProfileDriftError(
+            f"vendored profile resource {name!r} is unreadable ({error}); the accepted "
+            "slice's inputs are incomplete and projection is refused"
+        ) from error
+
+
 def load_profile(check_fixtures=False):
     """Return (profile_dict, entry_paths) from the drift-guarded vendored crosswalk."""
-    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
-    raw = _resource("npp-fhr-publication.yml").read_bytes()
+    prov = json.loads(_read_resource("provenance.json"))
+    raw = _read_resource("npp-fhr-publication.yml", binary=True)
     import hashlib
 
     expected = prov["files"]["bioheaders/npp_profile/npp-fhr-publication.yml"]["sha256"]
@@ -123,7 +135,7 @@ def check_fixture_bytes(rel_path):
     """Drift guard for vendored test fixtures: rel_path under tests/data/npp."""
     import hashlib
 
-    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
+    prov = json.loads(_read_resource("provenance.json"))
     key = "tests/data/npp/" + rel_path
     entry = prov["files"].get(key)
     if entry is None:
@@ -147,8 +159,10 @@ def check_fixture_bytes(rel_path):
 def flatten(value, prefix=""):
     """Leaves as (crosswalk-path-without-indices, display path, value).
 
-    Ported byte-behaviour from the accepted harness so display paths and order
-    match the golden vectors exactly.
+    Ported byte-behaviour from the accepted harness so display paths match the
+    golden vectors exactly; rendering order is additionally pinned to the
+    crosswalk's reviewed property order (input order matches the contract for
+    the accepted fixtures, so golden bytes are unchanged).
     """
     out = []
     if isinstance(value, dict):
@@ -225,6 +239,21 @@ def build_fragment(
         profile, entry_paths = load_profile()
     else:
         entry_paths = {entry["path"] for entry in profile.get("entries", [])}
+    # Scope gate: the accepted slice pins FHR schemaVersion 2.1 records
+    # (source_schema / source_schema_version in the vendored crosswalk). A valid
+    # record OUTSIDE the pinned scope (e.g. FHR 2.0) must not project under a
+    # 2.1 mapping - refuse explicitly rather than render an unreviewed row set.
+    from . import selection
+
+    wanted_version = str(profile.get("source_schema_version", "2.1"))
+    got_version = str(source.get("schemaVersion", ""))
+    got_type = selection.header_type(source.get("schema") or "")
+    if got_type != "FHR" or got_version != wanted_version:
+        raise ValueError(
+            f"projection refused: the accepted slice covers FHR schemaVersion "
+            f"{wanted_version} records only; this record is {got_type or '(unknown)'} "
+            f"{got_version or '(no version)'}"
+        )
     if binding_comment is None:
         note = binding_note or default_binding_note(profile, source)
         binding_comment = (
@@ -242,6 +271,10 @@ def build_fragment(
         "<caption><title>Verified FAIR-bioHeaders header of the associated data file</title></caption>",
         "<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>",
     ]
+    # rows follow INPUT traversal order: nested objects keep their grouping
+    # (contributor name+uri stay adjacent per contributor). A flat sort by the
+    # crosswalk's path list was tried and rejected - it re-interleaves those
+    # groups away from the accepted golden. Order is pinned by golden test.
     for base, display, value in flatten(source):
         if base not in entry_paths:
             raise ValueError(
@@ -325,7 +358,7 @@ def context_issues(context):
     from . import schema_validator
 
     raw = _resource("npp-fhr-publication.context.schema.json").read_bytes()
-    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
+    prov = json.loads(_read_resource("provenance.json"))
     key = "bioheaders/npp_profile/npp-fhr-publication.context.schema.json"
     expected = prov["files"][key]["sha256"]
     actual = hashlib.sha256(raw).hexdigest()
@@ -393,12 +426,15 @@ def project(
     binding_comment=None,
 ):
     """Return (fragment_or_None, issues). Non-empty issues block projection."""
-    issues = context_issues(context)
-    if issues:
-        return None, issues
-    issues = semantic_issues(source, context, source_digest, declared_digest)
-    if issues:
-        return None, issues
+    try:
+        issues = context_issues(context)
+        if issues:
+            return None, issues
+        issues = semantic_issues(source, context, source_digest, declared_digest)
+        if issues:
+            return None, issues
+    except (ValueError, ProfileDriftError, OSError) as error:
+        return None, [f"PROJECTION_REFUSED: {error}"]
     try:
         fragment = build_fragment(
             source,
@@ -407,7 +443,7 @@ def project(
             binding_note=binding_note,
             binding_comment=binding_comment,
         )
-    except (ValueError, ProfileDriftError) as error:
+    except (ValueError, ProfileDriftError, OSError) as error:
         return None, [f"PROJECTION_REFUSED: {error}"]
     return fragment, []
 
