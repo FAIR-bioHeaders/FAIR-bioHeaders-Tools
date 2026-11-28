@@ -2383,21 +2383,55 @@ def _npp_html_preview(args, report):
         }
         report["outcome"] = "fail"
         return
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "bioheaders",
-            "convert",
-            "--to",
-            "html",
-            "--",
-            args.input,
-            args.html_out,
-        ],
-        capture_output=True,
-        env=dict(os.environ, PYTHONUTF8="1"),
-    )
+    try:
+        with tempfile.TemporaryDirectory(prefix="bioheaders-npp-html-") as directory:
+            snapshot = Path(directory) / "input"
+            physical = hashlib.sha256()
+            size = 0
+            with Path(args.input).open("rb") as source, snapshot.open("wb") as saved:
+                for chunk in iter(lambda: source.read(1 << 20), b""):
+                    physical.update(chunk)
+                    size += len(chunk)
+                    saved.write(chunk)
+            if (
+                physical.hexdigest() != report["input"]["sha256_physical"]
+                or size != report["input"]["bytes"]
+            ):
+                report["layers"]["html_preview"] = {
+                    "outcome": "blocked",
+                    "reason": (
+                        "preview input differs from the physical revision bound by "
+                        "the verification report"
+                    ),
+                }
+                report["outcome"] = "fail"
+                return
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "bioheaders",
+                    "convert",
+                    "--from",
+                    file_format(args.input),
+                    "--to",
+                    "html",
+                    "--",
+                    str(snapshot),
+                    args.html_out,
+                ],
+                capture_output=True,
+                env=dict(os.environ, PYTHONUTF8="1"),
+            )
+    except OSError as error:
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(
+                f"{type(error).__name__}: {error}"
+            )[:300],
+        }
+        report["outcome"] = "fail"
+        return
     if done.returncode == 0:
         raw = Path(args.html_out).read_bytes()
         report["layers"]["html_preview"] = {

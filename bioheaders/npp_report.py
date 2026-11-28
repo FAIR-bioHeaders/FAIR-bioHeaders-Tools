@@ -331,6 +331,15 @@ def render_text(report):
             fields.append(f"projection artifact: {projection['artifact']}")
         if "disclaimer" in projection:
             fields.append(f"projection scope: {projection['disclaimer']}")
+    html_preview = report["layers"].get("html_preview")
+    if html_preview is not None:
+        fields.append(f"HTML preview: {html_preview['outcome']}")
+        if "reason" in html_preview:
+            fields.append(f"HTML preview reason: {html_preview['reason']}")
+        if "artifact" in html_preview:
+            fields.append(f"HTML preview artifact: {html_preview['artifact']}")
+        if "disclaimer" in html_preview:
+            fields.append(f"HTML preview scope: {html_preview['disclaimer']}")
     fields += [
         f"stable during report: {report['input']['stable_during_report']}",
         f"not run: {', '.join(report['not_run'])}",
