@@ -63,6 +63,14 @@ def golden_fragment():
 
 
 def test_golden_byte_identity_under_harness_binding():
+    provenance = json.loads(
+        (ROOT / "bioheaders" / "npp_profile" / "provenance.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    for filename, pin in provenance["files"].items():
+        actual = hashlib.sha256((ROOT / filename).read_bytes()).hexdigest()
+        assert actual == pin["sha256"], filename
     digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
     out = npp_jats.build_fragment(
         source(),
