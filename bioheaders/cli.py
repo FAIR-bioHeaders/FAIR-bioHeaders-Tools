@@ -2426,9 +2426,9 @@ def _npp_html_preview(args, report):
     except OSError as error:
         report["layers"]["html_preview"] = {
             "outcome": "fail",
-            "reason": selection.escape_controls(
-                f"{type(error).__name__}: {error}"
-            )[:300],
+            "reason": selection.escape_controls(f"{type(error).__name__}: {error}")[
+                :300
+            ],
         }
         report["outcome"] = "fail"
         return
