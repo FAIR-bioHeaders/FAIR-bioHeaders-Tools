@@ -286,9 +286,19 @@ def context_issues(context):
     """
     from . import schema_validator
 
-    schema = json.loads(
-        _resource("npp-fhr-publication.context.schema.json").read_text(encoding="utf-8")
-    )
+    import hashlib
+
+    raw = _resource("npp-fhr-publication.context.schema.json").read_bytes()
+    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
+    key = "bioheaders/npp_profile/npp-fhr-publication.context.schema.json"
+    expected = prov["files"][key]["sha256"]
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        return [
+            f"PROFILE_DRIFT: context schema differs from accepted commit {prov['commit']}: "
+            f"expected {expected}, got {actual}"
+        ]
+    schema = json.loads(raw)
     validator = schema_validator.draft_validator(schema)
     return [
         f"CONTEXT_SCHEMA: {e.json_path}: {e.message}"
