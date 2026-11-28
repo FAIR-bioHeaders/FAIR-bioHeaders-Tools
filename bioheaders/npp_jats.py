@@ -217,10 +217,9 @@ def build_fragment(
         lines.append(f"<tr><th>{escape(display)}</th><td>{shown}</td></tr>")
     lines += ["</tbody></table>", "</table-wrap>"]
     taxon = source["taxon"]
-    lines += [
-        '<kwd-group kwd-group-type="taxonomic-classification">',
-        f"<kwd>{escape(taxon['name'])}</kwd>",
-    ]
+    lines.append('<kwd-group kwd-group-type="taxonomic-classification">')
+    if "name" in taxon:
+        lines.append(f"<kwd>{escape(taxon['name'])}</kwd>")
     if link_ok(taxon.get("uri", "")):
         lines.append(f'<kwd specific-use="uri">{escape_attr(taxon["uri"])}</kwd>')
     lines.append("</kwd-group>")
