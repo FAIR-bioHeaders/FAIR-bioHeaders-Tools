@@ -2376,8 +2376,25 @@ def _npp_html_preview(args, report):
         }
         report["outcome"] = "fail"
         return
+    if args.html_out == STANDARD_STREAM:
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "--html-out requires a file path, not stdout",
+        }
+        report["outcome"] = "fail"
+        return
     done = subprocess.run(
-        [sys.executable, "-m", "bioheaders", "convert", args.input, args.html_out],
+        [
+            sys.executable,
+            "-m",
+            "bioheaders",
+            "convert",
+            "--to",
+            "html",
+            "--",
+            args.input,
+            args.html_out,
+        ],
         capture_output=True,
         env=dict(os.environ, PYTHONUTF8="1"),
     )
