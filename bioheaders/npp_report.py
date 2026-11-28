@@ -435,7 +435,7 @@ def build_report(path, parents=(), require_all=True, kind=None):
                     "bioheaders",
                     "verify-links",
                     str(target),
-                    *[c["file"] for c in candidates],
+                    *[c["file"] for c in candidates if c["usable"]],
                 ]
                 if require_all:
                     argv.append("--require-all")
