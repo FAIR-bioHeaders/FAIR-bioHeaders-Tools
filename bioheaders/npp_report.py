@@ -387,10 +387,17 @@ def build_report(path, parents=(), require_all=True, kind=None):
                 "outcome": NOT_RUN,
                 "reason": "no candidate parent files supplied",
             }
-        elif data is None:
+        elif (
+            data is None
+            or not isinstance(data.__dict__.get("derivedFrom") or [], list)
+            or not all(
+                isinstance(entry, dict)
+                for entry in (data.__dict__.get("derivedFrom") or [])
+            )
+        ):
             report["layers"]["parent_links"] = {
                 "outcome": "not-classifiable",
-                "reason": "the record itself could not be parsed",
+                "reason": "the record or its parent-link structure could not be classified",
             }
         else:
             rows, candidates = _classify_links(data, parents)
