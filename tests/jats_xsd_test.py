@@ -15,7 +15,6 @@ production venue/Janeway compatibility (Q3b).
 
 import hashlib
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -60,7 +59,6 @@ def test_notice_present():
     assert "public domain" in notice.lower() and "jats.nlm.nih.gov" in notice
 
 
-FENCE_RE = re.compile(r"```text\n(.*?)```", re.S)
 _QUOTED_SOURCES = (
     "xsd/standard-modules/mathml2/mathml2.xsd",
     "xsd/standard-modules/mathml2/common/common-attribs.xsd",
@@ -70,64 +68,102 @@ _QUOTED_SOURCES = (
     "xsd/JATS-archivearticle1-4-elements.xsd",
     "xsd/standard-modules/module-ali.xsd",
 )
+_FENCE = b"```text\n"
 
 
-def _fences(notice_bytes: bytes):
-    return [
-        m.group(1).rstrip(b"\n")
-        for m in re.finditer(rb"```text\n(.*?)```", notice_bytes, re.S)
+def _expected_slices():
+    """The three quotations NOTICE.md MUST contain, built from source bytes."""
+    mathml = (DATA / "xsd/standard-modules/mathml2/mathml2.xsd").read_bytes()
+    i = mathml.index(b"  Copyright &#251; 2002")
+    copyright_slice = mathml[i : mathml.index(b"\n  -->", i)]
+    j = mathml.index(b"  This is an XML Schema for MathML.")
+    author_slice = mathml[j : mathml.index(b"\n  </xs:documentation>", j)]
+    xlink = (DATA / "xsd/standard-modules/xlink.xsd").read_bytes()
+    header_slice = xlink[
+        xlink.index(b"<!-- METS XLink Schema") : xlink.index(b"<schema")
     ]
+    header_slice = header_slice.rstrip(
+        b"\n"
+    )  # trailing blank lines are not part of the quote
+    return [copyright_slice, author_slice, header_slice]
 
 
-def _unfenced(notice_bytes: bytes, fences):
-    rest = notice_bytes
-    for f in fences:
-        i = rest.find(f)
-        if i >= 0:
-            rest = rest[:i] + rest[i + len(f) :]
-    return rest
+def _captured_fences(notice: bytes):
+    """Fence bodies EXACTLY as stored: LF-only fence markers required, body
+    captured verbatim INCLUDING its terminal newline before the closing fence."""
+    assert (
+        b"```text\r" not in notice
+    ), "CRLF fence marker would hide a block from the guard"
+    fences = []
+    rest = notice
+    while True:
+        i = rest.find(_FENCE)
+        if i < 0:
+            break
+        body = rest[i + len(_FENCE) :]
+        j = body.find(b"```")
+        assert j >= 0, "unclosed text fence"
+        fences.append(body[:j])
+        rest = body[j + 3 :]
+    return fences
 
 
-def test_every_notice_fenced_quote_is_verbatim_source_bytes():
-    """Review #223 v5: fidelity is enforced on the FENCES, not the prose.
-
-    Every ```text block in NOTICE.md must appear byte-for-byte (read_bytes,
-    no newline normalization, no whitespace tolerance) inside at least one of
-    the cited vendored source files. Leading spaces, character references and
-    trailing spaces are all load-bearing.
-    """
+def test_notice_fences_are_the_exact_expected_source_slices():
     notice = (DATA / "NOTICE.md").read_bytes()
-    fences = _fences(notice)
-    assert fences, "NOTICE.md must contain the fenced source quotations"
-    sources = [(rel, (DATA / rel).read_bytes()) for rel in _QUOTED_SOURCES]
-    for fence in fences:
-        assert any(fence in blob for _rel, blob in sources), (
-            "NOTICE quotation drifted from the stored bytes "
-            f"(whitespace/character-reference change?): {fence[:60]!r}..."
+    fences = _captured_fences(notice)
+    assert len(fences) == 3, f"expected exactly three quoted fences, got {len(fences)}"
+    assert all(
+        f.strip() for f in fences
+    ), "empty/whitespace fence cannot certify fidelity"
+    for want in _expected_slices():
+        assert want + b"\n" in fences, (
+            f"missing byte-exact fence for source slice {want[:48]!r}... "
+            "(terminal newline is part of the contract)"
         )
+    # and each fence still has to be a verbatim substring of a cited source
+    sources = [(DATA / rel).read_bytes() for rel in _QUOTED_SOURCES]
+    for f in fences:
+        assert any(
+            f.rstrip(b"\n") in blob for blob in sources
+        ), f"unsourced fence {f[:40]!r}"
 
 
-def test_guard_rejects_whitespace_mutations():
-    """The guard test itself must fail on de-indentation, reflow and
-    trailing-space stripping - verified on mutated copies, not assumed."""
+def _accepted(notice: bytes) -> bool:
+    """The full acceptance predicate of test_notice_fences_are_the_exact_
+    expected_source_slices, as a single function for mutation testing."""
+    try:
+        fences = _captured_fences(notice)
+    except AssertionError:
+        return False
+    if len(fences) != 3 or not all(f.strip() for f in fences):
+        return False
+    if not all(s + b"\n" in fences for s in _expected_slices()):
+        return False
+    sources = [(DATA / rel).read_bytes() for rel in _QUOTED_SOURCES]
+    return all(any(f.rstrip(b"\n") in blob for blob in sources) for f in fences)
+
+
+def test_guard_rejects_mutation_classes():
     notice = (DATA / "NOTICE.md").read_bytes()
-    fences = _fences(notice)
-    assert fences
-    original = fences[0]
-
-    def mutates():
-        yield b"".join(
-            (line[2:] if line.startswith(b"  ") else line)
-            for line in original.splitlines(True)
-        )  # de-indent
-        yield b" ".join(original.split())  # reflow
-        yield original + b"XX"  # trailing drift
-
-    for mutated in mutates():
-        broken = notice.replace(original, mutated, 1)
-        bad = [
-            f
-            for f in _fences(broken)
-            if not any(f in (DATA / rel).read_bytes() for rel in _QUOTED_SOURCES)
-        ]
-        assert bad, "mutation silently accepted by the fidelity guard"
+    assert _accepted(notice), "the shipped notice must satisfy the guard"
+    want = _expected_slices()[0] + b"\n"
+    mutations = {
+        "removal into prose": notice.replace(want, b"", 1),
+        "extra terminal newline": notice.replace(want, want + b"\n", 1),
+        "terminal newline stripped": notice.replace(want, want[:-1] + b" ", 1),
+        "empty fence added": notice + b"\n```text\n```\n",
+        "CRLF fence marker": notice.replace(_FENCE, b"```text\r\n", 1),
+        "de-indented quote": notice.replace(
+            want,
+            b"\n".join(
+                ln[2:] if ln.startswith(b"  ") else ln for ln in want.splitlines()
+            )
+            + b"\n",
+            1,
+        ),
+        "reflowed quote": notice.replace(want, b" ".join(want.split()) + b"\n", 1),
+        "fourth unsourced fence": notice
+        + b"\n```text\nnot from any vendored source\n```\n",
+    }
+    for name, mutated in mutations.items():
+        assert not _accepted(mutated), f"mutation silently accepted: {name}"
