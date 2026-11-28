@@ -266,18 +266,16 @@ def build_report(path, parents=(), require_all=True, kind=None):
         scan = data = None
         scan_error = None
         try:
-            dup = os.dup(fd)
-            raw_stream = os.fdopen(dup, "rb")
-            magic = os.pread(fd, 2, 0)
-            if magic == b"\x1f\x8b":
-                import gzip
+            with os.fdopen(os.dup(fd), "rb") as raw_stream:
+                magic = os.pread(fd, 2, 0)
+                if magic == b"\x1f\x8b":
+                    from .cli import _GzipStream
 
-                stream = gzip.GzipFile(fileobj=raw_stream)
-            else:
-                raw_stream.seek(0)
-                stream = raw_stream
-            scan = SequenceScan(read_chunks(stream), kind)
-            stream.close()
+                    stream = _GzipStream(raw_stream, str(target))
+                else:
+                    raw_stream.seek(0)
+                    stream = raw_stream
+                scan = SequenceScan(read_chunks(stream), kind)
             data = fhr()
             data._input_header_lines(scan.header, scan.prefix)
         except Exception as error:
