@@ -2276,12 +2276,16 @@ def _npp_projection(args, report):
 
     integrity = report["layers"]["integrity"]
     schema = report["layers"]["schema"]
-    if schema["outcome"] != "valid" or integrity["outcome"] != "pass":
+    if (
+        schema["outcome"] != "valid"
+        or integrity["outcome"] != "pass"
+        or report["input"].get("stable_during_report") is not True
+    ):
         report["layers"]["projection"] = {
             "outcome": "blocked",
             "issues": [
-                "PREREQUISITE: the schema and integrity layers must both pass before "
-                "any projection is claimed; their recorded outcomes govern"
+                "PREREQUISITE: schema and integrity must pass and the input must "
+                "be stable during verification before any projection is claimed"
             ],
         }
     else:
@@ -2294,7 +2298,11 @@ def _npp_projection(args, report):
             }
         else:
             fragment, issues = npp_jats.project_file(
-                args.input, context, integrity["recomputed_sha512_256"]
+                args.input,
+                context,
+                integrity["recomputed_sha512_256"],
+                expected_physical_sha256=report["input"]["sha256_physical"],
+                expected_physical_bytes=report["input"]["bytes"],
             )
             if issues:
                 report["layers"]["projection"] = {

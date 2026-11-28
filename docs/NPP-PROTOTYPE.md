@@ -40,7 +40,10 @@ $ bioheaders npp book.fhr.fasta --context publication.yaml --jats-out table.xml
 `pass` (artifact written, artifact sha256 recorded), `blocked` (issues listed,
 no partial artifact), or absent when no context is given (the PR-A `not_run`
 placeholder remains). Prerequisites are enforced, never assumed: the schema AND
-integrity layers must pass, and the fragment binds the VERIFIED recomputed
+integrity layers must pass, the input must have remained stable during the report,
+and a bounded-memory physical snapshot must match the report’s SHA-256 and size.
+The snapshot is scanned again to match its logical checksum, so the projected
+metadata and digest come from the same captured bytes. The fragment binds the VERIFIED recomputed
 digest - never the header's declared one. Rendering follows the accepted
 crosswalk exactly: every leaf must exist in the reviewed table or the render
 refuses; the vendored profile and fixture bytes are drift-guarded against

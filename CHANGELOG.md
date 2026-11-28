@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- NPP projection now refuses unstable reports and changed input revisions; a
+  disk-spooled physical snapshot is hash/size-bound to the report and rescanned
+  for its logical checksum before rendering the captured header (PR #221).
+
 - NPP JATS projection: render L50/L90 and scaffold L50/L90 as counts, without
   incorrect bp labels. Preserve historical fixture/provenance bytes and record
   the four-row correction explicitly in parity checks (PR #221).

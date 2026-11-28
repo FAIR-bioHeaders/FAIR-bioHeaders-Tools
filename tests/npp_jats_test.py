@@ -286,3 +286,100 @@ def test_cli_context_requires_jats_out():
     )
     assert done.returncode == 2
     assert "--jats-out is required" in done.stderr
+
+
+def test_projection_rechecks_metadata_bytes_not_the_checksum_declaration(tmp_path):
+    path = tmp_path / "changed.fasta"
+    original = (FIX / "spikeset.fhr.fasta").read_bytes()
+    path.write_bytes(original)
+    path.write_bytes(original.replace(b"spikeset", b"changed"))
+    assert path.read_bytes() != original
+    fragment, issues = npp_jats.project_file(path, context(), fasta_digest(original))
+    assert fragment is None
+    assert any("CHECKSUM_MISMATCH" in issue for issue in issues)
+
+
+def test_projection_binds_compressed_physical_revision(tmp_path):
+    import gzip
+
+    logical = (FIX / "spikeset.fhr.fasta").read_bytes()
+    path = tmp_path / "source.fasta.gz"
+    before = gzip.compress(logical, mtime=1)
+    path.write_bytes(gzip.compress(logical, mtime=2))
+    fragment, issues = npp_jats.project_file(
+        path,
+        context(),
+        fasta_digest(logical),
+        expected_physical_sha256=hashlib.sha256(before).hexdigest(),
+        expected_physical_bytes=len(before),
+    )
+    assert fragment is None
+    assert any("INPUT_REVISION_MISMATCH" in issue for issue in issues)
+    # Matching physical bytes still scan transparently through gzip.
+    fragment, issues = npp_jats.project_file(
+        path,
+        context(),
+        fasta_digest(logical),
+        expected_physical_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        expected_physical_bytes=path.stat().st_size,
+    )
+    assert issues == [] and fragment
+
+
+def test_unstable_report_blocks_projection_without_touching_layers(
+    tmp_path, monkeypatch
+):
+    from argparse import Namespace
+
+    from bioheaders import cli, npp_report
+
+    report = npp_report.build_report(FIX / "spikeset.fhr.fasta")
+    report["input"]["stable_during_report"] = False
+    report["outcome"] = "fail"
+    report["failure"] = "input-changed-during-report"
+    original_layers = json.loads(json.dumps(report["layers"]))
+    monkeypatch.setattr(
+        npp_jats, "project_file", lambda *a, **k: pytest.fail("must not project")
+    )
+    cli._npp_projection(
+        Namespace(context="unread.yaml", jats_out=str(tmp_path / "x.xml")), report
+    )
+    assert report["layers"]["projection"]["outcome"] == "blocked"
+    assert "stable" in report["layers"]["projection"]["issues"][0]
+    assert report["outcome"] == "fail"
+    for layer, result in original_layers.items():
+        assert report["layers"][layer] == result
+    assert not (tmp_path / "x.xml").exists()
+
+
+def test_projection_scans_the_captured_revision_even_if_original_path_changes(
+    tmp_path, monkeypatch
+):
+    from bioheaders import cli
+
+    path = tmp_path / "source.fasta"
+    original = (FIX / "spikeset.fhr.fasta").read_bytes()
+    path.write_bytes(original)
+    open_input = cli.open_input
+
+    def replace_original_before_scan(snapshot):
+        assert Path(snapshot) != path
+        path.write_bytes(original.replace(b"spikeset", b"changed"))
+        return open_input(snapshot)
+
+    monkeypatch.setattr(cli, "open_input", replace_original_before_scan)
+    fragment, issues = npp_jats.project_file(
+        path,
+        context(),
+        fasta_digest(original),
+        expected_physical_sha256=hashlib.sha256(original).hexdigest(),
+        expected_physical_bytes=len(original),
+    )
+    assert issues == []
+    assert fragment == npp_jats.build_fragment(source(), fasta_digest(original))
+    assert path.read_bytes() != original
+
+
+def test_projection_removed_input_is_a_blocked_outcome(tmp_path):
+    fragment, issues = npp_jats.project_file(tmp_path / "gone.fasta", context(), "old")
+    assert fragment is None and issues[0].startswith("INPUT_UNREADABLE")

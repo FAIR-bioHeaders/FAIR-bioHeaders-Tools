@@ -37,8 +37,10 @@ npp_projection.py`` at the accepted commit; the vendored profile and fixture
 bytes are drift-guarded against ``bioheaders/npp_profile/provenance.json``.
 """
 
+import hashlib
 import json
 import re
+import tempfile
 from importlib.resources import files
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -280,9 +282,9 @@ def context_issues(context):
     routing guard is exactly the discipline this slice inherits (one corrected
     dialect, everywhere).
     """
-    from . import schema_validator
-
     import hashlib
+
+    from . import schema_validator
 
     raw = _resource("npp-fhr-publication.context.schema.json").read_bytes()
     prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
@@ -384,6 +386,8 @@ def project_file(
     table_id="fh-metadata",
     binding_note=None,
     binding_comment=None,
+    expected_physical_sha256=None,
+    expected_physical_bytes=None,
 ):
     """Parse one FHR-family FASTA/GFA header, then project with identity guards.
 
@@ -400,10 +404,41 @@ def project_file(
 
     target = Path(path)
     kind = file_format(str(target))
-    with open_input(str(target)) as stream:
-        scan = SequenceScan(read_chunks(stream), kind)
-    data = fhr_factory()
-    data._input_header_lines(scan.header, scan.prefix)
+    # Bind the physical digest and logical scan to ONE captured stream, rather
+    # than hashing a path and then reopening potentially different bytes. Disk
+    # spooling keeps memory bounded for large/compressed assemblies.
+    try:
+        with tempfile.TemporaryDirectory(prefix="bioheaders-npp-") as directory:
+            snapshot = Path(directory) / "input"
+            physical = hashlib.sha256()
+            size = 0
+            with target.open("rb") as original, snapshot.open("wb") as saved:
+                for chunk in read_chunks(original):
+                    physical.update(chunk)
+                    size += len(chunk)
+                    saved.write(chunk)
+            if (
+                expected_physical_sha256 is not None
+                and physical.hexdigest() != expected_physical_sha256
+            ) or (
+                expected_physical_bytes is not None and size != expected_physical_bytes
+            ):
+                return None, [
+                    "INPUT_REVISION_MISMATCH: projection input differs from the "
+                    "physical revision bound by the verification report"
+                ]
+            with open_input(str(snapshot)) as stream:
+                scan = SequenceScan(read_chunks(stream), kind)
+            actual = scan.checksum()
+            if actual != source_digest:
+                return None, [
+                    "CHECKSUM_MISMATCH: projection input recomputes to "
+                    f"{actual}, verification report bound {source_digest}"
+                ]
+            data = fhr_factory()
+            data._input_header_lines(scan.header, scan.prefix)
+    except (OSError, ValueError) as error:
+        return None, [f"INPUT_UNREADABLE: {type(error).__name__}: {error}"]
     declared = data.__dict__.get("checksum")
     return project(
         dict(data.__dict__),
