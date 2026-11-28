@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from bioheaders import cli, npp_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -188,3 +190,53 @@ def test_html_preview_text_escapes_reason_controls(tmp_path):
     assert "HTML preview: fail" in rendered
     assert "\x1b" not in rendered
     assert "\nforged line" not in rendered
+
+
+def _case_insensitive(dir):
+    probe = Path(dir) / "CASEProbe.txt"
+    probe.write_text("x")
+    alias = Path(dir) / "caseprobe.txt"
+    hit = alias.exists()
+    probe.unlink()
+    return hit
+
+
+def test_new_destination_case_alias_collision_rejected(tmp_path):
+    if not _case_insensitive(tmp_path):
+        pytest.skip("requires a case-insensitive filesystem (APFS/NTFS behaviour)")
+    src = ROOT / "examples/fhgff3/genome.fhr.fasta"
+    ctx = ROOT / "tests/data/npp/context.yaml"
+    html = tmp_path / "Preview.xml"
+    jats = tmp_path / "preview.xml"
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(src),
+            "--html-out",
+            str(html),
+            "--context",
+            str(ctx),
+            "--jats-out",
+            str(jats),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert "html-out" in done.stderr or "jats-out" in done.stderr
+    assert not html.exists() and not jats.exists()
+
+
+def test_devnull_destination_is_not_a_passing_artifact(tmp_path):
+    src = ROOT / "examples/fhgff3/genome.fhr.fasta"
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", str(src), "--html-out", "/dev/null"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    report = json.loads(done.stdout)
+    html = report["layers"]["html_preview"]
+    assert html["outcome"] == "fail"
+    assert "regular file" in html.get("reason", "") or "artifact_sha256" not in html

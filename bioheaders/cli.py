@@ -395,6 +395,13 @@ def _output_is_input(output, inputs):
     inputs = [Path(path) for path in inputs if path != STANDARD_STREAM]
     if any(output.resolve() == path.resolve() for path in inputs):
         return True
+    # case-folded realpath aliasing: on case-insensitive filesystems two
+    # ABSENT destinations (Preview.xml / preview.xml) are the SAME future
+    # file and resolve() cannot know that; over-rejecting case-variants on
+    # case-sensitive systems is the safe bias (review #224 High)
+    folded = os.path.realpath(str(output)).casefold()
+    if any(folded == os.path.realpath(str(path)).casefold() for path in inputs):
+        return True
     return output.exists() and any(
         output.samefile(path) for path in inputs if path.exists()
     )
@@ -2432,8 +2439,29 @@ def _npp_html_preview(args, report):
         }
         report["outcome"] = "fail"
         return
+    if done.returncode == 0 and not Path(args.html_out).is_file():
+        # /dev/null and friends "succeed" without producing an artifact a
+        # venue could consume: a passing preview REQUIRES a regular file
+        # (review #224 Medium)
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": "converter exited 0 but the destination is not a "
+            "regular file; no artifact to report",
+        }
+        report["outcome"] = "fail"
+        return
     if done.returncode == 0:
-        raw = Path(args.html_out).read_bytes()
+        try:
+            raw = Path(args.html_out).read_bytes()
+        except OSError as error:
+            report["layers"]["html_preview"] = {
+                "outcome": "fail",
+                "reason": selection.escape_controls(
+                    f"artifact unreadable: {type(error).__name__}: {error}"
+                )[:300],
+            }
+            report["outcome"] = "fail"
+            return
         report["layers"]["html_preview"] = {
             "outcome": "pass",
             "artifact": str(args.html_out),
@@ -2471,7 +2499,8 @@ def _npp(args):
             args.input, args.parents, require_all=not args.no_require_all
         )
     except ValueError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        safe = " ".join(str(error).split())
+        print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
         return 1
     if getattr(args, "html_out", None):
         if _output_is_input(
