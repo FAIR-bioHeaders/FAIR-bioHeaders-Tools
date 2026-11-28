@@ -151,7 +151,7 @@ def test_units_and_order_preserved():
         "schema",
         "schemaVersion",
         "genome",
-    ]  # contract order, not alphabetical
+    ]  # the golden pins the exact accepted order (input traversal keeps nested objects grouped)
 
 
 def test_values_are_escaped_not_interpreted():

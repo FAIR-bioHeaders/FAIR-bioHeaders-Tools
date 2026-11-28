@@ -159,10 +159,12 @@ def check_fixture_bytes(rel_path):
 def flatten(value, prefix=""):
     """Leaves as (crosswalk-path-without-indices, display path, value).
 
-    Ported byte-behaviour from the accepted harness so display paths match the
-    golden vectors exactly; rendering order is additionally pinned to the
-    crosswalk's reviewed property order (input order matches the contract for
-    the accepted fixtures, so golden bytes are unchanged).
+    Ported byte-behaviour from the accepted harness so display paths and
+    traversal ORDER match the golden vectors exactly: order is input
+    traversal, which keeps nested objects grouped (per-contributor rows
+    adjacent). It is NOT a flat contract-order sort - one was implemented,
+    tested against the golden, and reverted because it re-groups nested
+    contributors. The golden test is the order contract.
     """
     out = []
     if isinstance(value, dict):
@@ -230,10 +232,14 @@ def build_fragment(
     """Render the deterministic JATS table fragment for one FHR record.
 
     ``source_digest`` is the SHA-512/256 of the associated file as verified by
-    the caller (never recomputed or guessed here). Rows follow the contract's
-    own property order; values are XML-escaped; every leaf must exist in the
-    accepted crosswalk or the render refuses (the mapping, not this code, is
-    the table's source of truth).
+    the caller (never recomputed or guessed here). Rows follow input traversal
+    order (nested objects stay grouped; the accepted golden pins the exact
+    order); values are XML-escaped; every leaf must exist in the accepted
+    crosswalk entry set or the render refuses (the mapping, not this code, is
+    the row set's source of truth; structured targets, captions and unit
+    labels are implemented FROM the reviewed table's decisions - this code is
+    the reviewed implementation, not a data-driven renderer of the YAML
+    columns).
     """
     if profile is None:
         profile, entry_paths = load_profile()
