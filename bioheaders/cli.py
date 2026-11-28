@@ -2247,6 +2247,13 @@ def _npp_arguments(parser):
         help="render a human-readable summary instead of the JSON report",
     )
     parser.add_argument(
+        "--html-out",
+        metavar="FILE",
+        help="write the FHR HTML microdata preview (the same rendering as "
+        "bioheaders convert); the html_preview layer reports its own outcome "
+        "and never overrides the verification layers",
+    )
+    parser.add_argument(
         "--context",
         metavar="FILE",
         help="publication context YAML for the JATS projection layer (validated "
@@ -2349,6 +2356,51 @@ def _npp_projection(args, report):
         report["outcome"] = "fail"
 
 
+def _npp_html_preview(args, report):
+    """HTML microdata preview as its own independent layer (PR-C).
+
+    Reuses the SUPPORTED convert path (FHR microdata binding, docs/MICRODATA.md);
+    a preview is a rendering, not a verification: its outcome can neither raise
+    nor soften schema/integrity/parent results. FHGFF3/FHT microdata stay
+    experimental/refused per the matrix - this layer targets FHR, the accepted
+    slice's source type.
+    """
+    import hashlib
+    import subprocess
+
+    schema = report["layers"]["schema"]
+    if schema["outcome"] != "valid" or report["input"].get("header_type") != "FHR":
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "a microdata preview requires a schema-valid FHR record",
+        }
+        report["outcome"] = "fail"
+        return
+    done = subprocess.run(
+        [sys.executable, "-m", "bioheaders", "convert", args.input, args.html_out],
+        capture_output=True,
+        env=dict(os.environ, PYTHONUTF8="1"),
+    )
+    if done.returncode == 0:
+        raw = Path(args.html_out).read_bytes()
+        report["layers"]["html_preview"] = {
+            "outcome": "pass",
+            "artifact": str(args.html_out),
+            "artifact_sha256": hashlib.sha256(raw).hexdigest(),
+            "disclaimer": (
+                "rendering preview only: microdata carries header values, it "
+                "verifies nothing and publishes nothing"
+            ),
+        }
+    else:
+        err = (done.stderr or b"").decode("utf-8", "replace").strip()
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(err)[:300],
+        }
+        report["outcome"] = "fail"
+
+
 def _npp(args):
     """Layered verification report for the adopted NPP slice (prototype)."""
     import json
@@ -2370,6 +2422,8 @@ def _npp(args):
     except ValueError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
+    if getattr(args, "html_out", None):
+        _npp_html_preview(args, report)
     if args.context:
         _npp_projection(args, report)
     if args.text:
