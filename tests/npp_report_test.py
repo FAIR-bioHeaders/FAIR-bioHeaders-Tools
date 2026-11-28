@@ -580,3 +580,26 @@ def test_cli_error_diagnostics_cannot_forge_lines(tmp_path):
     assert done.returncode == 1
     assert done.stderr.count("\n") == 1
     assert "\x1b" not in done.stderr
+
+
+def test_fifo_candidate_cannot_hang_the_report(tmp_path):
+    # review #222 blocker: a FIFO candidate must produce a structured
+    # input-error with a BOUNDED runtime - never an open() that waits forever
+    import os
+    import time
+
+    path = write_fhr(tmp_path)
+    fifo = tmp_path / "pipe.fasta"
+    os.mkfifo(fifo)
+    start = time.monotonic()
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", str(path), "--parent", str(fifo)],
+        capture_output=True, text=True, timeout=20,
+    )
+    elapsed = time.monotonic() - start
+    assert elapsed < 15, f"report blocked for {elapsed:.1f}s"
+    report = json.loads(done.stdout)
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "input-error"
+    assert "non-regular" in layer["child_skipped"]
+    assert done.returncode == 1

@@ -460,10 +460,27 @@ def build_report(path, parents=(), require_all=True, kind=None):
             else:
                 classified = "pass"
             child = None
+            special_files = [
+                c for c in candidates if (c["reason"] or "") == "not a regular file"
+            ]
             option_shaped = [
                 c for c in candidates if (c["reason"] or "").startswith("option-shaped")
             ]
-            if option_shaped:
+            if special_files and not option_shaped:
+                # non-regular candidates (FIFO/socket/device) are NEVER opened,
+                # by us or the child: standalone verify-links would block on them
+                # too, so a structured input-error is the safe, honest divergence
+                # (review #222 FIFO regression)
+                layer = {
+                    "outcome": "input-error",
+                    "links": rows,
+                    "require_all": require_all,
+                    "candidates": candidates,
+                    "child_skipped": "non-regular candidates withheld before "
+                    "opening: " + ", ".join(c["file"] for c in special_files),
+                }
+                report["layers"]["parent_links"] = layer
+            elif option_shaped:
                 # never hand option-shaped names to any child process (review
                 # finding 2): a parser exit can never masquerade as verification
                 layer = {
