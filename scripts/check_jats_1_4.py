@@ -5,7 +5,9 @@ Purpose (FAIR-bioHeaders-Tools#169 line, review follow-up):
 validate the ELEMENTS emitted by the accepted NPP slice's projection - in
 their intended document contexts - against the NLM JATS **Archiving and
 Publishing 1.4** schema set, fully offline from the vendored closure in
-``tests/data/jats14/xsd/`` (sha256 manifest + public-domain notice beside it).
+``tests/data/jats14/xsd/`` (sha256 manifest + scoped license notice beside it;
+35 vendored files, 34 in the active import closure - ``mathml2/common/xlink-href.xsd``
+is retained upstream material not transitively referenced).
 
 Why Archiving 1.4: it is the tag set the ACCEPTED crosswalk itself pins
 (``targets.jats.reference = jats.nlm.nih.gov/archiving/tag-library/1.4``,
