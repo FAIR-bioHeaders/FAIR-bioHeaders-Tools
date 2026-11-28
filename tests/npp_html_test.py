@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,7 +167,7 @@ def test_html_preview_failure_is_reported_in_text_mode(tmp_path):
             "npp",
             str(src),
             "--html-out",
-            str(tmp_path),
+            str(tmp_path / "absent-dir" / "preview.html"),
             "--text",
         ],
         capture_output=True,
@@ -175,7 +176,10 @@ def test_html_preview_failure_is_reported_in_text_mode(tmp_path):
     assert done.returncode == 1
     assert "HTML preview: fail" in done.stdout
     assert "HTML preview reason: " in done.stdout
-    assert "Is a directory" in done.stdout
+    # (destination moved from a directory -- now a pre-flight reject -- to a
+    # missing parent directory: the converter's own write failure, reason
+    # surfaced verbatim)
+    assert "No such file or directory" in done.stdout
 
 
 def test_html_preview_text_escapes_reason_controls(tmp_path):
@@ -235,8 +239,55 @@ def test_devnull_destination_is_not_a_passing_artifact(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert done.returncode == 1
-    report = json.loads(done.stdout)
-    html = report["layers"]["html_preview"]
-    assert html["outcome"] == "fail"
-    assert "regular file" in html.get("reason", "") or "artifact_sha256" not in html
+    # pre-flight rejection now happens before any converter launch (exit 2);
+    # the layer-level regular-file check stays as the creation-race fallback
+    assert done.returncode == 2
+    assert "not a regular file" in done.stderr
+
+
+def test_unicode_alias_destinations_rejected(tmp_path):
+    # APFS resolves composed e-acute and e+combining-acute to ONE file; a
+    # casefold-only guard missed it (review #224 High)
+    probe_nfc = tmp_path / "nfc\u00e9probe.txt"
+    probe_nfc.write_text("x")
+    alias_nfd = tmp_path / "nfce\u0301probe.txt"
+    if not alias_nfd.exists():
+        pytest.skip("filesystem keeps Unicode forms distinct")
+    probe_nfc.unlink()
+    src = ROOT / "examples/fhgff3/genome.fhr.fasta"
+    ctx = ROOT / "tests/data/npp/context.yaml"
+    html = tmp_path / "Out\u00e9put.xml"
+    jats = tmp_path / "Out\u0065\u0301put.xml"
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(src),
+            "--html-out",
+            str(html),
+            "--context",
+            str(ctx),
+            "--jats-out",
+            str(jats),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert not html.exists() and not jats.exists()
+
+
+def test_existing_fifo_destination_rejected_before_any_write(tmp_path):
+    fifo = tmp_path / "dest.fifo"
+    os.mkfifo(fifo)
+    src = ROOT / "examples/fhgff3/genome.fhr.fasta"
+    start = time.monotonic()
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", str(src), "--html-out", str(fifo)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert done.returncode == 2
+    assert time.monotonic() - start < 10
+    assert "not a regular file" in done.stderr

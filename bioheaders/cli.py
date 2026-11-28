@@ -399,8 +399,16 @@ def _output_is_input(output, inputs):
     # ABSENT destinations (Preview.xml / preview.xml) are the SAME future
     # file and resolve() cannot know that; over-rejecting case-variants on
     # case-sensitive systems is the safe bias (review #224 High)
-    folded = os.path.realpath(str(output)).casefold()
-    if any(folded == os.path.realpath(str(path)).casefold() for path in inputs):
+    # casefold ALONE still misses Unicode-equivalent spellings (composed e+
+    # acute vs e+combining) that APFS resolves to one file: normalize to a
+    # common form as well (review #224 closing round, High)
+    import unicodedata
+
+    def _folded(text):
+        return unicodedata.normalize("NFD", os.path.realpath(str(text)).casefold())
+
+    folded = _folded(output)
+    if any(folded == _folded(path) for path in inputs):
         return True
     return output.exists() and any(
         output.samefile(path) for path in inputs if path.exists()
@@ -2502,6 +2510,22 @@ def _npp(args):
         safe = " ".join(str(error).split())
         print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
         return 1
+    for destination in (args.html_out, args.jats_out):
+        if (
+            destination
+            and destination != STANDARD_STREAM
+            and os.path.exists(destination)
+            and not os.path.isfile(destination)
+        ):
+            # opening a FIFO/socket destination (even through the converter's
+            # own writer) can block forever: reject existing non-regular
+            # destinations BEFORE any child runs (review #224 Medium); the
+            # in-layer is_file check remains as the creation-race fallback
+            print(
+                f"ERROR: output destination {destination!r} is not a regular file",
+                file=sys.stderr,
+            )
+            return 2
     if getattr(args, "html_out", None):
         if _output_is_input(
             args.html_out,
