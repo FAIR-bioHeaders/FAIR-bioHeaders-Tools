@@ -2303,7 +2303,23 @@ def _npp_projection(args, report):
                 }
             else:
                 out = Path(args.jats_out)
-                out.write_text(fragment, encoding="utf-8")
+                try:
+                    write_output(
+                        out,
+                        lambda output: output.write(fragment),
+                        "w",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                except OSError as error:
+                    report["layers"]["projection"] = {
+                        "outcome": "blocked",
+                        "issues": [
+                            f"OUTPUT_UNWRITABLE: {type(error).__name__}: {error}"
+                        ],
+                    }
+                    report["outcome"] = "fail"
+                    return
                 report["not_run"]["jats_projection"] = (
                     "not-run placeholder superseded by the executed projection layer "
                     "in this report"
