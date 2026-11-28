@@ -30,7 +30,36 @@ Builds are deterministic: same bytes, same report (no clocks, no network).
 candidates count as `pass-unchecked-parents`), `1` a layer failed or the input
 could not be read, `2` usage.
 
-Not yet built (open acceptance criteria of #169): the JATS table fragment
-emitter bound to the accepted crosswalk (PR-B), the HTML microdata preview and
-full public-API documentation pass (PR-C). Production Janeway compatibility is
-gated by Q3b (specification #292, round NPP-3) and is **not** claimed here.
+## JATS projection layer (PR-B, this build)
+
+```console
+$ bioheaders npp book.fhr.fasta --context publication.yaml --jats-out table.xml
+```
+
+`--context` adds a FOURTH, fully separate layer, `projection`, to the report:
+`pass` (artifact written, artifact sha256 recorded), `blocked` (issues listed,
+no partial artifact), or absent when no context is given (the PR-A `not_run`
+placeholder remains). Prerequisites are enforced, never assumed: the schema AND
+integrity layers must pass, and the fragment binds the VERIFIED recomputed
+digest - never the header's declared one. Rendering follows the accepted
+crosswalk exactly: every leaf must exist in the reviewed table or the render
+refuses; the vendored profile and fixture bytes are drift-guarded against
+`bioheaders/npp_profile/provenance.json` (authority: specification commit
+`efa67d71…`, profile `0.1.0-draft.2`, `official: false`). Journal and
+preprint contexts over identical bytes render byte-identically (the #292
+2026-11-21 surface-parity rule). Identity guards from the accepted slice
+block, never merge: agency unpinned, article/dataset DOI conflation,
+article-DOI conflicts, declared-vs-verified checksum mismatch.
+
+**A produced fragment is evidence of deterministic projection only.** It is
+not a JATS-schema validation (well-formedness of our fragment is checked;
+conformance inside a venue's full article flow is not), not registration,
+not deposit, not publication, and not production Janeway compatibility.
+The Janeway plugin must never register dataset DOIs; dataset-record
+projections, where built at all, are prepared artifacts for the data
+repository (maintainer decision 2026-11-26).
+
+Not yet built (open acceptance criteria of #169): the HTML microdata preview
+and full public-API documentation pass (PR-C). Production Janeway
+compatibility is gated by Q3b (specification #292, round NPP-3) and is
+**not** claimed here.

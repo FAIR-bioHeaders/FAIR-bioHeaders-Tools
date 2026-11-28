@@ -1,0 +1,394 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""JATS verified-metadata projection for the adopted NPP/Janeway slice (PR-B).
+
+This module renders the one artifact the accepted crosswalk commits the tool to
+generate: the deterministic JATS table fragment for a verified FHR record, with
+its taxonomic keyword group, data-creation date, related-object and conditional
+supplementary-material links. It is PR-B of FAIR-bioHeaders-Tools#169 against
+the maintainer-accepted mapping slice (specification #249, profile_version
+``0.1.0-draft.2``, ``official: false``).
+
+What this is NOT, in the adopted slice's own words:
+
+* it is not a registered or deployed exporter - projections are offline
+  artifacts; publication, deposit and DOI registration stay repository and
+  publisher actions, and the Janeway plugin NEVER registers dataset DOIs
+  (maintainer decision 2026-11-26);
+* a successful projection is not JATS-schema validation and not production
+  publisher compatibility - Q3b remains open, and the fragment root comment
+  records tbd(Q3b) exactly as the accepted harness does;
+* projection outcome stays a SEPARATE layer from integrity, schema and
+  parent-link results (acceptance criterion 2); a table never certifies
+  biology, and manuscript authors, dataset creators, assembly authors and
+  metadata preparers keep distinct subjects - this module copies values only
+  where the accepted table says so, and the identity-conflict guards below
+  block rather than guess.
+
+Parity rule (#292, 2026-11-21): the verified-metadata table is
+surface-independent - journal-article and repository-preprint contexts over the
+same record and digest MUST render byte-identically, so generated and uploaded
+files stay indistinguishable downstream. The golden test in
+``tests/npp_jats_test.py`` pins this against the accepted fixture bytes.
+
+Behaviour mirrors the specification's reference harness ``scripts/
+npp_projection.py`` at the accepted commit; the vendored profile and fixture
+bytes are drift-guarded against ``bioheaders/npp_profile/provenance.json``.
+"""
+
+import json
+import re
+from importlib.resources import files
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import yaml
+
+
+def escape_attr(value):
+    """Attribute-context escaping: the harness's `escape` plus the quote.
+
+    Text nodes stay byte-identical to the accepted golden (bare `"` is legal
+    XML text); inside quoted attributes a bare quote would break well-formedness,
+    so producers must escape it. Superset of the harness behaviour: outputs are
+    identical whenever the value contains no quotes.
+    """
+    return escape(str(value), entities={'"': "&quot;"})
+
+
+UNIT_LABELS = (
+    {  # units asserted by the contract itself (FORMAT.md vitalStats definitions)
+        "totalBasePairs": "bp",
+        "L50": "bp",
+        "N50": "bp",
+        "L90": "bp",
+        "N90": "bp",
+        "scaffoldN50": "bp",
+        "scaffoldN90": "bp",
+        "scaffoldL50": "bp",
+        "scaffoldL90": "bp",
+        "gcContent": "% of A+C+G+T+U",
+    }
+)
+LINK_OK = re.compile(r"^(https|ftp)://[^\s<>\"'`]+$")  # R14 approximation (documented)
+
+_PROFILE_DIR = "npp_profile"
+
+
+class ProfileDriftError(RuntimeError):
+    """A vendored profile or fixture byte differs from the accepted commit."""
+
+
+def _resource(name):
+    return files("bioheaders").joinpath(_PROFILE_DIR, name)
+
+
+def load_profile(check_fixtures=False):
+    """Return (profile_dict, entry_paths) from the drift-guarded vendored crosswalk."""
+    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
+    raw = _resource("npp-fhr-publication.yml").read_bytes()
+    import hashlib
+
+    expected = prov["files"]["bioheaders/npp_profile/npp-fhr-publication.yml"]["sha256"]
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        raise ProfileDriftError(
+            f"vendored crosswalk differs from the accepted commit {prov['commit'][:9]}: "
+            f"expected {expected}, got {actual}"
+        )
+    profile = yaml.safe_load(raw.decode("utf-8"))
+    if (
+        profile.get("profile_version") != prov["profile_version"]
+        or profile.get("official") is not False
+        or profile.get("status") != "adopted"
+    ):
+        raise ProfileDriftError(
+            "vendored crosswalk status fields disagree with the recorded acceptance "
+            f"(version {prov['profile_version']}, official false, status adopted)"
+        )
+    paths = {entry["path"] for entry in profile.get("entries", [])}
+    return profile, paths
+
+
+def check_fixture_bytes(rel_path):
+    """Drift guard for vendored test fixtures: rel_path under tests/data/npp."""
+    import hashlib
+
+    prov = json.loads(_resource("provenance.json").read_text(encoding="utf-8"))
+    key = "tests/data/npp/" + rel_path
+    entry = prov["files"].get(key)
+    if entry is None:
+        raise ProfileDriftError(
+            f"fixture {rel_path} is not in the accepted provenance set"
+        )
+    data = Path("tests/data/npp") / rel_path
+    if (
+        not data.is_file()
+    ):  # tests run from the repo root; fall back to package-external copy
+        data = Path(__file__).resolve().parents[2] / "tests/data/npp" / rel_path
+    actual = hashlib.sha256(data.read_bytes()).hexdigest()
+    if actual != entry["sha256"]:
+        raise ProfileDriftError(
+            f"vendored fixture {rel_path} drifted from the accepted commit: "
+            f"expected {entry['sha256']}, got {actual}"
+        )
+    return data
+
+
+def flatten(value, prefix=""):
+    """Leaves as (crosswalk-path-without-indices, display path, value).
+
+    Ported byte-behaviour from the accepted harness so display paths and order
+    match the golden vectors exactly.
+    """
+    out = []
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            out.extend(flatten(sub, f"{prefix}.{key}" if prefix else key))
+    elif isinstance(value, list):
+        for index, sub in enumerate(value):
+            out.extend(flatten(sub, f"{prefix}[{index}]"))
+    else:
+        base = re.sub(r"\[\d+\]", "[]", prefix)
+        out.append((base, prefix, "" if value is None else str(value)))
+    return out
+
+
+def link_ok(value):
+    return bool(LINK_OK.match(value or ""))
+
+
+def default_binding_note(profile, source):
+    return (
+        "profile=" + profile["profile_version"] + "; source-schema="
+        f"{source['schema']}; schemaVersion={source['schemaVersion']}; "
+        "emitter=bioheaders.npp_jats (prototype offline projection; not a registered "
+        "or deployed exporter; JATS-schema and Q3b production-toolchain validation "
+        "remain separate gates)"
+    )
+
+
+def build_fragment(
+    source,
+    source_digest,
+    table_id="fh-metadata",
+    binding_note=None,
+    binding_comment=None,
+    profile=None,
+):
+    """Render the deterministic JATS table fragment for one FHR record.
+
+    ``source_digest`` is the SHA-512/256 of the associated file as verified by
+    the caller (never recomputed or guessed here). Rows follow the contract's
+    own property order; values are XML-escaped; every leaf must exist in the
+    accepted crosswalk or the render refuses (the mapping, not this code, is
+    the table's source of truth).
+    """
+    if profile is None:
+        profile, entry_paths = load_profile()
+    else:
+        entry_paths = {entry["path"] for entry in profile.get("entries", [])}
+    if binding_comment is None:
+        note = binding_note or default_binding_note(profile, source)
+        binding_comment = (
+            f"<!-- binding: {note}; associated-file-sha512-256={source_digest} -->"
+        )
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        binding_comment,
+        "<!-- jats-fragment: single synthetic root so the file parses as XML; the real "
+        "adapter inserts these elements into a pinned JATS 1.4 flow, toolchain slots "
+        "tbd(Q3b) -->",
+        '<jats-fragment xmlns:xlink="http://www.w3.org/1999/xlink">',
+        f'<table-wrap id="{escape_attr(table_id)}" specific-use="fa-bioheaders">',
+        "<label>FAIR-bioHeaders metadata (FHR)</label>",
+        "<caption><title>Verified FAIR-bioHeaders header of the associated data file</title></caption>",
+        "<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>",
+    ]
+    for base, display, value in flatten(source):
+        if base not in entry_paths:
+            raise ValueError(
+                f"projection refused: {display} (path {base}) is not in the accepted "
+                "mapping slice; this module renders no value the table did not review"
+            )
+        unit = UNIT_LABELS.get(display.rsplit(".", 1)[-1])
+        shown = f"{escape(value)} ({unit})" if unit and value else escape(value)
+        lines.append(f"<tr><th>{escape(display)}</th><td>{shown}</td></tr>")
+    lines += ["</tbody></table>", "</table-wrap>"]
+    taxon = source["taxon"]
+    lines += [
+        '<kwd-group kwd-group-type="taxonomic-classification">',
+        f"<kwd>{escape(taxon['name'])}</kwd>",
+    ]
+    if link_ok(taxon.get("uri", "")):
+        lines.append(f'<kwd specific-use="uri">{escape_attr(taxon["uri"])}</kwd>')
+    lines.append("</kwd-group>")
+    year, month, day = (source["dateCreated"].split("-") + ["", ""])[:3]
+    lines.append(
+        f'<date date-type="data-creation"><year>{year}</year>'
+        + (f"<month>{int(month):02d}</month>" if month else "")
+        + (f"<day>{int(day):02d}</day>" if day else "")
+        + "</date>"
+    )
+    accession = source.get("accessionID") or {}
+    lines.append(
+        f'<related-object object-type="dataset" document-id="{escape_attr(accession.get("name", source["genome"]))}"'
+        f' content-type="genome-assembly"><ext-link ext-link-type="uri"'
+        f' xlink:href="{escape_attr(accession.get("url", ""))}">{escape(accession.get("url", ""))}</ext-link>'
+        f" {escape(source['genome'])} version {escape(str(source['version']))}</related-object>"
+    )
+    if source.get("funding"):
+        lines.append(
+            f"<funding-group><funding-statement>{escape(source['funding'])}</funding-statement></funding-group>"
+        )
+    links = []
+    for key in ("documentation", "relatedLink", "assemblyProtocol"):
+        value = source.get(key)
+        for candidate in ([value] if isinstance(value, str) else (value or [])):
+            if link_ok(candidate):
+                links.append(candidate)
+    for item in source.get("assemblySoftware", []):
+        if isinstance(item, dict) and link_ok(item.get("uri", "")):
+            links.append(item["uri"])
+    for index, link in enumerate(links, 1):
+        lines.append(
+            f'<supplementary-material id="fh-link-{index}">'
+            f'<ext-link ext-link-type="uri" xlink:href="{escape_attr(link)}">{escape(link)}</ext-link>'
+            "</supplementary-material>"
+        )
+    lines.append("</jats-fragment>")
+    return "\n".join(lines) + "\n"
+
+
+def context_issues(context):
+    """Validate a publication context against the vendored context contract.
+
+    Built through the sanctioned ``schema_validator.draft_validator`` - stock
+    ``Draft202012Validator``/``FormatChecker`` references outside the allowlisted
+    modules are rejected by ``tests/schema_validator_routing_test.py``, and that
+    routing guard is exactly the discipline this slice inherits (one corrected
+    dialect, everywhere).
+    """
+    from . import schema_validator
+
+    schema = json.loads(
+        _resource("npp-fhr-publication.context.schema.json").read_text(encoding="utf-8")
+    )
+    validator = schema_validator.draft_validator(schema)
+    return [
+        f"CONTEXT_SCHEMA: {e.json_path}: {e.message}"
+        for e in validator.iter_errors(context)
+    ]
+
+
+def semantic_issues(source, context, source_digest, declared_digest=None):
+    """Identity and provenance guards ported from the accepted harness.
+
+    Values are NEVER moved between subjects to silence a guard: a conflict
+    blocks the projection and is reported verbatim.
+    """
+    issues = []
+    deposit = context.get("deposit", {})
+    article_doi = context.get("article", {}).get("doi")
+    if "agency" not in deposit:
+        issues.append(
+            "AGENCY_UNPINNED: no agency route in context; a DOI projection cannot be claimed"
+        )
+    dataset = deposit.get("datasetRecord") or {}
+    if dataset.get("doi") and dataset["doi"] == article_doi:
+        issues.append(
+            "IDENTITY_MIXUP: dataset record DOI equals the article DOI; identities must stay distinct"
+        )
+    for ident in source.get("identifier") or []:
+        bare = (
+            ident[4:]
+            if isinstance(ident, str) and ident.lower().startswith("doi:")
+            else ident
+        )
+        if article_doi and bare == article_doi:
+            issues.append(
+                "IDENTITY_MIXUP: article/preprint DOI appears in FHR resource identifier[]; "
+                "identities must stay distinct"
+            )
+    if (
+        deposit.get("surface") == "journal-article"
+        and source.get("scholarlyArticle")
+        and article_doi
+        and source["scholarlyArticle"] != article_doi
+    ):
+        issues.append(
+            f"ARTICLE_DOI_CONFLICT: FHR scholarlyArticle ({source['scholarlyArticle']}) "
+            f"disagrees with context article.doi ({article_doi})"
+        )
+    if declared_digest is not None and declared_digest != source_digest:
+        issues.append(
+            f"CHECKSUM_MISMATCH: header states {declared_digest}, verified bytes hash to {source_digest}"
+        )
+    return issues
+
+
+def project(
+    source,
+    context,
+    source_digest,
+    declared_digest=None,
+    table_id="fh-metadata",
+    binding_note=None,
+    binding_comment=None,
+):
+    """Return (fragment_or_None, issues). Non-empty issues block projection."""
+    issues = context_issues(context)
+    issues += semantic_issues(source, context, source_digest, declared_digest)
+    if issues:
+        return None, issues
+    try:
+        fragment = build_fragment(
+            source,
+            source_digest,
+            table_id=table_id,
+            binding_note=binding_note,
+            binding_comment=binding_comment,
+        )
+    except (ValueError, ProfileDriftError) as error:
+        return None, [f"PROJECTION_REFUSED: {error}"]
+    return fragment, []
+
+
+def project_file(
+    path,
+    context,
+    source_digest,
+    table_id="fh-metadata",
+    binding_note=None,
+    binding_comment=None,
+):
+    """Parse one FHR-family FASTA/GFA header, then project with identity guards.
+
+    The header is read through the same magic-aware scanner the verifiers use;
+    ``source_digest`` must come from the CALLER's verified report - this helper
+    never invents one - and the header's declared checksum is submitted as a
+    guard, not as the digest.
+    """
+    # function-level imports: keep the package import graph acyclic (see
+    # npp_report.build_report for the same convention)
+    from . import fhr as fhr_factory
+    from . import read_chunks
+    from .cli import SequenceScan, file_format, open_input
+
+    target = Path(path)
+    kind = file_format(str(target))
+    with open_input(str(target)) as stream:
+        scan = SequenceScan(read_chunks(stream), kind)
+    data = fhr_factory()
+    data._input_header_lines(scan.header, scan.prefix)
+    declared = data.__dict__.get("checksum")
+    return project(
+        dict(data.__dict__),
+        context,
+        source_digest,
+        declared_digest=declared,
+        table_id=table_id,
+        binding_note=binding_note,
+        binding_comment=binding_comment,
+    )

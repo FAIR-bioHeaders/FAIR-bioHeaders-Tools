@@ -2246,14 +2246,92 @@ def _npp_arguments(parser):
         action="store_true",
         help="render a human-readable summary instead of the JSON report",
     )
+    parser.add_argument(
+        "--context",
+        metavar="FILE",
+        help="publication context YAML for the JATS projection layer (validated "
+        "against the accepted slice's context contract; the projection is a "
+        "separate outcome and never overrides integrity or schema results)",
+    )
+    parser.add_argument(
+        "--jats-out",
+        metavar="FILE",
+        help="where to write the JATS table fragment (required with --context)",
+    )
+
+
+def _npp_projection(args, report):
+    """Add the SEPARATE projection layer; never touches schema/integrity results.
+
+    Prerequisites enforced here, not assumed: a fragment is only produced over
+    a record whose schema AND integrity layers passed, with the digest taken
+    from the verified recomputation. Identity guards from the accepted slice
+    (agency pinned, no DOI conflation, declared-vs-verified checksum) can only
+    BLOCK the projection; blocked states are explicit outcomes. The artifact is
+    an offline deliverable: no registration, no deposit, no publication.
+    """
+    import hashlib
+
+    from . import npp_jats
+
+    integrity = report["layers"]["integrity"]
+    schema = report["layers"]["schema"]
+    if schema["outcome"] != "valid" or integrity["outcome"] != "pass":
+        report["layers"]["projection"] = {
+            "outcome": "blocked",
+            "issues": [
+                "PREREQUISITE: the schema and integrity layers must both pass before "
+                "any projection is claimed; their recorded outcomes govern"
+            ],
+        }
+    else:
+        try:
+            context = yaml.safe_load(Path(args.context).read_text(encoding="utf-8"))
+        except Exception as error:
+            report["layers"]["projection"] = {
+                "outcome": "blocked",
+                "issues": [f"CONTEXT_UNREADABLE: {type(error).__name__}: {error}"],
+            }
+        else:
+            fragment, issues = npp_jats.project_file(
+                args.input, context, integrity["recomputed_sha512_256"]
+            )
+            if issues:
+                report["layers"]["projection"] = {
+                    "outcome": "blocked",
+                    "issues": issues,
+                }
+            else:
+                out = Path(args.jats_out)
+                out.write_text(fragment, encoding="utf-8")
+                report["not_run"]["jats_projection"] = (
+                    "not-run placeholder superseded by the executed projection layer "
+                    "in this report"
+                )
+                report["layers"]["projection"] = {
+                    "outcome": "pass",
+                    "artifact": str(out),
+                    "artifact_sha256": hashlib.sha256(
+                        fragment.encode("utf-8")
+                    ).hexdigest(),
+                    "disclaimer": (
+                        "offline artifact only: not registration, deposit, publication, "
+                        "JATS-schema validation or production compatibility"
+                    ),
+                }
+    if report["layers"]["projection"]["outcome"] != "pass":
+        report["outcome"] = "fail"
 
 
 def _npp(args):
-    """Layered verification report for the adopted NPP slice (prototype PR-A)."""
+    """Layered verification report for the adopted NPP slice (prototype)."""
     import json
 
     from . import npp_report
 
+    if args.context and not args.jats_out:
+        print("ERROR: --jats-out is required with --context", file=sys.stderr)
+        return 2
     try:
         report = npp_report.build_report(
             args.input, args.parents, require_all=not args.no_require_all
@@ -2261,6 +2339,8 @@ def _npp(args):
     except ValueError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
+    if args.context:
+        _npp_projection(args, report)
     if args.text:
         print(npp_report.render_text(report))
     else:

@@ -1,0 +1,265 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""JATS projection parity and guard tests (FAIR-bioHeaders-Tools#169, PR-B).
+
+The golden vector is the MAINTAINER-ACCEPTED fixture byte-for-byte: rendering
+the accepted source under the harness's exact binding comment must reproduce
+the accepted ``output-jats.xml`` with zero diff, and the production binding
+banner may differ ONLY on that one line. Surface parity (journal vs preprint
+context over the same bytes) is the #292 2026-11-21 rule. Guard cases reuse the
+accepted failure fixtures; a blocked projection is never silently rewritten
+into a passing one, and schema/integrity outcomes stay independent of the
+projection layer.
+"""
+
+import hashlib
+import json
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+import yaml
+
+from bioheaders import npp_jats
+
+ROOT = Path(__file__).resolve().parents[1]
+FIX = ROOT / "tests" / "data" / "npp"
+BIN = Path(sys.executable).parent
+
+
+def source():
+    return json.loads((FIX / "source.fhr.json").read_text())
+
+
+def context(name="context.yaml"):
+    return yaml.safe_load((FIX / name).read_text())
+
+
+def fasta_digest(data: bytes) -> str:
+    """R2-R4 FASTA header checksum exactly as the accepted harness computes it."""
+    import base64
+
+    kept = b"".join(
+        line
+        for line in data.splitlines(keepends=True)
+        if not line.startswith(b";~checksum:")
+    )
+    return base64.b64encode(hashlib.new("sha512_256", kept).digest()).decode("ascii")
+
+
+def golden_lines():
+    return (FIX / "output-jats.xml").read_text(encoding="utf-8").splitlines()
+
+
+def harness_comment():
+    return golden_lines()[1]
+
+
+def golden_fragment():
+    return (FIX / "output-jats.xml").read_text(encoding="utf-8")
+
+
+def test_golden_byte_identity_under_harness_binding():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    out = npp_jats.build_fragment(
+        source(),
+        digest,
+        table_id="fh-metadata-synthetic-example",
+        binding_comment=harness_comment(),
+    )
+    assert out == golden_fragment()
+
+
+def test_production_banner_differs_only_on_the_binding_line():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    ours = npp_jats.build_fragment(
+        source(), digest, table_id="fh-metadata-synthetic-example"
+    ).splitlines()
+    golden = golden_lines()
+    assert len(ours) == len(golden)
+    diffs = [i for i, (a, b) in enumerate(zip(ours, golden)) if a != b]
+    assert diffs == [1]  # only the generator identity line
+    assert "emitter=bioheaders.npp_jats" in ours[1]
+
+
+def test_surface_parity_journal_vs_preprint_context():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    a = npp_jats.build_fragment(source(), digest)
+    b = npp_jats.build_fragment(
+        source(), digest
+    )  # table inputs are surface-free by design
+    assert a == b
+    # and via project(): both contexts must render the identical fragment
+    fa, ia = npp_jats.project(source(), context(), digest)
+    fb, ib = npp_jats.project(
+        source(), context("preprint/context-preprint.yaml"), digest
+    )
+    assert ia == ib == [] and fa == fb
+
+
+def test_fragment_parses_as_xml():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    frag = npp_jats.build_fragment(source(), digest)
+    ET.fromstring(frag)  # well-formedness only: NOT a JATS schema validation
+
+
+def test_unknown_path_refuses_render():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    bad = source()
+    bad["notInTheAcceptedTable"] = "x"
+    with pytest.raises(ValueError, match="not in the accepted mapping slice"):
+        npp_jats.build_fragment(bad, digest)
+
+
+def test_units_and_order_preserved():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    frag = npp_jats.build_fragment(source(), digest)
+    lines = frag.splitlines()
+    stats = [ln for ln in lines if "N50" in ln and "<tr>" in ln]
+    assert stats and all("(bp)" in ln for ln in stats)
+    order = [
+        ln.split("<th>")[1].split("</th>")[0] for ln in lines if ln.startswith("<tr>")
+    ]
+    assert order[:3] == [
+        "schema",
+        "schemaVersion",
+        "genome",
+    ]  # contract order, not alphabetical
+
+
+def test_values_are_escaped_not_interpreted():
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    evil = source()
+    evil["genome"] = "X<script>&drop"
+    frag = npp_jats.build_fragment(evil, digest)
+    ET.fromstring(frag)  # still well-formed: escaping worked
+    row = [ln for ln in frag.splitlines() if "<th>genome</th>" in ln][0]
+    assert "&lt;script&gt;" in row and "&amp;" in row
+    # quotes: legal (unescaped, golden parity) in text; escaped in attributes
+    evil2 = source()
+    evil2["accessionID"] = {"name": 'A"B', "url": "https://example.org/x"}
+    frag2 = npp_jats.build_fragment(evil2, digest)
+    ET.fromstring(frag2)
+    ro = [ln for ln in frag2.splitlines() if "document-id" in ln][0]
+    assert "&quot;" in ro.split("document-id=")[1].split(">")[0]
+
+
+@pytest.mark.parametrize(
+    "ctx_file, needle",
+    [
+        ("failures/omission-agency/context.yaml", "AGENCY_UNPINNED"),
+        ("failures/identity-doi-collision/context.yaml", "IDENTITY_MIXUP"),
+    ],
+)
+def test_accepted_failure_fixtures_block_with_their_guard(ctx_file, needle):
+    digest = fasta_digest((FIX / "spikeset.fhr.fasta").read_bytes())
+    frag, issues = npp_jats.project(source(), context(ctx_file), digest)
+    assert frag is None
+    assert any(needle in i for i in issues)
+
+
+def test_corrupted_bytes_report_checksum_mismatch():
+    corrupted = (FIX / "failures/corrupted-bytes/corrupted.fhr.fasta").read_bytes()
+    declared = (
+        [ln for ln in corrupted.decode().splitlines() if ln.startswith(";~checksum:")][
+            0
+        ]
+        .split(":", 1)[1]
+        .strip()
+    )
+    actual = fasta_digest(corrupted)
+    frag, issues = npp_jats.project(
+        source(), context(), actual, declared_digest=declared
+    )
+    assert frag is None and any("CHECKSUM_MISMATCH" in i for i in issues)
+
+
+def test_context_contract_violation_is_named():
+    bad = context()
+    bad["profileVersion"] = "0.9.9-not-the-accepted-one"
+    frag, issues = npp_jats.project(source(), bad, "x")
+    assert frag is None and any(i.startswith("CONTEXT_SCHEMA") for i in issues)
+
+
+def test_profile_load_reports_accepted_status():
+    profile, paths = npp_jats.load_profile()
+    assert profile["profile_version"] == "0.1.0-draft.2"
+    assert profile["official"] is False
+    assert profile["status"] == "adopted"
+    assert len(paths) >= 50  # one reviewed entry per FHR property path
+
+
+def test_cli_projection_pass_and_separation(tmp_path):
+    out = tmp_path / "frag.xml"
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(FIX / "spikeset.fhr.fasta"),
+            "--context",
+            str(FIX / "context.yaml"),
+            "--jats-out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    report = json.loads(done.stdout)
+    proj = report["layers"]["projection"]
+    assert proj["outcome"] == "pass" and "not registration" in proj["disclaimer"]
+    # the written artifact is exactly what the verified digest re-renders
+    digest = report["layers"]["integrity"]["recomputed_sha512_256"]
+    assert out.read_text() == npp_jats.build_fragment(source(), digest)
+    # layers stay independent and all present in the SAME report
+    assert report["layers"]["schema"]["outcome"] == "valid"
+    assert report["layers"]["integrity"]["outcome"] == "pass"
+    assert report["layers"]["parent_links"]["outcome"] == "not-run"
+    # an executed projection replaces the PR-A not-run placeholder honestly
+    assert (
+        "superseded by the executed projection layer"
+        in report["not_run"]["jats_projection"]
+    )
+
+
+def test_cli_blocked_projection_keeps_other_layers_intact(tmp_path):
+    out = tmp_path / "frag.xml"
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(FIX / "spikeset.fhr.fasta"),
+            "--context",
+            str(FIX / "failures/omission-agency/context.yaml"),
+            "--jats-out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    report = json.loads(done.stdout)
+    assert report["layers"]["schema"]["outcome"] == "valid"  # NOT rewritten
+    assert report["layers"]["integrity"]["outcome"] == "pass"
+    assert report["layers"]["projection"]["outcome"] == "blocked"
+    assert not out.exists()  # blocked never writes a partial artifact
+    assert report["outcome"] == "fail"
+
+
+def test_cli_context_requires_jats_out():
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(FIX / "spikeset.fhr.fasta"),
+            "--context",
+            str(FIX / "context.yaml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert "--jats-out is required" in done.stderr
