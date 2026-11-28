@@ -57,3 +57,24 @@ def test_full_validation_table_offline():
 def test_notice_present():
     notice = (DATA / "NOTICE.md").read_text()
     assert "public domain" in notice.lower() and "jats.nlm.nih.gov" in notice
+
+
+def test_notice_quotations_are_literal_source_substrings():
+    """Machine-enforced verbatim fidelity (review #223 v4).
+
+    The exact source slices quoted in NOTICE.md must be substrings of BOTH
+    the stored source files and the notice - leading spaces, character
+    references and trailing spaces included. Any paraphrase, re-indentation,
+    or stripped trailing space fails this test.
+    """
+    notice = (DATA / "NOTICE.md").read_text(encoding="utf-8")
+
+    mathml = (DATA / "xsd" / "standard-modules" / "mathml2" / "mathml2.xsd").read_text()
+    copyright_start = mathml.index("  Copyright &#251; 2002")
+    copyright_block = mathml[copyright_start : mathml.index("\n  -->", copyright_start)]
+    assert copyright_block in notice
+
+    xlink_src = (DATA / "xsd" / "standard-modules" / "xlink.xsd").read_text()
+    header_start = xlink_src.index("<!-- METS XLink Schema")
+    header_block = xlink_src[header_start : xlink_src.index("<schema", header_start)].rstrip("\n")
+    assert header_block in notice
