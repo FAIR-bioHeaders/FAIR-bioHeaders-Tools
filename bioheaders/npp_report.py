@@ -338,4 +338,7 @@ def render_text(report):
         f"@ {report['profile']['accepted_commit'][:9]}",
         f"outcome: {report['outcome']}",
     ]
-    return "\n".join(selection.escape_controls(line) for line in fields)
+    return "\n".join(
+        selection.escape_controls(line.replace("\r", r"\r").replace("\n", r"\n"))
+        for line in fields
+    )

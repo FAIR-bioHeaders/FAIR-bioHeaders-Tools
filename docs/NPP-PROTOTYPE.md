@@ -77,5 +77,6 @@ The accepted `efa67d71` harness/golden incorrectly appends bp to the four
 L-statistics. Its vendored bytes and SHA-256 provenance remain unchanged;
 parity tests apply exactly those four label corrections before comparison.
 This is a documented renderer correction, not a new schema or profile adoption.
-A corrected owning-harness/golden revision must be reviewed upstream before
+[Specification #307](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/307)
+tracks the owning harness/golden correction. Its new revision must be reviewed before
 any deliberate repin; current output does not repeat the incorrect units.
