@@ -2423,6 +2423,17 @@ def _npp(args):
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     if getattr(args, "html_out", None):
+        if _output_is_input(
+            args.html_out,
+            [args.input, *args.parents]
+            + ([args.context] if args.context else [])
+            + ([args.jats_out] if args.jats_out else []),
+        ):
+            print(
+                "ERROR: --html-out must differ from all inputs and --jats-out",
+                file=sys.stderr,
+            )
+            return 2
         _npp_html_preview(args, report)
     if args.context:
         _npp_projection(args, report)
