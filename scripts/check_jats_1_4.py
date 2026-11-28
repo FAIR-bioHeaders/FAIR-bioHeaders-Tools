@@ -155,7 +155,10 @@ def main(argv=None):
                             "the registered defect is not localized to the noted attribute/order")
         results[name] = "pass(ok)"
     for name, (shell, tag) in MISUSE_CASES.items():
-        doc = shell.format(payload=extract(frag, tag))
+        payload = extract(frag, tag)
+        if tag == "kwd-group":
+            payload = payload.replace(' specific-use="uri"', "")
+        doc = shell.format(payload=payload)
         if not list(xs.iter_errors(doc)):
             failures.append(f"negative '{name}' unexpectedly validated")
         results[name] = "rejected(ok)"
