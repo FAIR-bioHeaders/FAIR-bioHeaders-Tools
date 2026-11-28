@@ -39,9 +39,11 @@ def test_schema_closure_manifest_hashes():
 def test_accepted_fragment_is_the_pinned_draft2_bytes():
     # the validation input is the ACCEPTED fixture bytes, defects included:
     # it must not have been quietly edited here
-    text = (DATA / "accepted-fragment.xml").read_text()
-    assert 'specific-use="uri"' in text  # defect #1 registered, not hidden
-    assert "<year>2026</year><month>11</month><day>25</day>" in text  # defect #2
+    provenance_path = ROOT / "bioheaders" / "npp_profile" / "provenance.json"
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    expected = provenance["files"]["tests/data/npp/output-jats.xml"]["sha256"]
+    actual = hashlib.sha256((DATA / "accepted-fragment.xml").read_bytes()).hexdigest()
+    assert actual == expected
 
 
 def test_full_validation_table_offline():
