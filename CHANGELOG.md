@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- NPP identity guards compare DOI case/prefix/resolver spellings using the
+  existing assembly-export resolver parser, without rewriting supplied values.
+  Equivalent article DOIs no longer bypass collision checks or create a false
+  scholarly-article conflict.
+
 - NPP review hardening: require full-string safe-link matches, preserve XML
   text/attribute whitespace through character references, and load context YAML
   through the toolkit’s bounded parser. Regression tests cover the earlier

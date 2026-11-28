@@ -569,3 +569,38 @@ def test_output_failure_preserves_previous_artifact_and_verification_layers(
     assert report["outcome"] == "fail"
     for layer, result in original_layers.items():
         assert report["layers"][layer] == result
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "10.5555/EXAMPLE.DATA-NOTE-1",
+        "DOI:10.5555/EXAMPLE.DATA-NOTE-1",
+        "https://doi.org/10.5555/EXAMPLE.DATA-NOTE-1",
+        "http://dx.doi.org/10.5555/example.data%2Dnote-1",
+    ],
+)
+def test_article_identity_guard_compares_equivalent_doi_spellings(spelling):
+    record = source()
+    record["identifier"] = [spelling]
+    fragment, issues = npp_jats.project(record, context(), record["checksum"])
+    assert fragment is None and any("IDENTITY_MIXUP" in issue for issue in issues)
+
+
+def test_dataset_article_doi_case_variant_is_still_an_identity_collision():
+    ctx = context()
+    ctx["deposit"]["datasetRecord"]["doi"] = ctx["article"]["doi"].upper()
+    fragment, issues = npp_jats.project(source(), ctx, source()["checksum"])
+    assert fragment is None and any("IDENTITY_MIXUP" in issue for issue in issues)
+
+
+def test_equivalent_scholarly_article_doi_is_not_a_conflict_or_rewritten():
+    record = source()
+    record["scholarlyArticle"] = record["scholarlyArticle"].upper()
+    fragment, issues = npp_jats.project(record, context(), record["checksum"])
+    assert issues == []
+    root = ET.fromstring(fragment)
+    rows = {
+        row.findtext("th"): row.findtext("td") for row in root.findall(".//tbody/tr")
+    }
+    assert rows["scholarlyArticle"] == record["scholarlyArticle"]

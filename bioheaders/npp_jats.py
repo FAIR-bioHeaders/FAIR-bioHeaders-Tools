@@ -167,6 +167,24 @@ def link_ok(value):
     return bool(LINK_OK.fullmatch(value or ""))
 
 
+def _doi_key(value):
+    """Compare DOI identity across existing resolver, prefix and case spellings.
+
+    This is comparison only; supplied identifiers are never rewritten in output.
+    Resolver parsing reuses the adopted assembly-export identity guard.
+    """
+    from .dcmi import _doi
+
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    resolved = _doi(value)
+    if resolved:
+        return resolved
+    bare = value[4:] if value.lower().startswith("doi:") else value
+    return bare.casefold() if re.fullmatch(r"10\.[0-9]+/\S+", bare) else None
+
+
 def default_binding_note(profile, source):
     return (
         "profile=" + profile["profile_version"] + "; source-schema="
@@ -323,22 +341,18 @@ def semantic_issues(source, context, source_digest, declared_digest=None):
     issues = []
     deposit = context.get("deposit", {})
     article_doi = context.get("article", {}).get("doi")
+    article_key = _doi_key(article_doi)
     if "agency" not in deposit:
         issues.append(
             "AGENCY_UNPINNED: no agency route in context; a DOI projection cannot be claimed"
         )
     dataset = deposit.get("datasetRecord") or {}
-    if dataset.get("doi") and dataset["doi"] == article_doi:
+    if article_key is not None and _doi_key(dataset.get("doi")) == article_key:
         issues.append(
             "IDENTITY_MIXUP: dataset record DOI equals the article DOI; identities must stay distinct"
         )
     for ident in source.get("identifier") or []:
-        bare = (
-            ident[4:]
-            if isinstance(ident, str) and ident.lower().startswith("doi:")
-            else ident
-        )
-        if article_doi and bare == article_doi:
+        if article_key is not None and _doi_key(ident) == article_key:
             issues.append(
                 "IDENTITY_MIXUP: article/preprint DOI appears in FHR resource identifier[]; "
                 "identities must stay distinct"
@@ -347,7 +361,7 @@ def semantic_issues(source, context, source_digest, declared_digest=None):
         deposit.get("surface") == "journal-article"
         and source.get("scholarlyArticle")
         and article_doi
-        and source["scholarlyArticle"] != article_doi
+        and _doi_key(source["scholarlyArticle"]) != article_key
     ):
         issues.append(
             f"ARTICLE_DOI_CONFLICT: FHR scholarlyArticle ({source['scholarlyArticle']}) "

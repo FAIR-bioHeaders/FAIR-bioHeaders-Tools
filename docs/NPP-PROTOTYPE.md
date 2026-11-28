@@ -86,3 +86,7 @@ aliases and duplicate keys. Active URLs must pass the complete link guard;
 rejected values remain plain table text. XML character references preserve
 carriage returns in text and whitespace in attributes rather than letting XML
 normalization silently change supplied values.
+
+DOI collision/conflict guards compare equivalent bare, `doi:` and DOI-resolver
+spellings case-insensitively, reusing the assembly-export resolver parser.
+This comparison never rewrites a supplied identifier in the output.
