@@ -67,6 +67,9 @@ PROFILE_DECISION = (
 PROFILE_CROSSWALK = "mappings/proposals/npp-fhr-publication.yml"
 
 NOT_RUN = "not-run"
+# hard bound on the child verifier's lifetime (review #222 HIGH): no report may
+# block behind a hung or tricked child; generous for multi-GB carriers
+VERIFY_LINKS_TIMEOUT_SECONDS = 300
 _CHUNK = 1 << 20
 
 # verify-links exit codes. 0 is pass ONLY when the in-process classifier also
@@ -237,20 +240,33 @@ def _classify_links(data, parent_paths):
         rows.append({"link": label, "state": state, "detail": detail})
     reference = data.__dict__.get("genomeReference")
     if reference:
-        status, detail, matched = genome_reference_result(
-            reference, reference_candidates
-        )
-        rows.append(
-            {
-                "link": "genomeReference",
-                "state": {
-                    "matched": "matched",
-                    "not matched": "not-matched",
-                    "not checked": "unchecked",
-                }.get(status, "not-classifiable"),
-                "detail": matched if matched else detail,
-            }
-        )
+        try:
+            status, detail, matched = genome_reference_result(
+                reference, reference_candidates
+            )
+        except Exception as error:  # malformed CANDIDATE metadata (review #222
+            # Medium): the comparator may choke on an integer accessionID etc.;
+            # record it structured and keep every other layer
+            rows.append(
+                {
+                    "link": "genomeReference",
+                    "state": "candidate-error",
+                    "detail": f"comparator failed on supplied candidates: "
+                    f"{type(error).__name__}: {str(error)[:160]}",
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "link": "genomeReference",
+                    "state": {
+                        "matched": "matched",
+                        "not matched": "not-matched",
+                        "not checked": "unchecked",
+                    }.get(status, "not-classifiable"),
+                    "detail": matched if matched else detail,
+                }
+            )
     if not rows:
         rows.append(
             {"link": "(none recorded)", "state": "no-recorded-parents", "detail": []}
@@ -457,7 +473,7 @@ def build_report(path, parents=(), require_all=True, kind=None):
         else:
             rows, candidates = _classify_links(data, parents)
             states = {row["state"] for row in rows}
-            if "not-classifiable" in states:
+            if states & {"not-classifiable", "candidate-error"}:
                 classified = "not-classifiable"
             elif "not-matched" in states:
                 classified = "mismatch"
@@ -501,6 +517,18 @@ def build_report(path, parents=(), require_all=True, kind=None):
                 }
                 report["layers"]["parent_links"] = layer
                 # fall through to closing checks with this layer set
+            elif not same_object_at_start:
+                # the live path already may not name the captured object: never
+                # hand it to a child that could block on a substituted FIFO or
+                # device (review #222 HIGH); stability fails regardless
+                report["layers"]["parent_links"] = {
+                    "outcome": "input-error",
+                    "links": rows,
+                    "require_all": require_all,
+                    "candidates": candidates,
+                    "child_skipped": "initial path/descriptor identity "
+                    "unprovable; live path not handed to any child",
+                }
             else:
                 env = dict(os.environ, PYTHONUTF8="1")
                 argv = [
@@ -520,8 +548,19 @@ def build_report(path, parents=(), require_all=True, kind=None):
                 if require_all:
                     argv.append("--require-all")
                 launch_error = None
+                child_timeout = False
                 try:
-                    done = subprocess.run(argv, capture_output=True, env=env)
+                    done = subprocess.run(
+                        argv,
+                        capture_output=True,
+                        env=env,
+                        timeout=VERIFY_LINKS_TIMEOUT_SECONDS,
+                    )
+                except subprocess.TimeoutExpired:
+                    # bounded run: a stuck child is a NAMED failure, the report
+                    # survives with its completed layers (review #222 HIGH)
+                    done = None
+                    child_timeout = True
                 except OSError as error:
                     done = None
                     launch_error = f"{type(error).__name__}: {error}"
@@ -548,7 +587,20 @@ def build_report(path, parents=(), require_all=True, kind=None):
                 exit_code = child["exit_code"]
                 exit_says_pass = exit_code == 0
                 ours_says_pass = classified in ("pass", "pass-with-unchecked")
-                if launch_error is not None:
+                if child_timeout:
+                    layer = {
+                        "outcome": "verifier-timeout",
+                        "links": rows,
+                        "require_all": require_all,
+                        "candidates": candidates,
+                        "verify_links_contract": {
+                            "exit_code": None,
+                            "stdout_lines": [],
+                            "stderr": None,
+                            "timeout_seconds": VERIFY_LINKS_TIMEOUT_SECONDS,
+                        },
+                    }
+                elif launch_error is not None:
                     layer["outcome"] = "launch-error"
                     child["launch_error"] = launch_error
                 elif exit_code == 1:

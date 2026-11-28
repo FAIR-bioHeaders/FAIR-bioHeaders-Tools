@@ -643,3 +643,93 @@ def test_unknown_pass_like_outcome_never_gets_exit_zero():
     assert npp_report.outcome_exit_code({"outcome": "pass-but-unverified"}) == 1
     for outcome in ("pass", "pass-unchecked-parents", "pass-with-unchecked-links"):
         assert npp_report.outcome_exit_code({"outcome": outcome}) == 0
+
+
+# --- review #222 second-round findings (gpt-6.2-sol at 900c541)
+
+
+def test_child_timeout_is_named_and_layers_retained(tmp_path, monkeypatch):
+    import subprocess as _sp
+
+    path = write_fhr(tmp_path)
+
+    def timeout(*a, **k):
+        raise _sp.TimeoutExpired("verify-links", 1)
+
+    monkeypatch.setattr(npp_report.subprocess, "run", timeout)
+    # a RECORDED link forces the child to be invoked (no-links runs skip it)
+    record = json.loads((ROOT / "examples/fhp/rich-microdata.fhp.json").read_text())
+    record["schema"] = "https://w3id.org/fair-bioheaders/fhp/v0.8.0"
+    record["derivedFrom"] = [
+        {
+            "headerType": "FHR",
+            "relationship": "translatedFrom",
+            "checksum": _header_checksum(path),
+        }
+    ]
+    kid = tmp_path / "k.fhp.fasta"
+    kid.write_bytes(combine(fhr(**record), b">NP_T\nMKT\n", "fasta"))
+    report = npp_report.build_report(kid, parents=[path])
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "verifier-timeout"
+    assert (
+        layer["verify_links_contract"]["timeout_seconds"]
+        == npp_report.VERIFY_LINKS_TIMEOUT_SECONDS
+    )
+    assert report["layers"]["schema"]["outcome"] == "valid"  # retained
+    assert report["layers"]["integrity"]["outcome"] == "pass"  # retained
+    assert report["outcome"] == "fail"
+    assert npp_report.outcome_exit_code(report) == 1
+
+
+def test_unprovable_initial_identity_never_hands_path_to_child(tmp_path, monkeypatch):
+    # review #222 HIGH: if the path already fails the descriptor-identity check,
+    # launching verify-links on the live path could block on a substituted FIFO
+    path = write_fhr(tmp_path)
+    decoy = tmp_path / "decoy.fhr.fasta"
+    decoy.write_bytes(path.read_bytes())
+    calls = []
+    real_run = npp_report.subprocess.run
+
+    def spy(*a, **k):
+        calls.append(a)
+        return real_run(*a, **k)
+
+    monkeypatch.setattr(npp_report.subprocess, "run", spy)
+    real_stat = npp_report.os.stat
+    import os as _os
+
+    def swapped_stat(target, *a, **k):
+        if str(target) == str(path):
+            return _os.stat(decoy)
+        return real_stat(target, *a, **k)
+
+    monkeypatch.setattr(npp_report.os, "stat", swapped_stat)
+    report = npp_report.build_report(path, parents=[decoy])
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "input-error"
+    assert "identity" in layer["child_skipped"]
+    assert not any("verify-links" in " ".join(map(str, c)) for c in calls)
+    assert report["outcome"] == "fail"
+
+
+def test_malformed_candidate_metadata_is_structured_not_fatal(tmp_path):
+    # review #222 Medium: comparator must not explode on integer accessionID in
+    # a CANDIDATE's metadata; the row becomes candidate-error and everything
+    # else survives
+    from bioheaders import fhr as fhr_factory
+
+    cand_rec = json.loads((ROOT / "examples/minimal.fhr.json").read_text())
+    cand_rec["accessionID"] = 5  # malformed by contract, parseable by yaml
+    cand = tmp_path / "cand.fhr.fasta"
+    cand.write_bytes(combine(fhr_factory(**cand_rec), b">chr9\nACGT\n", "fasta"))
+
+    d = fhr_factory()
+    d.__dict__["genomeReference"] = {
+        "accession": "GCF_000000001.1",
+        "seqcol_id": "x" * 22,
+    }
+    rows, cands = npp_report._classify_links(d, [cand])
+    assert cands[0]["usable"] is True, cands[0]
+    assert rows[-1]["link"] == "genomeReference"
+    assert rows[-1]["state"] == "candidate-error", rows
