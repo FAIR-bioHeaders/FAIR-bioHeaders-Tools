@@ -604,3 +604,27 @@ def test_equivalent_scholarly_article_doi_is_not_a_conflict_or_rewritten():
         row.findtext("th"): row.findtext("td") for row in root.findall(".//tbody/tr")
     }
     assert rows["scholarlyArticle"] == record["scholarlyArticle"]
+
+
+def test_unrecognized_schema_accepted_doi_keeps_exact_identity_guard():
+    record = source()
+    del record["scholarlyArticle"]
+    ctx = context()
+    ctx["article"]["doi"] = ctx["deposit"]["datasetRecord"]["doi"] = "10.5555/a b"
+    assert npp_jats.context_issues(ctx) == []  # this is admitted by the pinned contract
+    fragment, issues = npp_jats.project(record, ctx, record["checksum"])
+    assert fragment is None and any("IDENTITY_MIXUP" in issue for issue in issues)
+    del ctx["deposit"]["datasetRecord"]
+    record["identifier"] = [ctx["article"]["doi"]]
+    fragment, issues = npp_jats.project(record, ctx, record["checksum"])
+    assert fragment is None and any("IDENTITY_MIXUP" in issue for issue in issues)
+
+
+def test_distinct_unrecognized_doi_strings_are_not_equal_unknown_keys():
+    assert not npp_jats._same_doi("10.5555/a b", "10.5555/c d")
+    record = source()
+    ctx = context()
+    ctx["article"]["doi"] = "10.5555/a b"
+    record["scholarlyArticle"] = "10.5555/c d"
+    fragment, issues = npp_jats.project(record, ctx, record["checksum"])
+    assert fragment is None and any("ARTICLE_DOI_CONFLICT" in issue for issue in issues)

@@ -185,6 +185,16 @@ def _doi_key(value):
     return bare.casefold() if re.fullmatch(r"10\.[0-9]+/\S+", bare) else None
 
 
+def _same_doi(left, right):
+    # The context contract admits some spellings the recognizer cannot parse.
+    # Preserve the original exact-identity check for those; two unknown keys
+    # must neither bypass an exact collision nor turn distinct strings equal.
+    if isinstance(left, str) and left == right:
+        return True
+    key = _doi_key(left)
+    return key is not None and key == _doi_key(right)
+
+
 def default_binding_note(profile, source):
     return (
         "profile=" + profile["profile_version"] + "; source-schema="
@@ -341,18 +351,17 @@ def semantic_issues(source, context, source_digest, declared_digest=None):
     issues = []
     deposit = context.get("deposit", {})
     article_doi = context.get("article", {}).get("doi")
-    article_key = _doi_key(article_doi)
     if "agency" not in deposit:
         issues.append(
             "AGENCY_UNPINNED: no agency route in context; a DOI projection cannot be claimed"
         )
     dataset = deposit.get("datasetRecord") or {}
-    if article_key is not None and _doi_key(dataset.get("doi")) == article_key:
+    if _same_doi(dataset.get("doi"), article_doi):
         issues.append(
             "IDENTITY_MIXUP: dataset record DOI equals the article DOI; identities must stay distinct"
         )
     for ident in source.get("identifier") or []:
-        if article_key is not None and _doi_key(ident) == article_key:
+        if _same_doi(ident, article_doi):
             issues.append(
                 "IDENTITY_MIXUP: article/preprint DOI appears in FHR resource identifier[]; "
                 "identities must stay distinct"
@@ -361,7 +370,7 @@ def semantic_issues(source, context, source_digest, declared_digest=None):
         deposit.get("surface") == "journal-article"
         and source.get("scholarlyArticle")
         and article_doi
-        and _doi_key(source["scholarlyArticle"]) != article_key
+        and not _same_doi(source["scholarlyArticle"], article_doi)
     ):
         issues.append(
             f"ARTICLE_DOI_CONFLICT: FHR scholarlyArticle ({source['scholarlyArticle']}) "
