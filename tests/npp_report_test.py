@@ -416,3 +416,120 @@ def test_determinism_across_processes(tmp_path):
         outs[0] == outs[1]
         and json.loads(outs[0])["outcome"] == "pass-unchecked-parents"
     )
+
+
+def test_genome_reference_unchecked_is_explicit(tmp_path):
+    record = json.loads(
+        (ROOT / "examples/fhgff3/minimal-reference.microdata.fhgff3.json").read_text()
+    )
+    child = tmp_path / "annotation.gff3"
+    child.write_bytes(combine(fhr(**record), b"##gff-version 3\n", "gff3"))
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("not a genome")
+    for require_all, expected in [
+        (False, "pass-with-unchecked"),
+        (True, "mismatch-or-unchecked"),
+    ]:
+        report = npp_report.build_report(
+            child, parents=[unrelated], require_all=require_all
+        )
+        layer = report["layers"]["parent_links"]
+        assert layer["links"][0]["state"] == "unchecked"
+        assert layer["outcome"] == expected
+        assert report["outcome"] == (
+            "fail" if require_all else "pass-with-unchecked-links"
+        )
+
+
+def test_scan_uses_hashed_capture_during_in_place_aba(tmp_path, monkeypatch):
+    import bioheaders.cli as cli
+
+    path = write_fhr(tmp_path)
+    original_bytes = path.read_bytes()
+    other_record = json.loads((ROOT / "examples/example.fhr.json").read_text())
+    other = combine(fhr(**other_record), b">chr1\nTTTTTTTTTT\n", "fasta")
+    original_scan = cli.SequenceScan
+
+    def scan_while_source_is_other(chunks, kind):
+        path.write_bytes(other)
+        try:
+            return original_scan(chunks, kind)
+        finally:
+            path.write_bytes(original_bytes)
+
+    monkeypatch.setattr(cli, "SequenceScan", scan_while_source_is_other)
+    report = npp_report.build_report(path)
+    assert (
+        report["input"]["sha256_physical"] == hashlib.sha256(original_bytes).hexdigest()
+    )
+    assert report["layers"]["integrity"]["recomputed_sha512_256"] == _header_checksum(
+        path
+    )
+    assert report["input"]["stable_during_report"] is False
+    assert report["outcome"] == "fail"
+
+
+def test_initial_path_stat_failure_retains_capture(tmp_path, monkeypatch):
+    import os
+
+    path = write_fhr(tmp_path)
+    real_stat = os.stat
+
+    def missing_after_open(name, *args, **kwargs):
+        if str(name) == str(path) and isinstance(name, str):
+            raise FileNotFoundError("renamed after capture")
+        return real_stat(name, *args, **kwargs)
+
+    monkeypatch.setattr(npp_report.os, "stat", missing_after_open)
+    report = npp_report.build_report(path)
+    assert report["layers"]["schema"]["outcome"] == "valid"
+    assert report["layers"]["integrity"]["outcome"] == "pass"
+    assert report["input"]["capture"]["same_object_at_start"] is False
+    assert "FileNotFoundError" in report["input"]["capture"]["start_check_failed"]
+    assert report["outcome"] == "fail"
+
+
+def test_initial_identity_mismatch_fails_even_when_end_matches(tmp_path, monkeypatch):
+    import os
+
+    path = write_fhr(tmp_path)
+    other = tmp_path / "other.fasta"
+    other.write_bytes(path.read_bytes())
+    other_stat = other.stat()
+    real_stat = os.stat
+    changed = False
+
+    def initial_mismatch(name, *args, **kwargs):
+        nonlocal changed
+        if str(name) == str(path) and isinstance(name, str) and not changed:
+            changed = True
+            return other_stat
+        return real_stat(name, *args, **kwargs)
+
+    monkeypatch.setattr(npp_report.os, "stat", initial_mismatch)
+    report = npp_report.build_report(path)
+    assert report["input"]["capture"]["same_object_at_start"] is False
+    assert report["input"]["capture"]["same_object_at_end"] is True
+    assert report["outcome"] == "fail"
+
+
+def test_launch_failure_retains_layers_and_closing_checks(tmp_path, monkeypatch):
+    path = write_fhr(tmp_path)
+
+    def cannot_launch(*args, **kwargs):
+        path.write_bytes(path.read_bytes().replace(b"ACGTACGTAA", b"TTTTTTTTTT"))
+        raise OSError("process resources unavailable")
+
+    monkeypatch.setattr(npp_report.subprocess, "run", cannot_launch)
+    report = npp_report.build_report(path, parents=[path])
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "launch-error"
+    assert layer["verify_links_contract"]["exit_code"] is None
+    assert (
+        "process resources unavailable"
+        in layer["verify_links_contract"]["launch_error"]
+    )
+    assert report["layers"]["schema"]["outcome"] == "valid"
+    assert report["layers"]["integrity"]["outcome"] == "pass"
+    assert report["input"]["stable_during_report"] is False
+    assert report["outcome"] == "fail"

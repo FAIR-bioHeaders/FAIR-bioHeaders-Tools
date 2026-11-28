@@ -24,7 +24,22 @@ Layers are decided independently and reported separately:
 
 The report binds the input (`bytes`, `sha256`, header checksum), toolkit version,
 selected contract and bundled-schema digest, and the accepted profile pair.
-Builds are deterministic: same bytes, same report (no clocks, no network).
+The report hashes and scans the same private disk-backed physical-byte capture,
+using bounded memory. Initial and closing source identity, metadata and digest
+checks fail observed changes without discarding completed layers. Initial path
+stat failures and child launch failures remain explicit report evidence; launch
+failures have no fabricated exit code. Genome references are classified with the
+same SeqCol/accession comparator as verify-links, and tolerated unchecked links
+are named explicitly rather than rendered as plain passes.
+
+Capture is not an atomic filesystem snapshot: concurrent writes during copying
+can yield mixed bytes, though the digest and scan still bind the same capture.
+The separate parent verifier rereads source/candidate paths; a swap and revert
+inside those reads cannot be excluded on every filesystem. Use read-only
+snapshots for adversarial inputs. Reports expose this limitation in known_limits.
+
+Builds are deterministic for fixed bytes, paths, file metadata, candidates and
+environment (no clocks or network).
 
 **Exit codes:** `0` executed layers pass (recorded parents unchecked without
 candidates count as `pass-unchecked-parents`), `1` a layer failed or the input
