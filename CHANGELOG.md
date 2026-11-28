@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- NPP review hardening: require full-string safe-link matches, preserve XML
+  text/attribute whitespace through character references, and load context YAML
+  through the toolkit’s bounded parser. Regression tests cover the earlier
+  provenance, context, XML, link and output-failure review fixes.
+
 - NPP human reports include projection outcome, blocking issues and artifact
   scope with terminal escaping. Attempted projections no longer appear in
   `not_run`, whether they pass or are blocked (PR #221).

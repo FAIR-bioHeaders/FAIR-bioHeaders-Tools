@@ -80,3 +80,9 @@ This is a documented renderer correction, not a new schema or profile adoption.
 [Specification #307](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/307)
 tracks the owning harness/golden correction. Its new revision must be reviewed before
 any deliberate repin; current output does not repeat the incorrect units.
+
+Context YAML uses the toolkit's metadata byte, node and depth bounds and rejects
+aliases and duplicate keys. Active URLs must pass the complete link guard;
+rejected values remain plain table text. XML character references preserve
+carriage returns in text and whitespace in attributes rather than letting XML
+normalization silently change supplied values.

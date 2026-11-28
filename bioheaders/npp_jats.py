@@ -43,9 +43,14 @@ import re
 import tempfile
 from importlib.resources import files
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as xml_escape
 
 import yaml
+
+
+def escape(value):
+    """Preserve carriage returns that XML otherwise normalizes to line feeds."""
+    return xml_escape(value).replace("\r", "&#13;")
 
 
 def escape_attr(value):
@@ -56,7 +61,12 @@ def escape_attr(value):
     so producers must escape it. Superset of the harness behaviour: outputs are
     identical whenever the value contains no quotes.
     """
-    return escape(str(value), entities={'"': "&quot;"})
+    return (
+        xml_escape(str(value), entities={'"': "&quot;"})
+        .replace("\t", "&#9;")
+        .replace("\n", "&#10;")
+        .replace("\r", "&#13;")
+    )
 
 
 UNIT_LABELS = (
@@ -154,7 +164,7 @@ def flatten(value, prefix=""):
 
 
 def link_ok(value):
-    return bool(LINK_OK.match(value or ""))
+    return bool(LINK_OK.fullmatch(value or ""))
 
 
 def default_binding_note(profile, source):

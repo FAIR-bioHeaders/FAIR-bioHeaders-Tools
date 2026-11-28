@@ -2292,7 +2292,11 @@ def _npp_projection(args, report):
         }
     else:
         try:
-            context = yaml.safe_load(Path(args.context).read_text(encoding="utf-8"))
+            with Path(args.context).open("rb") as context_input:
+                context_bytes = context_input.read(MAX_METADATA_BYTES + 1)
+            if len(context_bytes) > MAX_METADATA_BYTES:
+                raise ValueError("publication context exceeds metadata size limit")
+            context = load_yaml(context_bytes.decode("utf-8"))
         except Exception as error:
             report["layers"]["projection"] = {
                 "outcome": "blocked",

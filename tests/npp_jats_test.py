@@ -428,3 +428,144 @@ def test_projection_text_escapes_untrusted_issues_and_artifact_paths():
     assert "projection: blocked" in rendered
     assert "\x1b" not in rendered
     assert "\nforged line" not in rendered
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r", "\t", " "])
+def test_whitespace_in_accession_is_text_only(ending):
+    record = source()
+    record["accessionID"]["url"] = "https://example.org/accession" + ending
+    fragment = npp_jats.build_fragment(record, record["checksum"])
+    root = ET.fromstring(fragment)
+    assert root.find("related-object/ext-link") is None
+    rows = {
+        row.findtext("th"): row.findtext("td") for row in root.findall(".//tbody/tr")
+    }
+    assert rows["accessionID.url"] == record["accessionID"]["url"]
+
+
+def test_xml_normalization_does_not_change_supplied_values():
+    record = source()
+    record["genome"] = "before\rafter"
+    record["accessionID"]["name"] = "name\twith\nline\rbreaks"
+    fragment = npp_jats.build_fragment(record, record["checksum"])
+    root = ET.fromstring(fragment)
+    rows = {
+        row.findtext("th"): row.findtext("td") for row in root.findall(".//tbody/tr")
+    }
+    assert rows["genome"] == record["genome"]
+    assert (
+        root.find("related-object").get("document-id") == record["accessionID"]["name"]
+    )
+
+
+def test_context_size_and_yaml_structure_are_bounded(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from bioheaders import cli, npp_report
+
+    ctx = tmp_path / "context.yaml"
+    ctx.write_bytes(b"x" * 65)
+    monkeypatch.setattr(cli, "MAX_METADATA_BYTES", 64)
+    report = npp_report.build_report(FIX / "spikeset.fhr.fasta")
+    cli._npp_projection(
+        Namespace(
+            input=str(FIX / "spikeset.fhr.fasta"),
+            context=str(ctx),
+            jats_out=str(tmp_path / "out.xml"),
+        ),
+        report,
+    )
+    assert report["layers"]["projection"]["outcome"] == "blocked"
+    assert "size limit" in report["layers"]["projection"]["issues"][0]
+    assert report["layers"]["integrity"]["outcome"] == "pass"
+    # Reuse the toolkit loader's node/depth, alias and duplicate-key controls.
+    ctx.write_text("article: &loop\n  authors: [*loop]\n")
+    report = npp_report.build_report(FIX / "spikeset.fhr.fasta")
+    cli._npp_projection(
+        Namespace(
+            input=str(FIX / "spikeset.fhr.fasta"),
+            context=str(ctx),
+            jats_out=str(tmp_path / "out.xml"),
+        ),
+        report,
+    )
+    assert "anchors and aliases" in report["layers"]["projection"]["issues"][0]
+    assert not (tmp_path / "out.xml").exists()
+
+
+@pytest.mark.parametrize("ctx", [None, {"article": None}, {"deposit": None}])
+def test_malformed_context_blocks_before_semantic_checks(ctx):
+    fragment, issues = npp_jats.project(source(), ctx, source()["checksum"])
+    assert fragment is None and issues
+    assert all(issue.startswith("CONTEXT_SCHEMA") for issue in issues)
+
+
+@pytest.mark.parametrize(
+    "scheme", ["javascript:alert(1)", "data:text/html,bad", "file:///etc/passwd"]
+)
+def test_unsafe_accession_urls_remain_text_without_active_links(scheme):
+    record = source()
+    record["accessionID"]["url"] = scheme
+    root = ET.fromstring(npp_jats.build_fragment(record, record["checksum"]))
+    assert root.find("related-object/ext-link") is None
+    assert any(row.findtext("td") == scheme for row in root.findall(".//tbody/tr"))
+
+
+def test_forbidden_xml_control_blocks_instead_of_rewriting_metadata():
+    record = source()
+    record["genome"] = "bad\x01name"
+    fragment, issues = npp_jats.project(record, context(), record["checksum"])
+    assert fragment is None and "not well-formed XML" in issues[0]
+
+
+def test_uri_only_taxon_is_projected_without_an_invented_name():
+    record = source()
+    del record["taxon"]["name"]
+    root = ET.fromstring(npp_jats.build_fragment(record, record["checksum"]))
+    keywords = root.findall("kwd-group/kwd")
+    assert len(keywords) == 1 and keywords[0].text == record["taxon"]["uri"]
+
+
+def test_context_schema_drift_blocks(monkeypatch, tmp_path):
+    schema = tmp_path / "schema.json"
+    schema.write_text('{"type": "object"}')
+    resource = npp_jats._resource
+    monkeypatch.setattr(
+        npp_jats,
+        "_resource",
+        lambda name: schema if name.endswith("schema.json") else resource(name),
+    )
+    fragment, issues = npp_jats.project(source(), context(), source()["checksum"])
+    assert fragment is None and issues[0].startswith("PROFILE_DRIFT")
+
+
+def test_output_failure_preserves_previous_artifact_and_verification_layers(
+    tmp_path, monkeypatch
+):
+    from argparse import Namespace
+
+    from bioheaders import cli, npp_report
+
+    out = tmp_path / "artifact.xml"
+    out.write_text("prior artifact")
+    report = npp_report.build_report(FIX / "spikeset.fhr.fasta")
+    original_layers = json.loads(json.dumps(report["layers"]))
+
+    def fail_write(*args, **kwargs):
+        raise OSError("simulated disk error")
+
+    monkeypatch.setattr(cli, "write_output", fail_write)
+    cli._npp_projection(
+        Namespace(
+            input=str(FIX / "spikeset.fhr.fasta"),
+            context=str(FIX / "context.yaml"),
+            jats_out=str(out),
+        ),
+        report,
+    )
+    assert out.read_text() == "prior artifact"
+    assert report["layers"]["projection"]["outcome"] == "blocked"
+    assert "OUTPUT_UNWRITABLE" in report["layers"]["projection"]["issues"][0]
+    assert report["outcome"] == "fail"
+    for layer, result in original_layers.items():
+        assert report["layers"][layer] == result
