@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- NPP human reports include projection outcome, blocking issues and artifact
+  scope with terminal escaping. Attempted projections no longer appear in
+  `not_run`, whether they pass or are blocked (PR #221).
+
 - NPP projection now refuses unstable reports and changed input revisions; a
   disk-spooled physical snapshot is hash/size-bound to the report and rescanned
   for its logical checksum before rendering the captured header (PR #221).

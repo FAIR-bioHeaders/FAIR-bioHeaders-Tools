@@ -39,7 +39,9 @@ $ bioheaders npp book.fhr.fasta --context publication.yaml --jats-out table.xml
 `--context` adds a FOURTH, fully separate layer, `projection`, to the report:
 `pass` (artifact written, artifact sha256 recorded), `blocked` (issues listed,
 no partial artifact), or absent when no context is given (the PR-A `not_run`
-placeholder remains). Prerequisites are enforced, never assumed: the schema AND
+placeholder remains). Attempted projections are removed from `not_run` even
+when blocked, and `--text` shows their outcome, issues and artifact scope with
+terminal control characters escaped. Prerequisites are enforced, never assumed: the schema AND
 integrity layers must pass, the input must have remained stable during the report,
 and a bounded-memory physical snapshot must match the report’s SHA-256 and size.
 The snapshot is scanned again to match its logical checksum, so the projected

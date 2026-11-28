@@ -2274,6 +2274,8 @@ def _npp_projection(args, report):
 
     from . import npp_jats
 
+    # An attempted projection is an executed layer, including when blocked.
+    report["not_run"].pop("jats_projection", None)
     integrity = report["layers"]["integrity"]
     schema = report["layers"]["schema"]
     if (
@@ -2328,10 +2330,6 @@ def _npp_projection(args, report):
                     }
                     report["outcome"] = "fail"
                     return
-                report["not_run"]["jats_projection"] = (
-                    "not-run placeholder superseded by the executed projection layer "
-                    "in this report"
-                )
                 report["layers"]["projection"] = {
                     "outcome": "pass",
                     "artifact": str(out),

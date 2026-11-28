@@ -242,10 +242,7 @@ def test_cli_projection_pass_and_separation(tmp_path):
     assert report["layers"]["integrity"]["outcome"] == "pass"
     assert report["layers"]["parent_links"]["outcome"] == "not-run"
     # an executed projection replaces the PR-A not-run placeholder honestly
-    assert (
-        "superseded by the executed projection layer"
-        in report["not_run"]["jats_projection"]
-    )
+    assert "jats_projection" not in report["not_run"]
 
 
 def test_cli_blocked_projection_keeps_other_layers_intact(tmp_path):
@@ -268,6 +265,7 @@ def test_cli_blocked_projection_keeps_other_layers_intact(tmp_path):
     assert report["layers"]["schema"]["outcome"] == "valid"  # NOT rewritten
     assert report["layers"]["integrity"]["outcome"] == "pass"
     assert report["layers"]["projection"]["outcome"] == "blocked"
+    assert "jats_projection" not in report["not_run"]
     assert not out.exists()  # blocked never writes a partial artifact
     assert report["outcome"] == "fail"
 
@@ -383,3 +381,50 @@ def test_projection_scans_the_captured_revision_even_if_original_path_changes(
 def test_projection_removed_input_is_a_blocked_outcome(tmp_path):
     fragment, issues = npp_jats.project_file(tmp_path / "gone.fasta", context(), "old")
     assert fragment is None and issues[0].startswith("INPUT_UNREADABLE")
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_cli_text_reports_projection_outcome_and_issues(tmp_path, blocked):
+    out = tmp_path / "frag.xml"
+    ctx = "failures/omission-agency/context.yaml" if blocked else "context.yaml"
+    done = subprocess.run(
+        [
+            str(BIN / "bioheaders"),
+            "npp",
+            str(FIX / "spikeset.fhr.fasta"),
+            "--context",
+            str(FIX / ctx),
+            "--jats-out",
+            str(out),
+            "--text",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == int(blocked), done.stderr
+    assert "schema: valid" in done.stdout and "integrity: pass" in done.stdout
+    assert f"projection: {'blocked' if blocked else 'pass'}" in done.stdout
+    not_run = next(
+        line for line in done.stdout.splitlines() if line.startswith("not run:")
+    )
+    assert "jats_projection" not in not_run
+    if blocked:
+        assert "projection issue: AGENCY_UNPINNED" in done.stdout
+    else:
+        assert f"projection artifact: {out}" in done.stdout
+
+
+def test_projection_text_escapes_untrusted_issues_and_artifact_paths():
+    from bioheaders import npp_report
+
+    report = npp_report.build_report(FIX / "spikeset.fhr.fasta")
+    report["not_run"].pop("jats_projection")
+    report["layers"]["projection"] = {
+        "outcome": "blocked",
+        "issues": ["bad\x1b[2Jcontext\nforged line"],
+        "artifact": "bad\x1b[2Joutput.xml",
+    }
+    rendered = npp_report.render_text(report)
+    assert "projection: blocked" in rendered
+    assert "\x1b" not in rendered
+    assert "\nforged line" not in rendered
