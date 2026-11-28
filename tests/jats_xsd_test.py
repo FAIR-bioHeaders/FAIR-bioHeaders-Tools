@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Offline JATS 1.4 Archiving validation of the accepted NPP fragment (spec #308).
 
-Reproduces scripts/check_jats_1_4.py end-to-end: vendored public-domain XSD
+Reproduces scripts/check_jats_1_4.py end-to-end: vendored XSD closure (see NOTICE.md for per-group provenance)
 closure (manifest-hashed), wrapped-context positives, registered accepted-golden
 defects (kwd/@specific-use and <date> child order - both corrected in
 specification PR #309, to be re-pinned + flipped in a follow-up here), misuse
