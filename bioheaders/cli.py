@@ -2332,6 +2332,11 @@ def _npp(args):
     if args.context and not args.jats_out:
         print("ERROR: --jats-out is required with --context", file=sys.stderr)
         return 2
+    if args.context and _output_is_input(
+        args.jats_out, [args.input, args.context, *args.parents]
+    ):
+        print("ERROR: --jats-out must differ from all input files", file=sys.stderr)
+        return 2
     try:
         report = npp_report.build_report(
             args.input, args.parents, require_all=not args.no_require_all
