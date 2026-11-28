@@ -594,7 +594,9 @@ def test_fifo_candidate_cannot_hang_the_report(tmp_path):
     start = time.monotonic()
     done = subprocess.run(
         [str(BIN / "bioheaders"), "npp", str(path), "--parent", str(fifo)],
-        capture_output=True, text=True, timeout=20,
+        capture_output=True,
+        text=True,
+        timeout=20,
     )
     elapsed = time.monotonic() - start
     assert elapsed < 15, f"report blocked for {elapsed:.1f}s"
