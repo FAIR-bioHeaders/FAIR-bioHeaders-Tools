@@ -111,25 +111,83 @@ _MARKERS = (b"{{MATHML_COPYRIGHT}}", b"{{MATHML_AUTHOR}}", b"{{XLINK_HEADER}}")
 
 
 def check_template(template: bytes) -> None:
-    """Structural rules the template must satisfy (v9, review #223).
+    """Structural rules for the committed template (v10, review #223).
 
-    Fences are rejected in ANY Markdown form - three or more backticks or
-    tildes, tagged or untagged, however opened - because the derived notice
-    must contain exactly the three quotation fences that build_notice()
-    inserts and nothing else.
+    Byte equality alone cannot catch a template whose DERIVED notice renders
+    wrongly (the reviewer's v9 block: comment-wrapped or indented marker
+    slots produce a notice whose quotations Markdown will not show as code
+    blocks - and helper and test still agreed on the malformed bytes).
+    So the slots are constrained to forms that cannot be hidden or
+    re-rendered: whole unindented lines, no HTML comment syntax anywhere,
+    no fence markers, no code-block indentation, valid text.
     """
+    template.decode("utf-8")  # invalid UTF-8 raises
+    assert b"\x00" not in template, "NUL byte in template"
     for marker in _MARKERS:
         assert (
             template.count(marker) == 1
         ), f"template needs exactly one {marker!r} slot"
+        assert b"\n" + marker + b"\n" in template, (
+            f"{marker!r} must occupy its OWN line with no leading or trailing "
+            "text (indented, escaped or wrapped slots can be hidden from "
+            "Markdown renderers while staying byte-visible)"
+        )
     assert re.findall(rb"\{\{[A-Z_]+\}\}", template) == list(
         _MARKERS
     ), "unexpected/renamed markers"
     for pat in _FENCE_MARKERS:
         assert pat not in template, (
-            f"fence-like sequence {pat!r} found in template - the derived notice "
-            "may contain ONLY the three generated quotation fences"
+            f"fence-like sequence {pat!r} found in template - the derived "
+            "notice may contain ONLY the three generated quotation fences"
         )
+    assert (
+        b"<!--" not in template and b"-->" not in template
+    ), "HTML comment syntax could hide a slot or a generated quotation"
+    for line in template.split(b"\n"):
+        assert not line.startswith(
+            (b"    ", b"\t")
+        ), "template line indented 4+ spaces/tab - renders as a code block"
+
+
+def check_rendered_notice(notice: bytes) -> None:
+    """The built notice must show EXACTLY three visible top-level code
+    blocks holding the expected slices, with no other markup that could
+    alter what a renderer displays (review #223 v9 prescription)."""
+    notice.decode("utf-8")
+    assert b"\x00" not in notice
+    openers = list(re.finditer(rb"^```text\n", notice, re.M))
+    assert (
+        len(openers) == 3
+    ), f"expected 3 visible fences at column 0, got {len(openers)}"
+    bodies = []
+    consumed = bytearray()
+    prev_end = 0
+    for op in openers:
+        close = re.compile(rb"^```$", re.M).search(notice, op.end())
+        assert close, "unclosed generated fence"
+        bodies.append(notice[op.end() : close.start()])
+        consumed += notice[prev_end : close.end() + 1]
+        prev_end = close.end() + 1
+    consumed += notice[prev_end:]
+    expected = {s + b"\n" for s in _slices()}
+    assert set(bodies) == expected, "rendered fence bodies differ from source slices"
+    outside = bytes(consumed)
+    for pat in (b"<!--", b"-->"):
+        assert (
+            pat not in outside
+        ), "comment syntax outside generated blocks could hide content"
+    for line in outside.split(b"\n"):
+        assert not line.startswith(
+            (b"    ", b"\t")
+        ), "indentation outside generated blocks renders an extra code block"
+
+
+def _assert_template_rejects(template: bytes, name: str) -> None:
+    try:
+        check_template(template)
+    except (AssertionError, UnicodeDecodeError, ValueError):
+        return
+    raise AssertionError(f"template check accepted {name}")
 
 
 def test_template_satisfies_structural_rules():
@@ -140,21 +198,70 @@ def test_template_check_rejects_all_fence_forms():
     """Each bypass the reviewer demonstrated, plus the classes around them."""
     template = (DATA / "NOTICE.template.md").read_bytes()
     cases = {
-        "untagged backtick fence": b"\n```\nhidden quote\n```\n",
-        "xml-tagged fence": b"\n```xml\n<frag/>\n```\n",
-        "text-tagged fence": b"\n```text\nquotation\n```\n",
-        "tilde fence": b"\n~~~\nhidden\n~~~\n",
-        "tilde tagged": b"\n~~~text\nhidden\n~~~\n",
-        "longer fence run": b"\n````\nhidden\n````\n",
-        "inline-ish opener at line end": b"\nprose ```\n",
+        "untagged backtick fence": template + b"\n```\nhidden quote\n```\n",
+        "xml-tagged fence": template + b"\n```xml\n<frag/>\n```\n",
+        "text-tagged fence": template + b"\n```text\nquotation\n```\n",
+        "tilde fence": template + b"\n~~~\nhidden\n~~~\n",
+        "tilde tagged": template + b"\n~~~text\nhidden\n~~~\n",
+        "longer fence run": template + b"\n````\nhidden\n````\n",
+        "inline-ish opener at line end": template + b"\nprose ```\n",
     }
-    for name, insertion in cases.items():
-        mutated = template + insertion
+    for name, mutated in cases.items():
+        _assert_template_rejects(mutated, name)
+
+
+def test_slot_rendering_attacks_rejected():
+    """The v9 block: attacks that hid or misrendered a slot while every
+    byte-level check still agreed."""
+    template = (DATA / "NOTICE.template.md").read_bytes()
+    marker = b"{{MATHML_COPYRIGHT}}"
+    assert b"\n" + marker + b"\n" in template  # premise: clean in the shipped file
+    cases = {
+        "slot wrapped in HTML comment": template.replace(
+            b"\n" + marker + b"\n", b"\n<!--\n" + marker + b"\n-->\n", 1
+        ),
+        "slot indented 4 spaces": template.replace(
+            b"\n" + marker + b"\n", b"\n    " + marker + b"\n", 1
+        ),
+        "slot indented by tab": template.replace(
+            b"\n" + marker + b"\n", b"\n\t" + marker + b"\n", 1
+        ),
+        "slot backslash-escaped": template.replace(
+            b"\n" + marker + b"\n", b"\n\\" + marker + b"\n", 1
+        ),
+        "slot with trailing prose on its line": template.replace(
+            b"\n" + marker + b"\n", b"\n" + marker + b" (hidden?)\n", 1
+        ),
+        "extra indented code block in prose": template + b"\n    four-space block\n",
+        "NUL byte appended": template + b"\x00\n",
+        "invalid UTF-8 appended": template + b"\xff\n",
+    }
+    for name, mutated in cases.items():
+        _assert_template_rejects(mutated, name)
+
+
+def test_rendered_notice_gate_rejects_hidden_blocks():
+    """Defense in depth: even if a malformed block reached the output, the
+    rendered-notice gate must reject it."""
+    built = build_notice()
+    op = re.search(rb"^```text\n", built, re.M)
+    close = re.compile(rb"^```$", re.M).search(built, op.end())
+    block = built[op.start() : close.end() + 1]
+    cases = {
+        "one block commented out": built.replace(
+            block, b"<!--\n" + block + b"-->\n", 1
+        ),
+        "one block indented": built.replace(
+            block, b"    " + block.replace(b"\n", b"\n    ") + b" ", 1
+        ),
+        "extra prose fence after blocks": built + b"\n    indented extra block\n",
+    }
+    for name, mutated in cases.items():
         try:
-            check_template(mutated)
-        except AssertionError:
+            check_rendered_notice(mutated)
+        except (AssertionError, UnicodeDecodeError):
             continue
-        raise AssertionError(f"template check accepted {name}")
+        raise AssertionError(f"rendered-notice gate accepted {name}")
 
 
 def test_notice_is_the_regenerated_artifact():
