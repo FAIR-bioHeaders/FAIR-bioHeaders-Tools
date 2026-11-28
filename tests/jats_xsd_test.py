@@ -13,8 +13,10 @@ validity, not validity against other JATS packages or versions, and not
 production venue/Janeway compatibility (Q3b).
 """
 
+import base64
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -59,111 +61,136 @@ def test_notice_present():
     assert "public domain" in notice.lower() and "jats.nlm.nih.gov" in notice
 
 
-_QUOTED_SOURCES = (
-    "xsd/standard-modules/mathml2/mathml2.xsd",
-    "xsd/standard-modules/mathml2/common/common-attribs.xsd",
-    "xsd/standard-modules/xlink.xsd",
-    "xsd/standard-modules/xml.xsd",
-    "xsd/JATS-archivearticle1-4.xsd",
-    "xsd/JATS-archivearticle1-4-elements.xsd",
-    "xsd/standard-modules/module-ali.xsd",
+# --- NOTICE fidelity: whole-file regeneration equality (v7, review #223) ---
+#
+# The v6 fence-scanning guard was bypassable in ways the reviewer proved
+# (misattribution swaps, alternate fence syntaxes, HTML-comment hiding).
+# Enforcement is therefore inverted: the notice is a GENERATED artifact -
+# static template (below, base64) plus quotation slices cut live from the
+# vendored source bytes - and the test asserts the stored NOTICE.md equals
+# the regenerated file EXACTLY. Every bypass class dies at once: any edit,
+# move, swap, fence-syntax change, or hidden insertion breaks byte equality.
+# To intentionally revise the notice: edit prose, then regenerate the
+# template constant via scripts/gen_notice.py and re-run this test.
+
+_TEMPLATE = base64.b64decode(
+    """IyBQcm92ZW5hbmNlIGFuZCBsaWNlbnNlIG5vdGljZSDigJQgdmVuZG9yZWQgSkFUUyB2YWxpZGF0aW9uIHNjaGVtYXMKClJl
+    Y29yZGVkIDIwMjYtMTEtMjggYnkgZGlyZWN0IGluc3BlY3Rpb24gb2YgdGhlIHZlbmRvcmVkIGZpbGVzJyBvd24gaGVhZGVy
+    cwoocmV0cmlldmVkIGZyb20gaHR0cHM6Ly9qYXRzLm5sbS5uaWguZ292L2FyY2hpdmluZy8xLjQveHNkLyBhbmQgbGlzdGVk
+    IGluCmBzY2hlbWEtbWFuaWZlc3QuanNvbmApLiBUaGlzIG5vdGljZSByZXBvcnRzIHdoYXQgZWFjaCBmaWxlIGFuZCBpdHMK
+    ZGlzdHJpYnV0aW5nIHNvdXJjZSBhY3R1YWxseSBzYXkuIEl0IG1ha2VzIG5vIGluZGVwZW5kZW50IGxlZ2FsCmRldGVybWlu
+    YXRpb247IHZlcmlmeSBjdXJyZW50IHRlcm1zIHdpdGggdGhlIG1haW50YWluaW5nIGJvZHkgYmVmb3JlIGFueQpyZWRpc3Ry
+    aWJ1dGlvbiBiZXlvbmQgdGhpcyByZXBvc2l0b3J5J3Mgb2ZmbGluZS12YWxpZGF0aW9uIHVzZS4gTm8gZmlsZQpieXRlcyBh
+    cmUgbW9kaWZpZWQuCgojIyBHcm91cCAxIOKAlCBOTE0gSkFUUyBwYWNrYWdlIGZpbGVzCmBKQVRTLWFyY2hpdmVhcnRpY2xl
+    MS00LnhzZGAsIGBKQVRTLWFyY2hpdmVhcnRpY2xlMS00LWVsZW1lbnRzLnhzZGAsCmBzdGFuZGFyZC1tb2R1bGVzL21vZHVs
+    ZS1hbGkueHNkYCAodGhlIEFMSS0xLjAxLWRlcml2ZWQgbW9kdWxlIGFzIHB1Ymxpc2hlZAppbnNpZGUgdGhlIEpBVFMgMS40
+    IHBhY2thZ2U7IGl0cyBvd24gaGVhZGVyIGRvY3VtZW50cyB0aGUgTklTTyBBTEkgbGluZWFnZSkuClRoZXNlIGNhcnJ5IG5v
+    IGluLWZpbGUgY29weXJpZ2h0IG9yIGxpY2Vuc2UgYmxvY2suIFRoZXkgYXJlIGRpc3RyaWJ1dGVkIGJ5CnRoZSBOYXRpb25h
+    bCBMaWJyYXJ5IG9mIE1lZGljaW5lIHdpdGhpbiB0aGUgSkFUUyAxLjQgcGFja2FnZSwgYW5kIE5MTSdzIHNpdGUKcG9saWN5
+    IChodHRwczovL3d3dy5uY2JpLm5sbS5uaWguZ292L2hvbWUvYWJvdXQvcG9saWNpZXMvLCB0ZXh0IGFzIHB1Ymxpc2hlZApB
+    cHJpbCAyMDIyKSBzdGF0ZXM6Cgo+IEluZm9ybWF0aW9uIHRoYXQgaXMgY3JlYXRlZCBieSBvciBmb3IgdGhlIFVTIGdvdmVy
+    bm1lbnQgb24gdGhpcyBzaXRlIGlzCj4gd2l0aGluIHRoZSBwdWJsaWMgZG9tYWluLiBQdWJsaWMgZG9tYWluIGluZm9ybWF0
+    aW9uIG9uIHRoZSBOYXRpb25hbCBMaWJyYXJ5Cj4gb2YgTWVkaWNpbmUgKE5MTSkgV2ViIHBhZ2VzIG1heSBiZSBmcmVlbHkg
+    ZGlzdHJpYnV0ZWQgYW5kIGNvcGllZC4gSG93ZXZlciwKPiBpdCBpcyByZXF1ZXN0ZWQgdGhhdCBpbiBhbnkgc3Vic2VxdWVu
+    dCB1c2Ugb2YgdGhpcyB3b3JrLCBOTE0gYmUgZ2l2ZW4KPiBhcHByb3ByaWF0ZSBhY2tub3dsZWRnbWVudC4KClRoaXMgbm90
+    aWNlIHF1b3RlcyB0aGF0IHBvbGljeSBhbmQgcHJvdmlkZXMgdGhlIHJlcXVlc3RlZCBhY2tub3dsZWRnbWVudC4KV2hldGhl
+    ciB0aGF0IGdlbmVyYWwgcG9saWN5IHBsYWNlcyB0aGVzZSBzcGVjaWZpYyBzY2hlbWEgZmlsZXMgaW4gdGhlIHB1YmxpYwpk
+    b21haW4gaXMgbm90IGRldGVybWluZWQgaGVyZTsgdGhleSBhcmUgdmVuZG9yZWQgYXMgcHVibGlzaGVkIGJ5IE5MTSBmb3IK
+    b2ZmbGluZSB2YWxpZGF0aW9uLgoKIyMgR3JvdXAgMiDigJQgTWF0aE1MIGNsb3N1cmUgKGBzdGFuZGFyZC1tb2R1bGVzL21h
+    dGhtbDIvKipgLCAzMCBmaWxlcykKRWFjaCBmaWxlJ3MgZG9jdW1lbnRhdGlvbiBibG9jayBjb250YWlucyB0aGUgZm9sbG93
+    aW5nIHRleHQsIHJlcHJvZHVjZWQKYmV0d2VlbiB0aGUgZmVuY2VzIEVYQUNUTFkgYXMgc3RvcmVkIC0gbGVhZGluZyBzcGFj
+    ZXMgYW5kIHRoZSB0cmFpbGluZwpzcGFjZSBhZnRlciBgYHhsaW5rLnhzZGBgLXN0eWxlIGFydGlmYWN0cyBpbmNsdWRlZDsg
+    YSByZXBvc2l0b3J5IHRlc3QKYXNzZXJ0cyB0aGVzZSBmZW5jZXMgYXJlIGxpdGVyYWwgc3Vic3RyaW5ncyBvZiB0aGUgc291
+    cmNlIGZpbGVzLCBzbyB0aGlzCmZpZGVsaXR5IGlzIG1hY2hpbmUtZW5mb3JjZWQsIG5vdCBjbGFpbWVkOgoKe3tNQVRITUxf
+    Q09QWVJJR0hUfX0KVGhlIGVudHJ5IGZpbGUncyBkb2N1bWVudGF0aW9uIGJsb2NrIGFkZGl0aW9uYWxseSBzdGF0ZXMgKGV4
+    YWN0IGJ5dGVzKToKCnt7TUFUSE1MX0FVVEhPUn19ClRoYXQgaXMgYWxsIHRoZSBmaWxlcyB0aGVtc2VsdmVzIGFzc2VydDog
+    YSBXM0MgY29weXJpZ2h0IG5vdGljZSBlbmRpbmcgaW4gYQpyZWZlcmVuY2UgdG8gYGBodHRwOi8vd3d3LnczLm9yZy9Db25z
+    b3J0aXVtL0xlZ2FsLy5gYCAtIHRoZSBub3RpY2UgbmFtZXMgbm8Kc3BlY2lmaWMgbGljZW5zZSwgYW5kIG5vbmUgaXMgYXNz
+    ZXJ0ZWQgaGVyZS4KCiMjIEdyb3VwIDMg4oCUIFhMaW5rIHNjaGVtYSAoYHN0YW5kYXJkLW1vZHVsZXMveGxpbmsueHNkYCkK
+    SXRzIGhlYWRlciBjb21tZW50cywgcmVwcm9kdWNlZCBleGFjdGx5IChtYWNoaW5lLXZlcmlmaWVkIHN1YnN0cmluZyk6Cgp7
+    e1hMSU5LX0hFQURFUn19ClBlciB0aGF0IGhlYWRlciB0aGUgZmlsZSBpcyBhIExpYnJhcnkgb2YgQ29uZ3Jlc3MgTUVUUy1w
+    dWJsaXNoZWQgc2NoZW1hCm1vZGlmaWVkIGJ5IHRoZSBKQVRTIGVkaXRvcnM7IGl0IGNhcnJpZXMgbm8gVzNDIG5vdGljZS4g
+    VGhlIGxpbmtlZCBMT0MgcGFnZQppcyBhIFBST1ZFTkFOQ0UgcmVmZXJlbmNlIG9ubHkgLSB0aGVzZSBmaWxlcyBkbyBub3Qg
+    c3RhdGUgbGljZW5zaW5nIHRlcm1zCnRoZXJlIG9yIGhlcmUsIGFuZCBub25lIGlzIGFzc2VydGVkLgoKIyMgR3JvdXAgNCDi
+    gJQgWE1MIG5hbWVzcGFjZSBzY2hlbWEgKGBzdGFuZGFyZC1tb2R1bGVzL3htbC54c2RgKQpUaGUgZmlsZSBzZWxmLWRlc2Ny
+    aWJlcyAoIkFib3V0IHRoZSBYTUwgbmFtZXNwYWNlIiwgdzMub3JnIG9yaWdpbikgYW5kIHBvaW50cwp0byBgaHR0cDovL3d3
+    dy53My5vcmcvWE1MLzE5OTgvbmFtZXNwYWNlLmh0bWxgLiBUaGF0IGxpbmsgaXMgYSBQUk9WRU5BTkNFCnJlZmVyZW5jZTsg
+    aXQgZG9jdW1lbnRzIHRoZSBuYW1lc3BhY2UgYW5kIGlzIG5vdCBjaGFyYWN0ZXJpemVkIGhlcmUgYXMgYQpsaWNlbnNpbmcg
+    dGVybXMgcGFnZS4gTm8gdGVybXMgYXJlIGFzc2VydGVkIGZvciB0aGlzIGZpbGUgYmV5b25kICJ2ZW5kb3JlZAphcyBwdWJs
+    aXNoZWQgd2l0aGluIHRoZSBKQVRTIDEuNCBwYWNrYWdlIGZvciBvZmZsaW5lIHZhbGlkYXRpb24iLgoKIyMgQ29ycmVjdGlv
+    biBoaXN0b3J5CiogMjAyNi0xMS0yOCAodjEpOiBibGFua2V0IHB1YmxpYy1kb21haW4gY2xhaW0gZm9yIHRoZSB3aG9sZSBj
+    bG9zdXJlIOKAlCB3cm9uZy4KKiAyMDI2LTExLTI4ICh2Mik6IHBlci1ncm91cCByZXdyaXRlLCBidXQgcGFyYXBocmFzZXMg
+    d2VyZSBsYWJlbGVkCiAgInZlcmJhdGltIiBhbmQgdHdvIGNsYWltcyBleGNlZWRlZCB0aGVpciBzb3VyY2VzIOKAlCBjb3Jy
+    ZWN0ZWQgaGVyZSAodjMpCiAgYWZ0ZXIgaW5kZXBlbmRlbnQgcmV2aWV3OyBhbGwgcXVvdGF0aW9ucyBub3cgYnl0ZS1mYWl0
+    aGZ1bCB0byB0aGUgZmlsZXMuCgoqIDIwMjYtMTEtMjggKHY0KTogbWFya2Rvd24gcmUtaW5kZW50YXRpb24gaGFkIHNpbGVu
+    dGx5IGFsdGVyZWQgdGhlCiAgJ3ZlcmJhdGltJyBibG9ja3MnIGxlYWRpbmcgd2hpdGVzcGFjZSBhbmQgb25lIHRyYWlsaW5n
+    IHNwYWNlOyBxdW90YXRpb25zIGFyZSBub3cKICBmZW5jZWQgZXhhY3Qgc3Vic3RyaW5ncyB3aXRoIGFuIGVuZm9yY2luZyB0
+    ZXN0LCBhbmQgTE9DL1czQyBsaW5rcyBhcmUgbGFiZWxlZAogIHByb3ZlbmFuY2UgcmVmZXJlbmNlcywgbm90IHRlcm1zIHBh
+    Z2VzLgo="""
 )
-_FENCE = b"```text\n"
+_MARKERS = (
+    (
+        b"{{MATHML_COPYRIGHT}}",
+        "xsd/standard-modules/mathml2/mathml2.xsd",
+        b"  Copyright &#251; 2002",
+        b"\n  -->",
+    ),
+    (
+        b"{{MATHML_AUTHOR}}",
+        "xsd/standard-modules/mathml2/mathml2.xsd",
+        b"  This is an XML Schema for MathML.",
+        b"\n  </xs:documentation>",
+    ),
+    (
+        b"{{XLINK_HEADER}}",
+        "xsd/standard-modules/xlink.xsd",
+        b"<!-- METS XLink Schema",
+        b"<schema",
+    ),
+)
 
 
-def _expected_slices():
-    """The three quotations NOTICE.md MUST contain, built from source bytes."""
-    mathml = (DATA / "xsd/standard-modules/mathml2/mathml2.xsd").read_bytes()
-    i = mathml.index(b"  Copyright &#251; 2002")
-    copyright_slice = mathml[i : mathml.index(b"\n  -->", i)]
-    j = mathml.index(b"  This is an XML Schema for MathML.")
-    author_slice = mathml[j : mathml.index(b"\n  </xs:documentation>", j)]
-    xlink = (DATA / "xsd/standard-modules/xlink.xsd").read_bytes()
-    header_slice = xlink[
-        xlink.index(b"<!-- METS XLink Schema") : xlink.index(b"<schema")
-    ]
-    header_slice = header_slice.rstrip(
-        b"\n"
-    )  # trailing blank lines are not part of the quote
-    return [copyright_slice, author_slice, header_slice]
+def build_notice() -> bytes:
+    out = _TEMPLATE
+    for marker, rel, start, end in _MARKERS:
+        src = (DATA / rel).read_bytes()
+        i = src.index(start)
+        slice_bytes = src[i : src.index(end, i)].rstrip(b"\n")
+        out = out.replace(marker, b"```text\n" + slice_bytes + b"\n```\n", 1)
+    assert b"{{" not in out and b"```text" in out
+    return out
 
 
-def _captured_fences(notice: bytes):
-    """Fence bodies EXACTLY as stored: LF-only fence markers required, body
-    captured verbatim INCLUDING its terminal newline before the closing fence."""
-    assert (
-        b"```text\r" not in notice
-    ), "CRLF fence marker would hide a block from the guard"
-    fences = []
-    rest = notice
-    while True:
-        i = rest.find(_FENCE)
-        if i < 0:
-            break
-        body = rest[i + len(_FENCE) :]
-        j = body.find(b"```")
-        assert j >= 0, "unclosed text fence"
-        fences.append(body[:j])
-        rest = body[j + 3 :]
-    return fences
+def test_notice_is_the_regenerated_artifact():
+    assert (DATA / "NOTICE.md").read_bytes() == build_notice()
 
 
-def test_notice_fences_are_the_exact_expected_source_slices():
+def test_regeneration_is_not_vacuous():
+    """Mutations of every attack class the reviewer demonstrated must break
+    byte equality - proven by direct construction, not by trust."""
+    built = build_notice()
+    blocks = [m.group(0) for m in re.finditer(rb"```text\n.*?\n```\n", built, re.S)]
+    assert len(blocks) == 3
+    # 1. swapped attribution (v6 bypass #1)
+    swapped = (
+        built.replace(blocks[0], b"@@A@@", 1)
+        .replace(blocks[1], blocks[0], 1)
+        .replace(b"@@A@@", blocks[1], 1)
+    )
+    assert swapped != built
+    # 2. alternate fence syntax (v6 bypass #2): retag one opener
+    retagged = built.replace(blocks[2], b"~~~text\n" + blocks[2][8:], 1)
+    assert retagged != built
+    # 3. hidden inside an HTML comment (v6 bypass #3)
+    hidden = built.replace(blocks[0], b"<!--\n" + blocks[0] + b"-->\n", 1)
+    assert hidden != built
+    # 4. single-byte drift
+    one_byte = bytearray(built)
+    one_byte[40] ^= 0x01
+    assert bytes(one_byte) != built
+
+
+def test_no_stale_fences_outside_generation():
     notice = (DATA / "NOTICE.md").read_bytes()
-    fences = _captured_fences(notice)
-    assert len(fences) == 3, f"expected exactly three quoted fences, got {len(fences)}"
-    assert all(
-        f.strip() for f in fences
-    ), "empty/whitespace fence cannot certify fidelity"
-    for want in _expected_slices():
-        assert want + b"\n" in fences, (
-            f"missing byte-exact fence for source slice {want[:48]!r}... "
-            "(terminal newline is part of the contract)"
-        )
-    # and each fence still has to be a verbatim substring of a cited source
-    sources = [(DATA / rel).read_bytes() for rel in _QUOTED_SOURCES]
-    for f in fences:
-        assert any(
-            f.rstrip(b"\n") in blob for blob in sources
-        ), f"unsourced fence {f[:40]!r}"
-
-
-def _accepted(notice: bytes) -> bool:
-    """The full acceptance predicate of test_notice_fences_are_the_exact_
-    expected_source_slices, as a single function for mutation testing."""
-    try:
-        fences = _captured_fences(notice)
-    except AssertionError:
-        return False
-    if len(fences) != 3 or not all(f.strip() for f in fences):
-        return False
-    if not all(s + b"\n" in fences for s in _expected_slices()):
-        return False
-    sources = [(DATA / rel).read_bytes() for rel in _QUOTED_SOURCES]
-    return all(any(f.rstrip(b"\n") in blob for blob in sources) for f in fences)
-
-
-def test_guard_rejects_mutation_classes():
-    notice = (DATA / "NOTICE.md").read_bytes()
-    assert _accepted(notice), "the shipped notice must satisfy the guard"
-    want = _expected_slices()[0] + b"\n"
-    mutations = {
-        "removal into prose": notice.replace(want, b"", 1),
-        "extra terminal newline": notice.replace(want, want + b"\n", 1),
-        "terminal newline stripped": notice.replace(want, want[:-1] + b" ", 1),
-        "empty fence added": notice + b"\n```text\n```\n",
-        "CRLF fence marker": notice.replace(_FENCE, b"```text\r\n", 1),
-        "de-indented quote": notice.replace(
-            want,
-            b"\n".join(
-                ln[2:] if ln.startswith(b"  ") else ln for ln in want.splitlines()
-            )
-            + b"\n",
-            1,
-        ),
-        "reflowed quote": notice.replace(want, b" ".join(want.split()) + b"\n", 1),
-        "fourth unsourced fence": notice
-        + b"\n```text\nnot from any vendored source\n```\n",
-    }
-    for name, mutated in mutations.items():
-        assert not _accepted(mutated), f"mutation silently accepted: {name}"
+    assert notice.count(b"```text") == 3
+    assert b"~~~" not in notice and b"``` text" not in notice
