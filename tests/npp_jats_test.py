@@ -15,7 +15,6 @@ projection layer.
 
 import hashlib
 import json
-import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
