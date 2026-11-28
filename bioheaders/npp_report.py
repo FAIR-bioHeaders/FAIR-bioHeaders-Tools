@@ -186,7 +186,15 @@ def _classify_links(data, parent_paths):
                 }
             )
             continue
-        checksum, header_type, reason, _meta = _parent(name)
+        try:
+            checksum, header_type, reason, _meta = _parent(name)
+        except (OSError, ValueError) as error:
+            checksum, header_type, reason, _meta = (
+                None,
+                None,
+                f"unusable candidate: {type(error).__name__}: {error}",
+                None,
+            )
         candidates.append(
             {
                 "file": name,
