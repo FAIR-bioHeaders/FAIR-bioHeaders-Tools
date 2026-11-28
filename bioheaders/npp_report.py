@@ -210,13 +210,19 @@ def _classify_links(data, parent_paths):
     entries = list((data.__dict__.get("derivedFrom") or []))
     for index, entry in enumerate(entries):
         label = f"derivedFrom[{index}] {entry.get('headerType')} {entry.get('relationship')}"
+        # SAME rule as verify-links: candidates are matched by checksum first,
+        # regardless of declared type; type only shapes the failure wording and
+        # the unchecked judgement (a checksum match from an unexpected type is
+        # still a match - an id-only filesystem cannot know more)
+        matched = [
+            c["file"]
+            for c in candidates
+            if c["usable"] and c["checksum"] == entry.get("checksum")
+        ]
         same_type = [
             c
             for c in candidates
             if c["usable"] and c["header_type"] == entry.get("headerType")
-        ]
-        matched = [
-            c["file"] for c in same_type if c["checksum"] == entry.get("checksum")
         ]
         if matched:
             state, detail = "matched", matched
@@ -478,7 +484,13 @@ def build_report(path, parents=(), require_all=True, kind=None):
                     "bioheaders",
                     "verify-links",
                     str(target),
-                    *[c["file"] for c in candidates if c["usable"]],
+                    *[
+                        c["file"]
+                        for c in candidates
+                        if not (c["reason"] or "").startswith("option-shaped")
+                    ],  # every non-option candidate is passed THROUGH, usable or
+                    # not: verify-links' own input-error/unchecked semantics are
+                    # the documented contract this layer reports (review #222)
                 ]
                 if require_all:
                     argv.append("--require-all")
@@ -514,15 +526,20 @@ def build_report(path, parents=(), require_all=True, kind=None):
                 if launch_error is not None:
                     layer["outcome"] = "launch-error"
                     child["launch_error"] = launch_error
+                elif exit_code == 1:
+                    # the CHILD could not read an input it was handed: that is
+                    # its documented input-error state, preserved verbatim and
+                    # never re-judged as a classifier disagreement
+                    layer["outcome"] = "input-error"
+                elif exit_code == 2:
+                    layer["outcome"] = "usage-error"
                 elif exit_code not in _LINKS_KNOWN:
                     layer["outcome"] = f"error-exit-{exit_code}"
                 elif exit_says_pass != ours_says_pass:
                     layer["disagreement"] = (
-                        f"classifier={classified} but verify-links " f"exit={exit_code}"
+                        f"classifier={classified} but verify-links exit={exit_code}"
                     )
                     layer["outcome"] = "classifier-disagreement"
-                elif exit_code == 1:
-                    layer["outcome"] = "input-error"
                 elif exit_code == 3:
                     if require_all:
                         layer["outcome"] = "mismatch-or-unchecked"

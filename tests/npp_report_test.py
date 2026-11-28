@@ -533,3 +533,50 @@ def test_launch_failure_retains_layers_and_closing_checks(tmp_path, monkeypatch)
     assert report["layers"]["integrity"]["outcome"] == "pass"
     assert report["input"]["stable_during_report"] is False
     assert report["outcome"] == "fail"
+
+
+# --- review #222 contract-fidelity cases (gpt-6.2-sol, 2026-11-28)
+
+
+def test_checksum_match_across_types_agrees_with_child(tmp_path):
+    # shared match rule: verify-links matches candidates BY CHECKSUM first;
+    # the classifier must not invent a stricter type gate (that produced
+    # conflicting per-link readings with agreeing exits before the fix)
+    genome = ROOT / "examples/fhgff3/genome.fhr.fasta"
+    gsum = _header_checksum(genome)
+    record = json.loads((ROOT / "examples/fhp/rich-microdata.fhp.json").read_text())
+    record["schema"] = "https://w3id.org/fair-bioheaders/fhp/v0.8.0"
+    record["derivedFrom"] = [
+        {"headerType": "FHP", "relationship": "translatedFrom", "checksum": gsum}
+    ]  # deliberately mislabelled type; checksum of the REAL candidate file
+    path = tmp_path / "cross.fhp.fasta"
+    path.write_bytes(combine(fhr(**record), b">NP_X\nMKT\n", "fasta"))
+    report = npp_report.build_report(path, parents=[genome])
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "pass"
+    assert layer["verify_links_contract"]["exit_code"] == 0
+    assert layer["links"][0]["state"] == "matched"
+
+
+def test_missing_candidate_is_input_error_not_disagreement(tmp_path):
+    # the child's documented exit 1 (an input it could not read) must be
+    # PRESERVED as input-error even when the classifier tolerated the gap;
+    # previously the precedence produced classifier-disagreement
+    path = write_fhr(tmp_path)
+    report = npp_report.build_report(
+        path, parents=[tmp_path / "gone.fasta"], require_all=False
+    )
+    layer = report["layers"]["parent_links"]
+    assert layer["outcome"] == "input-error"
+    assert layer["verify_links_contract"]["exit_code"] == 1
+
+
+def test_cli_error_diagnostics_cannot_forge_lines(tmp_path):
+    done = subprocess.run(
+        [str(BIN / "bioheaders"), "npp", str(tmp_path / "a\nb.fasta")],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    assert done.stderr.count("\n") == 1
+    assert "\x1b" not in done.stderr

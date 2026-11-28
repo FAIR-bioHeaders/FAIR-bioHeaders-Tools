@@ -2368,9 +2368,11 @@ def _npp(args):
             args.input, args.parents, require_all=not args.no_require_all
         )
     except (OSError, ValueError) as error:
-        # the error string embeds the caller-supplied path: escape before it
-        # reaches a terminal (review #219 finding 6)
-        print(f"ERROR: {selection.escape_controls(str(error))}", file=sys.stderr)
+        # the error string embeds the caller-supplied path: escape controls AND
+        # collapse newlines so diagnostics cannot forge extra stderr lines
+        # (review #221/#222 P3: escape_controls preserves LF by design)
+        safe = " ".join(str(error).split())
+        print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
         return 1
     if args.context:
         _npp_projection(args, report)
