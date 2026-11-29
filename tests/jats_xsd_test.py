@@ -90,8 +90,25 @@ def _slices():
     ):
         src = (DATA / rel).read_bytes()
         i = src.index(start)
-        out.append(src[i : src.index(end, i)].rstrip(b"\n"))
+        slice_bytes = src[i : src.index(end, i)].rstrip(b"\n")
+        validate_slice(slice_bytes)
+        out.append(slice_bytes)
     return out
+
+
+def validate_slice(slice_bytes: bytes) -> None:
+    """A quotation slice must not contain anything that could close or open
+    a fence, start a code block by indentation, hide in HTML, or be binary -
+    otherwise a future re-vendoring could corrupt the rendered notice."""
+    assert slice_bytes.decode("utf-8", errors="strict") is not None
+    assert b"\x00" not in slice_bytes
+    assert not re.search(
+        rb"^[ \t]*(```|~~~)", slice_bytes, re.M
+    ), "vendored slice contains a fence-like line (would break block parsing)"
+    # NOTE: raw HTML is ALLOWED inside a quotation - the XLink header's own
+    # bytes ARE <!-- comments -->; it is the prose OUTSIDE blocks that must
+    # contain no markup. The fence-shape and binary rules above are what
+    # protect block parsing.
 
 
 def build_notice() -> bytes:
@@ -103,6 +120,7 @@ def build_notice() -> bytes:
         assert out.count(marker) == 1
         out = out.replace(marker, b"```text\n" + slice_bytes + b"\n```\n", 1)
     assert b"{{" not in out
+    check_rendered_notice(out)
     return out
 
 
@@ -140,46 +158,59 @@ def check_template(template: bytes) -> None:
             f"fence-like sequence {pat!r} found in template - the derived "
             "notice may contain ONLY the three generated quotation fences"
         )
-    assert (
-        b"<!--" not in template and b"-->" not in template
-    ), "HTML comment syntax could hide a slot or a generated quotation"
-    for line in template.split(b"\n"):
-        assert not line.startswith(
-            (b"    ", b"\t")
-        ), "template line indented 4+ spaces/tab - renders as a code block"
+    prose = template
+    for marker in _MARKERS:
+        prose = prose.replace(b"\n" + marker + b"\n", b"\n\n")
+    _check_prose(prose, "template prose")
+
+
+def _check_prose(outside: bytes, where: str) -> None:
+    """Prose rules shared by the template and the rendered-notice gates:
+    no HTML (raw tags or comments), no fence runs, no indentation that can
+    start a code block (tab anywhere leading, space+tab, or 4+ spaces;
+    exactly-two-space list continuations are the only allowed lead)."""
+    outside.decode("utf-8")
+    assert b"\x00" not in outside, f"NUL byte in {where}"
+    assert not re.search(
+        rb"<[A-Za-z/!]", outside
+    ), f"raw HTML/comment syntax in {where}"
+    for pat in _FENCE_MARKERS:
+        assert pat not in outside, f"fence-like sequence {pat!r} in {where}"
+    for line in outside.split(b"\n"):
+        assert not line.startswith(b"\t"), f"tab-indented line in {where}"
+        assert not line.startswith(b" \t"), f"space+tab-indented line in {where}"
+        assert not re.match(rb"^\s{4}", line), f"4+ whitespace indent in {where}"
+        if line.startswith(b" "):
+            assert line.startswith(b"  ") and not line.startswith(
+                b"   "
+            ), f"{where}: only exactly-two-space continuation indents allowed"
 
 
 def check_rendered_notice(notice: bytes) -> None:
-    """The built notice must show EXACTLY three visible top-level code
-    blocks holding the expected slices, with no other markup that could
-    alter what a renderer displays (review #223 v9 prescription)."""
+    """Validate the BUILT file as a renderer sees it (v11): exactly three
+    ordered, column-0 ```text blocks whose bodies equal the live source
+    slices, with all remaining prose passing _check_prose. The outside
+    accumulator excludes fence bodies on purpose - the quoted XLink header
+    legitimately contains '<!--' INSIDE its block."""
     notice.decode("utf-8")
-    assert b"\x00" not in notice
     openers = list(re.finditer(rb"^```text\n", notice, re.M))
     assert (
         len(openers) == 3
     ), f"expected 3 visible fences at column 0, got {len(openers)}"
     bodies = []
-    consumed = bytearray()
-    prev_end = 0
+    outside_parts = []
+    prev = 0
     for op in openers:
-        close = re.compile(rb"^```$", re.M).search(notice, op.end())
+        outside_parts.append(notice[prev : op.start()])
+        close = re.compile(rb"^```\n", re.M).search(notice, op.end())
         assert close, "unclosed generated fence"
         bodies.append(notice[op.end() : close.start()])
-        consumed += notice[prev_end : close.end() + 1]
-        prev_end = close.end() + 1
-    consumed += notice[prev_end:]
-    expected = {s + b"\n" for s in _slices()}
-    assert set(bodies) == expected, "rendered fence bodies differ from source slices"
-    outside = bytes(consumed)
-    for pat in (b"<!--", b"-->"):
-        assert (
-            pat not in outside
-        ), "comment syntax outside generated blocks could hide content"
-    for line in outside.split(b"\n"):
-        assert not line.startswith(
-            (b"    ", b"\t")
-        ), "indentation outside generated blocks renders an extra code block"
+        prev = close.end()
+    outside_parts.append(notice[prev:])
+    assert bodies == [
+        s + b"\n" for s in _slices()
+    ], "rendered fence bodies differ from (or are out of order with) the source slices"
+    _check_prose(b"".join(outside_parts), "rendered notice prose")
 
 
 def _assert_template_rejects(template: bytes, name: str) -> None:
@@ -262,6 +293,49 @@ def test_rendered_notice_gate_rejects_hidden_blocks():
         except (AssertionError, UnicodeDecodeError):
             continue
         raise AssertionError(f"rendered-notice gate accepted {name}")
+
+
+def test_committed_notice_passes_the_rendered_gate_directly():
+    """v10's real defect: the gate was never executed on a correct file,
+    so a broken gate looked like a passing suite. Baseline-pass is now an
+    explicit assertion AND build_notice() runs both gates on every use."""
+    committed = (DATA / "NOTICE.md").read_bytes()
+    check_rendered_notice(committed)
+    check_template((DATA / "NOTICE.template.md").read_bytes())
+    check_rendered_notice(build_notice())
+
+
+def test_slot_html_wrap_and_tab_attacks_rejected():
+    """The v10 confirmation's surviving template attacks."""
+    template = (DATA / "NOTICE.template.md").read_bytes()
+    marker = b"{{MATHML_COPYRIGHT}}"
+    cases = {
+        "slot wrapped in <textarea hidden>": template.replace(
+            b"\n" + marker + b"\n",
+            b"\n<textarea hidden>\n" + marker + b"\n</textarea>\n",
+            1,
+        ),
+        "space+tab indented prose line": template + b"\n \tlooks innocent\n",
+        "3-space indented prose line": template + b"\n   near-miss indent\n",
+    }
+    for name, mutated in cases.items():
+        _assert_template_rejects(mutated, name)
+
+
+def test_slice_validation_rejects_dangerous_content():
+    """Future re-vendoring cannot smuggle fence-closers/HTML into a quote."""
+    import pytest as _pytest
+
+    for bad in (
+        b"prose\n```\ncloser\n",
+        b"prose\n   ```\n",
+        b"prose\n~~~\n",
+        b"prose\n\t```\n",
+        b"binary\x00here",
+    ):
+        with _pytest.raises(AssertionError):
+            validate_slice(bad)
+    validate_slice(b"  normal indented\n  <!-- quoted comment at col 2 is fine -->")
 
 
 def test_notice_is_the_regenerated_artifact():
