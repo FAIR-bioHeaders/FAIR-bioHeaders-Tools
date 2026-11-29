@@ -137,7 +137,7 @@ or claim a policy has been adopted.
 ## Deposition and archival
 
 The authoritative federation-wide strategy is
-[`docs/DEPOSITION-STRATEGY.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/66b935c433cae60e184af0ce3a1c9661b794ecb9/docs/DEPOSITION-STRATEGY.md)
+[`docs/DEPOSITION-STRATEGY.md`](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/66b935c78c26778ef8c0115ee931e78733346872/docs/DEPOSITION-STRATEGY.md)
 in FAIR-bioHeaders-Specification. K-REx is first choice for white papers,
 technical reports and grey literature; CaltechDATA is the proposed primary
 destination for microPublication-linked genomic datasets; Zenodo archives
