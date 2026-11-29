@@ -395,6 +395,21 @@ def _output_is_input(output, inputs):
     inputs = [Path(path) for path in inputs if path != STANDARD_STREAM]
     if any(output.resolve() == path.resolve() for path in inputs):
         return True
+    # case-folded realpath aliasing: on case-insensitive filesystems two
+    # ABSENT destinations (Preview.xml / preview.xml) are the SAME future
+    # file and resolve() cannot know that; over-rejecting case-variants on
+    # case-sensitive systems is the safe bias (review #224 High)
+    # casefold ALONE still misses Unicode-equivalent spellings (composed e+
+    # acute vs e+combining) that APFS resolves to one file: normalize to a
+    # common form as well (review #224 closing round, High)
+    import unicodedata
+
+    def _folded(text):
+        return unicodedata.normalize("NFD", os.path.realpath(str(text)).casefold())
+
+    folded = _folded(output)
+    if any(folded == _folded(path) for path in inputs):
+        return True
     return output.exists() and any(
         output.samefile(path) for path in inputs if path.exists()
     )
@@ -2247,6 +2262,13 @@ def _npp_arguments(parser):
         help="render a human-readable summary instead of the JSON report",
     )
     parser.add_argument(
+        "--html-out",
+        metavar="FILE",
+        help="write the FHR HTML microdata preview (the same rendering as "
+        "bioheaders convert); the html_preview layer reports its own outcome "
+        "and never overrides the verification layers",
+    )
+    parser.add_argument(
         "--context",
         metavar="FILE",
         help="publication context YAML for the JATS projection layer (validated "
@@ -2349,6 +2371,123 @@ def _npp_projection(args, report):
         report["outcome"] = "fail"
 
 
+def _npp_html_preview(args, report):
+    """HTML microdata preview as its own independent layer (PR-C).
+
+    Reuses the SUPPORTED convert path (FHR microdata binding, docs/MICRODATA.md);
+    a preview is a rendering, not a verification: its outcome can neither raise
+    nor soften schema/integrity/parent results. FHGFF3/FHT microdata stay
+    experimental/refused per the matrix - this layer targets FHR, the accepted
+    slice's source type.
+    """
+    import hashlib
+    import subprocess
+
+    schema = report["layers"]["schema"]
+    if schema["outcome"] != "valid" or report["input"].get("header_type") != "FHR":
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "a microdata preview requires a schema-valid FHR record",
+        }
+        report["outcome"] = "fail"
+        return
+    if args.html_out == STANDARD_STREAM:
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "--html-out requires a file path, not stdout",
+        }
+        report["outcome"] = "fail"
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix="bioheaders-npp-html-") as directory:
+            snapshot = Path(directory) / "input"
+            physical = hashlib.sha256()
+            size = 0
+            with Path(args.input).open("rb") as source, snapshot.open("wb") as saved:
+                for chunk in iter(lambda: source.read(1 << 20), b""):
+                    physical.update(chunk)
+                    size += len(chunk)
+                    saved.write(chunk)
+            if (
+                physical.hexdigest() != report["input"]["sha256_physical"]
+                or size != report["input"]["bytes"]
+            ):
+                report["layers"]["html_preview"] = {
+                    "outcome": "blocked",
+                    "reason": (
+                        "preview input differs from the physical revision bound by "
+                        "the verification report"
+                    ),
+                }
+                report["outcome"] = "fail"
+                return
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "bioheaders",
+                    "convert",
+                    "--from",
+                    file_format(args.input),
+                    "--to",
+                    "html",
+                    "--",
+                    str(snapshot),
+                    args.html_out,
+                ],
+                capture_output=True,
+                env=dict(os.environ, PYTHONUTF8="1"),
+            )
+    except OSError as error:
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(f"{type(error).__name__}: {error}")[
+                :300
+            ],
+        }
+        report["outcome"] = "fail"
+        return
+    if done.returncode == 0 and not Path(args.html_out).is_file():
+        # /dev/null and friends "succeed" without producing an artifact a
+        # venue could consume: a passing preview REQUIRES a regular file
+        # (review #224 Medium)
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": "converter exited 0 but the destination is not a "
+            "regular file; no artifact to report",
+        }
+        report["outcome"] = "fail"
+        return
+    if done.returncode == 0:
+        try:
+            raw = Path(args.html_out).read_bytes()
+        except OSError as error:
+            report["layers"]["html_preview"] = {
+                "outcome": "fail",
+                "reason": selection.escape_controls(
+                    f"artifact unreadable: {type(error).__name__}: {error}"
+                )[:300],
+            }
+            report["outcome"] = "fail"
+            return
+        report["layers"]["html_preview"] = {
+            "outcome": "pass",
+            "artifact": str(args.html_out),
+            "artifact_sha256": hashlib.sha256(raw).hexdigest(),
+            "disclaimer": (
+                "rendering preview only: microdata carries header values, it "
+                "verifies nothing and publishes nothing"
+            ),
+        }
+    else:
+        err = (done.stderr or b"").decode("utf-8", "replace").strip()
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(err)[:300],
+        }
+        report["outcome"] = "fail"
+
+
 def _npp(args):
     """Layered verification report for the adopted NPP slice (prototype)."""
     import json
@@ -2374,6 +2513,35 @@ def _npp(args):
         safe = " ".join(str(error).split())
         print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
         return 1
+    for destination in (args.html_out, args.jats_out):
+        if (
+            destination
+            and destination != STANDARD_STREAM
+            and os.path.exists(destination)
+            and not os.path.isfile(destination)
+        ):
+            # opening a FIFO/socket destination (even through the converter's
+            # own writer) can block forever: reject existing non-regular
+            # destinations BEFORE any child runs (review #224 Medium); the
+            # in-layer is_file check remains as the creation-race fallback
+            print(
+                f"ERROR: output destination {destination!r} is not a regular file",
+                file=sys.stderr,
+            )
+            return 2
+    if getattr(args, "html_out", None):
+        if _output_is_input(
+            args.html_out,
+            [args.input, *args.parents]
+            + ([args.context] if args.context else [])
+            + ([args.jats_out] if args.jats_out else []),
+        ):
+            print(
+                "ERROR: --html-out must differ from all inputs and --jats-out",
+                file=sys.stderr,
+            )
+            return 2
+        _npp_html_preview(args, report)
     if args.context:
         _npp_projection(args, report)
     if args.text:

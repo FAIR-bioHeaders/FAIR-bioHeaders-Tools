@@ -90,8 +90,19 @@ The Janeway plugin must never register dataset DOIs; dataset-record
 projections, where built at all, are prepared artifacts for the data
 repository (maintainer decision 2026-11-26).
 
-Not yet built (open acceptance criteria of #169): the HTML microdata preview
-and full public-API documentation pass (PR-C). Production Janeway
+```console
+$ bioheaders npp book.fhr.fasta --html-out preview.html     # microdata preview layer
+```
+
+`--html-out` adds the independent `html_preview` layer: the supported
+`convert` rendering of an accepted, schema-valid **FHR** record (the slice's
+source type; FHGFF3 experimental/FHT refusal semantics live in `convert` and
+are not re-implemented here). A preview is a rendering, never a verification:
+it cannot change schema/integrity/parent/projection outcomes, a blocked
+preview sets no artifact, and publishing stays out of scope.
+
+Not yet built (open acceptance criteria of #169): the full public-API
+documentation sweep. Production Janeway
 compatibility is gated by Q3b (specification #292, round NPP-3) and is
 **not** claimed here.
 
