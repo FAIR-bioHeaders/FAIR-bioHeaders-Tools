@@ -108,6 +108,13 @@ registry! {
     LimitConsumerInteger => ("LIMIT.consumer-integer", None, Schema, Error),
     NotRunRequiredLayer => ("NOTRUN.required-layer", None, Model, Error),
     SpecUndecided => ("NOTRUN.spec-undecided", None, Yaml, Error),
+    // Parent-link identity, rule C3 (Tools#214; FHT conformance README).
+    C3LinkMismatch => ("C3.link-checksum-mismatch", Some("C3"), Model, Error),
+    C3LinkUnchecked => ("C3.link-unchecked", Some("C3"), Model, Warning),
+    C3ClaimIncomplete => ("C3.claim-incomplete", Some("C3"), Model, Warning),
+    C3ParentUnreadable => ("C3.parent-unreadable", Some("C3"), Model, Warning),
+    C3ParentNotRecorded => ("C3.parent-not-recorded", Some("C3"), Model, Warning),
+    C3StrictUncheckedRequired => ("C3.strict-unchecked-required", Some("C3"), Model, Error),
 }
 
 #[cfg(test)]
