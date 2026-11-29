@@ -17,6 +17,16 @@
 #               match a broader rule.
 #
 # Keep in step with Tools-Python docs/relocation/python-paths*.txt.
+#
+# SCOPE (independent review #226, 2026-11-29): this is an ENUMERATED-PATH
+# guard, not a Python detector. A green check means no path matching an
+# "owned" rule changed here; it does NOT prove no new Python implementation
+# appeared elsewhere in this Rust repository. Paths deliberately unclassified
+# (match no rule, exit 0): new top-level files such as setup.py, conftest.py
+# or requirements.txt, any NEW top-level package directory, and future
+# specs/NNN-* directories beyond the enumerated 001-006. Reviewers stay
+# responsible for those; broadening the list is a deliberate policy change,
+# made here and in step with the Tools-Python authority files.
 
 ## Python package, compatibility shims and checkout markers
 owned bioheaders/
@@ -40,6 +50,16 @@ owned .dockerignore
 owned docker/
 
 ## Tests, examples, documentation, scripts, Python feature specs, plugin
+# NOTE (independent review #226): the blanket "owned" docs/ and scripts/
+# prefixes are a deliberate strict choice: they also reject a NEW Rust API
+# document or Rust support script placed in these conventional directories.
+# Expected location for such Rust-owned additions: under the crate that owns
+# them (crates/<crate>/... , README/docs comments there), or a NEW explicitly
+# Rust-owned directory (for example rust-docs/ or rust-scripts/) added here as
+# an "exempt" rule in its own reviewed commit. The escape hatch for the rare
+# case that genuinely belongs in docs/ or scripts/ is the
+# fair-bioheaders-python-transition review label (--allow in the workflow);
+# use it, do not edit these two rules casually.
 owned tests/
 owned examples/
 owned docs/
