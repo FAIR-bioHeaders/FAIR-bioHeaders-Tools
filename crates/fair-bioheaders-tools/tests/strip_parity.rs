@@ -159,11 +159,13 @@ fn strip_parity_against_the_pinned_reference() {
     let mut skipped = 0usize;
     for entry in entries {
         // Corpus-dependent entries skip ONLY when the env is explicitly
-        // permissive (same policy as the other lanes); silently passing on a
+        // permissive (same policy as the shared corpus harness); silently passing on a
         // missing checkout is forbidden.
         let rel = entry["file"].as_str().unwrap();
         if resolve(rel).is_none() {
-            if std::env::var("CI").is_ok() || std::env::var("FH_ALLOW_MISSING_CORPUS").is_err() {
+            if std::env::var("CI").is_ok()
+                || std::env::var("FH_ALLOW_MISSING_CORPUS").as_deref() != Ok("1")
+            {
                 if rel.starts_with("{CORP}") {
                     panic!(
                         "corpus entry unresolvable ({rel}): set FH_SPEC_34BBE21A/FH_SPEC_V060 \
