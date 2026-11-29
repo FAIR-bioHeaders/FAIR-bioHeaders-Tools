@@ -305,6 +305,25 @@ def test_committed_notice_passes_the_rendered_gate_directly():
     check_rendered_notice(build_notice())
 
 
+def test_build_notice_wiring_is_enforced(monkeypatch):
+    """A gate nobody executes protects nothing (the exact v10 defect:
+    build_notice returned before calling check_rendered_notice, so a
+    never-positive gate looked green). Disabling either gate must make
+    build_notice fail - proven through the module attribute lookup."""
+    import pytest as _pytest
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("injected gate failure")
+
+    monkeypatch.setattr("jats_xsd_test.check_template", boom)
+    with _pytest.raises(AssertionError, match="injected"):
+        build_notice()
+    monkeypatch.undo()
+    monkeypatch.setattr("jats_xsd_test.check_rendered_notice", boom)
+    with _pytest.raises(AssertionError, match="injected"):
+        build_notice()
+
+
 def test_slot_html_wrap_and_tab_attacks_rejected():
     """The v10 confirmation's surviving template attacks."""
     template = (DATA / "NOTICE.template.md").read_bytes()
