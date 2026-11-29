@@ -205,7 +205,12 @@ _NESTED_BLOCK_START = re.compile(
           [ \t>]                        # indent, tab, blockquote re-entry
         | \+                            # plus bullet
         | [-*][ \t+*>-]                 # bullet-ish nested starts ('- ', '-*'...)
-        | \d{1,9}[.)][ \t]              # ordered list item
+        | \(?(?:[0-9]+|[a-zA-Z]+|[#])[.)](?:[ \t]|$)
+                                        # Pandoc fancy_lists family (v15):
+                                        # decimal/alpha/Roman/'#' markers,
+                                        # bare or parenthesized, '.' or ')'
+                                        # terminated - the digit-only rule
+                                        # was bypassed by 'a.' and '(iv)' 
         | \[[^\]]*\]:                  # link/FOOTNOTE reference definition
         | :::                            # pandoc fenced div (can hide blocks)
         | \\[A-Za-z]                   # raw TeX (\begin{verbatim}, \iffalse)
@@ -242,6 +247,13 @@ def _check_prose(outside: bytes, where: str) -> None:
     assert b"\r" not in outside, "CR in prose (parser line-ending games)"
     assert _BOM not in outside, f"BOM in {where} (Pandoc strips it, revealing indents)"
     assert not re.search(rb"<[A-Za-z/!?]", outside), f"raw HTML-block syntax in {where}"
+    # Pandoc header/span/div attribute blocks ('## Hidden {hidden="hidden"}'
+    # with --section-divs hid two whole quotations) can make content
+    # INVISIBLE; the template has no legitimate braces in prose, so prose
+    # bans them entirely (v15).
+    assert (
+        b"{" not in outside and b"}" not in outside
+    ), f"curly-brace attribute syntax in {where} (Pandoc visibility attrs)"
     for pat in _FENCE_MARKERS:
         assert pat not in outside, f"fence-like sequence {pat!r} in {where}"
     for line in outside.split(b"\n"):
@@ -444,6 +456,15 @@ def test_nested_and_invisible_edit_classes_rejected():
     position) AND appended at EOF, must be rejected."""
     template = (DATA / "NOTICE.template.md").read_bytes()
     cases = {
+        "fancy decimal paren": b"(1)     EXTRA",
+        "fancy alpha": b"a.     EXTRA",
+        "fancy roman lower": b"i.     EXTRA",
+        "fancy roman paren upper": b"(iv)     EXTRA",
+        "fancy hash marker": b"#.     EXTRA",
+        "quote then fancy alpha": b"> a.     EXTRA",
+        "bullet then fancy decimal": b"- (1)     EXTRA",
+        "continuation then fancy hash": b"  #.     EXTRA",
+        "heading attributes (section-divs)": b'## Hidden {hidden="hidden"}',
         "space-separated nested quotes": b"> >     EXTRA",
         "glued double quote marker": b">>     EXTRA",
         "quote then bullet": b"> -     EXTRA",
