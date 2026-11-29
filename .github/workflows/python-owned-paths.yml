@@ -1,0 +1,47 @@
+name: Python toolkit paths
+
+# The Python toolkit moved to FAIR-bioHeaders-Tools-Python (0.14.0, Tools#206).
+# Its files stay here only until the gated D6 step 5 cleanup, so a PR that adds
+# or changes them here would diverge from the source of truth. This check fails
+# such a PR and points to Tools-Python; deletions are allowed. A maintainer can
+# apply the "python-path-exception" label for an intended change, which must then
+# also be carried to Tools-Python. Rules: .github/python-owned-paths.txt.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  owned-paths:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'python-path-exception') }}
+        run: |
+          # Use the base branch's rules and checker, so a PR cannot relax its own
+          # check; fall back to the PR's copy only when the base has none yet.
+          dir="$RUNNER_TEMP/guard"
+          mkdir -p "$dir"
+          for f in .github/python-owned-paths.txt .github/scripts/check_python_owned_paths.py; do
+            if git cat-file -e "$BASE:$f" 2>/dev/null; then
+              git show "$BASE:$f" > "$dir/$(basename "$f")"
+            else
+              cp "$f" "$dir/$(basename "$f")"
+            fi
+          done
+          python3 -I "$dir/check_python_owned_paths.py" --rules "$dir/python-owned-paths.txt" --self-test
+          allow=""
+          if [ "$ALLOW" = "true" ]; then allow="--allow"; fi
+          python3 -I "$dir/check_python_owned_paths.py" --rules "$dir/python-owned-paths.txt" --base "$BASE" --head "$HEAD" $allow
