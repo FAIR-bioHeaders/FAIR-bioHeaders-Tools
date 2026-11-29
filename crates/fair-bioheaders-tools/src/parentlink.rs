@@ -502,3 +502,58 @@ fn reason_text(reason: &NotCheckedReason) -> String {
         NotCheckedReason::IncompleteClaim => "claim is missing headerType or checksum".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(items: &[(&str, Value)]) -> Value {
+        Value::Object(
+            items
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn claim_extraction_guards_incomplete_claims() {
+        // The schema layer cannot produce these; the defensive path must
+        // classify them as IncompleteClaim rather than panic or compare.
+        let full = obj(&[
+            ("headerType", Value::String("FHR".into())),
+            ("checksum", Value::String("abc=".into())),
+            ("relationship", Value::String("transcribedFrom".into())),
+        ]);
+        assert_eq!(
+            claim_strings(&full),
+            Some((
+                "FHR".to_owned(),
+                "abc=".to_owned(),
+                Some("transcribedFrom".to_owned())
+            ))
+        );
+        for missing in [
+            obj(&[("checksum", Value::String("abc=".into()))]),
+            obj(&[("headerType", Value::String("FHR".into()))]),
+            obj(&[
+                ("headerType", Value::String(String::new())),
+                ("checksum", Value::String("abc=".into())),
+            ]),
+            obj(&[
+                ("headerType", Value::String("FHR".into())),
+                ("checksum", Value::Null),
+            ]),
+            Value::String("not an object".into()),
+        ] {
+            assert!(claim_strings(&missing).is_none(), "accepted {missing:?}");
+        }
+    }
+
+    #[test]
+    fn status_names_are_stable() {
+        assert_eq!(ParentLinkStatus::Pass.as_str(), "pass");
+        assert_eq!(ParentLinkStatus::Fail.as_str(), "fail");
+        assert_eq!(ParentLinkStatus::NotRun.as_str(), "not-run");
+    }
+}

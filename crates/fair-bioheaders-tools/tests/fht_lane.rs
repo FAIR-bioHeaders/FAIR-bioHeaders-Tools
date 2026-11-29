@@ -9,8 +9,8 @@ mod corpus;
 
 use corpus::{Pin, Run};
 use fair_bioheaders_tools::{
-    ClaimVerdict, Container, Engine, Operation, Outcome, ParentInput, ParentLinkOptions,
-    ParentLinkStatus,
+    ClaimVerdict, Container, Engine, NotCheckedReason, Operation, Outcome, ParentDisposition,
+    ParentInput, ParentLinkOptions, ParentLinkStatus, Severity,
 };
 
 const C_FHT: Pin = Pin {
@@ -223,4 +223,67 @@ fn c3_gap_states_are_never_pass() {
         .unwrap();
     assert_eq!(no_claims.status, ParentLinkStatus::NotRun);
     assert!(no_claims.claims.is_empty());
+
+    // Review Minor-1 follow-ups, all on pinned-corpus bytes (data only):
+    // (a) gzip/BGZF parents are readable: the published bgzf vector, supplied
+    // as a parent of a failing FHT claim, must be listed as COMPARED (its
+    // digest and type recomputed through the compressed path), never silently
+    // unchecked, and its disposition must not be Unchecked.
+    let bgzf = std::fs::read(base.join("valid/fht-v070-fasta-bgzf.fht.fasta.gz")).unwrap();
+    let bgzf_parents = [ParentInput {
+        label: "valid/fht-v070-fasta-bgzf.fht.fasta.gz",
+        bytes: &bgzf,
+    }];
+    let via_bgzf = engine
+        .verify_parent_links(&mixed, &bgzf_parents, &ParentLinkOptions::default())
+        .unwrap();
+    match &via_bgzf.claims[1].verdict {
+        ClaimVerdict::CheckedFail { compared } => assert!(
+            compared.iter().any(|c| c.ends_with(".fasta.gz")),
+            "bgzf parent never compared: {compared:?}"
+        ),
+        other => panic!("expected compared fail via bgzf parent, got {other:?}"),
+    }
+    assert!(!matches!(
+        via_bgzf.parents[0],
+        ParentDisposition::Unchecked { .. }
+    ));
+
+    // (b) unreadable parent: garbage bytes yield no digest -> the claim is
+    // NotChecked with the readable-parents-empty distinction, the parent
+    // disposition is Unchecked, and C3.parent-unreadable appears exactly as
+    // a Warning; status stays NotRun (tolerant) and Fail under require-all.
+    let garbage = b"not a sequence file at all\n>only\nACGT\n".to_vec();
+    let bad_parents = [ParentInput {
+        label: "garbage.fasta",
+        bytes: &garbage,
+    }];
+    let tolerant_bad = engine
+        .verify_parent_links(&bytes, &bad_parents, &ParentLinkOptions::default())
+        .unwrap();
+    assert_eq!(tolerant_bad.status, ParentLinkStatus::NotRun);
+    match &tolerant_bad.claims[0].verdict {
+        ClaimVerdict::NotChecked {
+            reason: NotCheckedReason::NoReadableParentOfType { unreadable, .. },
+        } => assert!(unreadable.iter().any(|(l, _)| l == "garbage.fasta")),
+        other => panic!("expected NoReadableParentOfType, got {other:?}"),
+    }
+    assert!(matches!(
+        tolerant_bad.parents[0],
+        ParentDisposition::Unchecked { .. }
+    ));
+    assert!(
+        tolerant_bad
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "C3.parent-unreadable" && d.severity == Severity::Warning)
+    );
+    let strict_bad = engine
+        .verify_parent_links(
+            &bytes,
+            &bad_parents,
+            &ParentLinkOptions { require_all: true },
+        )
+        .unwrap();
+    assert_eq!(strict_bad.status, ParentLinkStatus::Fail);
 }
