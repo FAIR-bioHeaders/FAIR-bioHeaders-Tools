@@ -1,0 +1,95 @@
+# Paths owned by FAIR-bioHeaders-Tools-Python since the 0.14.0 relocation
+# (Tools#206 design record D4 and maintainer decisions 25/29; import record and
+# post-import sync 1 in FAIR-bioHeaders-Tools-Python docs/relocation/).
+#
+# Read by .github/scripts/check_python_owned_paths.py (workflow python-owned-paths.yml).
+# One rule per line: "<kind> <pattern>". A pattern ending in "/" is a directory
+# prefix; a pattern with "*" is matched with fnmatch against the whole path;
+# anything else is an exact path. The first matching "exempt" rule wins over
+# "owned" and "transition" rules.
+#
+#   owned       Python toolkit source of truth is Tools-Python. Adding or
+#               changing it here fails the check (deleting it is allowed: that
+#               is the gated D6 step 5 cleanup).
+#   transition  Python CI/release workflows that still run in Tools until the
+#               D6 step 5 cleanup removes them. Changes warn only.
+#   exempt      Per-repository (BOTH), frozen/STAYS or Tools-only paths that
+#               match a broader rule.
+#
+# Keep in step with Tools-Python docs/relocation/python-paths*.txt.
+#
+# SCOPE (independent review #226, 2026-11-29): this is an ENUMERATED-PATH
+# guard, not a Python detector. With no exception label applied, a green check
+# means no path matching an "owned" rule was ADDED or MODIFIED here; it does
+# NOT prove no new Python implementation exists or appeared elsewhere in this
+# Rust repository, and it does not by itself forbid owned-path DELETIONS (those
+# are the gated D6 cleanup and stay warning-only) or owned changes a
+# maintainer allowed via the "python-path-exception" label. Paths deliberately
+# unclassified (match no rule, exit 0): new top-level files such as setup.py,
+# conftest.py or requirements.txt, any NEW top-level package directory, and
+# specs/NNN-* directories beyond the five enumerated below (001-005).
+# Reviewers stay responsible for those; broadening the list is a deliberate
+# policy change, made here and in step with the Tools-Python authority files.
+
+## Python package, compatibility shims and checkout markers
+owned bioheaders/
+owned fhr.py
+owned fhr/
+owned fhr_schema.json
+owned fhr_convert.py
+owned fhr_validate.py
+owned fasta/
+owned gfa/
+owned __init__.py
+owned compat/
+
+## Build, packaging and container
+owned pyproject.toml
+owned poetry.lock
+owned pytest.ini
+owned .flake8
+owned Dockerfile
+owned .dockerignore
+owned docker/
+
+## Tests, examples, documentation, scripts, Python feature specs, plugin
+# NOTE (independent review #226): the blanket "owned" docs/ and scripts/
+# prefixes are a deliberate strict choice: they also reject a NEW Rust API
+# document or Rust support script placed in these conventional directories.
+# Expected location for such Rust-owned additions: under the crate that owns
+# them (crates/<crate>/... , README/docs comments there), or a NEW explicitly
+# Rust-owned directory (for example rust-docs/ or rust-scripts/) added here as
+# an "exempt" rule in its own reviewed commit. The escape hatch for the rare
+# case that genuinely belongs in docs/ or scripts/ is the
+# "python-path-exception" PR label (the workflow maps it to --allow); use it,
+# do not edit these two rules casually.
+owned tests/
+owned examples/
+owned docs/
+owned scripts/
+owned specs/001-streaming-large-files/
+owned specs/002-compression-pipes/
+owned specs/003-faidx-index/
+owned specs/004-bioheaders-metadata/
+owned specs/005-metadata-json-options/
+owned plugins/
+
+## Python workflows: retire from Tools at D6 step 5, still run here until then
+transition .github/workflows/pytest.yaml
+transition .github/workflows/release.yml
+transition .github/workflows/container.yml
+transition .github/workflows/dockerfile.yml
+transition .github/workflows/capability-matrix.yml
+transition .github/workflows/pin-audit.yml
+
+## Exemptions inside the rules above
+# Decision 25: frozen assessment schemas stay at their raw Tools paths ($id targets).
+exempt bioheaders/assess/data/*.schema.json
+# Decision 29: Galaxy stays in Tools, with its test.
+exempt tests/galaxy_metadata_tool_test.py
+# BOTH: the federation declared-references checker is audited per repository.
+exempt scripts/audit_declared_references.py
+exempt scripts/check_reference_controls.py
+# Read by the Rust diagnostics-registry test (crates/fair-bioheaders-tools/tests/
+# diagnostics_registry.rs); the registry is shared until the cleanup decides its home.
+exempt docs/TERMS.md

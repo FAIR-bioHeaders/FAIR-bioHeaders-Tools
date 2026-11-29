@@ -14,6 +14,35 @@ release, so check the newest tag (`git tag --contains <commit>`) before
 describing a fix as shipped; shared conformance and CI pin released toolkit
 bytes, never main.
 
+## Python toolkit lives in FAIR-bioHeaders-Tools-Python (since 0.14.0)
+
+The Python toolkit (`fair-bioheaders`/`fhr`, the `bioheaders` package, its
+tests, data, docs, scripts, plugin and packaging) moved to
+[FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)
+by a history-preserving import (Tools#206; record in its `docs/relocation/`).
+Those files remain here only until the gated Tools#206 D6 step 5 cleanup; do
+not delete them outside that step (the check below does not block deletions,
+because the cleanup PR needs them, so reviewers confirm it is that step). The
+toolkit sections further down (repository map, verification, release and
+plugin bumps) describe those files as they stand here until the cleanup; their
+maintained versions are in Tools-Python's AGENTS.md. Make every Python-toolkit change, including
+the opt-in engine adapter `bioheaders/_engine.py`, in Tools-Python, with
+`Refs FAIR-bioHeaders/FAIR-bioHeaders-Tools#N` for a Tools issue. This
+repository takes the Rust core (`crates/`, `fuzz/`, Cargo files, `rust.yml`,
+`engine-python.yml`, `specs/006-*` onward) and `galaxy/`.
+
+The `Python toolkit paths` check (`.github/workflows/python-owned-paths.yml`,
+rules in `.github/python-owned-paths.txt`) fails a PR that adds or changes an
+owned path here and warns on the Python workflows that still run here until the
+cleanup and on deletions. Rust work may read toolkit files (the bundle refresh
+reads `bioheaders/schemas/`; `engine-python.yml` runs the toolkit suite here;
+`docs/TERMS.md`, read by the diagnostics-registry test, is exempt) but must not
+change owned ones. A maintainer may apply the `python-path-exception`
+label for an intended change, which must then also be carried to Tools-Python.
+Work that changed these paths here after the import cut was carried by
+Tools-Python's post-import sync 1; keep both lists in step with its
+`docs/relocation/python-paths*.txt`.
+
 ## Schema additions and their own development cycle
 
 A new optional field, structured alternative, enum value, constraint, required
@@ -101,7 +130,7 @@ A missing corpus is a failure, never a skip (`FH_ALLOW_MISSING_CORPUS=1` exists 
 CI only). Expectations come only from the specification manifests; never regenerate them from engine or
 toolkit output. Diagnostic codes in `crates/fair-bioheaders-tools/src/diagnostics.rs` are append-only
 (`diagnostics.snapshot.json`). The toolkit's default backend stays the pure-Python reader;
-`bioheaders/_engine.py` is the opt-in adapter and moves to Tools-Python with the toolkit.
+`bioheaders/_engine.py` is the opt-in adapter; it is maintained in Tools-Python (carried by its post-import sync 1).
 
 ## Using FAIR-bioHeaders in another project
 
