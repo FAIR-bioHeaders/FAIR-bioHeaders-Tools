@@ -1,0 +1,3469 @@
+{
+ "count": 577,
+ "entries": [
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-lf.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "efef6823d5418b62b927a11e063f5b37d6b75dd5bf26ef1dfd31daa1c7ff3395"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-crlf.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "82a8a1c318d7adae0dc876872ea2cea9eea067c259741e4c9db4d99708c73ba7",
+   "sha256": "025bbe2376867ab178eb5fb58fecdba40d8222ea76e79bcc21589b1028f35e06"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-cr.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "3c55b974c5fb1d6bc766d40e533cc92e740490c3526e17d25b468559b8a88fc2",
+   "sha256": "a7f4f93561a2daffcb61198b5400c901ca2ea335cd37057f0447f47f65e8c6fe"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-mixed-endings.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "b4f265214e4b6d11863a5c3e9f53e18a2b4346a9293a0c15b630f99c6c8d0fd2",
+   "sha256": "ea3f2cc186f63769b1dc920034ca19084a8fbeac7f92bd1f558cc5b6ab086531"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-no-final-newline.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "4ca66dee427248311e0f90857ab05b5dc1fc0eb3383b35c3a2786de90b24a547",
+   "sha256": "847fb4be03475600a8d13f07450936924ed51dab1fa50fdff77bfcc2d423f4ec"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-comments-and-blank-lines.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "bddc5a51ee595137adb7e01972608c020acaf92d6709d057298cc00ce0da8278",
+   "sha256": "6fe9751590fba63459d4ca69a5adbb304c23ddc378a8a395f6deabaff139c936"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-root-indented.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "082cdae85223e139482da1a8d2425da2fab80089417f4a3cdc3c9d17ab36f630"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-space-before-colon.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "7c73cd6d93bce8d7d7ed8c8d1dcd65f0ad5e47ae9bad87fd1504eaf901d5aa31"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-nested-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "013298c59135f0f9a760341fb564a5d52276e42e41decca2fdee8413299627ef"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-quoted-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "98b1eaef30d961172d8521715a3592fe25420e52e7f76f391b759101ebc9dd8e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-checksum-trailing-spaces.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "501d4ad3218ef6e36c9b1056057c382e0d03a91de496b6379efc2453f9025a65"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-checksum-first.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b98e311d86f22f32a1bc97dc4b8e13543c1993533b76fc9c1e555598ef9304b6"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-non-utf8-outside-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "e83eeab9cd526e2f048a2bbb67d5734d798f49579e58611dd87309b3b22c5940",
+   "sha256": "6013df39d03ad2a13f0214d5b6e471e909340dff6c6a1612e8602673758d0c91"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-utf8-metadata.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5ef5e02ac12db504a6061fe738605bc2f3af1b2758dc1ea6b3575ac4d100c704"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-yaml-indicators-in-strings.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "e2b06d6a745fc0a43272d80cf7dc82aeb186a6eddc33eb39d472f379e9fc4371"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-yaml-portable-types.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "66bf14f1d242e1bc1fbf02f4ab562455fbd6b6179a871141446a1e68deb25159"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-escaped-record-markers.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0b6e565c84b83994637083724d0fa7133cfe9371dac9a0241babf3972f17a40b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-raw-record-markers.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "73a3bceb702546cd2e46e91efbd3750bd78251e21ecf474e23b52840c6523697"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-link-scheme-warning.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0189becffb4cc9531f00c0aab069446e9c552d143b1b2a906584cf1d0b5e3e99"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-lf.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "e9de2e996930f977709df0c49ffa9c41737414667f20af29c12728205350f739"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-crlf.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5e9f46496682acb2b3faa5204fe70c42a561b55d553ada1236ad8ac2ab8a7303",
+   "sha256": "da4a1196a2b4f6c3e0175cddf11d0454e3295089501672cb49e07c8ad99c850a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-cr.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "22f12ebf383e153fc7187ef1535f2b455547cb6f79462c26ee596df6d26d6aeb",
+   "sha256": "a18799cbb9afe03c005f7eb1895459f16b008d7b48a51895c005980d759100da"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-mixed-endings.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "3a4b96e2a9ddf981b8d99ccb41fecbbfd5989c08b2efb584498609ef2841f410",
+   "sha256": "15d87625ed101018669224983ca2bbd56134c33b1ca58efb6d140b5b64939fe2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-no-final-newline.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "cf9c9ca246a431cef8c238fa6a4db9b6695689a51d55978154db7b82389b441a",
+   "sha256": "076cec8390f0ebc8ea9eb8e38f4de654d96b194cfda5e956bfffcf9de58e4baa"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-comments-and-blank-lines.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "236e319dc4f784955e1010e008b76c358711306a49d92b3bd07689b039061ce7",
+   "sha256": "585e559c881424fdd6f9a4ffc27fc2fc4e8e7c1c87502752d055993d2aaecea8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-root-indented.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "3085e5401b7741dda42e05ab64a6b539bd76346ff41f533c1c2901f4a577379f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-space-before-colon.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "733f1c94ccb192be95d763f57b5f0777e4812eb0f53cbe28b52ffd6721260d9e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-nested-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0ad5534cc43baa45fb60b9d650967f5b123d36a1ffd3944e7e2a2cbfc0d64a42"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-quoted-value.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "c49be03633108489ca4ea1cb05458ce82aa9e17757f88947bca9d2397ea1d1bb"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-checksum-trailing-spaces.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "8c138eb20b0e9f1d8724cc1c906050444075fcf5af432478bbbc045a2f51a37f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-checksum-first.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "1ad3e597a4530c574e9eba8559bb234f89f4b749d95af079f52497196edb26b6"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-non-utf8-outside-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "62ab149951a8c8a96c967b3753bd7b4a556291dc5c4cba2173ac7977317548bc",
+   "sha256": "1b6f6d958b9a3b47a9db2431d72b319a107bc86d36ef7e49d3389b0220ab09ad"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-utf8-metadata.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "c1323e9cc7d9b7e583198bfbecc54b7319bdc22efb8587049826e469a5c8fbad"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-yaml-indicators-in-strings.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "08983470780e91f741e50499668594fe09824b7ebe36ae678605049e1f8fd949"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-yaml-portable-types.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "f6031c5d6e9d3102161dd1a2e236beb9a5234a3801e4ece5219da056207b761f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-gzip.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "6e1ac7014f648f54d6b157656d3851f952dcee34635f307ed3eb2aa84a44837d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-bgzf.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "fc6deb4c1b50901e437dd936a9222433dc9f732e4e48ea513ef9b8d305df72c3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-gzip-multimember.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "c7d9d3d87b08684b0b16b3e4cf537e0507a728699bbabd433fe56c36bbdad379"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-gzip.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "17fca602c0a9b8bcca5e2ddff0a9e7ea29b86607784fbcfd44038e545aa1c035"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-bgzf.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "ff70a8586c8e80dd304a185e18ddd4b9247f451b4274124400669f52dbc1d02e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-gzip-multimember.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "4428cad3d5a5a5247c5ea3d7e91ebfdc00431a4f35623c59d6418e67ac1c196d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-lf-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "1824d5601727ccb3d5a543ea72eb6516fd2a945a40658dabe55dc1bbf3535b25"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-crlf-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "6c6eb836f230896450a291bfd55be55a19fadceea07818af6791437e3d71fbcd",
+   "sha256": "5cc872e504907e9b45ac890ea885745e2920f1e0cf8ffb862767650bfd86104a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-no-final-newline-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "08917542f68eb9668dac3048c9b899e7a5bf67021e80d6c602bf8666ce85dc9f",
+   "sha256": "b50a11203a3ad9602f2d6466d155779e7cb9fc6ec38fcd442e50245fb0c4a643"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-comments-and-blank-lines-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "8e0555e32244f0b1f72130490eba6d43da03edc2403a756bf34277a8749ec4bb",
+   "sha256": "005ed1de0712afdacd0d49c52902209e1557b85bdf0402bef2ef6021d120328f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-escaped-record-markers-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "e565320e31e047860c2285a80851decb9a30319ea93564a695265a6bf837b81e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-gzip-canonical-parent.fhp.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "6af518f224f3dc0f5d1b25cfc32b1b55915c03c4d2f0fe793dd3b35897c2b288"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-bgzf-canonical-parent.fhp.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "00052e3fa341a568986a1760d062de727bfd070b6480f5a291533a797df475a3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-database-source.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "8c01bc0688e1f90588ff0ce68ebbe7dbc3357c09370b578fda3f032741a08cbb"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-mixed-sources-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "06f1f916a54b61a0b412354a5e3403fd13738285a807c5b696818363e8c8df6a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-rich-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "1758db757a27fa58b4fbfe10abed0a69b414d28d09f9327b81e8b11f46369afb"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-busco-lineage-dotted-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "7b48e8638ef044b6e81069cf7d249b15b85b22c672aeb6447c927fe06da5d079"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-minimal-checksum-link-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "6980a808989e0afda649b1788c5154ea298b6be171d2cb14761eda767e2e4061"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-minimal-reference-link.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "aaf1b21630708a04b5c091a267fbdfde881b80b8ec5d8f79350fcea917ec5344"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-both-links-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "b7d09b44f923743f76971f928f13ec303032c967e85ff000932b10b1b18bf2dc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-directives-interleaved-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "cd9de505bd63253af38fd00ce9feea5b9131324727e16ef6d563f46518b0a8d0",
+   "sha256": "a7631c6ddcab474c66b4249a07cc82611ceaf655caeedd23f4e8442e57045844"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-directives-after-header-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "5cce09ec40e92e75158865e6e48ff04efae4db2a9775e6d0ed65ced89213a915",
+   "sha256": "c34a75f9f637f1b1284dee3a82dfa517974b05b9c0526b9db0f9d618a84358ed"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-triple-hash-before-features-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "7cada7e8b256d9e8b486746da915588a861d8b3e38aa1276f5602ad650190c2b",
+   "sha256": "7cbb45d7f3d3a64d7c158de3c4fe559ccdf6be8b0b21c8f9dc3df33dac233b4e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-embedded-fasta-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0eecf2ecc8695d9ecc79cb62cb83fb19e17e808a2fdfba5c59097f3fc75a92df",
+   "sha256": "343aab686f0d086180d2303f31b935fa281f6f15bf8a82e774962b97aee2db55"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-header-only-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "897007ceaf55680e4fa9d1d9e6ebac641ede633c0a9f2426db36ecbc66177df9",
+   "sha256": "f9471535f9f5d37bd6b087f84ec3540d292eaa0821a021367582ed481658ae78"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-version-3-1-26-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "a49ca2a874a0b0056841ce3f7edb3aaa777532779fae5eee68348a76f1df8934",
+   "sha256": "2c322ce88b1e18df7c1788e99d5f45bd38aedc7dba05c374842676a42019c4e6"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-version-3-trailing-whitespace-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "6010cf686cd4ea6aaf4fd1a448d9f18e0f46a99a3a9472e86cc35e99fe54ddac",
+   "sha256": "05dfbe6f27ac96b890f75d2992223364361fa57e190eae95a4ecb78e46f9953a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-crlf-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "2a637624f12aaeaa0047b6a16ae23cb362df805602aa2fa9c11bd0af095bab63",
+   "sha256": "563294aa084088fa42076e61e09c695fd585652c42b72b62f2a354e4a02829b7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-gzip-canonical-parent.fhgff3.gff3.gz",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "ed88ae5fca1c3c7f701b5c7028cc680d69d78b4586d36883002edec0d590118b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-bgzf-canonical-parent.fhgff3.gff3.gz",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "7b65e1100211d614cd2861a6ae708d186854e02a0aa5c01cd5bef497a8765c61"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-nested-parent-checksum-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "b16b4a5c8b729dc2bdb40b8dbbda25542e01277706c56c5ed01056c90fb16a93"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-busco-lineage-dotted-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "254beeb5347a4b368d6e46f350e1b337e98cc82c901dcc059e08a5fdc2b6b071"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "1738648479547c55e61112a0d675273b82c5ba547f39c32dc589b76a23c66e4d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-main-version-1-0.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-main-version-1-integer.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-canonical-raw-main-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "42c024a07203ae4562bea83150c74444e86cffa62b29a6143dc8645d70731698"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-w3id-trailing-slash.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d141c55f381155696082d7856b5f5de46444bcdd7171f87df73817723a72cd5d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-v0.3.1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "1e43a1ad072799d758462ec2b0d56fff4b3be24793deab73f01c6810b167a165"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-other-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "4c98789d9c4302e3095078dcd52e06e3d76020cfe6a7bdcecb3e866fa8e2844c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-canonical-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "027b9ff58b74c1ef02eccf4a0ed4ccc3264cbb91e4cb4925cee41613666f46fa"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-canonical-raw-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ba330cc177c2d872470ab428002ced88c315bcaae2718ad0230cd56397264c14"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-schema-canonical-raw-main-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "ad18dc08b769c0bc11f88d2277511340567f1572e7e8e3ff4563fc70d95c9773"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-schema-canonical-raw-main-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "2d6c42780e1f2f71d6d39189fd98cc7cd628bb9f174c5ad433f47cd9196c0d61"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-schema-raw-tag-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "392dc1de7a1a21e39767d03638b82563cd0b727a16165cc50e7fed832601e923"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-schema-raw-main-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "a0299ce54c957c130bdad5a206fcd6e3de1930782a0073cdb4bf68d1ce693cd1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-extension-fields.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "049670ed0ffcf3772f81a80a47aa21df6f6dcd95120d553ac882bbe6485ff5de"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/gfa-extension-fields.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "207f8c5667daf5589ed1ec90640cb482c7aabb65c05bb42fec0bfd905fb901a8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-extension-fields-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "2cda9ec05b97f3d5dadbc71922f703da109317393780f5d7ddaef24ed4b9eebc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-extension-named-like-standard-field.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b56148bc67ae9482c07923408391671ce4c9e49504101c4066785ee7e3a50be4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-extension-fields-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "aecb93eb132cdbf599d8150cc4109f1a7bac35629598ef9216460eb85501c5e3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-extension-fields-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "97204b46e8ab65a604c73f54d0cac8dc12264da3bb538dee5aa01c276edf855a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-extension-flow-mapping.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "dd1f2bcf3bdb30c32558ad29dbd36e3c1567aa7b1d2bb186c674400730281980"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-wrapped-single-quoted-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d0ce740ea0b13a47702d35eb2389a4e5c6838546da4aee899aed62cad3a555da"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-wrapped-double-quoted-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "e0154ae053e9ac4b9060cfbca9ca6b7794d41a0f01564d40b6694a54b7135939"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-vital-stats-above-int32.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "dbd020ede8ac7f797438b092ef80e069dc5c9f35089cc61c30975922171c461a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-cr.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "5d1fbad21ddd6a3b7c677b8deae96a8c475a2729a5aeec558cf2b7287c1c3c17",
+   "sha256": "c46cb70fd5604fc2aefd78b5e7a9e7628469ceea277df754945ecfff44927136"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhp-fasta-mixed-endings.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "c8892c1cd9e3ff0d5dbfdbc46c90404773caf8d1f89eecb1c0322df39bafdb9c",
+   "sha256": "cca058c52930e12310f31163465c8813d1b5563659a758a5a40c04d6dfcde0cd"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-cr.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "e4a7657c0fc8c7e8d14809c6689a6129d0f3da7d4cdf57d6ee7fb5d34fc886f4",
+   "sha256": "db1e933acfd6b0b5759b8b2c97febfc2863e9c37613ff7a778154a025cdb79c5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-mixed-endings.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "cafb82f82edc5d4393a3078b44fb4969a9b6212cd5f78f9dd1f987dea4c77daa",
+   "sha256": "ab51837c26164df57a24b0550753cc7012c8ae6ea97265a1784648a1afeeaef7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-tab-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d10014f4de60f87452cfc57cce7a128815894f02d66023086be56a3ed410b510"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-crlf-normalized-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "82a8a1c318d7adae0dc876872ea2cea9eea067c259741e4c9db4d99708c73ba7",
+   "sha256": "23b45173031ea000ccc810c3fc8dc9b8ade30e266e0c5369e28b9389be8cc406"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-missing-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d9ff216031e925b8c992fe86ad8e1c466d5848894413807a35324800bc7fae9f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-two-checksum-lines.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b34149f9f324dfdb0b8cf6d5c1264988231c4cb47eec76d1a1bbb5ec134003af"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-quoted-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3a8c16b44973a51cef528cc378529879852a748ec44c0f15e58d73b8e670df4c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-only-nested-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b1e01a608257d4d1959db1927f168bab337d7ae3b25bad94466ceefee490659b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-metadata-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0c1ebc384c9e9fbf9305daba5f6d4388533736f8abef3914035dc644af229cdc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-sequence-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "9deb879c94caed6c78c2c8e437efcf7f57c345c50229dbd9d9936a2143d4c86b",
+   "sha256": "175a68fb0203dcbb10a4b122d2cd1a918f74db9085a2ebe1776a132f47e02e57"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-checksum-terminator-hashed.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "84ed0c8960c6ee73303e0a73bc78080f8e2aaff8ecdbfe94eaf7627f9860ffa2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-comment-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "66e2c39ab93e79970a7ac4c874faa0ecaea4af221dd4451ef9fe982e24447283",
+   "sha256": "4fb66fa1bb78bfc1ff910467f0cbc5262ddaa5780e1e3123c6723573e9994f33"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-truncated-sha512.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "6834a128403abed92d45f8c9156ce373a07368626ffb0719b0d4d590c513299e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-sha256.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ca4e81a94f40061d78effdfbf0b8b19ffbd54bf1d87a4db9cfd2879493939392"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-block-literal-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "80dba4339c430205191e67e2a66b302ec858b0d837c5dacc5bfe40b4f6dd278e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-folded-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "c68e76d8fafd445927ade7c524c9e1bab55279e48a15733ec8f6993d652a3434"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-continued-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "465c1d8c95e12005f7709e2f1da88a503692c06447d28e8db5d044c89dd3d3dd"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-quoted-continued-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "7da4703ff1bd7293273ea6720ae08f11dea062a703b1ccef1e133bd9b8b4f845"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-comment-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "aedea69ed6adac488f524876f681a10d0474cbe740a3ed08ffc243ec2e17eaf4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-record-marker-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5731d31919861546a04f4f5d877ee12dcc7d9dc547f647be8824624a6d76cac1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-tagged-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "44d3991a99220431d41dab3e5a386fec58b545c167b9edfc1c64455fb2f4de56"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-noncanonical-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "f0bace72572048cb978041742ae338bef97b1398eb1d7b765ab5a2f5e20c2ea7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-leading-zero.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9b00321bf89e2972c4844bfb8451c2bfdf58f0e7b57a637ad951c26c11a88e46"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-underscore.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "728f6a098056f847b006df6716053ef59cfbdeb7129edaacd8dc45715ea36115"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-sexagesimal.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "639a06c2580fbd76e78ebf0cae8f53792620a24f00d039c324c70e2dd9134ead"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-boolean-word.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9db1c2fc7854e87ffee9dce487f509cb6ebef8c5738905e34ffc508b961eb2d1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "708f77dd0f545f0603cc688227d6e1b53a4dcf54a180c97b36a68b23dff5078d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-u0085-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "162c10b5ec9f87e709f05468526a4768f2300aab8beb227111b98eaf29eddeee"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-u2028-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "2eda1fe8153c094eebb2189f44debd586c01f52afed6f618686866f841fa23ec"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-u2029-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "14b541aaff9ecc134e4488008fe2c693ae99f27e987d89b2aca2beb15bfed7db"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-non-utf8-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ac493cd801419c986a4c5da1d40dc2be6ea9c88fbda33afa7dee2d46de21ce5c"
+  },
+  {
+   "error": "bom",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-utf8-bom.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "2d07044a738e2e475da7dcd91269e433a5f98566d93750fdbd3b0a08edec0955"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-duplicate-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "38e5d378037a58efec90562d5978c6784a58ee04356e7e67fe26420effbf06ca"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-anchor.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "71bc699f88b8b54a453e1919036f79198edecb3bfab8dd2180ff4a58f8a75dc7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-alias.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "180dcbf73e588eec7c2a1f0edb7801991f203c29c1ae65a95556751ad37bfe66"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-yaml-merge-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3f61ee20dd31f7a9305364b6bbf831b830a16a318412166a0a6cb84d8a7f9e85"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-fhr-line-after-sequence.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "37f303ece5e2c2b7c672ea781cae79d360fa39ae4e312238ad74f95819dea8af"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-concatenated.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "d531bd93b2d164b0b41e4886ddf01be3d04bfc5b28d6785e7e03f93228b04f0a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-nan-vital-stats.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ccd25d26593be6a96dac0dd0e294c1c684a67630c5ddbb9765eed2bccee93f85"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-infinity-vital-stats.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "dcd3b0b5a4c3b696324e65c106ba8a0f2cb21f1225ef5796d73b2f18ea5800c8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-tab-on-checksum-line.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0712e827f3bfa64769fcc1d8d346a737f74569eaba25f00041b919ea1a2fceb3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-crlf-normalized-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5e9f46496682acb2b3faa5204fe70c42a561b55d553ada1236ad8ac2ab8a7303",
+   "sha256": "217da65a12acce1e39dcab6593c98259cacb228f3a96c24746d9c1cfd31bb900"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-missing-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "3d0be2e3c20170dcd67e609fd421a7bcc8a2fe26ce0de38c4a02fdacbf64d722"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-two-checksum-lines.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7500ec83bea62341df90a11a7640a61155b33547d1a8d96f2bf77e4a039aa36f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-quoted-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "06793c9c03115c93758df771d80a27b7dad22d465a9f3953541d8545af742eb1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-only-nested-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "2eb67cdae623b0a3a75d77f94e7b3d704a2dfd93396293b184235e62f1842c8c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-metadata-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "226aaf830a0154055360b38befc3e2da82aadf7f231325db6be860045aa0b53c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-sequence-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5b086aa89dacd1dc636529d9748076080ffb91858ed8c1e6ccddbf27add7d2c7",
+   "sha256": "42224b2a91d22379d66aefe41d94d3c3042af7ff78e66f4f9f20e5a2c95ffffe"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-checksum-terminator-hashed.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "8ad273b01c55135d376899e9ebfeaf98cfe29ed061bc69ec387aabcfb975e7b3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-comment-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "31bb5571221ed5c2a9ae8a7130dc8c4475d5e23451a9c2a64799424060144a65",
+   "sha256": "932b6672721705a0834a579b6cb855a8f52ab943a7e318a023ddb8423a929183"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-truncated-sha512.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "10d594da22b4fcc289d927c208a20a546c25bce0e109b481e25f4e9a1110fe61"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-sha256.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6ef508b033e49fd9343430a1f45ee2e4e33d4d5611f9f3ef60ee9db7f90d71cd"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-block-literal-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d8f32a63548b3c89f17d58b9855cb18d39afbfb65955a1d1277732355f7e26ff"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-folded-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "71ed1baa082833a2863899ab1e1ffbb57830716195da468674eca736954fec9d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-continued-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "5bae449172d1558efd636e5573addf0e2a17eb9637b4410c12e9b463c64e7779"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-quoted-continued-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "2d4bc0ac84a03f3cf0a126d64ee9d30697b8d3887903aab57be1134112bfdb8e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-comment-on-checksum-line.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "749ee0f4c2898ab9e37193a3f6c1e80153ab0cae6de5cf38c6d23a3786cb8b6b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-tagged-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0741ad7a3a6c07f89e2058b855f608b8f459df6ad1879d2956ba699270154ade"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-noncanonical-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7b1f4cfff6e14eb9f54b49ecf4b4af5944fd42964bdad185859cbf6152f33327"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-leading-zero.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "25c401690cb4317ce815a4d0d75423cf71aa9f22268bf2739f96f2a9829118d1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-underscore.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0773a4741a2867ceeb17598a840b18e6c141818197625f7b396b3ae5febbd129"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-sexagesimal.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "639e4525d3bacd0025bf5466163087e9f3890afa73d442db8b373a4bbcfa349a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-boolean-word.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "acc49220aa4eb456d82634348274922a18bb1078936e462a8b2603d2a24af084"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-tag.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7f8fd178486758ddba7056accbc29d92b8d3547805e04921e39bee64f9946019"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-u0085-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "ed3ec09bbd8969acb32d33079d7e9f4f5f56485b370791ed5481ff425a306bca"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-u2028-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "19618870a3765df43ad7be2ebbde9c071256007eab8d3c28f97fa006f8f6c3b8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-u2029-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d9f213360c599753bba828c0abe5d8c4b0f32c3fe5ad2b6220493debcf9116f8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-non-utf8-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "37917f467bc9f16c7dc5ac98e3e2a6d5f61bc8573a25da28bfadbc084e91af90"
+  },
+  {
+   "error": "bom",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-utf8-bom.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "b75bbc6b96c3d370f1bf8ae9fd2f35b9fd01de0aa86fee1d3387ccf542abae46"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-duplicate-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "80c40429b85efbfbb2a20c81ab688f92ba3700d3d692e5d318935b978403c2d5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-anchor.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "87849b68bb15fe82295076eeaf92d960c8db9b3f263dc90399d67f1cff963675"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-alias.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6060ca00ec41d0b2f5877aeff6ec2d1d11b8ee2ba9d3f1b058d18b22644ae11b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-yaml-merge-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6d5a61fc882f5d215013e7cb6850aaebd6d0049c2c3bd608af2a15eb263bf0f4"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-fhr-line-after-sequence.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "510701561c5e6bc20214bbdadcf89495dd26c5400a6930ab3b727111383845fe"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-concatenated.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "064ef0588c61c8f2eeaefa698ec0246f85434f0196fd55ae21712e9870866084"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-gzip-sequence-tampered.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "9deb879c94caed6c78c2c8e437efcf7f57c345c50229dbd9d9936a2143d4c86b",
+   "sha256": "5f818af613a2b55626adb6489ed5c34b15836980de92067fdad2bff450d93e68"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-dotted-version-1-0-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "7f3e4d50026db3db7a052416d4fd3c008d0df584b0b9d3e0f6b64833714a04ed"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-dotted-version-1-1-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "8985b7dbedae65e0cf6887a2951cf4598ab7a71832c78f1ac1500c286e0b1153"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-sequence-tampered-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "3411bf43ab7a1c04ce6de391271827b2d7980e71c252e73a643f51d912df4677",
+   "sha256": "9f54672e8babcac8a0477bcd14ed44fb7d7f1926f57257676354ceed420c8893"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-stop-normalized-checksum-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "43d15eebcdb880479017989992efd382f062d9fc3acb409963e8407aec202ace"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-case-normalized-checksum-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "d69feeaf8f7a570fa904256573c541a3c30803894bd38489d859210e370514ff"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-two-checksum-lines-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c5b68c9c37bcfc12fcc11846a1e5afb289657ea4d8bd7b4959a8d28362713f0e"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-header-after-record-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "sha256": "b486de17dc3cd395f9670886e373ebdb260c049648a1dbdfd95ad9c69e7cd570"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-missing-source-type-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "9ce816b68953dd7ecc62642de1a6f7716015e0fc78dadba196821dc2b043c121"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-curated-source-type-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "887789470b1d123563343180d89bd0c30e1f9db1dc9b380e2d78375b33682e61"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-genome-key-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "f054e10d68f59d738a010a7aa0869e22521c364678f38154248b8cedc73150fa"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-derived-from-no-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "afa714048d68e3efc78d7092ccaf1fb0ba26d7d16056b67bdd4d7682ac1f9763"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-derived-from-bad-relationship-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "23e5806ea262deca50c1e21140014f026af6e23c5a311ddfb257a094fcb1da7a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-source-without-name-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "44e19c1a7b0c12fe9c2ebb25909f6be9c58efe8036182d13ccf2bfe482f42ba4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-unused-genetic-code-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "905f2c44c265524fc28525afe2a1a532daaced2a36d54a29a9930fbadc0217ed"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-no-lineage-version-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c8d4b1d2f23f913449706cb19508f27fa19fdc07eabecb8c62d3601c13a2a457"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-trailing-dot-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "dd95fc41fd4e4cdae7ef5c2efc02ab2b6e2532be3e825b1e77f572ff69ee5f27"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-leading-dot-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "453edf6da7533d85b5f602afdca915239099cf81bb944c3e3c9451b8e2530f20"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-letter-component-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "bb46f56d71f660c3b7cbad8c0f946ca798236b7903d8af671f6455b6450394ae"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-busco-lineage-uppercase-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c5c784e5bf26675ac16eb77004e2eed94fde9f5adfd51c432ae1cdd764a03b48"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-pattern-trailing-newline-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "98151fdd91f5586753bc06d43f73ed94783a4a93842493ea89edab22b057af3a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-cites-fhr-schema-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "2d4f5e8dfefcf6a8cb6a8b7c2307378dd147caa1d6cc069f9cb66fc6119ca52c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-busco-lineage-dotted-version-1-0-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "05d0e3989508ac99832609f386660bb043b70f4417323e07b9a908f78060876c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-busco-lineage-dotted-version-1-1-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "84a4b24cc2d008e3673235031c9741c41ff683580f1c1968f2797f0f0d849ee2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-fasta-tampered-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "712eb1a9754d73dacefe7c56f27a8cf7dc82d0a4f7768a736c8085308665329a",
+   "sha256": "bbb0583ff721965a349d689f02545e1c09d6ca119ee9e6ffe85d0b19f65677c9"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-two-checksum-lines-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "5f4ba0fe08cb99a1347ce59ef18d64c65746fd044d66dc2028b8f6f89225d27b"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-header-after-feature-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "d414c6182cbbe961984cab09bfb23f5e9587ae6dfedbcfff060d958ee017f693"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-header-after-fasta-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "83bd4cc61db8cd16ce801876a4391efe59f7ace080f4bc640190332f3610ce05"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-concatenated-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "5c969d7e71838eebe9ff428b45badde4bcab5d82217a20f75bd817fd2aa3f44c"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-header-before-version-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "b9e2d4a24a7f5ea115e239d12e4b3cd9c9d33d062cba930fd703fc4e0a605e76"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-version-30-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "fc383a8e361ddcfc80265a03f8bd6bf18333c1b8f66355a503f6690a1526c63c"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-version-3x-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "49448135a2ded11c1f1d2f88399a4d5fe85935dae747adbea906df7fc394d30f"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-version-3-1-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "136948593f8426cc87f8ae817137d3da4e4d5289f98e12d4e408e7c18e962765"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-no-genome-link.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "c1216a419d483e9561e1cb2abdaa466c50f82307d2b21d5728f151ee0f89c066"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-half-reference.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "1ac43b84dd4768a95ac20927084ca1ab382c14307d16b664d4fe7921c91cc97c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-two-annotates-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "0fc1a54cfeae39d783ad27f72dba1b852334bd828b36f6933c0f5c2607306467"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-annotates-fhp-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "686f7f4b65e3a2c53c7cccf20135f06c24244c960fa42e2236a69cbae5126191"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-fhr-only-key-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "47c291b8dd777b0b47b3f3b653f0a11b6a2979c7f740d1c45fae84c8cd442376"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-busco-lineage-trailing-dot-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "9c3d30ea8c269109d215f63d30016a046d7b16e3f3bd360f39036b62186090b2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-cites-fhr-schema-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "21604aca9a46f7961482a35ad71231b1bc6569c2e390a573c01fc4c992972499"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-raw-main-version-1-invalid.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "01a90688b2287a456e3e9ec2b82196b3c4524876388576a036748282c18a22ea"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-raw-main-version-string-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "38faf24213308a3d964eeb53325a5f3df9b8aa17bb50848e9d52c24d10e6b1eb"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-raw-main-version-true.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "32d64a79e4a781f4e0b5580f5b4392e9ee5fc91e89ab239d8ee6966afc9c0cd4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-raw-tag-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b735f8b1b37bd99279afa9ba261532b23a333c6db9151c1042611d99210435e3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-v0.3.1-version-2.0.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "42de660af68e0840b439d9895bcfa1b0995a27f6b2b511a27b9cdb3559ce2ba3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-unknown-release.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a0aa116067e40f1b65b50e246aea7c710991d71564d9394bf0e902aadc00cbe2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-branch-ref.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "47fbcbd94c750f4e3c7f0c2ae866ee18520a93f44a055c55cdd85140f5baac0d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-other-value-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5f613d2db3bd9ac5240c38083348087631fe95635df81c10f14ae8731bfd6c8f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-schema-release-without-type-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "cf062e97b8e59962a0e5a6745c5159c5f0f6a062991d94ccded008edfe15d769"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-schema-unknown-release-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "acfdaea2e7f97c6df22fcff3feba8e2b9bc14c993a8a7cde4154c29a562b5cac"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-unknown-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0d1118cf09ff98343bd8edb3e8d0db8c9f7a81ec3c07e5a7dcc2ce622e71ce19"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-uppercase-prefix.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "85d563007f193e0f16c814446d0421ed59bf51b2404e9bb0b07cc8df5944d728"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-empty-name.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "04e1f43e7be4a7dbef1c6d36e66c267fccf5102f124e62aaf3c2f2ec7af00f47"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-punctuation-first.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a874426c7d19fd5d1109c6816b6fc39b458ffdbd4352d2e2a6351ab10f5c0f29"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-space.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a8166e2a28308ef69a98b1c0ba12c6ec4efbb72318d246135b60846ea46ea89b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-non-ascii.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "93893288ef8969e2c2326924602f25dcb0e90fd50b9329eda002d739ec77ed96"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-key-trailing-line-feed.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ab8a580a4de72f1d522d796fdb6983f365ca75e0e99687cae23dda7689f4bda8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-nested.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "e3d7d088a317b3ae6e7463f90209ce9995903f0c14029a639c106e89ccb6c238"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-nested-author.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0ecfe53fd24b254059b5d40ce4f744f6a80fa210cd0d224062a8eea5e3a0012b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-older-version.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b1ffff4325db5282c476fee66d20ad710aac6b5c5f47386d9634fc005a91ad1f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-older-release.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5d1aa319935f5831587a9f85a9773d0f6fbaa895f7ef86342a87531690ffd05d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-older-release-new-version.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "84b0cb80b13592571df2977a66c90e8de5089b17b53979def3150777d3cea023"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-extension-older-version.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d965496d58472d237e87ebe810b4f47ac02b803b141470cb31d48bbc90bbd9d0"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-older-version-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b64d035b47f557aa5791675400786771d33293028e948341185e3402cea1cd23"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-yaml-boolean-word.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "95dfe12ee45c458062624f542b927466e45efa3a22c41ca795ae00d525aba604"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-nan.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9bd1089b4848055b9df491356c8fdff0ec903fde121ec541c2f63cf364489614"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-extension-duplicate-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "02806b6b9371bf7409b454f0349d285c88ec18b4d2ba4b53331526f109a957bc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-extension-older-version-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "b4d929cef8d91e6e89a09f1d60c62d23bf34fd479bd02c43200458262d7afc5d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-extension-older-version-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "fe5da869c9ed3c2c1f4e7ac80867622e4ae9b85b4bbef533024ac4c8691cd839"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-extension-older-release-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "2e8a0fc6cb98712aac3d2da58cd79b1882141749b7facab594ab2e4ee63e3a54"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-extension-older-release-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "3caad140aad762870ce7ff6fdfef01f8cc49737e5656fec39e072a90db4672fc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-extension-nested-canonical-parent.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "944cb538ac75dbc4b3d49e5629c91120b047f31753843f7cd13302fdc80b7136"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-extension-nested-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "4ee20b130cf3c7d90a7500491add701a37aaf682390974e2e3c6e58aea33911c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-fhgff3-header-canonical-parent.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "37731d4005e7ac8caf1f6f5ec9d2129d44e65f421c3c18791c54bfbcb335254a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-fhgff3-header-canonical-parent.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "b7dcdd2e2f4e8f5c8fa018e03874ba33703b8a9f5b4ec8e888b1a19817e10e3e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/gfa-fhp-header-canonical-parent.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "1c37e6da620a00403678ba074c30bf719dbed4e3dada6e55e701f61ecf53e3ff"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-fhp-header-canonical-parent.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "200c4c49578e2dd8e4f013c3c6727620e7314eb4e4c4dd5c14ae32bcd1fcf0c0"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-fhr-header.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "609674f4aecd7eeee7fcfce1c886c3d6f23952244ed70be1748856129e8cac2d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-checksum-in-double-quoted-scalar.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3bcfb74e83c4fff259a701739938e4dbbbf522a497507324b8d4dfd4da637402"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-checksum-in-single-quoted-scalar.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d63c2b6faadb2879f5d315e07462be005b322d46aeadf88d4d9255125cc2a92b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-checksum-in-flow-mapping.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0a23d310ec44dcb85ac2914e5004c20aae813617b9b4497ed7573f4f3ee4c170"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fasta-schema-raw-refs-heads-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "221b4a3b14954a07d1a386396d86cd6cd03e2ebc3389abbaa60f2ba384f5af7c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-cr-normalized-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "5d1fbad21ddd6a3b7c677b8deae96a8c475a2729a5aeec558cf2b7287c1c3c17",
+   "sha256": "b35855bec73345fe38b58344d6bdb0a8e8b8937ad2512d2a3af7e6d6b758ab2f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhp-fasta-mixed-endings-normalized-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "c8892c1cd9e3ff0d5dbfdbc46c90404773caf8d1f89eecb1c0322df39bafdb9c",
+   "sha256": "290c3f78c22238d066a926488a0916a2e3d5d656f0bb5d4a954bb951360a8cfe"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-cr-normalized-checksum.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "e4a7657c0fc8c7e8d14809c6689a6129d0f3da7d4cdf57d6ee7fb5d34fc886f4",
+   "sha256": "3b4dfa896c821dd3cadb628b5e33a122016f3e03583a790059bdb8efdc061a05"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/invalid/fhgff3-mixed-endings-normalized-checksum.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "cafb82f82edc5d4393a3078b44fb4969a9b6212cd5f78f9dd1f987dea4c77daa",
+   "sha256": "ad7c3ed8a12014194ce230851f0eb65469f4dbafff272b7b255a7baf17842f02"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-lf.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "87231cf3fce1076bd9541ec72ae371a65df4b9045b2be0e33668b82295a78c4f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-crlf.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "318fbd5276cd75db8b05590d0ffcd36cb67bf70450160c655749f627680de0af",
+   "sha256": "efe0c5f9eacf62364951210ac300f50deeb2e9efdac19041198d2c09a63ab725"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-cr.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "86127e6b5d1d2d31890a4ba4aa39a0164d495dcde95f73f3aaeed212760d01f3",
+   "sha256": "98bf51ce1a9f918b5e9d8b00f0555ccda12b3dfe50fab28eca7e7ebf149edbb1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-mixed-endings.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "2a766518afe7d02823376d33cb395bf806cb87f7eb1a61b6eec0338f22edabf3",
+   "sha256": "23245edd6b64469294dec493dfe85b20d8fb3ff22f65851753085766e17331d4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-no-final-newline.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "d74af45d9eb0e208cd2d4a32354007a6d5a5c18cb4167d79e31103d951562075",
+   "sha256": "05432c6d58e953d3ffccf16294b06022309671ed6cd0961cd6c14cedb2bd836e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-cdna.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e4a5acbddf5591730d385e5bb09e70a52ab78cb7a3985da5e4a4c56562e2ee1e",
+   "sha256": "1d684ec9d69ccc4373a91f29a45b41a917feed5dd216bae77218062b854c520c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-minimal.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "89e9481685be78f9f6ad5dd1c2bff487bc2c462a6ed66ae4cc1d86a86661e30f",
+   "sha256": "b9b94a75d615e93d649bf24a65b77787d2538c7c45f6f068098003458eea532f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-comments-and-blank-lines.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "b592cdd62e94dbad71c90fbac1777fc40112143f333ef24add59f92b37364ed5",
+   "sha256": "c50c6c2418f328c78bef45fdcc83bb8399094f6a7a3589869418bd5eb885ec7f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-root-indented.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0766df1c25bd7d28605f9041957638da3912ee5547ec6dbeb16e5ffbeee1782e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-space-before-colon.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "bf061c7cdfbce6ded45ff0d7388c89039e4d4ecec060400dd22154746790fca5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-checksum-first.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "1f29ea671402d7e03dea83c97cab8d8de6c21b641e99a37788060738d9d7f5ee"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-checksum-trailing-spaces.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "47e13ae8bc0e4e89da0c6c3a379731a5c17cf04cc477d36f40f05d6b6c5bcb78"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-quoted-value.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "428e7979895d37e6361afec80cafcaec66c571c84a32ae631e6c02e4693079ae"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-nested-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0ff3971cb3a5c0aa40db3a22913c39dc36126f75d8497dbd316046a3c7bc4295"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-escaped-record-markers.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "8a190a84ae266f05413a4a9f0c5d542deb5a0a469b0aa7290ad92b399fa5a304"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-utf8-metadata.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "fd3824c5d0b7b9b2c1dbbd9b8ca576914c0ca6ee854b56171c09d2b7dcced805"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-yaml-plain-date.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "b7db37ee6a503352b1c4b07c0736af89b17165ebbcb26279736e8f266dc80805"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-extension-fields.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "e5de3ae69aa5814b98945789e6f2bf199f373b58290289a9196fa5be3e6f14d8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-link-scheme-warning.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "95d166c8977cdfa7b0751acd69f77d7e4f17d19502bc48d3b510025fa44f3ebe"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-gzip.fht.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "aac621b56e06aff8ba00c6ad9ebd2d3ca634b9e57431f7a70c7b534b81eb2051"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-bgzf.fht.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "aac621b56e06aff8ba00c6ad9ebd2d3ca634b9e57431f7a70c7b534b81eb2051"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-gzip-multimember.fht.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "aac621b56e06aff8ba00c6ad9ebd2d3ca634b9e57431f7a70c7b534b81eb2051"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-schema-raw-main.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "87231cf3fce1076bd9541ec72ae371a65df4b9045b2be0e33668b82295a78c4f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-molecule-type-mixed.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "f7dad6271922f84c87ec6b3c7edb21f305626fbe6833c2d80cda62a79cba5699"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-doi-ascii.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "7429cfbfb65c0e8a97381df36d28123ea902d28d6300564f6d11fc0aa7476487"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-doi-internal-zwj.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "126e40d4cc2b64bdd41436891a6910088ce358cad71137c01e4f615493af2993"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-optional-empty-values-retained.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "fa08feca331531019f8519e680076cff281cee88765846b222bbd2088951a350"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-completeness-zero-components.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "edd258b1d73a2816f42fe345db4ab762837d4c131d002ae9c8f239a05c4c499c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-parent-transcribed-from.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "6a05b9ff65009819c8bfe39a4f928ec074fce9bec85601dba391c82fc6e4e1b9"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-parent-filtered-from.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "077f6a378ae83070ab950c3fdaeb34202bf02c45f2778874cd2155ec6da78675"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-parent-unavailable.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0ff3971cb3a5c0aa40db3a22913c39dc36126f75d8497dbd316046a3c7bc4295"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-rich.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0bf72b652f59671e0725b849aa9187134ceaf68dd0122486d63dbbcb2d73b9c1"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-parent-subset-citing-whole.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "fc9d4a1cd26e8856fdc9ecad587c70de9cda4ca2a07984453bde8559d8881d9a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-parent-masked-exact.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "c9b08c4ac30cf4df0bdd0ee261c21888b98ce3cdf41a0d0972e69961b60d7828"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-crlf-normalized-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "318fbd5276cd75db8b05590d0ffcd36cb67bf70450160c655749f627680de0af",
+   "sha256": "6475456278c971091a6eb7f801646f1ab43a261c8f13d1f93512273b1e4f0cae"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-u-normalized-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "614352cb02016daba9f64729709e9e8630a70086ca8255d587ae42f6f1c86817"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-case-normalized-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "ba8e4b70424baa1f6584b0dba0614994d4470ff02145ceca2876b11c49a3bbd5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-sequence-tampered.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "ec4569366fa6264be64e01deb21db4a2f4b5f0e4e24cbe84c66d8d92c2b2624f",
+   "sha256": "8c05f8e12afa85846ca3c51f15839fc9982afbe3c506dbd6822ca3ede3c184ff"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-gzip-sequence-tampered.fht.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "ec4569366fa6264be64e01deb21db4a2f4b5f0e4e24cbe84c66d8d92c2b2624f",
+   "sha256": "32782f35bf78d28a989a6ee6ccb7496d37bbc83143cc8df1c9b2205fa98e6cfc"
+  },
+  {
+   "error": "gzip",
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-gzip-truncated.fht.fasta.gz",
+   "kind": "fasta",
+   "sha256": "a5fadaf4ecfaeae42fbfc9ff728ff56ea9ba2f650a4ed6ef9a598354a659622b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-checksum-sha256.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "519bde90046bbc33346d63b542e0d7224508236c9902c86c7e6082fe2990940a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-checksum-truncated-sha512.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "3843c0dd15e2e78eb8d3d3da32fdfee278c40c876bb82166fb505577971ac148"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-checksum-non-canonical.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "10e09e09e7dd4f2be063a87c66e8e8bde9f016c6169ebc79e177c846c3176078"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-missing-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "d7b84f2ef4561897ade30d5e8afb3ccbb97829a31c1a4725ccaa35044670e2e0"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-two-checksum-lines.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "c904b50839309ecc0ab3d84982d59742f832413db1e969dd870f941ba9ac359a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-only-nested-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "89e9481685be78f9f6ad5dd1c2bff487bc2c462a6ed66ae4cc1d86a86661e30f",
+   "sha256": "77e2ea1fb0c573d60401af69395cb1527f32d6e29695123b221aa0effc2a4d40"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-block-literal-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "47adc0ca2ef64f862295b649ee213344b4fa39fbc2931c7e14bd7473c7d44784"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-continued-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "800dd1e7637e2399d2c3886c14a2fe5a4ddc3dfe047b154a8e87eaa8b5c7428c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-checksum-with-comment.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "acd7d65fa2ce51102ef9a639db34fb267a06a4f4c324d7b72d8359852313caf3"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-u2028-in-header.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "7fdb1dadb3fc9a21835ac8ffa64eb53b3ca2db9ca6d0ac7a730332585972f237"
+  },
+  {
+   "error": "bom",
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-utf8-bom.fht.fasta",
+   "kind": "fasta",
+   "sha256": "327d41580d30bf3a6bc49f1df83a7eb069c987f5728a97842060c99c1ef34938"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-duplicate-key.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "11f06b44c1aeff5378e0913b1fc93fd8a5c6b5096acc0a369773d2e94569497d"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-yaml-anchor-alias.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "992cabe1eb6dc6c8aac40c489eeb8aabdca77f797eef9b4f46bea435e2866ffe"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-header-after-record.fht.fasta",
+   "kind": "fasta",
+   "sha256": "3ac53e0caf795e1eba4d802ef4249bfedd1c7fc1ddddabb2fecb17a8598cfe53"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-concatenated.fht.fasta",
+   "kind": "fasta",
+   "sha256": "3ad0dc9e513edca2db929fd8993e8b49276c92189d90c8287756dc0f06f086f2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-yaml-leading-zero.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "416154663099a673a38b552762c476402068891624f65ebe6ad28bae32e4bb2c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-inf-vital-stats.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "dad1747d07a8952e6f99104a01bd6d87f1a8fc69c4a3f15d0d4bd56662a83fd7"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-extension-nested-key.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "6fc3099d58b1bf7db4f277889011b688fc2f663da01a403c57202f66c30b5838"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-extension-uppercase-key.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "908daa7c26a2939f0d1369fb99faab2191ca5b2d6b7c2553961e30ed3919fcba"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-derived-from-duplicate.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "28c2cb8d30b87c63726d4a611709de1945460c6f573781a62875125d912ce07b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-parent-checksum-noncanonical.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "590aea3371e469478fbabe5c06c5ab8956bef67cbe5b546864f2504256a8e230"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-completeness-sum-exceeds-total.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "30421d27a5744e8ddc0885cacafcfc82b981697f8928fcba1a8459cf9efe8621"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-completeness-sum-below-total.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "ca6684e0355008d0a6043bd2b6f0337cfcb13cc0c8f8b018125fb98cc0a84445"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-completeness-missing-count.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "d31b7c12d1b547cac8405348f913669f2a22293c650ffb229129b973480df7f2"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-doi-trailing-nbsp.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "25f1b8db4e63d47e9dd113fa82fa8399102130d8a6753e3bd074505787fb0136"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-doi-trailing-narrow-nbsp.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "6b32a5a57420bf4f51ac3b131bb9ac1829164a4dc3c377ea2179dc2844909402"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-missing-assembly-type.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "bcbbc38a2763e9ad54e4bf40b47e4935b3c8115220b025b1bee8c45d126547d5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-bad-assembly-type.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "8cc173b37f1b9a95359bc4f06a35b20eb4ef72116c9994084c09023072fb9f05"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-molecule-type-cdna.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "b4787471f69044893ac643902154a0c6d988898d60b84b731b580d3940c29009"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-molecule-type-mixed-case.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "e625cf2fe261d1c743f99f008890c797335f27aae6e5bcac6997147134fed8ab"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-assembly-type-mixed.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "af54e806462f0fb8cd33986df5faa53ff6a29bb66f4cc20325344c4037878096"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-empty-sample.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "9b27f3c999bab0a2f89828d61a2bd0bd6d41788be74cd67f2e4cc27634d58a7a"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-fhr-key-genome.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "a1b474c440308c3705c7d44edb0b3f8e04a84688378db4fa86dfbc85e104abcc"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-legacy-key-masking.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "d379c85ae4c4c8ed75da8a7a000fda6a1a44248e2875f1696f8143304b4e46f0"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-bad-run-accession.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "5a321a3196acab88c8414322829d1826a6466348fd3cf038bb1cdbe8ddc6ad72"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "36201424d437c6ff14e544a6eef1e809ab8f376bdbb5131c28748c8adc1f9290"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-derived-from-fhp-parent.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "16b52aec995248c4e1d72bc956c28d5b1ad4db6b7ffb67f58a680864f705e316"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-derived-from-bad-relationship.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "7cdcf89f216178e63b1068d412b8815ff89bb3b7e82ea34ca5bc6b999dfd1ba5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-cites-fhr-schema.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "748d310e1ec5fb2f58fbd65af91fed3b6c814e743d7c2daccac891077ef6d8a5"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-cites-arbitrary-url.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "d5824c00fbb4100b1483f32926a35fefc54ab66d389c63b279fc5f4271001f1f"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-schema-trailing-line-feed.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "b9d1c9ef9e984534b6238df345187c40b25be328df94dd23c6008ddad8504a2c"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-run-accession-trailing-line-feed.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "08054bca371f3efec55f5aaccab283809b1f98f01a02805c1229f3a5995ea8eb"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-blank-transcriptome-bom.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "7ea946733efc58ee41c05eeb74c1f9fae7c7c1282381b57586810dcf079ae967"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-blank-version-separator.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0f42ff1e67ebd5fab89e8b7077330dad623e42703697fb3d4437fe6423630f5e"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-version-2-0-via-raw-main.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "4a6384b067be13a799a23c1e231b515a66edc29546cc4bc773fc964937ee4794"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-schemaversion-number.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "0ae789752b8cde06b09465a38248ee33d302c07ab779c53f45cf6be33edb36f8"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-schema-w3id-release-without-fht.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "d2f4e56aa4a58052b36d4e9a757fd97a8789994fb1ed8c57c74a3148e49a09ed"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-schema-raw-tag-unknown.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "10934831cbc47420b53e60c7d2a1840b77e3f01422631acad5c54bca4c828afe"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-schema-shared-raw-tag.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "f0d5b40db4749bd02ad1332f15d62c962f8b3a514675af061956856f988ec1b0"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "2432fe35266de75360757a8694100259bd88bed094aa23083e25500d33d11aba"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "4534bfbffec1d254fdbf4321d308df4d0663acccd2fcda9c723829df6a1bfbd4"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "39c4955b706e87555fce3148ca0fe55ef39e223917c03b5dfe600090bfc4405b"
+  },
+  {
+   "file": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+   "kind": "fasta",
+   "output_sha256": "e025670e3a3f2b326cf664dd0971407ba55d20abe6a3210ed1f49c95319563ef",
+   "sha256": "e5a77989024d77da820bee297e43982ca936bfdbc1efd886ca19dc8b4b66477c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-lf.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "efef6823d5418b62b927a11e063f5b37d6b75dd5bf26ef1dfd31daa1c7ff3395"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-crlf.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "82a8a1c318d7adae0dc876872ea2cea9eea067c259741e4c9db4d99708c73ba7",
+   "sha256": "025bbe2376867ab178eb5fb58fecdba40d8222ea76e79bcc21589b1028f35e06"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-cr.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "3c55b974c5fb1d6bc766d40e533cc92e740490c3526e17d25b468559b8a88fc2",
+   "sha256": "a7f4f93561a2daffcb61198b5400c901ca2ea335cd37057f0447f47f65e8c6fe"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-mixed-endings.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "b4f265214e4b6d11863a5c3e9f53e18a2b4346a9293a0c15b630f99c6c8d0fd2",
+   "sha256": "ea3f2cc186f63769b1dc920034ca19084a8fbeac7f92bd1f558cc5b6ab086531"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-no-final-newline.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "4ca66dee427248311e0f90857ab05b5dc1fc0eb3383b35c3a2786de90b24a547",
+   "sha256": "847fb4be03475600a8d13f07450936924ed51dab1fa50fdff77bfcc2d423f4ec"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-comments-and-blank-lines.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "bddc5a51ee595137adb7e01972608c020acaf92d6709d057298cc00ce0da8278",
+   "sha256": "6fe9751590fba63459d4ca69a5adbb304c23ddc378a8a395f6deabaff139c936"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-root-indented.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "082cdae85223e139482da1a8d2425da2fab80089417f4a3cdc3c9d17ab36f630"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-space-before-colon.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "7c73cd6d93bce8d7d7ed8c8d1dcd65f0ad5e47ae9bad87fd1504eaf901d5aa31"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-nested-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "013298c59135f0f9a760341fb564a5d52276e42e41decca2fdee8413299627ef"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-quoted-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "98b1eaef30d961172d8521715a3592fe25420e52e7f76f391b759101ebc9dd8e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-checksum-trailing-spaces.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "501d4ad3218ef6e36c9b1056057c382e0d03a91de496b6379efc2453f9025a65"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-checksum-first.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b98e311d86f22f32a1bc97dc4b8e13543c1993533b76fc9c1e555598ef9304b6"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-non-utf8-outside-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "e83eeab9cd526e2f048a2bbb67d5734d798f49579e58611dd87309b3b22c5940",
+   "sha256": "6013df39d03ad2a13f0214d5b6e471e909340dff6c6a1612e8602673758d0c91"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-utf8-metadata.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5ef5e02ac12db504a6061fe738605bc2f3af1b2758dc1ea6b3575ac4d100c704"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-yaml-indicators-in-strings.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "e2b06d6a745fc0a43272d80cf7dc82aeb186a6eddc33eb39d472f379e9fc4371"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-yaml-portable-types.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "66bf14f1d242e1bc1fbf02f4ab562455fbd6b6179a871141446a1e68deb25159"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-escaped-record-markers.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0b6e565c84b83994637083724d0fa7133cfe9371dac9a0241babf3972f17a40b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-raw-record-markers.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "73a3bceb702546cd2e46e91efbd3750bd78251e21ecf474e23b52840c6523697"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-link-scheme-warning.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0189becffb4cc9531f00c0aab069446e9c552d143b1b2a906584cf1d0b5e3e99"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-lf.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "e9de2e996930f977709df0c49ffa9c41737414667f20af29c12728205350f739"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-crlf.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5e9f46496682acb2b3faa5204fe70c42a561b55d553ada1236ad8ac2ab8a7303",
+   "sha256": "da4a1196a2b4f6c3e0175cddf11d0454e3295089501672cb49e07c8ad99c850a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-cr.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "22f12ebf383e153fc7187ef1535f2b455547cb6f79462c26ee596df6d26d6aeb",
+   "sha256": "a18799cbb9afe03c005f7eb1895459f16b008d7b48a51895c005980d759100da"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-mixed-endings.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "3a4b96e2a9ddf981b8d99ccb41fecbbfd5989c08b2efb584498609ef2841f410",
+   "sha256": "15d87625ed101018669224983ca2bbd56134c33b1ca58efb6d140b5b64939fe2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-no-final-newline.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "cf9c9ca246a431cef8c238fa6a4db9b6695689a51d55978154db7b82389b441a",
+   "sha256": "076cec8390f0ebc8ea9eb8e38f4de654d96b194cfda5e956bfffcf9de58e4baa"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-comments-and-blank-lines.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "236e319dc4f784955e1010e008b76c358711306a49d92b3bd07689b039061ce7",
+   "sha256": "585e559c881424fdd6f9a4ffc27fc2fc4e8e7c1c87502752d055993d2aaecea8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-root-indented.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "3085e5401b7741dda42e05ab64a6b539bd76346ff41f533c1c2901f4a577379f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-space-before-colon.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "733f1c94ccb192be95d763f57b5f0777e4812eb0f53cbe28b52ffd6721260d9e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-nested-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0ad5534cc43baa45fb60b9d650967f5b123d36a1ffd3944e7e2a2cbfc0d64a42"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-quoted-value.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "c49be03633108489ca4ea1cb05458ce82aa9e17757f88947bca9d2397ea1d1bb"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-checksum-trailing-spaces.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "8c138eb20b0e9f1d8724cc1c906050444075fcf5af432478bbbc045a2f51a37f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-checksum-first.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "1ad3e597a4530c574e9eba8559bb234f89f4b749d95af079f52497196edb26b6"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-non-utf8-outside-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "62ab149951a8c8a96c967b3753bd7b4a556291dc5c4cba2173ac7977317548bc",
+   "sha256": "1b6f6d958b9a3b47a9db2431d72b319a107bc86d36ef7e49d3389b0220ab09ad"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-utf8-metadata.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "c1323e9cc7d9b7e583198bfbecc54b7319bdc22efb8587049826e469a5c8fbad"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-yaml-indicators-in-strings.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "08983470780e91f741e50499668594fe09824b7ebe36ae678605049e1f8fd949"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-yaml-portable-types.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "f6031c5d6e9d3102161dd1a2e236beb9a5234a3801e4ece5219da056207b761f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-gzip.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "6e1ac7014f648f54d6b157656d3851f952dcee34635f307ed3eb2aa84a44837d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-bgzf.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "fc6deb4c1b50901e437dd936a9222433dc9f732e4e48ea513ef9b8d305df72c3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-gzip-multimember.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "c7d9d3d87b08684b0b16b3e4cf537e0507a728699bbabd433fe56c36bbdad379"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-gzip.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "17fca602c0a9b8bcca5e2ddff0a9e7ea29b86607784fbcfd44038e545aa1c035"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-bgzf.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "ff70a8586c8e80dd304a185e18ddd4b9247f451b4274124400669f52dbc1d02e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-gzip-multimember.fhr.gfa.gz",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "4428cad3d5a5a5247c5ea3d7e91ebfdc00431a4f35623c59d6418e67ac1c196d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-lf.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "0df69b729af7d38002907110de92556d6b78d60ad0a8fe47d601543e4389c425"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-crlf.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "6c6eb836f230896450a291bfd55be55a19fadceea07818af6791437e3d71fbcd",
+   "sha256": "1aead01d473ad23ba8ea4ebe9d5203d8605b2bb2e068e99fdeecb16545c8c831"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-no-final-newline.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "08917542f68eb9668dac3048c9b899e7a5bf67021e80d6c602bf8666ce85dc9f",
+   "sha256": "dc042803aa0bda9826782889a90436c61a4f5bcde9665d2f7bb1d3226268751f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-comments-and-blank-lines.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "8e0555e32244f0b1f72130490eba6d43da03edc2403a756bf34277a8749ec4bb",
+   "sha256": "47215a2728c6c73655a56dff66606af343fde057c3c8d447ec21e021498ed0d2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-escaped-record-markers.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "eec298a8c7ec120b46e03d17f72186e39a3757029745002e2f8bb34fa294fa0a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-gzip.fhp.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "e04c4a74d16c0147d7e107e558b1ba69b7f720ee6f43f6bab2198fda6eb6aa05"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-bgzf.fhp.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "7de75080eb822823dff0a7d8fd41899b84ee0888e634cb37ff486bcd09cef644"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-database-source.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "8c01bc0688e1f90588ff0ce68ebbe7dbc3357c09370b578fda3f032741a08cbb"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-mixed-sources.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "2e4a58a7257680aa00f0c97b6ab0fd5e9230861d2fb299bfe86da4bd282eabd0"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-rich.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "bdbf9375cb7eb14c2f1508732c2c59851e9d075f6b2d267c6994b5825deb0d92"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-busco-lineage-dotted.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c913b45d088acbfbe02a3b8393432e0f83d032b88c540a82ed12d7011bcf26ec"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-minimal-checksum-link.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "9356c6d88ce3ee37956efb5ee73099b1263c57f1fd2d1ad97699e914c8905568"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-minimal-reference-link.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "aaf1b21630708a04b5c091a267fbdfde881b80b8ec5d8f79350fcea917ec5344"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-both-links.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "ed49e9830867e2765ea4136d5a0426dbd796f342714807a40f5aa661c4b1ab34"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-directives-interleaved.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "cd9de505bd63253af38fd00ce9feea5b9131324727e16ef6d563f46518b0a8d0",
+   "sha256": "596246a5b703e64a8741a54dde4bf461ba24c72d30d942f9cc660c71a28852be"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-directives-after-header.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "5cce09ec40e92e75158865e6e48ff04efae4db2a9775e6d0ed65ced89213a915",
+   "sha256": "a9c1f0a734c9cd376906973f3bfef487d98338601d16dcf064a064ce3dd35373"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-triple-hash-before-features.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "7cada7e8b256d9e8b486746da915588a861d8b3e38aa1276f5602ad650190c2b",
+   "sha256": "e487dacbf9c9ba7050d59769f54a3a875e36923f34a60ac340dabc26f6f715ab"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-embedded-fasta.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0eecf2ecc8695d9ecc79cb62cb83fb19e17e808a2fdfba5c59097f3fc75a92df",
+   "sha256": "e8f4ecae009eb234cbfd934bda9adbf7cead54ba032a5acfdc199037845980be"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-header-only.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "897007ceaf55680e4fa9d1d9e6ebac641ede633c0a9f2426db36ecbc66177df9",
+   "sha256": "29f482706176d077b231b059cc67fc43527734fad49604ba0d5bac2396d65824"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-version-3-1-26.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "a49ca2a874a0b0056841ce3f7edb3aaa777532779fae5eee68348a76f1df8934",
+   "sha256": "68df80a9aa1c5181d76fb1fae17e70dddf2a0cd9ed3efcdbccd710c08372b22b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-version-3-trailing-whitespace.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "6010cf686cd4ea6aaf4fd1a448d9f18e0f46a99a3a9472e86cc35e99fe54ddac",
+   "sha256": "d0e2a4c01a3e152d23fdae8d2aa45e15f45f4ad39716a7e059df080c41b6be2f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-crlf.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "2a637624f12aaeaa0047b6a16ae23cb362df805602aa2fa9c11bd0af095bab63",
+   "sha256": "574f1d25367b100a416461c195aee441a62462e044bae4dd4e9de586c850354a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-gzip.fhgff3.gff3.gz",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "cb53e6f9cd8f1509f34fd36b2fa824930a1d0fc8926b5c7737aec2609d89caa9"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-bgzf.fhgff3.gff3.gz",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "2caa33ad3991399659ab14a0cfc6e58ba73c6e25d354940e0cbc378b2098ca23"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-nested-parent-checksum.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "4e5266f55e827fe7f84dc5f8ff13cf052f72f8c83e6532be920bad87db639cfa"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-busco-lineage-dotted.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "c974a33fc871b98eaed97ba3633626c3fd6d3bbcdbec918644adce874d264885"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "1738648479547c55e61112a0d675273b82c5ba547f39c32dc589b76a23c66e4d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-main-version-1-0.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-main-version-1-integer.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-canonical-raw-main-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "42c024a07203ae4562bea83150c74444e86cffa62b29a6143dc8645d70731698"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-w3id-trailing-slash.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d141c55f381155696082d7856b5f5de46444bcdd7171f87df73817723a72cd5d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-v0.3.1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "1e43a1ad072799d758462ec2b0d56fff4b3be24793deab73f01c6810b167a165"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-other-value.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "4c98789d9c4302e3095078dcd52e06e3d76020cfe6a7bdcecb3e866fa8e2844c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-canonical-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "027b9ff58b74c1ef02eccf4a0ed4ccc3264cbb91e4cb4925cee41613666f46fa"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-schema-canonical-raw-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ba330cc177c2d872470ab428002ced88c315bcaae2718ad0230cd56397264c14"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-schema-canonical-raw-main.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "d7668f4d7c4cc014f961e93fbffede691a3981c69b20ef2a75459db071bfe92d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-schema-canonical-raw-main.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "0ab2677810d3fdaf7d4f8738c2b2a0abf102198d1021177d720a355e56fc43f2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-schema-raw-tag.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "cd6ca7f9627b6ed46b88b5e2d3673477ca4bb016335b4ad629af9751a8f6aad5"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-schema-raw-main.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "6a9683050a30626a7483695207b478c812bc428e08b285d0b8d59f0a2bb1eb3f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-extension-fields.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "049670ed0ffcf3772f81a80a47aa21df6f6dcd95120d553ac882bbe6485ff5de"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/gfa-extension-fields.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "207f8c5667daf5589ed1ec90640cb482c7aabb65c05bb42fec0bfd905fb901a8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-extension-fields-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "2cda9ec05b97f3d5dadbc71922f703da109317393780f5d7ddaef24ed4b9eebc"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fasta-extension-named-like-standard-field.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b56148bc67ae9482c07923408391671ce4c9e49504101c4066785ee7e3a50be4"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhp-fasta-extension-fields.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "fabd633b12c125865f1c1b1d6a241566a9c6b88c848c3a0e5015407ea5858940"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/valid/fhgff3-extension-fields.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "c0ad11a7c7affde537116ff24deb22b02d888fc478947c72ae14daab23bfa673"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-tab-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d10014f4de60f87452cfc57cce7a128815894f02d66023086be56a3ed410b510"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-crlf-normalized-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "82a8a1c318d7adae0dc876872ea2cea9eea067c259741e4c9db4d99708c73ba7",
+   "sha256": "23b45173031ea000ccc810c3fc8dc9b8ade30e266e0c5369e28b9389be8cc406"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-missing-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "d9ff216031e925b8c992fe86ad8e1c466d5848894413807a35324800bc7fae9f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-two-checksum-lines.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b34149f9f324dfdb0b8cf6d5c1264988231c4cb47eec76d1a1bbb5ec134003af"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-quoted-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3a8c16b44973a51cef528cc378529879852a748ec44c0f15e58d73b8e670df4c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-only-nested-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b1e01a608257d4d1959db1927f168bab337d7ae3b25bad94466ceefee490659b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-metadata-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0c1ebc384c9e9fbf9305daba5f6d4388533736f8abef3914035dc644af229cdc"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-sequence-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "9deb879c94caed6c78c2c8e437efcf7f57c345c50229dbd9d9936a2143d4c86b",
+   "sha256": "175a68fb0203dcbb10a4b122d2cd1a918f74db9085a2ebe1776a132f47e02e57"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-checksum-terminator-hashed.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "84ed0c8960c6ee73303e0a73bc78080f8e2aaff8ecdbfe94eaf7627f9860ffa2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-comment-tampered.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "66e2c39ab93e79970a7ac4c874faa0ecaea4af221dd4451ef9fe982e24447283",
+   "sha256": "4fb66fa1bb78bfc1ff910467f0cbc5262ddaa5780e1e3123c6723573e9994f33"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-truncated-sha512.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "6834a128403abed92d45f8c9156ce373a07368626ffb0719b0d4d590c513299e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-sha256.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ca4e81a94f40061d78effdfbf0b8b19ffbd54bf1d87a4db9cfd2879493939392"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-block-literal-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "80dba4339c430205191e67e2a66b302ec858b0d837c5dacc5bfe40b4f6dd278e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-folded-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "c68e76d8fafd445927ade7c524c9e1bab55279e48a15733ec8f6993d652a3434"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-continued-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "465c1d8c95e12005f7709e2f1da88a503692c06447d28e8db5d044c89dd3d3dd"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-quoted-continued-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "7da4703ff1bd7293273ea6720ae08f11dea062a703b1ccef1e133bd9b8b4f845"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-comment-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "aedea69ed6adac488f524876f681a10d0474cbe740a3ed08ffc243ec2e17eaf4"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-record-marker-on-checksum-line.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5731d31919861546a04f4f5d877ee12dcc7d9dc547f647be8824624a6d76cac1"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-tagged-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "44d3991a99220431d41dab3e5a386fec58b545c167b9edfc1c64455fb2f4de56"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-noncanonical-checksum.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "f0bace72572048cb978041742ae338bef97b1398eb1d7b765ab5a2f5e20c2ea7"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-leading-zero.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9b00321bf89e2972c4844bfb8451c2bfdf58f0e7b57a637ad951c26c11a88e46"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-underscore.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "728f6a098056f847b006df6716053ef59cfbdeb7129edaacd8dc45715ea36115"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-sexagesimal.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "639a06c2580fbd76e78ebf0cae8f53792620a24f00d039c324c70e2dd9134ead"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-boolean-word.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9db1c2fc7854e87ffee9dce487f509cb6ebef8c5738905e34ffc508b961eb2d1"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-tag.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "708f77dd0f545f0603cc688227d6e1b53a4dcf54a180c97b36a68b23dff5078d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-u0085-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "162c10b5ec9f87e709f05468526a4768f2300aab8beb227111b98eaf29eddeee"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-u2028-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "2eda1fe8153c094eebb2189f44debd586c01f52afed6f618686866f841fa23ec"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-u2029-in-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "14b541aaff9ecc134e4488008fe2c693ae99f27e987d89b2aca2beb15bfed7db"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-non-utf8-header.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ac493cd801419c986a4c5da1d40dc2be6ea9c88fbda33afa7dee2d46de21ce5c"
+  },
+  {
+   "error": "bom",
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-utf8-bom.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "2d07044a738e2e475da7dcd91269e433a5f98566d93750fdbd3b0a08edec0955"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-duplicate-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "38e5d378037a58efec90562d5978c6784a58ee04356e7e67fe26420effbf06ca"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-anchor.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "71bc699f88b8b54a453e1919036f79198edecb3bfab8dd2180ff4a58f8a75dc7"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-alias.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "180dcbf73e588eec7c2a1f0edb7801991f203c29c1ae65a95556751ad37bfe66"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-yaml-merge-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "3f61ee20dd31f7a9305364b6bbf831b830a16a318412166a0a6cb84d8a7f9e85"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-fhr-line-after-sequence.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "37f303ece5e2c2b7c672ea781cae79d360fa39ae4e312238ad74f95819dea8af"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-concatenated.fhr.fasta",
+   "kind": "fasta",
+   "sha256": "d531bd93b2d164b0b41e4886ddf01be3d04bfc5b28d6785e7e03f93228b04f0a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-nan-vital-stats.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ccd25d26593be6a96dac0dd0e294c1c684a67630c5ddbb9765eed2bccee93f85"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-infinity-vital-stats.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "dcd3b0b5a4c3b696324e65c106ba8a0f2cb21f1225ef5796d73b2f18ea5800c8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-tab-on-checksum-line.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0712e827f3bfa64769fcc1d8d346a737f74569eaba25f00041b919ea1a2fceb3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-crlf-normalized-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5e9f46496682acb2b3faa5204fe70c42a561b55d553ada1236ad8ac2ab8a7303",
+   "sha256": "217da65a12acce1e39dcab6593c98259cacb228f3a96c24746d9c1cfd31bb900"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-missing-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "3d0be2e3c20170dcd67e609fd421a7bcc8a2fe26ce0de38c4a02fdacbf64d722"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-two-checksum-lines.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7500ec83bea62341df90a11a7640a61155b33547d1a8d96f2bf77e4a039aa36f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-quoted-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "06793c9c03115c93758df771d80a27b7dad22d465a9f3953541d8545af742eb1"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-only-nested-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "2eb67cdae623b0a3a75d77f94e7b3d704a2dfd93396293b184235e62f1842c8c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-metadata-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "226aaf830a0154055360b38befc3e2da82aadf7f231325db6be860045aa0b53c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-sequence-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "5b086aa89dacd1dc636529d9748076080ffb91858ed8c1e6ccddbf27add7d2c7",
+   "sha256": "42224b2a91d22379d66aefe41d94d3c3042af7ff78e66f4f9f20e5a2c95ffffe"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-checksum-terminator-hashed.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "8ad273b01c55135d376899e9ebfeaf98cfe29ed061bc69ec387aabcfb975e7b3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-comment-tampered.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "31bb5571221ed5c2a9ae8a7130dc8c4475d5e23451a9c2a64799424060144a65",
+   "sha256": "932b6672721705a0834a579b6cb855a8f52ab943a7e318a023ddb8423a929183"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-truncated-sha512.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "10d594da22b4fcc289d927c208a20a546c25bce0e109b481e25f4e9a1110fe61"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-sha256.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6ef508b033e49fd9343430a1f45ee2e4e33d4d5611f9f3ef60ee9db7f90d71cd"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-block-literal-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d8f32a63548b3c89f17d58b9855cb18d39afbfb65955a1d1277732355f7e26ff"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-folded-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "71ed1baa082833a2863899ab1e1ffbb57830716195da468674eca736954fec9d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-continued-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "5bae449172d1558efd636e5573addf0e2a17eb9637b4410c12e9b463c64e7779"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-quoted-continued-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "2d4bc0ac84a03f3cf0a126d64ee9d30697b8d3887903aab57be1134112bfdb8e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-comment-on-checksum-line.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "749ee0f4c2898ab9e37193a3f6c1e80153ab0cae6de5cf38c6d23a3786cb8b6b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-tagged-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0741ad7a3a6c07f89e2058b855f608b8f459df6ad1879d2956ba699270154ade"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-noncanonical-checksum.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7b1f4cfff6e14eb9f54b49ecf4b4af5944fd42964bdad185859cbf6152f33327"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-leading-zero.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "25c401690cb4317ce815a4d0d75423cf71aa9f22268bf2739f96f2a9829118d1"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-underscore.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "0773a4741a2867ceeb17598a840b18e6c141818197625f7b396b3ae5febbd129"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-sexagesimal.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "639e4525d3bacd0025bf5466163087e9f3890afa73d442db8b373a4bbcfa349a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-boolean-word.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "acc49220aa4eb456d82634348274922a18bb1078936e462a8b2603d2a24af084"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-tag.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "7f8fd178486758ddba7056accbc29d92b8d3547805e04921e39bee64f9946019"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-u0085-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "ed3ec09bbd8969acb32d33079d7e9f4f5f56485b370791ed5481ff425a306bca"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-u2028-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "19618870a3765df43ad7be2ebbde9c071256007eab8d3c28f97fa006f8f6c3b8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-u2029-in-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d9f213360c599753bba828c0abe5d8c4b0f32c3fe5ad2b6220493debcf9116f8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-non-utf8-header.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "37917f467bc9f16c7dc5ac98e3e2a6d5f61bc8573a25da28bfadbc084e91af90"
+  },
+  {
+   "error": "bom",
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-utf8-bom.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "b75bbc6b96c3d370f1bf8ae9fd2f35b9fd01de0aa86fee1d3387ccf542abae46"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-duplicate-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "80c40429b85efbfbb2a20c81ab688f92ba3700d3d692e5d318935b978403c2d5"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-anchor.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "87849b68bb15fe82295076eeaf92d960c8db9b3f263dc90399d67f1cff963675"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-alias.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6060ca00ec41d0b2f5877aeff6ec2d1d11b8ee2ba9d3f1b058d18b22644ae11b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-yaml-merge-key.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "6d5a61fc882f5d215013e7cb6850aaebd6d0049c2c3bd608af2a15eb263bf0f4"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-fhr-line-after-sequence.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "510701561c5e6bc20214bbdadcf89495dd26c5400a6930ab3b727111383845fe"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-concatenated.fhr.gfa",
+   "kind": "gfa",
+   "sha256": "064ef0588c61c8f2eeaefa698ec0246f85434f0196fd55ae21712e9870866084"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-gzip-sequence-tampered.fhr.fasta.gz",
+   "kind": "fasta",
+   "output_sha256": "9deb879c94caed6c78c2c8e437efcf7f57c345c50229dbd9d9936a2143d4c86b",
+   "sha256": "5f818af613a2b55626adb6489ed5c34b15836980de92067fdad2bff450d93e68"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-sequence-tampered.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "3411bf43ab7a1c04ce6de391271827b2d7980e71c252e73a643f51d912df4677",
+   "sha256": "25830fbe7f53fc652288fcd3d8a1ef9716a7689c6a86f7cc39bef7585c59e596"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-stop-normalized-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "498cd14f0ba7a73d766b3a75a669c813c6fe128dbef6c256efb2e439abe5507a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-case-normalized-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "291e91ccbeae6bb6942713c7a2364c386ba4ff7b37a51194a95f4d8a1ae92186"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-two-checksum-lines.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "a5dfe6c02c0e8979deacb4f977207eeae52e4e2f281a5dc2d4ca3b1339b6686e"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-header-after-record.fhp.fasta",
+   "kind": "fasta",
+   "sha256": "4217e5e86f2f513b75f1ec8b3873cfe396699c7d8198b95a772280a6c8b2a5c9"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-missing-source-type.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "80a99284f28d51e68c2226d12e86a61b0e6070c1d85441cbe189f1c8a667785c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-curated-source-type.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "887645a95e034d7e3535b28aedeb431ed792a0d251261aecf378f6e18442167c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-genome-key.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "3bb6b73692acf1483650720ba4f1abbba8059f1a0b2712830c553aeeb7a83eab"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-derived-from-no-checksum.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "afa714048d68e3efc78d7092ccaf1fb0ba26d7d16056b67bdd4d7682ac1f9763"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-derived-from-bad-relationship.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "509b1b0e2f012b670c5045f0551761a0a3ff5598005e5a4a6075a7cd607a9e74"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-source-without-name.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "fa73b5462036cbf504cf5d53ad03944f42d45be8560b1985dfc93851e0c8144c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-unused-genetic-code.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "dd557647ada0f94fb53ba6bcb16e13bebf3fecaa1cf4840170d502fec3a9ce4c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-busco-no-lineage-version.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "b3c2a109c74ce689e037b48248e4fcc4289aec0084e3316ee55ff913fec98f31"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-busco-lineage-trailing-dot.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "89554cc1b6a22d7a8e9cb985d931fcc984832f32473ee4f7b0c56c70600857b3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-busco-lineage-leading-dot.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "6b6427edcb5829c71a932e3821b8f4225684b8372e5367678e5642c88e26ba7b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-busco-lineage-letter-component.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "d5dfd2be8313e462a33f0d4a5d2e050b48ba191fe369de127e9125a3dfee9c67"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-busco-lineage-uppercase.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "3e966f20801244233b6474f5dad0070ffe18afcc9ec5c13e58b6314f5f76651e"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-cites-fhr-schema.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "4e8bfa5d1f6a53d6a7468589833849b363d424226ebc975ac47fe12212fd99f4"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-fasta-tampered.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "712eb1a9754d73dacefe7c56f27a8cf7dc82d0a4f7768a736c8085308665329a",
+   "sha256": "7597c6f3dbf5d0645a9877db1d2b6201649c33e05028aaf2ca62115c30ec23e2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-two-checksum-lines.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "b6b101590136910eccb3014ff32a24c89ef7e891fed7c8a8d669851096307ff1"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-header-after-feature.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "d82818248710397e660567f19cb0962b66ccdb4632f730af9c7e5351d55d7be3"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-header-after-fasta.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "112d028910b25302940e8194d535e3ee02dddd5231ba799b310c3e7725893596"
+  },
+  {
+   "error": "late-header",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-concatenated.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "d893fc28cc46c689f326acc569a308ef4137f22f042442cb724f61c2ab0517a0"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-header-before-version.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "017752b684a1c9596a3e801c5804daf9c16c78b184d047390f57598b3d77bd3f"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-version-30.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "3b08c2920e190ef88dc8718bf61dedd9cc09802badaa163f13fd76d710d9e13a"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-version-3x.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "03ef1dbce07455decf467f96f50218f9fadb1f419518ded1717d60bd5784ad60"
+  },
+  {
+   "error": "gff-version",
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-version-3-1.fhgff3.gff3",
+   "kind": "gff3",
+   "sha256": "40953e229fcc266f19a44f29df8171f5d0a71d1d59d6498e3019feff4c84e3e3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-no-genome-link.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "c1216a419d483e9561e1cb2abdaa466c50f82307d2b21d5728f151ee0f89c066"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-half-reference.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "1ac43b84dd4768a95ac20927084ca1ab382c14307d16b664d4fe7921c91cc97c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-two-annotates.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "dc72b47ac9a449faef9e5103974a64d019572f9ff6e77227565ba280cde4da1c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-annotates-fhp.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "ce7b42f31f448002c510f7e11889fe379ed6bcd9c2e67e89b45c7b3f5b0f7fcd"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-fhr-only-key.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "71710e3cfddcd4cc54cb10cc02058ea4258bb7eb432e54f68e2a81c0fac02e0a"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-busco-lineage-trailing-dot.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "9e548865096a5f26b0d4e7388732108e84d56483880f5a2d78b1a2f8d30e8ce8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-cites-fhr-schema.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "6308b57fa8ec183ad9d2a47970f68dff8b3c30014c73a017cf229e3a5c15a412"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-raw-main-version-1-invalid.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "01a90688b2287a456e3e9ec2b82196b3c4524876388576a036748282c18a22ea"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-raw-main-version-string-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "38faf24213308a3d964eeb53325a5f3df9b8aa17bb50848e9d52c24d10e6b1eb"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-raw-main-version-true.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "32d64a79e4a781f4e0b5580f5b4392e9ee5fc91e89ab239d8ee6966afc9c0cd4"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-raw-tag-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b735f8b1b37bd99279afa9ba261532b23a333c6db9151c1042611d99210435e3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-v0.3.1-version-2.0.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "42de660af68e0840b439d9895bcfa1b0995a27f6b2b511a27b9cdb3559ce2ba3"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-unknown-release.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a0aa116067e40f1b65b50e246aea7c710991d71564d9394bf0e902aadc00cbe2"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-branch-ref.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "47fbcbd94c750f4e3c7f0c2ae866ee18520a93f44a055c55cdd85140f5baac0d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-schema-other-value-version-1.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5f613d2db3bd9ac5240c38083348087631fe95635df81c10f14ae8731bfd6c8f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-schema-release-without-type.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c1ec4a9054d711700522c8a3e81a216668e570f38329b1a99c00aacfa7bc6af0"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-schema-unknown-release.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "2e5f603f7134162ab83c6787aa4833c5f1806869ea6247b9911790fca2af23a6"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-unknown-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0d1118cf09ff98343bd8edb3e8d0db8c9f7a81ec3c07e5a7dcc2ce622e71ce19"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-uppercase-prefix.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "85d563007f193e0f16c814446d0421ed59bf51b2404e9bb0b07cc8df5944d728"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-empty-name.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "04e1f43e7be4a7dbef1c6d36e66c267fccf5102f124e62aaf3c2f2ec7af00f47"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-punctuation-first.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a874426c7d19fd5d1109c6816b6fc39b458ffdbd4352d2e2a6351ab10f5c0f29"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-space.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "a8166e2a28308ef69a98b1c0ba12c6ec4efbb72318d246135b60846ea46ea89b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-non-ascii.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "93893288ef8969e2c2326924602f25dcb0e90fd50b9329eda002d739ec77ed96"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-key-trailing-line-feed.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "ab8a580a4de72f1d522d796fdb6983f365ca75e0e99687cae23dda7689f4bda8"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-nested.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "e3d7d088a317b3ae6e7463f90209ce9995903f0c14029a639c106e89ccb6c238"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-nested-author.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "0ecfe53fd24b254059b5d40ce4f744f6a80fa210cd0d224062a8eea5e3a0012b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-older-version.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b1ffff4325db5282c476fee66d20ad710aac6b5c5f47386d9634fc005a91ad1f"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-older-release.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "5d1aa319935f5831587a9f85a9773d0f6fbaa895f7ef86342a87531690ffd05d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-older-release-new-version.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "84b0cb80b13592571df2977a66c90e8de5089b17b53979def3150777d3cea023"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/gfa-extension-older-version.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "058696e2dde4d49e60b786bce63f37e967f80280bce7110e8bcf9578621dc889",
+   "sha256": "d965496d58472d237e87ebe810b4f47ac02b803b141470cb31d48bbc90bbd9d0"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-older-version-raw-main.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "b64d035b47f557aa5791675400786771d33293028e948341185e3402cea1cd23"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-yaml-boolean-word.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "95dfe12ee45c458062624f542b927466e45efa3a22c41ca795ae00d525aba604"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-nan.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "9bd1089b4848055b9df491356c8fdff0ec903fde121ec541c2f63cf364489614"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fasta-extension-duplicate-key.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "25b0df321e493f92229d49944ad6ae046a606849552593115352d0e2301953b6",
+   "sha256": "02806b6b9371bf7409b454f0349d285c88ec18b4d2ba4b53331526f109a957bc"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-extension-older-version.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "72d68328fd39e93995af6fccfc866d1153e3b12f9a9d7b0c641450bc861d4d65"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-extension-older-version.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "62ea8ede4386a89c39e7208a0372c6e6d8eea99dc8e8d8bbd5e0c3bde95a787c"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-extension-older-release.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "e7e3834ff8cb1f7ab7c31871a3af958a2bb2d45928450a565c1cfee7b7d4bc5d"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-extension-older-release.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "2ab737389d8e3158d29a73d425ae42dd4adb0b112605aedef409981107aad7bd"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhp-fasta-extension-nested.fhp.fasta",
+   "kind": "fasta",
+   "output_sha256": "de0c2c9743b0042decc79a8c1b42f79a6e65e025709f19f13e868831ed43328b",
+   "sha256": "c4a4b022655b39f1391246f5f74f5760cacdae1cf062c4a30d9521d8144edf0b"
+  },
+  {
+   "file": "{CORP}/spec-v060/conformance/invalid/fhgff3-extension-nested.fhgff3.gff3",
+   "kind": "gff3",
+   "output_sha256": "0f3bdcce04ed4a527b7569c1249a087bf8be2483b832a3968a1d50f79b879cb1",
+   "sha256": "2d0635a3a43b0e1ad7b4f68391a9b717d3d373ea0496abc9ed72bfcfb21be46e"
+  },
+  {
+   "file": "{REPO}/examples/example.fhr.fasta",
+   "kind": "fasta",
+   "output_sha256": "33c3e276879a3e06951df69ec57fe20e9b1b1fff2e450fa6b6a6bdd15f32e658",
+   "sha256": "8f45dd786a623071921d278c2392dd4e28638774498f9b8ac356086c3cb34496"
+  },
+  {
+   "file": "{REPO}/examples/example.fhr.gfa",
+   "kind": "gfa",
+   "output_sha256": "0259ab9bd034abe1cab8e19ed2dd9cbd6e18040b9d0e8397b50d3cdeec1cc7cf",
+   "sha256": "1f382b5fa87a68f4409c7dc10be258e231b119a81922906e6723e941a46688a0"
+  }
+ ],
+ "generated": "2026-11-29",
+ "reference": "Tools main bioheaders/ at 21207ee (verified == 1ba0f869)"
+}
