@@ -98,17 +98,20 @@ def _slices():
 
 def validate_slice(slice_bytes: bytes) -> None:
     """A quotation slice must not contain anything that could close or open
-    a fence, start a code block by indentation, hide in HTML, or be binary -
-    otherwise a future re-vendoring could corrupt the rendered notice."""
+    a fence, or be binary - otherwise a future re-vendoring could corrupt
+    the rendered notice. Raw HTML is ALLOWED inside a quotation (the XLink
+    header's own bytes ARE <!-- comments -->): it is the prose OUTSIDE
+    blocks that must contain no markup."""
     assert slice_bytes.decode("utf-8", errors="strict") is not None
     assert b"\x00" not in slice_bytes
+    # evaluators normalize CR and CRLF to line breaks BEFORE parsing, so
+    # fence shapes must be checked on the normalized copy (b"\r```\r" is a
+    # fence line to CommonMark even though ^ sees no anchor for it) while
+    # the emitted quotation keeps its exact source bytes
+    normalized = slice_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     assert not re.search(
-        rb"^[ \t]*(```|~~~)", slice_bytes, re.M
-    ), "vendored slice contains a fence-like line (would break block parsing)"
-    # NOTE: raw HTML is ALLOWED inside a quotation - the XLink header's own
-    # bytes ARE <!-- comments -->; it is the prose OUTSIDE blocks that must
-    # contain no markup. The fence-shape and binary rules above are what
-    # protect block parsing.
+        rb"^[ \t]*(```|~~~)", normalized, re.M
+    ), "vendored slice contains a fence-like line (post-normalization)"
 
 
 def build_notice() -> bytes:
@@ -164,26 +167,40 @@ def check_template(template: bytes) -> None:
     _check_prose(prose, "template prose")
 
 
+def _lead_columns(line: bytes) -> int:
+    """CommonMark leading indentation in COLUMNS: each space +1, each tab
+    advances to the next 4-column stop. Byte-counting misses '  \\t', which
+    is two bytes but FOUR columns (review #223 v11b)."""
+    col = 0
+    for ch in line:
+        if ch == 0x20:
+            col += 1
+        elif ch == 0x09:
+            col = (col // 4 + 1) * 4
+        else:
+            break
+    return col
+
+
 def _check_prose(outside: bytes, where: str) -> None:
     """Prose rules shared by the template and the rendered-notice gates:
-    no HTML (raw tags or comments), no fence runs, no indentation that can
-    start a code block (tab anywhere leading, space+tab, or 4+ spaces;
-    exactly-two-space list continuations are the only allowed lead)."""
+    no HTML-block syntax of ANY CommonMark form, no fence runs, and no
+    indentation reaching 4 RENDERED columns (a code block in Markdown)."""
     outside.decode("utf-8")
     assert b"\x00" not in outside, f"NUL byte in {where}"
-    assert not re.search(
-        rb"<[A-Za-z/!]", outside
-    ), f"raw HTML/comment syntax in {where}"
+    assert b"\r" not in outside, "CR in prose (parser line-ending games)"
+    # CommonMark HTML-block openers are <!--, <?, <! , </ and <letter: ANY of
+    # these in prose starts a raw-HTML block that can swallow the following
+    # lines entirely (the reviewer's <?hidden?> wrapper hid a whole
+    # quotation from Pandoc/markdown-it while all bytes stayed visible).
+    assert not re.search(rb"<[A-Za-z/!?]", outside), f"raw HTML-block syntax in {where}"
     for pat in _FENCE_MARKERS:
         assert pat not in outside, f"fence-like sequence {pat!r} in {where}"
     for line in outside.split(b"\n"):
-        assert not line.startswith(b"\t"), f"tab-indented line in {where}"
-        assert not line.startswith(b" \t"), f"space+tab-indented line in {where}"
-        assert not re.match(rb"^\s{4}", line), f"4+ whitespace indent in {where}"
-        if line.startswith(b" "):
-            assert line.startswith(b"  ") and not line.startswith(
-                b"   "
-            ), f"{where}: only exactly-two-space continuation indents allowed"
+        assert _lead_columns(line) < 4, (
+            f"line indents to column {_lead_columns(line)} in {where}: 4+ "
+            "columns renders an extra code block"
+        )
 
 
 def check_rendered_notice(notice: bytes) -> None:
@@ -335,10 +352,29 @@ def test_slot_html_wrap_and_tab_attacks_rejected():
             1,
         ),
         "space+tab indented prose line": template + b"\n \tlooks innocent\n",
-        "3-space indented prose line": template + b"\n   near-miss indent\n",
     }
     for name, mutated in cases.items():
         _assert_template_rejects(mutated, name)
+
+
+def test_pi_wrap_and_column_indent_attacks_rejected():
+    """v11b block reproductions, exactly as demonstrated by the reviewer."""
+    template = (DATA / "NOTICE.template.md").read_bytes()
+    marker = b"{{MATHML_COPYRIGHT}}"
+    assert b"\n" + marker + b"\n" in template
+    pi_wrap = template.replace(
+        b"\n" + marker + b"\n", b"\n<?hidden\n" + marker + b"\n?>\n", 1
+    )
+    _assert_template_rejects(pi_wrap, "processing-instruction slot wrap")
+    col_indent = template + b"\nUnindented paragraph.\n\n  \tEXTRA\n"
+    _assert_template_rejects(col_indent, "space-space-tab fourth code block")
+    # the column arithmetic itself
+    assert _lead_columns(b"  \tEXTRA") == 4
+    assert _lead_columns(b"   x") == 3
+    assert _lead_columns(b"\tx") == 4
+    # control: 1-3 column prose leads remain legal
+    check_template(template + b"\n  two-space continuation stays fine\n")
+    check_template(template + b"\n   three-space continuation stays fine\n")
 
 
 def test_slice_validation_rejects_dangerous_content():
@@ -350,6 +386,8 @@ def test_slice_validation_rejects_dangerous_content():
         b"prose\n   ```\n",
         b"prose\n~~~\n",
         b"prose\n\t```\n",
+        b"prose\r```\rtrailer",
+        b"prose\r\n```\r\n",
         b"binary\x00here",
     ):
         with _pytest.raises(AssertionError):
