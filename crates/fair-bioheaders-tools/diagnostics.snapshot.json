@@ -342,6 +342,42 @@
       "rule": null,
       "layer": "yaml",
       "severity": "error"
+    },
+    {
+      "code": "C3.link-checksum-mismatch",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "error"
+    },
+    {
+      "code": "C3.link-unchecked",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "C3.claim-incomplete",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "C3.parent-unreadable",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "C3.parent-not-recorded",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "C3.strict-unchecked-required",
+      "rule": "C3",
+      "layer": "model",
+      "severity": "error"
     }
   ]
 }

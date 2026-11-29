@@ -8,8 +8,10 @@
 //! YAML/JSON metadata with exact numbers, strict gzip/BGZF, record-aware
 //! schema selection (V1–V7) over digest-pinned bundles, draft 2020-12
 //! validation and family predicates, for FASTA, GFA, FHP-FASTA and FHGFF3
-//! files and YAML/JSON metadata files. JSON-LD, microdata and model checks are
-//! outside this engine and reported as not run.
+//! files and YAML/JSON metadata files. JSON-LD, microdata and FHGM model checks are
+//! outside this engine and reported as not run; `derivedFrom` parent-link identity
+//! (rule C3) is provided by [`Engine::verify_parent_links`] as a separate,
+//! additive result (the read `Report` model and ABI are unchanged).
 //!
 //! The engine does no network access, reads no environment variables and
 //! starts no threads.
@@ -22,6 +24,7 @@ pub mod family;
 pub mod framing;
 pub mod gzip;
 pub mod json;
+pub mod parentlink;
 pub mod report;
 pub mod schema;
 pub mod selection;
@@ -31,6 +34,10 @@ pub mod yaml;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,
+};
+pub use parentlink::{
+    ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,
+    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus,
 };
 pub use report::{
     ChecksumResult, Diagnostic, Layer, LayerResult, LayerStatus, Location, NotRunReason, Outcome,

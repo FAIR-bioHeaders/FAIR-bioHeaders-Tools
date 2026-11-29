@@ -19,9 +19,11 @@ fn registry_rules_exist_in_the_pinned_specification() {
     let rules = manifest["rules"].as_object().unwrap();
     for entry in REGISTRY {
         if let Some(rule) = entry.rule {
-            // C1 is defined by the FHT terms (TERMS.md), not the manifest table.
+            // C1 and C3 are FHT contract rules (pinned FHT conformance
+            // README, "FHT's own rules are C1-C3"; C is unassigned in the
+            // shared register), not rows of the shared manifest table.
             assert!(
-                rule == "C1" || rules.contains_key(rule),
+                rule == "C1" || rule == "C3" || rules.contains_key(rule),
                 "{}: rule {rule} is not in the pinned manifest",
                 entry.code
             );
@@ -31,6 +33,15 @@ fn registry_rules_exist_in_the_pinned_specification() {
     assert!(
         terms.contains("C1"),
         "C1 must be defined in the pinned docs/TERMS.md"
+    );
+    // C3 must be defined by the pinned FHT conformance source (the corpus
+    // checkout is verified by commit and manifest digest elsewhere).
+    let fht_readme =
+        std::fs::read_to_string(root.join("drafts/fht/upstream/conformance/README.md"))
+            .unwrap_or_default();
+    assert!(
+        fht_readme.contains("[C3] Parent-link verification"),
+        "C3 must be defined in the pinned FHT conformance README"
     );
 }
 
