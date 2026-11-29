@@ -28,6 +28,7 @@ pub mod parentlink;
 pub mod report;
 pub mod schema;
 pub mod selection;
+pub mod strip;
 pub mod value;
 pub mod yaml;
 
@@ -43,6 +44,7 @@ pub use report::{
     ChecksumResult, Diagnostic, Layer, LayerResult, LayerStatus, Location, NotRunReason, Outcome,
     Provenance, Report, Selection, Severity,
 };
+pub use strip::{StripError, StripSummary};
 pub use value::{Number, NumberKind, Value};
 
 /// Named shared operations (Tools#213).

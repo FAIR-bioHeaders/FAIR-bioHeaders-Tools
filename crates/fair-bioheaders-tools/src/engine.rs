@@ -55,7 +55,7 @@ pub enum Container {
 }
 
 impl Container {
-    fn kind(self) -> Option<Kind> {
+    pub(crate) fn kind(self) -> Option<Kind> {
         match self {
             Container::Fasta | Container::FhpFasta => Some(Kind::Fasta),
             Container::Gfa => Some(Kind::Gfa),
@@ -386,12 +386,12 @@ pub struct Engine {
     inner: Arc<Inner>,
 }
 
-pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
+pub(crate) fn guard<T, E: From<EngineError>>(f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
-        Err(payload) => Err(EngineError::Internal {
+        Err(payload) => Err(E::from(EngineError::Internal {
             message: panic_message(&payload),
-        }),
+        })),
     }
 }
 
@@ -412,6 +412,16 @@ impl Engine {
     }
 
     /// The engine (crate) version.
+    pub(crate) fn limit(&self, kind: LimitKind) -> Option<u64> {
+        self.inner.limits.get(kind)
+    }
+
+    /// Container sniffing shared with [`crate::strip`] (content only, never
+    /// a file name).
+    pub(crate) fn sniff_container(start: &[u8]) -> Container {
+        sniff(start)
+    }
+
     pub fn version() -> &'static str {
         env!("CARGO_PKG_VERSION")
     }
