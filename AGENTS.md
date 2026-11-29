@@ -144,7 +144,7 @@ destination for microPublication-linked genomic datasets; Zenodo archives
 versioned software/specification releases and standalone reusable datasets; books
 remain in the separate Fulcrum lane.
 
-For this repository: GitHub releases of fair-bioheaders archive to Zenodo concept 10.5281/zenodo.6762547. Preserve the legacy title and lineage, coordinate the FAIR-bioHeaders/FAIR-bioHeaders-Specification#296 Python/Rust split, and disconnect legacy auto-deposit before any Rust GitHub Release.
+For this repository: historical fair-bioheaders GitHub releases archive to Zenodo concept 10.5281/zenodo.6762547 as legacy Python/toolkit lineage. Preserve that title and lineage; coordinate the FAIR-bioHeaders/FAIR-bioHeaders-Specification#296 Python/Rust split. Rust core uses a separate Zenodo concept where #299 authorizes it; do not publish Rust releases under 6762547, and disconnect legacy auto-deposit before any Rust GitHub Release.
 
 Distinguish proposed destination, prepared draft, uploaded files, published record
 and accepted community membership. Preserve historical releases, permissions and
