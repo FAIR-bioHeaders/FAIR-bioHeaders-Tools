@@ -3,17 +3,23 @@ name: Python toolkit paths
 # The Python toolkit moved to FAIR-bioHeaders-Tools-Python (0.14.0, Tools#206).
 # Its files stay here only until the gated D6 step 5 cleanup, so a PR that adds
 # or changes them here would diverge from the source of truth. This check fails
-# such a PR and points to Tools-Python; deletions are allowed. A maintainer can
-# apply the "python-path-exception" label for an intended change, which must then
-# also be carried to Tools-Python. Rules: .github/python-owned-paths.txt.
+# such a PR and points to Tools-Python; deletions are not blocked but warn (they
+# are the gated cleanup). A maintainer can apply the "python-path-exception"
+# label for an intended change, which must then also be carried to Tools-Python.
+# Rules: .github/python-owned-paths.txt. Rules and checker are read from the PR
+# base, but a PR can still edit this workflow file itself, so changes to these
+# three files need maintainer review.
 
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
+
+concurrency:
+  group: python-owned-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   owned-paths:
@@ -30,8 +36,9 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'python-path-exception') }}
         run: |
-          # Use the base branch's rules and checker, so a PR cannot relax its own
-          # check; fall back to the PR's copy only when the base has none yet.
+          # Use the base branch's rules and checker, so a PR cannot relax them
+          # without editing this workflow; fall back to the PR's copy only when
+          # the base has none yet.
           dir="$RUNNER_TEMP/guard"
           mkdir -p "$dir"
           for f in .github/python-owned-paths.txt .github/scripts/check_python_owned_paths.py; do

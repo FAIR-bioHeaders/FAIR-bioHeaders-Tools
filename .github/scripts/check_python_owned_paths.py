@@ -5,8 +5,9 @@
 FAIR-bioHeaders-Tools-Python (Tools#205/#206).
 
 Adding or modifying an "owned" path is an error; a "transition" path (a Python
-workflow that still runs here until the D6 step 5 cleanup) is a warning;
-deleting either is allowed, because removing them is the gated cleanup step.
+workflow that still runs here until the D6 step 5 cleanup) is a warning.
+Deleting either is not blocked, because removing them is the gated cleanup
+step, but it is reported as a warning so reviewers confirm it is that step.
 With --allow (the maintainer-applied ``python-path-exception`` label) errors are
 reported as warnings and the check passes.
 
@@ -49,8 +50,8 @@ def matches(pattern, path):
 
 
 def classify(rules, path):
-    """'exempt' if any exempt rule matches, else the first owned/transition
-    match, else None."""
+    """None if any exempt rule matches, else the first owned/transition match,
+    else None."""
     if any(kind == "exempt" and matches(p, path) for kind, p in rules):
         return None
     for kind, pattern in rules:
@@ -66,59 +67,71 @@ def changed(base, head):
         capture_output=True,
     ).stdout.decode("utf-8", "surrogateescape")
     fields = out.split("\0")
-    pairs = []
-    for i in range(0, len(fields) - 1, 2):
-        pairs.append((fields[i][:1], fields[i + 1]))
-    return pairs
+    return [(fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
 
 def evaluate(rules, pairs, allow):
-    errors, warnings, notices = [], [], []
+    """Split changed paths into errors, warnings and deletions. Warnings are
+    (path, kind) pairs so the message can say why."""
+    errors, warnings, deletions = [], [], []
     for status, path in pairs:
         kind = classify(rules, path)
         if kind is None:
             continue
         if status == "D":
-            notices.append(path)
+            deletions.append(path)
         elif kind == "owned" and not allow:
             errors.append(path)
         else:
-            warnings.append(path)
-    return errors, warnings, notices
+            warnings.append((path, kind))
+    return errors, warnings, deletions
 
 
 def escape(text):
+    """Workflow-command message data."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def report(errors, warnings, notices, allow):
+def escape_property(text):
+    """Workflow-command property values (file=...) also escape ':' and ','."""
+    return escape(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def code(text):
+    """A path as Markdown inline code that a backtick or newline cannot break."""
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def report(errors, warnings, deletions):
     where = f"{TOOLS_PYTHON} (see its CONTRIBUTING.md)"
     for path in errors:
         print(
-            f"::error file={escape(path)}::{escape(path)} is owned by "
+            f"::error file={escape_property(path)}::{escape(path)} is owned by "
             f"FAIR-bioHeaders-Tools-Python since 0.14.0; make this change there: {where}"
         )
-    for path in warnings:
+    for path, kind in warnings:
         why = (
             "owned by Tools-Python; allowed here by the python-path-exception label"
-            if allow
+            if kind == "owned"
             else "a Python workflow that runs here only until the Tools#206 cleanup"
         )
-        print(f"::warning file={escape(path)}::{escape(path)}: {why}")
-    for path in notices:
+        print(f"::warning file={escape_property(path)}::{escape(path)}: {why}")
+    for path in deletions:
         print(
-            f"::notice file={escape(path)}::{escape(path)}: deletion (Tools#206 cleanup)"
+            f"::warning file={escape_property(path)}::{escape(path)}: deleted; "
+            "allowed only as the gated Tools#206 D6 step 5 cleanup"
         )
     lines = ["## Python toolkit paths (Tools-Python owns these)", ""]
-    if not (errors or warnings or notices):
+    if not (errors or warnings or deletions):
         lines.append("No Python-toolkit paths changed.")
     for title, items in (
         ("Errors: change these in FAIR-bioHeaders-Tools-Python", errors),
-        ("Warnings", warnings),
-        ("Deletions (allowed)", notices),
+        ("Warnings", [path for path, _ in warnings]),
+        ("Deletions (not blocked; only as the Tools#206 cleanup)", deletions),
     ):
         if items:
-            lines += [f"### {title}", ""] + [f"- `{p}`" for p in items] + [""]
+            lines += [f"### {title}", ""] + [f"- {code(p)}" for p in items] + [""]
     if errors:
         lines += [
             f"Open the change against {TOOLS_PYTHON} instead, with "
@@ -151,10 +164,12 @@ def self_test(rules):
         ("M", "plugins/fair-bioheaders/.claude-plugin/plugin.json", False, "error"),
         ("M", "bioheaders/cli.py", True, "warning"),
         ("M", ".github/workflows/pytest.yaml", False, "warning"),
-        ("D", "bioheaders/cli.py", False, "notice"),
-        ("D", ".github/workflows/release.yml", False, "notice"),
+        ("M", ".github/workflows/pytest.yaml", True, "warning"),
+        ("D", "bioheaders/cli.py", False, "deletion"),
+        ("D", ".github/workflows/release.yml", False, "deletion"),
         ("M", "bioheaders/assess/data/rubric.schema.json", False, None),
         ("M", "bioheaders/assess/data/rubric.json", False, "error"),
+        ("M", "docs/TERMS.md", False, None),
         ("M", "tests/galaxy_metadata_tool_test.py", False, None),
         ("M", "scripts/audit_declared_references.py", False, None),
         ("M", "galaxy/tools/fair_bioheaders/macros.xml", False, None),
@@ -173,16 +188,30 @@ def self_test(rules):
     ]
     failures = 0
     for status, path, allow, expected in cases:
-        errors, warnings, notices = evaluate(rules, [(status, path)], allow)
-        got = (
-            "error"
-            if errors
-            else "warning" if warnings else "notice" if notices else None
-        )
+        errors, warnings, deletions = evaluate(rules, [(status, path)], allow)
+        if errors:
+            got = "error"
+        elif warnings:
+            got = "warning"
+        elif deletions:
+            got = "deletion"
+        else:
+            got = None
         if got != expected:
             failures += 1
             print(f"self-test FAIL: {status} {path} allow={allow}: {got} != {expected}")
-    print(f"self-test: {len(cases) - failures}/{len(cases)} cases as expected")
+    text_cases = [
+        (escape_property("docs/a,b:c.md"), "docs/a%2Cb%3Ac.md"),
+        (escape_property("a\nb%"), "a%0Ab%25"),
+        (code("a`b\nc"), "`` a`b\\nc ``"),
+        (code("docs/x.md"), "`docs/x.md`"),
+    ]
+    for got, want in text_cases:
+        if got != want:
+            failures += 1
+            print(f"self-test FAIL: {got!r} != {want!r}")
+    total = len(cases) + len(text_cases)
+    print(f"self-test: {total - failures}/{total} cases as expected")
     return 1 if failures else 0
 
 
@@ -199,10 +228,10 @@ def main(argv=None):
         return self_test(rules)
     if not (args.base and args.head):
         parser.error("--base and --head are required")
-    errors, warnings, notices = evaluate(
+    errors, warnings, deletions = evaluate(
         rules, changed(args.base, args.head), args.allow
     )
-    report(errors, warnings, notices, args.allow)
+    report(errors, warnings, deletions)
     return 1 if errors else 0
 
 

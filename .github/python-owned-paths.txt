@@ -67,3 +67,6 @@ exempt tests/galaxy_metadata_tool_test.py
 # BOTH: the federation declared-references checker is audited per repository.
 exempt scripts/audit_declared_references.py
 exempt scripts/check_reference_controls.py
+# Read by the Rust diagnostics-registry test (crates/fair-bioheaders-tools/tests/
+# diagnostics_registry.rs); the registry is shared until the cleanup decides its home.
+exempt docs/TERMS.md
