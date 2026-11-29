@@ -29,6 +29,7 @@ pyld = {version = "^3.3", optional = true, python = ">=3.10"}
 jsonld = ["pyld"]
 
 [tool.poetry.group.dev.dependencies]
+xmlschema = ">=4.0"
 # Independent Turtle graph/escaping tests; RDFLib 7.x supports Python >=3.8.
 rdflib = ">=7.1,<8"
 mypy = "^1.8.0"
