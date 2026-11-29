@@ -205,13 +205,21 @@ _NESTED_BLOCK_START = re.compile(
           [ \t>]                        # indent, tab, blockquote re-entry
         | \+                            # plus bullet
         | [-*][ \t+*>-]                 # bullet-ish nested starts ('- ', '-*'...)
-        | \(?(?:[0-9]+|[a-zA-Z]+|[#])[.)](?:[ \t]|$)
-                                        # Pandoc fancy_lists family (v15):
-                                        # decimal/alpha/Roman/'#' markers,
-                                        # bare or parenthesized, '.' or ')'
-                                        # terminated - the digit-only rule
-                                        # was bypassed by 'a.' and '(iv)' 
-        | \[[^\]]*\]:                  # link/FOOTNOTE reference definition
+        | \(?\@?(?:[0-9]+|[a-zA-Z]+|[#])?[.)](?:[ \t]|$)
+                                        # Pandoc fancy_lists AND example_lists
+                                        # (v16): decimal/alpha/Roman/'#' plus
+                                        # '@' and '(@label)' forms, bare or
+                                        # parenthesized, '.' or ')' terminated
+                                        # - v15 missed that example_lists is a
+                                        # SEPARATE default-on extension, hit
+                                        # with '(@)     EXTRA' and '(@demo)'
+                                        # by the reviewer
+        | @                             # bare '@' example-list marker
+        | [:~][ \t]                     # Pandoc definition-list body marker:
+                                        # ':       EXTRA' turns the PREVIOUS
+                                        # paragraph into the term and this
+                                        # line into a code block - one edit
+                                        # exploiting existing content
         | :::                            # pandoc fenced div (can hide blocks)
         | \\[A-Za-z]                   # raw TeX (\begin{verbatim}, \iffalse)
     )""",
@@ -254,6 +262,14 @@ def _check_prose(outside: bytes, where: str) -> None:
     assert (
         b"{" not in outside and b"}" not in outside
     ), f"curly-brace attribute syntax in {where} (Pandoc visibility attrs)"
+    # v16: reference-definition labels defeat bracket-shape regexes at the
+    # grammar's edges (the reviewer escaped/nested: '[x\]]:', '[x[y]]:').
+    # Link/footnote/reference definitions are the ONLY prose use of square
+    # brackets and the shipped template+notice contain none (verified), so
+    # brackets are banned outright, exactly like the brace attribute class.
+    assert (
+        b"[" not in outside and b"]" not in outside
+    ), f"square-bracket syntax in {where} (reference-definition class)"
     for pat in _FENCE_MARKERS:
         assert pat not in outside, f"fence-like sequence {pat!r} in {where}"
     for line in outside.split(b"\n"):
@@ -465,6 +481,15 @@ def test_nested_and_invisible_edit_classes_rejected():
         "bullet then fancy decimal": b"- (1)     EXTRA",
         "continuation then fancy hash": b"  #.     EXTRA",
         "heading attributes (section-divs)": b'## Hidden {hidden="hidden"}',
+        "example-list paren-at": b"(@)     EXTRA",
+        "example-list labeled": b"(@demo)     EXTRA",
+        "example-list bare at": b"@     EXTRA",
+        "deflist colon body": b":       EXTRA",
+        "deflist tilde body": b"~       EXTRA",
+        "deflist then nested quote": b": > EXTRA",
+        "escaped bracket refdef": b"[x\\]]:",
+        "nested bracket refdef": b"[x[y]]:",
+        "quote then example label": b"> (@demo)\t    EXTRA",
         "space-separated nested quotes": b"> >     EXTRA",
         "glued double quote marker": b">>     EXTRA",
         "quote then bullet": b"> -     EXTRA",
