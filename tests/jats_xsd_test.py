@@ -214,6 +214,15 @@ _NESTED_BLOCK_START = re.compile(
                                         # SEPARATE default-on extension, hit
                                         # with '(@)     EXTRA' and '(@demo)'
                                         # by the reviewer
+        | \(?[0-9]*@                    # v17 (review #225): ANY prefix of
+                                        # '(', digits, then '@' is rejected
+                                        # outright: pandoc's example_lists
+                                        # label grammar after '@' is open
+                                        # ('demo-1', '12@demo', underscore,
+                                        # Unicode letters, dotted terminators
+                                        # - all per pandoc's Lists.hs), so the
+                                        # prefix, not an enumeration, is the
+                                        # decidable ban
         | @                             # bare '@' example-list marker
         | [:~][ \t]                     # Pandoc definition-list body marker:
                                         # ':       EXTRA' turns the PREVIOUS
@@ -484,6 +493,12 @@ def test_nested_and_invisible_edit_classes_rejected():
         "example-list paren-at": b"(@)     EXTRA",
         "example-list labeled": b"(@demo)     EXTRA",
         "example-list bare at": b"@     EXTRA",
+        "example-list dashed label": b"(@demo-1)     EXTRA",
+        "example-list digits-at": b"(12@demo)     EXTRA",
+        "example-list no-paren dotted": b"12@demo.     EXTRA",
+        "example-list underscore label": b"(@a_b-1)     EXTRA",
+        "example-list unicode label": b"(@\xc3\xa9)     EXTRA",
+        "example-list nested in quote": b"> (@demo-1)     EXTRA",
         "deflist colon body": b":       EXTRA",
         "deflist tilde body": b"~       EXTRA",
         "deflist then nested quote": b": > EXTRA",
