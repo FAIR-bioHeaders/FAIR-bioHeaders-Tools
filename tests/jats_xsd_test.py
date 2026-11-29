@@ -169,8 +169,8 @@ def check_template(template: bytes) -> None:
 
 def _lead_columns(line: bytes) -> int:
     """CommonMark leading indentation in COLUMNS: each space +1, each tab
-    advances to the next 4-column stop. Byte-counting misses '  \\t', which
-    is two bytes but FOUR columns (review #223 v11b)."""
+    advances to the next 4-column stop. Kept for unit-testing the column
+    arithmetic behind the container bypasses the whitelist closes."""
     col = 0
     for ch in line:
         if ch == 0x20:
@@ -182,25 +182,72 @@ def _lead_columns(line: bytes) -> int:
     return col
 
 
+# Deliberately restricted template grammar (review #223 v13): prose lines
+# must MATCH ONE OF THESE SHAPES, per line, no context needed. The v12
+# heuristic measured indentation of the first content byte and was defeated
+# by container markers ('>     EXTRA', '-     EXTRA'): a renderer sees a
+# code block inside the container while a line-leading check sees '>' or
+# '-' at column 0. Enumerating ALLOWED shapes instead of banned ones makes
+# that whole class undecidable-by-accident: anything not on the list is an
+# error, including forms CommonMark would happily render as ordinary prose
+# (e.g. 3-space paragraph indents). That strictness is the point - it is
+# per-line decidable, so no container/nesting state can hide a block.
+# In re.X mode literal spaces are IGNORED, so every required space below is
+# an explicit [ ] class - the v13 first draft lost them all and rejected the
+# real template (caught by the baseline test failing, not by inspection).
+_ALLOWED_LINE_RE = re.compile(
+    rb"""^(?:
+          (?P<blank>)
+        | (?P<atx>\#{1,6}[ ]\S.*)     # ATX heading at column 0
+        | (?P<bullet>[-*][ ]\S.*)      # bullet item, one space
+        | (?P<quote>>[ ]\S.*)          # blockquote line, one space
+        | (?P<cont>[ ][ ][^ ].*)        # exactly-two-space continuation
+        | (?P<para>\S.*)               # paragraph text at column 0
+    )$""",
+    re.X,
+)
+
+
 def _check_prose(outside: bytes, where: str) -> None:
-    """Prose rules shared by the template and the rendered-notice gates:
-    no HTML-block syntax of ANY CommonMark form, no fence runs, and no
-    indentation reaching 4 RENDERED columns (a code block in Markdown)."""
+    """Prose rules shared by the template and rendered-notice gates: text
+    must be valid UTF-8 without NUL/CR; no CommonMark HTML-block openers
+    (letter tags, </, <?, <! - any can start a raw-HTML block that swallows
+    following lines, the reviewer's <?hidden?> attack); no fence runs; and
+    every line must match the restricted whitelist grammar above (which
+    subsumes the old byte- and column-based indent rules and closes the
+    container-marker bypass: '>     EXTRA' and '-     EXTRA' match NOTHING
+    allowed)."""
     outside.decode("utf-8")
     assert b"\x00" not in outside, f"NUL byte in {where}"
     assert b"\r" not in outside, "CR in prose (parser line-ending games)"
-    # CommonMark HTML-block openers are <!--, <?, <! , </ and <letter: ANY of
-    # these in prose starts a raw-HTML block that can swallow the following
-    # lines entirely (the reviewer's <?hidden?> wrapper hid a whole
-    # quotation from Pandoc/markdown-it while all bytes stayed visible).
     assert not re.search(rb"<[A-Za-z/!?]", outside), f"raw HTML-block syntax in {where}"
     for pat in _FENCE_MARKERS:
         assert pat not in outside, f"fence-like sequence {pat!r} in {where}"
+    # 'starts like a container' lines get NO para catch-all: '>', '-', '*',
+    # '+' and '1.'/'1)' followed by space, tab, or end-of-line must match
+    # one of the ALLOWED container shapes above, or fail. Without this the
+    # broad paragraph rule re-admitted exactly '>     EXTRA' and
+    # '1.     EXTRA' - the reviewer's v12 bypasses wearing a paragraph hat.
+    container_start = re.compile(rb"^(?:>|[-*+]|\d{1,9}[.)])(?:[ 	]|$)")
+    allowed_container = re.compile(rb"^(?:[-*][ ]\S|>[ ]\S)")
     for line in outside.split(b"\n"):
-        assert _lead_columns(line) < 4, (
-            f"line indents to column {_lead_columns(line)} in {where}: 4+ "
-            "columns renders an extra code block"
+        if container_start.match(line):
+            assert allowed_container.match(line), (
+                f"container-ish prose line not in an allowed shape in {where}: "
+                f"{line[:60]!r}"
+            )
+        m = _ALLOWED_LINE_RE.match(line)
+        assert m, (
+            f"template/rendered prose line outside the whitelist grammar in "
+            f"{where}: {line[:60]!r} - allowed shapes: blank, '#..' heading, "
+            "'- '/' * ' bullet, '> ' quote, exactly-two-space continuation, "
+            "or text at column 0"
         )
+        if m.lastgroup == "cont":
+            # 2-space lead + tab is not caught by '[^ ]' alone: ' \t...'
+            # reaches column 4 (code block). '  ' + non-space byte covers
+            # it because \t != b' '[0]; double-check columns for safety:
+            assert _lead_columns(line) < 4, f"tab-after-2-space lead in {where}"
 
 
 def check_rendered_notice(notice: bytes) -> None:
@@ -357,6 +404,33 @@ def test_slot_html_wrap_and_tab_attacks_rejected():
         _assert_template_rejects(mutated, name)
 
 
+def test_container_marker_code_blocks_rejected():
+    """v12's surviving bypass (reviewer-reproduced in Pandoc CommonMark,
+    GFM and Markdown modes): indentation AFTER a container marker creates
+    a code block the line-leading check never sees."""
+    template = (DATA / "NOTICE.template.md").read_bytes()
+    cases = {
+        "blockquote container": b"\n>     EXTRA\n",
+        "bullet container": b"\n-     EXTRA\n",
+        "star container": b"\n*     EXTRA\n",
+        "quote + tab": b"\n> \tEXTRA\n",
+        "bullet + tab": b"\n-\tEXTRA\n",
+        "ordered list (off-whitelist)": b"\n1.     EXTRA\n",
+        "3-space paragraph indent (whitelist-strict)": b"\n   three-space\n",
+        "whitespace-only line": b"\n   \n",
+    }
+    for name, suffix in cases.items():
+        _assert_template_rejects(template + suffix, name)
+    # ALLOWED-direction controls (grammar must not eat the real template)
+    check_template(template + b"\n- dash bullet stays fine\n")
+    check_template(template + b"\n> quote line stays fine\n")
+    check_template(template + b"\n  two-space continuation stays fine\n")
+    check_template(template + b"\n\n")
+    # column arithmetic unit facts
+    assert _lead_columns(b"  \tEXTRA") == 4
+    assert _lead_columns(b">     EXTRA") == 0  # WHY the old rule was fooled
+
+
 def test_pi_wrap_and_column_indent_attacks_rejected():
     """v11b block reproductions, exactly as demonstrated by the reviewer."""
     template = (DATA / "NOTICE.template.md").read_bytes()
@@ -372,9 +446,12 @@ def test_pi_wrap_and_column_indent_attacks_rejected():
     assert _lead_columns(b"  \tEXTRA") == 4
     assert _lead_columns(b"   x") == 3
     assert _lead_columns(b"\tx") == 4
-    # control: 1-3 column prose leads remain legal
+    # control: 2-space continuation remains legal; 3-space is now
+    # whitelist-rejected (stricter than CommonMark requires - see v13 note)
     check_template(template + b"\n  two-space continuation stays fine\n")
-    check_template(template + b"\n   three-space continuation stays fine\n")
+    _assert_template_rejects(
+        template + b"\n   three-space continuation now rejected\n", "3-space lead"
+    )
 
 
 def test_slice_validation_rejects_dangerous_content():
