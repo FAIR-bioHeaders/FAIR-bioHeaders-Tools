@@ -144,7 +144,7 @@ destination for microPublication-linked genomic datasets; Zenodo archives
 versioned software/specification releases and standalone reusable datasets; books
 remain in the separate Fulcrum lane.
 
-For this repository: GitHub releases of fair-bioheaders archive to Zenodo concept 10.5281/zenodo.6762547. Preserve the legacy title and lineage, coordinate the #296 Python/Rust split, and disconnect legacy auto-deposit before any Rust GitHub Release.
+For this repository: GitHub releases of fair-bioheaders archive to Zenodo concept 10.5281/zenodo.6762547. Preserve the legacy title and lineage, coordinate the FAIR-bioHeaders/FAIR-bioHeaders-Specification#296 Python/Rust split, and disconnect legacy auto-deposit before any Rust GitHub Release.
 
 Distinguish proposed destination, prepared draft, uploaded files, published record
 and accepted community membership. Preserve historical releases, permissions and
@@ -154,8 +154,8 @@ datasets/databases, while individual fixtures, schemas and snapshots are not
 automatically databases. Neither software nor database policy automatically
 determines a report's prose license or relicenses third-party material. This
 guidance authorizes no deposit, DOI reservation/registration, publication or
-external account change. Track operational routing in #311 and the Zenodo ledger
-in #299.
+external account change. Track operational routing in FAIR-bioHeaders/FAIR-bioHeaders-Specification#311 and the Zenodo ledger
+in FAIR-bioHeaders/FAIR-bioHeaders-Specification#299.
 
 ## Issue, project and code-review behavior
 
