@@ -30,9 +30,11 @@
 //! compression at all (the reference CLI's `.gz`/`.bgz` output re-encoding is
 //! an application-layer BGZF policy, out of this slice with `combine`).
 //!
-//! Streaming: [`Engine::strip_reader`] keeps only the sniffing prefix (≤16
-//! decompressed bytes), the compressed-header buffer and the framer's bounded
-//! header lines — payload bytes flow through without retention. On the
+//! Streaming: [`Engine::strip_reader`] examines at most 16 decompressed bytes
+//! for container detection (one in-flight piece is buffered transiently until
+//! that threshold crosses, then released) and retains only the framer's
+//! bounded header lines and decoder buffers — payload bytes flow through
+//! without retention. On the
 //! streaming path a late-header rejection can surface AFTER bytes were
 //! written; the error reports `written_bytes` truthfully. Callers needing the
 //! reference's all-or-nothing behavior compose `verify` first or write to a
