@@ -167,8 +167,8 @@ jobs:
         # engine ABI. This job tests the engine built from this commit, so for
         # the run only the pin follows the ABI in the engine source. The
         # source copy is never committed; Tools-Python moves its own pin with
-        # the release (decision 14).
-        if: matrix.mode == 'rust'
+        # the release (decision 14). Both modes need it: the Python-mode run
+        # also exercises the engine backend in engine_backend_test.py.
         run: |
           abi=$(sed -n 's/^pub const ABI_VERSION: (u32, u32) = (\([0-9]*\), \([0-9]*\));$/\1.\2/p' crates/fair-bioheaders-tools/src/engine.rs)
           test -n "$abi"
