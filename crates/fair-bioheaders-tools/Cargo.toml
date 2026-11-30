@@ -30,7 +30,12 @@ memchr.workspace = true
 bytecount.workspace = true
 sha2.workspace = true
 data-encoding.workspace = true
+# Pinned JSON-LD dependency adoption (Tools#210/#214); no binding implementation here.
+json-ld.workspace = true
+enum-ordinalize.workspace = true
+enum-ordinalize-derive.workspace = true
 
 [dev-dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 serde_json.workspace = true
+futures = { version = "0.3", features = ["executor"], default-features = false }

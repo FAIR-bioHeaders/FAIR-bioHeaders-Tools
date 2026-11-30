@@ -24,6 +24,7 @@ pub mod family;
 pub mod framing;
 pub mod gzip;
 pub mod json;
+pub mod jsonld;
 pub mod parentlink;
 pub mod report;
 pub mod schema;
@@ -36,6 +37,7 @@ pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,
 };
+pub use jsonld::ContextDiagnostic;
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,
     ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus,
