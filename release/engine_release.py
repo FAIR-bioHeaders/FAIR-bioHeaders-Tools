@@ -14,7 +14,15 @@ Commands:
   check-dist DIR --version V
       DIR holds exactly the seven release wheels and one sdist of
       fair-bioheaders-tools V, and nothing else; each wheel's METADATA names
-      that distribution and version.
+      that distribution and version; every wheel and the sdist carry
+      LICENSE, THIRD-PARTY-LICENSES.yaml and THIRD-PARTY-LICENSES-SUPPLEMENT.json,
+      and no wheel's notices hold a NOT FOUND licence text.
+  notices --generated JSON [--supplement JSON] [--notices YAML]
+      JSON is `cargo bundle-licenses --format json` output without --previous.
+      Every crate licence it records as NOT FOUND has an entry (same name,
+      version, licence expression and licence) in the supplement, with a text
+      and its source URLs; the supplement has no stale entries; the committed
+      notices hold no NOT FOUND text (Tools#237).
   sums DIR [--verify]
       Writes DIR/SHA256SUMS over the release files, or verifies DIR against it.
 
@@ -25,9 +33,11 @@ Exit status: 0 success, 1 a failed check, 2 usage error.
 
 import argparse
 import hashlib
+import json
 import re
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -52,6 +62,14 @@ PLATFORMS = (
     "win_amd64",
 )
 SUMS = "SHA256SUMS"
+CRATE = ROOT / "crates" / "fair-bioheaders-tools-python"
+NOTICES = "THIRD-PARTY-LICENSES.yaml"
+SUPPLEMENT = "THIRD-PARTY-LICENSES-SUPPLEMENT.json"
+#: Licence files every wheel (in .dist-info/licenses/) and the sdist carry.
+LICENSE_FILES = ("LICENSE", NOTICES, SUPPLEMENT)
+#: cargo-bundle-licenses 5.0.0 writes this when a crate ships no licence text.
+NOT_FOUND = "NOT FOUND"
+NOT_FOUND_RE = re.compile(r"(?m)^\s+text: NOT FOUND\s*$")
 
 
 class CheckError(Exception):
@@ -151,6 +169,37 @@ def wheel_metadata(path):
     return fields
 
 
+def wheel_licence_problems(path):
+    """Licence files missing from a wheel, or notices with NOT FOUND texts."""
+    problems = []
+    with zipfile.ZipFile(path) as wheel:
+        names = wheel.namelist()
+        for licence in LICENSE_FILES:
+            found = [n for n in names if n.endswith(f".dist-info/licenses/{licence}")]
+            if not found:
+                problems.append(f"{path.name}: no .dist-info/licenses/{licence}")
+            elif licence == NOTICES:
+                text = wheel.read(found[0]).decode("utf-8")
+                if NOT_FOUND_RE.search(text):
+                    problems.append(
+                        f"{path.name}: {NOTICES} has NOT FOUND licence texts"
+                    )
+    return problems
+
+
+def sdist_licence_problems(path):
+    """Licence files missing from the top level of an sdist."""
+    with tarfile.open(path) as sdist:
+        names = {
+            name.split("/", 1)[1] for name in sdist.getnames() if name.count("/") == 1
+        }
+    return [
+        f"{path.name}: no top-level {licence}"
+        for licence in LICENSE_FILES
+        if licence not in names
+    ]
+
+
 def refuse_tracked(directory):
     """Fail if DIRECTORY holds files tracked by git.
 
@@ -190,15 +239,103 @@ def check_dist(directory, version):
         problems.append("missing files: " + ", ".join(missing))
     for name in sorted(set(present) & set(expected)):
         if not name.endswith(".whl"):
+            problems.extend(sdist_licence_problems(directory / name))
             continue
         fields = wheel_metadata(directory / name)
         if fields.get("Name") != DIST_NAME or fields.get("Version") != version:
             problems.append(
                 f"{name}: METADATA says {fields.get('Name')} {fields.get('Version')}"
             )
+        problems.extend(wheel_licence_problems(directory / name))
     if problems:
         raise CheckError("; ".join(problems))
     return expected
+
+
+def check_notices(generated, supplement, notices_text=None):
+    """Check the licence-text supplement against the generated notices.
+
+    GENERATED and SUPPLEMENT are cargo-bundle-licenses bundles (dicts): the
+    tool's own output without --previous, and the hand-maintained supplement
+    passed to it as --previous. Returns the (name, version) keys supplemented.
+    """
+
+    def libraries(bundle, what):
+        libs = bundle.get("third_party_libraries")
+        if not isinstance(libs, list):
+            raise CheckError(f"{what} has no third_party_libraries list")
+        return libs
+
+    problems = []
+    if supplement.get("root_name") != generated.get("root_name"):
+        problems.append(
+            f"supplement root_name {supplement.get('root_name')!r} is not "
+            f"{generated.get('root_name')!r}"
+        )
+    missing = {}
+    for lib in libraries(generated, "generated notices"):
+        absent = [x["license"] for x in lib["licenses"] if x.get("text") == NOT_FOUND]
+        if absent:
+            missing[(lib["package_name"], lib["package_version"])] = (lib, absent)
+    entries = {}
+    for entry in libraries(supplement, "supplement"):
+        key = (entry.get("package_name"), entry.get("package_version"))
+        if key in entries:
+            problems.append(f"supplement lists {key[0]} {key[1]} twice")
+        entries[key] = entry
+    for key, (lib, absent) in sorted(missing.items()):
+        label = f"{key[0]} {key[1]}"
+        entry = entries.get(key)
+        if entry is None:
+            problems.append(f"{label}: NOT FOUND licence text has no supplement entry")
+            continue
+        if entry.get("license") != lib["license"]:
+            problems.append(
+                f"{label}: supplement licence {entry.get('license')!r} is not "
+                f"{lib['license']!r}"
+            )
+        texts = {}
+        for item in entry.get("licenses") or []:
+            licence = item.get("license")
+            if licence in texts:
+                problems.append(f"{label}: supplement lists licence {licence} twice")
+            texts[licence] = item
+        for licence in absent:
+            item = texts.pop(licence, None)
+            if item is None:
+                problems.append(f"{label}: no supplement text for {licence}")
+                continue
+            text = item.get("text")
+            if not isinstance(text, str) or not text.strip() or text == NOT_FOUND:
+                problems.append(f"{label}: empty supplement text for {licence}")
+            sources = item.get("text_sources")
+            if (
+                not isinstance(sources, list)
+                or not sources
+                or not all(
+                    isinstance(u, str) and u.startswith("https://") for u in sources
+                )
+            ):
+                problems.append(f"{label}: {licence} needs https text_sources")
+        for licence in sorted(texts, key=str):
+            problems.append(f"{label}: stale supplement text for {licence}")
+    for key in sorted(set(entries) - set(missing), key=str):
+        problems.append(f"stale supplement entry {key[0]} {key[1]}")
+    if notices_text is not None and NOT_FOUND_RE.search(notices_text):
+        problems.append(
+            f"{NOTICES} still has NOT FOUND licence texts; regenerate it with "
+            f"--previous {SUPPLEMENT}"
+        )
+    if problems:
+        raise CheckError("; ".join(problems))
+    return sorted(missing)
+
+
+def load_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
 
 
 def sha256(path):
@@ -261,6 +398,10 @@ def main(argv=None):
     p = sub.add_parser("sums")
     p.add_argument("directory", type=Path)
     p.add_argument("--verify", action="store_true")
+    p = sub.add_parser("notices")
+    p.add_argument("--generated", type=Path, required=True)
+    p.add_argument("--supplement", type=Path, default=CRATE / SUPPLEMENT)
+    p.add_argument("--notices", type=Path, default=CRATE / NOTICES)
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -281,6 +422,15 @@ def main(argv=None):
             )
             for name in names:
                 print(name)
+        elif args.command == "notices":
+            try:
+                notices_text = args.notices.read_text(encoding="utf-8")
+            except OSError as error:
+                raise CheckError(f"cannot read {args.notices}: {error}") from error
+            keys = check_notices(
+                load_json(args.generated), load_json(args.supplement), notices_text
+            )
+            print(f"{len(keys)} crates supplemented")
     except CheckError as error:
         print(f"engine_release.py {args.command}: {error}", file=sys.stderr)
         return 1

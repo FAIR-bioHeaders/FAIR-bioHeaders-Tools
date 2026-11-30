@@ -4,6 +4,9 @@
 """Release checks for the engine distribution (release/engine_release.py, specs/007)."""
 
 import importlib.util
+import io
+import json
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -41,13 +44,36 @@ def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True):
     return tmp_path
 
 
-def make_wheel(path, name="fair-bioheaders-tools", version="0.1.0"):
+FILLED_NOTICES = "third_party_libraries:\n- package_name: a\n  licenses:\n  - license: MIT\n    text: |\n      MIT\n"
+
+
+def make_wheel(
+    path,
+    name="fair-bioheaders-tools",
+    version="0.1.0",
+    licences=er.LICENSE_FILES,
+    notices=FILLED_NOTICES,
+):
     stem = path.name.split("-")[0]
+    info = f"{stem}-{version}.dist-info"
     with zipfile.ZipFile(path, "w") as wheel:
         wheel.writestr(
-            f"{stem}-{version}.dist-info/METADATA",
+            f"{info}/METADATA",
             f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n\nReadme\n",
         )
+        for licence in licences:
+            text = notices if licence == er.NOTICES else "text\n"
+            wheel.writestr(f"{info}/licenses/{licence}", text)
+
+
+def make_sdist(path, licences=er.LICENSE_FILES):
+    top = path.name[: -len(".tar.gz")]
+    with tarfile.open(path, "w:gz") as sdist:
+        for member in [*licences, "pyproject.toml", "crates/x/LICENSE"]:
+            data = b"text\n"
+            info = tarfile.TarInfo(f"{top}/{member}")
+            info.size = len(data)
+            sdist.addfile(info, io.BytesIO(data))
 
 
 def make_dist(directory, version="0.1.0"):
@@ -56,7 +82,7 @@ def make_dist(directory, version="0.1.0"):
         if name.endswith(".whl"):
             make_wheel(directory / name, version=version)
         else:
-            (directory / name).write_bytes(b"sdist")
+            make_sdist(directory / name)
     return directory
 
 
@@ -175,6 +201,188 @@ def test_check_dist_refuses_metadata_mismatch(tmp_path):
         er.check_dist(dist, "0.1.0")
 
 
+WIN = "fair_bioheaders_tools-0.1.0-cp39-abi3-win_amd64.whl"
+
+
+@pytest.mark.parametrize("licence", er.LICENSE_FILES)
+def test_check_dist_refuses_wheel_without_licence_file(tmp_path, licence):
+    dist = make_dist(tmp_path / "dist")
+    make_wheel(dist / WIN, licences=[f for f in er.LICENSE_FILES if f != licence])
+    with pytest.raises(
+        er.CheckError, match=f"win_amd64.whl: no .dist-info/licenses/{licence}"
+    ):
+        er.check_dist(dist, "0.1.0")
+
+
+def test_check_dist_refuses_wheel_notices_with_missing_texts(tmp_path):
+    dist = make_dist(tmp_path / "dist")
+    make_wheel(
+        dist / WIN, notices=FILLED_NOTICES + "  - license: X\n    text: NOT FOUND\n"
+    )
+    with pytest.raises(
+        er.CheckError, match="win_amd64.whl: THIRD-PARTY-LICENSES.yaml has NOT FOUND"
+    ):
+        er.check_dist(dist, "0.1.0")
+
+
+@pytest.mark.parametrize("licence", er.LICENSE_FILES)
+def test_check_dist_refuses_sdist_without_licence_file(tmp_path, licence):
+    dist = make_dist(tmp_path / "dist")
+    make_sdist(
+        dist / "fair_bioheaders_tools-0.1.0.tar.gz",
+        licences=[f for f in er.LICENSE_FILES if f != licence],
+    )
+    with pytest.raises(er.CheckError, match=f"tar.gz: no top-level {licence}"):
+        er.check_dist(dist, "0.1.0")
+
+
+def bundle(*libs, root="fair-bioheaders-tools-python"):
+    return {"root_name": root, "third_party_libraries": list(libs)}
+
+
+def lib(name, version, expression, texts=None):
+    return {
+        "package_name": name,
+        "package_version": version,
+        "repository": f"https://example.org/{name}",
+        "license": expression,
+        "licenses": [{"license": k, "text": v} for k, v in (texts or {}).items()],
+    }
+
+
+def supplied(name, version, expression, *licences):
+    entry = lib(name, version, expression)
+    entry["licenses"] = [
+        {
+            "license": x,
+            "text": f"{x} text\n",
+            "text_sources": [f"https://example.org/{x}"],
+        }
+        for x in licences
+    ]
+    return entry
+
+
+GENERATED = bundle(
+    lib("found", "1.0.0", "MIT", {"MIT": "MIT text"}),
+    lib(
+        "dual",
+        "0.2.0",
+        "MIT/Apache-2.0",
+        {"MIT": "NOT FOUND", "Apache-2.0": "NOT FOUND"},
+    ),
+    lib("mpl", "15.1.0", "MPL-2.0+", {"MPL-2.0+": "NOT FOUND"}),
+)
+SUPPLEMENTED = bundle(
+    supplied("dual", "0.2.0", "MIT/Apache-2.0", "MIT", "Apache-2.0"),
+    supplied("mpl", "15.1.0", "MPL-2.0+", "MPL-2.0+"),
+)
+
+
+def test_notices_accepts_complete_supplement():
+    keys = er.check_notices(GENERATED, SUPPLEMENTED, FILLED_NOTICES)
+    assert keys == [("dual", "0.2.0"), ("mpl", "15.1.0")]
+
+
+def test_notices_refuses_missing_entry_and_text():
+    supplement = bundle(supplied("dual", "0.2.0", "MIT/Apache-2.0", "MIT"))
+    with pytest.raises(er.CheckError) as error:
+        er.check_notices(GENERATED, supplement)
+    assert "dual 0.2.0: no supplement text for Apache-2.0" in str(error.value)
+    assert "mpl 15.1.0: NOT FOUND licence text has no supplement entry" in str(
+        error.value
+    )
+
+
+def test_notices_refuses_version_mismatch_as_missing_and_stale():
+    supplement = bundle(
+        supplied("dual", "0.2.0", "MIT/Apache-2.0", "MIT", "Apache-2.0"),
+        supplied("mpl", "15.0.0", "MPL-2.0+", "MPL-2.0+"),
+    )
+    with pytest.raises(er.CheckError) as error:
+        er.check_notices(GENERATED, supplement)
+    assert "mpl 15.1.0: NOT FOUND licence text has no supplement entry" in str(
+        error.value
+    )
+    assert "stale supplement entry mpl 15.0.0" in str(error.value)
+
+
+def test_notices_refuses_stale_entries_and_licences():
+    supplement = bundle(
+        *SUPPLEMENTED["third_party_libraries"][:1],
+        supplied("mpl", "15.1.0", "MPL-2.0+", "MPL-2.0+", "MIT"),
+        supplied("found", "1.0.0", "MIT", "MIT"),
+    )
+    with pytest.raises(er.CheckError) as error:
+        er.check_notices(GENERATED, supplement)
+    assert "mpl 15.1.0: stale supplement text for MIT" in str(error.value)
+    assert "stale supplement entry found 1.0.0" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"license": "MIT OR Apache-2.0"}, "supplement licence 'MIT OR Apache-2.0'"),
+        ({"text": "NOT FOUND"}, "empty supplement text for MIT"),
+        ({"text": "  \n"}, "empty supplement text for MIT"),
+        ({"text_sources": []}, "MIT needs https text_sources"),
+        ({"text_sources": ["http://example.org/x"]}, "MIT needs https text_sources"),
+    ],
+)
+def test_notices_refuses_bad_entries(change, message):
+    supplement = json.loads(json.dumps(SUPPLEMENTED))
+    entry = supplement["third_party_libraries"][0]
+    if "license" in change:
+        entry.update(change)
+    else:
+        entry["licenses"][0].update(change)
+    with pytest.raises(er.CheckError, match=message.replace("(", r"\(")):
+        er.check_notices(GENERATED, supplement)
+
+
+def test_notices_refuses_duplicates_and_wrong_root():
+    entry = SUPPLEMENTED["third_party_libraries"][1]
+    supplement = bundle(*SUPPLEMENTED["third_party_libraries"], entry, root="other")
+    with pytest.raises(er.CheckError) as error:
+        er.check_notices(GENERATED, supplement)
+    assert "supplement lists mpl 15.1.0 twice" in str(error.value)
+    assert "supplement root_name 'other'" in str(error.value)
+
+
+def test_notices_refuses_unfilled_committed_notices():
+    with pytest.raises(er.CheckError, match="still has NOT FOUND licence texts"):
+        er.check_notices(GENERATED, SUPPLEMENTED, "x:\n    text: NOT FOUND\n")
+
+
+def test_notices_cli(tmp_path, capsys):
+    generated = tmp_path / "generated.json"
+    generated.write_text(json.dumps(GENERATED))
+    supplement = tmp_path / "supplement.json"
+    supplement.write_text(json.dumps(SUPPLEMENTED))
+    notices = tmp_path / "notices.yaml"
+    notices.write_text(FILLED_NOTICES)
+    args = ["notices", "--generated", str(generated), "--supplement", str(supplement)]
+    assert er.main(args + ["--notices", str(notices)]) == 0
+    assert "2 crates supplemented" in capsys.readouterr().out
+    supplement.write_text(json.dumps(bundle()))
+    assert er.main(args + ["--notices", str(notices)]) == 1
+    assert "no supplement entry" in capsys.readouterr().err
+    assert er.main(args + ["--notices", str(tmp_path / "absent.yaml")]) == 1
+
+
+def test_repository_supplement_is_well_formed():
+    """Every committed supplement text has https sources; the committed
+    notices carry no NOT FOUND text (the CI notices job checks completeness
+    against a fresh cargo-bundle-licenses run)."""
+    supplement = json.loads((er.CRATE / er.SUPPLEMENT).read_text(encoding="utf-8"))
+    for entry in supplement["third_party_libraries"]:
+        for item in entry["licenses"]:
+            assert item["text"].strip() and item["text"] != er.NOT_FOUND
+            assert all(u.startswith("https://") for u in item["text_sources"])
+    notices = (er.CRATE / er.NOTICES).read_text(encoding="utf-8")
+    assert not er.NOT_FOUND_RE.search(notices)
+
+
 def test_sums_round_trip_and_tamper(tmp_path):
     dist = make_dist(tmp_path / "dist")
     written = er.write_sums(dist)
@@ -213,6 +421,11 @@ def test_engine_licence_is_the_repository_licence():
     crate = ROOT / "crates" / "fair-bioheaders-tools-python"
     assert (crate / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
     assert (crate / "THIRD-PARTY-LICENSES.yaml").is_file()
+    pyproject = (crate / "pyproject.toml").read_text(encoding="utf-8")
+    assert (
+        'license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml", "THIRD-PARTY-LICENSES-SUPPLEMENT.json"]'
+        in pyproject
+    )
 
 
 TOOLING = sorted(

@@ -49,6 +49,47 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
 
    It must print `version=X.Y.Z`.
 
+## Third-party notices
+
+Every wheel and the sdist carry `LICENSE`, `THIRD-PARTY-LICENSES.yaml` and
+`THIRD-PARTY-LICENSES-SUPPLEMENT.json` (`crates/fair-bioheaders-tools-python/`).
+`THIRD-PARTY-LICENSES.yaml` is exactly what `cargo-bundle-licenses` 5.0.0
+writes; `Engine (Python)` → `notices` regenerates and compares it. Some crates
+ship no licence file, so the tool records their text as `NOT FOUND`. Their
+texts live in the supplement, which the tool reads through its own `--previous`
+option (Tools#237). Whenever `Cargo.lock` changes:
+
+1. Regenerate the notices without the supplement and check them against it:
+
+   ```bash
+   cargo install --locked cargo-bundle-licenses@5.0.0
+   cd crates/fair-bioheaders-tools-python
+   cargo bundle-licenses --format json --output /tmp/generated.json
+   python3 ../../release/engine_release.py notices --generated /tmp/generated.json
+   ```
+
+2. If the check reports a crate with no supplement entry, add one to
+   `THIRD-PARTY-LICENSES-SUPPLEMENT.json`: `package_name`, `package_version`,
+   `repository` and `license` as in the generated notices, and one `licenses`
+   item per licence recorded as `NOT FOUND` (every licence a dual-licensed crate
+   offers) with the full `text` and its `text_sources`. Take the text from the
+   crate's upstream repository at the released commit (the crate's
+   `.cargo_vcs_info.json` names it) and link that file in `text_sources`. If
+   the release has no licence file, use the file upstream added later, or the
+   SPDX License List text, and say so in a first paragraph of the text. Never
+   invent copyright lines. Remove entries the check reports as stale (a crate
+   that was updated or now ships its licence).
+3. Write the notices with the supplement filled in and commit both files:
+
+   ```bash
+   cargo bundle-licenses --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+     --output THIRD-PARTY-LICENSES.yaml
+   python3 ../../release/engine_release.py notices --generated /tmp/generated.json
+   ```
+
+`check-dist` refuses a wheel or sdist without the three licence files, or a
+wheel whose notices still hold `NOT FOUND`.
+
 ## Release
 
 1. Push an annotated tag on the merged commit (admins only):

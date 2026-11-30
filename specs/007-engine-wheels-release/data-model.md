@@ -24,8 +24,8 @@ No runtime data model changes; these are the release artifacts and records.
 | `fair_bioheaders_tools-X.Y.Z-cp39-abi3-win_amd64.whl` | Windows x86_64 | windows-2025 (3.9, 3.x) |
 | `fair_bioheaders_tools-X.Y.Z.tar.gz` | sdist | source build on Rust 1.85.0 + suite; no-Rust failure check |
 
-Every wheel and the sdist contain `LICENSE` and `THIRD-PARTY-LICENSES.yaml`
-(`License-File` metadata); every wheel contains maturin's CycloneDX SBOM.
+Every wheel and the sdist contain `LICENSE`, `THIRD-PARTY-LICENSES.yaml` and
+`THIRD-PARTY-LICENSES-SUPPLEMENT.json` (`License-File` metadata; Tools#237); every wheel contains maturin's CycloneDX SBOM.
 Release wheels have `_native.FAULT_INJECTION == False`.
 
 ## GitHub Release (Tools, per core tag)
