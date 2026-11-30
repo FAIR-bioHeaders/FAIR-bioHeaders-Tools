@@ -1536,8 +1536,11 @@ pub struct fh_strip {
     diagnostic: Option<Diag>,
 }
 
+/// `streamed` is false when nothing reaches the caller until success (the
+/// in-memory variant): its rejection then reports 0 written bytes.
 fn strip_result(
     result: Result<(Option<Vec<u8>>, StripSummary), StripError>,
+    streamed: bool,
 ) -> Result<fh_strip, (fh_rc, String)> {
     match result {
         Ok((payload, summary)) => Ok(fh_strip {
@@ -1559,7 +1562,12 @@ fn strip_result(
             tag: TAG_STRIP,
             status: FH_STRIP_REJECTED,
             payload: None,
-            counts: [None, None, None, Some(written_bytes)],
+            counts: [
+                None,
+                None,
+                None,
+                Some(if streamed { written_bytes } else { 0 }),
+            ],
             diagnostic: Some(project_diag(&diagnostic)),
         }),
         Err(StripError::Engine(e)) => Err((engine_error_code(&e), e.to_string())),
@@ -1594,7 +1602,7 @@ pub unsafe extern "C" fn fh_engine_strip_bytes(
                 .engine
                 .strip_bytes(c, input)
                 .map(|(payload, summary)| (Some(payload), summary));
-            *out = Box::into_raw(Box::new(strip_result(result)?));
+            *out = Box::into_raw(Box::new(strip_result(result, false)?));
             Ok(())
         })
     }
@@ -1651,7 +1659,7 @@ pub unsafe extern "C" fn fh_engine_strip_file(
                 .engine
                 .strip_reader(c, reader, writer)
                 .map(|summary| (None, summary));
-            *out = Box::into_raw(Box::new(strip_result(result)?));
+            *out = Box::into_raw(Box::new(strip_result(result, true)?));
             Ok(())
         })
     }

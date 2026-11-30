@@ -139,7 +139,8 @@ fn strip_bytes_success_rejection_and_counters() {
         FH_E_INVALID_ARGUMENT
     );
     assert_eq!(count(r, FH_STRIP_HEADER_LINES), None);
-    assert!(count(r, FH_STRIP_WRITTEN_BYTES).is_some());
+    // Nothing reached the caller on the all-or-nothing path.
+    assert_eq!(count(r, FH_STRIP_WRITTEN_BYTES), Some(0));
     unsafe { fh_strip_free(r) };
 
     // Empty input is the identity case; a header-only input is empty.

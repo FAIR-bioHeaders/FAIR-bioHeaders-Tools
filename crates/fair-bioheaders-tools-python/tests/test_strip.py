@@ -44,6 +44,7 @@ def test_rejection_is_a_verdict(engine):
     assert result.diagnostic.code == "R10.late-header"
     assert result.diagnostic.rule == "R10"
     assert result.diagnostic.severity == "error"
+    assert result.written_bytes == 0, "an in-memory rejection returns nothing"
 
 
 def test_identity_and_header_only(engine):
@@ -148,6 +149,16 @@ def test_python_exceptions_propagate_unchanged(engine):
 
     with pytest.raises(TypeError, match="binary"):
         engine.strip(Text())
+
+    class NonBlocking(io.RawIOBase):
+        def writable(self):
+            return True
+
+        def write(self, b):
+            return None
+
+    with pytest.raises(ValueError, match="non-blocking"):
+        engine.strip(io.BytesIO(FASTA), output=NonBlocking())
 
 
 def test_short_writes_are_completed(engine):
