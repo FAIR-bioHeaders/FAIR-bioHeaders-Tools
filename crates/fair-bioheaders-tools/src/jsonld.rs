@@ -9,6 +9,11 @@
 //! preserves the Python reference's rejection behaviour while the engine adopts
 //! the released `json-ld` 0.21.4 crate.
 //!
+//! IMPORTANT: `check_context` is an unwired helper. No reader, CLI, C API or
+//! Python path calls it yet, so this PR makes no user-visible behaviour change.
+//! It will be connected by the later JSON-LD binding implementation. Wiring it
+//! into an input path would be binding work and is deliberately out of scope.
+//!
 //! Background: the accepted Python reference (`bioheaders/jsonld.py`,
 //! `test_malformed_context_reports_a_clean_error` in Tools-Python
 //! `tests/jsonld_test.py`) rejects a context that sets `@language`: PyLD raises
@@ -28,12 +33,15 @@ pub struct ContextDiagnostic {
     pub message: &'static str,
 }
 
-/// Reject a top-level `@context` that sets `@language`.
+/// Reject a top-level `@context` that sets `@language` (top-level context only).
 ///
 /// Rules J3/J5: a document read by expansion may use only the bundled FHR
 /// context, which never sets `@language`; a language-tagged value is invalid.
+/// This checks the top-level context object and its array members; it does not
+/// inspect `@language` inside term definitions or nested `@context` in nodes.
 /// Returns `Ok(())` for string context URLs (validated later by the binding),
 /// embedded contexts without `@language`, and documents without a context.
+/// Unwired helper: see the module documentation; no input path calls this yet.
 pub fn check_context(document: &Value) -> Result<(), ContextDiagnostic> {
     let tops: Vec<&Value> = match document {
         Value::Array(items) => items.iter().collect(),

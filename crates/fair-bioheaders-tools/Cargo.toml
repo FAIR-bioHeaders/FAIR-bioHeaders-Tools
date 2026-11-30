@@ -31,6 +31,9 @@ bytecount.workspace = true
 sha2.workspace = true
 data-encoding.workspace = true
 # Pinned JSON-LD dependency adoption (Tools#210/#214); no binding implementation here.
+# json-ld is a runtime dependency by design for this adoption slice; the later
+# binding will call it. The two enum-ordinalize entries are version pins only:
+# they force the resolver to released 4.3.2 (MSRV 1.85) instead of 4.4.2 (1.89).
 json-ld.workspace = true
 enum-ordinalize.workspace = true
 enum-ordinalize-derive.workspace = true
