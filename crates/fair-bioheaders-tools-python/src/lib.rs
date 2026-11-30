@@ -167,10 +167,13 @@ fn diagnostic_to_py<'py>(py: Python<'py>, d: &Diagnostic) -> PyResult<Bound<'py,
 }
 
 /// Project a strip result: a framing rejection is a verdict, call failures
-/// raise.
+/// raise. `streamed` is false when the payload was being collected for
+/// return (nothing reached the caller), so a rejection reports 0 written
+/// bytes.
 fn strip_to_py<'py>(
     py: Python<'py>,
     result: Result<(Option<Vec<u8>>, StripSummary), StripError>,
+    streamed: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     match result {
@@ -192,7 +195,7 @@ fn strip_to_py<'py>(
             out.set_item("header_lines", py.None())?;
             out.set_item("header_bytes", py.None())?;
             out.set_item("payload_bytes", py.None())?;
-            out.set_item("written_bytes", written_bytes)?;
+            out.set_item("written_bytes", if streamed { written_bytes } else { 0 })?;
             out.set_item("diagnostic", diagnostic_to_py(py, &diagnostic)?)?;
         }
         Err(StripError::Engine(e)) => return Err(to_py_err(e)),
@@ -253,14 +256,16 @@ impl std::io::Write for PyWriter<'_, '_> {
         let py = self.obj.py();
         let mut done = 0;
         // `write` on a raw file may write less than asked; loop until all
-        // bytes are accepted (None means a non-blocking raw stream).
+        // bytes are accepted (None, a non-blocking raw stream, is refused).
         while done < buf.len() {
             match self
                 .obj
                 .call_method1("write", (PyBytes::new(py, &buf[done..]),))
                 .and_then(|n| {
                     if n.is_none() {
-                        Ok(buf.len() - done)
+                        Err(PyValueError::new_err(
+                            "the output returned None (non-blocking streams are not supported)",
+                        ))
                     } else {
                         n.extract::<usize>()
                     }
@@ -452,7 +457,7 @@ impl NativeEngine {
             let owned: Vec<u8> = data.extract()?;
             py.detach(|| self.engine.strip_bytes(c, &owned))
         };
-        strip_to_py(py, result.map(|(p, s)| (Some(p), s)))
+        strip_to_py(py, result.map(|(p, s)| (Some(p), s)), false)
     }
 
     /// Strip a file, streaming. With `output`, the plain payload is written
@@ -487,7 +492,7 @@ impl NativeEngine {
                 }
             }
         });
-        strip_to_py(py, result)
+        strip_to_py(py, result, output.is_some())
     }
 
     /// Strip from a binary file object, streaming to a writable binary file
@@ -523,7 +528,7 @@ impl NativeEngine {
         if let Some(e) = error.into_inner() {
             return Err(e);
         }
-        strip_to_py(py, result)
+        strip_to_py(py, result, writer.is_some())
     }
 
     /// A push stream.
