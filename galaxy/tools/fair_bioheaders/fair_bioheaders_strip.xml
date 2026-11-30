@@ -44,7 +44,13 @@ mv '$out' '$output'
         </param>
     </inputs>
     <outputs>
-        <data name="output" format_source="input" label="${tool.name} on ${on_string}"/>
+        <data name="output" format_source="input" label="${tool.name} on ${on_string}">
+            <change_format>
+                <!-- A Pearson FASTA input is converted to a plain FASTA payload:
+                     label the output fasta, not pearson_fasta (no header remains). -->
+                <when input_dataset="input" attribute="extension" value="pearson_fasta" format="fasta"/>
+            </change_format>
+        </data>
         <data name="metadata" format="yaml" label="${tool.name} on ${on_string}: metadata">
             <filter>metadata_format != 'none'</filter>
             <change_format>
@@ -122,6 +128,12 @@ mv '$out' '$output'
         <!-- 9: a file whose header is invalid can still be stripped -->
         <test expect_num_outputs="1">
             <param name="input" value="schema-invalid.fhr.fasta" ftype="fasta"/>
+            <output name="output" file="genome.fasta" ftype="fasta"/>
+        </test>
+        <!-- Native pearson_fasta input: exact plain payload recovery and fasta output label. -->
+        <test expect_num_outputs="1">
+            <param name="input" value="example.fhr.fasta" ftype="pearson_fasta"/>
+            <param name="metadata_format" value="none"/>
             <output name="output" file="genome.fasta" ftype="fasta"/>
         </test>
     </tests>

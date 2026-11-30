@@ -3,7 +3,7 @@
     <token name="@VERSION_SUFFIX@">1</token>
     <token name="@PROFILE@">25.0</token>
     <!-- Datatypes of files that can carry a FAIR-bioHeaders header -->
-    <token name="@HEADED_FORMATS@">fasta,fasta.gz,gfa1,gfa1.gz,gfa2,gfa2.gz,gff3,gff3.gz</token>
+    <token name="@HEADED_FORMATS@">fasta,fasta.gz,gfa1,gfa1.gz,gfa2,gfa2.gz,gff3,gff3.gz,pearson_fasta</token>
     <!-- Datatypes of metadata files -->
     <token name="@METADATA_FORMATS@">yaml,json,jsonld</token>
     <xml name="requirements">
