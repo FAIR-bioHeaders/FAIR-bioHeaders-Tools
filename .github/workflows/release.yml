@@ -1,160 +1,204 @@
 name: Release
 
-# Pushing a version tag (vX.Y.Z) builds, tests and publishes that version of two
-# distributions: fair-bioheaders (the tools) and fhr (the old name, which only
-# depends on the same fair-bioheaders version). Their wheels and sdists are
-# attached to a GitHub release (which Zenodo archives) and published to PyPI
-# through trusted publishing, with no stored token. The container image is then
-# built from the released wheel (container.yml).
+# Engine release (specs/007; Tools#210; release/ENGINE-RELEASE.md). A human pushes
+# an annotated core-vX.Y.Z tag on main. This workflow builds every
+# fair-bioheaders-tools artifact, tests each one installed on its runtime
+# target (engine-wheels.yml, the same jobs as PR CI), and only if every Tier-1
+# and Tier-2 target and the sdist pass does it create the GitHub Release
+# (wheels, sdist, SHA256SUMS, SBOM, build-provenance attestations) and then
+# upload to PyPI through trusted publishing, after a maintainer approves the
+# `pypi` environment.
+#
+# Why this file and these triggers (recorded decision, specs/007):
+# - PyPI's pending publisher for fair-bioheaders-tools names this repository,
+#   this filename (release.yml) and the `pypi` environment, so the engine must
+#   publish from here.
+# - The toolkit distributions fair-bioheaders and fhr are released from
+#   FAIR-bioHeaders-Tools-Python since 0.14.0. Their old `v*` jobs were removed
+#   from this file so that no tag here can build or upload them, even while
+#   this repository's old trusted publishers for them still exist; the upload
+#   set is also checked to be exactly fair-bioheaders-tools.
+# - Only `core-v*` tags start a release (tag ruleset: admins only).
 
 on:
   push:
-    tags: ['v*.*.*']
-  # Re-publish an existing release's files to PyPI, uploading only what PyPI is
-  # missing. Use this when the pypi job failed after the GitHub release was made.
+    tags: ['core-v*.*.*']
+  # Re-publish an existing core release's files to PyPI, uploading only what
+  # PyPI is missing (for example after a partial upload). Never rebuilds.
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to publish to PyPI (for example v0.4.0)
+        description: Existing core release tag to publish to PyPI (for example core-v0.1.0)
         required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  preflight:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.13'
-      - name: Install Poetry
-        run: python -m pip install poetry==2.3.2
-      - name: Install build
-        run: python -m pip install build==1.6.1
-      - name: Preflight every release version holder
-        run: python scripts/check_release_versions.py --tag "$GITHUB_REF_NAME"
-      - name: Test
+          fetch-depth: 0
+      - id: check
+        name: Tag, versions, changelog, and the commit is on main
         run: |
-          poetry install
-          # The exporter tests prove the installed noneditable artifact outside
-          # the checkout, matching the ordinary Python CI lane.
-          poetry run pip install --no-deps .
-          poetry run pytest
-      - name: Build wheels and source distributions
-        run: |
-          poetry build
-          python -m build compat/fhr --outdir dist
-          ls dist
-          test "$(ls dist | wc -l)" -eq 4
-          sha256sum dist/*
-      - name: Check the built wheels install and run outside the checkout
-        run: |
-          python -m venv /tmp/release-check
-          /tmp/release-check/bin/python -m pip install dist/*.whl
-          cd /tmp
-          /tmp/release-check/bin/bioheaders --version
-          /tmp/release-check/bin/fhr-validate "$GITHUB_WORKSPACE/examples/minimal.fhr.json"
-          /tmp/release-check/bin/fhr-fasta-validate "$GITHUB_WORKSPACE/examples/example.fhr.fasta"
-          /tmp/release-check/bin/python -W error -c "import bioheaders"
+          python3 release/engine_release.py preflight --tag "$GITHUB_REF_NAME" --notes notes.md >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag || {
+            echo "$GITHUB_REF_NAME is not an annotated tag" >&2; exit 1; }
+          git fetch -q origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "$GITHUB_SHA is not on main" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
-          path: dist/
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+
+  wheels:
+    needs: preflight
+    uses: ./.github/workflows/engine-wheels.yml
+
+  assemble:
+    needs: [preflight, wheels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The built version is the tagged version
+        env:
+          BUILT: ${{ needs.wheels.outputs.version }}
+        run: test "$BUILT" = "$VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-{wheel-*,sdist}
+          path: release
+          merge-multiple: true
+      - name: Exactly the release set
+        run: python3 release/engine_release.py check-dist release --version "$VERSION"
+      - name: Source SBOM (CycloneDX, all targets)
+        run: |
+          cargo install --locked cargo-cyclonedx@0.5.10
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo cyclonedx --manifest-path crates/fair-bioheaders-tools-python/Cargo.toml \
+            --format json --spec-version 1.5 --target all \
+            --override-filename "fair-bioheaders-tools-$VERSION.cdx"
+          mv "crates/fair-bioheaders-tools-python/fair-bioheaders-tools-$VERSION.cdx.json" release/
+      - name: SHA256SUMS
+        run: |
+          python3 release/engine_release.py sums release
+          cat release/SHA256SUMS
+      - name: Build-provenance attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - name: SBOM attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+          sbom-path: release/fair-bioheaders-tools-${{ needs.preflight.outputs.version }}.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: release/
           if-no-files-found: error
 
   github-release:
-    needs: build
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    needs: assemble
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: .
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "FAIR-bioHeaders-Tools core $GITHUB_REF_NAME" --notes-file notes.md
+
+  pypi:
+    needs: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/fair-bioheaders-tools/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
-          path: dist/
-      - name: Create the GitHub release from the CHANGELOG entry
-        env:
-          GH_TOKEN: ${{ github.token }}
+          name: release-files
+          path: release
+      - name: Upload set is exactly fair-bioheaders-tools
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '
-            $0 ~ "^## " v " " { found = 1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > notes.md
-          if [ ! -s notes.md ]; then
-            echo "No CHANGELOG entry for $version" >&2
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
-            --title "FAIR-bioHeaders Tools $GITHUB_REF_NAME" --notes-file notes.md
-
-  container:
-    # Builds and pushes the container image from the release's wheel to GHCR;
-    # see container.yml. It needs only the workflow's GITHUB_TOKEN, so no
-    # secrets are passed.
-    needs: github-release
-    if: github.event_name == 'push'
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/container.yml
-    with:
-      tag: ${{ github.ref_name }}
-
-  pypi:
-    needs: build
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Uploads every file in dist/: both fair-bioheaders and fhr. Each PyPI project
-    # needs a trusted publisher for this repository, workflow and environment.
-    environment:
-      name: pypi
-      url: https://pypi.org/project/fair-bioheaders/
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist/
+          python3 release/engine_release.py sums release --verify
+          mkdir upload
+          cp release/*.whl release/*.tar.gz upload/
+          python3 release/engine_release.py check-dist upload --version "${GITHUB_REF_NAME#core-v}"
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
-          skip-existing: true
+          packages-dir: upload/
 
-  pypi-existing-release:
+  pypi-recovery:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/project/fair-bioheaders/
+      url: https://pypi.org/project/fair-bioheaders-tools/
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Download the release's wheels and sdists
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download and check the release's files
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.whl' --pattern '*.tar.gz' --dir dist
-          ls dist
-          test "$(ls dist | wc -l)" -eq 4
-          sha256sum dist/*
+          [[ "$TAG" =~ ^core-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "refusing tag '$TAG': not core-vX.Y.Z" >&2; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release
+          python3 release/engine_release.py sums release --verify
+          mkdir upload
+          cp release/*.whl release/*.tar.gz upload/
+          python3 release/engine_release.py check-dist upload --version "${TAG#core-v}"
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
+          packages-dir: upload/
           skip-existing: true

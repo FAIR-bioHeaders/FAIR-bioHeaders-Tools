@@ -25,7 +25,7 @@ ABI 0.1 as merged. No tag, release or upload is made by this work.
 
 **Storage**: N/A (artifacts: GitHub Actions artifacts, GitHub Release assets, PyPI).
 
-**Testing**: existing Python-native pytest suite in `crates/fair-bioheaders-tools-python/tests` from the installed wheel; new `tests/engine_release_test.py` (pytest) for the release checks; Tools-Python toolkit suite in engine mode.
+**Testing**: existing Python-native pytest suite in `crates/fair-bioheaders-tools-python/tests` from the installed wheel; new `release/engine_release_test.py` (pytest) for the release checks; Tools-Python toolkit suite in engine mode.
 
 **Target Platform**: manylinux_2_28 x86_64/aarch64, musllinux_1_2 x86_64/aarch64, macOS arm64 (11.0) and x86_64 (10.12), Windows x86_64; GitHub-hosted runners `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`.
 
@@ -72,7 +72,7 @@ specs/007-engine-wheels-release/
 │   └── engine-pin.md
 ├── checklists/requirements.md
 └── tasks.md            # /speckit-tasks
-docs/ENGINE-RELEASE.md  # human release runbook
+release/ENGINE-RELEASE.md  # human release runbook
 ```
 
 ### Source Code
@@ -82,14 +82,14 @@ docs/ENGINE-RELEASE.md  # human release runbook
 .github/workflows/engine-wheels.yml      # new: reusable build + installed + sdist jobs
 .github/workflows/engine-python.yml      # calls engine-wheels.yml; toolkit-both-modes; notices; release-checks; supplemental-reproducibility
 .github/workflows/release.yml            # rewritten: core-v* engine release + recovery
-scripts/engine/build-wheel.sh            # new
-scripts/engine/installed-suite.sh        # new
-scripts/engine_release.py                # new
-tests/engine_release_test.py             # new
+release/build-wheel.sh            # new
+release/installed-suite.sh        # new
+release/engine_release.py                # new
+release/engine_release_test.py             # new
 crates/CHANGELOG.md                      # new (core/engine history)
 crates/fair-bioheaders-tools-python/{pyproject.toml,README.md,LICENSE,THIRD-PARTY-LICENSES.yaml}
 Cargo.toml, Cargo.lock                   # version 0.1.0
-docs/ENGINE-RELEASE.md, CONTRIBUTING.md, README.md, CHANGELOG.md (Unreleased note)
+release/ENGINE-RELEASE.md, CONTRIBUTING.md, README.md, CHANGELOG.md (Unreleased note)
 
 # FAIR-bioHeaders-Tools-Python (PR 2)
 .github/engine-pin.json                  # new

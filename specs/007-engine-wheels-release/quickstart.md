@@ -14,12 +14,12 @@ python3 -m venv /tmp/fht-build && /tmp/fht-build/bin/pip install 'maturin==1.16.
 
 # the installed suite, outside the checkout (corpora pinned in conftest.py)
 FH_SPEC_V060=/path/to/spec-v0.6.0 FH_SPEC_34BBE21A=/path/to/spec-34bbe21a \
-  scripts/engine/installed-suite.sh dist python3
+  release/installed-suite.sh dist python3
 
 # release checks
-python3 scripts/engine_release.py version
-python3 scripts/engine_release.py check-dist dist --version "$(python3 scripts/engine_release.py version)"   # host wheel only: expected to fail listing the six missing targets
-python3 -m pytest tests/engine_release_test.py
+python3 release/engine_release.py version
+python3 release/engine_release.py check-dist dist --version "$(python3 release/engine_release.py version)"   # host wheel only: expected to fail listing the six missing targets
+python3 -m pytest release/engine_release_test.py
 
 # third-party notices are current
 cargo install --locked cargo-bundle-licenses@5.0.0
@@ -32,7 +32,7 @@ cargo clean
 Full platform evidence (seven targets, glibc 2.28, Alpine, Windows, macOS
 Intel, MSRV sdist) comes from the `Engine (Python)` workflow on the PR.
 
-Human release steps: [docs/ENGINE-RELEASE.md](../../docs/ENGINE-RELEASE.md).
+Human release steps: [release/ENGINE-RELEASE.md](../../release/ENGINE-RELEASE.md).
 
 Tools-Python engine mode: on a Tools-Python PR, the `Engine mode` workflow
 builds the engine from `.github/engine-pin.json` and runs the toolkit suite

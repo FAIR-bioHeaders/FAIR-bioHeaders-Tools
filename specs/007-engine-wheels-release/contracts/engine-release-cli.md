@@ -1,4 +1,4 @@
-# Contract: `scripts/engine_release.py`
+# Contract: `release/engine_release.py`
 
 Python ≥3.11, stdlib only. Exit 0 on success, 1 on a failed check (message on
 stderr naming the problem), 2 on usage error.

@@ -46,7 +46,7 @@ All builds: `maturin==1.16.0` (exact in CI; the sdist's build requirement
 stays `maturin>=1.9,<2`), `--release --locked`, the pinned toolchain from
 `rust-toolchain.toml`, default features only (no `fault-injection`),
 `SOURCE_DATE_EPOCH` = tagged commit time. One script,
-`scripts/engine/build-wheel.sh`, runs on the host or inside the container.
+`release/build-wheel.sh`, runs on the host or inside the container.
 
 **Rationale.** GitHub's `container:` jobs need the runner's Node to run
 JavaScript actions inside the container, and that is not supported for Alpine
@@ -102,7 +102,7 @@ and is not promised.
 
 ## R5. Installed-suite mechanics
 
-**Decision.** One script, `scripts/engine/installed-suite.sh`, runs on hosts or
+**Decision.** One script, `release/installed-suite.sh`, runs on hosts or
 in `docker run` (AlmaLinux 8, Alpine). It: clones the two pinned specification
 corpora with `core.autocrlf=false`; creates a fresh venv outside the checkout;
 upgrades pip (old pips do not know `manylinux_2_28`); installs `pytest` and the
@@ -146,7 +146,7 @@ dependencies, a superset of each wheel. cargo-deny remains the licence gate.
 
 ## R7. Upload-set guard, version preflight and checksums
 
-**Decision.** `scripts/engine_release.py` (stdlib only, Python 3.11+):
+**Decision.** `release/engine_release.py` (stdlib only, Python 3.11+):
 
 - `preflight --tag core-vX.Y.Z`: tag shape; `X.Y.Z` is a final release (no
   pre/dev/local parts); equals `[workspace.package] version` and the bundles
@@ -160,11 +160,18 @@ dependencies, a superset of each wheel. cargo-deny remains the licence gate.
 - `sums DIR`: writes `SHA256SUMS` (sorted, `sha256sum` format) and, with
   `--verify`, checks files against an existing one (recovery path).
 
-Tests in `tests/engine_release_test.py` cover good and bad tags, version
+Tests in `release/engine_release_test.py` cover good and bad tags, version
 mismatch, a seeded `fair_bioheaders-…whl` / `fhr-…` file, a missing wheel, an
 extra wheel, and SHA256SUMS round trips (SC-003). `engine-python.yml` also runs
 `check-dist` on the real PR build with the PR's version, so the guard is
 exercised on real artifacts every PR.
+
+**Location.** The release tooling lives in `release/` (`engine_release.py`,
+its tests, `build-wheel.sh`, `installed-suite.sh`, the runbook
+`ENGINE-RELEASE.md`), not in `scripts/`, `tests/` or `docs/`: those are
+Python-toolkit paths owned by Tools-Python, and the `python-owned-paths`
+check fails PRs that add files there. Because `release/` is outside pytest's
+`testpaths`, the `release-checks` job runs its tests explicitly.
 
 ## R8. Attestations and publication order
 
@@ -227,7 +234,7 @@ PyPI (not published yet).
 `version`), `Cargo.lock` updated by `cargo update -w --offline`. A new
 `crates/CHANGELOG.md` holds the core/engine history, separate from the
 toolkit's `CHANGELOG.md`; its `## 0.1.0` entry is the GitHub Release notes. The
-human runbook is `docs/ENGINE-RELEASE.md`. The crate README gains supported
+human runbook is `release/ENGINE-RELEASE.md`. The crate README gains supported
 platforms, install paths, source-build prerequisites (and the automatic Rust
 download), engine identity and rollback. `CONTRIBUTING.md` and `README.md`
 release paragraphs that describe the old toolkit path are updated to point at

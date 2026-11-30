@@ -45,31 +45,21 @@ Use Chicago bibliography entries with DOI resolver links in human-readable citat
 
 ## Releasing
 
-Each release publishes two PyPI distributions with the same version:
-`fair-bioheaders` (this project, built by Poetry) and `fhr`, the former name,
-which is built from `compat/fhr` with `python -m build compat/fhr` and only
-requires `fair-bioheaders==X.Y.Z` and declares the `fhr-*` commands.
+**Engine (`fair-bioheaders-tools`).** This repository releases the Rust engine
+and its Python distribution from human-pushed `core-vX.Y.Z` tags through
+[`release.yml`](.github/workflows/release.yml): set the workspace version in
+`Cargo.toml`, add a `## X.Y.Z` entry to [`crates/CHANGELOG.md`](crates/CHANGELOG.md),
+merge, then follow [release/ENGINE-RELEASE.md](release/ENGINE-RELEASE.md). The
+workflow builds and tests every wheel and the sdist, creates the GitHub Release
+with `SHA256SUMS`, an SBOM and attestations, and uploads to PyPI only after a
+maintainer approves the `pypi` environment.
 
-1. In one PR, set the version in `pyproject.toml`, `bioheaders/__init__.py`,
-   `tests/fhr_test.py`, `tests/bioheaders_test.py`, `compat/fhr/pyproject.toml`
-   (both `version` and the `fair-bioheaders==X.Y.Z` requirement), README and
-   `CITATION.cff` (with `date-released`), and turn the CHANGELOG `Unreleased`
-   heading into `## X.Y.Z — YYYY-MM-DD`.
-2. Before tagging, run `python3.13 scripts/check_release_versions.py --tag vX.Y.Z`
-   on the exact release commit; PR CI runs the same guard. Build and smoke-test
-   all four distributions privately. A failed publication tag is not a release:
-   preserve it and use a new reviewed version instead of moving it.
-3. After it merges, tag main:
-   `git tag -a vX.Y.Z -m "FAIR-bioHeaders Tools vX.Y.Z"` and push the tag.
-4. The [release workflow](.github/workflows/release.yml) checks the tag against
-   both distribution versions and the `fhr` requirement, runs the tests, builds
-   both wheels and sdists, installs the wheels outside the checkout as a smoke
-   test, creates the GitHub release from the CHANGELOG entry with all four files
-   (Zenodo archives it), and publishes both distributions to PyPI through
-   trusted publishing in the `pypi` environment. Both PyPI projects must list
-   this repository, `release.yml`, and the `pypi` environment as a trusted
-   publisher.
-5. Add the new Zenodo version DOI to `CITATION.cff`.
+**Toolkit (`fair-bioheaders`, `fhr`).** Since 0.14.0 these are released from
+[FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)
+by its own release workflow. `release.yml` here no longer builds or publishes
+them, and `v*` tags in this repository start no release. The version holders
+checked by `scripts/check_release_versions.py` remain until the Python cleanup
+(Tools#206).
 
 ## License of contributions
 

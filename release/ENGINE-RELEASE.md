@@ -44,7 +44,7 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
 
    ```bash
    git fetch origin && git checkout --detach origin/main
-   python3 scripts/engine_release.py preflight --tag core-vX.Y.Z
+   python3 release/engine_release.py preflight --tag core-vX.Y.Z
    ```
 
    It must print `version=X.Y.Z`.
