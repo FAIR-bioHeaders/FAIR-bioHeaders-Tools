@@ -42,8 +42,16 @@
 //! at the application layer; this is a documented difference in WHERE the
 //! guarantee lives, not in which inputs succeed.
 //!
+//! Paths: [`Engine::strip_path`] streams one file into another with the
+//! all-or-nothing guarantee of the reference CLI's `write_output`: the
+//! payload goes to a temporary file beside the output, which replaces the
+//! output only on success, so a rejection or failure leaves no partial or
+//! stray file and an existing output untouched. It refuses an output that is
+//! the input itself (same path, hard link or symbolic link), which would
+//! otherwise be truncated before it is read, and a directory input.
+//!
 //! Out of scope, by design: `combine`, checksum restamping, metadata repair
-//! of any kind, serializers, and any ABI or binding surface (#214 claims).
+//! of any kind and serializers.
 
 use crate::Container;
 use crate::diagnostics::Code;
@@ -52,6 +60,7 @@ use crate::framing::{Framer, FramingError, Kind, Part};
 use crate::gzip;
 use crate::report::Diagnostic;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 /// Counters for one strip run. Payload bytes are the bytes WRITTEN (or, for
 /// the atomic path, returned): everything except the removed header lines.
@@ -412,5 +421,165 @@ impl Engine {
             pump.into_writer().flush()?;
             Ok(summary)
         })
+    }
+
+    /// Strip the file at `input` into the file at `output`, all-or-nothing.
+    ///
+    /// The payload is streamed into a temporary file in `output`'s directory
+    /// that replaces `output` (keeping an existing output's permissions)
+    /// only on success. On a framing rejection or any failure the temporary
+    /// file is removed and `output` is untouched; a rejection then reports
+    /// `written_bytes == 0`. An existing output that is not a regular file
+    /// (a device or FIFO, such as `/dev/null`) is written directly, as the
+    /// reference does, and a rejection reports the bytes it already
+    /// received. Refused before anything is created, as
+    /// [`EngineError::InvalidArgument`]: an output that is the input itself
+    /// (same path, hard link or symbolic link), a directory input, and a
+    /// metadata container.
+    pub fn strip_path(
+        &self,
+        container: Container,
+        input: &Path,
+        output: &Path,
+    ) -> Result<StripSummary, StripError> {
+        crate::engine::guard(|| self.strip_path_inner(container, input, output))
+    }
+
+    fn strip_path_inner(
+        &self,
+        container: Container,
+        input: &Path,
+        output: &Path,
+    ) -> Result<StripSummary, StripError> {
+        if !matches!(container, Container::Auto) && container.kind().is_none() {
+            return Err(StripError::Engine(EngineError::InvalidArgument {
+                message: format!(
+                    "container {} has no FAIR-bioHeaders header block to strip",
+                    container.as_str()
+                ),
+            }));
+        }
+        let source = std::fs::metadata(input)?;
+        if source.is_dir() {
+            return Err(invalid(format!("input {} is a directory", input.display())));
+        }
+        let existing = match std::fs::metadata(output) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(meta) = &existing {
+            if same_file(input, &source, output, meta) {
+                return Err(invalid(format!(
+                    "output {} is the input file; it would be truncated before it is read",
+                    output.display()
+                )));
+            }
+            if !meta.is_file() {
+                // A device or FIFO: written directly, like the reference.
+                let reader = std::fs::File::open(input)?;
+                let writer = std::fs::OpenOptions::new().write(true).open(output)?;
+                return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+            }
+        }
+        let reader = std::fs::File::open(input)?;
+        let (temporary, file) = temporary_beside(output)?;
+        let cleanup = Cleanup(Some(temporary.clone()));
+        if let Some(meta) = &existing {
+            file.set_permissions(meta.permissions())?;
+        }
+        let mut writer = std::io::BufWriter::new(file);
+        let result = self.strip_reader(container, reader, &mut writer);
+        let summary = match result {
+            Ok(summary) => summary,
+            Err(StripError::Framing { diagnostic, .. }) => {
+                return Err(StripError::Framing {
+                    diagnostic,
+                    written_bytes: 0,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let file = writer.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, output)?;
+        cleanup.disarm();
+        Ok(summary)
+    }
+}
+
+fn invalid(message: String) -> StripError {
+    StripError::Engine(EngineError::InvalidArgument { message })
+}
+
+/// Whether `output` names the same file as `input` (also through a hard or
+/// symbolic link). Unix compares device and inode. Elsewhere the canonical
+/// paths are compared, and, for hard links that canonicalization cannot see,
+/// size and timestamps (a false match refuses a distinct file, never the
+/// reverse).
+fn same_file(input: &Path, a: &std::fs::Metadata, output: &Path, b: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = (input, output);
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        if let (Ok(x), Ok(y)) = (input.canonicalize(), output.canonicalize()) {
+            if x == y {
+                return true;
+            }
+        }
+        a.is_file()
+            && b.is_file()
+            && a.len() == b.len()
+            && a.modified().ok() == b.modified().ok()
+            && a.created().ok() == b.created().ok()
+    }
+}
+
+/// A new, exclusively created temporary file in `output`'s directory.
+fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let directory = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".into());
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!(".{name}.{}.{n}.fhstrip.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Removes the temporary file unless disarmed (also on panic unwinding).
+struct Cleanup(Option<PathBuf>);
+
+impl Cleanup {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

@@ -264,6 +264,13 @@ fn gzip_input_gives_plain_payload() {
     unsafe { fh_engine_free(e) };
 }
 
+fn assert_no_temporaries(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.ends_with(".fhstrip.tmp"), "stray temporary {name}");
+    }
+}
+
 fn path_bytes(p: &Path) -> Vec<u8> {
     p.to_str().unwrap().as_bytes().to_vec()
 }
@@ -312,22 +319,31 @@ fn strip_file_streams_and_reports_written_bytes() {
     assert_eq!(std::fs::read(&dst).unwrap(), b">s1\nACGT\n");
     unsafe { fh_strip_free(r) };
 
-    // A late header after payload: rejected, and the bytes already written
-    // are reported truthfully and are present in the output.
+    // A late header after payload: rejected, written_bytes 0, and no output
+    // file is created (all-or-nothing through a temporary file).
     let mut late = b">s1\n".to_vec();
     late.extend(std::iter::repeat_n(b'A', 200_000));
     late.extend_from_slice(b"\n;~schema: late\n");
-    std::fs::write(&src, &late).unwrap();
-    let (rc, r, _) = strip_file(e, FH_C_FASTA, &src, &dst);
+    let late_src = dir.join("late.fa");
+    std::fs::write(&late_src, &late).unwrap();
+    let fresh = dir.join("fresh.fa");
+    let (rc, r, _) = strip_file(e, FH_C_FASTA, &late_src, &fresh);
     assert_eq!(rc, FH_OK);
     assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_REJECTED);
     assert_eq!(diag_code(r).as_deref(), Some("R10.late-header"));
-    let written = count(r, FH_STRIP_WRITTEN_BYTES).unwrap();
-    assert_eq!(written, std::fs::metadata(&dst).unwrap().len());
+    assert_eq!(count(r, FH_STRIP_WRITTEN_BYTES), Some(0));
+    assert!(!fresh.exists(), "a rejection leaves no output file");
     unsafe { fh_strip_free(r) };
+    // ... and an existing output is left untouched.
+    std::fs::write(&dst, b"keep").unwrap();
+    let (rc, r, _) = strip_file(e, FH_C_FASTA, &late_src, &dst);
+    assert_eq!(rc, FH_OK);
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_REJECTED);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+    unsafe { fh_strip_free(r) };
+    assert_no_temporaries(&dir);
 
     // Missing input: FH_E_IO, and the output is not touched.
-    std::fs::write(&dst, b"keep").unwrap();
     let (rc, r, msg) = strip_file(e, FH_C_AUTO, &dir.join("missing.fa"), &dst);
     assert_eq!(rc, FH_E_IO, "{msg}");
     assert!(r.is_null());
@@ -336,6 +352,40 @@ fn strip_file_streams_and_reports_written_bytes() {
     let (rc, _, _) = strip_file(e, FH_C_METADATA_JSON, &src, &dst);
     assert_eq!(rc, FH_E_INVALID_ARGUMENT);
     assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+    // A directory input is refused and creates nothing.
+    let (rc, _, msg) = strip_file(e, FH_C_AUTO, &dir, &fresh);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(!fresh.exists());
+    // The output may not be the input: same path, and (Unix) a hard link and
+    // a symbolic link to it. The input survives intact.
+    let (rc, _, msg) = strip_file(e, FH_C_AUTO, &src, &src);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(msg.contains("is the input file"), "{msg}");
+    assert_eq!(std::fs::read(&src).unwrap(), FASTA);
+    let hard = dir.join("hard.fa");
+    std::fs::hard_link(&src, &hard).unwrap();
+    let (rc, _, _) = strip_file(e, FH_C_AUTO, &src, &hard);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+    assert_eq!(std::fs::read(&src).unwrap(), FASTA);
+    #[cfg(unix)]
+    {
+        let soft = dir.join("soft.fa");
+        std::os::unix::fs::symlink(&src, &soft).unwrap();
+        let (rc, _, _) = strip_file(e, FH_C_AUTO, &soft, &src);
+        assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+        let (rc, _, _) = strip_file(e, FH_C_AUTO, &src, &soft);
+        assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+        assert_eq!(std::fs::read(&src).unwrap(), FASTA);
+    }
+    // A call error mid-stream on a non-regular output (written directly, as
+    // the reference does): /dev/full fails with FH_E_IO.
+    #[cfg(target_os = "linux")]
+    {
+        let (rc, r, _) = strip_file(e, FH_C_AUTO, &late_src, Path::new("/dev/full"));
+        assert_eq!(rc, FH_E_IO);
+        assert!(r.is_null());
+    }
+    assert_no_temporaries(&dir);
     // Empty and NUL-containing paths.
     let mut r = ptr::null_mut();
     assert_eq!(
@@ -409,9 +459,10 @@ fn container_for(kind: &str) -> (i32, Container) {
     }
 }
 
-/// Every #231 manifest entry through the exported symbols: success entries
-/// must reproduce the reference output digest and the Rust API's counters;
-/// error entries must be FH_STRIP_REJECTED with the Rust API's code.
+/// Every #231 manifest entry through the exported symbols, in memory and
+/// path to path: success entries must reproduce the manifest's output digest
+/// (and the Rust API's counters); error entries must be FH_STRIP_REJECTED
+/// with the Rust API's code and, path to path, leave no output.
 #[test]
 fn manifest_parity_through_the_abi() {
     let manifest: serde_json::Value = serde_json::from_str(
@@ -425,6 +476,8 @@ fn manifest_parity_through_the_abi() {
     let entries = manifest["entries"].as_array().unwrap();
     let e = engine();
     let safe = Engine::new().unwrap();
+    let scratch = std::env::temp_dir().join(format!("fh-strip-parity-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
     let (mut ran, mut skipped, mut failures) = (0usize, 0usize, Vec::new());
     for entry in entries {
         let rel = entry["file"].as_str().unwrap();
@@ -465,8 +518,38 @@ fn manifest_parity_through_the_abi() {
             (want, got) => failures.push(format!("{rel}: manifest {want:?} vs Rust API {got:?}")),
         }
         unsafe { fh_strip_free(r) };
+        // The same entry path to path: the output file's digest must be the
+        // manifest's; a rejection must leave no output.
+        let out = scratch.join(format!("out-{ran}"));
+        let (rc, r, msg) = strip_file(e, c, &path, &out);
+        if rc != FH_OK {
+            failures.push(format!("{rel}: strip_file rc {rc}: {msg}"));
+            continue;
+        }
+        match entry.get("output_sha256").and_then(|v| v.as_str()) {
+            Some(want) => {
+                let written = std::fs::read(&out).unwrap_or_default();
+                if unsafe { fh_strip_status(r) } != FH_STRIP_STRIPPED
+                    || sha256_hex(&written) != want
+                    || count(r, FH_STRIP_PAYLOAD_BYTES) != Some(written.len() as u64)
+                {
+                    failures.push(format!(
+                        "{rel}: strip_file output differs from the manifest"
+                    ));
+                }
+            }
+            None => {
+                if unsafe { fh_strip_status(r) } != FH_STRIP_REJECTED || out.exists() {
+                    failures.push(format!("{rel}: strip_file rejection differs"));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&out);
+        unsafe { fh_strip_free(r) };
     }
     unsafe { fh_engine_free(e) };
+    assert_no_temporaries(&scratch);
+    std::fs::remove_dir_all(&scratch).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(ran >= 500, "ran {ran}, skipped {skipped}");
     eprintln!("strip ABI parity: {ran} entries, {skipped} skipped");

@@ -17,7 +17,9 @@ Verdicts are returned in a :class:`Report`; call failures raise
 """
 
 import io
+import mmap
 import os
+import tempfile
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
@@ -314,6 +316,31 @@ class Stream:
         return False
 
 
+def _replace(path: str, payload: bytes) -> None:
+    """Write ``payload`` to a temporary file beside ``path`` and move it over
+    ``path`` (all-or-nothing; an existing file keeps its permissions)."""
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        mode = os.stat(path).st_mode & 0o7777
+    except FileNotFoundError:
+        mode = None
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.", suffix=".fhstrip.tmp", dir=directory
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+        if mode is not None:
+            os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
 class Engine:
     """An immutable engine for one consumer support profile.
 
@@ -362,37 +389,40 @@ class Engine:
         """Remove the leading FAIR-bioHeaders header block and change nothing
         else (framing only: the header is not validated).
 
-        ``source`` is bytes-like, a path or a binary file object; gzip/BGZF
-        input is decompressed and the payload is always plain. Without
-        ``output`` the payload is returned in :attr:`StripResult.payload`
-        (all-or-nothing for bytes-like input). ``output`` may be a path
-        (created or truncated) or a writable binary file object; the payload
-        is then streamed, and a late header line rejected after payload bytes
-        were written leaves them there (``written_bytes``). Write to a
-        temporary file and rename it for all-or-nothing output. A metadata
-        container raises :class:`ValueError`.
+        ``source`` is bytes-like (an :class:`mmap.mmap` counts, and is read
+        from offset 0 whatever its position), a path or a binary file object.
+        gzip/BGZF input is decompressed and the payload is always plain.
+
+        Without ``output`` the payload is returned in
+        :attr:`StripResult.payload`. It is buffered whole in memory (roughly
+        twice the payload while it is handed to Python), and a bytes-like
+        source other than ``bytes`` (``bytearray``, ``memoryview``, ``mmap``)
+        is copied once first.
+
+        With an ``output`` path the result is all-or-nothing: the payload
+        goes to a temporary file beside it that replaces it only on success,
+        so a rejection or failure leaves no partial or stray file and an
+        existing output untouched (``written_bytes`` is then 0). An output
+        that is the input itself (same path, hard or symbolic link), a
+        directory input and a metadata container raise :class:`ValueError`.
+        For a bytes-like or file-object source with an output path, the
+        payload is buffered and then written the same all-or-nothing way.
+
+        With a writable binary file object as ``output`` the payload is
+        streamed into it; a late header line rejected after payload bytes
+        were written leaves them there (``written_bytes`` counts them).
+
+        Engine work on bytes and paths runs without the GIL; streaming from or
+        to Python file objects holds it, since each read and write calls into
+        Python.
         """
+        if isinstance(source, mmap.mmap):
+            source = memoryview(source)
         if isinstance(source, (bytes, bytearray, memoryview)):
             raw = self._native.strip_bytes(
                 container, source if isinstance(source, bytes) else bytes(source)
             )
-            result = StripResult._from_native(raw)
-            if output is not None and result.stripped:
-                if isinstance(output, (str, os.PathLike)):
-                    with open(output, "wb") as stream:
-                        stream.write(result.payload)
-                else:
-                    output.write(result.payload)
-                return StripResult(
-                    result.status,
-                    None,
-                    result.header_lines,
-                    result.header_bytes,
-                    result.payload_bytes,
-                    result.written_bytes,
-                    None,
-                )
-            return result
+            return self._deliver(StripResult._from_native(raw), output)
         is_path = isinstance(source, (str, os.PathLike))
         out_path = isinstance(output, (str, os.PathLike))
         if is_path and (output is None or out_path):
@@ -410,14 +440,33 @@ class Engine:
                 )
         if hasattr(source, "read"):
             if out_path:
-                with open(output, "wb") as stream:
-                    return StripResult._from_native(
-                        self._native.strip_stream(container, source, stream)
-                    )
+                # Buffer, then replace the path all-or-nothing, so a
+                # rejection leaves no stray file (as for path sources).
+                raw = self._native.strip_stream(container, source, None)
+                return self._deliver(StripResult._from_native(raw), output)
             return StripResult._from_native(
                 self._native.strip_stream(container, source, output)
             )
         raise TypeError("source must be bytes, a path or a binary file object")
+
+    @staticmethod
+    def _deliver(result: StripResult, output) -> StripResult:
+        """Write an in-memory result to ``output`` (path: all-or-nothing)."""
+        if output is None or not result.stripped:
+            return result
+        if isinstance(output, (str, os.PathLike)):
+            _replace(os.fspath(output), result.payload)
+        else:
+            output.write(result.payload)
+        return StripResult(
+            result.status,
+            None,
+            result.header_lines,
+            result.header_bytes,
+            result.payload_bytes,
+            result.written_bytes,
+            None,
+        )
 
     def verify_parent_links(
         self,
