@@ -76,8 +76,51 @@ jobs:
           "$RUNNER_TEMP/planemo/bin/planemo" shed_lint --tools --fail_level warn --skip BioToolsValid,version_bumped .
           "$RUNNER_TEMP/planemo/bin/planemo" shed_lint --tools --fail_level warn . \
             || echo "::warning::Non-blocking Tool Shed version or bio.tools check failed; review the lint output and bump @VERSION_SUFFIX@ if wrappers changed since the last IUC release"
-      - name: Test
+      - name: Test (Galaxy 26.1 baseline, existing tests)
         working-directory: galaxy/tools/fair_bioheaders
         run: |
+          # The 4 native pearson_fasta-typed tests require Galaxy 27+ where the
+          # pearson_fasta datatype is registered (#24967). On Galaxy 26.1 they
+          # error at upload because the datatype is unknown, not because of a
+          # wrapper regression. Run the pre-existing 60-test baseline on 26.1.
+          mkdir -p "$RUNNER_TEMP/g26-tools"
+          cp -r . "$RUNNER_TEMP/g26-tools/"
+          python3 - <<'PY'
+          import glob, io, os, re, sys
+          root = os.environ["RUNNER_TEMP"] + "/g26-tools"
+          removed = 0
+          for path in glob.glob(os.path.join(root, "*.xml")):
+              text = open(path, encoding="utf-8").read()
+              # Remove <test>...</test> blocks that declare ftype="pearson_fasta".
+              new, n = re.subn(
+                  r'[ \t]*<!--[^>]*pearson_fasta[^>]*-->\n[ \t]*<test\b[^>]*>.*?</test>\n?|[ \t]*<test\b[^>]*>.*?ftype="pearson_fasta".*?</test>\n?',
+                  '',
+                  text,
+                  flags=re.S,
+              )
+              if n:
+                  removed += n
+                  open(path, "w", encoding="utf-8").write(new)
+          print(f"filtered {removed} pearson_fasta-typed tests for Galaxy 26.1 baseline")
+          if removed != 4:
+              sys.exit(f"expected 4 pearson_fasta-typed tests, filtered {removed}")
+          PY
           "$RUNNER_TEMP/planemo/bin/planemo" test --no_dependency_resolution \
-            --test_output "$RUNNER_TEMP/tool_test_output.html" .
+            --galaxy_branch release_26.1 --galaxy_python_version 3.12 \
+            --test_output "$RUNNER_TEMP/tool_test_output_26_1.html" \
+            --test_output_json "$RUNNER_TEMP/tool_test_output_26_1.json" \
+            "$RUNNER_TEMP/g26-tools"
+      - name: Test (Galaxy 27, native pearson_fasta)
+        working-directory: galaxy/tools/fair_bioheaders
+        run: |
+          # Pinned Galaxy dev commit containing merged #24967 (pearson_fasta).
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/galaxyproject/galaxy.git "$RUNNER_TEMP/galaxy-27"
+          git -C "$RUNNER_TEMP/galaxy-27" sparse-checkout set --no-cone '/*' '!/client'
+          git -C "$RUNNER_TEMP/galaxy-27" fetch --depth 1 origin 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+          git -C "$RUNNER_TEMP/galaxy-27" checkout 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+          "$RUNNER_TEMP/planemo/bin/planemo" test --no_dependency_resolution \
+            --galaxy_root "$RUNNER_TEMP/galaxy-27" \
+            --test_output "$RUNNER_TEMP/tool_test_output_27.html" \
+            --test_output_json "$RUNNER_TEMP/tool_test_output_27.json" \
+            .
