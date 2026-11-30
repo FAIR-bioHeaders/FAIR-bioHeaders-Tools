@@ -103,6 +103,12 @@ mv '$out' '$output'
                 <has_text text="no genome link"/>
             </assert_stderr>
         </test>
+        <!-- Native pearson_fasta input: headed output is labelled pearson_fasta. -->
+        <test expect_num_outputs="1">
+            <param name="metadata" value="example.fhr.yaml" ftype="yaml"/>
+            <param name="input" value="genome.fasta" ftype="pearson_fasta"/>
+            <output name="output" file="example.fhr.fasta" ftype="pearson_fasta"/>
+        </test>
     </tests>
     <help><![CDATA[
 .. class:: infomark

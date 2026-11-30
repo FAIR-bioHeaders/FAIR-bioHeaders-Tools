@@ -56,6 +56,11 @@ jobs:
           python -c "import pyld"
       - name: Lint
         working-directory: galaxy/tools/fair_bioheaders
+        env:
+          # planemo 0.75.x bundles Galaxy <=26.1 datatypes, which predate the
+          # native pearson_fasta datatype (Galaxy #24967). Point the lint
+          # datatype registry at the wrapper suite's declared Galaxy 27 types.
+          DATATYPES_CONF: ${{ github.workspace }}/galaxy/lint-datatypes-conf.xml
         run: |
           # BioToolsValid looks the xref up on the live bio.tools API, which is sometimes
           # unavailable (e.g. HTTP 403); run it separately as a non-blocking check below.

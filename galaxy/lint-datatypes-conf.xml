@@ -1,0 +1,21 @@
+<!-- Minimal datatype registry for planemo lint of the FAIR-bioHeaders wrappers.
+     It lists the Galaxy 27 datatypes the wrappers declare, including the native
+     pearson_fasta datatype introduced by Galaxy #24967. Kept outside the tool
+     directory so planemo's DatatypesCustomConf discouraged-file check does not
+     fire; CI sets DATATYPES_CONF to this file for the lint step only. -->
+<datatypes>
+  <registration>
+    <datatype extension="fasta" auto_compressed_types="gz,bz2" type="galaxy.datatypes.sequence:Fasta"/>
+    <datatype extension="gfa1" auto_compressed_types="gz" type="galaxy.datatypes.text:Gfa1"/>
+    <datatype extension="gfa2" auto_compressed_types="gz" type="galaxy.datatypes.text:Gfa2"/>
+    <datatype extension="gff3" auto_compressed_types="gz" type="galaxy.datatypes.interval:Gff3"/>
+    <datatype extension="pearson_fasta" type="galaxy.datatypes.sequence:PearsonFasta"/>
+    <datatype extension="yaml" type="galaxy.datatypes.text:Yaml"/>
+    <datatype extension="json" type="galaxy.datatypes.text:Json"/>
+    <datatype extension="jsonld" type="galaxy.datatypes.text:Jsonld"/>
+    <datatype extension="txt" type="galaxy.datatypes.text:Text"/>
+    <datatype extension="html" type="galaxy.datatypes.text:Html"/>
+    <datatype extension="a3m" type="galaxy.datatypes.sequence:A3m"/>
+    <datatype extension="freq.json" type="galaxy.datatypes.text:Json"/>
+  </registration>
+</datatypes>
