@@ -97,11 +97,16 @@ pub enum LimitKind {
     ScalarBytes,
     /// Consumer exact-integer bits (unset = exact).
     ConsumerExactIntegerBits,
+    /// Parents one parent-link call accepts.
+    ParentLinkParents,
+    /// Bytes of one parent label in a parent-link call.
+    ParentLinkLabelBytes,
 }
 
 impl LimitKind {
     /// All kinds.
-    pub const ALL: [LimitKind; 8] = [
+    /// New kinds are appended, so the C ABI's integer kinds stay stable.
+    pub const ALL: [LimitKind; 10] = [
         LimitKind::HeaderBytes,
         LimitKind::HeaderLines,
         LimitKind::YamlNodes,
@@ -110,6 +115,8 @@ impl LimitKind {
         LimitKind::InMemoryDecompressedBytes,
         LimitKind::ScalarBytes,
         LimitKind::ConsumerExactIntegerBits,
+        LimitKind::ParentLinkParents,
+        LimitKind::ParentLinkLabelBytes,
     ];
 
     /// The snake-case name.
@@ -123,6 +130,8 @@ impl LimitKind {
             LimitKind::InMemoryDecompressedBytes => "in_memory_decompressed_bytes",
             LimitKind::ScalarBytes => "scalar_bytes",
             LimitKind::ConsumerExactIntegerBits => "consumer_exact_integer_bits",
+            LimitKind::ParentLinkParents => "parent_link_parents",
+            LimitKind::ParentLinkLabelBytes => "parent_link_label_bytes",
         }
     }
 
@@ -135,6 +144,8 @@ impl LimitKind {
             LimitKind::MetadataBytes => 64 << 20,
             LimitKind::InMemoryDecompressedBytes => 1 << 30,
             LimitKind::ScalarBytes => 1 << 20,
+            LimitKind::ParentLinkParents => 4096,
+            LimitKind::ParentLinkLabelBytes => 4096,
             LimitKind::ConsumerExactIntegerBits => return None,
         })
     }

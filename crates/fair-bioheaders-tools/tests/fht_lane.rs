@@ -22,6 +22,13 @@ const C_FHT: Pin = Pin {
     count: 93,
 };
 
+fn strict_options() -> ParentLinkOptions {
+    ParentLinkOptions {
+        require_all: true,
+        ..ParentLinkOptions::default()
+    }
+}
+
 #[test]
 fn fht_v070_lane() {
     let Some(root) = corpus::locate(&C_FHT) else {
@@ -78,7 +85,7 @@ fn fht_v070_lane() {
                 }
                 let inputs: Vec<ParentInput<'_>> = owned
                     .iter()
-                    .map(|(label, bytes)| ParentInput { label, bytes })
+                    .map(|(label, bytes)| ParentInput::new(label, bytes))
                     .collect();
                 let report = engine
                     .verify_parent_links(&bytes, &inputs, &ParentLinkOptions::default())
@@ -104,7 +111,7 @@ fn fht_v070_lane() {
                     let label = spec["file"].as_str().unwrap();
                     match (want, &report.claims[i].verdict) {
                         ("checked-pass", ClaimVerdict::CheckedPass { parents })
-                            if parents.iter().any(|p| p == label) => {}
+                            if parents.iter().any(|p| report.parents[*p].label == label) => {}
                         ("checked-fail", ClaimVerdict::CheckedFail { .. }) => {}
                         ("checked-fail", ClaimVerdict::NotChecked { .. }) => {
                             return Err("expected a compared mismatch, got unchecked".into());
@@ -176,10 +183,10 @@ fn c3_gap_states_are_never_pass() {
     let bytes =
         std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap();
     let parent_bytes = std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap();
-    let parent = [ParentInput {
-        label: "parents/parent-genome.fhr.fasta",
-        bytes: &parent_bytes,
-    }];
+    let parent = [ParentInput::new(
+        "parents/parent-genome.fhr.fasta",
+        &parent_bytes,
+    )];
     let none: [ParentInput<'_>; 0] = [];
     let tolerant = engine
         .verify_parent_links(&bytes, &none, &ParentLinkOptions::default())
@@ -187,7 +194,7 @@ fn c3_gap_states_are_never_pass() {
     assert_eq!(tolerant.status, ParentLinkStatus::NotRun);
     assert!(!tolerant.all_checked_pass());
     let strict = engine
-        .verify_parent_links(&bytes, &none, &ParentLinkOptions { require_all: true })
+        .verify_parent_links(&bytes, &none, &strict_options())
         .unwrap();
     assert_eq!(strict.status, ParentLinkStatus::Fail);
     // the answered gap is a compared fail, not unchecked
@@ -230,22 +237,24 @@ fn c3_gap_states_are_never_pass() {
     // digest and type recomputed through the compressed path), never silently
     // unchecked, and its disposition must not be Unchecked.
     let bgzf = std::fs::read(base.join("valid/fht-v070-fasta-bgzf.fht.fasta.gz")).unwrap();
-    let bgzf_parents = [ParentInput {
-        label: "valid/fht-v070-fasta-bgzf.fht.fasta.gz",
-        bytes: &bgzf,
-    }];
+    let bgzf_parents = [ParentInput::new(
+        "valid/fht-v070-fasta-bgzf.fht.fasta.gz",
+        &bgzf,
+    )];
     let via_bgzf = engine
         .verify_parent_links(&mixed, &bgzf_parents, &ParentLinkOptions::default())
         .unwrap();
     match &via_bgzf.claims[1].verdict {
         ClaimVerdict::CheckedFail { compared } => assert!(
-            compared.iter().any(|c| c.ends_with(".fasta.gz")),
+            compared
+                .iter()
+                .any(|c| via_bgzf.parents[*c].label.ends_with(".fasta.gz")),
             "bgzf parent never compared: {compared:?}"
         ),
         other => panic!("expected compared fail via bgzf parent, got {other:?}"),
     }
     assert!(!matches!(
-        via_bgzf.parents[0],
+        via_bgzf.parents[0].disposition,
         ParentDisposition::Unchecked { .. }
     ));
 
@@ -254,10 +263,7 @@ fn c3_gap_states_are_never_pass() {
     // disposition is Unchecked, and C3.parent-unreadable appears exactly as
     // a Warning; status stays NotRun (tolerant) and Fail under require-all.
     let garbage = b"not a sequence file at all\n>only\nACGT\n".to_vec();
-    let bad_parents = [ParentInput {
-        label: "garbage.fasta",
-        bytes: &garbage,
-    }];
+    let bad_parents = [ParentInput::new("garbage.fasta", &garbage)];
     let tolerant_bad = engine
         .verify_parent_links(&bytes, &bad_parents, &ParentLinkOptions::default())
         .unwrap();
@@ -265,11 +271,11 @@ fn c3_gap_states_are_never_pass() {
     match &tolerant_bad.claims[0].verdict {
         ClaimVerdict::NotChecked {
             reason: NotCheckedReason::NoReadableParentOfType { unreadable, .. },
-        } => assert!(unreadable.iter().any(|(l, _)| l == "garbage.fasta")),
+        } => assert_eq!(unreadable, &vec![0]),
         other => panic!("expected NoReadableParentOfType, got {other:?}"),
     }
     assert!(matches!(
-        tolerant_bad.parents[0],
+        tolerant_bad.parents[0].disposition,
         ParentDisposition::Unchecked { .. }
     ));
     assert!(
@@ -279,11 +285,430 @@ fn c3_gap_states_are_never_pass() {
             .any(|d| d.code == "C3.parent-unreadable" && d.severity == Severity::Warning)
     );
     let strict_bad = engine
-        .verify_parent_links(
-            &bytes,
-            &bad_parents,
-            &ParentLinkOptions { require_all: true },
-        )
+        .verify_parent_links(&bytes, &bad_parents, &strict_options())
         .unwrap();
     assert_eq!(strict_bad.status, ParentLinkStatus::Fail);
+}
+
+/// Regression vectors for the post-merge findings P2 (`r4733115132`) and P3
+/// (`r4733115141`) on #229, plus index identity (ratification 7263775462).
+/// Each expectation is the reference classification: Tools-Python
+/// `bioheaders/cli.py` `_verify_links`/`_parent` at `702d7d9`, whose output on
+/// the same bytes is quoted per case. The reference was run outside CI (the
+/// Rust lane carries no Python runtime); the quoted lines are its stdout.
+#[test]
+fn c3_reference_classification_p2_p3() {
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let target =
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap();
+    let genome = std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap();
+    // The same FHR parent without its checksum line: its header still
+    // selects FHR, but no digest can be recomputed (R2).
+    let no_checksum: Vec<u8> = genome
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|line| !line.starts_with(b";~checksum:"))
+        .flatten()
+        .copied()
+        .collect();
+    assert_ne!(no_checksum, genome);
+    let garbage = b"not a sequence file at all\n>only\nACGT\n".to_vec();
+    let fht_minimal = std::fs::read(base.join("valid/fht-v070-fasta-minimal.fht.fasta")).unwrap();
+    let run = |parents: &[ParentInput<'_>]| {
+        engine
+            .verify_parent_links(&target, parents, &ParentLinkOptions::default())
+            .unwrap()
+    };
+
+    // P2. Reference: `derivedFrom[0] FHR transcribedFrom: not checked
+    // (p2-nochecksum.fhr.fasta: Expected exactly one scalar checksum header
+    // line)`, exit 0. A typed parent without a digest is never compared.
+    let p2 = run(&[ParentInput::new("p2-nochecksum.fhr.fasta", &no_checksum)]);
+    assert_eq!(
+        p2.parents[0]
+            .report
+            .selection
+            .as_ref()
+            .map(|s| s.header_type.as_str()),
+        Some("FHR"),
+        "the vector must keep a selectable FHR header"
+    );
+    assert_eq!(
+        p2.claims[0].verdict,
+        ClaimVerdict::NotChecked {
+            reason: NotCheckedReason::NoReadableParentOfType {
+                header_type: "FHR".into(),
+                unreadable: vec![0],
+            }
+        }
+    );
+    assert!(matches!(
+        p2.parents[0].disposition,
+        ParentDisposition::Unchecked { .. }
+    ));
+    assert!(
+        p2.parents[0]
+            .report
+            .checksum
+            .as_ref()
+            .and_then(|c| c.computed.as_ref())
+            .is_none()
+    );
+    assert_eq!(p2.status, ParentLinkStatus::NotRun);
+    assert!(
+        !p2.diagnostics
+            .iter()
+            .any(|d| d.code == "C3.link-checksum-mismatch")
+    );
+    let p2_strict = engine
+        .verify_parent_links(
+            &target,
+            &[ParentInput::new("p2-nochecksum.fhr.fasta", &no_checksum)],
+            &strict_options(),
+        )
+        .unwrap();
+    assert_eq!(p2_strict.status, ParentLinkStatus::Fail);
+
+    // P3. Reference: `not matched (parent-genome.fhr.fasta has checksum
+    // pdDy…=)`, `parent-genome.fhr.fasta: not a recorded parent`,
+    // `garbage.fasta: not checked (No ;~ FHR metadata header found)`, exit 3.
+    // Only the digestible parent is compared; it is ComparedNoMatch, which the
+    // CLI projection prints as "not a recorded parent".
+    let p3 = run(&[
+        ParentInput::new("parent-genome.fhr.fasta", &genome),
+        ParentInput::new("garbage.fasta", &garbage),
+    ]);
+    assert_eq!(
+        p3.claims[0].verdict,
+        ClaimVerdict::CheckedFail { compared: vec![0] }
+    );
+    assert_eq!(
+        p3.parents[0].disposition,
+        ParentDisposition::ComparedNoMatch
+    );
+    assert!(matches!(
+        p3.parents[1].disposition,
+        ParentDisposition::Unchecked { .. }
+    ));
+    assert_eq!(p3.status, ParentLinkStatus::Fail);
+    assert_eq!(p3.diagnostic_parents.len(), p3.diagnostics.len());
+    let mismatch = p3
+        .diagnostics
+        .iter()
+        .position(|d| d.code == "C3.link-checksum-mismatch")
+        .unwrap();
+    assert!(
+        p3.diagnostics[mismatch]
+            .message
+            .contains("compared: parent-genome.fhr.fasta)")
+    );
+    assert_eq!(p3.diagnostic_parents[mismatch], None);
+    assert!(
+        p3.diagnostics
+            .iter()
+            .zip(&p3.diagnostic_parents)
+            .any(|(d, p)| d.code == "C3.parent-not-recorded" && *p == Some(0))
+    );
+
+    // NotRecorded stays for a digestible parent nobody compared. Reference:
+    // `not checked (no supplied file of that header type)`,
+    // `fht-minimal.fht.fasta: not a recorded parent`, exit 0.
+    let other = run(&[ParentInput::new("fht-minimal.fht.fasta", &fht_minimal)]);
+    assert_eq!(
+        other.claims[0].verdict,
+        ClaimVerdict::NotChecked {
+            reason: NotCheckedReason::NoSuppliedParentOfType {
+                header_type: "FHR".into()
+            }
+        }
+    );
+    assert_eq!(other.parents[0].disposition, ParentDisposition::NotRecorded);
+    assert_eq!(other.status, ParentLinkStatus::NotRun);
+
+    // Index identity: duplicate labels stay distinguishable. Reference (two
+    // paths dupA/dup.fasta, dupB/dup.fasta): `not matched (dupA/dup.fasta …)`,
+    // `dupA/dup.fasta: not a recorded parent`, `dupB/dup.fasta: not checked`.
+    let dup = run(&[
+        ParentInput::new("dup.fasta", &genome),
+        ParentInput::new("dup.fasta", &garbage),
+    ]);
+    assert_eq!(
+        dup.claims[0].verdict,
+        ClaimVerdict::CheckedFail { compared: vec![0] }
+    );
+    assert_eq!(dup.parents[0].label, dup.parents[1].label);
+    assert_eq!(
+        dup.parents[0].disposition,
+        ParentDisposition::ComparedNoMatch
+    );
+    assert!(matches!(
+        dup.parents[1].disposition,
+        ParentDisposition::Unchecked { .. }
+    ));
+    // Info-2: each row keeps the parent's own report; it never moves the
+    // aggregate status.
+    let digest = |row: &fair_bioheaders_tools::ParentRow| {
+        row.report
+            .checksum
+            .as_ref()
+            .and_then(|c| c.computed.clone())
+    };
+    assert!(digest(&dup.parents[0]).is_some());
+    assert!(digest(&dup.parents[1]).is_none());
+    assert_eq!(dup.parents[1].report.outcome, Outcome::Invalid);
+
+    // V5 fallback: a parent whose `schema` is not a FAIR-bioHeaders URL is
+    // read as FHR by selection rule V5, but the reference leaves it untyped
+    // (`_parent` returns header type None), so it is never compared. The
+    // dev-tree FHT file cites a raw GitHub `fht.json`. Reference:
+    // `not checked (no supplied file of that header type)`,
+    // `fht-minimal.fht.fasta: not a recorded parent`, exit 0.
+    let foreign = std::fs::read(dev.join("valid/fht-fasta-minimal.fht.fasta")).unwrap();
+    let v5 = run(&[ParentInput::new("fht-minimal.fht.fasta", &foreign)]);
+    assert_eq!(
+        v5.parents[0].report.selection.as_ref().map(|s| s.rule),
+        Some("V5")
+    );
+    assert!(digest(&v5.parents[0]).is_some());
+    assert_eq!(
+        v5.claims[0].verdict,
+        ClaimVerdict::NotChecked {
+            reason: NotCheckedReason::NoSuppliedParentOfType {
+                header_type: "FHR".into()
+            }
+        }
+    );
+    assert_eq!(v5.parents[0].disposition, ParentDisposition::NotRecorded);
+}
+
+/// Precedence RecordedMatch > ComparedNoMatch: a parent that answers one
+/// claim and is compared by another failing claim of the same type is a
+/// recorded match. The target is the mixed-verdicts vector with its second
+/// claim retyped to FHR (relationship `transcribedFrom`, which the FHT
+/// schema allows for an FHR parent) and its checksum line restamped by the engine's own
+/// recomputation. Reference: claim 0 `matched (parent-genome.fhr.fasta)`,
+/// claim 1 `not matched (parent-genome.fhr.fasta has checksum …)`, no
+/// "not a recorded parent" line (the path is in `used`), exit 3.
+#[test]
+fn c3_recorded_match_wins_over_compared() {
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let genome = std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap();
+    let mixed = String::from_utf8(
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta")).unwrap(),
+    )
+    .unwrap();
+    let retyped = mixed
+        .replacen(";~- headerType: FHT", ";~- headerType: FHR", 1)
+        .replacen(
+            ";~  relationship: filteredFrom",
+            ";~  relationship: transcribedFrom",
+            1,
+        );
+    assert_ne!(retyped, mixed);
+    let computed = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, retyped.as_bytes())
+        .unwrap()
+        .checksum
+        .and_then(|c| c.computed)
+        .unwrap();
+    let target: String = retyped
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with(";~checksum:") {
+                format!(";~checksum: {computed}\n")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    let report = engine
+        .verify_parent_links(
+            target.as_bytes(),
+            &[ParentInput::new("parent-genome.fhr.fasta", &genome)],
+            &ParentLinkOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        report.target,
+        Outcome::Valid,
+        "{:?}",
+        report.target_report.diagnostics
+    );
+    assert_eq!(
+        report.claims[0].verdict,
+        ClaimVerdict::CheckedPass { parents: vec![0] }
+    );
+    assert_eq!(
+        report.claims[1].verdict,
+        ClaimVerdict::CheckedFail { compared: vec![0] }
+    );
+    assert_eq!(
+        report.parents[0].disposition,
+        ParentDisposition::RecordedMatch
+    );
+    assert_eq!(report.status, ParentLinkStatus::Fail);
+}
+
+/// Ratification conditions 2, 3 and 5: limits are call errors (raisable
+/// through engine limits), labels are escaped in message text only, and
+/// every input takes a container.
+#[test]
+fn c3_limits_escaping_and_containers() {
+    use fair_bioheaders_tools::{EngineBuilder, EngineError, LimitKind};
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let target =
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap();
+    let genome = std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap();
+
+    // Label limit (default 4096 bytes): 4096 is accepted, 4097 refused.
+    let ok_label = "a".repeat(4096);
+    let long_label = "a".repeat(4097);
+    assert!(
+        engine
+            .verify_parent_links(
+                &target,
+                &[ParentInput::new(&ok_label, &genome)],
+                &ParentLinkOptions::default()
+            )
+            .is_ok()
+    );
+    let err = engine
+        .verify_parent_links(
+            &target,
+            &[ParentInput::new(&long_label, &genome)],
+            &ParentLinkOptions::default(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, EngineError::InvalidArgument { .. }),
+        "{err:?}"
+    );
+    // The error names the index and sizes, never the label text.
+    assert!(!err.to_string().contains("aaaa"));
+    let raised = EngineBuilder::new()
+        .raise_limit(LimitKind::ParentLinkLabelBytes, 8192)
+        .build()
+        .unwrap();
+    assert!(
+        raised
+            .verify_parent_links(
+                &target,
+                &[ParentInput::new(&long_label, &genome)],
+                &ParentLinkOptions::default()
+            )
+            .is_ok()
+    );
+    assert!(
+        EngineBuilder::new()
+            .limit(LimitKind::ParentLinkLabelBytes, 8192)
+            .build()
+            .is_err(),
+        "raising needs raise_limit"
+    );
+
+    // Parent-count limit (default 4096), checked before any input is read.
+    let empty: &[u8] = b"";
+    let many: Vec<ParentInput<'_>> = (0..4097).map(|_| ParentInput::new("p", empty)).collect();
+    let err = engine
+        .verify_parent_links(&target, &many, &ParentLinkOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(err, EngineError::InvalidArgument { .. }),
+        "{err:?}"
+    );
+    let two = EngineBuilder::new()
+        .limit(LimitKind::ParentLinkParents, 2)
+        .build()
+        .unwrap();
+    assert!(
+        two.verify_parent_links(&target, &many[..3], &ParentLinkOptions::default())
+            .is_err()
+    );
+    let at_limit = two
+        .verify_parent_links(&target, &many[..2], &ParentLinkOptions::default())
+        .unwrap();
+    // Zero-length parent data: no header, so Unchecked with `no-header`-class
+    // first error, and the claim is NotChecked.
+    assert!(matches!(
+        at_limit.parents[0].disposition,
+        ParentDisposition::Unchecked { .. }
+    ));
+
+    // Escaping: message text escapes controls and bidi; the row is verbatim.
+    let hostile = "evil\n\u{1b}[2J\u{202e}af.lper";
+    let garbage = b"no header here\n".to_vec();
+    let escaped = engine
+        .verify_parent_links(
+            &target,
+            &[
+                ParentInput::new(hostile, &genome),
+                ParentInput::new(hostile, &garbage),
+            ],
+            &ParentLinkOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(escaped.parents[0].label, hostile);
+    for d in &escaped.diagnostics {
+        assert!(
+            !d.message.contains('\n')
+                && !d.message.contains('\u{1b}')
+                && !d.message.contains('\u{202e}'),
+            "unescaped label in {:?}",
+            d.message
+        );
+    }
+    assert!(
+        escaped
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("evil\\x0a\\x1b[2J\\u{202e}af.lper"))
+    );
+
+    // Containers: an explicit container is honoured for the target and each
+    // parent (GFA for a FASTA parent cannot frame it, so it is Unchecked).
+    let as_gfa = engine
+        .verify_parent_links(
+            &target,
+            &[ParentInput {
+                label: "parent-genome.fhr.fasta",
+                container: Container::Gfa,
+                bytes: &genome,
+            }],
+            &ParentLinkOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(as_gfa.parents[0].report.container, Container::Gfa);
+    let as_fasta = engine
+        .verify_parent_links(
+            &target,
+            &[ParentInput {
+                label: "parent-genome.fhr.fasta",
+                container: Container::Fasta,
+                bytes: &genome,
+            }],
+            &ParentLinkOptions {
+                target_container: Container::Fasta,
+                ..ParentLinkOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(as_fasta.target_report.container, Container::Fasta);
+    assert_eq!(
+        as_fasta.parents[0].disposition,
+        ParentDisposition::ComparedNoMatch
+    );
 }
