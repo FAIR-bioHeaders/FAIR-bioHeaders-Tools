@@ -1,0 +1,186 @@
+name: Engine (Python)
+
+# Project 14 (specs/006, specs/007): build every fair-bioheaders-tools release
+# artifact and run the Python-native acceptance from each installed artifact on
+# its runtime target (engine-wheels.yml, the same jobs release.yml runs), plus
+# the toolkit suite with the engine backend opt-in, the third-party notice
+# check and the release checks on the real artifacts. Nothing is published here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    uses: ./.github/workflows/engine-wheels.yml
+
+  release-checks:
+    # The release's staging on this build's real artifacts, in the same layout
+    # and through the same script as release.yml's assemble job (staged in
+    # $RUNNER_TEMP/release-dist, untracked, with release/ tooling present), and
+    # its refusals: a foreign distribution file, and staging in the tracked
+    # release/ directory (spec FR-012, SC-003; review finding on #233).
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.wheels.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Release-check tests
+        run: |
+          python3 -m pip install -q pytest
+          python3 -m pytest -q -p no:cacheprovider release/engine_release_test.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-{wheel-*,sdist}
+          path: ${{ runner.temp }}/release-dist
+          merge-multiple: true
+      - name: Stage exactly as release.yml does
+        run: |
+          bash release/stage-release.sh "$RUNNER_TEMP/release-dist" "$VERSION"
+          test "$(wc -l < "$RUNNER_TEMP/release-dist/SHA256SUMS")" -eq 9
+          git status --porcelain --untracked-files=all | tee "$RUNNER_TEMP/status"
+          test ! -s "$RUNNER_TEMP/status"
+      - name: The upload set as release.yml copies it
+        run: |
+          mkdir dist
+          cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz dist/
+          python3 release/engine_release.py check-dist dist --version "$VERSION"
+      - name: Staging in the tracked release/ directory is refused
+        run: |
+          cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz release/
+          if python3 release/engine_release.py check-dist release --version "$VERSION"; then
+            echo "check-dist accepted the tracked release/ directory" >&2
+            exit 1
+          fi
+          git clean -fdq release/
+      - name: A foreign distribution file is refused
+        run: |
+          cp dist/*.tar.gz dist/fhr-0.14.0.tar.gz
+          if python3 release/engine_release.py check-dist dist --version "$VERSION"; then
+            echo "check-dist accepted a foreign file" >&2
+            exit 1
+          fi
+
+  notices:
+    # THIRD-PARTY-LICENSES.yaml must match Cargo.lock (Tools#210 section 1),
+    # with the texts the crates do not ship filled in from the checked
+    # supplement through the tool's own --previous mechanism (Tools#237).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install cargo-bundle-licenses
+        run: cargo install --locked cargo-bundle-licenses@5.0.0
+      - name: Regenerate and compare
+        working-directory: crates/fair-bioheaders-tools-python
+        run: |
+          cargo bundle-licenses --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+            --output "$RUNNER_TEMP/notices.yaml"
+          if ! cmp -s THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml"; then
+            diff -u THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml" | head -100
+            echo "THIRD-PARTY-LICENSES.yaml is stale; regenerate it with cargo-bundle-licenses 5.0.0 --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json (release/ENGINE-RELEASE.md)" >&2
+            exit 1
+          fi
+      - name: Supplement covers exactly the missing licence texts
+        working-directory: crates/fair-bioheaders-tools-python
+        run: |
+          cargo bundle-licenses --format json --output "$RUNNER_TEMP/generated.json"
+          python3 ../../release/engine_release.py notices --generated "$RUNNER_TEMP/generated.json"
+
+  supplemental-reproducibility:
+    # Report-only (Tools#210 section 4, spec SC-007): rebuild the manylinux
+    # x86_64 wheel independently and compare it with the CI build.
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-wheel-manylinux_2_28-x86_64
+          path: first
+      - name: Rebuild and compare
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          docker run --rm -e SOURCE_DATE_EPOCH -v "$GITHUB_WORKSPACE":/io -w /io \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            bash release/build-wheel.sh second manylinux_2_28
+          python3 - first second >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import hashlib, sys, zipfile
+          from pathlib import Path
+          a, b = (next(Path(d).glob("*.whl")) for d in sys.argv[1:3])
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          print("### Reproducibility (report-only)\n")
+          print(f"- first: `{a.name}` {digest(a.read_bytes())}")
+          print(f"- second: `{b.name}` {digest(b.read_bytes())}")
+          if a.read_bytes() == b.read_bytes():
+              print("\nThe two independent builds are **identical**.")
+          else:
+              za, zb = zipfile.ZipFile(a), zipfile.ZipFile(b)
+              names = sorted(set(za.namelist()) | set(zb.namelist()))
+              differ = [n for n in names if n not in za.namelist() or n not in zb.namelist()
+                        or za.read(n) != zb.read(n)]
+              print("\nThe builds **differ** in: " + ", ".join(f"`{n}`" for n in differ))
+          PY
+          cat "$GITHUB_STEP_SUMMARY"
+
+  toolkit-both-modes:
+    # G1 item 3 (Clarification Q1): the toolkit's installed test suite passes with
+    # the default pure-Python reader and with the opt-in engine backend.
+    name: toolkit (${{ matrix.mode }})
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [python, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-wheel-manylinux_2_28-x86_64
+          path: wheels
+      - name: Install
+        run: |
+          python -m pip install poetry
+          poetry install
+          poetry run pip install --no-deps .
+          poetry run pip install wheels/*.whl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends samtools tabix
+          poetry run pip install pysam
+      - name: Specification for the comparison tests
+        run: |
+          release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
+          git clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
+          git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
+      - name: Toolkit suite (${{ matrix.mode }})
+        env:
+          BIOHEADERS_ENGINE: ${{ matrix.mode }}
+          BIOHEADERS_ENGINE_TRACE: ${{ runner.temp }}/divergences.jsonl
+          FHR_REQUIRE_FAIDX_TOOLS: '1'
+          FHR_REQUIRE_SPECIFICATION: '1'
+        run: |
+          FHR_SPECIFICATION="$RUNNER_TEMP/FAIR-bioHeaders-Specification" poetry run pytest -rs
+          python -c "import bioheaders" 2>/dev/null || true
+          if [ -s "$BIOHEADERS_ENGINE_TRACE" ]; then echo "engine/Python divergences:"; cat "$BIOHEADERS_ENGINE_TRACE"; exit 1; fi

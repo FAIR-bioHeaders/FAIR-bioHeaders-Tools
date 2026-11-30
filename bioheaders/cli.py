@@ -29,6 +29,7 @@ from . import (
     MAX_METADATA_BYTES,
     NonFiniteValueError,
     __version__,
+    _engine,
     cross_check,
     extensions,
     fhgm,
@@ -393,6 +394,21 @@ def _output_is_input(output, inputs):
     output = Path(output)
     inputs = [Path(path) for path in inputs if path != STANDARD_STREAM]
     if any(output.resolve() == path.resolve() for path in inputs):
+        return True
+    # case-folded realpath aliasing: on case-insensitive filesystems two
+    # ABSENT destinations (Preview.xml / preview.xml) are the SAME future
+    # file and resolve() cannot know that; over-rejecting case-variants on
+    # case-sensitive systems is the safe bias (review #224 High)
+    # casefold ALONE still misses Unicode-equivalent spellings (composed e+
+    # acute vs e+combining) that APFS resolves to one file: normalize to a
+    # common form as well (review #224 closing round, High)
+    import unicodedata
+
+    def _folded(text):
+        return unicodedata.normalize("NFD", os.path.realpath(str(text)).casefold())
+
+    folded = _folded(output)
+    if any(folded == _folded(path) for path in inputs):
         return True
     return output.exists() and any(
         output.samefile(path) for path in inputs if path.exists()
@@ -1228,6 +1244,30 @@ def _verify(args, kind):
     # than reading without limit.
     _fhgm_gate(args, kind)
     lane = fhgm.draft_support_enabled() and kind == "gff3"
+    if _engine.active() and not lane:
+        return _verify_engine(args, kind)
+    return _verify_python(args, kind, lane)
+
+
+def _verify_engine(args, kind):
+    """``verify`` with the opt-in Rust engine (Project 14): the engine scans,
+    parses, validates and checks the checksum; the advisory warnings and the
+    output are the Python reader's."""
+    metadata, engine_warnings = _engine.verify(
+        args.input, kind, open_input, lambda: _verify_python(args, kind, False)
+    )
+    data = fhr()
+    data.__dict__.update(metadata)
+    note_header_type(data.header_type())
+    _warn_schema(data)
+    _warn_required_values(data)
+    for warning in engine_warnings:
+        print(f"{data.header_type()}: warning: {warning}", file=sys.stderr)
+    print("Checksum verified.")
+    return None
+
+
+def _verify_python(args, kind, lane):
     sink = fhgm.ByteSink(fhgm.MAX_LANE_BYTES) if lane else None
     with open_input(args.input) as stream:
         scan = SequenceScan(
@@ -2195,6 +2235,322 @@ def _export_dcmi(args):
     return 0 if report["status"] == "exported" else 1
 
 
+def _npp_arguments(parser):
+    parser.add_argument(
+        "input",
+        help="FASTA, GFA or GFF3 file to verify (its exact bytes are bound into "
+        "the report)",
+    )
+    parser.add_argument(
+        "--parent",
+        dest="parents",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="candidate parent file for the header's recorded parents; repeat "
+        "per candidate. With no candidate the parent-link layer reports not-run",
+    )
+    parser.add_argument(
+        "--no-require-all",
+        action="store_true",
+        help="do not treat a recorded parent that could not be checked as a "
+        "failure (default: require-all, mirroring verify-links)",
+    )
+    parser.add_argument(
+        "--text",
+        action="store_true",
+        help="render a human-readable summary instead of the JSON report",
+    )
+    parser.add_argument(
+        "--html-out",
+        metavar="FILE",
+        help="write the FHR HTML microdata preview (the same rendering as "
+        "bioheaders convert); the html_preview layer reports its own outcome "
+        "and never overrides the verification layers",
+    )
+    parser.add_argument(
+        "--context",
+        metavar="FILE",
+        help="publication context YAML for the JATS projection layer (validated "
+        "against the accepted slice's context contract; the projection is a "
+        "separate outcome and never overrides integrity or schema results)",
+    )
+    parser.add_argument(
+        "--jats-out",
+        metavar="FILE",
+        help="where to write the JATS table fragment (required with --context)",
+    )
+
+
+def _npp_projection(args, report):
+    """Add the SEPARATE projection layer; never touches schema/integrity results.
+
+    Prerequisites enforced here, not assumed: a fragment is only produced over
+    a record whose schema AND integrity layers passed, with the digest taken
+    from the verified recomputation. Identity guards from the accepted slice
+    (agency pinned, no DOI conflation, declared-vs-verified checksum) can only
+    BLOCK the projection; blocked states are explicit outcomes. The artifact is
+    an offline deliverable: no registration, no deposit, no publication.
+    """
+    import hashlib
+
+    from . import npp_jats
+
+    # An attempted projection is an executed layer, including when blocked.
+    report["not_run"].pop("jats_projection", None)
+    integrity = report["layers"]["integrity"]
+    schema = report["layers"]["schema"]
+    if (
+        schema["outcome"] != "valid"
+        or integrity["outcome"] != "pass"
+        or report["input"].get("stable_during_report") is not True
+    ):
+        report["layers"]["projection"] = {
+            "outcome": "blocked",
+            "issues": [
+                "PREREQUISITE: schema and integrity must pass and the input must "
+                "be stable during verification before any projection is claimed"
+            ],
+        }
+    else:
+        try:
+            with Path(args.context).open("rb") as context_input:
+                context_bytes = context_input.read(MAX_METADATA_BYTES + 1)
+            if len(context_bytes) > MAX_METADATA_BYTES:
+                raise ValueError("publication context exceeds metadata size limit")
+            context = load_yaml(context_bytes.decode("utf-8"))
+        except Exception as error:
+            report["layers"]["projection"] = {
+                "outcome": "blocked",
+                "issues": [f"CONTEXT_UNREADABLE: {type(error).__name__}: {error}"],
+            }
+        else:
+            fragment, issues = npp_jats.project_file(
+                args.input,
+                context,
+                integrity["recomputed_sha512_256"],
+                expected_physical_sha256=report["input"]["sha256_physical"],
+                expected_physical_bytes=report["input"]["bytes"],
+            )
+            if issues:
+                report["layers"]["projection"] = {
+                    "outcome": "blocked",
+                    "issues": issues,
+                }
+            else:
+                out = Path(args.jats_out)
+                try:
+                    write_output(
+                        out,
+                        lambda output: output.write(fragment),
+                        "w",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                except OSError as error:
+                    report["layers"]["projection"] = {
+                        "outcome": "blocked",
+                        "issues": [
+                            f"OUTPUT_UNWRITABLE: {type(error).__name__}: {error}"
+                        ],
+                    }
+                    report["outcome"] = "fail"
+                    return
+                report["layers"]["projection"] = {
+                    "outcome": "pass",
+                    "artifact": str(out),
+                    "artifact_sha256": hashlib.sha256(
+                        fragment.encode("utf-8")
+                    ).hexdigest(),
+                    "disclaimer": (
+                        "offline artifact only: not registration, deposit, publication, "
+                        "JATS-schema validation or production compatibility"
+                    ),
+                }
+    if report["layers"]["projection"]["outcome"] != "pass":
+        report["outcome"] = "fail"
+
+
+def _npp_html_preview(args, report):
+    """HTML microdata preview as its own independent layer (PR-C).
+
+    Reuses the SUPPORTED convert path (FHR microdata binding, docs/MICRODATA.md);
+    a preview is a rendering, not a verification: its outcome can neither raise
+    nor soften schema/integrity/parent results. FHGFF3/FHT microdata stay
+    experimental/refused per the matrix - this layer targets FHR, the accepted
+    slice's source type.
+    """
+    import hashlib
+    import subprocess
+
+    schema = report["layers"]["schema"]
+    if schema["outcome"] != "valid" or report["input"].get("header_type") != "FHR":
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "a microdata preview requires a schema-valid FHR record",
+        }
+        report["outcome"] = "fail"
+        return
+    if args.html_out == STANDARD_STREAM:
+        report["layers"]["html_preview"] = {
+            "outcome": "blocked",
+            "reason": "--html-out requires a file path, not stdout",
+        }
+        report["outcome"] = "fail"
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix="bioheaders-npp-html-") as directory:
+            snapshot = Path(directory) / "input"
+            physical = hashlib.sha256()
+            size = 0
+            with Path(args.input).open("rb") as source, snapshot.open("wb") as saved:
+                for chunk in iter(lambda: source.read(1 << 20), b""):
+                    physical.update(chunk)
+                    size += len(chunk)
+                    saved.write(chunk)
+            if (
+                physical.hexdigest() != report["input"]["sha256_physical"]
+                or size != report["input"]["bytes"]
+            ):
+                report["layers"]["html_preview"] = {
+                    "outcome": "blocked",
+                    "reason": (
+                        "preview input differs from the physical revision bound by "
+                        "the verification report"
+                    ),
+                }
+                report["outcome"] = "fail"
+                return
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "bioheaders",
+                    "convert",
+                    "--from",
+                    file_format(args.input),
+                    "--to",
+                    "html",
+                    "--",
+                    str(snapshot),
+                    args.html_out,
+                ],
+                capture_output=True,
+                env=dict(os.environ, PYTHONUTF8="1"),
+            )
+    except OSError as error:
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(f"{type(error).__name__}: {error}")[
+                :300
+            ],
+        }
+        report["outcome"] = "fail"
+        return
+    if done.returncode == 0 and not Path(args.html_out).is_file():
+        # /dev/null and friends "succeed" without producing an artifact a
+        # venue could consume: a passing preview REQUIRES a regular file
+        # (review #224 Medium)
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": "converter exited 0 but the destination is not a "
+            "regular file; no artifact to report",
+        }
+        report["outcome"] = "fail"
+        return
+    if done.returncode == 0:
+        try:
+            raw = Path(args.html_out).read_bytes()
+        except OSError as error:
+            report["layers"]["html_preview"] = {
+                "outcome": "fail",
+                "reason": selection.escape_controls(
+                    f"artifact unreadable: {type(error).__name__}: {error}"
+                )[:300],
+            }
+            report["outcome"] = "fail"
+            return
+        report["layers"]["html_preview"] = {
+            "outcome": "pass",
+            "artifact": str(args.html_out),
+            "artifact_sha256": hashlib.sha256(raw).hexdigest(),
+            "disclaimer": (
+                "rendering preview only: microdata carries header values, it "
+                "verifies nothing and publishes nothing"
+            ),
+        }
+    else:
+        err = (done.stderr or b"").decode("utf-8", "replace").strip()
+        report["layers"]["html_preview"] = {
+            "outcome": "fail",
+            "reason": selection.escape_controls(err)[:300],
+        }
+        report["outcome"] = "fail"
+
+
+def _npp(args):
+    """Layered verification report for the adopted NPP slice (prototype)."""
+    import json
+
+    from . import npp_report
+
+    if args.context and not args.jats_out:
+        print("ERROR: --jats-out is required with --context", file=sys.stderr)
+        return 2
+    if args.context and _output_is_input(
+        args.jats_out, [args.input, args.context, *args.parents]
+    ):
+        print("ERROR: --jats-out must differ from all input files", file=sys.stderr)
+        return 2
+    try:
+        report = npp_report.build_report(
+            args.input, args.parents, require_all=not args.no_require_all
+        )
+    except (OSError, ValueError) as error:
+        # the error string embeds the caller-supplied path: escape controls AND
+        # collapse newlines so diagnostics cannot forge extra stderr lines
+        # (review #221/#222 P3: escape_controls preserves LF by design)
+        safe = " ".join(str(error).split())
+        print(f"ERROR: {selection.escape_controls(safe)}", file=sys.stderr)
+        return 1
+    for destination in (args.html_out, args.jats_out):
+        if (
+            destination
+            and destination != STANDARD_STREAM
+            and os.path.exists(destination)
+            and not os.path.isfile(destination)
+        ):
+            # opening a FIFO/socket destination (even through the converter's
+            # own writer) can block forever: reject existing non-regular
+            # destinations BEFORE any child runs (review #224 Medium); the
+            # in-layer is_file check remains as the creation-race fallback
+            print(
+                f"ERROR: output destination {destination!r} is not a regular file",
+                file=sys.stderr,
+            )
+            return 2
+    if getattr(args, "html_out", None):
+        if _output_is_input(
+            args.html_out,
+            [args.input, *args.parents]
+            + ([args.context] if args.context else [])
+            + ([args.jats_out] if args.jats_out else []),
+        ):
+            print(
+                "ERROR: --html-out must differ from all inputs and --jats-out",
+                file=sys.stderr,
+            )
+            return 2
+        _npp_html_preview(args, report)
+    if args.context:
+        _npp_projection(args, report)
+    if args.text:
+        print(npp_report.render_text(report))
+    else:
+        print(json.dumps(report, indent=1, sort_keys=True))
+    return npp_report.outcome_exit_code(report)
+
+
 # FHR (reference genome) commands. Commands for other header types can be added
 # as further subcommands or a separate list without changing these.
 SUBCOMMANDS = (
@@ -2291,6 +2647,21 @@ SUBCOMMANDS = (
         "report. Offline; no deposit, reverse conversion or checksum verification.",
         _dcmi_arguments,
         _export_dcmi,
+    ),
+    Subcommand(
+        "npp",
+        "PROTOTYPE layered verification report for the adopted NPP/Janeway FHR slice",
+        "Bind one file's exact bytes to independently decided layers - schema "
+        "validity, SHA-512/256 integrity, parent-file identity (verify-links exit "
+        "codes, never message text) - with unexecuted checks stated as not-run "
+        "and the accepted mapping slice recorded as provenance. Exit codes: 0 all "
+        "executed layers pass (recorded parents may be unchecked without "
+        "--require-all candidates), 1 a layer failed or the input could not be "
+        "read, 2 usage error. Prototype (FAIR-bioHeaders-Tools#169 PR-A): no JATS "
+        "projection, no registration, no biological certification; production "
+        "Janeway compatibility is an open gate (specification #249, Q3b).",
+        _npp_arguments,
+        _npp,
     ),
 )
 

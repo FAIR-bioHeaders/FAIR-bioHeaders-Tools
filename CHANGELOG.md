@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- `release.yml` is now the engine release workflow: `core-v*` tags build,
+  test, attest and publish `fair-bioheaders-tools` (GitHub Release, then PyPI
+  after `pypi` approval; release/ENGINE-RELEASE.md, specs/007). Its old jobs that
+  built and published `fair-bioheaders`/`fhr` on `v*` tags are removed: those
+  distributions are released from FAIR-bioHeaders-Tools-Python since 0.14.0.
+
+- NPP reports hash and scan a single private disk-backed capture, fail initial
+  identity errors and observed source changes, classify genome references with
+  the verifier's comparator, and retain completed layers on subprocess launch
+  failures. Merge current JATS rendering without dropping link classifications.
+
+- NPP identity guards compare DOI case/prefix/resolver spellings using the
+  existing assembly-export resolver parser, without rewriting supplied values.
+  Equivalent article DOIs no longer bypass collision checks or create a false
+  scholarly-article conflict.
+
+- NPP review hardening: require full-string safe-link matches, preserve XML
+  text/attribute whitespace through character references, and load context YAML
+  through the toolkit’s bounded parser. Regression tests cover the earlier
+  provenance, context, XML, link and output-failure review fixes.
+
+- NPP human reports include projection outcome, blocking issues and artifact
+  scope with terminal escaping. Attempted projections no longer appear in
+  `not_run`, whether they pass or are blocked (PR #221).
+
+- NPP projection now refuses unstable reports and changed input revisions; a
+  disk-spooled physical snapshot is hash/size-bound to the report and rescanned
+  for its logical checksum before rendering the captured header (PR #221).
+
+- NPP JATS projection: render L50/L90 and scaffold L50/L90 as counts, without
+  incorrect bp labels. Preserve historical fixture/provenance bytes and record
+  the four-row correction explicitly in parity checks (PR #221).
+
+- Project 14 Phase 1 (development branch, not released): a Rust
+  read/validate/verify engine in a Cargo workspace under `crates/`
+  (FAIR-bioHeaders-Tools#212, #213, specs/006-rust-core-read-verify), with a C
+  ABI (`libfhcore`, `fhcore.h`) and the `fair-bioheaders-tools` Python wheel.
+  The toolkit gains an opt-in engine backend (`BIOHEADERS_ENGINE=rust` or
+  `bioheaders.set_engine("rust")`); the default stays the pure-Python reader
+  and no public name changes. No schema change.
 - Galaxy: the FAIR-bioHeaders verify report's "Check:" line now names the check
   that was run ("schema validation of the header and checksum verification")
   rather than stating its outcome. On a failed check the report used to say

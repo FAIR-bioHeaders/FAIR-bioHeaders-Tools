@@ -169,6 +169,16 @@ bioheaders convert
                 <has_text text="No ;~ FHR metadata header found"/>
             </assert_stderr>
         </test>
+        <!-- Native pearson_fasta input: the header is read, not lost to conversion. -->
+        <test expect_num_outputs="1">
+            <param name="input" value="example.fhr.fasta" ftype="pearson_fasta"/>
+            <output name="output" ftype="yaml">
+                <assert_contents>
+                    <has_line line="genome: Synthetic human reference example"/>
+                    <has_text text="checksum: "/>
+                </assert_contents>
+            </output>
+        </test>
     </tests>
     <help><![CDATA[
 .. class:: infomark

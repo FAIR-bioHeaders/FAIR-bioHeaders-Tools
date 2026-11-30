@@ -225,6 +225,16 @@ fi &&
                 </assert_contents>
             </output>
         </test>
+        <!-- Native pearson_fasta input: the header must reach verify unchanged. -->
+        <test expect_num_outputs="1">
+            <param name="input" value="example.fhr.fasta" ftype="pearson_fasta"/>
+            <output name="report">
+                <assert_contents>
+                    <has_text text="Result: PASSED"/>
+                    <has_text text="Checksum verified."/>
+                </assert_contents>
+            </output>
+        </test>
     </tests>
     <help><![CDATA[
 .. class:: infomark

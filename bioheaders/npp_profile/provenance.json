@@ -1,0 +1,54 @@
+{
+ "note": "Vendored byte-copies of the MAINTAINER-ACCEPTED NPP/Janeway FHR mapping slice, its context contract, and the accepted fixture set. The authority remains the specification repository at the recorded commit; these copies are projection inputs with a drift guard (bioheaders.npp_jats refuses to project when bytes differ). Vendoring changes no status: profile_version stays 0.1.0-draft.2, official stays false; nothing here claims an official label, registration or deployed compatibility.",
+ "authority": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification",
+ "commit": "efa67d71fecb90a7b47e47f6c036324d2f71d19b",
+ "adoption_decision": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/249#issuecomment-7219909539",
+ "profile_version": "0.1.0-draft.2",
+ "official": false,
+ "files": {
+  "bioheaders/npp_profile/npp-fhr-publication.yml": {
+   "source": "mappings/proposals/npp-fhr-publication.yml",
+   "sha256": "cf7325a0b707fba97b41c18db68db82d87e49d8e6481cf54ac9a1ff41d1800e9"
+  },
+  "bioheaders/npp_profile/npp-fhr-publication.context.schema.json": {
+   "source": "mappings/proposals/npp-fhr-publication.context.schema.json",
+   "sha256": "1c0a7d11feae9490c1935aa6008c24f5c33a3ffb6c581b49d744d426b53cdb69"
+  },
+  "tests/data/npp/context.yaml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/context.yaml",
+   "sha256": "81cd7206e3ed834fc72a7846ef7b5d19eaf5eff6c1eaec8c65ae5c231e523cb8"
+  },
+  "tests/data/npp/failures/corrupted-bytes/context.yaml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/failures/corrupted-bytes/context.yaml",
+   "sha256": "81cd7206e3ed834fc72a7846ef7b5d19eaf5eff6c1eaec8c65ae5c231e523cb8"
+  },
+  "tests/data/npp/failures/corrupted-bytes/corrupted.fhr.fasta": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/failures/corrupted-bytes/corrupted.fhr.fasta",
+   "sha256": "40e480fbe850f9604a4377dbae6cd2632a1f2cc22b3a32c155e44a3851b2a818"
+  },
+  "tests/data/npp/failures/identity-doi-collision/context.yaml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/failures/identity-doi-collision/context.yaml",
+   "sha256": "8e1db5a746b691bccef6f4f7f1acaa639c3e97f4a724d50582a6a13c6ab09aa0"
+  },
+  "tests/data/npp/failures/omission-agency/context.yaml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/failures/omission-agency/context.yaml",
+   "sha256": "2242d2381f12fbc3ab161cdf5cc74dcf886c574e8449248495c45333bc10014a"
+  },
+  "tests/data/npp/output-jats.xml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/output-jats.xml",
+   "sha256": "f523d1f9b2a028a0c7982b7f82ab9f87c40881beb2ffd70661f68ae000e8bc7c"
+  },
+  "tests/data/npp/preprint/context-preprint.yaml": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/preprint/context-preprint.yaml",
+   "sha256": "ad216355729ce112d0dfd8b7a585f9b83380340895c0203626cf8fa91d1b54f0"
+  },
+  "tests/data/npp/source.fhr.json": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/source.fhr.json",
+   "sha256": "b35f506c0b8564e3edcd7ff01a801d704a541e3e79a7cb6d18eabfd17b45e2cc"
+  },
+  "tests/data/npp/spikeset.fhr.fasta": {
+   "source": "mappings/proposals/fixtures/npp-fhr-publication/spikeset.fhr.fasta",
+   "sha256": "5499995cf7132da5571a1953d1d8839152aecaf318880f6d26c5959b3d4a1900"
+  }
+ }
+}

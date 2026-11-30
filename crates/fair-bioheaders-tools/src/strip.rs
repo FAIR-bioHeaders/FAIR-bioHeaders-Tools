@@ -1,0 +1,416 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Byte-preserving strip (Tools#214, writer slice 1): remove the leading
+//! header-block FHR lines and change nothing else.
+//!
+//! The output is *the input's bytes minus the leading header-block lines
+//! that carry the FHR prefix* (`;~` FASTA, `#~` GFA and GFF3), each removed
+//! unit being one complete line, prefix, content and terminator together
+//! ([`crate::framing`]'s block model, shared with the reader — there is no
+//! second header parser here). Everything else passes through verbatim:
+//! line-terminator styles (LF, CRLF, CR), blank lines, ordinary comments
+//! inside or after the block, the FHGFF3 `##gff-version 3` line (it is DATA,
+//! never header), the final newline or its absence, and trailing bytes.
+//!
+//! Strip is FRAMING-ONLY, exactly like the reference: it validates nothing
+//! else. A header whose checksum or metadata is garbage strips successfully;
+//! composition with `verify` (which rejects such records) is the caller's
+//! layer, as in the bridge CLI and the MP production chain. A file with no
+//! header is the identity case (succeeds, all bytes preserved); a file that
+//! is only a header yields empty output; a late prefix line after the block
+//! ends fails with the framing rule's diagnostic (R10) and, on the atomic
+//! path, nothing is returned.
+//!
+//! Compression: gzip/BGZF INPUT is decompressed by the engine (hosts never
+//! decompress, matching the reader contract). The OUTPUT is always plain
+//! decompressed bytes: strip RECOVERS THE PAYLOAD EXACTLY but does not
+//! reproduce original compressed-container bytes, and this module writes no
+//! compression at all (the reference CLI's `.gz`/`.bgz` output re-encoding is
+//! an application-layer BGZF policy, out of this slice with `combine`).
+//!
+//! Streaming: [`Engine::strip_reader`] examines at most 16 decompressed bytes
+//! for container detection (one in-flight piece is buffered transiently until
+//! that threshold crosses, then released) and retains only the framer's
+//! bounded header lines and decoder buffers — payload bytes flow through
+//! without retention. On the
+//! streaming path a late-header rejection can surface AFTER bytes were
+//! written; the error reports `written_bytes` truthfully. Callers needing the
+//! reference's all-or-nothing behavior compose `verify` first or write to a
+//! temporary file and rename — exactly how the bridge CLI achieves atomicity
+//! at the application layer; this is a documented difference in WHERE the
+//! guarantee lives, not in which inputs succeed.
+//!
+//! Out of scope, by design: `combine`, checksum restamping, metadata repair
+//! of any kind, serializers, and any ABI or binding surface (#214 claims).
+
+use crate::Container;
+use crate::diagnostics::Code;
+use crate::engine::{Engine, EngineError, LimitKind};
+use crate::framing::{Framer, FramingError, Kind, Part};
+use crate::gzip;
+use crate::report::Diagnostic;
+use std::io::{Read, Write};
+
+/// Counters for one strip run. Payload bytes are the bytes WRITTEN (or, for
+/// the atomic path, returned): everything except the removed header lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StripSummary {
+    /// FHR header lines removed.
+    pub header_lines: u64,
+    /// Bytes of those removed lines (prefix, content and terminators).
+    pub header_bytes: u64,
+    /// Payload bytes preserved and emitted.
+    pub payload_bytes: u64,
+}
+
+/// Why a strip call did not produce a result.
+#[derive(Clone, Debug)]
+pub enum StripError {
+    /// The input's header framing was rejected. The diagnostic carries the
+    /// registry code (R10, R7, G1, R1 for compressed inputs, `LIMIT.*`).
+    /// `written_bytes` counts payload bytes handed to the sink before the
+    /// rejection: on the ATOMIC path they are discarded and never returned
+    /// (the guarantee is no output, not a zero counter); on the streaming
+    /// path it is the truth about what the writer already received.
+    Framing {
+        /// The framing diagnostic (boxed: `StripError` is returned from
+        /// hot paths and this keeps it pointer-sized per clippy).
+        diagnostic: Box<Diagnostic>,
+        /// Bytes already handed to the writer when the rejection happened.
+        written_bytes: u64,
+    },
+    /// A call-level failure: reader/writer I/O or an invalid container
+    /// argument (metadata containers carry no header block to strip).
+    Engine(EngineError),
+}
+
+impl From<EngineError> for StripError {
+    fn from(error: EngineError) -> StripError {
+        StripError::Engine(error)
+    }
+}
+
+impl From<std::io::Error> for StripError {
+    fn from(error: std::io::Error) -> StripError {
+        StripError::Engine(EngineError::Io {
+            message: error.to_string(),
+        })
+    }
+}
+
+impl StripError {
+    fn from_gzip(written_bytes: u64, e: gzip::PushError<StripError>) -> StripError {
+        match e {
+            gzip::PushError::Gzip(ge) => StripError::Framing {
+                diagnostic: Box::new(Diagnostic::new(ge.code, ge.message)),
+                written_bytes,
+            },
+            gzip::PushError::Sink(e) => e,
+        }
+    }
+}
+
+/// A UTF-8 byte order mark before the header block: tolerated by container
+/// sniffing, rejected by framing (R7), like the reference.
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+fn framer_for(engine: &Engine, kind: Kind) -> Framer {
+    Framer::new(
+        kind,
+        engine.limit(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
+        engine.limit(LimitKind::HeaderLines).unwrap_or(u64::MAX),
+    )
+    .with_memory_limit(
+        engine
+            .limit(LimitKind::InMemoryDecompressedBytes)
+            .unwrap_or(u64::MAX),
+    )
+}
+
+enum Transport {
+    /// Two bytes decide plain versus gzip by magic, like the reader pipeline.
+    Sniff(Vec<u8>),
+    Plain,
+    Gzip(Box<gzip::Decoder>),
+}
+
+/// The strip pipeline: transport (plain/gzip) → container sniff (≤16
+/// decompressed bytes when `Auto`) → framing; each byte is delivered once.
+struct StripPump<'a, W> {
+    engine: &'a Engine,
+    #[allow(dead_code)] // recorded for diagnostics of the resolved container
+    container: Container,
+    transport: Transport,
+    detect: Option<Vec<u8>>,
+    framer: Option<Framer>,
+    summary: StripSummary,
+    written_bytes: u64,
+    io_error: Option<std::io::Error>,
+    writer: W,
+}
+
+impl<'a, W: Write> StripPump<'a, W> {
+    fn new(
+        engine: &'a Engine,
+        container: Container,
+        writer: W,
+    ) -> Result<StripPump<'a, W>, StripError> {
+        if !matches!(container, Container::Auto) && container.kind().is_none() {
+            return Err(StripError::Engine(EngineError::InvalidArgument {
+                message: format!(
+                    "container {} has no FAIR-bioHeaders header block to strip",
+                    container.as_str()
+                ),
+            }));
+        }
+        let explicit = container.kind();
+        Ok(StripPump {
+            engine,
+            container,
+            transport: Transport::Sniff(Vec::new()),
+            detect: if explicit.is_some() {
+                None
+            } else {
+                Some(Vec::new())
+            },
+            framer: explicit.map(|kind| framer_for(engine, kind)),
+            summary: StripSummary::default(),
+            written_bytes: 0,
+            io_error: None,
+            writer,
+        })
+    }
+
+    /// One compressed-domain chunk (or EOF via `None`).
+    fn push_input(&mut self, chunk: Option<&[u8]>) -> Result<(), StripError> {
+        if self.io_error.is_some() {
+            return Ok(());
+        }
+        match &mut self.transport {
+            Transport::Sniff(buffer) => {
+                if let Some(c) = chunk {
+                    buffer.extend_from_slice(c);
+                }
+                if chunk.is_some() && buffer.len() < 2 {
+                    return Ok(());
+                }
+                let buffered = std::mem::take(buffer);
+                if buffered.starts_with(&gzip::MAGIC[..]) {
+                    let mut decoder = gzip::Decoder::new();
+                    let outcome = {
+                        let this = &mut *self;
+                        decoder.push(&buffered, &mut |piece: &[u8]| this.deliver(piece))
+                    };
+                    self.transport = Transport::Gzip(Box::new(decoder));
+                    if let Err(e) = outcome {
+                        return Err(StripError::from_gzip(self.written_bytes, e));
+                    }
+                } else {
+                    self.transport = Transport::Plain;
+                    self.deliver(&buffered)?;
+                }
+            }
+            Transport::Plain => {
+                if let Some(c) = chunk {
+                    self.deliver(c)?;
+                }
+            }
+            Transport::Gzip(_) => {
+                let Transport::Gzip(mut decoder) =
+                    std::mem::replace(&mut self.transport, Transport::Plain)
+                else {
+                    unreachable!("matched above")
+                };
+                let outcome = decoder.push(chunk.unwrap_or(&[]), &mut |piece: &[u8]| {
+                    self.deliver(piece)
+                });
+                self.transport = Transport::Gzip(decoder);
+                if let Err(e) = outcome {
+                    return Err(StripError::from_gzip(self.written_bytes, e));
+                }
+            }
+        }
+        if chunk.is_none() {
+            self.finish()?;
+        }
+        Ok(())
+    }
+
+    /// One decompressed piece: the sniff buffer first, then framing.
+    fn deliver(&mut self, piece: &[u8]) -> Result<(), StripError> {
+        if let Some(buffer) = &mut self.detect {
+            buffer.extend_from_slice(piece);
+            if buffer.len() < 16 {
+                return Ok(());
+            }
+            let sniffed = std::mem::take(buffer);
+            self.detect = None;
+            return self.exit_detect(&sniffed);
+        }
+        self.framing(Some(piece))
+    }
+
+    fn exit_detect(&mut self, bytes: &[u8]) -> Result<(), StripError> {
+        // An empty input has no container to sniff; the identity strip (no
+        // lines, no payload) is modeled by FASTA framing of nothing.
+        let sniffed = if bytes.is_empty() {
+            Container::Fasta
+        } else {
+            let sniffed = Engine::sniff_container(bytes);
+            if sniffed.kind().is_none() {
+                return Err(StripError::Engine(EngineError::InvalidArgument {
+                    message: format!(
+                        "sniffed container {} has no FAIR-bioHeaders header block to strip",
+                        sniffed.as_str()
+                    ),
+                }));
+            }
+            sniffed
+        };
+        self.container = sniffed;
+        let kind = sniffed.kind().expect("checked above");
+        self.framer = Some(framer_for(self.engine, kind));
+        // A UTF-8 BOM before the block is rejected (R7), like the reference:
+        // sniff tolerated it for detection only.
+        if bytes.starts_with(BOM) {
+            return Err(StripError::Framing {
+                diagnostic: Box::new(Diagnostic::new(
+                    Code::R7ByteOrderMark,
+                    "FASTA/GFA files must not begin with a UTF-8 byte order mark",
+                )),
+                written_bytes: self.written_bytes,
+            });
+        }
+        self.framing(Some(bytes))
+    }
+
+    fn framing(&mut self, chunk: Option<&[u8]>) -> Result<(), StripError> {
+        if chunk.is_none() {
+            if let Some(buffered) = self.detect.take() {
+                // EOF while still under 16 sniffing bytes.
+                return self
+                    .exit_detect(&buffered)
+                    .and_then(|()| self.framing(None));
+            }
+        }
+        let Some(framer) = self.framer.as_mut() else {
+            return Ok(());
+        };
+        let writer = &mut self.writer;
+        let summary = &mut self.summary;
+        let written = &mut self.written_bytes;
+        let io_error = &mut self.io_error;
+        let push = framer.push(chunk, &mut |part| match part {
+            Part::Header(line, _number) => {
+                summary.header_lines += 1;
+                summary.header_bytes += line.len() as u64;
+            }
+            Part::Data(bytes) => {
+                if io_error.is_none() {
+                    if let Err(e) = writer.write_all(bytes) {
+                        *io_error = Some(e);
+                    } else {
+                        *written += bytes.len() as u64;
+                    }
+                }
+                summary.payload_bytes += bytes.len() as u64;
+            }
+            Part::End => {}
+        });
+        if let Some(error) = self.io_error.take() {
+            return Err(StripError::Engine(EngineError::Io {
+                message: error.to_string(),
+            }));
+        }
+        if let Err(error) = push {
+            let FramingError {
+                code,
+                message,
+                line,
+            } = error;
+            let mut diagnostic = Diagnostic::new(code, message);
+            if let Some(line) = line {
+                diagnostic = diagnostic.at_line(line);
+            }
+            return Err(StripError::Framing {
+                diagnostic: Box::new(diagnostic),
+                written_bytes: self.written_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), StripError> {
+        if let Transport::Gzip(decoder) = &mut self.transport {
+            if let Err(ge) = decoder.finish() {
+                return Err(StripError::Framing {
+                    diagnostic: Box::new(Diagnostic::new(ge.code, ge.message)),
+                    written_bytes: self.written_bytes,
+                });
+            }
+        }
+        self.framing(None)
+    }
+
+    fn summary(&self) -> StripSummary {
+        self.summary
+    }
+
+    fn into_writer(self) -> W {
+        self.writer
+    }
+}
+
+impl Engine {
+    /// Strip the header block from `input`, all-or-nothing: on framing
+    /// rejection no payload is returned. The input may be gzip/BGZF; the
+    /// result is the plain decompressed payload minus header lines.
+    ///
+    /// `Container::Auto` sniffs content (never a file name); explicit
+    /// `Fasta`/`Gfa`/`Gff3`/`FhpFasta` are honored; metadata containers are
+    /// an invalid argument. Never panics across FFI.
+    pub fn strip_bytes(
+        &self,
+        container: Container,
+        input: &[u8],
+    ) -> Result<(Vec<u8>, StripSummary), StripError> {
+        crate::engine::guard(|| {
+            let mut pump = StripPump::new(self, container, Vec::new())?;
+            pump.push_input(Some(input))?;
+            pump.push_input(None)?;
+            let summary = pump.summary();
+            Ok((pump.into_writer(), summary))
+        })
+    }
+
+    /// Streaming strip: reads `reader` to end and writes the payload to
+    /// `writer` without retaining it. Framing rejection mid-payload reports
+    /// [`StripError::Framing`] with the bytes already written — see the
+    /// module documentation for the atomicity contract split.
+    pub fn strip_reader<R: Read, W: Write>(
+        &self,
+        container: Container,
+        mut reader: R,
+        writer: W,
+    ) -> Result<StripSummary, StripError> {
+        crate::engine::guard(|| {
+            let mut pump = StripPump::new(self, container, writer)?;
+            let mut buffer = vec![0u8; 1 << 16];
+            loop {
+                let read = reader.read(&mut buffer).map_err(|e| EngineError::Io {
+                    message: e.to_string(),
+                })?;
+                if read == 0 {
+                    break;
+                }
+                pump.push_input(Some(&buffer[..read]))?;
+            }
+            pump.push_input(None)?;
+            let summary = pump.summary();
+            pump.into_writer().flush()?;
+            Ok(summary)
+        })
+    }
+}

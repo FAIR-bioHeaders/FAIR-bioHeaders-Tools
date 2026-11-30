@@ -1059,10 +1059,12 @@ and runs their tests against this checkout; see [`galaxy/README.md`](galaxy/READ
 
 ### Releasing the image
 
-Pushing a release tag runs [`release.yml`](.github/workflows/release.yml), which calls
-`container.yml` after the GitHub release is created. That builds the image from the
-release wheel, smoke-tests it on both platforms and pushes it. To publish the image of an
-existing release, run the **Container image** workflow by hand with that tag.
+Since 0.14.0 the toolkit image is published from
+[FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)'s
+release workflow. [`release.yml`](.github/workflows/release.yml) in this repository now
+releases only the Rust engine (`core-v*` tags, [release/ENGINE-RELEASE.md](release/ENGINE-RELEASE.md))
+and no longer calls `container.yml`; to rebuild the image of an existing toolkit release
+from here, run the **Container image** workflow by hand with that tag.
 
 GHCR needs no setup: `container.yml` logs in with the workflow's `GITHUB_TOKEN`
 and pushes on every release. Docker Hub is not published to (decision 2026-10-24,
