@@ -213,3 +213,39 @@ def test_engine_licence_is_the_repository_licence():
     crate = ROOT / "crates" / "fair-bioheaders-tools-python"
     assert (crate / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
     assert (crate / "THIRD-PARTY-LICENSES.yaml").is_file()
+
+
+TOOLING = sorted(
+    p.name for p in (ROOT / "release").iterdir() if p.is_file() and p.suffix != ".pyc"
+)
+
+
+def test_tracked_tooling_directory_is_refused_as_a_staging_area():
+    """Review finding on #233: release.yml staged artifacts in release/, which
+    already holds the tracked tooling, so check-dist failed on a real tag."""
+    with pytest.raises(er.CheckError, match="holds files tracked by git"):
+        er.check_dist(ROOT / "release", "0.1.0")
+    with pytest.raises(er.CheckError, match="holds files tracked by git"):
+        er.write_sums(ROOT / "release")
+    with pytest.raises(er.CheckError, match="holds files tracked by git"):
+        er.verify_sums(ROOT / "release")
+
+
+def test_tooling_files_mixed_into_artifacts_are_unexpected(tmp_path):
+    """The failure the review reproduced: a copy of release/ plus the eight
+    artifacts is not the release set."""
+    staged = make_dist(tmp_path / "release")
+    for name in TOOLING:
+        (staged / name).write_bytes((ROOT / "release" / name).read_bytes())
+    assert "engine_release.py" in TOOLING and "ENGINE-RELEASE.md" in TOOLING
+    with pytest.raises(er.CheckError, match="unexpected files: .*engine_release.py"):
+        er.check_dist(staged, "0.1.0")
+
+
+def test_workflow_stages_outside_the_checkout():
+    """release.yml stages, hashes, attests, releases and publishes from
+    $RUNNER_TEMP/release-dist, never from the tracked release/ directory."""
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "release-dist" in workflow
+    for bad in ("check-dist release ", "sums release", "path: release\n", "release/*"):
+        assert bad not in workflow, bad

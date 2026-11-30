@@ -193,6 +193,14 @@ publishes with `skip-existing: true` in environment `pypi`. No rebuild.
 its files). Attesting via the checksums file covers every release file in one
 step.
 
+**Review fix (Tools#233, round 1).** Release artifacts are staged in
+`$RUNNER_TEMP/release-dist`, never in the tracked `release/` tooling directory
+(staging there made `check-dist` see the tooling as unexpected files on a real
+tag). `release/stage-release.sh` (check-dist, source SBOM, `SHA256SUMS`) is
+shared by `release.yml` `assemble` and `engine-python.yml` `release-checks`, so
+every PR runs the release layout; `engine_release.py` refuses any directory
+holding git-tracked files.
+
 ## R9. Reproducibility comparison (report-only)
 
 **Decision.** `engine-python.yml` job `supplemental-reproducibility` builds the

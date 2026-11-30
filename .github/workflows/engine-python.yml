@@ -20,35 +20,49 @@ jobs:
     uses: ./.github/workflows/engine-wheels.yml
 
   release-checks:
-    # The release's upload-set guard on this build's real artifacts, and its
-    # refusal of a foreign distribution file (spec FR-012, SC-003).
+    # The release's staging on this build's real artifacts, in the same layout
+    # and through the same script as release.yml's assemble job (staged in
+    # $RUNNER_TEMP/release-dist, untracked, with release/ tooling present), and
+    # its refusals: a foreign distribution file, and staging in the tracked
+    # release/ directory (spec FR-012, SC-003; review finding on #233).
     needs: wheels
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.wheels.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: engine-{wheel-*,sdist}
-          path: dist
-          merge-multiple: true
       - name: Release-check tests
         run: |
           python3 -m pip install -q pytest
           python3 -m pytest -q -p no:cacheprovider release/engine_release_test.py
-      - name: Exactly the release set
-        env:
-          VERSION: ${{ needs.wheels.outputs.version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-{wheel-*,sdist}
+          path: ${{ runner.temp }}/release-dist
+          merge-multiple: true
+      - name: Stage exactly as release.yml does
         run: |
+          bash release/stage-release.sh "$RUNNER_TEMP/release-dist" "$VERSION"
+          test "$(wc -l < "$RUNNER_TEMP/release-dist/SHA256SUMS")" -eq 9
+          git status --porcelain --untracked-files=all | tee "$RUNNER_TEMP/status"
+          test ! -s "$RUNNER_TEMP/status"
+      - name: The upload set as release.yml copies it
+        run: |
+          mkdir dist
+          cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz dist/
           python3 release/engine_release.py check-dist dist --version "$VERSION"
-          python3 release/engine_release.py sums dist && cat dist/SHA256SUMS
-          python3 release/engine_release.py sums dist --verify
-          rm dist/SHA256SUMS
+      - name: Staging in the tracked release/ directory is refused
+        run: |
+          cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz release/
+          if python3 release/engine_release.py check-dist release --version "$VERSION"; then
+            echo "check-dist accepted the tracked release/ directory" >&2
+            exit 1
+          fi
+          git clean -fdq release/
       - name: A foreign distribution file is refused
-        env:
-          VERSION: ${{ needs.wheels.outputs.version }}
         run: |
           cp dist/*.tar.gz dist/fhr-0.14.0.tar.gz
           if python3 release/engine_release.py check-dist dist --version "$VERSION"; then

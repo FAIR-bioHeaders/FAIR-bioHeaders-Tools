@@ -26,6 +26,7 @@ Exit status: 0 success, 1 a failed check, 2 usage error.
 import argparse
 import hashlib
 import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -150,8 +151,34 @@ def wheel_metadata(path):
     return fields
 
 
+def refuse_tracked(directory):
+    """Fail if DIRECTORY holds files tracked by git.
+
+    Release artifacts must be staged in a directory of their own: a tracked
+    directory (such as this repository's release/ tooling) mixes source files
+    into the artifact set (review finding on Tools#233). Outside a git work
+    tree, or without git, there is nothing to check.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "ls-files", "--", "."],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return
+    tracked = sorted(Path(line).name for line in result.stdout.splitlines() if line)
+    if result.returncode == 0 and tracked:
+        raise CheckError(
+            f"{directory} holds files tracked by git ({', '.join(tracked)}); "
+            "stage release artifacts in an untracked directory such as $RUNNER_TEMP/release-dist"
+        )
+
+
 def check_dist(directory, version):
     directory = Path(directory)
+    refuse_tracked(directory)
     present = sorted(p.name for p in directory.iterdir() if p.is_file())
     expected = expected_files(version)
     problems = []
@@ -184,6 +211,7 @@ def sha256(path):
 
 def write_sums(directory):
     directory = Path(directory)
+    refuse_tracked(directory)
     files = sorted(
         p.name for p in directory.iterdir() if p.is_file() and p.name != SUMS
     )
@@ -194,6 +222,7 @@ def write_sums(directory):
 
 def verify_sums(directory):
     directory = Path(directory)
+    refuse_tracked(directory)
     listed = {}
     for line in (directory / SUMS).read_text(encoding="utf-8").splitlines():
         digest, sep, name = line.partition("  ")
