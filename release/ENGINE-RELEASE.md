@@ -79,7 +79,9 @@ option (Tools#237). Whenever `Cargo.lock` changes:
    SPDX License List text, and say so in a first paragraph of the text. Never
    invent copyright lines. Remove entries the check reports as stale (a crate
    that was updated or now ships its licence).
-3. Write the notices with the supplement filled in and commit both files:
+3. Write the notices with the supplement filled in and commit both files. If
+   `Cargo.lock` changed after step 1, regenerate `/tmp/generated.json` first
+   (repeat step 1); the check is only as current as that file.
 
    ```bash
    cargo bundle-licenses --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json \
@@ -87,8 +89,12 @@ option (Tools#237). Whenever `Cargo.lock` changes:
    python3 ../../release/engine_release.py notices --generated /tmp/generated.json
    ```
 
-`check-dist` refuses a wheel or sdist without the three licence files, or a
-wheel whose notices still hold `NOT FOUND`.
+`check-dist` refuses a wheel or sdist without the three licence files, or
+whose notices still hold `NOT FOUND`.
+
+The published `core-v0.1.0` files predate this: their notices still hold
+`NOT FOUND` for the 26 crates (46 licence texts) and they carry no supplement.
+The next engine release (0.1.1 or later) is the first with complete notices.
 
 ## Release
 
@@ -132,7 +138,13 @@ Tools#205 and specification#296.
   Run **Actions → Release → Run workflow** with `tag = core-vX.Y.Z`. It
   downloads the GitHub Release's files, verifies them against `SHA256SUMS`,
   and uploads only what PyPI is missing, after the same `pypi` approval. It
-  never rebuilds.
+  never rebuilds. It runs `check-dist --recovery`: the release must still be
+  the exact eight files with `LICENSE` and the notices, but the
+  complete-notices rule (the supplement in every file, no `NOT FOUND` text)
+  applies only when the release's files carry the supplement. Releases cut
+  before Tools#237, such as `core-v0.1.0`, are checked against the rule they
+  were built under; a release with the supplement in some files but not all
+  is refused.
 - **The first upload was rejected by PyPI** (name taken, publisher mismatch):
   nothing else is changed. Do not upload under another name; record the error
   on Tools-Python#4 for a maintainer decision.

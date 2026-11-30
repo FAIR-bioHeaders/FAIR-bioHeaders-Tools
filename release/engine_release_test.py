@@ -66,23 +66,28 @@ def make_wheel(
             wheel.writestr(f"{info}/licenses/{licence}", text)
 
 
-def make_sdist(path, licences=er.LICENSE_FILES):
+def make_sdist(path, licences=er.LICENSE_FILES, notices=FILLED_NOTICES):
     top = path.name[: -len(".tar.gz")]
     with tarfile.open(path, "w:gz") as sdist:
         for member in [*licences, "pyproject.toml", "crates/x/LICENSE"]:
-            data = b"text\n"
+            data = (notices if member == er.NOTICES else "text\n").encode()
             info = tarfile.TarInfo(f"{top}/{member}")
             info.size = len(data)
             sdist.addfile(info, io.BytesIO(data))
 
 
-def make_dist(directory, version="0.1.0"):
+UNFILLED_NOTICES = FILLED_NOTICES + "  - license: X\n    text: NOT FOUND\n"
+#: The licence files of a release cut before Tools#237 (core-v0.1.0).
+LEGACY = dict(licences=("LICENSE", er.NOTICES), notices=UNFILLED_NOTICES)
+
+
+def make_dist(directory, version="0.1.0", **licences):
     directory.mkdir(exist_ok=True)
     for name in er.expected_files(version):
         if name.endswith(".whl"):
-            make_wheel(directory / name, version=version)
+            make_wheel(directory / name, version=version, **licences)
         else:
-            make_sdist(directory / name)
+            make_sdist(directory / name, **licences)
     return directory
 
 
@@ -216,9 +221,7 @@ def test_check_dist_refuses_wheel_without_licence_file(tmp_path, licence):
 
 def test_check_dist_refuses_wheel_notices_with_missing_texts(tmp_path):
     dist = make_dist(tmp_path / "dist")
-    make_wheel(
-        dist / WIN, notices=FILLED_NOTICES + "  - license: X\n    text: NOT FOUND\n"
-    )
+    make_wheel(dist / WIN, notices=UNFILLED_NOTICES)
     with pytest.raises(
         er.CheckError, match="win_amd64.whl: THIRD-PARTY-LICENSES.yaml has NOT FOUND"
     ):
@@ -234,6 +237,84 @@ def test_check_dist_refuses_sdist_without_licence_file(tmp_path, licence):
     )
     with pytest.raises(er.CheckError, match=f"tar.gz: no top-level {licence}"):
         er.check_dist(dist, "0.1.0")
+
+
+def test_check_dist_refuses_sdist_notices_with_missing_texts(tmp_path):
+    dist = make_dist(tmp_path / "dist")
+    make_sdist(dist / "fair_bioheaders_tools-0.1.0.tar.gz", notices=UNFILLED_NOTICES)
+    with pytest.raises(
+        er.CheckError, match="0.1.0.tar.gz: THIRD-PARTY-LICENSES.yaml has NOT FOUND"
+    ):
+        er.check_dist(dist, "0.1.0")
+
+
+def test_recovery_accepts_a_release_cut_before_the_supplement(tmp_path):
+    """Review finding on #238: pypi-recovery re-checks an existing tag's files,
+    and core-v0.1.0 has no supplement and NOT FOUND notices."""
+    dist = make_dist(tmp_path / "dist", **LEGACY)
+    assert len(er.check_dist(dist, "0.1.0", recovery=True)) == 8
+    with pytest.raises(er.CheckError, match="no .dist-info/licenses/THIRD-PARTY"):
+        er.check_dist(dist, "0.1.0")
+    assert er.main(["check-dist", str(dist), "--version", "0.1.0", "--recovery"]) == 0
+
+
+def test_recovery_still_requires_licence_and_notices(tmp_path):
+    dist = make_dist(tmp_path / "dist", **LEGACY)
+    make_wheel(dist / WIN, licences=("LICENSE",), notices=UNFILLED_NOTICES)
+    with pytest.raises(
+        er.CheckError,
+        match="win_amd64.whl: no .dist-info/licenses/THIRD-PARTY-LICENSES.yaml",
+    ):
+        er.check_dist(dist, "0.1.0", recovery=True)
+
+
+def test_recovery_keeps_the_complete_rule_for_releases_with_the_supplement(tmp_path):
+    dist = make_dist(tmp_path / "dist")
+    assert len(er.check_dist(dist, "0.1.0", recovery=True)) == 8
+    make_wheel(dist / WIN, **LEGACY)
+    with pytest.raises(er.CheckError) as error:
+        er.check_dist(dist, "0.1.0", recovery=True)
+    assert (
+        "win_amd64.whl: no .dist-info/licenses/THIRD-PARTY-LICENSES-SUPPLEMENT"
+        in str(error.value)
+    )
+    assert "win_amd64.whl: THIRD-PARTY-LICENSES.yaml has NOT FOUND" in str(error.value)
+
+
+def test_only_recovery_relaxes_the_licence_rule():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    lines = [line for line in workflow.splitlines() if "check-dist" in line]
+    assert len(lines) == 2
+    assert lines[0].endswith('--version "${GITHUB_REF_NAME#core-v}"')
+    assert lines[1].endswith('--version "${TAG#core-v}" --recovery')
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    text: NOT FOUND\n",
+        "  - text: 'NOT FOUND'\n",
+        '    text: "NOT FOUND"\n',
+        "    text:\n      NOT FOUND\n",
+        "    text: NOT FOUND\r\n",
+        '      "text": "NOT FOUND",\n',
+    ],
+)
+def test_not_found_pattern_matches_any_scalar_form(text):
+    assert er.NOT_FOUND_RE.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    text: |\n      NOT FOUND in a sentence\n",
+        "    text: NOT FOUNDS\n",
+        "    text: \"NOT FOUND'\n",
+        "    license: NOT FOUND\n",
+    ],
+)
+def test_not_found_pattern_ignores_real_texts(text):
+    assert not er.NOT_FOUND_RE.search(text)
 
 
 def bundle(*libs, root="fair-bioheaders-tools-python"):

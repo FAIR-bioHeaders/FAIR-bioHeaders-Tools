@@ -188,7 +188,7 @@ jobs:
           python3 release/engine_release.py sums "$RUNNER_TEMP/release-dist" --verify
           mkdir dist
           cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz dist/
-          python3 release/engine_release.py check-dist dist --version "${TAG#core-v}"
+          python3 release/engine_release.py check-dist dist --version "${TAG#core-v}" --recovery
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
           packages-dir: dist/

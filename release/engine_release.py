@@ -11,12 +11,14 @@ Commands:
       crates/CHANGELOG.md (written to --notes). Prints "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
-  check-dist DIR --version V
+  check-dist DIR --version V [--recovery]
       DIR holds exactly the seven release wheels and one sdist of
       fair-bioheaders-tools V, and nothing else; each wheel's METADATA names
       that distribution and version; every wheel and the sdist carry
       LICENSE, THIRD-PARTY-LICENSES.yaml and THIRD-PARTY-LICENSES-SUPPLEMENT.json,
-      and no wheel's notices hold a NOT FOUND licence text.
+      and no notices hold a NOT FOUND licence text. With --recovery (re-publishing
+      an existing tag), releases whose files lack the supplement (cut before
+      Tools#237, such as core-v0.1.0) need only LICENSE and the notices.
   notices --generated JSON [--supplement JSON] [--notices YAML]
       JSON is `cargo bundle-licenses --format json` output without --previous.
       Every crate licence it records as NOT FOUND has an entry (same name,
@@ -69,7 +71,12 @@ SUPPLEMENT = "THIRD-PARTY-LICENSES-SUPPLEMENT.json"
 LICENSE_FILES = ("LICENSE", NOTICES, SUPPLEMENT)
 #: cargo-bundle-licenses 5.0.0 writes this when a crate ships no licence text.
 NOT_FOUND = "NOT FOUND"
-NOT_FOUND_RE = re.compile(r"(?m)^\s+text: NOT FOUND\s*$")
+#: A licence text whose scalar value is NOT FOUND: plain or quoted, on the
+#: key's line or folded onto the next (YAML or JSON).
+NOT_FOUND_RE = re.compile(
+    r"""(?m)^[ \t]*(?:-[ \t]+)?(["']?)text\1[ \t]*:[ \t]*(?:\r?\n[ \t]+)?"""
+    r"""(["']?)NOT FOUND\2[ \t]*,?[ \t]*\r?$"""
+)
 
 
 class CheckError(Exception):
@@ -169,35 +176,43 @@ def wheel_metadata(path):
     return fields
 
 
-def wheel_licence_problems(path):
-    """Licence files missing from a wheel, or notices with NOT FOUND texts."""
-    problems = []
-    with zipfile.ZipFile(path) as wheel:
-        names = wheel.namelist()
-        for licence in LICENSE_FILES:
-            found = [n for n in names if n.endswith(f".dist-info/licenses/{licence}")]
-            if not found:
-                problems.append(f"{path.name}: no .dist-info/licenses/{licence}")
-            elif licence == NOTICES:
-                text = wheel.read(found[0]).decode("utf-8")
-                if NOT_FOUND_RE.search(text):
-                    problems.append(
-                        f"{path.name}: {NOTICES} has NOT FOUND licence texts"
-                    )
+def artifact_licences(path):
+    """(licence files present, notices text or None) of a wheel or sdist.
+
+    Wheels carry them in .dist-info/licenses/, the sdist at its top level.
+    """
+    present, notices = set(), None
+    if path.name.endswith(".whl"):
+        with zipfile.ZipFile(path) as wheel:
+            for name in wheel.namelist():
+                for licence in LICENSE_FILES:
+                    if name.endswith(f".dist-info/licenses/{licence}"):
+                        present.add(licence)
+                        if licence == NOTICES:
+                            notices = wheel.read(name).decode("utf-8")
+    else:
+        with tarfile.open(path) as sdist:
+            for member in sdist.getmembers():
+                parts = member.name.split("/")
+                if len(parts) == 2 and parts[1] in LICENSE_FILES and member.isfile():
+                    present.add(parts[1])
+                    if parts[1] == NOTICES:
+                        notices = sdist.extractfile(member).read().decode("utf-8")
+    return present, notices
+
+
+def licence_problems(name, present, notices, complete=True):
+    """Licence files missing from one artifact, or notices with NOT FOUND texts.
+
+    COMPLETE False is the rule for releases cut before Tools#237 (core-v0.1.0):
+    LICENSE and the notices only, which may hold NOT FOUND texts.
+    """
+    where = "no .dist-info/licenses/" if name.endswith(".whl") else "no top-level "
+    required = LICENSE_FILES if complete else (LICENSE_FILES[0], NOTICES)
+    problems = [f"{name}: {where}{f}" for f in required if f not in present]
+    if complete and notices is not None and NOT_FOUND_RE.search(notices):
+        problems.append(f"{name}: {NOTICES} has NOT FOUND licence texts")
     return problems
-
-
-def sdist_licence_problems(path):
-    """Licence files missing from the top level of an sdist."""
-    with tarfile.open(path) as sdist:
-        names = {
-            name.split("/", 1)[1] for name in sdist.getnames() if name.count("/") == 1
-        }
-    return [
-        f"{path.name}: no top-level {licence}"
-        for licence in LICENSE_FILES
-        if licence not in names
-    ]
 
 
 def refuse_tracked(directory):
@@ -225,7 +240,14 @@ def refuse_tracked(directory):
         )
 
 
-def check_dist(directory, version):
+def check_dist(directory, version, recovery=False):
+    """Check a release's distribution files.
+
+    RECOVERY (pypi-recovery on an existing tag) applies the complete-notices
+    rule (Tools#237: the supplement in every artifact, no NOT FOUND text) only
+    when the release's files carry the supplement; releases cut before it are
+    checked against the rule they were built under.
+    """
     directory = Path(directory)
     refuse_tracked(directory)
     present = sorted(p.name for p in directory.iterdir() if p.is_file())
@@ -237,16 +259,20 @@ def check_dist(directory, version):
         problems.append("unexpected files: " + ", ".join(extra))
     if missing:
         problems.append("missing files: " + ", ".join(missing))
-    for name in sorted(set(present) & set(expected)):
+    artifacts = sorted(set(present) & set(expected))
+    licences = {name: artifact_licences(directory / name) for name in artifacts}
+    complete = not recovery or any(
+        SUPPLEMENT in found for found, _ in licences.values()
+    )
+    for name in artifacts:
+        problems.extend(licence_problems(name, *licences[name], complete=complete))
         if not name.endswith(".whl"):
-            problems.extend(sdist_licence_problems(directory / name))
             continue
         fields = wheel_metadata(directory / name)
         if fields.get("Name") != DIST_NAME or fields.get("Version") != version:
             problems.append(
                 f"{name}: METADATA says {fields.get('Name')} {fields.get('Version')}"
             )
-        problems.extend(wheel_licence_problems(directory / name))
     if problems:
         raise CheckError("; ".join(problems))
     return expected
@@ -395,6 +421,7 @@ def main(argv=None):
     p = sub.add_parser("check-dist")
     p.add_argument("directory", type=Path)
     p.add_argument("--version", required=True)
+    p.add_argument("--recovery", action="store_true")
     p = sub.add_parser("sums")
     p.add_argument("directory", type=Path)
     p.add_argument("--verify", action="store_true")
@@ -412,7 +439,7 @@ def main(argv=None):
         elif args.command == "version":
             print(pep440(workspace_versions()[0]))
         elif args.command == "check-dist":
-            for name in check_dist(args.directory, args.version):
+            for name in check_dist(args.directory, args.version, args.recovery):
                 print(name)
         elif args.command == "sums":
             names = (
