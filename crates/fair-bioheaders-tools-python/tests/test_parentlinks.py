@@ -178,4 +178,4 @@ def test_limits_and_escaping(engine, files):
     for d in report.diagnostics:
         assert "\n" not in d.message and "\x1b" not in d.message
         assert "‮" not in d.message
-    assert any("evil\\x0a\\x1b[2J\\u{202e}.fa" in d.message for d in report.diagnostics)
+    assert any("evil\\x0a\\x1b[2J\\u202e.fa" in d.message for d in report.diagnostics)

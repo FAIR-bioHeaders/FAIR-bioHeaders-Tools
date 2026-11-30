@@ -506,10 +506,7 @@ fn results_outlive_the_builder_and_the_inputs() {
         );
         if parent == 0 {
             saw_parent = true;
-            assert!(
-                message.contains("evil\\x0a\\x1b[2J\\u{202e}.fa"),
-                "{message}"
-            );
+            assert!(message.contains("evil\\x0a\\x1b[2J\\u202e.fa"), "{message}");
         }
     }
     assert!(saw_parent);
