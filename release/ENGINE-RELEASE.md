@@ -1,0 +1,110 @@
+# Engine release runbook (`core-vX.Y.Z` → `fair-bioheaders-tools` on PyPI)
+
+This is the human procedure for releasing the Rust engine and its Python
+distribution, `fair-bioheaders-tools`, from this repository. Agents prepare
+release PRs; **a human merges, pushes the tag and approves the `pypi`
+environment.** Design: [specs/007](../specs/007-engine-wheels-release/spec.md),
+Tools#210, Tools-Python#2 and #4.
+
+The toolkit distributions `fair-bioheaders` and `fhr` are **not** released
+from here any more; they are released from FAIR-bioHeaders-Tools-Python.
+`release.yml` in this repository runs only for `core-v*` tags and refuses to
+upload any other distribution.
+
+## What one release produces
+
+- A GitHub Release `core-vX.Y.Z` in this repository with seven wheels, one
+  sdist, `SHA256SUMS` and a CycloneDX SBOM
+  (`fair-bioheaders-tools-X.Y.Z.cdx.json`); notes come from
+  [`crates/CHANGELOG.md`](../crates/CHANGELOG.md).
+- GitHub build-provenance and SBOM attestations for every file.
+- The wheels and sdist on PyPI as `fair-bioheaders-tools X.Y.Z`, with PEP 740
+  attestations from trusted publishing.
+
+Wheels: `manylinux_2_28` x86_64/aarch64, `musllinux_1_2` x86_64/aarch64,
+macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
+`cp39-abi3` (CPython 3.9+, not free-threaded).
+
+## Preconditions (check every time)
+
+1. The `pypi` environment requires approval from Adam or David
+   (Settings → Environments → `pypi`).
+2. Tag ruleset "Release tags: maintainers only" (id 28108285) is active and
+   covers `core-v*`.
+3. PyPI: for the **first** release, the pending publisher for
+   `fair-bioheaders-tools` exists (repository
+   `FAIR-bioHeaders/FAIR-bioHeaders-Tools`, workflow `release.yml`,
+   environment `pypi`). After the first upload it becomes the project's
+   trusted publisher.
+4. The release PR is merged to `main`: `[workspace.package] version` in
+   `Cargo.toml` is `X.Y.Z` (no `-dev`), `crates/CHANGELOG.md` has a
+   `## X.Y.Z` entry, and CI on that `main` commit is green, including
+   `Engine (Python)`.
+5. Locally, from a clean checkout of that commit:
+
+   ```bash
+   git fetch origin && git checkout --detach origin/main
+   python3 release/engine_release.py preflight --tag core-vX.Y.Z
+   ```
+
+   It must print `version=X.Y.Z`.
+
+## Release
+
+1. Push an annotated tag on the merged commit (admins only):
+
+   ```bash
+   git tag -a core-vX.Y.Z -m "FAIR-bioHeaders-Tools core X.Y.Z" origin/main
+   git push origin core-vX.Y.Z
+   ```
+
+2. Watch **Actions → Release**. `preflight`, `wheels` (every build, installed
+   suite and sdist job), `assemble` and `github-release` must all pass. Any
+   failure stops the run before anything is published; fix forward with a new
+   PR and a new patch version. Never move or delete a pushed tag.
+3. Check the new GitHub Release: eight distribution files, `SHA256SUMS` and the
+   SBOM are attached.
+4. The `pypi` job waits for approval. Review the run, then **Approve** the
+   `pypi` deployment.
+
+## Verify after upload
+
+```bash
+python3 -m venv /tmp/fht-check && . /tmp/fht-check/bin/activate
+pip download --no-deps --only-binary :all: -d /tmp/fht-dl fair-bioheaders-tools==X.Y.Z
+pip install --no-cache-dir fair-bioheaders-tools==X.Y.Z
+python -c "import fair_bioheaders_tools as f; print(f.__version__, f.ENGINE_VERSION, f.ABI_VERSION)"
+gh release download core-vX.Y.Z -R FAIR-bioHeaders/FAIR-bioHeaders-Tools -p SHA256SUMS -D /tmp/fht-dl
+(cd /tmp/fht-dl && sha256sum --ignore-missing -c SHA256SUMS)
+gh attestation verify /tmp/fht-dl/*.whl -R FAIR-bioHeaders/FAIR-bioHeaders-Tools
+```
+
+Also check on <https://pypi.org/project/fair-bioheaders-tools/X.Y.Z/#files>
+that all eight files are listed, each shows a provenance attestation, and the
+metadata (licence `MPL-2.0`, `Requires-Python >=3.9`, URLs) is correct. Record
+the run URL, file hashes and the clean-install output on Tools-Python#4,
+Tools#205 and specification#296.
+
+## Recovery
+
+- **The upload failed part-way, or the `pypi` job was rejected by mistake.**
+  Run **Actions → Release → Run workflow** with `tag = core-vX.Y.Z`. It
+  downloads the GitHub Release's files, verifies them against `SHA256SUMS`,
+  and uploads only what PyPI is missing, after the same `pypi` approval. It
+  never rebuilds.
+- **The first upload was rejected by PyPI** (name taken, publisher mismatch):
+  nothing else is changed. Do not upload under another name; record the error
+  on Tools-Python#4 for a maintainer decision.
+- **A released file is bad.** Yank the version on PyPI (with a reason) and
+  release a fixed `X.Y.(Z+1)`. Files are never deleted or replaced; the GitHub
+  Release stays as history.
+- **Users need to roll back.** Pin the previous version
+  (`fair-bioheaders-tools==<previous>`); the toolkit does not depend on the
+  engine yet, so toolkit users are unaffected.
+
+## After the first release
+
+- Move the Tools-Python engine pin (`.github/engine-pin.json`) to the
+  `core-vX.Y.Z` commit.
+- Downstream handoffs (separate work): Tools-Python toolkit extra
+  `fair-bioheaders[engine]` (#205 S3a), Bioconda, GHCR, Janeway.

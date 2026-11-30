@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `release.yml` is now the engine release workflow: `core-v*` tags build,
+  test, attest and publish `fair-bioheaders-tools` (GitHub Release, then PyPI
+  after `pypi` approval; release/ENGINE-RELEASE.md, specs/007). Its old jobs that
+  built and published `fair-bioheaders`/`fhr` on `v*` tags are removed: those
+  distributions are released from FAIR-bioHeaders-Tools-Python since 0.14.0.
+
 - NPP reports hash and scan a single private disk-backed capture, fail initial
   identity errors and observed source changes, classify genome references with
   the verifier's comparator, and retain completed layers on subprocess launch
