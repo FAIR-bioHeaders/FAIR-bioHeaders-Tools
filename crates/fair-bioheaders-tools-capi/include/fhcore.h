@@ -97,6 +97,10 @@
 
 #define FH_LIMIT_CONSUMER_EXACT_INTEGER_BITS 7
 
+#define FH_LIMIT_PARENT_LINK_PARENTS 8
+
+#define FH_LIMIT_PARENT_LINK_LABEL_BYTES 9
+
 /*
  Selection fields.
  */
@@ -161,6 +165,11 @@
 #define FH_DIAG_BYTE_LEN 4
 
 /*
+ The parent a parent-link diagnostic is about (ABI 0.2; -1 = absent).
+ */
+#define FH_DIAG_PARENT_INDEX 5
+
+/*
  Value kinds.
  */
 #define FH_VALUE_NULL 0
@@ -207,6 +216,65 @@
 #define FH_STRIP_WRITTEN_BYTES 3
 
 /*
+ Parent-link aggregate status (ABI 0.2).
+ */
+#define FH_PL_PASS 0
+
+#define FH_PL_FAIL 1
+
+#define FH_PL_NOT_RUN 2
+
+/*
+ Claim verdicts (ABI 0.2).
+ */
+#define FH_CLAIM_CHECKED_PASS 0
+
+#define FH_CLAIM_CHECKED_FAIL 1
+
+#define FH_CLAIM_NOT_CHECKED 2
+
+/*
+ Not-checked reasons (ABI 0.2; -1 = not applicable).
+ */
+#define FH_NC_NO_SUPPLIED_PARENT_OF_TYPE 0
+
+#define FH_NC_NO_READABLE_PARENT_OF_TYPE 1
+
+#define FH_NC_INCOMPLETE_CLAIM 2
+
+/*
+ Parent dispositions (ABI 0.2).
+ */
+#define FH_PARENT_RECORDED_MATCH 0
+
+#define FH_PARENT_NOT_RECORDED 1
+
+#define FH_PARENT_UNCHECKED 2
+
+#define FH_PARENT_COMPARED_NO_MATCH 3
+
+/*
+ Claim text fields (ABI 0.2).
+ */
+#define FH_CLAIM_HEADER_TYPE 0
+
+#define FH_CLAIM_CHECKSUM 1
+
+#define FH_CLAIM_RELATIONSHIP 2
+
+/*
+ Unchecked-parent text fields (ABI 0.2).
+ */
+#define FH_PARENT_CODE 0
+
+#define FH_PARENT_MESSAGE 1
+
+/*
+ Parent-link flags (ABI 0.2).
+ */
+#define FH_PL_REQUIRE_ALL 1
+
+/*
  A built engine.
  */
 typedef struct fh_engine fh_engine;
@@ -220,6 +288,19 @@ typedef struct fh_error fh_error;
  Engine options under construction.
  */
 typedef struct fh_options fh_options;
+
+/*
+ Parents under construction for one `fh_engine_verify_parent_links`
+ call (ABI 0.2). Labels are copied; data stays borrowed from the caller
+ until that call returns.
+ */
+typedef struct fh_parent_set fh_parent_set;
+
+/*
+ A parent-link result (ABI 0.2). It owns copies of everything it exposes,
+ including the target's and each parent's `fh_result`.
+ */
+typedef struct fh_parentlinks fh_parentlinks;
 
 /*
  A result.
@@ -408,9 +489,12 @@ size_t fh_result_diagnostic_count(const fh_result *r);
 fh_rc fh_diag_text(const fh_result *r, size_t i, int32_t field, const uint8_t **p, size_t *n);
 
 /*
- Diagnostic integer fields (0 severity, 1 layer, 2 line, 3 byte offset, 4 byte length; -1 absent).
+ Diagnostic integer fields (0 severity, 1 layer, 2 line, 3 byte offset, 4 byte length, 5 parent index; -1 absent).
  */
-fh_rc fh_diag_int(const fh_result *r, size_t i, int32_t field, int64_t *v);
+fh_rc fh_diag_int(const fh_result *r,
+                  size_t i,
+                  int32_t field,
+                  int64_t *v);
 
 /*
  Derived JSON view (logging and differentials only).
@@ -418,7 +502,7 @@ fh_rc fh_diag_int(const fh_result *r, size_t i, int32_t field, int64_t *v);
 fh_rc fh_result_json(const fh_result *r, const uint8_t **p, size_t *n);
 
 /*
- Release a result (NULL is a no-op).
+ Release a result (NULL is a no-op; so is a result borrowed from an `fh_parentlinks`).
  */
 void fh_result_free(fh_result *r);
 
@@ -571,6 +655,164 @@ fh_rc fh_strip_diag_int(const fh_strip *r,
  Release a strip result (NULL is a no-op).
  */
 void fh_strip_free(fh_strip *r);
+
+/*
+ New, empty parent set.
+ */
+fh_rc fh_parent_set_new(fh_parent_set **out);
+
+/*
+ Add a parent. `label` (UTF-8, copied) is display text; the parent's
+ identity is its 0-based index (written to `index_out` when not NULL).
+ `data` is BORROWED until `fh_engine_verify_parent_links` returns. The
+ label-length and parent-count limits are the engine's and are checked by
+ that call; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
+ */
+fh_rc fh_parent_set_add(fh_parent_set *s,
+                        const uint8_t *label,
+                        size_t label_n,
+                        int32_t c,
+                        const uint8_t *data,
+                        size_t n,
+                        size_t *index_out);
+
+/*
+ Release a parent set (NULL is a no-op). Results never borrow from it.
+ */
+void fh_parent_set_free(fh_parent_set *s);
+
+/*
+ Verify the target's `derivedFrom` claims against the parents (rule C3,
+ ABI 0.2). `parents` may be NULL for no parents. `flags` is 0 or
+ FH_PL_REQUIRE_ALL. More parents than FH_LIMIT_PARENT_LINK_PARENTS or a
+ label over FH_LIMIT_PARENT_LINK_LABEL_BYTES is FH_E_INVALID_ARGUMENT and
+ no result. The result owns everything it exposes: the set and every
+ input buffer may be released as soon as this returns.
+ */
+fh_rc fh_engine_verify_parent_links(const fh_engine *e,
+                                    int32_t target_c,
+                                    const uint8_t *target,
+                                    size_t target_n,
+                                    const fh_parent_set *parents,
+                                    uint32_t flags,
+                                    fh_parentlinks **out,
+                                    fh_error **err);
+
+/*
+ The aggregate status (0 pass, 1 fail, 2 not run; -1 bad handle).
+ */
+int32_t fh_parentlinks_status(const fh_parentlinks *r);
+
+/*
+ The target's own read result (borrowed; do not free).
+ */
+fh_rc fh_parentlinks_target(const fh_parentlinks *r, const fh_result **target);
+
+/*
+ Number of claims (0 for an invalid handle).
+ */
+size_t fh_parentlinks_claim_count(const fh_parentlinks *r);
+
+/*
+ One claim: verdict, not-checked reason (-1 unless FH_CLAIM_NOT_CHECKED)
+ and position in `derivedFrom`. Each output may be NULL.
+ */
+fh_rc fh_parentlinks_claim(const fh_parentlinks *r,
+                           size_t i,
+                           int32_t *verdict,
+                           int32_t *not_checked_reason,
+                           size_t *derived_from_index);
+
+/*
+ A claim's text (0 header type, 1 checksum, 2 relationship); FH_E_RANGE if absent.
+ */
+fh_rc fh_parentlinks_claim_text(const fh_parentlinks *r,
+                                size_t i,
+                                int32_t field,
+                                const uint8_t **p,
+                                size_t *n);
+
+/*
+ Number of parent indices a claim names (matched, compared or unreadable).
+ */
+fh_rc fh_parentlinks_claim_parent_count(const fh_parentlinks *r, size_t i, size_t *n);
+
+/*
+ The j-th parent index a claim names (0-based, call order).
+ */
+fh_rc fh_parentlinks_claim_parent_at(const fh_parentlinks *r,
+                                     size_t i,
+                                     size_t j,
+                                     size_t *parent_index);
+
+/*
+ Number of parents (0 for an invalid handle).
+ */
+size_t fh_parentlinks_parent_count(const fh_parentlinks *r);
+
+/*
+ A parent's disposition (0 recorded match, 1 not recorded, 2 unchecked, 3 compared no match).
+ */
+fh_rc fh_parentlinks_parent(const fh_parentlinks *r, size_t j, int32_t *disposition);
+
+/*
+ A parent's label, verbatim (borrowed).
+ */
+fh_rc fh_parentlinks_parent_label(const fh_parentlinks *r, size_t j, const uint8_t **p, size_t *n);
+
+/*
+ An unchecked parent's first-error code (0) or message (1); FH_E_RANGE for other dispositions.
+ */
+fh_rc fh_parentlinks_parent_unchecked(const fh_parentlinks *r,
+                                      size_t j,
+                                      int32_t field,
+                                      const uint8_t **p,
+                                      size_t *n);
+
+/*
+ A parent's own read result (borrowed; do not free). Parent validity is
+ separate from the C3 status, which never folds it in.
+ */
+fh_rc fh_parentlinks_parent_result(const fh_parentlinks *r, size_t j, const fh_result **res);
+
+/*
+ Number of parent-link diagnostics (0 for an invalid handle).
+ */
+size_t fh_parentlinks_diagnostic_count(const fh_parentlinks *r);
+
+/*
+ A parent-link diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER); FH_E_RANGE if absent.
+ */
+fh_rc fh_parentlinks_diag_text(const fh_parentlinks *r,
+                               size_t i,
+                               int32_t field,
+                               const uint8_t **p,
+                               size_t *n);
+
+/*
+ A parent-link diagnostic's integer fields (FH_DIAG_SEVERITY..FH_DIAG_PARENT_INDEX; -1 absent).
+ */
+fh_rc fh_parentlinks_diag_int(const fh_parentlinks *r, size_t i, int32_t field, int64_t *v);
+
+/*
+ Number of identity notices (0 for an invalid handle).
+ */
+size_t fh_parentlinks_notice_count(const fh_parentlinks *r);
+
+/*
+ One identity notice (borrowed).
+ */
+fh_rc fh_parentlinks_notice_at(const fh_parentlinks *r, size_t i, const uint8_t **p, size_t *n);
+
+/*
+ Derived JSON view (logging and differentials only).
+ */
+fh_rc fh_parentlinks_json(const fh_parentlinks *r, const uint8_t **p, size_t *n);
+
+/*
+ Release a parent-link result and the results it owns (NULL is a no-op).
+ */
+void fh_parentlinks_free(fh_parentlinks *r);
 
 /*
  An error's return code (-1 for NULL).

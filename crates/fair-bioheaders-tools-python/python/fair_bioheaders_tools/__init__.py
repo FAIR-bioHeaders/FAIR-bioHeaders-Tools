@@ -7,7 +7,8 @@ One implementation of header framing, exact SHA-512/256 checksum coverage,
 portable YAML/JSON metadata with exact numbers, strict gzip/BGZF input,
 record-aware schema selection (V1-V7), JSON Schema 2020-12 validation and
 family predicates for FASTA, GFA, FHP-FASTA and FHGFF3 files and YAML/JSON
-metadata files, and framing-only header removal (:meth:`Engine.strip`).
+metadata files, framing-only header removal (:meth:`Engine.strip`) and
+``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`).
 JSON-LD, microdata and model checks are outside this engine and are reported
 as not run.
 
@@ -20,7 +21,7 @@ import os
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from . import _native
 
@@ -35,6 +36,9 @@ __all__ = [
     "IncompatibleEngineError",
     "InternalError",
     "LayerResult",
+    "ParentClaim",
+    "ParentLinkReport",
+    "ParentRow",
     "ProfileError",
     "Report",
     "Selection",
@@ -208,6 +212,77 @@ class StripResult:
         )
 
 
+@dataclass(frozen=True)
+class ParentClaim:
+    """One ``derivedFrom`` claim. ``parents`` are 0-based indices into the
+    ``parents`` sequence passed in: the matching parents (``checked-pass``),
+    the compared ones (``checked-fail``) or the unreadable ones
+    (``not-checked`` with ``reason == "no-readable-parent-of-type"``)."""
+
+    index: int
+    header_type: str
+    checksum: str
+    relationship: Optional[str]
+    verdict: str
+    reason: Optional[str]
+    parents: Tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ParentRow:
+    """One supplied parent, in call order. ``disposition`` is
+    ``recorded-match``, ``not-recorded``, ``unchecked`` (``code`` and
+    ``message`` say why) or ``compared-no-match``. ``report`` is the parent's
+    own verify report, which never changes the link ``status``."""
+
+    label: str
+    disposition: str
+    code: Optional[str]
+    message: Optional[str]
+    report: Report
+
+
+@dataclass(frozen=True)
+class ParentLinkReport:
+    """The result of :meth:`Engine.verify_parent_links`. ``status`` is
+    ``pass``, ``fail`` or ``not-run``; ``not-run`` never means verified.
+    A match confirms file identity only (``notices``)."""
+
+    status: str
+    require_all: bool
+    claims: Tuple[ParentClaim, ...]
+    parents: Tuple[ParentRow, ...]
+    target: Report
+    diagnostics: Tuple[Diagnostic, ...]
+    diagnostic_parents: Tuple[Optional[int], ...]
+    notices: Tuple[str, ...]
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "ParentLinkReport":
+        diagnostics = []
+        diagnostic_parents = []
+        for d in raw["diagnostics"]:
+            d = dict(d)
+            diagnostic_parents.append(d.pop("parent"))
+            diagnostics.append(Diagnostic(**d))
+        return cls(
+            status=raw["status"],
+            require_all=raw["require_all"],
+            claims=tuple(
+                ParentClaim(**{**c, "parents": tuple(c["parents"])})
+                for c in raw["claims"]
+            ),
+            parents=tuple(
+                ParentRow(**{**p, "report": Report._from_native(p["report"])})
+                for p in raw["parents"]
+            ),
+            target=Report._from_native(raw["target"]),
+            diagnostics=tuple(diagnostics),
+            diagnostic_parents=tuple(diagnostic_parents),
+            notices=tuple(raw["notices"]),
+        )
+
+
 class Stream:
     """A push stream: ``feed`` chunks, then ``finish``. ``cancel`` is safe from
     another thread. Use as a context manager to release it exactly once."""
@@ -343,6 +418,45 @@ class Engine:
                 self._native.strip_stream(container, source, output)
             )
         raise TypeError("source must be bytes, a path or a binary file object")
+
+    def verify_parent_links(
+        self,
+        target,
+        parents: Sequence[tuple] = (),
+        *,
+        require_all: bool = False,
+        target_container: str = "auto",
+    ) -> ParentLinkReport:
+        """Check ``target``'s ``derivedFrom`` claims against candidate parent
+        files (rule C3) by recomputing each parent's checksum from its bytes.
+
+        ``target`` and each parent's data are bytes-like. ``parents`` holds
+        ``(label, data)`` or ``(label, data, container)`` tuples; the label is
+        display text (at most 4096 UTF-8 bytes by default; labels need not be
+        unique) and the parent's identity in every verdict is its index.
+        ``require_all=True`` turns unchecked claims into a failure. More than
+        4096 parents, or a longer label, raises :class:`ValueError`
+        (``raise_limits`` ``parent_link_parents`` and
+        ``parent_link_label_bytes`` lift them).
+        """
+        normalized = []
+        for item in parents:
+            if not isinstance(item, tuple) or len(item) not in (2, 3):
+                raise TypeError(
+                    "each parent is a (label, data) or (label, data, container) tuple"
+                )
+            label, data = item[0], item[1]
+            container = item[2] if len(item) == 3 else "auto"
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError("parent data must be bytes-like")
+            normalized.append((label, data, container))
+        if not isinstance(target, (bytes, bytearray, memoryview)):
+            raise TypeError("target must be bytes-like")
+        return ParentLinkReport._from_native(
+            self._native.verify_parent_links(
+                target, normalized, require_all, target_container
+            )
+        )
 
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):

@@ -8,8 +8,9 @@
 //! reaches Python. Engine work runs with the interpreter detached.
 
 use fair_bioheaders_tools::{
-    Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LimitKind, NumberKind,
-    Operation, Report, StripError, StripSummary, Value, Verifier,
+    ClaimVerdict, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LimitKind,
+    NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions,
+    ParentLinkReport, Report, StripError, StripSummary, Value, Verifier,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -285,6 +286,74 @@ impl std::io::Write for PyWriter<'_, '_> {
     }
 }
 
+fn parentlinks_to_py<'py>(
+    py: Python<'py>,
+    report: &ParentLinkReport,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", report.status.as_str())?;
+    out.set_item("require_all", report.require_all)?;
+    let claims = PyList::empty(py);
+    for claim in &report.claims {
+        let item = PyDict::new(py);
+        item.set_item("index", claim.index)?;
+        item.set_item("header_type", &claim.header_type)?;
+        item.set_item("checksum", &claim.checksum)?;
+        item.set_item("relationship", claim.relationship.as_deref())?;
+        let (verdict, reason, parents): (&str, Option<&str>, &[usize]) = match &claim.verdict {
+            ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
+            ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared),
+            ClaimVerdict::NotChecked { reason } => match reason {
+                NotCheckedReason::NoSuppliedParentOfType { .. } => {
+                    ("not-checked", Some("no-supplied-parent-of-type"), &[])
+                }
+                NotCheckedReason::NoReadableParentOfType { unreadable, .. } => (
+                    "not-checked",
+                    Some("no-readable-parent-of-type"),
+                    unreadable,
+                ),
+                NotCheckedReason::IncompleteClaim => ("not-checked", Some("incomplete-claim"), &[]),
+            },
+        };
+        item.set_item("verdict", verdict)?;
+        item.set_item("reason", reason)?;
+        item.set_item("parents", parents.to_vec())?;
+        claims.append(item)?;
+    }
+    out.set_item("claims", claims)?;
+    let parents = PyList::empty(py);
+    for row in &report.parents {
+        let item = PyDict::new(py);
+        item.set_item("label", &row.label)?;
+        item.set_item("disposition", row.disposition.as_str())?;
+        let (code, message) = match &row.disposition {
+            ParentDisposition::Unchecked { code, message } => {
+                (Some(code.as_str()), Some(message.as_str()))
+            }
+            _ => (None, None),
+        };
+        item.set_item("code", code)?;
+        item.set_item("message", message)?;
+        item.set_item("report", report_to_py(py, &row.report, exact_decimals)?)?;
+        parents.append(item)?;
+    }
+    out.set_item("parents", parents)?;
+    out.set_item(
+        "target",
+        report_to_py(py, &report.target_report, exact_decimals)?,
+    )?;
+    let diagnostics = PyList::empty(py);
+    for (d, parent) in report.diagnostics.iter().zip(&report.diagnostic_parents) {
+        let item = diagnostic_to_py(py, d)?;
+        item.set_item("parent", *parent)?;
+        diagnostics.append(item)?;
+    }
+    out.set_item("diagnostics", diagnostics)?;
+    out.set_item("notices", report.notices.clone())?;
+    Ok(out)
+}
+
 fn report_to_py<'py>(
     py: Python<'py>,
     report: &Report,
@@ -524,6 +593,70 @@ impl NativeEngine {
             return Err(e);
         }
         strip_to_py(py, result)
+    }
+
+    /// Verify `derivedFrom` parent links (C3). `parents` holds
+    /// `(label, data, container)` tuples; `bytes` data is borrowed without a
+    /// copy, other buffers are copied once. Engine work runs detached.
+    #[pyo3(signature = (target, parents, require_all = false, target_container = "auto"))]
+    fn verify_parent_links<'py>(
+        &self,
+        py: Python<'py>,
+        target: &Bound<'py, PyAny>,
+        parents: Vec<(String, Bound<'py, PyAny>, String)>,
+        require_all: bool,
+        target_container: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = ParentLinkOptions {
+            require_all,
+            target_container: container(target_container)?,
+        };
+        // Owned copies for non-`bytes` buffers, kept alive across the call.
+        let mut owned: Vec<Option<Vec<u8>>> = Vec::with_capacity(parents.len() + 1);
+        let mut kept: Vec<Option<Bound<'py, PyBytes>>> = Vec::with_capacity(parents.len() + 1);
+        let mut containers = Vec::with_capacity(parents.len());
+        for item in std::iter::once(target).chain(parents.iter().map(|(_, d, _)| d)) {
+            match item.cast::<PyBytes>() {
+                Ok(b) => {
+                    kept.push(Some(b.clone()));
+                    owned.push(None);
+                }
+                Err(_) => {
+                    kept.push(None);
+                    owned.push(Some(item.extract::<Vec<u8>>()?));
+                }
+            }
+        }
+        for (_, _, c) in &parents {
+            containers.push(container(c)?);
+        }
+        let slices: Vec<&[u8]> = kept
+            .iter()
+            .zip(&owned)
+            .map(|(k, o)| match (k, o) {
+                (Some(b), _) => b.as_bytes(),
+                (None, Some(v)) => v.as_slice(),
+                (None, None) => &[],
+            })
+            .collect();
+        let inputs: Vec<ParentInput<'_>> = parents
+            .iter()
+            .zip(&containers)
+            .zip(&slices[1..])
+            .map(|(((label, _, _), c), bytes)| ParentInput {
+                label,
+                container: *c,
+                bytes,
+            })
+            .collect();
+        let target_bytes = slices[0];
+        let report = py
+            .detach(|| {
+                self.engine
+                    .verify_parent_links(target_bytes, &inputs, &opts)
+            })
+            .map_err(to_py_err)?;
+        parentlinks_to_py(py, &report, self.exact_decimals)
     }
 
     /// A push stream.

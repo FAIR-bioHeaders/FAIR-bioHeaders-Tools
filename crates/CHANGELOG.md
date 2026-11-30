@@ -33,6 +33,22 @@ are released together from `core-vX.Y.Z` tags; see
   is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata
   container is `FH_E_INVALID_ARGUMENT`. Every 0.1 symbol is unchanged, but
   `fh_abi_minor()` is now 2, and development ABIs match exactly.
+- **C ABI 0.2: the parent-link export** (Tools#214, W1 slice C), in the
+  ratified shape (comment 7263775462). The `fh_parent_set` builder copies
+  labels and borrows data until the call returns.
+  `fh_engine_verify_parent_links` and the `fh_parentlinks_*` accessors give
+  claims with parent indices, parent rows with labels, dispositions, the
+  unchecked reason (`fh_parentlinks_parent_unchecked`, an addition to the
+  ratified list) and each parent's own `fh_result`. They also give
+  diagnostics with `FH_DIAG_PARENT_INDEX`, notices and a JSON view.
+  `FH_LIMIT_PARENT_LINK_PARENTS` and `FH_LIMIT_PARENT_LINK_LABEL_BYTES` are
+  limit kinds 8 and 9. `fh_diag_int` accepts `FH_DIAG_PARENT_INDEX` (-1 on
+  ordinary results). `fh_result_free` is a no-op on results borrowed from an
+  `fh_parentlinks`.
+- **Python: `Engine.verify_parent_links(target, parents, *, require_all,
+  target_container)`** returns a `ParentLinkReport` (`ParentClaim`,
+  `ParentRow`). `bytes` data is borrowed without a copy, and the call runs
+  detached.
 - **Python: `Engine.strip(source, *, container="auto", output=None)`**
   returns a `StripResult`. Bytes-like input is all-or-nothing; paths and
   binary file objects stream to an output path or a writable binary file

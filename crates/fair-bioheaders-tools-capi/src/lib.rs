@@ -22,9 +22,10 @@
 #![allow(clippy::missing_safety_doc)]
 
 use fair_bioheaders_tools::{
-    Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LayerStatus, LimitKind,
-    Number, NumberKind, Operation, Outcome, Report, Severity, StripError, StripSummary, Value,
-    Verifier,
+    ClaimVerdict, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LayerStatus,
+    LimitKind, NotCheckedReason, Number, NumberKind, Operation, Outcome, ParentDisposition,
+    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, Report, Severity,
+    StripError, StripSummary, Value, Verifier,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -83,6 +84,8 @@ pub const FH_LIMIT_METADATA_BYTES: i32 = 4;
 pub const FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES: i32 = 5;
 pub const FH_LIMIT_SCALAR_BYTES: i32 = 6;
 pub const FH_LIMIT_CONSUMER_EXACT_INTEGER_BITS: i32 = 7;
+pub const FH_LIMIT_PARENT_LINK_PARENTS: i32 = 8;
+pub const FH_LIMIT_PARENT_LINK_LABEL_BYTES: i32 = 9;
 /// Selection fields.
 pub const FH_SEL_HEADER_TYPE: i32 = 0;
 pub const FH_SEL_RELEASE: i32 = 1;
@@ -112,6 +115,8 @@ pub const FH_DIAG_LAYER: i32 = 1;
 pub const FH_DIAG_LINE: i32 = 2;
 pub const FH_DIAG_BYTE_OFFSET: i32 = 3;
 pub const FH_DIAG_BYTE_LEN: i32 = 4;
+/// The parent a parent-link diagnostic is about (ABI 0.2; -1 = absent).
+pub const FH_DIAG_PARENT_INDEX: i32 = 5;
 /// Value kinds.
 pub const FH_VALUE_NULL: i32 = 0;
 pub const FH_VALUE_BOOL: i32 = 1;
@@ -133,6 +138,32 @@ pub const FH_STRIP_HEADER_LINES: i32 = 0;
 pub const FH_STRIP_HEADER_BYTES: i32 = 1;
 pub const FH_STRIP_PAYLOAD_BYTES: i32 = 2;
 pub const FH_STRIP_WRITTEN_BYTES: i32 = 3;
+/// Parent-link aggregate status (ABI 0.2).
+pub const FH_PL_PASS: i32 = 0;
+pub const FH_PL_FAIL: i32 = 1;
+pub const FH_PL_NOT_RUN: i32 = 2;
+/// Claim verdicts (ABI 0.2).
+pub const FH_CLAIM_CHECKED_PASS: i32 = 0;
+pub const FH_CLAIM_CHECKED_FAIL: i32 = 1;
+pub const FH_CLAIM_NOT_CHECKED: i32 = 2;
+/// Not-checked reasons (ABI 0.2; -1 = not applicable).
+pub const FH_NC_NO_SUPPLIED_PARENT_OF_TYPE: i32 = 0;
+pub const FH_NC_NO_READABLE_PARENT_OF_TYPE: i32 = 1;
+pub const FH_NC_INCOMPLETE_CLAIM: i32 = 2;
+/// Parent dispositions (ABI 0.2).
+pub const FH_PARENT_RECORDED_MATCH: i32 = 0;
+pub const FH_PARENT_NOT_RECORDED: i32 = 1;
+pub const FH_PARENT_UNCHECKED: i32 = 2;
+pub const FH_PARENT_COMPARED_NO_MATCH: i32 = 3;
+/// Claim text fields (ABI 0.2).
+pub const FH_CLAIM_HEADER_TYPE: i32 = 0;
+pub const FH_CLAIM_CHECKSUM: i32 = 1;
+pub const FH_CLAIM_RELATIONSHIP: i32 = 2;
+/// Unchecked-parent text fields (ABI 0.2).
+pub const FH_PARENT_CODE: i32 = 0;
+pub const FH_PARENT_MESSAGE: i32 = 1;
+/// Parent-link flags (ABI 0.2).
+pub const FH_PL_REQUIRE_ALL: u32 = 1;
 
 const TAG_OPTIONS: u64 = 0x6668_6f70_7469_6f6e;
 const TAG_ENGINE: u64 = 0x6668_656e_6769_6e65;
@@ -140,6 +171,8 @@ const TAG_STREAM: u64 = 0x6668_7374_7265_616d;
 const TAG_RESULT: u64 = 0x6668_7265_7375_6c74;
 const TAG_ERROR: u64 = 0x6668_6572_726f_7221;
 const TAG_STRIP: u64 = 0x6668_7374_7269_7021;
+const TAG_PARENT_SET: u64 = 0x6668_7061_7273_6574;
+const TAG_PARENT_LINKS: u64 = 0x6668_706c_696e_6b73;
 const TAG_DEAD: u64 = 0xdead_dead_dead_dead;
 
 /// Owned bytes with a trailing NUL that is not part of the length.
@@ -213,6 +246,7 @@ struct Diag {
     line: i64,
     offset: i64,
     len: i64,
+    parent: i64,
 }
 
 /// A result.
@@ -226,6 +260,9 @@ pub struct fh_result {
     diagnostics: Vec<Diag>,
     metadata: Option<Box<fh_value>>,
     json: OnceLock<Bytes>,
+    /// False for results owned by an `fh_parentlinks` (released with it;
+    /// `fh_result_free` on them is a no-op).
+    owned: bool,
 }
 
 /// An owned error.
@@ -689,6 +726,7 @@ fn project_diag(d: &Diagnostic) -> Diag {
         line: opt(d.location.header_line),
         offset: opt(d.location.byte_offset),
         len: opt(d.location.byte_len),
+        parent: -1,
     }
 }
 
@@ -710,6 +748,7 @@ impl Diag {
             2 => Ok(self.line),
             3 => Ok(self.offset),
             4 => Ok(self.len),
+            5 => Ok(self.parent),
             _ => Err(FH_E_INVALID_ARGUMENT),
         }
     }
@@ -794,6 +833,7 @@ fn project(report: Report) -> fh_result {
         diagnostics,
         metadata,
         json: OnceLock::new(),
+        owned: true,
     }
 }
 
@@ -1049,7 +1089,7 @@ pub unsafe extern "C" fn fh_diag_text(
     })
 }
 
-/// Diagnostic integer fields (0 severity, 1 layer, 2 line, 3 byte offset, 4 byte length; -1 absent).
+/// Diagnostic integer fields (0 severity, 1 layer, 2 line, 3 byte offset, 4 byte length, 5 parent index; -1 absent).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_diag_int(
     r: *const fh_result,
@@ -1103,11 +1143,11 @@ pub unsafe extern "C" fn fh_result_json(
     })
 }
 
-/// Release a result (NULL is a no-op).
+/// Release a result (NULL is a no-op; so is a result borrowed from an `fh_parentlinks`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_result_free(r: *mut fh_result) {
     let _ = plain(|| {
-        if !r.is_null() && unsafe { (*r).tag } == TAG_RESULT {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_RESULT && unsafe { (*r).owned } {
             unsafe { (*r).tag = TAG_DEAD };
             drop(unsafe { Box::from_raw(r) });
         }
@@ -1726,6 +1766,738 @@ pub unsafe extern "C" fn fh_strip_free(r: *mut fh_strip) {
         if !r.is_null() && unsafe { (*r).tag } == TAG_STRIP {
             unsafe { (*r).tag = TAG_DEAD };
             drop(unsafe { Box::from_raw(r) });
+        }
+        FH_OK
+    });
+}
+
+// ---------------------------------------------------------------- parent links (ABI 0.2)
+
+/// One parent added to a set: the label is copied, the data borrowed.
+struct ParentSlot {
+    label: String,
+    container: Container,
+    data: *const u8,
+    len: usize,
+}
+
+/// Parents under construction for one `fh_engine_verify_parent_links`
+/// call (ABI 0.2). Labels are copied; data stays borrowed from the caller
+/// until that call returns.
+pub struct fh_parent_set {
+    tag: u64,
+    parents: Vec<ParentSlot>,
+}
+
+/// One claim, projected.
+struct PlClaim {
+    verdict: i32,
+    reason: i32,
+    index: usize,
+    texts: [Option<Bytes>; 3],
+    parents: Vec<usize>,
+}
+
+/// One parent row, projected.
+struct PlParent {
+    disposition: i32,
+    label: Bytes,
+    unchecked: Option<[Bytes; 2]>,
+    result: Box<fh_result>,
+}
+
+/// A parent-link result (ABI 0.2). It owns copies of everything it exposes,
+/// including the target's and each parent's `fh_result`.
+pub struct fh_parentlinks {
+    tag: u64,
+    status: i32,
+    target: Box<fh_result>,
+    claims: Vec<PlClaim>,
+    parents: Vec<PlParent>,
+    diagnostics: Vec<Diag>,
+    notices: Vec<Bytes>,
+    json: Bytes,
+}
+
+/// New, empty parent set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parent_set_new(out: *mut *mut fh_parent_set) -> fh_rc {
+    plain(|| {
+        if out.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        unsafe {
+            *out = Box::into_raw(Box::new(fh_parent_set {
+                tag: TAG_PARENT_SET,
+                parents: Vec::new(),
+            }))
+        };
+        FH_OK
+    })
+}
+
+/// Add a parent. `label` (UTF-8, copied) is display text; the parent's
+/// identity is its 0-based index (written to `index_out` when not NULL).
+/// `data` is BORROWED until `fh_engine_verify_parent_links` returns. The
+/// label-length and parent-count limits are the engine's and are checked by
+/// that call; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parent_set_add(
+    s: *mut fh_parent_set,
+    label: *const u8,
+    label_n: usize,
+    c: i32,
+    data: *const u8,
+    n: usize,
+    index_out: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let set = match unsafe { handle_mut(s, TAG_PARENT_SET, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(label) = (unsafe { bytes_in(label, label_n) }) else {
+            return FH_E_NULL_ARG;
+        };
+        let Ok(label) = std::str::from_utf8(label) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        let Some(container) = container(c) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        if n > 0 && data.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        if !index_out.is_null() {
+            unsafe { *index_out = set.parents.len() };
+        }
+        set.parents.push(ParentSlot {
+            label: label.to_owned(),
+            container,
+            data,
+            len: n,
+        });
+        FH_OK
+    })
+}
+
+/// Release a parent set (NULL is a no-op). Results never borrow from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parent_set_free(s: *mut fh_parent_set) {
+    let _ = plain(|| {
+        if !s.is_null() && unsafe { (*s).tag } == TAG_PARENT_SET {
+            unsafe { (*s).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(s) });
+        }
+        FH_OK
+    });
+}
+
+fn borrowed(mut result: fh_result) -> Box<fh_result> {
+    result.owned = false;
+    Box::new(result)
+}
+
+fn verdict_codes(verdict: &ClaimVerdict) -> (i32, i32, Vec<usize>) {
+    match verdict {
+        ClaimVerdict::CheckedPass { parents } => (FH_CLAIM_CHECKED_PASS, -1, parents.clone()),
+        ClaimVerdict::CheckedFail { compared } => (FH_CLAIM_CHECKED_FAIL, -1, compared.clone()),
+        ClaimVerdict::NotChecked { reason } => match reason {
+            NotCheckedReason::NoSuppliedParentOfType { .. } => (
+                FH_CLAIM_NOT_CHECKED,
+                FH_NC_NO_SUPPLIED_PARENT_OF_TYPE,
+                Vec::new(),
+            ),
+            NotCheckedReason::NoReadableParentOfType { unreadable, .. } => (
+                FH_CLAIM_NOT_CHECKED,
+                FH_NC_NO_READABLE_PARENT_OF_TYPE,
+                unreadable.clone(),
+            ),
+            NotCheckedReason::IncompleteClaim => {
+                (FH_CLAIM_NOT_CHECKED, FH_NC_INCOMPLETE_CLAIM, Vec::new())
+            }
+        },
+    }
+}
+
+fn disposition_code(d: &ParentDisposition) -> i32 {
+    match d {
+        ParentDisposition::RecordedMatch => FH_PARENT_RECORDED_MATCH,
+        ParentDisposition::NotRecorded => FH_PARENT_NOT_RECORDED,
+        ParentDisposition::Unchecked { .. } => FH_PARENT_UNCHECKED,
+        ParentDisposition::ComparedNoMatch => FH_PARENT_COMPARED_NO_MATCH,
+    }
+}
+
+/// The derived JSON view of a parent-link report (logging and
+/// differentials only; the typed accessors are the contract).
+fn parentlinks_json(report: &ParentLinkReport) -> String {
+    let reason = |v: &ClaimVerdict| match v {
+        ClaimVerdict::NotChecked { reason } => serde_json::Value::from(match reason {
+            NotCheckedReason::NoSuppliedParentOfType { .. } => "no-supplied-parent-of-type",
+            NotCheckedReason::NoReadableParentOfType { .. } => "no-readable-parent-of-type",
+            NotCheckedReason::IncompleteClaim => "incomplete-claim",
+        }),
+        _ => serde_json::Value::Null,
+    };
+    let claims: Vec<serde_json::Value> = report
+        .claims
+        .iter()
+        .map(|c| {
+            let (_, _, parents) = verdict_codes(&c.verdict);
+            serde_json::json!({
+                "index": c.index,
+                "header_type": c.header_type,
+                "checksum": c.checksum,
+                "relationship": c.relationship,
+                "verdict": match c.verdict {
+                    ClaimVerdict::CheckedPass { .. } => "checked-pass",
+                    ClaimVerdict::CheckedFail { .. } => "checked-fail",
+                    ClaimVerdict::NotChecked { .. } => "not-checked",
+                },
+                "reason": reason(&c.verdict),
+                "parents": parents,
+            })
+        })
+        .collect();
+    let parents: Vec<serde_json::Value> = report
+        .parents
+        .iter()
+        .map(|p| {
+            let (code, message) = match &p.disposition {
+                ParentDisposition::Unchecked { code, message } => {
+                    (Some(code.as_str()), Some(message.as_str()))
+                }
+                _ => (None, None),
+            };
+            serde_json::json!({
+                "label": p.label,
+                "disposition": p.disposition.as_str(),
+                "code": code,
+                "message": message,
+                "outcome": p.report.outcome.as_str(),
+            })
+        })
+        .collect();
+    let diagnostics: Vec<serde_json::Value> = report
+        .diagnostics
+        .iter()
+        .zip(&report.diagnostic_parents)
+        .map(|(d, parent)| {
+            serde_json::json!({
+                "severity": d.severity.as_str(),
+                "code": d.code,
+                "rule": d.rule,
+                "message": d.message,
+                "json_pointer": d.location.json_pointer,
+                "parent": parent,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "status": report.status.as_str(),
+        "require_all": report.require_all,
+        "target_outcome": report.target.as_str(),
+        "claims": claims,
+        "parents": parents,
+        "diagnostics": diagnostics,
+        "notices": report.notices,
+    })
+    .to_string()
+}
+
+fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
+    let json = Bytes::of(&parentlinks_json(&report));
+    let status = match report.status {
+        ParentLinkStatus::Pass => FH_PL_PASS,
+        ParentLinkStatus::Fail => FH_PL_FAIL,
+        ParentLinkStatus::NotRun => FH_PL_NOT_RUN,
+    };
+    let claims = report
+        .claims
+        .iter()
+        .map(|c| {
+            let (verdict, reason, parents) = verdict_codes(&c.verdict);
+            let text = |t: &str| (!t.is_empty()).then(|| Bytes::of(t));
+            PlClaim {
+                verdict,
+                reason,
+                index: c.index,
+                texts: [
+                    text(&c.header_type),
+                    text(&c.checksum),
+                    c.relationship.as_deref().map(Bytes::of),
+                ],
+                parents,
+            }
+        })
+        .collect();
+    let diagnostics = report
+        .diagnostics
+        .iter()
+        .zip(&report.diagnostic_parents)
+        .map(|(d, parent)| {
+            let mut diag = project_diag(d);
+            diag.parent = parent.map_or(-1, |p| p as i64);
+            diag
+        })
+        .collect();
+    let notices = report.notices.iter().map(|n| Bytes::of(n)).collect();
+    let parents = report
+        .parents
+        .into_iter()
+        .map(|row| PlParent {
+            disposition: disposition_code(&row.disposition),
+            label: Bytes::of(&row.label),
+            unchecked: match &row.disposition {
+                ParentDisposition::Unchecked { code, message } => {
+                    Some([Bytes::of(code), Bytes::of(message)])
+                }
+                _ => None,
+            },
+            result: borrowed(project(row.report)),
+        })
+        .collect();
+    fh_parentlinks {
+        tag: TAG_PARENT_LINKS,
+        status,
+        target: borrowed(project(report.target_report)),
+        claims,
+        parents,
+        diagnostics,
+        notices,
+        json,
+    }
+}
+
+/// Verify the target's `derivedFrom` claims against the parents (rule C3,
+/// ABI 0.2). `parents` may be NULL for no parents. `flags` is 0 or
+/// FH_PL_REQUIRE_ALL. More parents than FH_LIMIT_PARENT_LINK_PARENTS or a
+/// label over FH_LIMIT_PARENT_LINK_LABEL_BYTES is FH_E_INVALID_ARGUMENT and
+/// no result. The result owns everything it exposes: the set and every
+/// input buffer may be released as soon as this returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_verify_parent_links(
+    e: *const fh_engine,
+    target_c: i32,
+    target: *const u8,
+    target_n: usize,
+    parents: *const fh_parent_set,
+    flags: u32,
+    out: *mut *mut fh_parentlinks,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            if out.is_null() {
+                return Err((FH_E_NULL_ARG, "out is NULL".into()));
+            }
+            *out = ptr::null_mut();
+            let engine = handle(e, TAG_ENGINE, |x| x.tag)
+                .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
+            let target_container = container(target_c)
+                .ok_or((FH_E_INVALID_ARGUMENT, "unknown target container".to_owned()))?;
+            let target = bytes_in(target, target_n).ok_or((
+                FH_E_NULL_ARG,
+                "target is NULL with nonzero length".to_owned(),
+            ))?;
+            if flags & !FH_PL_REQUIRE_ALL != 0 {
+                return Err((FH_E_INVALID_ARGUMENT, format!("unknown flags {flags:#x}")));
+            }
+            let slots: &[ParentSlot] = if parents.is_null() {
+                &[]
+            } else {
+                &handle(parents, TAG_PARENT_SET, |x| x.tag)
+                    .map_err(|rc| (rc, "invalid parent set handle".to_owned()))?
+                    .parents
+            };
+            let inputs: Vec<ParentInput<'_>> = slots
+                .iter()
+                .map(|slot| ParentInput {
+                    label: &slot.label,
+                    container: slot.container,
+                    // Checked non-NULL for nonzero lengths when added.
+                    bytes: bytes_in(slot.data, slot.len).unwrap_or(&[]),
+                })
+                .collect();
+            let opts = ParentLinkOptions {
+                require_all: flags & FH_PL_REQUIRE_ALL != 0,
+                target_container,
+            };
+            let report = engine
+                .engine
+                .verify_parent_links(target, &inputs, &opts)
+                .map_err(|e| (engine_error_code(&e), e.to_string()))?;
+            *out = Box::into_raw(Box::new(project_parentlinks(report)));
+            Ok(())
+        })
+    }
+}
+
+unsafe fn links<'a>(r: *const fh_parentlinks) -> Result<&'a fh_parentlinks, fh_rc> {
+    unsafe { handle(r, TAG_PARENT_LINKS, |x| x.tag) }
+}
+
+/// The aggregate status (0 pass, 1 fail, 2 not run; -1 bad handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_status(r: *const fh_parentlinks) -> i32 {
+    plain(|| match unsafe { links(r) } {
+        Ok(x) => x.status,
+        Err(_) => -1,
+    })
+}
+
+/// The target's own read result (borrowed; do not free).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_target(
+    r: *const fh_parentlinks,
+    target: *mut *const fh_result,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if target.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        unsafe { *target = &*x.target };
+        FH_OK
+    })
+}
+
+/// Number of claims (0 for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_claim_count(r: *const fh_parentlinks) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { links(r) }.map_or(0, |x| x.claims.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One claim: verdict, not-checked reason (-1 unless FH_CLAIM_NOT_CHECKED)
+/// and position in `derivedFrom`. Each output may be NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_claim(
+    r: *const fh_parentlinks,
+    i: usize,
+    verdict: *mut i32,
+    not_checked_reason: *mut i32,
+    derived_from_index: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(c) = x.claims.get(i) else {
+            return FH_E_RANGE;
+        };
+        unsafe {
+            if !verdict.is_null() {
+                *verdict = c.verdict;
+            }
+            if !not_checked_reason.is_null() {
+                *not_checked_reason = c.reason;
+            }
+            if !derived_from_index.is_null() {
+                *derived_from_index = c.index;
+            }
+        }
+        FH_OK
+    })
+}
+
+/// A claim's text (0 header type, 1 checksum, 2 relationship); FH_E_RANGE if absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_claim_text(
+    r: *const fh_parentlinks,
+    i: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(c) = x.claims.get(i) else {
+            return FH_E_RANGE;
+        };
+        let Some(slot) = usize::try_from(field).ok().and_then(|f| c.texts.get(f)) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        unsafe { out_opt(slot.as_ref(), p, n) }
+    })
+}
+
+/// Number of parent indices a claim names (matched, compared or unreadable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_claim_parent_count(
+    r: *const fh_parentlinks,
+    i: usize,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(c) = x.claims.get(i) else {
+            return FH_E_RANGE;
+        };
+        unsafe { *n = c.parents.len() };
+        FH_OK
+    })
+}
+
+/// The j-th parent index a claim names (0-based, call order).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_claim_parent_at(
+    r: *const fh_parentlinks,
+    i: usize,
+    j: usize,
+    parent_index: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if parent_index.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(idx) = x.claims.get(i).and_then(|c| c.parents.get(j)) else {
+            return FH_E_RANGE;
+        };
+        unsafe { *parent_index = *idx };
+        FH_OK
+    })
+}
+
+/// Number of parents (0 for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_count(r: *const fh_parentlinks) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { links(r) }.map_or(0, |x| x.parents.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// A parent's disposition (0 recorded match, 1 not recorded, 2 unchecked, 3 compared no match).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent(
+    r: *const fh_parentlinks,
+    j: usize,
+    disposition: *mut i32,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if disposition.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        unsafe { *disposition = row.disposition };
+        FH_OK
+    })
+}
+
+/// A parent's label, verbatim (borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_label(
+    r: *const fh_parentlinks,
+    j: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        unsafe { out_opt(Some(&row.label), p, n) }
+    })
+}
+
+/// An unchecked parent's first-error code (0) or message (1); FH_E_RANGE for other dispositions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_unchecked(
+    r: *const fh_parentlinks,
+    j: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        if !(0..=1).contains(&field) {
+            return FH_E_INVALID_ARGUMENT;
+        }
+        unsafe { out_opt(row.unchecked.as_ref().map(|t| &t[field as usize]), p, n) }
+    })
+}
+
+/// A parent's own read result (borrowed; do not free). Parent validity is
+/// separate from the C3 status, which never folds it in.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_result(
+    r: *const fh_parentlinks,
+    j: usize,
+    res: *mut *const fh_result,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if res.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        unsafe { *res = &*row.result };
+        FH_OK
+    })
+}
+
+/// Number of parent-link diagnostics (0 for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_diagnostic_count(r: *const fh_parentlinks) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { links(r) }.map_or(0, |x| x.diagnostics.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// A parent-link diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER); FH_E_RANGE if absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_diag_text(
+    r: *const fh_parentlinks,
+    i: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(d) = x.diagnostics.get(i) else {
+            return FH_E_RANGE;
+        };
+        match d.text(field) {
+            Ok(b) => unsafe { out_opt(b, p, n) },
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// A parent-link diagnostic's integer fields (FH_DIAG_SEVERITY..FH_DIAG_PARENT_INDEX; -1 absent).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_diag_int(
+    r: *const fh_parentlinks,
+    i: usize,
+    field: i32,
+    v: *mut i64,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(d) = x.diagnostics.get(i) else {
+            return FH_E_RANGE;
+        };
+        match d.int(field) {
+            Ok(value) => {
+                unsafe { *v = value };
+                FH_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// Number of identity notices (0 for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_notice_count(r: *const fh_parentlinks) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { links(r) }.map_or(0, |x| x.notices.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One identity notice (borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_notice_at(
+    r: *const fh_parentlinks,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(b) = x.notices.get(i) else {
+            return FH_E_RANGE;
+        };
+        unsafe { out_opt(Some(b), p, n) }
+    })
+}
+
+/// Derived JSON view (logging and differentials only).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_json(
+    r: *const fh_parentlinks,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        unsafe { out_opt(Some(&x.json), p, n) }
+    })
+}
+
+/// Release a parent-link result and the results it owns (NULL is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_free(r: *mut fh_parentlinks) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_PARENT_LINKS {
+            unsafe { (*r).tag = TAG_DEAD };
+            let mut owned = unsafe { Box::from_raw(r) };
+            owned.target.tag = TAG_DEAD;
+            for row in &mut owned.parents {
+                row.result.tag = TAG_DEAD;
+            }
+            drop(owned);
         }
         FH_OK
     });

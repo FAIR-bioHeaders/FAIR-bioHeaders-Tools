@@ -48,6 +48,24 @@ Bytes in, payload out (`engine.strip(data).payload`) is all-or-nothing. When
 streaming to `output`, a rejection found after payload was written leaves
 those bytes (`written_bytes`), so write to a temporary file and rename it.
 
+`verify_parent_links` checks a record's `derivedFrom` claims (rule C3)
+against candidate parent files, recomputing each parent's checksum from its
+bytes. Verdicts name parents by their index in the sequence you pass, so map
+them back to your own paths; labels are display text only:
+
+```python
+paths = ["genome.fhr.fasta.gz", "other.fhr.fasta"]
+links = engine.verify_parent_links(
+    target_bytes, [(p, open(p, "rb").read()) for p in paths], require_all=True
+)
+for claim in links.claims:
+    print(claim.verdict, [paths[i] for i in claim.parents])
+```
+
+`status` is `pass`, `fail` or `not-run`; `not-run` never means verified, and
+a match confirms file identity only. Each parent row carries the parent's own
+report, which never changes the link status.
+
 ## Installation
 
 ```bash
@@ -83,7 +101,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x; `0.2` adds the strip export); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations
