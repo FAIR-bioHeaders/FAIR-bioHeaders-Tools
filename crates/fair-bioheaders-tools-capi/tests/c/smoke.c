@@ -18,6 +18,16 @@ int main(void) {
     if (fh_diag_text(result, 0, FH_DIAG_CODE, &p, &n) != FH_OK || n == 0 || p[n] != 0) return 15;
     printf("%.*s\n", (int)n, (const char *)p);
     fh_result_free(result);
+    /* ABI 0.2: strip a header through the C header's declarations. */
+    const char *fasta = ";~a: 1\n>s\nACGT\n";
+    fh_strip *stripped = NULL;
+    if (fh_engine_strip_bytes(engine, FH_C_FASTA, (const uint8_t *)fasta, strlen(fasta), &stripped, &err) != FH_OK) return 16;
+    if (fh_strip_status(stripped) != FH_STRIP_STRIPPED) return 17;
+    uint64_t lines = 0;
+    if (fh_strip_count(stripped, FH_STRIP_HEADER_LINES, &lines) != FH_OK || lines != 1) return 18;
+    if (fh_strip_payload(stripped, &p, &n) != FH_OK || n != 8 || memcmp(p, ">s\nACGT\n", 8) != 0) return 19;
+    fh_strip_free(stripped);
+    fh_strip_free(NULL);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

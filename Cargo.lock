@@ -402,6 +402,7 @@ dependencies = [
  "fair-bioheaders-tools",
  "flate2",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

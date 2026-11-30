@@ -34,6 +34,20 @@ True, after which `finish()` needs no more input. `validate` is header-only on
 every source: bytes after the header block are never inspected, so a late FHR
 line (R10) or gzip damage in the body is reported by `verify` only.
 
+`strip` removes the leading header block and changes nothing else (framing
+only; the header is not validated). gzip/BGZF input is decompressed and the
+payload is always plain; compressing the output is the caller's choice:
+
+```python
+result = engine.strip("genome.fhr.fasta.gz", output="genome.fasta")
+if not result.stripped:          # a late header line (R10), a BOM (R7), ...
+    print(result.diagnostic.code, result.written_bytes)
+```
+
+Bytes in, payload out (`engine.strip(data).payload`) is all-or-nothing. When
+streaming to `output`, a rejection found after payload was written leaves
+those bytes (`written_bytes`), so write to a temporary file and rename it.
+
 ## Installation
 
 ```bash
@@ -69,7 +83,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip export); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations
