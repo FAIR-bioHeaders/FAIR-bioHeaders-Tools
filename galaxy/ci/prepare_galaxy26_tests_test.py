@@ -15,7 +15,7 @@ class BaselineTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "tools"
         shutil.copytree(
-            Path(__file__).resolve().parents[1] / "galaxy/tools/fair_bioheaders",
+            Path(__file__).resolve().parents[1] / "tools/fair_bioheaders",
             self.root,
         )
 

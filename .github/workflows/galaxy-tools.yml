@@ -17,7 +17,6 @@ on:
       - 'poetry.lock'
       - 'README.md'
       - '.github/workflows/galaxy-tools.yml'
-      - 'scripts/prepare_galaxy26_tests*.py'
   pull_request:
     paths:
       - 'galaxy/**'
@@ -27,7 +26,6 @@ on:
       - 'poetry.lock'
       - 'README.md'
       - '.github/workflows/galaxy-tools.yml'
-      - 'scripts/prepare_galaxy26_tests*.py'
 
 permissions:
   contents: read
@@ -57,7 +55,7 @@ jobs:
           test "$(bioheaders --version)" = "$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
           python -c "import pyld"
       - name: Compatibility filter regression controls
-        run: python3 -m unittest discover -s scripts -p 'prepare_galaxy26_tests_test.py' -v
+        run: python3 -m unittest discover -s galaxy/ci -p 'prepare_galaxy26_tests_test.py' -v
       - name: Lint
         working-directory: galaxy/tools/fair_bioheaders
         env:
@@ -89,7 +87,7 @@ jobs:
           # wrapper regression. Run the pre-existing 60-test baseline on 26.1.
           mkdir -p "$RUNNER_TEMP/g26-tools"
           cp -r . "$RUNNER_TEMP/g26-tools/"
-          python3 "$GITHUB_WORKSPACE/scripts/prepare_galaxy26_tests.py" "$RUNNER_TEMP/g26-tools"
+          python3 "$GITHUB_WORKSPACE/galaxy/ci/prepare_galaxy26_tests.py" "$RUNNER_TEMP/g26-tools"
           "$RUNNER_TEMP/planemo/bin/planemo" test --no_dependency_resolution \
             --galaxy_branch release_26.1 --galaxy_python_version 3.12 \
             --test_output "$RUNNER_TEMP/tool_test_output_26_1.html" \
