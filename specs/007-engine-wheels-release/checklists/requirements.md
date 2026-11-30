@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain — 3 open (FR-014, FR-017, FR-022), sent to the maintainer
+- [x] No [NEEDS CLARIFICATION] markers remain (resolved 2026-11-29, see spec Clarifications)
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details) — see note 1
@@ -37,6 +37,6 @@
    external contracts (Tools#210, the PyPI pending publisher), so they appear
    as requirements, as in specs/006. Build mechanics (runner labels, container
    images, action choices, how wheels are built) are left to the plan.
-2. Clarification markers: FR-014 (release gating across tiers), FR-017 (core
-   GitHub Release vs artifacts only), FR-022 (toolkit engine dependency scope).
-   Resolve via `/speckit-clarify` before `/speckit-plan`.
+2. Clarification markers FR-014, FR-017 and FR-022 were resolved on
+   2026-11-29 (all recommended options; see the spec Clarifications section).
+   Ready for `/speckit-plan`.

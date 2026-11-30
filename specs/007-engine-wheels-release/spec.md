@@ -89,6 +89,38 @@ workflow** rather than extended with an extra job or replaced by a new file:
    the rest of the Python toolkit from Tools stays with the Tools#206 cleanup
    and is not part of this feature.
 
+## Clarifications
+
+### Session 2026-11-29
+
+Answers from Adam, relayed by the Project 14 coordinator; each chose the
+recommended option.
+
+- Q: What gates the PyPI upload across tiers? → A: All or nothing. Every
+  Tier-1 and Tier-2 target must build and pass its installed suite before any
+  upload (FR-014).
+- Q: Where are release outputs published? → A: A published (not draft) GitHub
+  Release in Tools for each `core-v*` tag, holding the wheels, sdist,
+  `SHA256SUMS` and SBOM; recovery reuses those files (FR-016, FR-017). The
+  Tools Zenodo webhook was removed on 2026-11-26, which is the separation #206
+  decision 1 and the #205 S0 Zenodo precondition asked for.
+- Q: How far does the toolkit's engine dependency go? → A: Pinned in
+  Tools-Python CI only, built from a pinned Tools commit; no declared
+  dependency or extra yet (FR-022).
+
+Coordinator notes recorded with the session:
+
+- The #205 S0 preconditions (comment 7263832917) for the first core tag are
+  met by this feature for the release path: removing the old `v*`
+  `fair-bioheaders`/`fhr` jobs from Tools' `release.yml` before any core tag is
+  consistent with #206 D6 step 5, while the file itself must stay because the
+  pending publisher names it. Deleting `container.yml` and the rest of the
+  toolkit stays with the #206 cleanup, which is gated on 0.14.0 Bioconda/GHCR
+  verification.
+- The #214 parent-link C ABI export (ABI 0.2) is **not** in `core-v0.1.0`
+  unless David decides otherwise (#205 E-1 is open). This feature targets the
+  ABI as merged on `main`: `0.1`.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Install the engine without a compiler (Priority: P1)
@@ -151,8 +183,8 @@ the `pypi` environment; no real tag or upload is made by agents.
    built artifact's version and the installed package's reported version all
    equal `X.Y.Z`.
 2. **Given** any Tier-1 or Tier-2 build or installed-suite failure, **When**
-   the workflow reaches publication, **Then** behaviour follows the release
-   gating policy in FR-014.
+   the workflow reaches publication, **Then** no GitHub Release is created and
+   nothing is uploaded (FR-014).
 3. **Given** a passing build, **When** the publication stage starts, **Then**
    it pauses for human approval in the `pypi` environment and uploads only
    after approval.
@@ -197,7 +229,8 @@ checkout, and the engine-mode tests run and pass with a zero-skip guard.
    engine is used and the change is reviewable as a one-line diff.
 4. **Given** `fair-bioheaders-tools` is later published, **When** the pin
    moves to that release, **Then** the same job can install the published
-   version instead of building it, with the scope decided in FR-022.
+   version instead of building it; declaring the dependency stays out of this
+   feature (FR-022).
 
 ---
 
@@ -219,12 +252,12 @@ check the failure message.
 1. **Given** the sdist and a Rust toolchain at the declared minimum version,
    **When** it is installed with locked dependencies, **Then** the build
    succeeds and the acceptance suite passes from the installed result.
-2. **Given** the sdist and no Rust toolchain, **When** installation is
-   attempted, **Then** it fails before compiling with a message naming the
-   Rust requirement.
+2. **Given** the sdist, no Rust toolchain and the backend's automatic
+   toolchain download disabled, **When** installation is attempted, **Then**
+   it fails before compiling with a message naming the Rust requirement.
 3. **Given** the sdist, **When** its contents are listed, **Then** it contains
-   the engine sources, lockfile, licence and third-party notices needed for an
-   offline locked build, and nothing from the Python toolkit.
+   the engine sources, lockfile, licence and third-party notices needed for a
+   locked build, and nothing from the Python toolkit.
 
 ---
 
@@ -302,16 +335,21 @@ and read its engine version, ABI version, bundle digest and source commit.
   installed wheel, outside the checkout, on its runtime target: Tier 1 on
   native hosts; glibc wheels additionally in a glibc 2.28 environment; musl
   wheels in Alpine on x86_64 and arm64; Tier 2 on native macOS x86_64 and
-  Windows x86_64. Each target runs on the lowest supported CPython (3.9) and
-  on the newest stable CPython available for it.
+  Windows x86_64. Native hosts run the lowest supported CPython (3.9) and
+  the newest stable CPython; the glibc 2.28 environment runs 3.9 (its
+  distribution Python) and Alpine runs its distribution Python 3, since no
+  other interpreter is packaged there (plan research R4).
 - **FR-004**: The suite MUST keep its existing Python-native guards (frozen
   corpus digests, receipt counts, missing/zero/skipped failure) and MUST exceed
   an import-only smoke test; no Rust-only or foreign-language test may decide
   pass/fail (native-language CI rule).
-- **FR-005**: The sdist MUST build offline with locked dependencies on a Rust
+- **FR-005**: The sdist MUST build with the locked dependency set on a Rust
   toolchain at the declared MSRV (1.85), MUST be installed and tested on at
-  least one Linux target from source, and MUST fail early with a message
-  naming the Rust requirement when no toolchain is present.
+  least one Linux target from source, and, when no Rust toolchain is present
+  and the build backend's automatic toolchain download is disabled
+  (`MATURIN_NO_INSTALL_RUST=1`, or offline), MUST fail before compiling with a
+  message naming the Rust requirement. The backend's default download of a
+  Rust toolchain when none is installed is documented (plan research R3).
 - **FR-006**: Every wheel and the sdist MUST include the engine licence
   (MPL-2.0) and one third-party notice set generated from the committed
   lockfile, and MUST carry complete package metadata: name, version, Python
@@ -341,10 +379,10 @@ and read its engine version, ABI version, bundle digest and source commit.
 - **FR-013**: The PyPI upload job MUST run in environment `pypi` (human
   approval required) with only the OIDC permission it needs, using trusted
   publishing (no stored token) so that PEP 740 attestations are produced.
-- **FR-014**: Release gating MUST follow this policy: [NEEDS CLARIFICATION:
-  must every Tier-1 and Tier-2 target pass before any upload (all-or-nothing),
-  or do Tier-1 targets alone gate the upload with Tier-2 wheels uploaded only
-  when their own installed suites pass?]
+- **FR-014**: Release gating MUST be all-or-nothing: every Tier-1 and
+  Tier-2 target (FR-001) must build and pass its installed suite (FR-003), and
+  the sdist must pass its source-build check (FR-005), before the GitHub
+  Release is created or anything is uploaded. One failure stops the release.
 - **FR-015**: The workflow MUST produce `SHA256SUMS` over every release file,
   GitHub build-provenance attestations for every release file, and a CycloneDX
   SBOM generated from the lockfile with its own attestation. Where these are
@@ -353,11 +391,12 @@ and read its engine version, ABI version, bundle digest and source commit.
   release's already-tested files to PyPI, uploading only missing files, still
   in environment `pypi`; it MUST NOT rebuild, and it MUST refuse non-`core-v*`
   tags.
-- **FR-017**: Release outputs (wheels, sdist, `SHA256SUMS`, SBOM) MUST be
-  published for downstream use as follows: [NEEDS CLARIFICATION: create a
-  GitHub Release for the `core-v*` tag in Tools now that the old Zenodo webhook
-  is removed, or keep them as workflow artifacts only until the core has its
-  own Zenodo concept?]
+- **FR-017**: For each `core-v*` tag the workflow MUST create a published
+  (not draft) GitHub Release in Tools holding the wheels, the sdist,
+  `SHA256SUMS` and the SBOM, with notes taken from the engine changelog entry.
+  The GitHub Release is created only after all gates pass (FR-014) and before
+  the PyPI job, and the recovery entry point (FR-016) re-publishes from that
+  Release's files.
 - **FR-018**: Every action used by the release workflow MUST be pinned to a
   full commit SHA, job permissions MUST be least-privilege, and no secrets
   other than the workflow token and OIDC are used.
@@ -376,10 +415,10 @@ and read its engine version, ABI version, bundle digest and source commit.
   with the toolkit outside the checkout, run the toolkit suite in engine mode,
   verify the engine's reported version/ABI against the pin and the toolkit's
   required ABI, and fail on any engine-mode skip or zero-test run.
-- **FR-022**: The toolkit's dependency on the engine in this feature MUST be:
-  [NEEDS CLARIFICATION: CI-only pin (engine stays an undeclared opt-in), or
-  also declare an optional extra pinning `fair-bioheaders-tools==X.Y.Z` that
-  ships in the next toolkit release after the engine is on PyPI?]
+- **FR-022**: In this feature the engine is pinned in Tools-Python CI only
+  (built from the pinned Tools commit). The toolkit declares no dependency or
+  extra on `fair-bioheaders-tools`; an exact-pin optional extra waits for a
+  toolkit release after the engine is on PyPI (#205 S3a).
 - **FR-023**: Engine-mode CI MUST be a separately named job; the existing
   pure-Python suite stays the default and unchanged.
 
@@ -420,8 +459,8 @@ and read its engine version, ABI version, bundle digest and source commit.
 
 - **SC-001**: On every promised target (7 wheel targets, plus the glibc 2.28
   and Alpine runtime environments), a clean install with no compiler passes the
-  full Python-native acceptance suite on CPython 3.9 and the newest stable
-  CPython: 100% of promised combinations pass, 0 skipped as missing.
+  full Python-native acceptance suite on the interpreters FR-003 names: 100%
+  of promised combinations pass, 0 skipped as missing.
 - **SC-002**: A maintainer needs exactly two actions to publish a release
   after merge: push one tag and approve one environment.
 - **SC-003**: 0 files other than `fair-bioheaders-tools` artifacts can reach
@@ -434,15 +473,15 @@ and read its engine version, ABI version, bundle digest and source commit.
   engine.
 - **SC-006**: The sdist builds and passes the suite on a toolchain at MSRV,
   and fails with a Rust-requirement message within the first build step when
-  no toolchain exists.
+  no toolchain exists and automatic download is disabled.
 - **SC-007**: Two independent builds of the Linux x86_64 wheel are compared
   and the result (identical or which members differ) is reported in the PR;
   reproducibility is reported, not claimed.
 
 ## Assumptions
 
-- First release version is `0.1.0` (`core-v0.1.0`), matching the workspace's
-  `0.1.0-dev` line; engine semver is independent of the toolkit's 0.14.x line.
+- First release version is `0.1.0` (`core-v0.1.0`) with C ABI `0.1`, matching
+  the workspace's `0.1.0-dev` line; engine semver is independent of the toolkit's 0.14.x line.
 - Phase 1 engine scope (read/validate/verify, specs/006) is what ships; this
   feature adds no engine semantics.
 - "Newest stable CPython" means the newest release supported by
