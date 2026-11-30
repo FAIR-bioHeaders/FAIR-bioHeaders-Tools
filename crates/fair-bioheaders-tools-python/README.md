@@ -34,4 +34,49 @@ True, after which `finish()` needs no more input. `validate` is header-only on
 every source: bytes after the header block are never inspected, so a late FHR
 line (R10) or gzip damage in the body is reported by `verify` only.
 
-This is a development build of Project 14 Phase 1; it is not published.
+## Installation
+
+```bash
+pip install fair-bioheaders-tools
+```
+
+Prebuilt wheels need no compiler. One `cp39-abi3` wheel serves every CPython
+3.9 or later on its platform (free-threaded CPython is not supported):
+
+| Platform | Wheel tag | Tested on |
+| --- | --- | --- |
+| Linux x86_64, glibc 2.28+ | `manylinux_2_28_x86_64` | Ubuntu 24.04, AlmaLinux 8 |
+| Linux aarch64, glibc 2.28+ | `manylinux_2_28_aarch64` | Ubuntu 24.04, AlmaLinux 8 |
+| Linux x86_64, musl | `musllinux_1_2_x86_64` | Alpine |
+| Linux aarch64, musl | `musllinux_1_2_aarch64` | Alpine |
+| macOS 11+ arm64 | `macosx_11_0_arm64` | macOS 15 |
+| macOS 10.12+ x86_64 | `macosx_10_12_x86_64` | macOS 15 (Intel), while GitHub offers Intel runners |
+| Windows x86_64 | `win_amd64` | Windows Server 2025 |
+
+pip 20.3 or later is needed to recognise the `manylinux_2_28` tag, and a more
+recent pip for `musllinux_1_2`; if pip offers to build from source on one of
+these platforms, upgrade pip first (`python -m pip install --upgrade pip`).
+
+**Elsewhere** pip builds from the source distribution, which needs Rust 1.85
+or later (`cargo` on `PATH`, for example from <https://rustup.rs>) and a C
+linker. If no Rust is installed, the build backend (maturin) downloads a Rust
+toolchain for the build by default; set `MATURIN_NO_INSTALL_RUST=1` to forbid
+that, in which case the build stops with "Cargo, the Rust package manager, is
+not installed or is not on PATH". To refuse source builds entirely, install
+with `pip install --only-binary :all: fair-bioheaders-tools`.
+
+## Identity and rollback
+
+`fair_bioheaders_tools.__version__` is the package version,
+`ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
+(`0.1` in 0.1.x); each report's `provenance` names the contract bundle and its
+digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
+[GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
+of the matching `core-vX.Y.Z` tag and carry build-provenance attestations
+(`gh attestation verify FILE -R FAIR-bioHeaders/FAIR-bioHeaders-Tools`). Each
+wheel ships `LICENSE`, the third-party notices (`THIRD-PARTY-LICENSES.yaml`)
+and a CycloneDX SBOM in its `.dist-info`.
+
+To roll back, pin the previous version (`fair-bioheaders-tools==X.Y.Z`). A bad
+release is yanked on PyPI and replaced by a new version; files are never
+replaced. Releases: [crates/CHANGELOG.md](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/blob/main/crates/CHANGELOG.md).

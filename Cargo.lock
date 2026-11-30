@@ -158,7 +158,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "fair-bioheaders-tools"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "bytecount",
  "crc32fast",
@@ -177,11 +177,11 @@ dependencies = [
 
 [[package]]
 name = "fair-bioheaders-tools-bundles"
-version = "0.1.0-dev"
+version = "0.1.0"
 
 [[package]]
 name = "fair-bioheaders-tools-capi"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "fair-bioheaders-tools",
  "flate2",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "fair-bioheaders-tools-python"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "fair-bioheaders-tools",
  "pyo3",

@@ -7,10 +7,19 @@ name = "fair-bioheaders-tools"
 description = "FAIR-bioHeaders read/validate/verify engine (Rust) for Python"
 requires-python = ">=3.9"
 license = "MPL-2.0"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml"]
 readme = "README.md"
 authors = [{ name = "FAIR-bioHeaders contributors" }]
+keywords = ["bioinformatics", "fasta", "gfa", "gff3", "metadata", "fair"]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
@@ -18,8 +27,13 @@ dynamic = ["version"]
 
 [project.urls]
 Repository = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools"
+Changelog = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/blob/main/crates/CHANGELOG.md"
+"Bug Tracker" = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/issues"
+Toolkit = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python"
 
 [tool.maturin]
+# Source builds use Cargo.lock exactly (Tools#210 section 1).
+locked = true
 python-source = "python"
 module-name = "fair_bioheaders_tools._native"
 features = ["pyo3/extension-module"]
