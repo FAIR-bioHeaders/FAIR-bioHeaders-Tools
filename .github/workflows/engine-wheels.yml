@@ -172,7 +172,7 @@ jobs:
         run: |
           rustup toolchain install 1.85.0 --profile minimal
           cd "$RUNNER_TEMP"
-          RUSTUP_TOOLCHAIN=1.85.0 python -m pip wheel --no-deps --no-binary :all: \
+          RUSTUP_TOOLCHAIN=1.85.0 python -m pip wheel --no-deps --no-binary fair-bioheaders-tools \
             -w "$GITHUB_WORKSPACE/from-sdist" "$GITHUB_WORKSPACE"/sdist/*.tar.gz
           ls -l "$GITHUB_WORKSPACE/from-sdist"
       - name: Installed suite from the source-built wheel
