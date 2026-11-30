@@ -36,6 +36,13 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 data-encoding = { version = "2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }
+# JSON-LD dependency adoption (Tools#210/#214): released 0.21.4 declares MSRV 1.83.
+# The two transitive pins are released versions that satisfy the published constraints
+# (educe 0.5.11 requires enum-ordinalize ^4.2; enum-ordinalize 4.3.2 requires derive ^4.3)
+# and keep the resolved graph buildable on Rust 1.85. See the #210 corrected packet.
+json-ld = { version = "=0.21.4", default-features = false }
+enum-ordinalize = "=4.3.2"
+enum-ordinalize-derive = "=4.3.2"
 
 [profile.release]
 panic = "unwind"
