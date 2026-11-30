@@ -71,23 +71,32 @@ jobs:
           fi
 
   notices:
-    # THIRD-PARTY-LICENSES.yaml must match Cargo.lock (Tools#210 section 1).
+    # THIRD-PARTY-LICENSES.yaml must match Cargo.lock (Tools#210 section 1),
+    # with the texts the crates do not ship filled in from the checked
+    # supplement through the tool's own --previous mechanism (Tools#237).
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Install cargo-bundle-licenses
+        run: cargo install --locked cargo-bundle-licenses@5.0.0
       - name: Regenerate and compare
+        working-directory: crates/fair-bioheaders-tools-python
         run: |
-          cargo install --locked cargo-bundle-licenses@5.0.0
-          cd crates/fair-bioheaders-tools-python
-          cargo bundle-licenses --format yaml --output "$RUNNER_TEMP/notices.yaml"
+          cargo bundle-licenses --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+            --output "$RUNNER_TEMP/notices.yaml"
           if ! cmp -s THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml"; then
             diff -u THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml" | head -100
-            echo "THIRD-PARTY-LICENSES.yaml is stale; regenerate it with cargo-bundle-licenses 5.0.0 --format yaml" >&2
+            echo "THIRD-PARTY-LICENSES.yaml is stale; regenerate it with cargo-bundle-licenses 5.0.0 --format yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json (release/ENGINE-RELEASE.md)" >&2
             exit 1
           fi
+      - name: Supplement covers exactly the missing licence texts
+        working-directory: crates/fair-bioheaders-tools-python
+        run: |
+          cargo bundle-licenses --format json --output "$RUNNER_TEMP/generated.json"
+          python3 ../../release/engine_release.py notices --generated "$RUNNER_TEMP/generated.json"
 
   supplemental-reproducibility:
     # Report-only (Tools#210 section 4, spec SC-007): rebuild the manylinux

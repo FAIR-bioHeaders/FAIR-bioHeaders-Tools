@@ -21,10 +21,14 @@ python3 release/engine_release.py version
 python3 release/engine_release.py check-dist dist --version "$(python3 release/engine_release.py version)"   # host wheel only: expected to fail listing the six missing targets
 python3 -m pytest release/engine_release_test.py
 
-# third-party notices are current
+# third-party notices are current (one chain, so generated.json always
+# matches the current Cargo.lock; see release/ENGINE-RELEASE.md)
 cargo install --locked cargo-bundle-licenses@5.0.0
 (cd crates/fair-bioheaders-tools-python && cargo bundle-licenses --format yaml \
-  --output /tmp/notices.yaml --previous THIRD-PARTY-LICENSES.yaml --check-previous)
+  --output /tmp/notices.yaml --previous THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+  && cmp THIRD-PARTY-LICENSES.yaml /tmp/notices.yaml \
+  && cargo bundle-licenses --format json --output /tmp/generated.json \
+  && python3 ../../release/engine_release.py notices --generated /tmp/generated.json)
 
 cargo clean
 ```
