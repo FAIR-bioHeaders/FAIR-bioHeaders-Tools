@@ -149,6 +149,18 @@ fn options_profiles_and_limits() {
         unsafe { fh_options_set_limit(o, 99, 5) },
         FH_E_INVALID_ARGUMENT
     );
+    // The engine's parent-link limit kinds (8, 9) have no FH_LIMIT_* macro in
+    // this ABI, so they are refused rather than silently accepted.
+    for kind in [8, 9] {
+        assert_eq!(
+            unsafe { fh_options_set_limit(o, kind, 5) },
+            FH_E_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            unsafe { fh_options_raise_limit(o, kind, 9999) },
+            FH_E_INVALID_ARGUMENT
+        );
+    }
     assert_eq!(unsafe { fh_engine_new(o, &mut e, ptr::null_mut()) }, FH_OK);
     let r = verify(e, FH_OP_VALIDATE, FH_C_METADATA_YAML, FHR);
     assert_eq!(unsafe { fh_result_outcome(r) }, FH_OUTCOME_LIMIT);
