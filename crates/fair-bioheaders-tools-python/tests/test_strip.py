@@ -1,0 +1,228 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The strip export (ABI 0.2) through the installed binding, and parity with
+the #231 digest manifest (fair-bioheaders-tools/tests/corpus/strip-parity.json)."""
+
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+
+import fair_bioheaders_tools as fht
+import pytest
+from conftest import ALLOWED_OMISSION, REPO, missing_corpus_allowed
+
+FASTA = (
+    b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\n;~checksum: x\n>s1\nACGT\n"
+)
+LATE = b">s1\nACGT\n;~schema: late\n"
+
+
+def test_abi_is_0_2():
+    assert fht.ABI_VERSION == "0.2"
+
+
+@pytest.mark.parametrize("wrap", [bytes, bytearray, memoryview])
+def test_strip_bytes(engine, wrap):
+    result = engine.strip(wrap(FASTA))
+    assert result.stripped and result.status == "stripped"
+    assert result.payload == b">s1\nACGT\n"
+    assert result.header_lines == 2
+    assert result.header_bytes == len(FASTA) - 9
+    assert result.payload_bytes == result.written_bytes == 9
+    assert result.diagnostic is None
+
+
+def test_rejection_is_a_verdict(engine):
+    result = engine.strip(LATE, container="fasta")
+    assert not result.stripped and result.status == "rejected"
+    assert result.payload is None
+    assert result.header_lines is None and result.payload_bytes is None
+    assert result.diagnostic.code == "R10.late-header"
+    assert result.diagnostic.rule == "R10"
+    assert result.diagnostic.severity == "error"
+
+
+def test_identity_and_header_only(engine):
+    assert engine.strip(b"").payload == b""
+    assert engine.strip(b">s\nAC\n").payload == b">s\nAC\n"
+    only = engine.strip(b";~a: 1\n", container="fasta")
+    assert only.payload == b"" and only.header_lines == 1
+
+
+def test_gzip_input_plain_output(engine, tmp_path):
+    compressed = gzip.compress(FASTA)
+    assert engine.strip(compressed).payload == b">s1\nACGT\n"
+    src = tmp_path / "in.fa.gz"
+    src.write_bytes(compressed)
+    dst = tmp_path / "out.fa"
+    result = engine.strip(src, output=dst)
+    assert result.stripped and result.payload is None
+    assert dst.read_bytes() == b">s1\nACGT\n"
+
+
+def test_metadata_container_raises(engine, tmp_path):
+    with pytest.raises(ValueError, match="metadata-yaml"):
+        engine.strip(FASTA, container="metadata-yaml")
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    dst = tmp_path / "out.fa"
+    dst.write_bytes(b"keep")
+    with pytest.raises(ValueError):
+        engine.strip(src, container="metadata-json", output=dst)
+    assert dst.read_bytes() == b"keep"
+    with pytest.raises(ValueError):
+        engine.strip(FASTA, container="nope")
+
+
+def test_paths_and_file_objects(engine, tmp_path):
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    # path -> memory
+    assert engine.strip(src).payload == b">s1\nACGT\n"
+    assert engine.strip(str(src)).payload == b">s1\nACGT\n"
+    # path -> file object
+    sink = io.BytesIO()
+    result = engine.strip(src, output=sink)
+    assert result.stripped and sink.getvalue() == b">s1\nACGT\n"
+    # file object -> memory, -> file object, -> path
+    assert engine.strip(io.BytesIO(FASTA)).payload == b">s1\nACGT\n"
+    sink = io.BytesIO()
+    engine.strip(io.BytesIO(FASTA), output=sink)
+    assert sink.getvalue() == b">s1\nACGT\n"
+    dst = tmp_path / "out.fa"
+    engine.strip(io.BytesIO(FASTA), output=dst)
+    assert dst.read_bytes() == b">s1\nACGT\n"
+    # bytes -> output
+    dst.unlink()
+    engine.strip(FASTA, output=dst)
+    assert dst.read_bytes() == b">s1\nACGT\n"
+    with pytest.raises(TypeError):
+        engine.strip(12)
+    with pytest.raises(OSError):
+        engine.strip(tmp_path / "missing.fa")
+
+
+def test_streaming_rejection_reports_written_bytes(engine, tmp_path):
+    late = b">s1\n" + b"A" * 200_000 + b"\n;~schema: late\n"
+    src = tmp_path / "late.fa"
+    src.write_bytes(late)
+    dst = tmp_path / "out.fa"
+    result = engine.strip(src, container="fasta", output=dst)
+    assert result.status == "rejected"
+    assert result.diagnostic.code == "R10.late-header"
+    assert result.written_bytes == dst.stat().st_size
+    sink = io.BytesIO()
+    result = engine.strip(io.BytesIO(late), container="fasta", output=sink)
+    assert result.status == "rejected"
+    assert result.written_bytes == len(sink.getvalue())
+
+
+def test_python_exceptions_propagate_unchanged(engine):
+    class Broken(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def read(self, n=-1):
+            raise RuntimeError("source exploded")
+
+    with pytest.raises(RuntimeError, match="source exploded"):
+        engine.strip(Broken())
+
+    class Full(io.RawIOBase):
+        def writable(self):
+            return True
+
+        def write(self, b):
+            raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError, match="No space"):
+        engine.strip(io.BytesIO(FASTA), output=Full())
+
+    class Text:
+        def read(self, n=-1):
+            return "text"
+
+    with pytest.raises(TypeError, match="binary"):
+        engine.strip(Text())
+
+
+def test_short_writes_are_completed(engine):
+    class Trickle(io.RawIOBase):
+        def __init__(self):
+            self.data = bytearray()
+
+        def writable(self):
+            return True
+
+        def write(self, b):
+            self.data += bytes(b[:1])
+            return 1
+
+    sink = Trickle()
+    engine.strip(io.BytesIO(FASTA), output=sink)
+    assert bytes(sink.data) == b">s1\nACGT\n"
+
+
+# ------------------------------------------------------------ manifest parity
+
+MANIFEST = REPO / "crates/fair-bioheaders-tools/tests/corpus/strip-parity.json"
+ENVS = {"spec-34bbe21a": "FH_SPEC_34BBE21A", "spec-v060": "FH_SPEC_V060"}
+KINDS = {"gfa": "gfa", "gff3": "gff3"}
+
+
+def _resolve(rel):
+    if rel.startswith("{REPO}/"):
+        return REPO / rel[len("{REPO}/") :]
+    corpus, _, rest = rel[len("{CORP}/") :].partition("/")
+    base = os.environ.get(ENVS[corpus])
+    return Path(base) / rest if base else None
+
+
+def test_manifest_parity(engine):
+    """Every #231 manifest entry: success entries reproduce the reference
+    output SHA-256 (in memory and streamed); error entries are rejections
+    with the registry code class the manifest names."""
+    manifest = json.loads(MANIFEST.read_text())
+    entries = manifest["entries"]
+    assert len(entries) == manifest["count"]
+    ran = 0
+    failures = []
+    for entry in entries:
+        path = _resolve(entry["file"])
+        if path is None or not path.exists():
+            if missing_corpus_allowed():
+                pytest.skip(f"strip parity: {ALLOWED_OMISSION}")
+            pytest.fail(
+                f"unresolvable {entry['file']}: set FH_SPEC_34BBE21A/FH_SPEC_V060"
+            )
+        data = path.read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"], entry["file"]
+        container = KINDS.get(entry["kind"], "fasta")
+        ran += 1
+        result = engine.strip(data, container=container)
+        if "error" not in entry:
+            want = entry["output_sha256"]
+            streamed = io.BytesIO()
+            engine.strip(io.BytesIO(data), container=container, output=streamed)
+            if (
+                not result.stripped
+                or hashlib.sha256(result.payload).hexdigest() != want
+            ):
+                failures.append(f"{entry['file']}: output digest differs")
+            elif hashlib.sha256(streamed.getvalue()).hexdigest() != want:
+                failures.append(f"{entry['file']}: streamed digest differs")
+        else:
+            prefix = {
+                "late-header": "R10.late-header",
+                "bom": "R7.byte-order-mark",
+                "gff-version": "G1",
+                "gzip": "R1",
+            }.get(entry["error"], "")
+            if result.stripped or not result.diagnostic.code.startswith(prefix):
+                failures.append(f"{entry['file']}: expected {entry['error']} rejection")
+    assert not failures, "\n".join(failures)
+    assert ran >= 500

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 1);
+pub const ABI_VERSION: (u32, u32) = (0, 2);
 
 /// Which checks to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

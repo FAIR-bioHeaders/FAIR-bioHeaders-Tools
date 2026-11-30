@@ -1,0 +1,472 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The strip export (ABI 0.2): arguments, verdict shape, gzip input, the
+//! streaming file variant, and parity with the #231 digest manifest
+//! (`fair-bioheaders-tools/tests/corpus/strip-parity.json`) through the
+//! exported symbols.
+
+use fair_bioheaders_tools::{Container, Engine, StripError};
+use fhcore::*;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+fn bytes_of(p: *const u8, n: usize) -> Vec<u8> {
+    if n == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }.to_vec()
+    }
+}
+
+fn engine() -> *mut fh_engine {
+    let mut e = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, &mut err) },
+        FH_OK
+    );
+    e
+}
+
+fn error_text(err: *mut fh_error) -> String {
+    if err.is_null() {
+        return String::new();
+    }
+    let (mut p, mut n) = (ptr::null(), 0);
+    unsafe { fh_error_message(err, &mut p, &mut n) };
+    let text = String::from_utf8_lossy(&bytes_of(p, n)).into_owned();
+    unsafe { fh_error_free(err) };
+    text
+}
+
+fn strip(e: *const fh_engine, c: i32, data: &[u8]) -> *mut fh_strip {
+    let mut r = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    let rc = unsafe { fh_engine_strip_bytes(e, c, data.as_ptr(), data.len(), &mut r, &mut err) };
+    assert_eq!(rc, FH_OK, "{}", error_text(err));
+    assert!(err.is_null());
+    r
+}
+
+fn payload(r: *const fh_strip) -> Option<Vec<u8>> {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    match unsafe { fh_strip_payload(r, &mut p, &mut n) } {
+        FH_OK => {
+            // Outputs carry an uncounted trailing NUL.
+            assert_eq!(unsafe { *p.add(n) }, 0);
+            Some(bytes_of(p, n))
+        }
+        FH_E_RANGE => None,
+        rc => panic!("fh_strip_payload rc {rc}"),
+    }
+}
+
+fn count(r: *const fh_strip, field: i32) -> Option<u64> {
+    let mut v = 0u64;
+    match unsafe { fh_strip_count(r, field, &mut v) } {
+        FH_OK => Some(v),
+        FH_E_RANGE => None,
+        rc => panic!("fh_strip_count rc {rc}"),
+    }
+}
+
+fn diag_code(r: *const fh_strip) -> Option<String> {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    match unsafe { fh_strip_diag_text(r, FH_DIAG_CODE, &mut p, &mut n) } {
+        FH_OK => Some(String::from_utf8(bytes_of(p, n)).unwrap()),
+        FH_E_RANGE => None,
+        rc => panic!("fh_strip_diag_text rc {rc}"),
+    }
+}
+
+const FASTA: &[u8] =
+    b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\n;~checksum: x\n>s1\nACGT\n";
+const LATE: &[u8] = b">s1\nACGT\n;~schema: late\n";
+
+#[test]
+fn version_is_0_2() {
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 2));
+}
+
+#[test]
+fn strip_bytes_success_rejection_and_counters() {
+    let e = engine();
+    let r = strip(e, FH_C_AUTO, FASTA);
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_STRIPPED);
+    assert_eq!(payload(r).unwrap(), b">s1\nACGT\n");
+    assert_eq!(count(r, FH_STRIP_HEADER_LINES), Some(2));
+    assert_eq!(
+        count(r, FH_STRIP_HEADER_BYTES),
+        Some((FASTA.len() - 9) as u64)
+    );
+    assert_eq!(count(r, FH_STRIP_PAYLOAD_BYTES), Some(9));
+    assert_eq!(count(r, FH_STRIP_WRITTEN_BYTES), Some(9));
+    assert_eq!(diag_code(r), None);
+    let mut v = 0i64;
+    assert_eq!(
+        unsafe { fh_strip_diag_int(r, FH_DIAG_SEVERITY, &mut v) },
+        FH_E_RANGE
+    );
+    unsafe { fh_strip_free(r) };
+
+    // A late header line is a verdict (FH_OK, rejected), never a payload.
+    let r = strip(e, FH_C_FASTA, LATE);
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_REJECTED);
+    assert_eq!(payload(r), None);
+    assert_eq!(diag_code(r).as_deref(), Some("R10.late-header"));
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    assert_eq!(
+        unsafe { fh_strip_diag_text(r, FH_DIAG_RULE, &mut p, &mut n) },
+        FH_OK
+    );
+    assert_eq!(bytes_of(p, n), b"R10");
+    assert_eq!(
+        unsafe { fh_strip_diag_text(r, FH_DIAG_MESSAGE, &mut p, &mut n) },
+        FH_OK
+    );
+    assert!(n > 0);
+    assert_eq!(
+        unsafe { fh_strip_diag_int(r, FH_DIAG_SEVERITY, &mut v) },
+        FH_OK
+    );
+    assert_eq!(v, 0, "error severity");
+    assert_eq!(
+        unsafe { fh_strip_diag_int(r, 99, &mut v) },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(count(r, FH_STRIP_HEADER_LINES), None);
+    assert!(count(r, FH_STRIP_WRITTEN_BYTES).is_some());
+    unsafe { fh_strip_free(r) };
+
+    // Empty input is the identity case; a header-only input is empty.
+    let r = strip(e, FH_C_FASTA, b"");
+    assert_eq!(payload(r).unwrap(), b"");
+    unsafe { fh_strip_free(r) };
+    let r = strip(e, FH_C_FASTA, b";~a: 1\n");
+    assert_eq!(payload(r).unwrap(), b"");
+    assert_eq!(count(r, FH_STRIP_HEADER_LINES), Some(1));
+    unsafe { fh_strip_free(r) };
+    unsafe { fh_engine_free(e) };
+}
+
+#[test]
+fn strip_arguments_and_handles() {
+    let e = engine();
+    let mut r = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    // NULL data with nonzero length; zero length with NULL data is fine.
+    assert_eq!(
+        unsafe { fh_engine_strip_bytes(e, FH_C_AUTO, ptr::null(), 3, &mut r, &mut err) },
+        FH_E_NULL_ARG
+    );
+    assert!(!err.is_null());
+    error_text(err);
+    assert_eq!(
+        unsafe { fh_engine_strip_bytes(e, FH_C_AUTO, ptr::null(), 0, &mut r, ptr::null_mut()) },
+        FH_OK
+    );
+    unsafe { fh_strip_free(r) };
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_bytes(
+                e,
+                FH_C_AUTO,
+                FASTA.as_ptr(),
+                FASTA.len(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        },
+        FH_E_NULL_ARG
+    );
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_bytes(
+                ptr::null(),
+                FH_C_AUTO,
+                FASTA.as_ptr(),
+                FASTA.len(),
+                &mut r,
+                ptr::null_mut(),
+            )
+        },
+        FH_E_NULL_ARG
+    );
+    // Metadata containers have no header block: a call error.
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_bytes(
+                e,
+                FH_C_METADATA_YAML,
+                FASTA.as_ptr(),
+                FASTA.len(),
+                &mut r,
+                &mut err,
+            )
+        },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert!(r.is_null());
+    assert!(error_text(err).contains("metadata-yaml"));
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_bytes(e, 42, FASTA.as_ptr(), FASTA.len(), &mut r, ptr::null_mut())
+        },
+        FH_E_INVALID_ARGUMENT
+    );
+    // Wrong handle types and NULLs on the accessors.
+    let wrong = e as *const fh_strip;
+    assert_eq!(unsafe { fh_strip_status(wrong) }, -1);
+    assert_eq!(unsafe { fh_strip_status(ptr::null()) }, -1);
+    let (mut p, mut n, mut v) = (ptr::null(), 0usize, 0u64);
+    assert_eq!(
+        unsafe { fh_strip_payload(wrong, &mut p, &mut n) },
+        FH_E_INVALID_HANDLE
+    );
+    assert_eq!(
+        unsafe { fh_strip_count(ptr::null(), 0, &mut v) },
+        FH_E_NULL_ARG
+    );
+    let ok = strip(e, FH_C_AUTO, FASTA);
+    assert_eq!(
+        unsafe { fh_strip_count(ok, 7, &mut v) },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { fh_strip_count(ok, 0, ptr::null_mut()) },
+        FH_E_NULL_ARG
+    );
+    assert_eq!(
+        unsafe { fh_strip_payload(ok, ptr::null_mut(), &mut n) },
+        FH_E_NULL_ARG
+    );
+    unsafe { fh_strip_free(ok) };
+    unsafe { fh_strip_free(ptr::null_mut()) };
+    unsafe { fh_engine_free(e) };
+}
+
+#[test]
+fn gzip_input_gives_plain_payload() {
+    let e = engine();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(FASTA).unwrap();
+    let compressed = gz.finish().unwrap();
+    let r = strip(e, FH_C_AUTO, &compressed);
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_STRIPPED);
+    assert_eq!(payload(r).unwrap(), b">s1\nACGT\n");
+    unsafe { fh_strip_free(r) };
+    unsafe { fh_engine_free(e) };
+}
+
+fn path_bytes(p: &Path) -> Vec<u8> {
+    p.to_str().unwrap().as_bytes().to_vec()
+}
+
+fn strip_file(
+    e: *const fh_engine,
+    c: i32,
+    src: &Path,
+    dst: &Path,
+) -> (fh_rc, *mut fh_strip, String) {
+    let (s, d) = (path_bytes(src), path_bytes(dst));
+    let mut r = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_strip_file(
+            e,
+            c,
+            s.as_ptr(),
+            s.len(),
+            d.as_ptr(),
+            d.len(),
+            &mut r,
+            &mut err,
+        )
+    };
+    (rc, r, error_text(err))
+}
+
+#[test]
+fn strip_file_streams_and_reports_written_bytes() {
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-strip-abi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("in.fa");
+    let dst = dir.join("out.fa");
+    std::fs::write(&src, FASTA).unwrap();
+    let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &dst);
+    assert_eq!(rc, FH_OK, "{msg}");
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_STRIPPED);
+    assert_eq!(
+        payload(r),
+        None,
+        "the file variant has no in-memory payload"
+    );
+    assert_eq!(count(r, FH_STRIP_WRITTEN_BYTES), Some(9));
+    assert_eq!(std::fs::read(&dst).unwrap(), b">s1\nACGT\n");
+    unsafe { fh_strip_free(r) };
+
+    // A late header after payload: rejected, and the bytes already written
+    // are reported truthfully and are present in the output.
+    let mut late = b">s1\n".to_vec();
+    late.extend(std::iter::repeat_n(b'A', 200_000));
+    late.extend_from_slice(b"\n;~schema: late\n");
+    std::fs::write(&src, &late).unwrap();
+    let (rc, r, _) = strip_file(e, FH_C_FASTA, &src, &dst);
+    assert_eq!(rc, FH_OK);
+    assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_REJECTED);
+    assert_eq!(diag_code(r).as_deref(), Some("R10.late-header"));
+    let written = count(r, FH_STRIP_WRITTEN_BYTES).unwrap();
+    assert_eq!(written, std::fs::metadata(&dst).unwrap().len());
+    unsafe { fh_strip_free(r) };
+
+    // Missing input: FH_E_IO, and the output is not touched.
+    std::fs::write(&dst, b"keep").unwrap();
+    let (rc, r, msg) = strip_file(e, FH_C_AUTO, &dir.join("missing.fa"), &dst);
+    assert_eq!(rc, FH_E_IO, "{msg}");
+    assert!(r.is_null());
+    assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+    // A metadata container is refused before the output is truncated.
+    let (rc, _, _) = strip_file(e, FH_C_METADATA_JSON, &src, &dst);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+    // Empty and NUL-containing paths.
+    let mut r = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_file(
+                e,
+                FH_C_AUTO,
+                b"a\0b".as_ptr(),
+                3,
+                b"o".as_ptr(),
+                1,
+                &mut r,
+                ptr::null_mut(),
+            )
+        },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe {
+            fh_engine_strip_file(
+                e,
+                FH_C_AUTO,
+                b"a".as_ptr(),
+                1,
+                ptr::null(),
+                0,
+                &mut r,
+                ptr::null_mut(),
+            )
+        },
+        FH_E_INVALID_ARGUMENT
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    unsafe { fh_engine_free(e) };
+}
+
+// ------------------------------------------------------------ manifest parity
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn resolve(rel: &str) -> Option<PathBuf> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())?
+        .to_path_buf();
+    let p = match rel.strip_prefix("{REPO}/") {
+        Some(r) => repo.join(r),
+        None => {
+            let (dir, rest) = rel.strip_prefix("{CORP}/")?.split_once('/')?;
+            let env = match dir {
+                "spec-34bbe21a" => "FH_SPEC_34BBE21A",
+                "spec-v060" => "FH_SPEC_V060",
+                _ => return None,
+            };
+            PathBuf::from(std::env::var_os(env)?).join(rest)
+        }
+    };
+    p.exists().then_some(p)
+}
+
+fn container_for(kind: &str) -> (i32, Container) {
+    match kind {
+        "gfa" => (FH_C_GFA, Container::Gfa),
+        "gff3" => (FH_C_GFF3, Container::Gff3),
+        _ => (FH_C_FASTA, Container::Fasta),
+    }
+}
+
+/// Every #231 manifest entry through the exported symbols: success entries
+/// must reproduce the reference output digest and the Rust API's counters;
+/// error entries must be FH_STRIP_REJECTED with the Rust API's code.
+#[test]
+fn manifest_parity_through_the_abi() {
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fair-bioheaders-tools/tests/corpus/strip-parity.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let entries = manifest["entries"].as_array().unwrap();
+    let e = engine();
+    let safe = Engine::new().unwrap();
+    let (mut ran, mut skipped, mut failures) = (0usize, 0usize, Vec::new());
+    for entry in entries {
+        let rel = entry["file"].as_str().unwrap();
+        let Some(path) = resolve(rel) else {
+            if std::env::var("CI").is_ok()
+                || std::env::var("FH_ALLOW_MISSING_CORPUS").as_deref() != Ok("1")
+            {
+                panic!("unresolvable {rel}: set FH_SPEC_34BBE21A/FH_SPEC_V060");
+            }
+            skipped += 1;
+            continue;
+        };
+        ran += 1;
+        let bytes = std::fs::read(&path).unwrap();
+        let (c, container) = container_for(entry["kind"].as_str().unwrap());
+        let r = strip(e, c, &bytes);
+        let status = unsafe { fh_strip_status(r) };
+        match (
+            entry.get("output_sha256").and_then(|v| v.as_str()),
+            safe.strip_bytes(container, &bytes),
+        ) {
+            (Some(want), Ok((_, summary))) => {
+                let out = payload(r).unwrap_or_default();
+                if status != FH_STRIP_STRIPPED || sha256_hex(&out) != want {
+                    failures.push(format!("{rel}: output digest differs through the ABI"));
+                } else if count(r, FH_STRIP_HEADER_LINES) != Some(summary.header_lines)
+                    || count(r, FH_STRIP_HEADER_BYTES) != Some(summary.header_bytes)
+                    || count(r, FH_STRIP_PAYLOAD_BYTES) != Some(summary.payload_bytes)
+                {
+                    failures.push(format!("{rel}: counters differ from the Rust API"));
+                }
+            }
+            (None, Err(StripError::Framing { diagnostic, .. })) => {
+                if status != FH_STRIP_REJECTED || diag_code(r).as_deref() != Some(diagnostic.code) {
+                    failures.push(format!("{rel}: rejection differs through the ABI"));
+                }
+            }
+            (want, got) => failures.push(format!("{rel}: manifest {want:?} vs Rust API {got:?}")),
+        }
+        unsafe { fh_strip_free(r) };
+    }
+    unsafe { fh_engine_free(e) };
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(ran >= 500, "ran {ran}, skipped {skipped}");
+    eprintln!("strip ABI parity: {ran} entries, {skipped} skipped");
+}

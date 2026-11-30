@@ -25,6 +25,18 @@ are released together from `core-vX.Y.Z` tags; see
 - New limit kinds `parent_link_parents` and `parent_link_label_bytes` (4096
   each). Going over either is `InvalidArgument`. They are appended to
   `LimitKind::ALL`, so `provenance.limits_applied` lists two more entries.
+- **C ABI 0.2 (additive): the strip export** (Tools#214, W1 slice B). Adds
+  `fh_engine_strip_bytes` (all-or-nothing, in memory) and
+  `fh_engine_strip_file` (streaming, path to path, plain output), the
+  `fh_strip` result (`fh_strip_status`, `_payload`, `_count`, `_diag_text`,
+  `_diag_int`, `_free`) and the `FH_STRIP_*` constants. A framing rejection
+  is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata
+  container is `FH_E_INVALID_ARGUMENT`. Every 0.1 symbol is unchanged, but
+  `fh_abi_minor()` is now 2, and development ABIs match exactly.
+- **Python: `Engine.strip(source, *, container="auto", output=None)`**
+  returns a `StripResult`. Bytes-like input is all-or-nothing; paths and
+  binary file objects stream to an output path or a writable binary file
+  object. `ABI_VERSION` is `"0.2"`.
 
 ## 0.1.0
 

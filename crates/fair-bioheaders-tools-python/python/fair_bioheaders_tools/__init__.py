@@ -7,8 +7,9 @@ One implementation of header framing, exact SHA-512/256 checksum coverage,
 portable YAML/JSON metadata with exact numbers, strict gzip/BGZF input,
 record-aware schema selection (V1-V7), JSON Schema 2020-12 validation and
 family predicates for FASTA, GFA, FHP-FASTA and FHGFF3 files and YAML/JSON
-metadata files. JSON-LD, microdata and model checks are outside this engine
-and are reported as not run.
+metadata files, and framing-only header removal (:meth:`Engine.strip`).
+JSON-LD, microdata and model checks are outside this engine and are reported
+as not run.
 
 Verdicts are returned in a :class:`Report`; call failures raise
 :class:`EngineError` subclasses.
@@ -39,6 +40,7 @@ __all__ = [
     "Selection",
     "StateError",
     "Stream",
+    "StripResult",
     "__version__",
 ]
 
@@ -170,6 +172,42 @@ class Report:
         )
 
 
+@dataclass(frozen=True)
+class StripResult:
+    """The result of one strip. ``status`` is ``"stripped"`` or ``"rejected"``
+    (a framing rejection is a verdict, carrying ``diagnostic``; call failures
+    raise). ``payload`` is the plain payload when it was returned in memory.
+    The counters are ``None`` when rejected, except ``written_bytes``: the
+    payload bytes already handed to an output before a streaming rejection
+    (0 for an in-memory rejection, which returns nothing)."""
+
+    status: str
+    payload: Optional[bytes]
+    header_lines: Optional[int]
+    header_bytes: Optional[int]
+    payload_bytes: Optional[int]
+    written_bytes: int
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def stripped(self) -> bool:
+        """Whether the header block was removed."""
+        return self.status == "stripped"
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "StripResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            payload=raw["payload"],
+            header_lines=raw["header_lines"],
+            header_bytes=raw["header_bytes"],
+            payload_bytes=raw["payload_bytes"],
+            written_bytes=raw["written_bytes"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
 class Stream:
     """A push stream: ``feed`` chunks, then ``finish``. ``cancel`` is safe from
     another thread. Use as a context manager to release it exactly once."""
@@ -244,6 +282,67 @@ class Engine:
     def stream(self, operation: str = "verify", *, container: str = "auto") -> Stream:
         """A push stream."""
         return Stream(self._native.stream(operation, container))
+
+    def strip(self, source, *, container: str = "auto", output=None) -> StripResult:
+        """Remove the leading FAIR-bioHeaders header block and change nothing
+        else (framing only: the header is not validated).
+
+        ``source`` is bytes-like, a path or a binary file object; gzip/BGZF
+        input is decompressed and the payload is always plain. Without
+        ``output`` the payload is returned in :attr:`StripResult.payload`
+        (all-or-nothing for bytes-like input). ``output`` may be a path
+        (created or truncated) or a writable binary file object; the payload
+        is then streamed, and a late header line rejected after payload bytes
+        were written leaves them there (``written_bytes``). Write to a
+        temporary file and rename it for all-or-nothing output. A metadata
+        container raises :class:`ValueError`.
+        """
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            raw = self._native.strip_bytes(
+                container, source if isinstance(source, bytes) else bytes(source)
+            )
+            result = StripResult._from_native(raw)
+            if output is not None and result.stripped:
+                if isinstance(output, (str, os.PathLike)):
+                    with open(output, "wb") as stream:
+                        stream.write(result.payload)
+                else:
+                    output.write(result.payload)
+                return StripResult(
+                    result.status,
+                    None,
+                    result.header_lines,
+                    result.header_bytes,
+                    result.payload_bytes,
+                    result.written_bytes,
+                    None,
+                )
+            return result
+        is_path = isinstance(source, (str, os.PathLike))
+        out_path = isinstance(output, (str, os.PathLike))
+        if is_path and (output is None or out_path):
+            return StripResult._from_native(
+                self._native.strip_path(
+                    container,
+                    os.fspath(source),
+                    os.fspath(output) if out_path else None,
+                )
+            )
+        if is_path:
+            with open(source, "rb") as stream:
+                return StripResult._from_native(
+                    self._native.strip_stream(container, stream, output)
+                )
+        if hasattr(source, "read"):
+            if out_path:
+                with open(output, "wb") as stream:
+                    return StripResult._from_native(
+                        self._native.strip_stream(container, source, stream)
+                    )
+            return StripResult._from_native(
+                self._native.strip_stream(container, source, output)
+            )
+        raise TypeError("source must be bytes, a path or a binary file object")
 
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):

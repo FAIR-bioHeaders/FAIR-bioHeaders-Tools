@@ -22,8 +22,9 @@
 #![allow(clippy::missing_safety_doc)]
 
 use fair_bioheaders_tools::{
-    Container, Engine, EngineBuilder, EngineError, Layer, LayerStatus, LimitKind, Number,
-    NumberKind, Operation, Outcome, Report, Severity, Value, Verifier,
+    Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LayerStatus, LimitKind,
+    Number, NumberKind, Operation, Outcome, Report, Severity, StripError, StripSummary, Value,
+    Verifier,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -124,12 +125,21 @@ pub const FH_CAP_PROFILES: i32 = 0;
 pub const FH_CAP_CONTAINERS: i32 = 1;
 pub const FH_CAP_DRAFT_LANES: i32 = 2;
 pub const FH_CAP_RULES: i32 = 3;
+/// Strip status (ABI 0.2).
+pub const FH_STRIP_STRIPPED: i32 = 0;
+pub const FH_STRIP_REJECTED: i32 = 1;
+/// Strip counters (ABI 0.2).
+pub const FH_STRIP_HEADER_LINES: i32 = 0;
+pub const FH_STRIP_HEADER_BYTES: i32 = 1;
+pub const FH_STRIP_PAYLOAD_BYTES: i32 = 2;
+pub const FH_STRIP_WRITTEN_BYTES: i32 = 3;
 
 const TAG_OPTIONS: u64 = 0x6668_6f70_7469_6f6e;
 const TAG_ENGINE: u64 = 0x6668_656e_6769_6e65;
 const TAG_STREAM: u64 = 0x6668_7374_7265_616d;
 const TAG_RESULT: u64 = 0x6668_7265_7375_6c74;
 const TAG_ERROR: u64 = 0x6668_6572_726f_7221;
+const TAG_STRIP: u64 = 0x6668_7374_7269_7021;
 const TAG_DEAD: u64 = 0xdead_dead_dead_dead;
 
 /// Owned bytes with a trailing NUL that is not part of the length.
@@ -667,6 +677,66 @@ fn project_value(v: &Value) -> fh_value {
     node
 }
 
+fn project_diag(d: &Diagnostic) -> Diag {
+    let opt = |v: Option<u64>| v.map_or(-1, |x| x as i64);
+    Diag {
+        code: Bytes::of(d.code),
+        rule: d.rule.map(Bytes::of),
+        message: Bytes::of(&d.message),
+        pointer: d.location.json_pointer.as_deref().map(Bytes::of),
+        severity: if d.severity == Severity::Error { 0 } else { 1 },
+        layer: d.layer.index() as i64,
+        line: opt(d.location.header_line),
+        offset: opt(d.location.byte_offset),
+        len: opt(d.location.byte_len),
+    }
+}
+
+impl Diag {
+    fn text(&self, field: i32) -> Result<Option<&Bytes>, fh_rc> {
+        match field {
+            0 => Ok(Some(&self.code)),
+            1 => Ok(self.rule.as_ref()),
+            2 => Ok(Some(&self.message)),
+            3 => Ok(self.pointer.as_ref()),
+            _ => Err(FH_E_INVALID_ARGUMENT),
+        }
+    }
+
+    fn int(&self, field: i32) -> Result<i64, fh_rc> {
+        match field {
+            0 => Ok(self.severity),
+            1 => Ok(self.layer),
+            2 => Ok(self.line),
+            3 => Ok(self.offset),
+            4 => Ok(self.len),
+            _ => Err(FH_E_INVALID_ARGUMENT),
+        }
+    }
+}
+
+/// A path given as OS bytes (UTF-8 on non-Unix hosts).
+fn os_path(bytes: &[u8], what: &str) -> Result<std::path::PathBuf, (fh_rc, String)> {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err((
+            FH_E_INVALID_ARGUMENT,
+            format!("{what} is empty or contains NUL"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(std::path::PathBuf::from(
+            std::str::from_utf8(bytes)
+                .map_err(|_| (FH_E_INVALID_ARGUMENT, format!("{what} is not UTF-8")))?,
+        ))
+    }
+}
+
 fn project(report: Report) -> fh_result {
     let layers = Layer::ALL
         .iter()
@@ -712,22 +782,7 @@ fn project(report: Report) -> fh_result {
         Bytes::of(&p.profile_sha256),
         Bytes::of(&limits),
     ];
-    let opt = |v: Option<u64>| v.map_or(-1, |x| x as i64);
-    let diagnostics = report
-        .diagnostics
-        .iter()
-        .map(|d| Diag {
-            code: Bytes::of(d.code),
-            rule: d.rule.map(Bytes::of),
-            message: Bytes::of(&d.message),
-            pointer: d.location.json_pointer.as_deref().map(Bytes::of),
-            severity: if d.severity == Severity::Error { 0 } else { 1 },
-            layer: d.layer.index() as i64,
-            line: opt(d.location.header_line),
-            offset: opt(d.location.byte_offset),
-            len: opt(d.location.byte_len),
-        })
-        .collect();
+    let diagnostics = report.diagnostics.iter().map(project_diag).collect();
     let metadata = report.metadata.as_ref().map(|m| Box::new(project_value(m)));
     fh_result {
         tag: TAG_RESULT,
@@ -807,22 +862,7 @@ pub unsafe extern "C" fn fh_verify_file(
                 operation(op).ok_or((FH_E_INVALID_ARGUMENT, "unknown operation".to_owned()))?;
             let c = container(c).ok_or((FH_E_INVALID_ARGUMENT, "unknown container".to_owned()))?;
             let bytes = bytes_in(path, n).ok_or((FH_E_NULL_ARG, "path is NULL".to_owned()))?;
-            if bytes.is_empty() || bytes.contains(&0) {
-                return Err((
-                    FH_E_INVALID_ARGUMENT,
-                    "path is empty or contains NUL".into(),
-                ));
-            }
-            #[cfg(unix)]
-            let path = {
-                use std::os::unix::ffi::OsStrExt;
-                std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-            };
-            #[cfg(not(unix))]
-            let path = std::path::PathBuf::from(
-                std::str::from_utf8(bytes)
-                    .map_err(|_| (FH_E_INVALID_ARGUMENT, "path is not UTF-8".to_owned()))?,
-            );
+            let path = os_path(bytes, "path")?;
             emit(out, engine.engine.verify_path(op, c, &path))
         })
     }
@@ -1002,14 +1042,10 @@ pub unsafe extern "C" fn fh_diag_text(
         let Some(d) = result.diagnostics.get(i) else {
             return FH_E_RANGE;
         };
-        let b = match field {
-            0 => Some(&d.code),
-            1 => d.rule.as_ref(),
-            2 => Some(&d.message),
-            3 => d.pointer.as_ref(),
-            _ => return FH_E_INVALID_ARGUMENT,
-        };
-        unsafe { out_opt(b, p, n) }
+        match d.text(field) {
+            Ok(b) => unsafe { out_opt(b, p, n) },
+            Err(rc) => rc,
+        }
     })
 }
 
@@ -1032,16 +1068,13 @@ pub unsafe extern "C" fn fh_diag_int(
         let Some(d) = result.diagnostics.get(i) else {
             return FH_E_RANGE;
         };
-        let value = match field {
-            0 => d.severity,
-            1 => d.layer,
-            2 => d.line,
-            3 => d.offset,
-            4 => d.len,
-            _ => return FH_E_INVALID_ARGUMENT,
-        };
-        unsafe { *v = value };
-        FH_OK
+        match d.int(field) {
+            Ok(value) => {
+                unsafe { *v = value };
+                FH_OK
+            }
+            Err(rc) => rc,
+        }
     })
 }
 
@@ -1446,6 +1479,253 @@ pub unsafe extern "C" fn fh_stream_free(s: *mut fh_stream) {
             let mut owned = unsafe { Box::from_raw(s) };
             owned.tag = TAG_DEAD;
             drop(owned);
+        }
+        FH_OK
+    });
+}
+
+// ---------------------------------------------------------------- strip (ABI 0.2)
+
+/// A strip result (ABI 0.2). A framing rejection is a verdict: status
+/// `FH_STRIP_REJECTED` with one diagnostic.
+pub struct fh_strip {
+    tag: u64,
+    status: i32,
+    payload: Option<Bytes>,
+    counts: [Option<u64>; 4],
+    diagnostic: Option<Diag>,
+}
+
+fn strip_result(
+    result: Result<(Option<Vec<u8>>, StripSummary), StripError>,
+) -> Result<fh_strip, (fh_rc, String)> {
+    match result {
+        Ok((payload, summary)) => Ok(fh_strip {
+            tag: TAG_STRIP,
+            status: FH_STRIP_STRIPPED,
+            payload: payload.map(|p| Bytes::new(&p)),
+            counts: [
+                Some(summary.header_lines),
+                Some(summary.header_bytes),
+                Some(summary.payload_bytes),
+                Some(summary.payload_bytes),
+            ],
+            diagnostic: None,
+        }),
+        Err(StripError::Framing {
+            diagnostic,
+            written_bytes,
+        }) => Ok(fh_strip {
+            tag: TAG_STRIP,
+            status: FH_STRIP_REJECTED,
+            payload: None,
+            counts: [None, None, None, Some(written_bytes)],
+            diagnostic: Some(project_diag(&diagnostic)),
+        }),
+        Err(StripError::Engine(e)) => Err((engine_error_code(&e), e.to_string())),
+    }
+}
+
+/// Strip the header block from a buffer, all-or-nothing (ABI 0.2). The input
+/// may be gzip/BGZF; the payload is plain. A framing rejection is FH_OK with
+/// status FH_STRIP_REJECTED and no payload; a metadata container is
+/// FH_E_INVALID_ARGUMENT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_strip_bytes(
+    e: *const fh_engine,
+    c: i32,
+    data: *const u8,
+    n: usize,
+    out: *mut *mut fh_strip,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            if out.is_null() {
+                return Err((FH_E_NULL_ARG, "out is NULL".into()));
+            }
+            *out = ptr::null_mut();
+            let engine = handle(e, TAG_ENGINE, |x| x.tag)
+                .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
+            let c = container(c).ok_or((FH_E_INVALID_ARGUMENT, "unknown container".to_owned()))?;
+            let input = bytes_in(data, n)
+                .ok_or((FH_E_NULL_ARG, "data is NULL with nonzero length".to_owned()))?;
+            let result = engine
+                .engine
+                .strip_bytes(c, input)
+                .map(|(payload, summary)| (Some(payload), summary));
+            *out = Box::into_raw(Box::new(strip_result(result)?));
+            Ok(())
+        })
+    }
+}
+
+/// Strip a file into another file, streaming (ABI 0.2; paths as OS bytes).
+/// The output is created or truncated and receives plain bytes. On a
+/// framing rejection (status FH_STRIP_REJECTED) the bytes already written
+/// stay in the output and FH_STRIP_WRITTEN_BYTES counts them; write to a
+/// temporary file and rename for all-or-nothing output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_strip_file(
+    e: *const fh_engine,
+    c: i32,
+    in_path: *const u8,
+    in_n: usize,
+    out_path: *const u8,
+    out_n: usize,
+    out: *mut *mut fh_strip,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            if out.is_null() {
+                return Err((FH_E_NULL_ARG, "out is NULL".into()));
+            }
+            *out = ptr::null_mut();
+            let engine = handle(e, TAG_ENGINE, |x| x.tag)
+                .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
+            let c = container(c).ok_or((FH_E_INVALID_ARGUMENT, "unknown container".to_owned()))?;
+            let source = os_path(
+                bytes_in(in_path, in_n).ok_or((FH_E_NULL_ARG, "in_path is NULL".to_owned()))?,
+                "in_path",
+            )?;
+            let target = os_path(
+                bytes_in(out_path, out_n).ok_or((FH_E_NULL_ARG, "out_path is NULL".to_owned()))?,
+                "out_path",
+            )?;
+            let io = |e: std::io::Error| (FH_E_IO, e.to_string());
+            let reader = std::fs::File::open(&source).map_err(io)?;
+            if matches!(c, Container::MetadataYaml | Container::MetadataJson) {
+                // Refuse before the output is created or truncated (same
+                // wording as the engine's own check).
+                return Err((
+                    FH_E_INVALID_ARGUMENT,
+                    format!(
+                        "container {} has no FAIR-bioHeaders header block to strip",
+                        c.as_str()
+                    ),
+                ));
+            }
+            let writer = std::io::BufWriter::new(std::fs::File::create(&target).map_err(io)?);
+            let result = engine
+                .engine
+                .strip_reader(c, reader, writer)
+                .map(|summary| (None, summary));
+            *out = Box::into_raw(Box::new(strip_result(result)?));
+            Ok(())
+        })
+    }
+}
+
+/// The strip status (0 stripped, 1 rejected; -1 bad handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_status(r: *const fh_strip) -> i32 {
+    plain(|| match unsafe { handle(r, TAG_STRIP, |x| x.tag) } {
+        Ok(result) => result.status,
+        Err(_) => -1,
+    })
+}
+
+/// The stripped payload (borrowed); FH_E_RANGE when rejected or written to a file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_payload(
+    r: *const fh_strip,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let result = match unsafe { handle(r, TAG_STRIP, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        unsafe { out_opt(result.payload.as_ref(), p, n) }
+    })
+}
+
+/// A strip counter (0 header lines, 1 header bytes, 2 payload bytes, 3 written bytes); FH_E_RANGE if absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_count(r: *const fh_strip, field: i32, v: *mut u64) -> fh_rc {
+    plain(|| {
+        let result = match unsafe { handle(r, TAG_STRIP, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(slot) = usize::try_from(field)
+            .ok()
+            .and_then(|f| result.counts.get(f))
+        else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        match slot {
+            Some(value) => {
+                unsafe { *v = *value };
+                FH_OK
+            }
+            None => FH_E_RANGE,
+        }
+    })
+}
+
+/// The rejection diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER); FH_E_RANGE if stripped or absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_diag_text(
+    r: *const fh_strip,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let result = match unsafe { handle(r, TAG_STRIP, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(d) = result.diagnostic.as_ref() else {
+            if p.is_null() || n.is_null() {
+                return FH_E_NULL_ARG;
+            }
+            return FH_E_RANGE;
+        };
+        match d.text(field) {
+            Ok(b) => unsafe { out_opt(b, p, n) },
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// The rejection diagnostic's integer fields (FH_DIAG_SEVERITY..FH_DIAG_BYTE_LEN; -1 absent); FH_E_RANGE if stripped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_diag_int(r: *const fh_strip, field: i32, v: *mut i64) -> fh_rc {
+    plain(|| {
+        let result = match unsafe { handle(r, TAG_STRIP, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(d) = result.diagnostic.as_ref() else {
+            return FH_E_RANGE;
+        };
+        match d.int(field) {
+            Ok(value) => {
+                unsafe { *v = value };
+                FH_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// Release a strip result (NULL is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_free(r: *mut fh_strip) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_STRIP {
+            unsafe { (*r).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(r) });
         }
         FH_OK
     });
