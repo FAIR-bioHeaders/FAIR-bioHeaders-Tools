@@ -359,8 +359,14 @@ unsafe fn handle_mut<'a, T>(
     Ok(r)
 }
 
+/// Limit kinds this ABI defines (`FH_LIMIT_*` 0-7). The engine's parent-link
+/// kinds (8, 9) are exported with the parent-link ABI; until then they are
+/// refused like any unknown kind.
+const ABI_LIMIT_KINDS: usize = 8;
+
 fn limit_kind(k: i32) -> Option<LimitKind> {
-    LimitKind::ALL.get(usize::try_from(k).ok()?).copied()
+    let k = usize::try_from(k).ok().filter(|k| *k < ABI_LIMIT_KINDS)?;
+    LimitKind::ALL.get(k).copied()
 }
 
 fn operation(op: i32) -> Option<Operation> {

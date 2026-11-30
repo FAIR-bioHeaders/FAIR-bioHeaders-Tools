@@ -675,7 +675,7 @@ fn c3_limits_escaping_and_containers() {
         escaped
             .diagnostics
             .iter()
-            .any(|d| d.message.contains("evil\\x0a\\x1b[2J\\u{202e}af.lper"))
+            .any(|d| d.message.contains("evil\\x0a\\x1b[2J\\u202eaf.lper"))
     );
 
     // Containers: an explicit container is honoured for the target and each
@@ -710,5 +710,240 @@ fn c3_limits_escaping_and_containers() {
     assert_eq!(
         as_fasta.parents[0].disposition,
         ParentDisposition::ComparedNoMatch
+    );
+}
+
+/// Rewrite text in a FASTA record and restamp its checksum line with the
+/// engine's own recomputation (test vectors only).
+fn restamp(engine: &Engine, text: &str, subs: &[(&str, &str)]) -> String {
+    let mut text = text.to_owned();
+    for (old, new) in subs {
+        assert!(text.contains(old), "{old}");
+        text = text.replacen(old, new, 1);
+    }
+    let computed = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, text.as_bytes())
+        .unwrap()
+        .checksum
+        .and_then(|c| c.computed)
+        .unwrap();
+    text.split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with(";~checksum:") {
+                format!(";~checksum: {computed}\n")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Review of #241, finding 2: a parent whose `schema` parses as a
+/// FAIR-bioHeaders URL naming a release this engine does not bundle (V4
+/// unsupported) is typed by that parse, as the reference does. Reference
+/// (Tools-Python `cli.py` at `702d7d9`, same output at `d104742`) on the
+/// same bytes: `not matched (v4-w3id.fhr.fasta has checksum
+/// kl/WOuj6zm8XoSHrJSfPE3QCAlcw3GLWzHNLB2G8iI4=)`, `not a recorded parent`,
+/// exit 3; likewise for the `refs/tags/v0.5.0` raw URL (`mWrbfpng…`).
+#[test]
+fn c3_v4_unsupported_parents_are_typed_as_the_reference() {
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let target =
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap();
+    let genome =
+        String::from_utf8(std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap())
+            .unwrap();
+    let schema = ";~schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0";
+    for (url, reference_digest) in [
+        (
+            "https://w3id.org/fair-bioheaders/fhr/v9.9.9",
+            "kl/WOuj6zm8XoSHrJSfPE3QCAlcw3GLWzHNLB2G8iI4=",
+        ),
+        (
+            "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/refs/tags/v0.5.0/fhr.json",
+            "mWrbfpngpgU7iNFond5CK+4X37yshYqZLa82jOAKpB8=",
+        ),
+    ] {
+        let parent = restamp(&engine, &genome, &[(schema, &format!(";~schema: {url}"))]);
+        let report = engine
+            .verify_parent_links(
+                &target,
+                &[ParentInput::new("v4.fhr.fasta", parent.as_bytes())],
+                &ParentLinkOptions::default(),
+            )
+            .unwrap();
+        let row = &report.parents[0];
+        assert_eq!(row.report.selection, None, "{url} must be V4-unsupported");
+        assert_eq!(
+            row.report
+                .checksum
+                .as_ref()
+                .and_then(|c| c.computed.as_deref()),
+            Some(reference_digest),
+            "{url}: digest differs from the reference's"
+        );
+        assert_eq!(
+            report.claims[0].verdict,
+            ClaimVerdict::CheckedFail { compared: vec![0] },
+            "{url}"
+        );
+        assert_eq!(row.disposition, ParentDisposition::ComparedNoMatch);
+        assert_eq!(report.status, ParentLinkStatus::Fail);
+    }
+}
+
+/// Review of #241, finding 3: the legacy `/fhr.json` suffix rule is not
+/// reproduced (ratification 7263775462; it retires at #215). A parent whose
+/// `schema` is a non-FAIR-bioHeaders URL ending in `/fhr.json` (here an old
+/// FFRGS raw URL) is untyped, so a same-type mismatch is `not-run` where the
+/// reference says `not matched` (exit 3), while a digest match still passes
+/// exactly as in the reference (`matched (legacy.fhr.fasta)`, exit 0).
+/// Reference digest of the legacy parent: `BrWXf1ym…U2Xo=`.
+#[test]
+fn c3_legacy_fhr_json_suffix_is_a_recorded_divergence() {
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let target = String::from_utf8(
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap(),
+    )
+    .unwrap();
+    let genome =
+        String::from_utf8(std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap())
+            .unwrap();
+    let legacy = restamp(
+        &engine,
+        &genome,
+        &[(
+            ";~schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0",
+            ";~schema: https://raw.githubusercontent.com/FFRGS/FFRGS-Specification/main/fhr.json",
+        )],
+    );
+    let parent = [ParentInput::new("legacy.fhr.fasta", legacy.as_bytes())];
+    let digest = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, legacy.as_bytes())
+        .unwrap()
+        .checksum
+        .and_then(|c| c.computed)
+        .unwrap();
+    assert_eq!(digest, "BrWXf1ymxBJnq2/1LQ9LKORc9mxbTBSEANCRYX3U2Xo=");
+    // Mismatch: not-run here (reference: fail, exit 3).
+    let mismatch = engine
+        .verify_parent_links(target.as_bytes(), &parent, &ParentLinkOptions::default())
+        .unwrap();
+    assert_eq!(
+        mismatch.claims[0].verdict,
+        ClaimVerdict::NotChecked {
+            reason: NotCheckedReason::NoSuppliedParentOfType {
+                header_type: "FHR".into()
+            }
+        }
+    );
+    assert_eq!(
+        mismatch.parents[0].disposition,
+        ParentDisposition::NotRecorded
+    );
+    assert_eq!(mismatch.status, ParentLinkStatus::NotRun);
+    // Match: passes, as in the reference.
+    let claimed = target
+        .split_inclusive('\n')
+        .find(|l| l.starts_with(";~  checksum: "))
+        .unwrap()
+        .trim_end()
+        .trim_start_matches(";~  checksum: ")
+        .to_owned();
+    let matching = restamp(&engine, &target, &[(&claimed, &format!("'{digest}'"))]);
+    let pass = engine
+        .verify_parent_links(matching.as_bytes(), &parent, &ParentLinkOptions::default())
+        .unwrap();
+    assert_eq!(
+        pass.claims[0].verdict,
+        ClaimVerdict::CheckedPass { parents: vec![0] }
+    );
+    assert_eq!(pass.status, ParentLinkStatus::Pass);
+}
+
+/// Review of #241, finding 1: message text stays bounded however many
+/// claims and parents, and however hostile the labels (16 claims × 512
+/// same-type parents with 4096-byte ESC labels produced 143 MB before the
+/// cap). The structured `compared` indices still list every parent.
+#[test]
+fn c3_message_text_is_bounded() {
+    let Some(root) = corpus::locate(&C_FHT) else {
+        return;
+    };
+    let base = root.join("conformance/fht-v0.7.0");
+    let dev = root.join("drafts/fht/upstream/conformance");
+    let engine = Engine::new().unwrap();
+    let mismatched = String::from_utf8(
+        std::fs::read(base.join("invalid/fht-v070-fasta-parent-mismatched.fht.fasta")).unwrap(),
+    )
+    .unwrap();
+    let genome = std::fs::read(dev.join("parents/parent-genome.fhr.fasta")).unwrap();
+    // Sixteen FHR claims with distinct (wrong) checksums.
+    let block: String = (0..16)
+        .map(|i| {
+            format!(
+                ";~- headerType: FHR\n;~  checksum: '{i:02}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='\n\
+                 ;~  relationship: transcribedFrom\n"
+            )
+        })
+        .collect();
+    let mut target = String::new();
+    let mut in_block = false;
+    for line in mismatched.split_inclusive('\n') {
+        if line.starts_with(";~derivedFrom:") {
+            target.push_str(line);
+            target.push_str(&block);
+            in_block = true;
+        } else if in_block && line.starts_with(";~ ") || in_block && line.starts_with(";~-") {
+            continue;
+        } else {
+            in_block = false;
+            target.push_str(line);
+        }
+    }
+    let label = "\u{1b}".repeat(4096);
+    let parents: Vec<ParentInput<'_>> = (0..512)
+        .map(|_| ParentInput::new(&label, &genome))
+        .collect();
+    let report = engine
+        .verify_parent_links(target.as_bytes(), &parents, &ParentLinkOptions::default())
+        .unwrap();
+    assert_eq!(report.claims.len(), 16);
+    for claim in &report.claims {
+        match &claim.verdict {
+            ClaimVerdict::CheckedFail { compared } => assert_eq!(compared.len(), 512),
+            other => panic!("expected a compared fail, got {other:?}"),
+        }
+    }
+    let total: usize = report.diagnostics.iter().map(|d| d.message.len()).sum();
+    let longest = report
+        .diagnostics
+        .iter()
+        .map(|d| d.message.len())
+        .max()
+        .unwrap();
+    // 16 claim messages of at most 8 cut labels, and 512 parent messages of
+    // one cut label each: well under 2 MB (was 143 MB).
+    assert!(longest < 16 * 1024, "longest message {longest} bytes");
+    assert!(total < 2 * 1024 * 1024, "total message text {total} bytes");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("and 504 more"))
+    );
+    assert_eq!(
+        report.parents[0].label, label,
+        "structured labels stay whole"
     );
 }

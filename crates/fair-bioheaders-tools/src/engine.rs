@@ -427,6 +427,15 @@ impl Engine {
         self.inner.limits.get(kind)
     }
 
+    /// The header type a record's `schema` names when it parses as a
+    /// FAIR-bioHeaders schema URL, bundled or not (`None` for an absent or
+    /// foreign value, which rule V5 would read as FHR). Used by the C3
+    /// parent classification, which types parents as the reference does.
+    pub(crate) fn schema_header_type(&self, metadata: Option<&Value>) -> Option<String> {
+        let schema = metadata?.get("schema")?.as_str()?;
+        self.inner.selector.parse(schema).map(|(kind, _, _)| kind)
+    }
+
     /// Container sniffing shared with [`crate::strip`] (content only, never
     /// a file name).
     pub(crate) fn sniff_container(start: &[u8]) -> Container {

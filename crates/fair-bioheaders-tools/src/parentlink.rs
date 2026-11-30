@@ -281,28 +281,99 @@ impl ParentLinkReport {
     }
 }
 
-/// Escape a caller-supplied label for diagnostic message text (ratification
-/// condition 3). C0 and C1 controls, DEL, the Unicode bidi controls and the
-/// backslash become `\xHH` or `\u{HHHH}`, so a file name can neither inject
-/// terminal escapes or line breaks nor reorder the surrounding text.
+/// Whether `ch` is a Unicode control, format or surrogate character
+/// (general categories Cc, Cf, Cs; Unicode 15.1, the table Python 3.13's
+/// `unicodedata` uses). This is the set the reference
+/// `selection.escape_controls` escapes. Surrogates cannot occur in a Rust
+/// `str`.
+fn is_control_or_format(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0000..=0x001F
+            | 0x007F..=0x009F
+            | 0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// Escape caller-supplied text for diagnostic message text (ratification
+/// condition 3). Every control, format or surrogate character (Unicode
+/// categories Cc, Cf and Cs, the reference `selection.escape_controls` set:
+/// C0/C1, DEL, bidi controls, zero-width characters, word joiner and
+/// invisible operators, the BOM, the soft hyphen and tag characters), plus
+/// the line and paragraph separators U+2028/U+2029, becomes a
+/// Python-`repr`-style escape: `\xHH`, `\uHHHH` or `\UHHHHHHHH`. Unlike the
+/// reference, newline and tab are escaped too (a message is one line), and a
+/// backslash becomes `\\` so escaped and literal text cannot be confused.
 /// Structured label fields are never escaped.
 pub fn escape_label(label: &str) -> String {
     let mut out = String::with_capacity(label.len());
     for ch in label.chars() {
         let cp = ch as u32;
-        let bidi = matches!(
-            cp,
-            0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069
-        );
-        if cp < 0x20 || (0x7F..=0x9F).contains(&cp) || ch == '\\' {
-            out.push_str(&format!("\\x{cp:02x}"));
-        } else if bidi {
-            out.push_str(&format!("\\u{{{cp:04x}}}"));
+        if ch == '\\' {
+            out.push_str("\\\\");
+        } else if is_control_or_format(ch) || cp == 0x2028 || cp == 0x2029 {
+            if cp <= 0xFF {
+                out.push_str(&format!("\\x{cp:02x}"));
+            } else if cp <= 0xFFFF {
+                out.push_str(&format!("\\u{cp:04x}"));
+            } else {
+                out.push_str(&format!("\\U{cp:08x}"));
+            }
         } else {
             out.push(ch);
         }
     }
     out
+}
+
+/// Characters of one caller-supplied text shown in a message before it is
+/// cut (finding: message amplification). The structured fields keep it all.
+const SHOWN_CHARS: usize = 128;
+/// Parents listed by name in one message before "and N more".
+const SHOWN_PARENTS: usize = 8;
+
+/// `text` escaped for a message, cut after `max` characters with a marker.
+/// The output is at most about `10 * max + 32` bytes, whatever the input.
+fn shown(text: &str, max: usize) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return escape_label(text);
+    }
+    let head: String = text.chars().take(max).collect();
+    format!("{}… ({} more characters)", escape_label(&head), total - max)
+}
+
+/// A bounded, escaped list of parent labels for one message.
+fn shown_list(indices: &[usize], label: &dyn Fn(usize) -> String, sep: &str) -> String {
+    let mut parts: Vec<String> = indices
+        .iter()
+        .take(SHOWN_PARENTS)
+        .map(|i| label(*i))
+        .collect();
+    if indices.len() > SHOWN_PARENTS {
+        parts.push(format!("and {} more", indices.len() - SHOWN_PARENTS));
+    }
+    parts.join(sep)
 }
 
 /// One parent after recomputation.
@@ -390,15 +461,13 @@ impl Engine {
         for parent in parents {
             let report = self.verify_bytes(Operation::Verify, parent.container, parent.bytes)?;
             let digest = report.checksum.as_ref().and_then(|c| c.computed.clone());
-            // The reference types a parent only when its `schema` names a
-            // FAIR-bioHeaders schema URL (`_parent`: `selection.parse(schema)`);
-            // a parent read as FHR by the V5 fallback (absent or foreign URL)
-            // is untyped, so it can match by digest but is never "same type".
-            let header_type = report
-                .selection
-                .as_ref()
-                .filter(|s| s.rule != "V5")
-                .map(|s| s.header_type.clone());
+            // The reference types a parent exactly when its `schema` parses as
+            // a FAIR-bioHeaders schema URL (`_parent`: `selection.parse`), even
+            // for a release this engine does not bundle (V4 unsupported). A
+            // parent read as FHR only by the V5 fallback (absent or foreign
+            // URL) is untyped: it can match by digest but is never "same
+            // type". The legacy `/fhr.json` suffix rule is not reproduced.
+            let header_type = self.schema_header_type(report.metadata.as_ref());
             let first_error = report
                 .first_error()
                 .map(|d| (d.code.to_owned(), d.message.clone()));
@@ -409,7 +478,7 @@ impl Engine {
                 report,
             });
         }
-        let label = |i: usize| escape_label(parents[i].label);
+        let label = |i: usize| shown(parents[i].label, SHOWN_CHARS);
         let undigestible: Vec<usize> = (0..computed.len())
             .filter(|i| computed[*i].digest.is_none())
             .collect();
@@ -486,14 +555,11 @@ impl Engine {
                             Diagnostic::new(
                                 Code::C3LinkMismatch,
                                 format!(
-                                    "derivedFrom[{index}] ({header_type} {}) claims a checksum \
-                                     that no supplied parent recomputes to (compared: {})",
-                                    relationship.clone().unwrap_or_default(),
-                                    compared
-                                        .iter()
-                                        .map(|i| label(*i))
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
+                                    "derivedFrom[{index}] ({} {}) claims a checksum that no \
+                                     supplied parent recomputes to (compared: {})",
+                                    shown(&header_type, SHOWN_CHARS),
+                                    shown(relationship.as_deref().unwrap_or_default(), SHOWN_CHARS),
+                                    shown_list(compared, &label, ", ")
                                 ),
                             )
                             .at_pointer(format!("/derivedFrom/{index}/checksum")),
@@ -543,8 +609,9 @@ impl Engine {
                         Diagnostic::new(
                             Code::C3ParentUnreadable,
                             format!(
-                                "supplied parent {} yields no digest: {code}: {message}",
-                                label(i)
+                                "supplied parent {} yields no digest: {code}: {}",
+                                label(i),
+                                shown(&message, 4 * SHOWN_CHARS)
                             ),
                         )
                         .at_pointer("/derivedFrom".to_owned()),
@@ -643,24 +710,27 @@ fn reason_text(
 ) -> String {
     match reason {
         NotCheckedReason::NoSuppliedParentOfType { header_type } => {
-            format!("no supplied file of header type {header_type}")
+            format!(
+                "no supplied file of header type {}",
+                shown(header_type, SHOWN_CHARS)
+            )
         }
         NotCheckedReason::NoReadableParentOfType {
             header_type,
             unreadable,
         } => {
-            let detail = unreadable
-                .iter()
-                .map(|i| {
-                    let code = computed[*i]
-                        .first_error
-                        .as_ref()
-                        .map_or("no-header", |(c, _)| c.as_str());
-                    format!("{}: {code}", label(*i))
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            format!("no supplied file of header type {header_type} yields a digest ({detail})")
+            let with_code = |i: usize| {
+                let code = computed[i]
+                    .first_error
+                    .as_ref()
+                    .map_or("no-header", |(c, _)| c.as_str());
+                format!("{}: {code}", label(i))
+            };
+            format!(
+                "no supplied file of header type {} yields a digest ({})",
+                shown(header_type, SHOWN_CHARS),
+                shown_list(unreadable, &with_code, "; ")
+            )
         }
         NotCheckedReason::IncompleteClaim => "claim is missing headerType or checksum".to_owned(),
     }
@@ -716,16 +786,50 @@ mod tests {
     #[test]
     fn labels_are_escaped_in_message_text_only() {
         assert_eq!(escape_label("plain/name.fa"), "plain/name.fa");
-        assert_eq!(escape_label("a\nb"), "a\\x0ab");
+        assert_eq!(escape_label("a\nb\tc"), "a\\x0ab\\x09c");
         assert_eq!(escape_label("\u{1b}[31mred"), "\\x1b[31mred");
         assert_eq!(escape_label("del\u{7f}"), "del\\x7f");
         assert_eq!(escape_label("c1\u{85}"), "c1\\x85");
-        assert_eq!(escape_label("back\\slash"), "back\\x5cslash");
-        assert_eq!(escape_label("\u{202e}gnp.exe"), "\\u{202e}gnp.exe");
-        assert_eq!(escape_label("\u{2066}x\u{2069}"), "\\u{2066}x\\u{2069}");
-        assert_eq!(escape_label("\u{61c}"), "\\u{061c}");
+        assert_eq!(escape_label("back\\slash"), "back\\\\slash");
+        assert_eq!(escape_label("\u{202e}gnp.exe"), "\\u202egnp.exe");
+        assert_eq!(escape_label("\u{2066}x\u{2069}"), "\\u2066x\\u2069");
+        assert_eq!(escape_label("\u{61c}"), "\\u061c");
+        // Zero-width, word joiner, invisible operators, BOM, soft hyphen,
+        // line/paragraph separators and tag characters (the reference
+        // `escape_controls` Cc/Cf set, plus U+2028/9).
+        for (ch, want) in [
+            ('\u{200b}', "\\u200b"),
+            ('\u{200d}', "\\u200d"),
+            ('\u{2060}', "\\u2060"),
+            ('\u{2064}', "\\u2064"),
+            ('\u{feff}', "\\ufeff"),
+            ('\u{ad}', "\\xad"),
+            ('\u{2028}', "\\u2028"),
+            ('\u{2029}', "\\u2029"),
+            ('\u{e0001}', "\\U000e0001"),
+            ('\u{e0041}', "\\U000e0041"),
+            ('\u{110bd}', "\\U000110bd"),
+        ] {
+            assert_eq!(escape_label(&ch.to_string()), want, "{:x}", ch as u32);
+        }
         // Ordinary non-ASCII text is kept.
         assert_eq!(escape_label("génome-α.fa"), "génome-α.fa");
+    }
+
+    #[test]
+    fn shown_text_is_bounded() {
+        assert_eq!(shown("abc", 8), "abc");
+        let long = "\u{1b}".repeat(4096);
+        let cut = shown(&long, SHOWN_CHARS);
+        assert!(cut.len() <= 10 * SHOWN_CHARS + 32, "{}", cut.len());
+        assert!(cut.ends_with("… (3968 more characters)"));
+        let label = |i: usize| format!("p{i}");
+        let many: Vec<usize> = (0..20).collect();
+        assert_eq!(
+            shown_list(&many, &label, ", "),
+            "p0, p1, p2, p3, p4, p5, p6, p7, and 12 more"
+        );
+        assert_eq!(shown_list(&many[..2], &label, "; "), "p0; p1");
     }
 
     #[test]
