@@ -520,11 +520,15 @@ fh_rc fh_engine_strip_bytes(const fh_engine *e,
                             fh_error **err);
 
 /*
- Strip a file into another file, streaming (ABI 0.2; paths as OS bytes).
- The output is created or truncated and receives plain bytes. On a
- framing rejection (status FH_STRIP_REJECTED) the bytes already written
- stay in the output and FH_STRIP_WRITTEN_BYTES counts them; write to a
- temporary file and rename for all-or-nothing output.
+ Strip a file into another file, streaming and all-or-nothing (ABI 0.2;
+ paths as OS bytes; the payload is plain). The payload goes to a temporary
+ file beside the output that replaces it only on success: on a framing
+ rejection (status FH_STRIP_REJECTED, FH_STRIP_WRITTEN_BYTES 0) or a call
+ error, no partial or stray file is left and an existing output is
+ untouched. An existing non-regular output (device, FIFO) is written
+ directly. FH_E_INVALID_ARGUMENT, before anything is created: an output
+ that is the input itself (same path, hard or symbolic link), a directory
+ input, a metadata container.
  */
 fh_rc fh_engine_strip_file(const fh_engine *e,
                            int32_t c,

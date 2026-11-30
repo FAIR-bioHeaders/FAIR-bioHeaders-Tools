@@ -460,9 +460,11 @@ impl NativeEngine {
         strip_to_py(py, result.map(|(p, s)| (Some(p), s)), false)
     }
 
-    /// Strip a file, streaming. With `output`, the plain payload is written
-    /// there (created or truncated; a rejection leaves the bytes already
-    /// written); without it, the payload is returned.
+    /// Strip a file, streaming. With `output`, the plain payload replaces
+    /// that path all-or-nothing (temporary file plus rename; nothing is left
+    /// on rejection or failure; the input itself, through any link, and a
+    /// directory input are refused). Without it, the payload is returned,
+    /// buffered whole in memory. Engine work runs detached.
     #[pyo3(signature = (container_name, source, output = None))]
     fn strip_path<'py>(
         &self,
@@ -472,20 +474,19 @@ impl NativeEngine {
         output: Option<std::path::PathBuf>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let c = container(container_name)?;
-        if c.as_str().starts_with("metadata") {
-            return Err(PyValueError::new_err(format!(
-                "container {} has no FAIR-bioHeaders header block to strip",
-                c.as_str()
-            )));
-        }
         let result = py.detach(|| -> Result<_, StripError> {
-            let reader = std::fs::File::open(&source)?;
             match &output {
-                Some(target) => {
-                    let writer = std::io::BufWriter::new(std::fs::File::create(target)?);
-                    Ok((None, self.engine.strip_reader(c, reader, writer)?))
-                }
+                Some(target) => Ok((None, self.engine.strip_path(c, &source, target)?)),
                 None => {
+                    if c.as_str().starts_with("metadata") {
+                        return Err(StripError::Engine(EngineError::InvalidArgument {
+                            message: format!(
+                                "container {} has no FAIR-bioHeaders header block to strip",
+                                c.as_str()
+                            ),
+                        }));
+                    }
+                    let reader = std::fs::File::open(&source)?;
                     let mut sink = Vec::new();
                     let summary = self.engine.strip_reader(c, reader, &mut sink)?;
                     Ok((Some(sink), summary))
@@ -496,7 +497,9 @@ impl NativeEngine {
     }
 
     /// Strip from a binary file object, streaming to a writable binary file
-    /// object (or returning the payload when `writer` is None).
+    /// object (or returning the payload when `writer` is None). The
+    /// interpreter stays attached throughout (each read and write calls into
+    /// Python).
     #[pyo3(signature = (container_name, reader, writer = None))]
     fn strip_stream<'py>(
         &self,

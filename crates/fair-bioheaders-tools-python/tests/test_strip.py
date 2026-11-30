@@ -107,19 +107,73 @@ def test_paths_and_file_objects(engine, tmp_path):
         engine.strip(tmp_path / "missing.fa")
 
 
-def test_streaming_rejection_reports_written_bytes(engine, tmp_path):
+def test_rejections_leave_no_output_file(engine, tmp_path):
+    """Path outputs are all-or-nothing for every source kind: a rejection
+    creates no file and leaves an existing one untouched."""
     late = b">s1\n" + b"A" * 200_000 + b"\n;~schema: late\n"
     src = tmp_path / "late.fa"
     src.write_bytes(late)
-    dst = tmp_path / "out.fa"
-    result = engine.strip(src, container="fasta", output=dst)
-    assert result.status == "rejected"
-    assert result.diagnostic.code == "R10.late-header"
-    assert result.written_bytes == dst.stat().st_size
+    for source in (src, str(src), late, io.BytesIO(late)):
+        dst = tmp_path / "out.fa"
+        result = engine.strip(source, container="fasta", output=dst)
+        assert result.status == "rejected"
+        assert result.diagnostic.code == "R10.late-header"
+        assert result.written_bytes == 0
+        assert not dst.exists(), type(source)
+        dst.write_bytes(b"keep")
+        if hasattr(source, "seek"):
+            source.seek(0)
+        engine.strip(source, container="fasta", output=dst)
+        assert dst.read_bytes() == b"keep"
+        dst.unlink()
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".fhstrip.tmp")]
+    # A writable file object is streamed into: bytes written before the
+    # rejection stay there and are counted.
     sink = io.BytesIO()
     result = engine.strip(io.BytesIO(late), container="fasta", output=sink)
     assert result.status == "rejected"
-    assert result.written_bytes == len(sink.getvalue())
+    assert result.written_bytes == len(sink.getvalue()) > 0
+
+
+def test_output_may_not_be_the_input(engine, tmp_path):
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    with pytest.raises(ValueError, match="is the input file"):
+        engine.strip(src, output=src)
+    hard = tmp_path / "hard.fa"
+    os.link(src, hard)
+    with pytest.raises(ValueError):
+        engine.strip(src, output=hard)
+    if hasattr(os, "symlink") and os.name != "nt":
+        soft = tmp_path / "soft.fa"
+        os.symlink(src, soft)
+        with pytest.raises(ValueError):
+            engine.strip(soft, output=src)
+        with pytest.raises(ValueError):
+            engine.strip(src, output=soft)
+    assert src.read_bytes() == FASTA
+
+
+def test_directory_input_is_refused(engine, tmp_path):
+    dst = tmp_path / "out.fa"
+    with pytest.raises(ValueError, match="directory"):
+        engine.strip(tmp_path, output=dst)
+    assert not dst.exists()
+
+
+def test_mmap_is_read_from_offset_zero(engine, tmp_path):
+    import mmap
+
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    with open(src, "rb") as stream:
+        mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            mapped.seek(10)
+            assert engine.strip(mapped).payload == b">s1\nACGT\n"
+            assert mapped.tell() == 10
+        finally:
+            mapped.close()
 
 
 def test_python_exceptions_propagate_unchanged(engine):
@@ -193,10 +247,11 @@ def _resolve(rel):
     return Path(base) / rest if base else None
 
 
-def test_manifest_parity(engine):
-    """Every #231 manifest entry: success entries reproduce the reference
-    output SHA-256 (in memory and streamed); error entries are rejections
-    with the registry code class the manifest names."""
+def test_manifest_parity(engine, tmp_path):
+    """Every #231 manifest entry: success entries reproduce the manifest's
+    output SHA-256 in memory, streamed and path to path; error entries are
+    rejections with the registry code class the manifest names (an unknown
+    class fails), and leave no output file."""
     manifest = json.loads(MANIFEST.read_text())
     entries = manifest["entries"]
     assert len(entries) == manifest["count"]
@@ -214,6 +269,8 @@ def test_manifest_parity(engine):
         assert hashlib.sha256(data).hexdigest() == entry["sha256"], entry["file"]
         container = KINDS.get(entry["kind"], "fasta")
         ran += 1
+        out = tmp_path / f"out-{ran}"
+        by_path = engine.strip(path, container=container, output=out)
         result = engine.strip(data, container=container)
         if "error" not in entry:
             want = entry["output_sha256"]
@@ -226,14 +283,28 @@ def test_manifest_parity(engine):
                 failures.append(f"{entry['file']}: output digest differs")
             elif hashlib.sha256(streamed.getvalue()).hexdigest() != want:
                 failures.append(f"{entry['file']}: streamed digest differs")
+            elif (
+                not by_path.stripped
+                or hashlib.sha256(out.read_bytes()).hexdigest() != want
+                or by_path.payload_bytes != out.stat().st_size
+            ):
+                failures.append(f"{entry['file']}: path-to-path output differs")
+            out.unlink(missing_ok=True)
         else:
-            prefix = {
+            prefixes = {
                 "late-header": "R10.late-header",
                 "bom": "R7.byte-order-mark",
                 "gff-version": "G1",
                 "gzip": "R1",
-            }.get(entry["error"], "")
-            if result.stripped or not result.diagnostic.code.startswith(prefix):
-                failures.append(f"{entry['file']}: expected {entry['error']} rejection")
+            }
+            assert entry["error"] in prefixes, f"unknown error kind {entry['error']!r}"
+            prefix = prefixes[entry["error"]]
+            for got in (result, by_path):
+                if got.stripped or not got.diagnostic.code.startswith(prefix):
+                    failures.append(
+                        f"{entry['file']}: expected {entry['error']} rejection"
+                    )
+            if out.exists():
+                failures.append(f"{entry['file']}: a rejection left an output file")
     assert not failures, "\n".join(failures)
     assert ran >= 500

@@ -44,9 +44,17 @@ if not result.stripped:          # a late header line (R10), a BOM (R7), ...
     print(result.diagnostic.code, result.written_bytes)
 ```
 
-Bytes in, payload out (`engine.strip(data).payload`) is all-or-nothing. When
-streaming to `output`, a rejection found after payload was written leaves
-those bytes (`written_bytes`), so write to a temporary file and rename it.
+An `output` path is all-or-nothing: the payload goes to a temporary file
+beside it that replaces it only on success, so a rejection (`written_bytes`
+0) or failure leaves no partial or stray file and an existing output
+untouched. An output that is the input itself (same path, hard or symbolic
+link) or a directory input raises `ValueError`. Streaming into a writable
+file object instead keeps the bytes written before a late rejection
+(`written_bytes` counts them). Without `output` the payload is returned and
+buffered whole in memory (about twice the payload while it is handed to
+Python). A `bytearray`, `memoryview` or `mmap` source is copied once first;
+an `mmap` is read from offset 0 whatever its position. Bytes and paths are
+processed without the GIL; streaming from or to Python file objects holds it.
 
 ## Installation
 

@@ -1568,11 +1568,15 @@ pub unsafe extern "C" fn fh_engine_strip_bytes(
     }
 }
 
-/// Strip a file into another file, streaming (ABI 0.2; paths as OS bytes).
-/// The output is created or truncated and receives plain bytes. On a
-/// framing rejection (status FH_STRIP_REJECTED) the bytes already written
-/// stay in the output and FH_STRIP_WRITTEN_BYTES counts them; write to a
-/// temporary file and rename for all-or-nothing output.
+/// Strip a file into another file, streaming and all-or-nothing (ABI 0.2;
+/// paths as OS bytes; the payload is plain). The payload goes to a temporary
+/// file beside the output that replaces it only on success: on a framing
+/// rejection (status FH_STRIP_REJECTED, FH_STRIP_WRITTEN_BYTES 0) or a call
+/// error, no partial or stray file is left and an existing output is
+/// untouched. An existing non-regular output (device, FIFO) is written
+/// directly. FH_E_INVALID_ARGUMENT, before anything is created: an output
+/// that is the input itself (same path, hard or symbolic link), a directory
+/// input, a metadata container.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_strip_file(
     e: *const fh_engine,
@@ -1601,23 +1605,9 @@ pub unsafe extern "C" fn fh_engine_strip_file(
                 bytes_in(out_path, out_n).ok_or((FH_E_NULL_ARG, "out_path is NULL".to_owned()))?,
                 "out_path",
             )?;
-            let io = |e: std::io::Error| (FH_E_IO, e.to_string());
-            let reader = std::fs::File::open(&source).map_err(io)?;
-            if matches!(c, Container::MetadataYaml | Container::MetadataJson) {
-                // Refuse before the output is created or truncated (same
-                // wording as the engine's own check).
-                return Err((
-                    FH_E_INVALID_ARGUMENT,
-                    format!(
-                        "container {} has no FAIR-bioHeaders header block to strip",
-                        c.as_str()
-                    ),
-                ));
-            }
-            let writer = std::io::BufWriter::new(std::fs::File::create(&target).map_err(io)?);
             let result = engine
                 .engine
-                .strip_reader(c, reader, writer)
+                .strip_path(c, &source, &target)
                 .map(|summary| (None, summary));
             *out = Box::into_raw(Box::new(strip_result(result, true)?));
             Ok(())

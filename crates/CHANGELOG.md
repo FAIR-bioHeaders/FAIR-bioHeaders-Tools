@@ -9,16 +9,27 @@ are released together from `core-vX.Y.Z` tags; see
 
 - **C ABI 0.2 (additive): the strip export** (Tools#214, W1 slice B). Adds
   `fh_engine_strip_bytes` (all-or-nothing, in memory) and
-  `fh_engine_strip_file` (streaming, path to path, plain output), the
+  `fh_engine_strip_file` (streaming, path to path, plain output,
+  all-or-nothing through a temporary file beside the output; an output that
+  is the input itself and a directory input are refused), the
   `fh_strip` result (`fh_strip_status`, `_payload`, `_count`, `_diag_text`,
   `_diag_int`, `_free`) and the `FH_STRIP_*` constants. A framing rejection
   is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata
   container is `FH_E_INVALID_ARGUMENT`. Every 0.1 symbol is unchanged, but
   `fh_abi_minor()` is now 2, and development ABIs match exactly.
 - **Python: `Engine.strip(source, *, container="auto", output=None)`**
-  returns a `StripResult`. Bytes-like input is all-or-nothing; paths and
-  binary file objects stream to an output path or a writable binary file
-  object. `ABI_VERSION` is `"0.2"`.
+  returns a `StripResult`. Output paths are all-or-nothing for every source
+  kind. Paths stream in Rust without the GIL. File objects stream through
+  Python, holding the GIL. `ABI_VERSION` is `"0.2"`.
+- **Engine: `Engine::strip_path(container, input, output)`**, the
+  all-or-nothing path-to-path strip that both bindings use.
+- **Upgrading needs a coordinated pin move.** Development ABIs match exactly
+  (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
+  (Tools-Python `bioheaders/_engine.py`) refuses an ABI 0.2 engine in
+  `BIOHEADERS_ENGINE=rust` mode. Upgrade the engine wheel and move the
+  toolkit's pin in the same step. The `engine-python.yml` step that rewrites
+  the in-repo toolkit copy's pin for CI runs is interim: it goes away once
+  Tools-Python moves its own pin to 0.2.
 
 ## 0.1.0
 
