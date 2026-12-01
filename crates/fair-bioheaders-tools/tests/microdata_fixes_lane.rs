@@ -273,27 +273,43 @@ fn precision_bound_says_precision_not_json() {
     );
 }
 
-#[test]
-fn full_corpus_decodes_exactly_like_the_reference_unescape() {
-    // Item 2's hard evidence: every vector in the committed corpus pairs a
-    // raw input with `html.unescape`'s output under the reference
-    // interpreter (regenerate deterministically with
-    // crates/fair-bioheaders-tools/tools/gen_entity_corpus.py; seeds fixed). The Rust decoder must
-    // agree on ALL of them, driven through the same reader path production
-    // reads use. Tab/LF/FF-producing and whitespace-boundary vectors are
-    // excluded at generation time because the reader's text handling, not
-    // the decoder, defines them; those boundaries are asserted by the
-    // hand-written vectors above.
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/corpus/entity_parity.jsonl"
-    );
-    let corpus = std::fs::read_to_string(path).expect("corpus committed with the lane");
-    let mut checked = 0usize;
+/// Provenance of the committed differential corpus
+/// (`tests/corpus/entity_parity.jsonl`). The file is deterministic output
+/// of `crates/fair-bioheaders-tools/tools/gen_entity_corpus.py` (fixed
+/// seeds) run under the pinned oracle interpreter CPython 3.13.16; its
+/// expected values are `html.unescape` results, i.e. CPython PSF-2.0
+/// table data shipped with attribution
+/// (`licenses/CPYTHON-3.13.16-LICENSE.txt`). REGENERATION RULE: line
+/// count and SHA-256 are part of this file's acceptance contract — a
+/// regenerated corpus must land with BOTH constants updated in the same
+/// commit (PR #255 review, finding 2).
+const CORPUS_SHA256: &str = "a00e7f353e79275cddf2dad8ca16e9b8b749dabb4dca94f7d1893c8db7ae2c7c";
+const CORPUS_VECTORS: usize = 11_953;
+
+/// Digest-only provenance layer, split out so the negative controls can
+/// show the completeness layer fails on its own, not only via the digest.
+fn corpus_provenance(bytes: &[u8]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    if digest != CORPUS_SHA256 {
+        return Err(format!(
+            "corpus digest {digest} is not the pinned {CORPUS_SHA256}"
+        ));
+    }
+    Ok(())
+}
+
+/// Completeness + parity layer: EXACT vector count (not a lower bound)
+/// and full decode parity through the production reader path.
+fn corpus_completeness_and_parity(bytes: &[u8]) -> Result<usize, String> {
     let mut first_bad: Vec<String> = Vec::new();
-    for line in corpus.lines() {
+    let mut checked = 0usize;
+    for line in std::str::from_utf8(bytes)
+        .map_err(|e| format!("corpus is not UTF-8: {e}"))?
+        .lines()
+    {
         let Ok(vector) = serde_json::from_str::<HashMap<String, String>>(line) else {
-            panic!("corpus line is not a JSON object: {line}");
+            return Err(format!("corpus line is not a JSON object: {line}"));
         };
         let (input, expected) = (&vector["i"], &vector["o"]);
         let html = scalar_html(&format!(
@@ -308,13 +324,94 @@ fn full_corpus_decodes_exactly_like_the_reference_unescape() {
             break;
         }
     }
-    assert!(
-        first_bad.is_empty(),
-        "parity failures:\n{}",
-        first_bad.join("\n")
+    if !first_bad.is_empty() {
+        return Err(format!("parity failures:\n{}", first_bad.join("\n")));
+    }
+    if checked != CORPUS_VECTORS {
+        return Err(format!(
+            "corpus holds {checked} vectors but acceptance requires exactly {CORPUS_VECTORS}"
+        ));
+    }
+    Ok(checked)
+}
+
+fn corpus_bytes() -> Vec<u8> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/entity_parity.jsonl"
     );
-    assert!(
-        checked > 11_000,
-        "corpus unexpectedly small: {checked} vectors"
+    std::fs::read(path).expect("corpus committed with the lane")
+}
+
+#[test]
+fn full_corpus_decodes_exactly_like_the_reference_unescape() {
+    // Item 2's hard evidence, under exact provenance: pinned SHA-256,
+    // exact vector count, and every vector decoded identically to
+    // `html.unescape` through the reader path production uses.
+    // Tab/LF/FF-producing and whitespace-boundary vectors are excluded at
+    // generation time because the reader's text handling, not the decoder,
+    // defines them; those boundaries are asserted by the hand-written
+    // vectors above.
+    let bytes = corpus_bytes();
+    corpus_provenance(&bytes).expect("corpus provenance");
+    let checked = corpus_completeness_and_parity(&bytes).expect("corpus parity");
+    assert_eq!(checked, CORPUS_VECTORS);
+}
+
+#[test]
+fn dropping_any_required_vector_fails_corpus_acceptance() {
+    // Negative control demanded by the review: removing ONE named-table
+    // vector (the item-2 repro `&gtcc;`) must fail acceptance — at both
+    // the provenance layer (digest) AND the completeness layer (exact
+    // count), so a future regeneration cannot hide the deletion even with
+    // a refreshed digest constant... until the constant itself is
+    // deliberately changed in review, which is the documented contract.
+    let bytes = corpus_bytes();
+    let original = std::str::from_utf8(&bytes).expect("utf-8");
+    // Match the exact `i` field, not a substring: "&gtcc;z" is a
+    // different required vector and must survive this control.
+    let required = "\"i\": \"&gtcc;\"";
+    let kept: Vec<&str> = original.lines().filter(|l| !l.contains(required)).collect();
+    assert_eq!(
+        kept.len(),
+        CORPUS_VECTORS - 1,
+        "the control must remove exactly the one intended vector"
     );
+    let tampered = {
+        let mut v = kept.join("\n");
+        v.push('\n');
+        v.into_bytes()
+    };
+    assert!(
+        corpus_provenance(&tampered).is_err(),
+        "digest guard must reject a corpus missing a required vector"
+    );
+    let err = corpus_completeness_and_parity(&tampered)
+        .expect_err("count guard must reject a corpus missing a required vector");
+    assert!(err.contains("11952"), "count error expected, got: {err}");
+}
+
+#[test]
+fn truncating_the_corpus_tail_fails_corpus_acceptance() {
+    // Negative control for silent truncation: cutting the final vectors
+    // off the file must fail both layers.
+    let bytes = corpus_bytes();
+    let mut lines: Vec<&str> = std::str::from_utf8(&bytes)
+        .expect("utf-8")
+        .lines()
+        .collect();
+    let removed: Vec<String> = lines
+        .drain((lines.len() - 40)..)
+        .map(str::to_string)
+        .collect();
+    assert_eq!(removed.len(), 40);
+    let tampered = {
+        let mut v = lines.join("\n");
+        v.push('\n');
+        v.into_bytes()
+    };
+    assert!(corpus_provenance(&tampered).is_err());
+    let err =
+        corpus_completeness_and_parity(&tampered).expect_err("truncation must fail acceptance");
+    assert!(err.contains("11913"), "count error expected, got: {err}");
 }
