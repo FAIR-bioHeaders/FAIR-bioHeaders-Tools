@@ -51,7 +51,7 @@ venv="$tmp/fht-installed-venv"
 rm -rf "$venv"
 "$python" -m venv "$venv"
 if [ -x "$venv/Scripts/python.exe" ]; then vpy="$venv/Scripts/python.exe"; else vpy="$venv/bin/python"; fi
-# Old pips (AlmaLinux 8's Python 3.9) do not know the manylinux_2_28 tag.
+# Old pips (as packaged on AlmaLinux 8) may not know the manylinux_2_28 tag.
 "$vpy" -m pip install -q --upgrade pip
 "$vpy" -m pip install -q pytest
 "$vpy" -m pip install --no-index --only-binary :all: --find-links "$(native "$wheels")" fair-bioheaders-tools

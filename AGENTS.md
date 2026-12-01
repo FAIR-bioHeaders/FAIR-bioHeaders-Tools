@@ -513,5 +513,6 @@ checks when both change. `.github/workflows/container.yml` smoke-tests amd64 and
 arm64, then publishes released images; follow its tag/latest rules. Runtime,
 container and plugin pin changes must state their scope, not silently
 upgrade one another. Do not publish an image merely to validate a documentation
-change. Keep Python 3.9 CI on a runner with available builds (currently 24.04);
-review runtime availability before replacing pinned runner images.
+change. Keep the oldest supported Python (3.10) in CI on a runner with available
+builds (currently 24.04); review runtime availability before replacing pinned
+runner images.

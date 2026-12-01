@@ -43,7 +43,7 @@ version bump. Every behaviour change ships with regression tests.
 
 ## Verification gates
 
-Every plan names the checks it must pass, on Python 3.9 and 3.13:
+Every plan names the checks it must pass, on Python 3.10 and 3.13:
 
 ```bash
 poetry install

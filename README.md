@@ -62,7 +62,7 @@ For a published release:
 python -m pip install fair-bioheaders==0.13.1
 ```
 
-For this checkout and its development checks (Python 3.9 or later):
+For this checkout and its development checks (Python 3.10 or later):
 
 ```bash
 python -m pip install poetry
