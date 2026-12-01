@@ -23,31 +23,233 @@ import yaml  # noqa: E402
 from bioheaders import fhr  # noqa: E402
 
 TOKENS = [
-    "a", "word", "Homo", "sapiens", " ", "  ", "   ", "\n", "\n\n", "\t", "'", '"', "\\", ":", ": ",
-    "#", " #", "- ", "-", "?", "? ", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">", "@", "%", "`",
-    "\x85", " ", " ", "\xa0", "﻿", "é", "中文", "\U0001F600", "\x00", "\x07", "\x1b",
-    "\x7f", "\x9f", "\r", "0", "12", "3.5", "true", "null", "~", "yes", "y", "2024-01-01", "1e5",
-    "0x1F", "0o7", "07", "1_000", ".5", "._5", "1:30", "=", "<<", "---", "...", ".inf", "￿",
-    "\U0010FFFF", "", "http://x.org/a?b=c#d",
+    "a",
+    "word",
+    "Homo",
+    "sapiens",
+    " ",
+    "  ",
+    "   ",
+    "\n",
+    "\n\n",
+    "\t",
+    "'",
+    '"',
+    "\\",
+    ":",
+    ": ",
+    "#",
+    " #",
+    "- ",
+    "-",
+    "?",
+    "? ",
+    ",",
+    "[",
+    "]",
+    "{",
+    "}",
+    "&",
+    "*",
+    "!",
+    "|",
+    ">",
+    "@",
+    "%",
+    "`",
+    "\x85",
+    " ",
+    " ",
+    "\xa0",
+    "﻿",
+    "é",
+    "中文",
+    "\U0001f600",
+    "\x00",
+    "\x07",
+    "\x1b",
+    "\x7f",
+    "\x9f",
+    "\r",
+    "0",
+    "12",
+    "3.5",
+    "true",
+    "null",
+    "~",
+    "yes",
+    "y",
+    "2024-01-01",
+    "1e5",
+    "0x1F",
+    "0o7",
+    "07",
+    "1_000",
+    ".5",
+    "._5",
+    "1:30",
+    "=",
+    "<<",
+    "---",
+    "...",
+    ".inf",
+    "￿",
+    "\U0010ffff",
+    "",
+    "http://x.org/a?b=c#d",
 ]
 SCALARS = [
-    "", " ", "a", "y", "Y", "n", "N", "yes", "No", "on", "OFF", "true", "True", "FALSE", "null", "Null",
-    "~", "0", "-0", "+1", "007", "0x1F", "0o17", "0b101", "1_000", "1e5", "1E5", "1.0", "1.", ".5",
-    "._5", "-.inf", ".NaN", "1:20", "190:20:30.15", "2024-01-01", "2001-12-14t21:59:43.10-05:00",
-    "2024-1-1 1:02:03", "=", "<<", "!", "&", "*", "|", ">", "@", "%", "`", "#x", "a #b", "a#b", "a:",
-    "a: b", "a:b", "-", "- a", "-a", "?", "? a", "?a", ":", ": a", ":a", "---", "--- a", "...", "a ",
-    " a", "a\n", "\na", "a\nb", "a \nb", "a\n b", "a\n\nb", "'", "''", '"', "\\", "\t", "a\tb", "\r",
-    "\x85", "a b", " ", "\xa0", "a\xa0b", "﻿", "\U0001F600", "\U0010FFFF", "\x00",
-    "\x1f", "\x7f", "\x80", "\x9f", "퟿", "", "�", "￾", "a>b", "a@b", ">", "@x",
-    "[a]", "{a}", "a,b", "a, b", "x" * 79, "x" * 80, "x" * 81, "y " * 50, "word " * 30 + "end",
-    ("lorem ipsum " * 12).strip(), "a" + " " * 90 + "b", "é " * 60, "中文 " * 40,
+    "",
+    " ",
+    "a",
+    "y",
+    "Y",
+    "n",
+    "N",
+    "yes",
+    "No",
+    "on",
+    "OFF",
+    "true",
+    "True",
+    "FALSE",
+    "null",
+    "Null",
+    "~",
+    "0",
+    "-0",
+    "+1",
+    "007",
+    "0x1F",
+    "0o17",
+    "0b101",
+    "1_000",
+    "1e5",
+    "1E5",
+    "1.0",
+    "1.",
+    ".5",
+    "._5",
+    "-.inf",
+    ".NaN",
+    "1:20",
+    "190:20:30.15",
+    "2024-01-01",
+    "2001-12-14t21:59:43.10-05:00",
+    "2024-1-1 1:02:03",
+    "=",
+    "<<",
+    "!",
+    "&",
+    "*",
+    "|",
+    ">",
+    "@",
+    "%",
+    "`",
+    "#x",
+    "a #b",
+    "a#b",
+    "a:",
+    "a: b",
+    "a:b",
+    "-",
+    "- a",
+    "-a",
+    "?",
+    "? a",
+    "?a",
+    ":",
+    ": a",
+    ":a",
+    "---",
+    "--- a",
+    "...",
+    "a ",
+    " a",
+    "a\n",
+    "\na",
+    "a\nb",
+    "a \nb",
+    "a\n b",
+    "a\n\nb",
+    "'",
+    "''",
+    '"',
+    "\\",
+    "\t",
+    "a\tb",
+    "\r",
+    "\x85",
+    "a b",
+    " ",
+    "\xa0",
+    "a\xa0b",
+    "﻿",
+    "\U0001f600",
+    "\U0010ffff",
+    "\x00",
+    "\x1f",
+    "\x7f",
+    "\x80",
+    "\x9f",
+    "퟿",
+    "",
+    "�",
+    "￾",
+    "a>b",
+    "a@b",
+    ">",
+    "@x",
+    "[a]",
+    "{a}",
+    "a,b",
+    "a, b",
+    "x" * 79,
+    "x" * 80,
+    "x" * 81,
+    "y " * 50,
+    "word " * 30 + "end",
+    ("lorem ipsum " * 12).strip(),
+    "a" + " " * 90 + "b",
+    "é " * 60,
+    "中文 " * 40,
 ]
 FLOATS = [
-    "0.0", "-0.0", "1.0", "1.5", "0.1", "1e16", "1E16", "1e15", "1e-5", "0.0001", "1.5e-7",
-    "123456789012345678.0", "1.7976931348623157e308", "5e-324", "-2.5e100", "3.14159265358979323846",
-    "1e-400", "-1e-400", "2.5000", "100.0", "1e22", "1e21", "9007199254740993.0",
+    "0.0",
+    "-0.0",
+    "1.0",
+    "1.5",
+    "0.1",
+    "1e16",
+    "1E16",
+    "1e15",
+    "1e-5",
+    "0.0001",
+    "1.5e-7",
+    "123456789012345678.0",
+    "1.7976931348623157e308",
+    "5e-324",
+    "-2.5e100",
+    "3.14159265358979323846",
+    "1e-400",
+    "-1e-400",
+    "2.5000",
+    "100.0",
+    "1e22",
+    "1e21",
+    "9007199254740993.0",
 ]
-INTS = ["0", "-0", "1", "-1", "42", "9007199254740993", "-9223372036854775809", "1" + "0" * 40]
+INTS = [
+    "0",
+    "-0",
+    "1",
+    "-1",
+    "42",
+    "9007199254740993",
+    "-9223372036854775809",
+    "1" + "0" * 40,
+]
 
 
 def number(lexeme):
@@ -57,7 +259,9 @@ def number(lexeme):
 def random_text(rng):
     if rng.random() < 0.4:
         return rng.choice(SCALARS)
-    return "".join(rng.choice(TOKENS) for _ in range(rng.randint(1, rng.choice([4, 12, 40]))))
+    return "".join(
+        rng.choice(TOKENS) for _ in range(rng.randint(1, rng.choice([4, 12, 40])))
+    )
 
 
 def random_key(rng):
@@ -68,13 +272,28 @@ def random_key(rng):
         return "k" * rng.choice([121, 122, 123, 124, 127, 128, 130])
     if roll < 0.3:
         return random_text(rng)
-    return rng.choice(["schema", "version", "taxon", "name", "uri", "note", "x-note", "vitalStats", "items"])
+    return rng.choice(
+        [
+            "schema",
+            "version",
+            "taxon",
+            "name",
+            "uri",
+            "note",
+            "x-note",
+            "vitalStats",
+            "items",
+        ]
+    )
 
 
 def random_value(rng, depth):
     roll = rng.random()
     if depth < 3 and roll < 0.15:
-        return {random_key(rng): random_value(rng, depth + 1) for _ in range(rng.randint(0, 4))}
+        return {
+            random_key(rng): random_value(rng, depth + 1)
+            for _ in range(rng.randint(0, 4))
+        }
     if depth < 3 and roll < 0.3:
         return [random_value(rng, depth + 1) for _ in range(rng.randint(0, 4))]
     if roll < 0.38:
@@ -93,7 +312,13 @@ def records():
     for lexeme in FLOATS + INTS:
         yield {"n": number(lexeme), "list": [number(lexeme)]}
     yield {}
-    yield {"a": [], "b": {}, "c": [[]], "d": [{}], "e": [[1, [2, {"x": []}]], {"y": {"z": [None]}}]}
+    yield {
+        "a": [],
+        "b": {},
+        "c": [[]],
+        "d": [{}],
+        "e": [[1, [2, {"x": []}]], {"y": {"z": [None]}}],
+    }
     rng = random.Random(20261130)
     for _ in range(600):
         yield {random_key(rng): random_value(rng, 0) for _ in range(rng.randint(1, 6))}
@@ -125,7 +350,10 @@ def main():
             }
         )
     commit = subprocess.run(
-        ["git", "-C", sys.argv[1], "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", sys.argv[1], "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     manifest = {
         "reference": {

@@ -86,7 +86,7 @@ def run(metadata_rel, sequence_rel, kind):
     }
     try:
         entry["metadata_format"] = cli.file_format(str(metadata))
-    except ValueError as error:
+    except ValueError:
         return None
     if entry["metadata_format"] not in ("yaml", "json", "fasta", "gfa", "gff3"):
         return None  # JSON-LD and HTML metadata are W4.
@@ -94,7 +94,10 @@ def run(metadata_rel, sequence_rel, kind):
         output = os.path.join(directory, "out")
         stderr = io.StringIO()
         try:
-            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            with (
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 cli._combine(Args(str(metadata), str(sequence), output), kind)
         except Exception as error:  # noqa: BLE001 - the reference's error is the datum
             # The message the CLI prints (cli._run): a schema error through
@@ -135,7 +138,11 @@ def metadata_candidates():
     seen = set()
     for root in roots:
         for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in (".json", ".yaml", ".yml"):
+            if not path.is_file() or path.suffix.lower() not in (
+                ".json",
+                ".yaml",
+                ".yml",
+            ):
                 continue
             data = path.read_bytes()
             if len(data) > 1 << 20 or sha256(data) in seen:
@@ -145,10 +152,14 @@ def metadata_candidates():
             keep = "conformance" in path.parts
             if not keep:
                 try:
-                    loaded = (json.loads if path.suffix == ".json" else yaml.safe_load)(data)
+                    loaded = (json.loads if path.suffix == ".json" else yaml.safe_load)(
+                        data
+                    )
                 except Exception:  # noqa: BLE001
                     continue
-                keep = isinstance(loaded, dict) and ("schema" in loaded or "schemaVersion" in loaded)
+                keep = isinstance(loaded, dict) and (
+                    "schema" in loaded or "schemaVersion" in loaded
+                )
             if keep:
                 seen.add(sha256(data))
                 yield relative(path)
@@ -160,12 +171,19 @@ BASES = {
         "{CORP}/spec-34bbe21a/conformance/valid/fasta-crlf.fhr.fasta",
     ],
     "gfa": ["{CORP}/spec-34bbe21a/conformance/valid/gfa-crlf.fhr.gfa"],
-    "gff3": ["{CORP}/spec-34bbe21a/conformance/valid/fhgff3-minimal-reference-link.fhgff3.gff3"],
+    "gff3": [
+        "{CORP}/spec-34bbe21a/conformance/valid/fhgff3-minimal-reference-link.fhgff3.gff3"
+    ],
 }
 
 
 def main():
-    strip = json.loads((Path(options.tools) / "crates/fair-bioheaders-tools/tests/corpus/strip-parity.json").read_text())
+    strip = json.loads(
+        (
+            Path(options.tools)
+            / "crates/fair-bioheaders-tools/tests/corpus/strip-parity.json"
+        ).read_text()
+    )
     entries = []
     for item in strip["entries"]:
         entry = run(item["file"], item["file"], item["kind"])
@@ -180,7 +198,10 @@ def main():
                     entry["family"] = "metadata"
                     entries.append(entry)
     commit = subprocess.run(
-        ["git", "-C", options.reference, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", options.reference, "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     import yaml as pyyaml
 
@@ -195,9 +216,14 @@ def main():
         "count": len(entries),
         "entries": entries,
     }
-    Path(options.output).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
+    Path(options.output).write_text(
+        json.dumps(manifest, indent=1, sort_keys=True) + "\n"
+    )
     ok = sum("error" not in e for e in entries)
-    print(f"{len(entries)} entries: {ok} outputs, {len(entries) - ok} errors", file=sys.stderr)
+    print(
+        f"{len(entries)} entries: {ok} outputs, {len(entries) - ok} errors",
+        file=sys.stderr,
+    )
 
 
 main()
