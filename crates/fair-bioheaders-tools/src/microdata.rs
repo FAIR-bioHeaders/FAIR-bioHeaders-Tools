@@ -505,32 +505,35 @@ impl Tree {
             .collect()
     }
 
-    fn text_of(&self, node: usize) -> String {
+    fn text_of(&self, node: usize, depth: usize) -> Result<String, Error> {
+        if depth > HARD_WALK_DEPTH {
+            return Err(Error::limit("microdata text walk beyond the hard cap"));
+        }
         let mut parts = String::new();
         for c in &self.nodes[node].children {
             match c {
                 Child::Text(t) => parts.push_str(&self.texts[*t]),
                 Child::Element(i) => {
                     if !INERT.contains(&self.nodes[*i].tag.as_str()) {
-                        parts.push_str(&self.text_of(*i));
+                        parts.push_str(&self.text_of(*i, depth + 1)?);
                     }
                 }
             }
         }
-        parts
+        Ok(parts)
     }
 
     /// The microdata value of an element: its value attribute when the tag
     /// has a defining one, otherwise its (non-inert) concatenated text (port
     /// of `_value_of`).
-    fn value_of(&self, node: usize) -> String {
+    fn value_of(&self, node: usize) -> Result<String, Error> {
         let n = &self.nodes[node];
         if let Some(attr) = value_attribute(&n.tag) {
             if let Some(v) = n.attr(attr) {
-                return v.to_string();
+                return Ok(v.to_string());
             }
         }
-        self.text_of(node)
+        self.text_of(node, 0)
     }
 
     /// The itemtype tokens of one element.
@@ -1004,17 +1007,17 @@ fn reference_end(chars: &[char], from: usize) -> usize {
 }
 
 fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
-    let named: [(&str, &str); 6] = [
-        ("amp", "&"),
-        ("lt", "<"),
-        ("gt", ">"),
-        ("quot", "\""),
-        ("apos", "'"),
-        ("nbsp", "\u{a0}"),
+    let named: [(&str, &str, bool); 6] = [
+        ("amp", "&", true),
+        ("lt", "<", true),
+        ("gt", ">", true),
+        ("quot", "\"", true),
+        ("apos", "'", false), // HTML5: no semicolonless legacy form
+        ("nbsp", "\u{a0}", true),
     ];
     // html.parser accepts legacy references with OR without the trailing
-    // semicolon; match the longest known name at this position.
-    for (name, value) in named {
+    // semicolon for the legacy subset; match the longest known name.
+    for (name, value, semicolonless) in named {
         let n = name.chars().count();
         if chars.len() >= from + n
             && chars[from..from + n]
@@ -1022,11 +1025,12 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
                 .zip(name.chars())
                 .all(|(a, b)| a == &b)
         {
-            let mut consumed = n;
             if chars.get(from + n) == Some(&';') {
-                consumed += 1;
+                return Some((value.to_string(), 1 + n + 1));
             }
-            return Some((value.to_string(), 1 + consumed));
+            if semicolonless {
+                return Some((value.to_string(), 1 + n));
+            }
         }
     }
     if chars.get(from) != Some(&'#') {
@@ -1059,15 +1063,21 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
     if chars.get(dend) == Some(&';') {
         consumed += 1;
     }
-    let ch = match code {
-        0 => '\u{fffd}',
-        0x80..=0x9f => {
-            char::from_u32(c1_replacement(code as u32).unwrap_or(code as u32)).expect("c1 range")
+    let ch: Option<char> = match code {
+        0 => Some('\u{fffd}'),
+        0x80..=0x9f => Some(
+            char::from_u32(c1_replacement(code as u32).unwrap_or(code as u32)).expect("c1 range"),
+        ),
+        0xd800..=0xdfff | 0x11_0000..=u128::MAX => Some('\u{fffd}'),
+        n if is_html_noncharacter(n as u32)
+            || matches!(n, 0x01..=0x08 | 0x0b | 0x0e..=0x1f | 0x7f) =>
+        {
+            None // html.parser drops these
         }
-        0xd800..=0xdfff | 0x11_0000..=u128::MAX => '\u{fffd}',
-        _ => char::from_u32(code as u32)?,
+        _ => Some(char::from_u32(code as u32)?),
     };
-    Some((ch.to_string(), 1 + consumed))
+    let out = ch.map(|c| c.to_string()).unwrap_or_default();
+    Some((out, 1 + consumed))
 }
 
 fn c1_replacement(code: u32) -> Option<u32> {
@@ -1101,6 +1111,10 @@ fn c1_replacement(code: u32) -> Option<u32> {
         0x9f => 0x0178,
         _ => return None,
     })
+}
+
+fn is_html_noncharacter(code: u32) -> bool {
+    matches!(code, 0xfdd0..=0xfdef) || matches!(code & 0xffff, 0xfffe | 0xffff) && code <= 0x10ffff
 }
 
 // ------------------------------------------------------------ tree building
@@ -1580,13 +1594,13 @@ fn read_value(
             }
             read_scope(tree, root, element, item_schema, depth + 1)
         }
-        Some(t) if TYPED.contains(&t) => parse_typed(&tree.value_of(element), t),
+        Some(t) if TYPED.contains(&t) => parse_typed(&tree.value_of(element)?, t),
         Some(t) => Err(Error::unsupported(format!("unknown data-fhr-type {t:?}"))),
         None => {
             if node.itemscope {
                 read_scope(tree, root, element, item_schema, depth + 1)
             } else {
-                convert_untyped(root, item_schema, &tree.value_of(element))
+                convert_untyped(root, item_schema, &tree.value_of(element)?)
             }
         }
     }
@@ -1782,7 +1796,7 @@ pub fn read_article_record<'a>(
     let mut selection: Option<String> = None;
     for (element, name) in property_elements(&tree, scope)? {
         if name == "schema" {
-            selection = Some(tree.value_of(element));
+            selection = Some(tree.value_of(element)?);
             break;
         }
     }
@@ -1808,7 +1822,7 @@ pub fn read_article_record<'a>(
         // current schema's declared type (untyped `1` under an integer
         // property IS an integer for the reference; re-review finding 3).
         let value = match tree.nodes[element].datatype.as_deref() {
-            Some(dt) if TYPED.contains(&dt) => parse_typed(&tree.value_of(element), dt)?,
+            Some(dt) if TYPED.contains(&dt) => parse_typed(&tree.value_of(element)?, dt)?,
             Some("array") | Some("object") => {
                 return Err(Error::invalid("schemaVersion must be a scalar property"));
             }
@@ -1822,7 +1836,7 @@ pub fn read_article_record<'a>(
                 // V6 from numeric-looking schemaVersion text regardless of
                 // markup typing; non-numeric text stays a string and
                 // selects by URL like before.
-                let raw = tree.value_of(element);
+                let raw = tree.value_of(element)?;
                 match parse_typed(&raw, "integer") {
                     Ok(number) => number,
                     Err(_) => Value::String(raw),
