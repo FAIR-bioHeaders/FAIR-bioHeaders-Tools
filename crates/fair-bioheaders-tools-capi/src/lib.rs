@@ -2685,15 +2685,13 @@ pub unsafe extern "C" fn fh_engine_combine_bytes(
 /// Combine path to path (ABI 0.3; paths as OS bytes). The metadata is read
 /// streaming (a sequence file used as metadata is read to its end); the
 /// sequence is read twice, hashed with SHA-512/256 once, and its second read
-/// is checked against a keyed digest of the first. All-or-nothing as
-/// `fh_engine_strip_file`: a temporary file in the target's directory
-/// replaces the output only on success (a symbolic-link output is followed
-/// and kept; a non-regular output is written in place). On a rejection
-/// (FH_WRITTEN_REJECTED) or a call error an existing output is untouched and
-/// no stray file is left. FH_E_INVALID_ARGUMENT: an output that is the
-/// sequence or the metadata file (same path, hard or symbolic link), a
-/// directory sequence, a bad container; and, output untouched, a sequence
-/// that changed between the two reads.
+/// is checked against a keyed digest of the first. For regular outputs a
+/// temporary file in the target directory replaces the output only on
+/// success; symbolic links are followed and kept. Non-regular outputs
+/// are written in place and may contain bytes after a late failure.
+/// FH_E_INVALID_ARGUMENT: an output that is the sequence or metadata file
+/// (same path, hard or symbolic link), a directory sequence, a bad
+/// container, or a sequence that changed between the two reads.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_combine_file(
     e: *const fh_engine,

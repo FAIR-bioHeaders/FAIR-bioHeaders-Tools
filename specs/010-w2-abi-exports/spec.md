@@ -19,7 +19,12 @@ Answered from the tasking, the W1 precedent and the reference, without asking th
 - Q: Which operations cross the ABI? → A: combine (in memory; path to path), convert (in memory, every pair of the six engine forms) and vitalStats (in memory; a file). Restamp is combine with the same input as metadata and sequence, so it needs no symbol of its own. The serializers are reached through convert (a metadata record in, a form out); no value-tree builder crosses the ABI.
 - Q: How is a rejection reported? → A: As for strip: a verdict is `FH_OK` with a result whose status is "rejected" and which carries one diagnostic (combine, convert, a vitalStats framing rejection) or the reference's message (a vitalStats data error, which has no diagnostic code). Call failures (I/O, invalid arguments, "Output must differ from the input files", an input that changed while combining) are return codes, as they are `EngineError`s in Rust.
 - Q: Where does the metadata come from in the path form? → A: From a path too, read streaming (a FASTA used as metadata is read to its end, as the reference reads it). The output is refused when it is the metadata file or the sequence, through any link.
-- Q: The pass-2 re-hash: keep or drop? → A: Fold it. Pass 1 computes the checksum and, at the same time, a keyed 64-bit digest (SipHash-1-3, random key per call) and length of the stripped stream; pass 2 recomputes only that digest while writing and fails, leaving the output untouched, when either differs. The SHA-512/256 pass and the second framing check of what is written go; the input-changed detection stays, including same-length changes.
+- Q: The pass-2 re-hash: keep or drop? → A: Fold it. Pass 1 computes the
+  checksum and, at the same time, a keyed 64-bit digest (SipHash-1-3, random
+  key per call) and length of the stripped stream; pass 2 recomputes only that
+  digest while writing and fails when either differs, leaving regular output
+  files untouched. The SHA-512/256 pass and the second framing check of what is
+  written go; the input-changed detection stays, including same-length changes.
 - Q: PyO3 beyond C? → A: Also a writable file object as combine's output (for standard output in the toolkit) and a readable file object as vitalStats' input, as strip has. These are binding conveniences over the same Rust calls.
 - Q: Which Tools-Python runs use the engine? → A: Under `BIOHEADERS_ENGINE=rust` only: `combine` with a regular-file sequence and a plain-path or standard-output result; `convert` between JSON, YAML, FASTA, GFA and GFF3 forms; `metadata --stats-from` from a regular file. Everything else falls back to Python with a `fallback` trace event: BGZF output, HTML/JSON-LD forms, standard input, inputs over the in-memory size limit, and anything the engine does not cover.
 - Q: Error text? → A: The Python reader is replayed for the exact exception on any engine rejection, as in #20; where Python accepts what the engine rejects, the engine's message stands and a `python-accepted` event is traced.
@@ -63,7 +68,8 @@ With `BIOHEADERS_ENGINE=rust`, `bioheaders combine`, `convert` and `metadata --s
 - A GFF3 sequence: the `##gff-version` lead stays first; a missing lead is a G1 rejection.
 - gzip/BGZF sequence input: decoded; the output is plain (BGZF output is the toolkit's and falls back to Python).
 - A non-regular output (a device or FIFO): written in place, as the reference does; a magic link (`/dev/stdout`, `/proc/self/fd/N`) is written through the original path.
-- The input changes between the two reads: the call fails and the output is untouched.
+- The input changes between the two reads: the call fails. A regular output is
+  unchanged; an in-place output may retain bytes.
 - Header limits exceeded when stamping: rejected (decision 2 of 7299911112, fail closed).
 - Empty or all-`N` FASTA for vitalStats: the reference's data messages; absent contig statistics and GC are absent, not zero.
 - Buffers other than `bytes` in Python (bytearray, memoryview, mmap, array): accepted, copied once; non-contiguous buffers refused.
@@ -73,11 +79,19 @@ With `BIOHEADERS_ENGINE=rust`, `bioheaders combine`, `convert` and `metadata --s
 ### Functional Requirements
 
 - **FR-001**: The ABI version becomes 0.3; every 0.2 symbol, constant and behaviour is unchanged.
-- **FR-002**: Combine is exported in memory (metadata bytes and container, sequence bytes and container) and path to path (metadata path and container, sequence path and container, output path) with the safety of `Engine::combine_path`: all-or-nothing temporary file and rename, followed symbolic-link outputs, non-regular outputs in place, outputs equal to an input refused, directory inputs refused.
+- **FR-002**: Combine is exported in memory (metadata bytes and container,
+  sequence bytes and container) and path to path (metadata path and container,
+  sequence path and container, output path) with the safety of
+  `Engine::combine_path`: temporary file and atomic replacement for regular
+  outputs, followed symbolic-link outputs, non-regular outputs in place,
+  outputs equal to an input refused, directory inputs refused.
 - **FR-003**: Convert is exported in memory for every (from, to) pair of `metadata-yaml`, `metadata-json`, `fasta`, `fhp-fasta`, `gfa`, `gff3`.
 - **FR-004**: vitalStats is exported in memory and from a file path (PyO3: also from a readable file object).
 - **FR-005**: Every field of `Combined`, `CombineSummary`, `Converted`, `VitalStats` and their errors is reachable through both C and PyO3, and the tests check each against the Rust API over the full W2 manifests.
-- **FR-006**: `combine_path` hashes the sequence with SHA-512/256 once; the second read is checked against a keyed digest of the first, and any difference fails the call with the output untouched.
+- **FR-006**: `combine_path` hashes the sequence with SHA-512/256 once; the
+  second read is checked against a keyed digest of the first, and any
+  difference fails the call. A regular output path is unchanged; a non-regular
+  output path can retain bytes written before the failure.
 - **FR-007**: `engine-python.yml` sets `TOOLKIT_ABI_TRANSITION: '0.3'` in the same PR (PR 1); PR 3 clears it.
 - **FR-008** (PR 2): Tools-Python requires ABI 0.3, pins the engine to PR 1's Tools main merge commit, and routes the three commands under the engine backend with identical observable behaviour and traced fallbacks; Python stays the default.
 

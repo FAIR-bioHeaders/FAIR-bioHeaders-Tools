@@ -379,17 +379,16 @@ impl Engine {
         })
     }
 
-    /// Combine into a file, all-or-nothing, streaming the sequence twice
+    /// Combine into a file, streaming the sequence twice
     /// (hash, then write), as the reference does. Pass 1 computes the
     /// checksum and a keyed digest of the stripped stream; pass 2 recomputes
-    /// only that digest while writing and fails, leaving the output
-    /// untouched, when it or the length differs (the input changed between
-    /// the passes), so a stamped checksum always matches the bytes written.
-    /// The output is written to a temporary file beside it that replaces it
-    /// only on success; a symbolic-link output is followed and kept; an
-    /// output that is one of the inputs is refused (as the reference's
-    /// "Output must differ from the input files"); an existing non-regular
-    /// output (a device or FIFO) is written in place, like the reference.
+    /// only that digest while writing and fails when it or the length
+    /// differs (the input changed between the passes). A regular output is
+    /// replaced by a temporary file beside it only on success; a
+    /// symbolic-link output is followed and kept. An output that is one of
+    /// the inputs is refused ("Output must differ from the input files").
+    /// An existing non-regular output (a device or FIFO) is written in place
+    /// and cannot be rolled back after a late failure.
     pub fn combine_path(
         &self,
         record: &Value,
@@ -489,7 +488,7 @@ impl Engine {
         if pass.seen() != first.seen {
             return Err(invalid(format!(
                 "input {} changed while combining (it differs between the two \
-                 reads); nothing was written",
+                 reads)",
                 sequence.display()
             )));
         }

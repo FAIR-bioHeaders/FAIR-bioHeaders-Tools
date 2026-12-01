@@ -327,6 +327,63 @@ def test_combine_gzip_sequence_and_outputs(engine, tmp_path):
         )
 
 
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_combine_buffer_refuses_metadata_output_alias(engine, tmp_path, alias):
+    original = EXAMPLE.read_bytes()
+    metadata = tmp_path / "metadata"
+    metadata.write_bytes(original)
+    output = metadata if alias == "same" else tmp_path / alias
+    if alias == "symlink":
+        output.symlink_to(metadata)
+    elif alias == "hardlink":
+        os.link(metadata, output)
+
+    with pytest.raises(ValueError, match="Output must differ"):
+        engine.combine(
+            metadata, SEQ, metadata_container="fasta", container="fasta", output=output
+        )
+    assert metadata.read_bytes() == output.read_bytes() == original
+    assert output.is_symlink() == (alias == "symlink")
+
+
+def test_combine_buffer_retries_short_writes(engine):
+    class ShortWriter(io.BytesIO):
+        def write(self, data):
+            return super().write(data[:13])
+
+    meta = EXAMPLE.read_bytes()
+    args = dict(metadata_container="fasta", container="fasta")
+    expected = engine.combine(meta, SEQ, **args).output
+    sink = ShortWriter()
+    result = engine.combine(meta, SEQ, output=sink, **args)
+    assert result.written and result.output_bytes == len(expected)
+    assert sink.getvalue() == expected
+
+
+@pytest.mark.parametrize(
+    "count, error, message",
+    [
+        (0, OSError, "no bytes"),
+        (None, ValueError, "non-blocking"),
+        (-1, ValueError, "invalid byte count"),
+        (1_000_000, ValueError, "invalid byte count"),
+    ],
+)
+def test_combine_buffer_refuses_invalid_write_result(engine, count, error, message):
+    class StalledWriter:
+        def write(self, data):
+            return count
+
+    with pytest.raises(error, match=message):
+        engine.combine(
+            EXAMPLE.read_bytes(),
+            SEQ,
+            metadata_container="fasta",
+            container="fasta",
+            output=StalledWriter(),
+        )
+
+
 def test_convert_forms_and_errors(engine, tmp_path):
     meta = EXAMPLE.read_bytes()
     as_json = engine.convert(meta, from_container="fasta", to="metadata-json")
