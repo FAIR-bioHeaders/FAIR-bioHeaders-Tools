@@ -13,7 +13,8 @@
 //! must equal the in-memory ones, and the Rust projection's SHA-256 must
 //! equal the committed `w2-abi-projection.json`, which the PyO3 tests check
 //! the binding against too (so C, Rust and Python agree through one file).
-//! `FH_REGENERATE_PROJECTION=1` rewrites that file from the Rust API.
+//! `FH_REGENERATE_PROJECTION=1` rewrites that file from the Rust API (run
+//! with `--test-threads=1`: each test rewrites its own section).
 
 use fair_bioheaders_tools::{
     CombineError, Combined, Container, Diagnostic, Engine, Layer, Severity, VitalStats,

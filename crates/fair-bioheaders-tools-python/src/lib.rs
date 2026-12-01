@@ -909,7 +909,8 @@ impl NativeEngine {
     /// Combine a sequence file into a writable binary file object
     /// (`Engine::combine_path_writer`): nothing is written until the first
     /// read has produced and validated the header. The interpreter stays
-    /// attached while writing (each write calls into Python).
+    /// attached for the whole call, both reads included (each write calls
+    /// into Python); use `combine_path` with an output path to run detached.
     fn combine_stream<'py>(
         &self,
         py: Python<'py>,
