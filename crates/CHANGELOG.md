@@ -7,6 +7,46 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Writer review fixes (post-merge review of #253).**
+  - The Python shim completes short writes: `Engine.combine` and
+    `Engine.strip` with an in-memory result and a file-object output loop
+    until every byte is written (a raw stream that accepts 10 bytes a call
+    used to get 10 bytes and a "written" status). The `bytes` object is
+    written first and memoryview slices only after a short write.
+    **Behaviour change:** a file object whose `write` returns `None` (a
+    non-blocking stream with no room) now raises `ValueError` there, as the
+    engine's own writer always did; it used to be accepted unchecked.
+  - Path outputs follow one rule set in every form. An existing output in
+    a read-only directory is written in place by `combine_path` too (as
+    `strip_path` and the buffer form do; like them, NOT all-or-nothing: a
+    failure after the header is validated leaves partial output). A missing
+    output there fails with an error naming the output, not the temporary
+    file, in the engine and the shim. The metadata path is refused as
+    the output when the sequence is a buffer too. Output-is-input refusals
+    now happen before the sequence is read.
+  - Descriptor paths (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`,
+    `/proc/self/fd/N`) are written in place even when they are a redirected
+    regular file, through a duplicate of the descriptor, so `> file` and
+    `>> file` keep what was written before and later writes on the
+    descriptor continue after the output. They used to be resolved and
+    replaced, dropping earlier output. The engine's path forms
+    (`fh_engine_strip_file`, `fh_engine_combine_file`, `strip_path`,
+    `combine_path`) do this for standard output and error only and refuse
+    other descriptor numbers that name a regular file (`InvalidArgument`; a
+    pipe or device behind one is written in place as before): the engine crate forbids
+    `unsafe`, so it cannot duplicate an arbitrary descriptor, and reopening
+    one would not advance the caller's position. The Python shim
+    duplicates any descriptor itself (`os.dup`, after flushing
+    `sys.stdout`/`sys.stderr`; a bad descriptor is an `OSError` naming the
+    path), in path and buffer forms alike.
+  - **Behaviour change:** `combine_path` (and so `fh_engine_combine_file`
+    and `Engine.combine` with a path sequence) refuses a sequence that is not
+    a regular file, `/dev/null`, FIFOs, pipes and devices included ("is not
+    a regular file and cannot be read twice"); it used to read them and fail
+    or write a header-only file. A directory as metadata is the same
+    argument error as a directory sequence (it was an I/O error), in every
+    form.
+  - C ABI README: handles must not be used after their release function.
 - **C ABI 0.3 and PyO3: the writers (W2 slice D, Tools#214).** Additive:
   every 0.2 symbol, constant and behaviour is unchanged. New C exports
   `fh_engine_combine_bytes`, `fh_engine_combine_file` and
@@ -27,12 +67,17 @@ are released together from `core-vX.Y.Z` tags; see
   `Engine::read_metadata_path` and `Engine::combine_path_writer`.
 - **Combine hashes once.** `Engine::combine_path` no longer runs a second
   SHA-512/256 stream over what pass 2 writes: pass 1 also takes a keyed
-  64-bit SipHash-1-3 digest (random key per call) and the length of the
-  stripped stream, and pass 2 recomputes only that while writing; any
-  difference still fails the call ("input … changed while combining (it
-  differs between the two reads)"). A regular output path is unchanged on
-  failure; bytes written to a stream or non-regular path cannot be rolled
-  back. On an 860 MB FASTA, path to path: 4.8 s before, 3.2 s after.
+  64-bit digest of the stripped stream (std's `DefaultHasher`, currently
+  SipHash-1-3, with a fresh `RandomState` key per call) and its length, and
+  pass 2 recomputes only those while writing; any difference still fails
+  the call ("input … changed while combining (it differs between the two
+  reads)"). An output replaced through a temporary file is unchanged on
+  failure; in-place outputs and streams may retain partial bytes. std leaves the hasher's algorithm
+  unspecified; combine relies only on the digest not depending on how the
+  stream is split into writes, which a unit test pins. On an 860 MB FASTA,
+  path to path, release builds of the parent commit and of this change run
+  alternately on the same machine (load 3–5 on 8 cores): 5.1–5.4 s before,
+  3.2–3.5 s after (six runs each).
 - **Python buffered combine output.** A metadata file cannot also be the
   output, including through a symbolic or hard link. Short writes to a
   binary stream are retried instead of reporting truncated output as complete.

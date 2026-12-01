@@ -493,10 +493,12 @@ fn combine_file_c(
         return (rc, error_text(err));
     }
     let file = std::fs::read(out).ok();
+    // The output file stands in for the in-memory output; a descriptor
+    // output (write-only on macOS) cannot be read back and has none.
     let p = c_written(
         r,
         if unsafe { fh_written_status(r) } == FH_WRITTEN_OK {
-            Some(file.as_deref().expect("output written"))
+            file.as_deref()
         } else {
             None
         },
@@ -1205,5 +1207,157 @@ fn convert_every_pair() {
         }
     }
     assert!(pairs >= 50, "{pairs}");
+    unsafe { fh_engine_free(e) };
+}
+
+// ------------------------------------------------------------ review of #253
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A file we create is owned by our effective user.
+        let probe = std::env::temp_dir().join(format!("fh-w2abi-uid-{}", std::process::id()));
+        std::fs::write(&probe, b"").unwrap();
+        let uid = std::fs::metadata(&probe).unwrap().uid();
+        std::fs::remove_file(&probe).unwrap();
+        uid == 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Refusals come before the sequence is read (an unreadable sequence would
+/// otherwise be an I/O error), directory metadata and sequences are the
+/// same argument error, a non-regular sequence is refused (it is read
+/// twice), and an existing output in a read-only directory is written in
+/// place, as strip does.
+#[cfg(unix)]
+#[test]
+fn combine_file_review_rules() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-w2abi-review-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = dir.join("meta.fhr.fasta");
+    std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
+    let seq = dir.join("seq.fa");
+    std::fs::write(&seq, SEQ).unwrap();
+    let expected = Engine::new()
+        .unwrap()
+        .combine_bytes(
+            &std::fs::read(&meta).unwrap(),
+            Container::Fasta,
+            SEQ,
+            Container::Fasta,
+        )
+        .unwrap()
+        .output;
+    if !is_root() {
+        // Output == metadata with an unreadable sequence: refused first.
+        std::fs::set_permissions(&seq, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &meta);
+        assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+        assert!(msg.contains("Output must differ"), "{msg}");
+        std::fs::set_permissions(&seq, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    // Directory metadata and directory sequence: the same error kind.
+    let (rc, msg) = combine_file_c(e, FH_C_FASTA, &dir, FH_C_FASTA, &seq, &dir.join("x"));
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(msg.contains("is a directory"), "{msg}");
+    let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &dir, &dir.join("x"));
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(msg.contains("is a directory"), "{msg}");
+    // A device sequence cannot be read twice.
+    let (rc, msg) = combine_file_c(
+        e,
+        FH_C_FASTA,
+        &meta,
+        FH_C_FASTA,
+        Path::new("/dev/null"),
+        &dir.join("x"),
+    );
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(msg.contains("cannot be read twice"), "{msg}");
+    assert!(!dir.join("x").exists());
+    // An existing output in a read-only directory: written in place.
+    if !is_root() {
+        let ro = dir.join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::write(ro.join("out.fa"), b"old\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &ro.join("out.fa"));
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(rc, FH_OK, "{msg}");
+        assert_eq!(std::fs::read(ro.join("out.fa")).unwrap(), expected);
+        // A missing output there still fails (nothing to write in place).
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &ro.join("new.fa"));
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(rc, FH_E_IO);
+        // The error names the output, not the temporary file.
+        assert!(
+            msg.contains("new.fa") && !msg.contains("fhstrip.tmp"),
+            "{msg}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    unsafe { fh_engine_free(e) };
+}
+
+/// A descriptor path for a number other than standard output or error
+/// (`/dev/fd/N`) is refused by path, before anything is read or written:
+/// reopening it would give a new file position the caller's descriptor does
+/// not see, so its next write would overwrite the output (review of #257).
+/// Standard output itself is duplicated; the PyO3 tests run that through
+/// real `>` and `>>` redirects, and the Python binding writes other
+/// descriptors through its own duplicate.
+#[cfg(unix)]
+#[test]
+fn other_descriptor_paths_are_refused() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-w2abi-fd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = dir.join("meta.fhr.fasta");
+    std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
+    let seq = dir.join("seq.fa");
+    std::fs::write(&seq, std::fs::read(&meta).unwrap()).unwrap();
+    let target = dir.join("redirected");
+    let mut file = std::fs::File::create(&target).unwrap();
+    file.write_all(b"pre\n").unwrap();
+    let fd = Path::new("/dev/fd").join(file.as_raw_fd().to_string());
+    let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &fd);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(
+        msg.contains("descriptor other than standard output"),
+        "{msg}"
+    );
+    let (src, dst) = (path_bytes(&seq), path_bytes(&fd));
+    let mut r = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_strip_file(
+            e,
+            FH_C_FASTA,
+            src.as_ptr(),
+            src.len(),
+            dst.as_ptr(),
+            dst.len(),
+            &mut r,
+            &mut err,
+        )
+    };
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{}", error_text(err));
+    assert!(r.is_null());
+    file.write_all(b"post\n").unwrap();
+    drop(file);
+    assert_eq!(std::fs::read(&target).unwrap(), b"pre\npost\n");
+    std::fs::remove_dir_all(&dir).unwrap();
     unsafe { fh_engine_free(e) };
 }

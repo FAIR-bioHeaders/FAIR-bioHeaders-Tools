@@ -476,6 +476,91 @@ def _buffer(data, what: str) -> bytes:
         return view.tobytes()
 
 
+def _write_all(output, data: bytes) -> None:
+    """Write all of ``data`` to a binary file object. The object itself is
+    written first (a writer may require ``bytes``); after a short write the
+    rest follows as memoryview slices. ``None`` (a non-blocking stream with
+    no room) and 0 are errors, as in the engine's own writer."""
+    view = None
+    done = 0
+    while True:
+        count = output.write(data if view is None else view[done:])
+        if count is None:
+            raise ValueError(
+                "the output returned None (non-blocking streams are not supported)"
+            )
+        count = operator.index(count)
+        remaining = len(data) - done
+        if count == 0 and remaining:
+            raise OSError("the output accepted no bytes")
+        if not 0 <= count <= remaining:
+            raise ValueError("invalid byte count returned by output.write")
+        done += count
+        if done >= len(data):
+            return
+        if view is None:
+            view = memoryview(data)
+
+
+def _flush_standard_streams() -> None:
+    """Flush Python's own standard streams (when open) before writing through
+    a duplicate of a descriptor, so their buffered text comes first."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not getattr(stream, "closed", False):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+
+
+class _Descriptor:
+    """A binary writer over a duplicate of descriptor ``number`` (named by
+    ``path`` in errors); written in place at its position."""
+
+    def __init__(self, number: int, path: str):
+        _flush_standard_streams()
+        try:
+            self.stream = os.fdopen(os.dup(number), "wb", buffering=0)
+        except (OSError, OverflowError) as error:
+            raise OSError(
+                getattr(error, "errno", None) or 9, f"{path}: {error}"
+            ) from None
+
+    def __enter__(self):
+        return self.stream
+
+    def __exit__(self, *exc):
+        self.stream.close()
+        return False
+
+
+def _descriptor_number(path: str) -> Optional[int]:
+    """The descriptor ``path`` names on Unix (``/dev/stdout`` 1,
+    ``/dev/stderr`` 2, ``/dev/fd/N``, ``/proc/self/fd/N``), else None. Such an
+    output is written through a duplicate of that descriptor, in place, even
+    when it is a redirected regular file (as the engine does)."""
+    if os.name == "nt":
+        return None
+    if path in ("/dev/stdout", "/dev/stderr"):
+        return 1 if path == "/dev/stdout" else 2
+    for prefix in ("/dev/fd/", "/proc/self/fd/"):
+        rest = path[len(prefix) :]
+        if path.startswith(prefix) and rest.isascii() and rest.isdigit():
+            return int(rest)
+    return None
+
+
+def _same_file(output: str, source: str) -> bool:
+    """Whether ``output`` (followed through links, as it would be written)
+    is the file ``source``."""
+    try:
+        return os.path.samefile(output, source)
+    except OSError:
+        return False
+
+
 def _replace(path: str, payload: bytes) -> None:
     """Write ``payload`` to ``path`` the way :meth:`Engine.strip` writes a
     path output (the same rules as the engine's path-to-path strip).
@@ -490,6 +575,13 @@ def _replace(path: str, payload: bytes) -> None:
     # resolving anything: an existing non-regular file, including "magic"
     # links such as /dev/stdout or /proc/self/fd/N whose link text names no
     # real path, is written through the original path.
+    number = _descriptor_number(path)
+    if number is not None:
+        # A redirected stream (`> file` or `>> file`): written through a
+        # duplicate of the descriptor, at its position, never replaced.
+        with _Descriptor(number, path) as stream:
+            _write_all(stream, payload)
+        return
     try:
         status = os.stat(path)
     except FileNotFoundError:
@@ -511,9 +603,10 @@ def _replace(path: str, payload: bytes) -> None:
         descriptor, temporary = tempfile.mkstemp(
             prefix=f".{name}.", suffix=".fhstrip.tmp", dir=directory
         )
-    except PermissionError:
+    except PermissionError as error:
         if status is None:
-            raise
+            # Name the output, not the temporary file (as the engine does).
+            raise PermissionError(error.errno, error.strerror, path) from None
         with open(target, "wb") as stream:
             stream.write(payload)
         return
@@ -622,6 +715,22 @@ class Engine:
             return self._deliver(StripResult._from_native(raw), output)
         is_path = isinstance(source, (str, os.PathLike))
         out_path = isinstance(output, (str, os.PathLike))
+        number = _descriptor_number(os.fspath(output)) if out_path else None
+        if is_path and number is not None:
+            # Through this process's own duplicate of the descriptor (the
+            # engine refuses numbers other than 1 and 2 by path).
+            if os.path.isdir(source):
+                raise ValueError(f"input {os.fspath(source)} is a directory")
+            if _same_file(os.fspath(output), os.fspath(source)):
+                raise ValueError(
+                    f"output {os.fspath(output)} is the input file; it would be "
+                    "truncated before it is read"
+                )
+            with open(source, "rb") as stream:
+                with _Descriptor(number, os.fspath(output)) as sink:
+                    return StripResult._from_native(
+                        self._native.strip_stream(container, stream, sink)
+                    )
         if is_path and (output is None or out_path):
             return StripResult._from_native(
                 self._native.strip_path(
@@ -654,7 +763,7 @@ class Engine:
         if isinstance(output, (str, os.PathLike)):
             _replace(os.fspath(output), result.payload)
         else:
-            output.write(result.payload)
+            _write_all(output, result.payload)
         return StripResult(
             result.status,
             None,
@@ -733,12 +842,16 @@ class Engine:
 
         A path ``sequence`` is read twice (hash, then write) and hashed with
         SHA-512/256 once; the second read is checked against a keyed digest of
-        the first, and a change raises :class:`ValueError`. With an ``output``
-        path, a regular file is replaced only on success; symbolic links
-        are followed. Non-regular outputs are written in place and may
-        contain bytes after a late failure. An output path that is
-        the sequence or the metadata path (by any link) raises
-        :class:`ValueError`. With a writable binary file object as ``output``
+        the first, and a change raises :class:`ValueError`; a sequence that
+        is not a regular file raises
+        :class:`ValueError` (it cannot be read twice). With an ``output``
+        path the result is all-or-nothing by the rules of :meth:`strip`
+        (temporary file beside it, symbolic links followed; written in place:
+        non-regular outputs, an existing output in a read-only directory, and
+        descriptor paths such as ``/dev/stdout``). In-place outputs may retain
+        partial bytes after a late failure. An output that is the
+        sequence or the metadata path (by any link, in every form) raises
+        :class:`ValueError` before the sequence is read. With a writable binary file object as ``output``
         nothing is written until the header has been computed and validated;
         the second read then streams into it and cannot be rolled back.
         Without ``output`` the combined
@@ -753,11 +866,30 @@ class Engine:
         if isinstance(metadata, mmap.mmap):
             metadata = memoryview(metadata)
         meta_is_path = isinstance(metadata, (str, os.PathLike))
+        if meta_is_path and os.path.isdir(metadata):
+            raise ValueError(f"input {os.fspath(metadata)} is a directory")
         if isinstance(sequence, (str, os.PathLike)):
             meta = (
                 os.fspath(metadata) if meta_is_path else _buffer(metadata, "metadata")
             )
             source = os.fspath(sequence)
+            number = (
+                _descriptor_number(os.fspath(output))
+                if isinstance(output, (str, os.PathLike))
+                else None
+            )
+            if number is not None:
+                # Through this process's own duplicate of the descriptor, as
+                # the buffer form writes it (the engine refuses numbers other
+                # than 1 and 2 by path).
+                for source_path in ([meta] if meta_is_path else []) + [source]:
+                    if _same_file(os.fspath(output), source_path):
+                        raise ValueError("Output must differ from the input files")
+                with _Descriptor(number, os.fspath(output)) as stream:
+                    raw = self._native.combine_stream(
+                        metadata_container, meta, container, source, stream
+                    )
+                return CombineResult._from_native(raw)
             if output is None or isinstance(output, (str, os.PathLike)):
                 raw = self._native.combine_path(
                     metadata_container,
@@ -780,6 +912,10 @@ class Engine:
             raise TypeError("output must be a path or a writable binary file object")
         metadata_stat = None
         if meta_is_path:
+            if isinstance(output, (str, os.PathLike)) and _same_file(
+                os.fspath(output), os.fspath(metadata)
+            ):
+                raise ValueError("Output must differ from the input files")
             with open(metadata, "rb") as stream:
                 if out_is_path:
                     metadata_stat = os.fstat(stream.fileno())
@@ -804,23 +940,7 @@ class Engine:
                     raise ValueError("Output must differ from the input files")
             _replace(path, result.output)
         else:
-            data = result.output
-            offset = 0
-            while offset < len(data):
-                # Bound the size of copies even if a writer consumes only a
-                # small fraction of the offered bytes per call.
-                chunk = data[offset : offset + 8192]
-                accepted = output.write(chunk)
-                if accepted is None:
-                    raise ValueError(
-                        "the output returned None (non-blocking streams are not supported)"
-                    )
-                accepted = operator.index(accepted)
-                if accepted == 0:
-                    raise OSError("the output accepted no bytes")
-                if not 0 < accepted <= len(chunk):
-                    raise ValueError("invalid byte count returned by output.write")
-                offset += accepted
+            _write_all(output, result.output)
         return CombineResult(
             result.status,
             None,
