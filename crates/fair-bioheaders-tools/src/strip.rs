@@ -473,8 +473,30 @@ impl Engine {
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
-        // Follow a symbolic-link output (even a dangling one) to its final
-        // target, so the link is kept and its target is what gets replaced.
+        // Stat the path as given first, following links like open() does.
+        // An existing non-regular file (a device, FIFO or pipe, including
+        // "magic" links such as /dev/stdout or /proc/self/fd/N whose link
+        // text names no real path) is written through the original path.
+        match std::fs::metadata(output) {
+            Ok(meta) => {
+                if same_file(input, &source, output, &meta) {
+                    return Err(invalid(format!(
+                        "output {} is the input file; it would be truncated before it is read",
+                        output.display()
+                    )));
+                }
+                if !meta.is_file() {
+                    let reader = std::fs::File::open(input)?;
+                    let writer = std::fs::OpenOptions::new().write(true).open(output)?;
+                    return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        // A regular or missing target: follow a symbolic-link output (even a
+        // dangling one) to its final target, so the link is kept and its
+        // target is what gets replaced.
         let resolved = resolve_symlinks(output)?;
         let output = resolved.as_path();
         let existing = match std::fs::metadata(output) {

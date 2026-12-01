@@ -252,17 +252,27 @@ def _replace(path: str, payload: bytes) -> None:
     permissions, not its owner). Written in place instead: an existing
     non-regular target (a device or FIFO; a FIFO with no reader blocks), and
     an existing target whose directory is not writable."""
-    target = os.path.realpath(path)
+    # Stat the path as given (following links, as open() does) before
+    # resolving anything: an existing non-regular file, including "magic"
+    # links such as /dev/stdout or /proc/self/fd/N whose link text names no
+    # real path, is written through the original path.
     try:
-        status = os.stat(target)
+        status = os.stat(path)
     except FileNotFoundError:
         status = None
     if status is not None and not stat.S_ISREG(status.st_mode):
-        with open(target, "wb") as stream:
+        with open(path, "wb") as stream:
             stream.write(payload)
         return
+    target = os.path.realpath(path)
     directory = os.path.dirname(target)
-    name = os.path.basename(target)[:64]
+    # At most 64 characters and 128 bytes of the name (as the engine does),
+    # so the temporary name stays within NAME_MAX.
+    name = ""
+    for ch in os.path.basename(target)[:64]:
+        if len(os.fsencode(name + ch)) > 128:
+            break
+        name += ch
     try:
         descriptor, temporary = tempfile.mkstemp(
             prefix=f".{name}.", suffix=".fhstrip.tmp", dir=directory
