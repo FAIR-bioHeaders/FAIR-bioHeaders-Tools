@@ -64,16 +64,16 @@ fn read(rel: &str, digest: &str) -> Result<(PathBuf, Vec<u8>), String> {
     Ok((path, bytes))
 }
 
+/// Entries whose outcome differs because of the files below; a change
+/// means the reader moved, and the list and this count must be updated.
+const KNOWN_DIVERGENT: usize = 4;
+
 /// Reference rejections the engine's W0 reader does not reproduce, by
 /// file name. PyYAML refuses a tab after a plain scalar ("found character
 /// '\t' that cannot start any token"); the engine's YAML 1.2 reader accepts
 /// it as separation, so the record reads and restamps cleanly. `verify`
 /// rejects these files in both (R5 here, YAML there). A W0 reader matter,
-/// recorded on Tools#214; when the reader follows PyYAML, delete the entry.
-/// Entries whose outcome differs because of those files; a change means the
-/// reader moved, and the list and this count must be updated.
-const KNOWN_DIVERGENT: usize = 4;
-
+/// recorded on Tools#214.
 const KNOWN_READER_DIVERGENCES: [&str; 2] = [
     "fasta-tab-on-checksum-line.fhr.fasta",
     "gfa-tab-on-checksum-line.fhr.gfa",
@@ -253,6 +253,10 @@ fn combine_matches_the_reference_byte_for_byte() {
     assert_eq!(
         tally.outputs + tally.rejections + tally.known_divergences,
         entries.len()
+    );
+    assert_eq!(
+        tally.known_divergences, KNOWN_DIVERGENT,
+        "the known reader divergences changed: update the list and the count"
     );
     assert!(
         tally.outputs >= 400,
