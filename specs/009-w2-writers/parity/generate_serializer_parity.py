@@ -12,7 +12,9 @@ usage: python generate_serializer_parity.py REFERENCE_CHECKOUT OUTPUT_JSON
 
 import hashlib
 import json
+import math
 import random
+import struct
 import subprocess
 import sys
 
@@ -305,7 +307,48 @@ def random_value(rng, depth):
     return random_text(rng)
 
 
+def float_lexemes(rng):
+    """Decimal lexemes where Python's `repr` must pick among several shortest
+    round-tripping strings (the nearest one wins): 15-30-digit lexemes,
+    exact binade ties (k + .25 and the like where the ulp is 1/8 to 1/2),
+    and random bit patterns written with 17 and 25 significant digits."""
+
+    def digits(count):
+        return "".join(rng.choice("0123456789") for _ in range(count))
+
+    def signed(text):
+        return ("-" if rng.random() < 0.5 else "") + text
+
+    out = [
+        "863349599694349.27",
+        "-96393217654163.62467",
+        "95591888807833.123852",
+        "2005422031217405.2619062812",
+        "91360131761621.1309",
+        "905595688918708.245351206314583",
+    ]
+    for _ in range(800):
+        body = str(rng.randint(1, 9)) + digits(rng.randint(14, 29))
+        point = rng.randint(1, len(body) - 1)
+        out.append(signed(body[:point] + "." + body[point:]))
+    for _ in range(800):
+        binade = rng.randint(46, 53)
+        whole = rng.randint(2**binade, 2 ** (binade + 1) - 1)
+        out.append(signed(f"{whole}.{rng.choice(['25', '75', '125', '375', '5'])}"))
+    for _ in range(800):
+        value = struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))[0]
+        if math.isfinite(value):
+            out.append(f"{value:.{rng.choice([17, 25])}e}")
+    return out
+
+
 def records():
+    rng = random.Random(20261201)
+    lexemes = float_lexemes(rng)
+    for start in range(0, len(lexemes), 8):
+        chunk = lexemes[start : start + 8]
+        # Source text keeps each lexeme as written, so the engine reads it.
+        yield '{"f": [' + ", ".join(chunk) + '], "g": ' + chunk[0] + "}"
     for value in SCALARS:
         yield {"s": value}
         yield {value: "v"}
@@ -332,12 +375,15 @@ def main():
     entries = []
     seen = set()
     for record in records():
+        if isinstance(record, str):
+            source, record = record, json.loads(record)
+        else:
+            source = json.dumps(record, ensure_ascii=True)
         data = fhr()
         try:
             data._input(record)
         except ValueError:
             continue  # Not a record the reference holds (a non-finite value).
-        source = json.dumps(record, ensure_ascii=True)
         if source in seen:
             continue
         seen.add(source)

@@ -166,10 +166,11 @@ fn with_checksum(record: &Value, checksum: &str) -> Value {
 
 fn serialize_error(engine: &Engine, record: &Value, error: SerializeError) -> CombineError {
     let kind = engine.record_header_type(record);
-    rejected(Diagnostic::new(
-        Code::R13NonFinite,
-        format!("{kind}: {error}"),
-    ))
+    let code = match error {
+        SerializeError::NonFinite { .. } => Code::R13NonFinite,
+        SerializeError::TooDeep { .. } => Code::LimitYamlDepth,
+    };
+    rejected(Diagnostic::new(code, format!("{kind}: {error}")))
 }
 
 /// The stamping state shared by the in-memory and path entry points.
@@ -350,7 +351,11 @@ impl Engine {
     }
 
     /// Combine into a file, all-or-nothing, streaming the sequence twice
-    /// (hash, then write), as the reference does. The output is written to
+    /// (hash, then write), as the reference does. The second pass hashes
+    /// what it writes again and fails, leaving the output untouched, when
+    /// that checksum differs from the first pass's (the input changed
+    /// between the passes), so a stamped checksum always matches the bytes
+    /// written. The output is written to
     /// a temporary file beside it that replaces it only on success; a
     /// symbolic-link output is followed and kept; an output that is one of
     /// the inputs is refused (as the reference's "Output must differ from
@@ -409,7 +414,9 @@ impl Engine {
         let checksum = stamp.checksum(sink.take_hasher()?)?;
         let lead = sink.lead.clone();
         let (header, warnings) = stamp.finish(&lead, &checksum)?;
-        // Pass 2: write lead + header + stripped body.
+        #[cfg(test)]
+        tests::between_passes();
+        // Pass 2: write lead + header + stripped body, hashing it again.
         let write = |writer: &mut dyn Write| -> Result<u64, CombineError> {
             let mut pass = Pass::new(&stamp, Some((writer, &header)))?;
             let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut pass);
@@ -417,7 +424,15 @@ impl Engine {
                 return Err(e);
             }
             stripped?;
-            pass.finish_writing()
+            let (written, rehashed) = pass.finish_writing()?;
+            if stamp.checksum(rehashed)? != checksum {
+                return Err(invalid(format!(
+                    "input {} changed while combining (its checksum differs between \
+                     the two reads); nothing was written",
+                    sequence.display()
+                )));
+            }
+            Ok(written)
         };
         let output_bytes = match std::fs::metadata(output) {
             Ok(meta) if !meta.is_file() => {
@@ -460,8 +475,9 @@ fn invalid(message: String) -> CombineError {
 }
 
 /// A strip sink for one pass: it holds back the GFF3 lead line, then
-/// either hashes (pass 1: lead, placeholder header, body) or writes
-/// (pass 2: lead, final header, body).
+/// hashes lead, placeholder header and body (both passes) and, in pass 2,
+/// also writes lead, final header and body. The pass-2 checksum must equal
+/// pass 1's.
 struct Pass<'s, 'w> {
     stamp: &'s Stamp<'s>,
     lead: Vec<u8>,
@@ -493,14 +509,12 @@ impl<'s, 'w> Pass<'s, 'w> {
         if self.stamp.kind == Kind::Gff3 {
             split_lead(&self.lead)?;
         }
-        match &mut self.writer {
-            Some((writer, header)) => {
-                writer.write_all(&self.lead)?;
-                writer.write_all(header)?;
-                self.written += (self.lead.len() + header.len()) as u64;
-            }
-            None => self.hasher = Some(self.stamp.hasher(&self.lead)?),
+        if let Some((writer, header)) = &mut self.writer {
+            writer.write_all(&self.lead)?;
+            writer.write_all(header)?;
+            self.written += (self.lead.len() + header.len()) as u64;
         }
+        self.hasher = Some(self.stamp.hasher(&self.lead)?);
         self.lead_done = true;
         Ok(())
     }
@@ -509,16 +523,11 @@ impl<'s, 'w> Pass<'s, 'w> {
         if data.is_empty() {
             return Ok(());
         }
-        match (&mut self.writer, &mut self.hasher) {
-            (Some((writer, _)), _) => {
-                writer.write_all(data)?;
-                self.written += data.len() as u64;
-            }
-            (None, Some(hasher)) => {
-                // A framing failure stops the stream; the checksum reports it.
-                hasher.feed(data)?;
-            }
-            (None, None) => unreachable!("started"),
+        // A framing failure stops the stream; the checksum reports it.
+        self.hasher.as_mut().expect("started").feed(data)?;
+        if let Some((writer, _)) = &mut self.writer {
+            writer.write_all(data)?;
+            self.written += data.len() as u64;
         }
         Ok(())
     }
@@ -565,10 +574,11 @@ impl<'s, 'w> Pass<'s, 'w> {
             return Err(e);
         }
         self.end()?;
-        Ok(self.hasher.take().expect("pass 1 hashes"))
+        Ok(self.hasher.take().expect("started"))
     }
 
-    fn finish_writing(mut self) -> Result<u64, CombineError> {
+    /// Bytes written and the checksum stream of what was written.
+    fn finish_writing(mut self) -> Result<(u64, crate::Verifier), CombineError> {
         if let Some(e) = self.error.take() {
             return Err(e);
         }
@@ -576,7 +586,7 @@ impl<'s, 'w> Pass<'s, 'w> {
         if let Some((writer, _)) = &mut self.writer {
             writer.flush()?;
         }
-        Ok(self.written)
+        Ok((self.written, self.hasher.take().expect("started")))
     }
 }
 
@@ -596,5 +606,82 @@ impl Write for Pass<'_, '_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BETWEEN: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    /// Runs the test's hook between the two reads of the sequence.
+    pub(super) fn between_passes() {
+        BETWEEN.with(|hook| {
+            if let Some(f) = hook.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
+
+    fn record(engine: &Engine) -> Value {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/example.fhr.fasta");
+        engine
+            .read_metadata(Container::Fasta, &std::fs::read(example).unwrap())
+            .unwrap()
+    }
+
+    /// The sequence is read twice; when it changes between the reads, the
+    /// checksum from the first read would not match the bytes the second
+    /// read writes, so combine fails and leaves the output untouched.
+    #[test]
+    fn input_changed_between_passes_is_refused() {
+        let engine = Engine::new().unwrap();
+        let record = record(&engine);
+        let dir = std::env::temp_dir().join(format!("fh-combine-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sequence = dir.join("seq.fasta");
+        let out = dir.join("out.fasta");
+        let run = |change: Option<&'static [u8]>| {
+            std::fs::write(&sequence, b">s\nACGT\n").unwrap();
+            let target = sequence.clone();
+            BETWEEN.with(|hook| {
+                *hook.borrow_mut() = change.map(|bytes| {
+                    Box::new(move || std::fs::write(&target, bytes).unwrap()) as Box<dyn FnMut()>
+                });
+            });
+            let result = engine.combine_path(&record, &sequence, Container::Fasta, &out, &[]);
+            BETWEEN.with(|hook| *hook.borrow_mut() = None);
+            result
+        };
+        // Unchanged (rewritten with the same bytes): accepted.
+        let summary = run(Some(b">s\nACGT\n")).unwrap();
+        let expected = engine
+            .combine_value(&record, b">s\nACGT\n", Container::Fasta)
+            .unwrap();
+        assert_eq!(summary.checksum, expected.checksum);
+        assert_eq!(std::fs::read(&out).unwrap(), expected.output);
+        // Changed, same length or not: refused, output and directory as before.
+        for changed in [&b">s\nACGA\n"[..], b">s\nACGTT\n", b">s\n"] {
+            let changed: &'static [u8] = changed;
+            match run(Some(changed)) {
+                Err(CombineError::Engine(EngineError::InvalidArgument { message })) => {
+                    assert!(message.contains("changed while combining"), "{message}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(std::fs::read(&out).unwrap(), expected.output);
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["out.fasta", "seq.fasta"]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,7 +14,7 @@
 - [x] T003 [US2] `serialize.rs`: PyYAML 6.0.4 emitter port, `_Dumper`/`_FastaDumper` rules, `yaml`, `header`, `py_float_repr`; unit tests.
 - [x] T004 [US1] `combine.rs`: `read_metadata`, `combine_value`, `combine_bytes`, `restamp_bytes`, `combine_path` (two passes, atomic replace, inputs refused as output).
 - [x] T005 [US1] Generator `parity/generate_combine_parity.py`; manifest `tests/corpus/combine-parity.json` (1057 entries).
-- [x] T006 [US2] Generator `parity/generate_serializer_parity.py`; manifest `tests/corpus/serializer-parity.json` (855 records).
+- [x] T006 [US2] Generator `parity/generate_serializer_parity.py`; manifest `tests/corpus/serializer-parity.json` (855 records; 1156 after review fix R1, with 301 float-lexeme records).
 - [x] T007 [US1] `tests/combine_parity.rs`, `tests/serializer_parity.rs` with mutation guards.
 - [x] T008 [US1] Combine unit tests: GFF3 lead with CRLF/CR, gzip input, R17 before reading, non-object record, path refusal of an input as output, restamp idempotence, verify accepts the output.
 - [x] T009 `crates/CHANGELOG.md`, lib.rs docs.
@@ -32,3 +32,11 @@
 ## Phase 5: slice D (follow-up)
 
 - [ ] T014 Propose C ABI 0.3 combine/convert/serialize exports on #214; implement after agreement; PyO3 methods.
+
+## Review fixes (independent review, Claude Sonnet 5.5 via Adam)
+
+- [x] R1 (#246) `py_float_repr`: nearest of the shortest round-tripping strings, as CPython; 301 float-lexeme records added to the serializer manifest; checked against CPython on 2.9 million values.
+- [x] R2 (#246) Documented reader/writer divergences: integers over 4,300 digits, lone surrogates, `serialize::MAX_DEPTH`.
+- [x] R3 (#246) `combine_path` re-hashes in pass 2 and fails when the input changed between reads; unit test.
+- [x] R4 (#246) Combine lane: pinned entry total, warning text compared, tamper guard covers rejections, messages and warnings.
+- [x] R5 (#246) `serialize::MAX_DEPTH` bounds the serializers' recursion.
