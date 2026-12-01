@@ -379,7 +379,7 @@ impl Engine {
         })
     }
 
-    /// Combine into a file, all-or-nothing, streaming the sequence twice
+    /// Combine into a file, streaming the sequence twice
     /// (hash, then write), as the reference does. Pass 1 computes the
     /// checksum and a keyed digest of the stripped stream; pass 2 recomputes
     /// only that digest while writing and fails when it or the length

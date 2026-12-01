@@ -734,8 +734,8 @@ class Engine:
         A path ``sequence`` is read twice (hash, then write) and hashed with
         SHA-512/256 once; the second read is checked against a keyed digest of
         the first, and a change raises :class:`ValueError`. With an ``output``
-        path, a temporary file is replaced only on success, following
-        symbolic links. Non-regular outputs are written in place and may
+        path, a regular file is replaced only on success; symbolic links
+        are followed. Non-regular outputs are written in place and may
         contain bytes after a late failure. An output path that is
         the sequence or the metadata path (by any link) raises
         :class:`ValueError`. With a writable binary file object as ``output``

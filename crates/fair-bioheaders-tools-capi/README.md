@@ -26,11 +26,11 @@ container is `FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA` or `FH_C_GFF3`.
 
 `fh_engine_combine_file` reads the metadata file streaming and the sequence
 twice: it hashes it with SHA-512/256 once and checks the second read against
-a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` (output
-untouched) if the file changed in between. Its output follows
-`fh_engine_strip_file`'s rules (temporary file and rename, followed symbolic
-links, non-regular outputs in place), and an output that is the sequence or
-the metadata file, through any link, is refused before anything is written.
+a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` if the file
+changed in between. A regular output is replaced only on success; symbolic
+links are followed. Non-regular outputs are written in place and can retain
+bytes after a late failure. An output that is the sequence or metadata file,
+through any link, is refused before anything is written.
 
 `fh_engine_vital_stats_bytes` and `fh_engine_vital_stats_file` compute a
 FASTA's `vitalStats` (`metadata --stats-from`) into an `fh_stats`:
