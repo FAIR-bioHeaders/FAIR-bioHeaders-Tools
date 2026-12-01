@@ -680,7 +680,11 @@ fh_rc fh_engine_strip_bytes(const fh_engine *e,
  error, no partial or stray file is left and an existing output is
  untouched. Written in place, NOT all-or-nothing (a rejection counts the
  bytes written): a non-regular output (device, FIFO; a FIFO with no reader
- blocks), and an existing output whose directory is not writable.
+ blocks), an existing output whose directory is not writable, and (Unix) a
+ descriptor path (/dev/stdout, /dev/stderr, /dev/fd/N, /proc/self/fd/N),
+ never replaced even when it is a redirected regular file: standard output
+ and error are written through a duplicate of the descriptor (at its
+ position, so `>` and `>>` keep earlier output), others are appended to.
  FH_E_INVALID_ARGUMENT, before anything is created: an output that is the
  input itself (same path, hard or symbolic link), a directory input, a
  metadata container.
@@ -916,12 +920,15 @@ fh_rc fh_engine_combine_bytes(const fh_engine *e,
  is checked against a keyed digest of the first. All-or-nothing as
  `fh_engine_strip_file`: a temporary file in the target's directory
  replaces the output only on success (a symbolic-link output is followed
- and kept; a non-regular output is written in place). On a rejection
- (FH_WRITTEN_REJECTED) or a call error an existing output is untouched and
- no stray file is left. FH_E_INVALID_ARGUMENT: an output that is the
- sequence or the metadata file (same path, hard or symbolic link), a
- directory sequence, a bad container; and, output untouched, a sequence
- that changed between the two reads.
+ and kept). Written in place as `fh_engine_strip_file` does: a non-regular
+ output, an existing output whose directory is not writable, and a
+ descriptor path (as `fh_engine_strip_file`). On a rejection (FH_WRITTEN_REJECTED) or a
+ call error an existing replaced output is untouched and no stray file is
+ left. FH_E_INVALID_ARGUMENT before the sequence is read: an output that
+ is the sequence or the metadata file (same path, hard or symbolic link),
+ a directory metadata file or sequence, a sequence that is not a regular
+ file (it is read twice), a bad container; and, output untouched, a
+ sequence that changed between the two reads.
  */
 fh_rc fh_engine_combine_file(const fh_engine *e,
                              int32_t meta_c,

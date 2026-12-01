@@ -7,6 +7,26 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Writer review fixes (post-merge review of #253).**
+  - The Python shim completes short writes: `Engine.combine` and
+    `Engine.strip` with an in-memory result and a file-object output loop
+    until every byte is written (a raw stream that accepts 10 bytes a call
+    used to get 10 bytes and a "written" status).
+  - Path outputs follow one rule set in every form. An existing output in
+    a read-only directory is written in place by `combine_path` too (as
+    `strip_path` and the buffer form do). The metadata path is refused as
+    the output when the sequence is a buffer too. Output-is-input refusals
+    now happen before the sequence is read.
+  - Descriptor paths (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`,
+    `/proc/self/fd/N`) are written in place even when they are a redirected
+    regular file, by strip and combine, in Rust and in the shim: standard
+    output and error through a duplicate of the descriptor (so `> file` and
+    `>> file` keep what was written before), other descriptors appended to.
+    They used to be resolved and replaced, dropping earlier output.
+  - `combine_path` refuses a sequence that is not a regular file ("cannot be
+    read twice"), and a directory as metadata is the same argument error as
+    a directory sequence (it was an I/O error).
+  - C ABI README: handles must not be used after their release function.
 - **C ABI 0.3 and PyO3: the writers (W2 slice D, Tools#214).** Additive:
   every 0.2 symbol, constant and behaviour is unchanged. New C exports
   `fh_engine_combine_bytes`, `fh_engine_combine_file` and
@@ -27,11 +47,16 @@ are released together from `core-vX.Y.Z` tags; see
   `Engine::read_metadata_path` and `Engine::combine_path_writer`.
 - **Combine hashes once.** `Engine::combine_path` no longer runs a second
   SHA-512/256 stream over what pass 2 writes: pass 1 also takes a keyed
-  64-bit SipHash-1-3 digest (random key per call) and the length of the
-  stripped stream, and pass 2 recomputes only that while writing; any
-  difference still fails the call with the output untouched ("input …
-  changed while combining (it differs between the two reads)"). On an
-  860 MB FASTA, path to path: 4.8 s before, 3.2 s after.
+  64-bit digest of the stripped stream (std's `DefaultHasher`, currently
+  SipHash-1-3, with a fresh `RandomState` key per call) and its length, and
+  pass 2 recomputes only those while writing; any difference still fails
+  the call with the output untouched ("input … changed while combining (it
+  differs between the two reads)"). std leaves the hasher's algorithm
+  unspecified; combine relies only on the digest not depending on how the
+  stream is split into writes, which a unit test pins. On an 860 MB FASTA,
+  path to path, release builds of the parent commit and of this change run
+  alternately on the same machine (load 3–5 on 8 cores): 5.1–5.4 s before,
+  3.2–3.5 s after (six runs each).
 - **CI: ABI transition.** `engine-python.yml` sets
   `TOOLKIT_ABI_TRANSITION: '0.3'` until Tools-Python requires ABI 0.3
   (release/ENGINE-RELEASE.md, "Changing the ABI"); no `core-v*` tag until it

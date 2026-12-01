@@ -475,6 +475,48 @@ def _buffer(data, what: str) -> bytes:
         return view.tobytes()
 
 
+def _write_all(output, data: bytes) -> None:
+    """Write all of ``data`` to a binary file object: a raw ``write`` may
+    accept fewer bytes than given (``None``, a non-blocking stream with no
+    room, and 0 are errors), as the engine's own writer handles it."""
+    view = memoryview(data)
+    done = 0
+    while done < len(view):
+        count = output.write(view[done:])
+        if count is None:
+            raise ValueError(
+                "the output returned None (non-blocking streams are not supported)"
+            )
+        if count <= 0:
+            raise OSError("the output accepted no bytes")
+        done += count
+
+
+def _descriptor_number(path: str) -> Optional[int]:
+    """The descriptor ``path`` names on Unix (``/dev/stdout`` 1,
+    ``/dev/stderr`` 2, ``/dev/fd/N``, ``/proc/self/fd/N``), else None. Such an
+    output is written through a duplicate of that descriptor, in place, even
+    when it is a redirected regular file (as the engine does)."""
+    if os.name == "nt":
+        return None
+    if path in ("/dev/stdout", "/dev/stderr"):
+        return 1 if path == "/dev/stdout" else 2
+    for prefix in ("/dev/fd/", "/proc/self/fd/"):
+        rest = path[len(prefix) :]
+        if path.startswith(prefix) and rest.isascii() and rest.isdigit():
+            return int(rest)
+    return None
+
+
+def _same_file(output: str, source: str) -> bool:
+    """Whether ``output`` (followed through links, as it would be written)
+    is the file ``source``."""
+    try:
+        return os.path.samefile(output, source)
+    except OSError:
+        return False
+
+
 def _replace(path: str, payload: bytes) -> None:
     """Write ``payload`` to ``path`` the way :meth:`Engine.strip` writes a
     path output (the same rules as the engine's path-to-path strip).
@@ -489,6 +531,13 @@ def _replace(path: str, payload: bytes) -> None:
     # resolving anything: an existing non-regular file, including "magic"
     # links such as /dev/stdout or /proc/self/fd/N whose link text names no
     # real path, is written through the original path.
+    number = _descriptor_number(path)
+    if number is not None:
+        # A redirected stream (`> file` or `>> file`): written through a
+        # duplicate of the descriptor, at its position, never replaced.
+        with os.fdopen(os.dup(number), "wb", buffering=0) as stream:
+            _write_all(stream, payload)
+        return
     try:
         status = os.stat(path)
     except FileNotFoundError:
@@ -653,7 +702,7 @@ class Engine:
         if isinstance(output, (str, os.PathLike)):
             _replace(os.fspath(output), result.payload)
         else:
-            output.write(result.payload)
+            _write_all(output, result.payload)
         return StripResult(
             result.status,
             None,
@@ -733,11 +782,14 @@ class Engine:
         A path ``sequence`` is read twice (hash, then write) and hashed with
         SHA-512/256 once; the second read is checked against a keyed digest of
         the first, and a change raises :class:`ValueError` with the output
-        untouched. With an ``output`` path the result is all-or-nothing by
-        the rules of :meth:`strip` (temporary file beside it, symbolic links
-        followed, non-regular outputs written in place); an output that is
-        the sequence or the metadata path (by any link) raises
-        :class:`ValueError`. With a writable binary file object as ``output``
+        untouched; a sequence that is not a regular file raises
+        :class:`ValueError` (it cannot be read twice). With an ``output``
+        path the result is all-or-nothing by the rules of :meth:`strip`
+        (temporary file beside it, symbolic links followed; written in place:
+        non-regular outputs, an existing output in a read-only directory, and
+        descriptor paths such as ``/dev/stdout``); an output that is the
+        sequence or the metadata path (by any link, in every form) raises
+        :class:`ValueError` before the sequence is read. With a writable binary file object as ``output``
         nothing is written until the header has been computed and validated;
         the second read then streams into it. Without ``output`` the combined
         file is returned in :attr:`CombineResult.output`.
@@ -773,6 +825,10 @@ class Engine:
                 )
             return CombineResult._from_native(raw)
         if meta_is_path:
+            if isinstance(output, (str, os.PathLike)) and _same_file(
+                os.fspath(output), os.fspath(metadata)
+            ):
+                raise ValueError("Output must differ from the input files")
             with open(metadata, "rb") as stream:
                 metadata = stream.read()
         raw = self._native.combine_bytes(
@@ -787,7 +843,7 @@ class Engine:
         if isinstance(output, (str, os.PathLike)):
             _replace(os.fspath(output), result.output)
         else:
-            output.write(result.output)
+            _write_all(output, result.output)
         return CombineResult(
             result.status,
             None,

@@ -37,7 +37,10 @@ use crate::engine::{Engine, EngineError, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
-use crate::strip::{Cleanup, StripError, resolve_symlinks, same_file, temporary_beside};
+use crate::strip::{
+    Cleanup, StripError, descriptor_path, open_descriptor, resolve_symlinks, same_file,
+    temporary_beside,
+};
 use crate::value::Value;
 use std::io::Write;
 use std::path::Path;
@@ -374,6 +377,9 @@ impl Engine {
             } else {
                 Operation::Validate
             };
+            if std::fs::metadata(path)?.is_dir() {
+                return Err(invalid(format!("input {} is a directory", path.display())));
+            }
             let report = self.verify_path(op, container, path)?;
             metadata_of(report)
         })
@@ -432,12 +438,7 @@ impl Engine {
         container: Container,
     ) -> Result<FirstPass<'a>, CombineError> {
         let stamp = Stamp::new(self, record, container)?;
-        if std::fs::metadata(sequence)?.is_dir() {
-            return Err(invalid(format!(
-                "input {} is a directory",
-                sequence.display()
-            )));
-        }
+        check_sequence(sequence)?;
         let keys = std::collections::hash_map::RandomState::new();
         let mut sink = Pass::new(&stamp, None, &keys, true);
         let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut sink);
@@ -487,11 +488,19 @@ impl Engine {
         stripped?;
         let written = pass.finish_writing()?;
         if pass.seen() != first.seen {
-            return Err(invalid(format!(
-                "input {} changed while combining (it differs between the two \
-                 reads); nothing was written",
-                sequence.display()
-            )));
+            return Err(invalid(if descriptor_path(sequence) {
+                format!(
+                    "input {} cannot be read twice (combine reads the sequence twice); \
+                     copy it to a file first",
+                    sequence.display()
+                )
+            } else {
+                format!(
+                    "input {} changed while combining (it differs between the two \
+                     reads); nothing was written",
+                    sequence.display()
+                )
+            }));
         }
         Ok(written)
     }
@@ -504,8 +513,11 @@ impl Engine {
         output: &Path,
         inputs: &[&Path],
     ) -> Result<CombineSummary, CombineError> {
-        let first = self.combine_first_pass(record, sequence, container)?;
-        let mut sources = vec![(sequence, std::fs::metadata(sequence)?)];
+        // Everything about the output is decided before the sequence is
+        // read: an output that is an input is refused without a full read.
+        Stamp::new(self, record, container)?;
+        let source = check_sequence(sequence)?;
+        let mut sources = vec![(sequence, source)];
         for path in inputs {
             if let Ok(meta) = std::fs::metadata(path) {
                 sources.push((path, meta));
@@ -519,44 +531,75 @@ impl Engine {
             }
             Ok(())
         };
-        let output_bytes = match std::fs::metadata(output) {
-            Ok(meta) if !meta.is_file() => {
+        let target = if descriptor_path(output) {
+            // A redirected stream (/dev/stdout, /dev/fd/N, /proc/self/fd/N):
+            // written in place, appending, even when it is a regular file.
+            if let Ok(meta) = std::fs::metadata(output) {
                 refuse(output, &meta)?;
-                let mut file = std::fs::OpenOptions::new().write(true).open(output)?;
+            }
+            Target::Descriptor
+        } else {
+            match std::fs::metadata(output) {
+                Ok(meta) if !meta.is_file() => {
+                    refuse(output, &meta)?;
+                    Target::InPlace(output.to_path_buf())
+                }
+                Ok(_) => replace_target(output, &refuse)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    replace_target(output, &refuse)?
+                }
+                // Not statable for another reason (permissions, or a Windows
+                // device name such as NUL): report it rather than guess.
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let first = self.combine_first_pass(record, sequence, container)?;
+        let output_bytes = match target {
+            Target::Descriptor => {
+                let mut file = open_descriptor(output)?;
                 self.combine_second_pass(&first, sequence, &mut file)?
             }
-            Ok(_) => self.combine_replace(&first, sequence, output, &refuse)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.combine_replace(&first, sequence, output, &refuse)?
+            Target::InPlace(path) => {
+                let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+                self.combine_second_pass(&first, sequence, &mut file)?
             }
-            // Not statable for another reason (permissions, or a Windows
-            // device name such as NUL): report it rather than guess.
-            Err(e) => return Err(e.into()),
+            Target::Replace { resolved, existing } => {
+                self.combine_replace(&first, sequence, &resolved, existing.as_ref())?
+            }
         };
         Ok(first.summary(output_bytes))
     }
 
-    /// Replace a regular or missing `output` (a symbolic link followed)
-    /// through a temporary file beside it.
+    /// Replace a regular or missing output through a temporary file beside
+    /// it. When the directory is not writable but the existing output is,
+    /// it is written in place instead, as `strip_path` does (that one case
+    /// is not all-or-nothing).
     fn combine_replace(
         &self,
         first: &FirstPass<'_>,
         sequence: &Path,
-        output: &Path,
-        refuse: &dyn Fn(&Path, &std::fs::Metadata) -> Result<(), CombineError>,
+        resolved: &Path,
+        existing: Option<&std::fs::Metadata>,
     ) -> Result<u64, CombineError> {
-        let resolved = resolve_symlinks(output)?;
-        let existing = match std::fs::metadata(&resolved) {
-            Ok(meta) => Some(meta),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        let (temporary, file) = match temporary_beside(resolved) {
+            Ok(created) => created,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(resolved)?;
+                let mut writer = std::io::BufWriter::new(file);
+                let written = self.combine_second_pass(first, sequence, &mut writer)?;
+                writer
+                    .into_inner()
+                    .map_err(|e| e.into_error())?
+                    .sync_all()?;
+                return Ok(written);
+            }
             Err(e) => return Err(e.into()),
         };
-        if let Some(meta) = &existing {
-            refuse(&resolved, meta)?;
-        }
-        let (temporary, file) = temporary_beside(&resolved)?;
         let cleanup = Cleanup(Some(temporary.clone()));
-        if let Some(meta) = &existing {
+        if let Some(meta) = existing {
             file.set_permissions(meta.permissions())?;
         }
         let mut writer = std::io::BufWriter::new(file);
@@ -564,10 +607,62 @@ impl Engine {
         let file = writer.into_inner().map_err(|e| e.into_error())?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temporary, &resolved)?;
+        std::fs::rename(&temporary, resolved)?;
         cleanup.disarm();
         Ok(written)
     }
+}
+
+/// Where a path combine writes.
+enum Target {
+    /// A descriptor path, opened for appending.
+    Descriptor,
+    /// An existing non-regular file (a device or FIFO), written in place.
+    InPlace(std::path::PathBuf),
+    /// A regular or missing file (symbolic links followed), replaced.
+    Replace {
+        resolved: std::path::PathBuf,
+        existing: Option<std::fs::Metadata>,
+    },
+}
+
+fn replace_target(
+    output: &Path,
+    refuse: &dyn Fn(&Path, &std::fs::Metadata) -> Result<(), CombineError>,
+) -> Result<Target, CombineError> {
+    let resolved = resolve_symlinks(output)?;
+    let existing = match std::fs::metadata(&resolved) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(meta) = &existing {
+        refuse(&resolved, meta)?;
+        if !meta.is_file() {
+            return Ok(Target::InPlace(resolved));
+        }
+    }
+    Ok(Target::Replace { resolved, existing })
+}
+
+/// The sequence's metadata, refusing what cannot be read twice by path: a
+/// directory, and a pipe, FIFO or device (copy it to a file first).
+fn check_sequence(sequence: &Path) -> Result<std::fs::Metadata, CombineError> {
+    let meta = std::fs::metadata(sequence)?;
+    if meta.is_dir() {
+        return Err(invalid(format!(
+            "input {} is a directory",
+            sequence.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(invalid(format!(
+            "input {} is not a regular file and cannot be read twice (combine reads \
+             the sequence twice); copy it to a file first",
+            sequence.display()
+        )));
+    }
+    Ok(meta)
 }
 
 /// What pass 1 of a path combine leaves for pass 2.
@@ -779,6 +874,45 @@ mod tests {
         engine
             .read_metadata(Container::Fasta, &std::fs::read(example).unwrap())
             .unwrap()
+    }
+
+    /// The pass-2 check relies on one property of std's `DefaultHasher`
+    /// (whose algorithm std leaves unspecified): with the same keys, the
+    /// digest of a byte stream does not depend on how the stream is split
+    /// into writes. The strip stage may hand the two passes different
+    /// chunks, so this canary fails if a std change ever breaks it.
+    #[test]
+    fn digest_is_chunk_boundary_invariant() {
+        use std::hash::{BuildHasher, Hasher};
+        let keys = std::collections::hash_map::RandomState::new();
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let digest = |size: usize| {
+            let mut h = keys.build_hasher();
+            for chunk in data.chunks(size) {
+                h.write(chunk);
+            }
+            h.finish()
+        };
+        let whole = digest(data.len());
+        for size in [1, 2, 3, 7, 8, 9, 63, 64, 65, 4096, 19_999] {
+            assert_eq!(digest(size), whole, "chunks of {size}");
+        }
+        // Irregular splits too.
+        let mut h = keys.build_hasher();
+        let (mut at, mut step) = (0, 1);
+        while at < data.len() {
+            let end = (at + step).min(data.len());
+            h.write(&data[at..end]);
+            at = end;
+            step = step * 3 % 97 + 1;
+        }
+        assert_eq!(h.finish(), whole);
+        // A one-byte change changes it.
+        let mut changed = data.clone();
+        changed[10_000] ^= 1;
+        let mut h = keys.build_hasher();
+        h.write(&changed);
+        assert_ne!(h.finish(), whole);
     }
 
     /// The sequence is read twice; when it changes between the reads, the

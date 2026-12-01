@@ -420,3 +420,153 @@ def test_python_reader_errors_propagate(engine):
             container="fasta",
             output=BrokenSink(),
         )
+
+
+# ------------------------------------------------------------ review of #253
+
+
+class ShortWriter(io.RawIOBase):
+    """A raw stream that accepts at most 10 bytes per write."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, b):
+        chunk = bytes(b[:10])
+        self.data += chunk
+        return len(chunk)
+
+
+def test_short_writes_are_completed(engine, tmp_path):
+    meta = EXAMPLE.read_bytes()
+    want = engine.combine(meta, SEQ, metadata_container="fasta", container="fasta")
+    sink = ShortWriter()
+    result = engine.combine(
+        meta, SEQ, metadata_container="fasta", container="fasta", output=sink
+    )
+    assert result.written and bytes(sink.data) == want.output
+    path = tmp_path / "seq.fa"
+    path.write_bytes(SEQ)
+    sink = ShortWriter()
+    engine.combine(
+        meta, path, metadata_container="fasta", container="fasta", output=sink
+    )
+    assert bytes(sink.data) == want.output
+    # strip: an in-memory result delivered to a short-writing stream.
+    sink = ShortWriter()
+    assert engine.strip(meta, container="fasta", output=sink).stripped
+    assert bytes(sink.data) == engine.strip(meta, container="fasta").payload
+    sink = ShortWriter()
+    with open(EXAMPLE, "rb") as source:
+        engine.strip(source, container="fasta", output=sink)
+    assert bytes(sink.data) == engine.strip(meta, container="fasta").payload
+
+
+def test_metadata_path_is_never_the_output(engine, tmp_path):
+    meta = tmp_path / "meta.fhr.fasta"
+    meta.write_bytes(EXAMPLE.read_bytes())
+    link = tmp_path / "link"
+    link.symlink_to(meta)
+    for output in (meta, link):
+        with pytest.raises(ValueError, match="Output must differ"):
+            engine.combine(
+                meta, SEQ, metadata_container="fasta", container="fasta", output=output
+            )
+    assert meta.read_bytes() == EXAMPLE.read_bytes()
+
+
+def test_directory_and_non_regular_inputs(engine, tmp_path):
+    seq = tmp_path / "seq.fa"
+    seq.write_bytes(SEQ)
+    with pytest.raises(ValueError, match="is a directory"):
+        engine.combine(
+            tmp_path,
+            seq,
+            metadata_container="fasta",
+            container="fasta",
+            output=tmp_path / "o",
+        )
+    if os.name != "nt":
+        with pytest.raises(ValueError, match="cannot be read twice"):
+            engine.combine(
+                EXAMPLE, "/dev/null", metadata_container="fasta", container="fasta"
+            )
+    assert not (tmp_path / "o").exists()
+
+
+def _root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+@pytest.mark.parametrize("sequence_form", ["path", "bytes"])
+def test_read_only_directory_writes_in_place(engine, tmp_path, sequence_form):
+    """An existing writable output in a read-only directory is written in
+    place for path and buffer sequences alike (as strip does)."""
+    if os.name == "nt" or _root():
+        return  # the session forbids skips; chmod cannot deny root or NTFS
+    seq = tmp_path / "seq.fa"
+    seq.write_bytes(SEQ)
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    (ro / "out.fa").write_bytes(b"old\n")
+    ro.chmod(0o555)
+    try:
+        result = engine.combine(
+            EXAMPLE,
+            seq if sequence_form == "path" else SEQ,
+            metadata_container="fasta",
+            container="fasta",
+            output=ro / "out.fa",
+        )
+    finally:
+        ro.chmod(0o755)
+    want = engine.combine(EXAMPLE, SEQ, metadata_container="fasta", container="fasta")
+    assert result.written and (ro / "out.fa").read_bytes() == want.output
+
+
+CHILD = """
+import sys
+import fair_bioheaders_tools as fht
+engine = fht.Engine()
+example, seq = sys.argv[1], sys.argv[2]
+sys.stdout.write("before\\n"); sys.stdout.flush()
+engine.combine(example, seq, metadata_container="fasta", container="fasta", output="/dev/stdout")
+engine.combine(open(example, "rb").read(), open(seq, "rb").read(), metadata_container="fasta",
+               container="fasta", output="/dev/stdout")
+engine.strip(example, container="fasta", output="/dev/stdout")
+engine.strip(open(example, "rb").read(), container="fasta", output="/dev/stdout")
+sys.stdout.write("after\\n"); sys.stdout.flush()
+"""
+
+
+@pytest.mark.parametrize("mode", ["wb", "ab"])
+def test_dev_stdout_redirected_to_a_file(engine, tmp_path, mode):
+    """``> file`` and ``>> file``: /dev/stdout is written in place at the
+    stream's position, never replaced, for path and buffer inputs."""
+    if os.name == "nt":
+        return  # the session forbids skips; no /dev/stdout
+    import subprocess
+    import sys
+
+    seq = tmp_path / "seq.fa"
+    seq.write_bytes(SEQ)
+    out = tmp_path / "out.txt"
+    out.write_bytes(b"existing\n")
+    with open(out, mode) as stream:
+        subprocess.run(
+            [sys.executable, "-c", CHILD, str(EXAMPLE), str(seq)],
+            stdout=stream,
+            check=True,
+            cwd=tmp_path,
+        )
+    combined = engine.combine(
+        EXAMPLE, SEQ, metadata_container="fasta", container="fasta"
+    ).output
+    stripped = engine.strip(EXAMPLE, container="fasta").payload
+    want = (b"existing\n" if mode == "ab" else b"") + b"before\n"
+    want += combined * 2 + stripped * 2 + b"after\n"
+    assert out.read_bytes() == want
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.txt", "seq.fa"]

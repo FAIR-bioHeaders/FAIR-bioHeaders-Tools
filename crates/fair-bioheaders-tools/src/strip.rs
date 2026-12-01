@@ -531,6 +531,23 @@ impl Engine {
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
+        // A descriptor path (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is
+        // written in place in append mode even when it resolves to a
+        // regular file (a redirected stream): replacing that file would drop
+        // what was already written to it and break `>>`.
+        if descriptor_path(output) {
+            if let Ok(meta) = std::fs::metadata(output) {
+                if same_file(input, &source, output, &meta) {
+                    return Err(invalid(format!(
+                        "output {} is the input file; it would be truncated before it is read",
+                        output.display()
+                    )));
+                }
+            }
+            let reader = std::fs::File::open(input)?;
+            let writer = open_descriptor(output)?;
+            return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+        }
         // Stat the path as given first, following links like open() does.
         // An existing non-regular file (a device, FIFO or pipe, including
         // "magic" links such as /dev/stdout or /proc/self/fd/N whose link
@@ -615,6 +632,55 @@ impl Engine {
         cleanup.disarm();
         Ok(summary)
     }
+}
+
+/// The descriptor number `path` names on Unix: `/dev/stdout` (1),
+/// `/dev/stderr` (2), `/dev/fd/N` and `/proc/self/fd/N`; None otherwise.
+fn descriptor_number(path: &Path) -> Option<u32> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let text = path.to_str()?;
+    match text {
+        "/dev/stdout" => return Some(1),
+        "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let rest = text
+        .strip_prefix("/dev/fd/")
+        .or_else(|| text.strip_prefix("/proc/self/fd/"))?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Whether `path` names an already-open descriptor or standard stream
+/// (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/proc/self/fd/N`) on Unix.
+/// Such an output is written in place, never replaced, even when it
+/// resolves to a regular file (`cmd > file` or `cmd >> file`).
+pub(crate) fn descriptor_path(path: &Path) -> bool {
+    descriptor_number(path).is_some()
+}
+
+/// Open a [`descriptor_path`] for writing. Standard output and standard
+/// error are written through a duplicate of the process's own descriptor,
+/// so the bytes land at its current position with its flags (`>` and `>>`
+/// alike, after anything already written). Another descriptor number is
+/// reopened in append mode (reopening a redirected file on Linux starts at
+/// position 0, so plain writing would overwrite what it holds); its own
+/// position is not advanced. Pipes, terminals and devices are unaffected.
+pub(crate) fn open_descriptor(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        match descriptor_number(path) {
+            Some(1) => return Ok(std::io::stdout().as_fd().try_clone_to_owned()?.into()),
+            Some(2) => return Ok(std::io::stderr().as_fd().try_clone_to_owned()?.into()),
+            _ => {}
+        }
+    }
+    std::fs::OpenOptions::new().append(true).open(path)
 }
 
 /// `path` with every symbolic link in its final component followed, even
