@@ -53,7 +53,13 @@ are released together from `core-vX.Y.Z` tags; see
   `fh_engine_strip_bytes` (all-or-nothing, in memory) and
   `fh_engine_strip_file` (streaming, path to path, plain output,
   all-or-nothing through a temporary file beside the output; an output that
-  is the input itself and a directory input are refused), the
+  is the input itself and a directory input are refused). A symbolic-link
+  output, even a dangling one, is followed and its target written. The output
+  keeps its permissions but not its owner. Other hard links to it keep the
+  old content, and writing needs write access to the output's directory.
+  Written in place, so not all-or-nothing: non-regular outputs (devices; a
+  FIFO blocks until it has a reader) and an existing output whose directory
+  is not writable. Then come the
   `fh_strip` result (`fh_strip_status`, `_payload`, `_count`, `_diag_text`,
   `_diag_int`, `_free`) and the `FH_STRIP_*` constants. A framing rejection
   is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata

@@ -9,6 +9,8 @@ import hashlib
 import io
 import json
 import os
+import stat
+import threading
 from pathlib import Path
 
 import fair_bioheaders_tools as fht
@@ -152,6 +154,89 @@ def test_output_may_not_be_the_input(engine, tmp_path):
         with pytest.raises(ValueError):
             engine.strip(src, output=soft)
     assert src.read_bytes() == FASTA
+
+
+@pytest.mark.parametrize("kind", ["path", "bytes", "fileobj"])
+def test_non_regular_outputs_are_written_in_place(engine, tmp_path, kind):
+    # The session forbids skips, so platforms without these files pass early.
+    if os.name == "nt":
+        return
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    source = {"path": src, "bytes": FASTA, "fileobj": io.BytesIO(FASTA)}[kind]
+    assert engine.strip(source, output=os.devnull).stripped
+    if not hasattr(os, "mkfifo"):
+        return
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    received = []
+
+    def read():
+        with open(fifo, "rb") as stream:
+            received.append(stream.read())
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    source = {"path": src, "bytes": FASTA, "fileobj": io.BytesIO(FASTA)}[kind]
+    assert engine.strip(source, output=fifo).stripped
+    reader.join(timeout=30)
+    assert received == [b">s1\nACGT\n"]
+    assert stat.S_ISFIFO(os.stat(fifo).st_mode), "the FIFO is not replaced"
+
+
+@pytest.mark.parametrize("kind", ["path", "bytes"])
+def test_symlink_outputs_are_followed(engine, tmp_path, kind):
+    if os.name == "nt":  # symbolic links need privileges there
+        return
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    source = src if kind == "path" else FASTA
+    target = tmp_path / "target.fa"
+    target.write_bytes(b"old")
+    link = tmp_path / "link.fa"
+    os.symlink(target, link)
+    engine.strip(source, output=link)
+    assert link.is_symlink() and target.read_bytes() == b">s1\nACGT\n"
+    dangling = tmp_path / "dangling.fa"
+    os.symlink("created.fa", dangling)
+    engine.strip(source, output=dangling)
+    assert dangling.is_symlink()
+    assert (tmp_path / "created.fa").read_bytes() == b">s1\nACGT\n"
+
+
+@pytest.mark.parametrize("kind", ["path", "bytes"])
+def test_long_output_names(engine, tmp_path, kind):
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    out = tmp_path / ("n" * 247 + ".fa")
+    engine.strip(src if kind == "path" else FASTA, output=out)
+    assert out.read_bytes() == b">s1\nACGT\n"
+
+
+@pytest.mark.parametrize("kind", ["path", "bytes"])
+def test_unwritable_directory_falls_back_to_in_place(engine, tmp_path, kind):
+    if os.name == "nt":  # POSIX directory permissions only
+        return
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    out = locked / "out.fa"
+    out.write_bytes(b"old")
+    locked.chmod(0o555)
+    try:
+        try:
+            (locked / "probe").write_bytes(b"")
+            (locked / "probe").unlink()
+            return  # root (container runs): the directory stays writable
+        except PermissionError:
+            pass
+        engine.strip(src if kind == "path" else FASTA, output=out)
+        assert out.read_bytes() == b">s1\nACGT\n"
+        with pytest.raises(OSError):
+            engine.strip(src if kind == "path" else FASTA, output=locked / "new.fa")
+    finally:
+        locked.chmod(0o755)
 
 
 def test_directory_input_is_refused(engine, tmp_path):
@@ -304,7 +389,8 @@ def test_manifest_parity(engine, tmp_path):
                     failures.append(
                         f"{entry['file']}: expected {entry['error']} rejection"
                     )
-            if out.exists():
-                failures.append(f"{entry['file']}: a rejection left an output file")
+            if out.exists() or by_path.written_bytes != 0:
+                failures.append(f"{entry['file']}: a rejection left output behind")
     assert not failures, "\n".join(failures)
-    assert ran >= 500
+    assert manifest["count"] == 577
+    assert ran == manifest["count"]

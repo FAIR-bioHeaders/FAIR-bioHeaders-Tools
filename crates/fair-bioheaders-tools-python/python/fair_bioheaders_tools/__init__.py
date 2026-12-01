@@ -19,6 +19,7 @@ Verdicts are returned in a :class:`Report`; call failures raise
 import io
 import mmap
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
@@ -317,22 +318,42 @@ class Stream:
 
 
 def _replace(path: str, payload: bytes) -> None:
-    """Write ``payload`` to a temporary file beside ``path`` and move it over
-    ``path`` (all-or-nothing; an existing file keeps its permissions)."""
-    directory = os.path.dirname(os.path.abspath(path))
+    """Write ``payload`` to ``path`` the way :meth:`Engine.strip` writes a
+    path output (the same rules as the engine's path-to-path strip).
+
+    A symbolic link (even a dangling one) is followed to its final target,
+    which is written; the link is kept. A regular target is replaced
+    all-or-nothing through a temporary file beside it (keeping its
+    permissions, not its owner). Written in place instead: an existing
+    non-regular target (a device or FIFO; a FIFO with no reader blocks), and
+    an existing target whose directory is not writable."""
+    target = os.path.realpath(path)
     try:
-        mode = os.stat(path).st_mode & 0o7777
+        status = os.stat(target)
     except FileNotFoundError:
-        mode = None
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=f".{os.path.basename(path)}.", suffix=".fhstrip.tmp", dir=directory
-    )
+        status = None
+    if status is not None and not stat.S_ISREG(status.st_mode):
+        with open(target, "wb") as stream:
+            stream.write(payload)
+        return
+    directory = os.path.dirname(target)
+    name = os.path.basename(target)[:64]
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=f".{name}.", suffix=".fhstrip.tmp", dir=directory
+        )
+    except PermissionError:
+        if status is None:
+            raise
+        with open(target, "wb") as stream:
+            stream.write(payload)
+        return
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(payload)
-        if mode is not None:
-            os.chmod(temporary, mode)
-        os.replace(temporary, path)
+        if status is not None:
+            os.chmod(temporary, stat.S_IMODE(status.st_mode))
+        os.replace(temporary, target)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -402,11 +423,18 @@ class Engine:
         With an ``output`` path the result is all-or-nothing: the payload
         goes to a temporary file beside it that replaces it only on success,
         so a rejection or failure leaves no partial or stray file and an
-        existing output untouched (``written_bytes`` is then 0). An output
-        that is the input itself (same path, hard or symbolic link), a
-        directory input and a metadata container raise :class:`ValueError`.
-        For a bytes-like or file-object source with an output path, the
-        payload is buffered and then written the same all-or-nothing way.
+        existing output untouched (``written_bytes`` is then 0). This needs
+        write access to the output's directory; the output keeps its
+        permissions but not its owner, and other hard links to it keep the
+        old content. A symbolic-link output (even a dangling one) is followed
+        and its target written; the link is kept. Written in place instead,
+        and not all-or-nothing: an existing non-regular output (``/dev/null``,
+        a FIFO, which blocks until a reader opens it) and an existing output
+        whose directory is not writable. An output that is the input itself
+        (same path, hard or symbolic link), a directory input and a metadata
+        container raise :class:`ValueError`. For a bytes-like or file-object
+        source with an output path, the payload is buffered and then written
+        by the same rules.
 
         With a writable binary file object as ``output`` the payload is
         streamed into it; a late header line rejected after payload bytes

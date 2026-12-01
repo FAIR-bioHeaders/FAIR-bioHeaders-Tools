@@ -47,8 +47,14 @@ if not result.stripped:          # a late header line (R10), a BOM (R7), ...
 An `output` path is all-or-nothing: the payload goes to a temporary file
 beside it that replaces it only on success, so a rejection (`written_bytes`
 0) or failure leaves no partial or stray file and an existing output
-untouched. An output that is the input itself (same path, hard or symbolic
-link) or a directory input raises `ValueError`. Streaming into a writable
+untouched. This needs write access to the output's directory; the output
+keeps its permissions but not its owner, and other hard links to it keep the
+old content. A symbolic-link output (even a dangling one) is followed and its
+target written. Written in place, and not all-or-nothing: a non-regular
+output (`/dev/null`, or a FIFO, which blocks until a reader opens it) and an
+existing output whose directory is not writable. An output that is the input
+itself (same path, hard or symbolic link) or a directory input raises
+`ValueError`. Streaming into a writable
 file object instead keeps the bytes written before a late rejection
 (`written_bytes` counts them). Without `output` the payload is returned and
 buffered whole in memory (about twice the payload while it is handed to

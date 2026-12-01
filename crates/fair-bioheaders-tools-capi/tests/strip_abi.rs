@@ -422,6 +422,82 @@ fn strip_file_streams_and_reports_written_bytes() {
     unsafe { fh_engine_free(e) };
 }
 
+/// Symbolic-link outputs are followed (the link is kept and its target
+/// written, also when the link dangles); a long output name still gets a
+/// temporary name within NAME_MAX; an unwritable directory falls back to an
+/// in-place write of an existing output.
+#[cfg(unix)]
+#[test]
+fn strip_file_links_long_names_and_readonly_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-strip-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("in.fa");
+    std::fs::write(&src, FASTA).unwrap();
+
+    let target = dir.join("target.fa");
+    std::fs::write(&target, b"old").unwrap();
+    let link = dir.join("link.fa");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &link);
+    assert_eq!(rc, FH_OK, "{msg}");
+    unsafe { fh_strip_free(r) };
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b">s1\nACGT\n");
+
+    // A dangling link: the target is created, the link kept.
+    let missing = dir.join("created.fa");
+    let dangling = dir.join("dangling.fa");
+    std::os::unix::fs::symlink("created.fa", &dangling).unwrap();
+    let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &dangling);
+    assert_eq!(rc, FH_OK, "{msg}");
+    unsafe { fh_strip_free(r) };
+    assert!(
+        std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read(&missing).unwrap(), b">s1\nACGT\n");
+
+    // A 250-character output name.
+    let long = dir.join("n".repeat(247) + ".fa");
+    let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &long);
+    assert_eq!(rc, FH_OK, "{msg}");
+    unsafe { fh_strip_free(r) };
+    assert_eq!(std::fs::read(&long).unwrap(), b">s1\nACGT\n");
+
+    // An unwritable directory with a writable existing output: written in
+    // place. (Skipped as root, which can write the directory anyway.)
+    let locked = dir.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let inside = locked.join("out.fa");
+    std::fs::write(&inside, b"old").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = locked.join("probe");
+    let root = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if !root {
+        let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &inside);
+        assert_eq!(rc, FH_OK, "{msg}");
+        unsafe { fh_strip_free(r) };
+        assert_eq!(std::fs::read(&inside).unwrap(), b">s1\nACGT\n");
+        // A new output there cannot be created at all.
+        let (rc, _, _) = strip_file(e, FH_C_AUTO, &src, &locked.join("new.fa"));
+        assert_eq!(rc, FH_E_IO);
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_no_temporaries(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    unsafe { fh_engine_free(e) };
+}
+
 // ------------------------------------------------------------ manifest parity
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -539,7 +615,10 @@ fn manifest_parity_through_the_abi() {
                 }
             }
             None => {
-                if unsafe { fh_strip_status(r) } != FH_STRIP_REJECTED || out.exists() {
+                if unsafe { fh_strip_status(r) } != FH_STRIP_REJECTED
+                    || count(r, FH_STRIP_WRITTEN_BYTES) != Some(0)
+                    || out.exists()
+                {
                     failures.push(format!("{rel}: strip_file rejection differs"));
                 }
             }
@@ -551,6 +630,13 @@ fn manifest_parity_through_the_abi() {
     assert_no_temporaries(&scratch);
     std::fs::remove_dir_all(&scratch).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(ran >= 500, "ran {ran}, skipped {skipped}");
+    let expected = manifest["count"].as_u64().unwrap() as usize;
+    assert_eq!(entries.len(), expected);
+    assert_eq!(expected, 577, "the #231 manifest pins 577 entries");
+    if skipped == 0 {
+        assert_eq!(ran, expected, "ran {ran} of {expected}");
+    } else {
+        assert_eq!(ran + skipped, expected);
+    }
     eprintln!("strip ABI parity: {ran} entries, {skipped} skipped");
 }
