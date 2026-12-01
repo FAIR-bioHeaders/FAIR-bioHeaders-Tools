@@ -11,7 +11,9 @@
 //!
 //! Success entries must produce the reference's output byte for byte (SHA-256
 //! and length) and the same stamped checksum, through both the in-memory and
-//! the streaming path entry points. Error entries must be rejected, with the
+//! the streaming path entry points, and the same warnings as the reference
+//! CLI prints (`TYPE: warning: message`), except the required-value ones,
+//! which the host prints. Error entries must be rejected, with the
 //! reference's message.
 
 mod corpus;
@@ -64,6 +66,10 @@ fn read(rel: &str, digest: &str) -> Result<(PathBuf, Vec<u8>), String> {
     Ok((path, bytes))
 }
 
+/// The manifest's entry count; a regenerated manifest with a different
+/// total must update this, so entries cannot silently drop out.
+const EXPECTED_ENTRIES: usize = 1057;
+
 /// Entries whose outcome differs because of the files below; a change
 /// means the reader moved, and the list and this count must be updated.
 const KNOWN_DIVERGENT: usize = 4;
@@ -98,6 +104,22 @@ fn comparable(message: &str) -> String {
     text
 }
 
+/// The reference CLI warning lines the engine reports, in order: all but
+/// `_warn_required_values`' empty-required-value lines, which are the host
+/// CLI's (its other half, the R14 link-scheme lines, comes from validation
+/// here).
+fn engine_reported(line: &str) -> bool {
+    !line.contains(": warning: required value ")
+}
+
+/// The engine's warnings as the reference CLI prints them.
+fn warning_lines(header_type: &str, warnings: &[fair_bioheaders_tools::Diagnostic]) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|d| format!("{header_type}: warning: {}", d.message))
+        .collect()
+}
+
 #[derive(Default)]
 struct Tally {
     outputs: usize,
@@ -105,6 +127,7 @@ struct Tally {
     messages_matched: usize,
     schema_messages_not_compared: usize,
     known_divergences: usize,
+    warnings_matched: usize,
 }
 
 /// The single acceptance predicate.
@@ -142,6 +165,25 @@ fn check_entry(
             if combined.checksum != s("checksum") {
                 return Err(format!("{label}: checksum differs"));
             }
+            let expected_warnings: Vec<String> = entry
+                .get("warnings")
+                .and_then(|w| w.as_array())
+                .map(|w| {
+                    w.iter()
+                        .map(|l| l.as_str().unwrap().to_owned())
+                        .filter(|l| engine_reported(l))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let engine_warnings = warning_lines(&combined.header_type, &combined.warnings);
+            if engine_warnings != expected_warnings {
+                return Err(format!(
+                    "{label}: warnings differ\n  engine:    {engine_warnings:?}\n  reference: {expected_warnings:?}"
+                ));
+            }
+            if !expected_warnings.is_empty() {
+                tally.warnings_matched += 1;
+            }
             // The streaming path entry point writes the same bytes.
             let record = engine
                 .read_metadata(container(s("metadata_format")), &metadata)
@@ -152,7 +194,10 @@ fn check_entry(
                 .combine_path(&record, &spath, container(s("kind")), &out, &[&mpath])
                 .map_err(|e| format!("{label}: path failure {e:?}"))?;
             let written = std::fs::read(&out).map_err(|e| e.to_string())?;
-            if written != combined.output || summary.output_bytes != written.len() as u64 {
+            if written != combined.output
+                || summary.output_bytes != written.len() as u64
+                || warning_lines(&summary.header_type, &summary.warnings) != engine_warnings
+            {
                 return Err(format!(
                     "{label}: path output differs from the in-memory output"
                 ));
@@ -219,6 +264,11 @@ fn combine_matches_the_reference_byte_for_byte() {
     let manifest = manifest();
     let entries = manifest["entries"].as_array().unwrap();
     assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
+    assert_eq!(
+        entries.len(),
+        EXPECTED_ENTRIES,
+        "the manifest's entry count changed: update EXPECTED_ENTRIES"
+    );
     let engine = Engine::new().unwrap();
     let scratch = std::env::temp_dir().join(format!("fh-combine-parity-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
@@ -241,13 +291,15 @@ fn combine_matches_the_reference_byte_for_byte() {
     );
     eprintln!(
         "combine parity: {} entries; {} outputs byte-identical (in memory and by path); {} rejections \
-         ({} messages matched, {} schema-layer messages not compared); {} known reader divergences",
+         ({} messages matched, {} schema-layer messages not compared); {} known reader divergences; \
+         {} outputs with warnings matched",
         entries.len(),
         tally.outputs,
         tally.rejections,
         tally.messages_matched,
         tally.schema_messages_not_compared,
-        tally.known_divergences
+        tally.known_divergences,
+        tally.warnings_matched
     );
     // Every entry is accounted for, and the lane is not a no-op.
     assert_eq!(
@@ -263,12 +315,95 @@ fn combine_matches_the_reference_byte_for_byte() {
         "too few outputs compared: {}",
         tally.outputs
     );
+    assert!(
+        tally.warnings_matched >= 8,
+        "too few warnings compared: {}",
+        tally.warnings_matched
+    );
+}
+
+fn flip(text: &str) -> String {
+    format!(
+        "{}{}",
+        if text.starts_with('0') { "1" } else { "0" },
+        &text[1..]
+    )
+}
+
+/// Whether the reference printed a warning the engine reports.
+fn engine_warns(entry: &serde_json::Value) -> bool {
+    entry["warnings"]
+        .as_array()
+        .is_some_and(|w| w.iter().any(|l| engine_reported(l.as_str().unwrap())))
+}
+
+/// Tamperings of one entry that check_entry must reject.
+fn tamperings(
+    original: &serde_json::Value,
+    compared_message: bool,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let mut out = Vec::new();
+    let mut with = |name: &'static str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut tampered = original.clone();
+        change(&mut tampered);
+        out.push((name, tampered));
+    };
+    if original.get("output_sha256").is_some() {
+        for field in ["output_sha256", "checksum"] {
+            with(field, &|t| {
+                t[field] = flip(t[field].as_str().unwrap()).into()
+            });
+        }
+        with("error", &|t| t["error"] = "reference rejected this".into());
+        with("warnings added", &|t| {
+            let mut lines = t["warnings"].as_array().cloned().unwrap_or_default();
+            lines.push("FHR: warning: relatedLink[0] uses the URI scheme 'x'".into());
+            t["warnings"] = lines.into();
+        });
+        if engine_warns(original) {
+            with("warnings removed", &|t| {
+                t.as_object_mut().unwrap().remove("warnings");
+            });
+            with("warning text", &|t| {
+                let lines: Vec<serde_json::Value> = t["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| format!("{}.", l.as_str().unwrap()).into())
+                    .collect();
+                t["warnings"] = lines.into();
+            });
+        }
+    } else {
+        // A rejection expected to succeed.
+        with("success", &|t| {
+            let object = t.as_object_mut().unwrap();
+            object.remove("error");
+            object.insert("output_sha256".into(), "0".repeat(64).into());
+            object.insert("output_bytes".into(), 0.into());
+            object.insert("checksum".into(), "x".into());
+        });
+        if compared_message {
+            with("message", &|t| {
+                // Every line, as the engine's message may match any one.
+                let lines: Vec<String> = t["error"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .map(|l| format!("tampered {l}"))
+                    .collect();
+                t["error"] = lines.join("\n").into();
+            });
+        }
+    }
+    out
 }
 
 #[test]
 fn parity_guard_fails_on_tampered_expectations() {
-    // Flipping an expected digest or checksum, or expecting a failure for a
-    // success, must make check_entry fail: the lane cannot rot into a no-op.
+    // Tampering with an expected digest, checksum, warning or message, or
+    // swapping success and failure, must make check_entry fail: the lane
+    // cannot rot into a no-op.
     if !corpora_present() {
         return;
     }
@@ -276,35 +411,51 @@ fn parity_guard_fails_on_tampered_expectations() {
     let manifest = manifest();
     let scratch = std::env::temp_dir().join(format!("fh-combine-guard-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
-    let mut checked = 0;
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     for original in manifest["entries"].as_array().unwrap() {
-        if original.get("output_sha256").is_none() {
+        // Only entries the lane accepts as they are (not known divergences).
+        let mut tally = Tally::default();
+        if check_entry(&engine, original, &scratch, &mut tally).is_err()
+            || tally.known_divergences > 0
+        {
             continue;
         }
-        for field in ["output_sha256", "checksum", "error"] {
-            let mut tampered = original.clone();
-            if field == "error" {
-                tampered["error"] = "reference rejected this".into();
-            } else {
-                let good = tampered[field].as_str().unwrap().to_owned();
-                let flipped = format!(
-                    "{}{}",
-                    if good.starts_with('0') { "1" } else { "0" },
-                    &good[1..]
-                );
-                tampered[field] = flipped.into();
-            }
+        let kind = if engine_warns(original) {
+            "warning output"
+        } else if original.get("output_sha256").is_some() {
+            "output"
+        } else if tally.messages_matched > 0 {
+            "rejection, message compared"
+        } else {
+            "rejection, schema layer"
+        };
+        if counts.get(kind).copied().unwrap_or(0) >= 25 {
+            continue;
+        }
+        for (name, tampered) in tamperings(original, tally.messages_matched > 0) {
             assert!(
                 check_entry(&engine, &tampered, &scratch, &mut Tally::default()).is_err(),
-                "tampered {field} accepted for {}",
+                "tampered {name} accepted for {} + {}",
+                original["metadata"],
                 original["sequence"]
             );
-            checked += 1;
         }
-        if checked >= 60 {
-            break;
-        }
+        *counts.entry(kind).or_default() += 1;
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    assert!(checked >= 60, "mutation sample too small: {checked}");
+    for kind in [
+        "output",
+        "rejection, message compared",
+        "rejection, schema layer",
+    ] {
+        assert_eq!(
+            counts.get(kind),
+            Some(&25),
+            "mutation sample too small: {counts:?}"
+        );
+    }
+    assert!(
+        counts.get("warning output").copied().unwrap_or(0) >= 8,
+        "{counts:?}"
+    );
 }

@@ -58,7 +58,7 @@ fn serializers_match_the_reference_byte_for_byte() {
     let manifest = manifest();
     let entries = manifest["entries"].as_array().unwrap();
     assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
-    assert!(entries.len() >= 800);
+    assert!(entries.len() >= 1150);
     let engine = Engine::new().unwrap();
     let failures: Vec<String> = entries
         .iter()

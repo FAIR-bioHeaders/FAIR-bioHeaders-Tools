@@ -31,6 +31,24 @@
 //! plus `.0` before a bare exponent. That rounding is the reference's
 //! behaviour, not a loss this crate introduces; the exact value stays in
 //! [`Value`].
+//!
+//! # Where the engine and the reference differ
+//!
+//! The writers match the reference byte for byte for every value both read.
+//! The values only one side reads are:
+//!
+//! * integers of more than 4,300 digits: the reference refuses them on
+//!   reading (Python's default `int` conversion limit, "Exceeds the limit
+//!   (4300 digits) for integer string conversion"); the engine reader admits
+//!   them and the writers write them exactly;
+//! * lone surrogates (`"\ud800"` in JSON, `"\uD800"` in YAML): the reference
+//!   reads them and writes YAML `"\uD800"`; the engine reader refuses them
+//!   (JSON "Invalid \uXXXX escape", YAML "found invalid Unicode character
+//!   escape code"), since a Rust string cannot hold one, so the writers
+//!   never see one;
+//! * collections nested deeper than [`MAX_DEPTH`]: refused here
+//!   ([`SerializeError::TooDeep`]); the reference stops with `RecursionError`
+//!   near depth 330, and the engine reader's default depth limit is 64.
 
 use crate::framing::Kind;
 use crate::value::{NumberKind, Value};
@@ -47,7 +65,21 @@ pub enum SerializeError {
         /// Dotted path (`vitalStats.N50`, `x[2]`).
         path: String,
     },
+    /// Collections nest deeper than [`MAX_DEPTH`]. The engine reader's
+    /// default depth limit (64) keeps read values far below it; the limit
+    /// bounds the serializers' recursion for values built otherwise or read
+    /// with a raised limit. (The reference fails with Python's
+    /// `RecursionError` near depth 330.)
+    TooDeep {
+        /// Dotted path of the first node past the limit.
+        path: String,
+    },
 }
+
+/// The deepest collection nesting the serializers write (the root is depth
+/// 0). Deeper values are refused with [`SerializeError::TooDeep`] before
+/// anything is written, so the recursive emitter's stack use stays bounded.
+pub const MAX_DEPTH: usize = 1000;
 
 impl fmt::Display for SerializeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,6 +87,10 @@ impl fmt::Display for SerializeError {
             SerializeError::NonFinite { path } => {
                 write!(f, "{path} is not a finite number (FORMAT.md R13)")
             }
+            SerializeError::TooDeep { path } => write!(
+                f,
+                "{path} nests deeper than {MAX_DEPTH} collections, which is not written"
+            ),
         }
     }
 }
@@ -75,9 +111,7 @@ pub fn py_float_repr(value: f64) -> String {
     if value == 0.0 {
         return format!("{sign}0.0");
     }
-    // Rust's `{:e}` prints the shortest round-tripping digits, as Python's
-    // repr does (both pick the nearest such string).
-    let scientific = format!("{:e}", value.abs());
+    let scientific = shortest_nearest(value.abs());
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("`{:e}` always writes an exponent");
@@ -105,6 +139,31 @@ pub fn py_float_repr(value: f64) -> String {
     } else {
         let split = point as usize;
         format!("{sign}{}.{}", &digits[..split], &digits[split..])
+    }
+}
+
+/// Python's `repr` digits (David Gay's `dtoa` mode 0): the fewest
+/// significant digits that round-trip and, when several strings of that
+/// length round-trip, the one nearest the exact binary value. Rust's `{:e}`
+/// gives the fewest digits but not always the nearest string
+/// (`863349599694349.27` is `…349.3` there and `…349.2` in Python), so the
+/// correctly rounded string of that length, which is the nearest one, is
+/// used whenever it round-trips. It fails to round-trip only next to a power
+/// of two, where the shorter lower half-interval can exclude it; `{:e}` is
+/// then kept. Checked against CPython 3.13 `repr` on 2.9 million values
+/// (random bit patterns, 15-30-digit lexemes, exact ties next to binade
+/// boundaries, powers of two and their neighbours); the serializer manifest
+/// carries about 2,400 such lexemes.
+fn shortest_nearest(value: f64) -> String {
+    let shortest = format!("{value:e}");
+    let digits = shortest.split_once('e').map_or(0, |(mantissa, _)| {
+        mantissa.chars().filter(char::is_ascii_digit).count()
+    });
+    let nearest = format!("{value:.*e}", digits.saturating_sub(1));
+    if nearest.parse::<f64>() == Ok(value) {
+        nearest
+    } else {
+        shortest
     }
 }
 
@@ -157,19 +216,29 @@ fn child(path: &str, key: &str) -> String {
 }
 
 /// Check every number first, so a failure names the first bad path in
-/// document order, as the reference's `check_finite` does.
+/// document order, as the reference's `check_finite` does, and bound the
+/// nesting depth ([`MAX_DEPTH`]) before the recursive emitter runs.
 fn check_numbers(value: &Value, path: &str) -> Result<(), SerializeError> {
+    check_numbers_at(value, path, 0)
+}
+
+fn check_numbers_at(value: &Value, path: &str, depth: usize) -> Result<(), SerializeError> {
+    if depth > MAX_DEPTH {
+        return Err(SerializeError::TooDeep {
+            path: path.to_owned(),
+        });
+    }
     match value {
         Value::Number(n) => python_number(n, path).map(|_| ()),
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                check_numbers(item, &format!("{path}[{index}]"))?;
+                check_numbers_at(item, &format!("{path}[{index}]"), depth + 1)?;
             }
             Ok(())
         }
         Value::Object(items) => {
             for (key, item) in items {
-                check_numbers(item, &child(path, key))?;
+                check_numbers_at(item, &child(path, key), depth + 1)?;
             }
             Ok(())
         }
@@ -1008,6 +1077,8 @@ mod tests {
     }
 
     #[test]
+    // The review's lexemes, as written: the parse to binary64 is the point.
+    #[allow(clippy::excessive_precision)]
     fn float_repr_matches_python() {
         for (value, text) in [
             (0.0, "0.0"),
@@ -1024,9 +1095,50 @@ mod tests {
             (1.7976931348623157e308, "1.7976931348623157e+308"),
             (5e-324, "5e-324"),
             (-2.5e100, "-2.5e+100"),
+            // Several 16-digit strings round-trip; Python takes the nearest.
+            (863349599694349.27, "863349599694349.2"),
+            (-96393217654163.62467, "-96393217654163.62"),
+            (95591888807833.123852, "95591888807833.12"),
+            (2005422031217405.2619062812, "2005422031217405.2"),
+            (91360131761621.1309, "91360131761621.12"),
+            (905595688918708.245351206314583, "905595688918708.2"),
         ] {
             assert_eq!(py_float_repr(value), text, "{value:e}");
         }
+    }
+
+    #[test]
+    fn nesting_is_bounded() {
+        fn nest(depth: usize) -> Value {
+            let mut value = Value::Bool(true);
+            for level in 0..depth {
+                value = if level % 2 == 0 {
+                    Value::Array(vec![value])
+                } else {
+                    obj(vec![("k", value)])
+                };
+            }
+            value
+        }
+        // Run on a small stack, as a host thread might.
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let deepest = nest(MAX_DEPTH);
+                assert!(yaml(&deepest).is_ok());
+                assert!(header(&deepest, Kind::Fasta).is_ok());
+                assert!(json(&deepest).is_ok());
+                let deeper = nest(MAX_DEPTH + 1);
+                assert!(matches!(yaml(&deeper), Err(SerializeError::TooDeep { .. })));
+                assert!(matches!(
+                    header(&deeper, Kind::Gfa),
+                    Err(SerializeError::TooDeep { .. })
+                ));
+                assert!(matches!(json(&deeper), Err(SerializeError::TooDeep { .. })));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

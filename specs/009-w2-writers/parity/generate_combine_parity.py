@@ -117,9 +117,10 @@ def run(metadata_rel, sequence_rel, kind):
         if line.startswith(marker):
             entry["checksum"] = line[len(marker) :].decode("ascii")
             break
+    # The CLI's warning lines (`TYPE: warning: message`), in order.
     warnings = [line for line in stderr.getvalue().splitlines() if line]
     if warnings:
-        entry["warnings"] = len(warnings)
+        entry["warnings"] = warnings
     return entry
 
 

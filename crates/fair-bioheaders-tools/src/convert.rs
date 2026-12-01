@@ -23,7 +23,7 @@
 //! required-value and extension warnings are the host's.
 
 use crate::Container;
-use crate::combine::CombineError;
+use crate::combine::{CombineError, serialize_error};
 use crate::diagnostics::Code;
 use crate::engine::{Engine, EngineError, Operation};
 use crate::framing::Kind;
@@ -44,14 +44,6 @@ pub struct Converted {
 
 fn rejected(diagnostic: Diagnostic) -> CombineError {
     CombineError::Rejected(Box::new(diagnostic))
-}
-
-fn serialize_error(engine: &Engine, record: &Value, error: SerializeError) -> CombineError {
-    let kind = engine.record_header_type(record);
-    rejected(Diagnostic::new(
-        Code::R13NonFinite,
-        format!("{kind}: {error}"),
-    ))
 }
 
 impl Engine {
