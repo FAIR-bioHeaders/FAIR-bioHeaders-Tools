@@ -460,26 +460,31 @@ fn writer_refuses_extension_fields_before_emitting_scope() {
 }
 
 #[test]
-fn shared_fht_itemtypes_are_readable() {
-    let fht_schema = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v0.8.0/fht.json";
-    let schema = schema();
-    let contract = Contract {
-        current: schema,
-        releases: HashMap::from([("v0.8.0", schema)]),
-    };
-    for fht_itemtype in [
-        "https://w3id.org/fair-bioheaders/fht/v0.8.0",
-        "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v0.8.0/fht.json",
-    ] {
+fn fht_reads_are_routed_to_their_own_binding_port() {
+    // FHT stays recognized for discovery (mixed-family failure below), but
+    // its READ path is the dedicated fht_microdata.py port, not this shared
+    // mechanism (re-review 6134113795 findings 2 and 7).
+    let shared_raw = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fht.json";
+    let shared_w3 = "https://w3id.org/fair-bioheaders/fht/v0.8.0";
+    for itemtype in [shared_raw, shared_w3] {
         let html = format!(
-            "<span itemscope itemtype=\"{fht_itemtype}\">\
-             <span itemprop=\"schema\">{fht_schema}</span><span itemprop=\"name\">RNA</span></span>"
+            "<span itemscope itemtype=\"{itemtype}\"><span itemprop=\"schema\">{itemtype}</span></span>"
         );
-        let parsed =
-            read_article_record(&html, Family::Fht, &contract, &Limits::default()).expect("read");
-        assert_eq!(parsed.family, Family::Fht);
-        assert_eq!(parsed.contract, "v0.8.0");
+        let error = read_article_record(&html, Family::Fht, &contract(), &Limits::default())
+            .expect_err("FHT reads must route to the dedicated port");
+        assert_eq!(error.kind, ErrorKind::Unsupported, "{itemtype}: {error}");
+        assert!(error.message.contains("fht_microdata"), "{error}");
     }
+    // Discovery still recognizes FHT for the mixed-family rule.
+    let mixed = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span></span>\
+         <span itemscope itemtype=\"{shared_w3}\"></span>"
+    );
+    let error = document_families(&mixed, &Limits::default()).expect_err("mixed");
+    assert!(
+        error.message.contains("FHT") && error.message.contains("FHR"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -714,14 +719,24 @@ fn entity_decoding_is_linear_time() {
 #[test]
 fn many_distinct_properties_read_in_linear_time() {
     // Review P1/P2: read_scope's order bookkeeping was a linear scan per key.
+    // Distinct *properties* (unknown keys fold into the record), exercising
+    // read_scope end to end (round-2 review note: the parse-only version
+    // never reached read_scope).
     let mut inner = String::new();
     for i in 0..4000 {
-        inner.push_str(&format!("<span class=\"c{i}\">t</span>"));
+        inner.push_str(&format!(
+            "<span itemprop=\"p{i}\" data-fhr-type=\"string\">t</span>"
+        ));
     }
     let html = scalar_html(&inner);
     let started = std::time::Instant::now();
-    parse(&html, SelfClosing::Legacy, &Limits::default()).expect("parse");
+    let parsed = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect("read 4000 properties");
     let elapsed = started.elapsed();
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    assert_eq!(items.len(), 4001, "4000 properties plus schema");
     assert!(
         elapsed.as_millis() < 3000,
         "property scan regressed: {elapsed:?}"
@@ -911,4 +926,172 @@ fn fht_historical_alias_is_not_a_selector() {
 #[test]
 fn apostrophe_escaping_is_byte_equal_to_the_reference() {
     assert_eq!(escape("O'Brien", true).unwrap(), "O&#x27;Brien");
+}
+
+// ------------------------------------- regression tests, review round 2
+// ------------------------------------- (re-review 6134113795 at e0797f6)
+
+#[test]
+fn raised_limits_yield_limit_never_a_stack_abort() {
+    // Re-review finding 1: caller-raised max_depth used to permit unbounded
+    // native recursion (subprocess abort). The hard walk cap answers first.
+    let lifted = Limits {
+        max_html_chars: 64 * 1024 * 1024,
+        max_depth: 1_000_000,
+        max_document_depth: 1_000_000,
+    };
+    let deep = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>{}{}</span>",
+        "<i>".repeat(50_000),
+        "</i>".repeat(50_000)
+    );
+    let error = match read_article_record(&deep, Family::Fhr, &contract(), &lifted) {
+        Ok(_) => panic!("50k nesting must not read"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+}
+
+#[test]
+fn long_acyclic_ref_chains_and_flat_siblings_are_accepted() {
+    // Re-review finding 6: schema accounting charged the same $ref chain
+    // twice and counted flat combinator siblings as depth.
+    let mut defs = serde_json::Map::new();
+    defs.insert("d0".into(), serde_json::json!({"type": "string"}));
+    for i in 1..=66 {
+        defs.insert(
+            format!("d{i}"),
+            serde_json::json!({"$ref": format!("#/definitions/d{}", i - 1)}),
+        );
+    }
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "schema": {"type": "string"},
+            "name": {"$ref": "#/definitions/d66"},
+            "wide": {"anyOf": [
+                {"type": "string"}, {"type": "string"}, {"type": "string"}, {"type": "string"},
+                {"type": "string"}, {"type": "string"}, {"type": "string"}, {"type": "string"}
+            ]},
+        },
+        "$defs": defs,
+        "definitions": defs,
+    });
+    let empty: std::collections::HashMap<&str, &serde_json::Value> =
+        std::collections::HashMap::new();
+    let contract = Contract {
+        current: &schema,
+        releases: empty,
+    };
+    let html = scalar_html("<span itemprop=\"name\">chained</span>");
+    let parsed = read_article_record(&html, Family::Fhr, &contract, &Limits::default())
+        .expect("66-link acyclic chain reads");
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    assert_eq!(
+        items
+            .iter()
+            .find(|(k, _)| k == "name")
+            .map(|(_, v)| v)
+            .unwrap(),
+        &Value::String("chained".into())
+    );
+}
+
+#[test]
+fn unsupported_named_references_are_diagnostics_not_quiet_divergence() {
+    // Re-review finding 4: `&copy;` decoded differently from the reference.
+    // The dialect now refuses explicit out-of-subset named references and
+    // keeps overflowing numerics at HTML5's U+FFFD (reference parity).
+    let error = read_article_record(
+        &scalar_html("<span itemprop=\"name\">a&copy;b</span>"),
+        Family::Fhr,
+        &contract(),
+        &Limits::default(),
+    )
+    .expect_err("&copy; is outside the dialect");
+    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
+    assert!(error.message.contains("character reference"), "{error}");
+    assert_eq!(
+        read_scalar(&scalar_html(
+            "<span itemprop=\"name\">&#9999999999999;</span>"
+        )),
+        Value::String("\u{fffd}".into()),
+        "overflow numeric follows the HTML5 replacement rule"
+    );
+}
+
+#[test]
+fn writer_refuses_foreign_itemtypes() {
+    // Re-review finding 5: emitting scopes the reader would reject.
+    let rec = Value::Object(vec![("schema".into(), Value::String(SCHEMA_URL.into()))]);
+    let error =
+        write_scope(&rec, "https://example.org/not-a-family.json").expect_err("foreign itemtype");
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+    assert!(
+        error
+            .message
+            .contains("accepted FAIR-bioHeaders family itemtype"),
+        "{error}"
+    );
+}
+
+#[test]
+fn repeated_schemaversion_properties_cannot_bind_one_contract() {
+    // Re-review finding 3: two schemaVersion values must not silently take
+    // the first.
+    let html = scalar_html(
+        "<span itemprop=\"schemaVersion\" data-fhr-type=\"integer\">1</span>\
+         <span itemprop=\"schemaVersion\" data-fhr-type=\"integer\">2</span>",
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("ambiguous version");
+    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
+    assert!(error.message.contains("repeated schemaVersion"), "{error}");
+}
+
+#[test]
+fn absurd_precision_is_refused_not_scaled() {
+    // Re-review finding 8: multi-kilobyte fraction zeros engaged the shared
+    // normaliser's superlinear path; the dialect bounds digit counts.
+    let zeros = "0".repeat(5000);
+    let html = scalar_html(&format!(
+        "<span itemprop=\"contigCount\" data-fhr-type=\"number\">1.{zeros}</span>"
+    ));
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("precision bound");
+    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
+}
+
+#[test]
+fn untyped_schemaversion_converts_exactly_like_extraction() {
+    // Re-review finding 3: untyped `1` under the integer schemaVersion
+    // property is an integer for the reference (extraction converts via the
+    // schema type); the old code only looked at data-fhr-type and fell to
+    // `main`.
+    let current: serde_json::Value = serde_json::from_slice(
+        fair_bioheaders_tools_bundles::schema("fhr-2.1.json").expect("current schema"),
+    )
+    .expect("current schema JSON");
+    let legacy: serde_json::Value = serde_json::from_slice(
+        fair_bioheaders_tools_bundles::schema("fhr-1.json").expect("legacy schema"),
+    )
+    .expect("legacy schema JSON");
+    let contract = Contract {
+        current: &current,
+        releases: HashMap::from([("v0.3.1", &legacy)]),
+    };
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\">\
+         <span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"schemaVersion\">1</span>\
+         <span itemprop=\"genome\">Prosapia</span></span>"
+    );
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract, &Limits::default()).expect("read");
+    assert_eq!(
+        parsed.contract, "v0.3.1",
+        "untyped 1 must bind the release like typed 1"
+    );
 }

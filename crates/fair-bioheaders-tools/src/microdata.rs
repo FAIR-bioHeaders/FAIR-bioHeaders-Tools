@@ -622,6 +622,8 @@ struct Lexer {
     chars: Vec<char>,
     i: usize,
     raw: Option<RawMode>,
+    /// First decoding failure; scanning stops and the parser surfaces it.
+    err: Option<Error>,
 }
 
 /// Raw-text mode: scan to `</name` without tokenising markup; RCDATA
@@ -637,6 +639,20 @@ impl Lexer {
             chars: text.chars().collect(),
             i: 0,
             raw: None,
+            err: None,
+        }
+    }
+
+    /// Decode references, latching the first dialect violation.
+    fn decode(&mut self, raw: &str) -> String {
+        match decode_entities(raw) {
+            Ok(text) => text,
+            Err(error) => {
+                if self.err.is_none() {
+                    self.err = Some(error);
+                }
+                String::new()
+            }
         }
     }
 
@@ -731,10 +747,13 @@ impl Lexer {
             }
             self.chars[start..self.i].iter().collect()
         };
-        decode_entities(&raw)
+        self.decode(&raw)
     }
 
     fn next(&mut self) -> Option<Token> {
+        if self.err.is_some() {
+            return None;
+        }
         loop {
             if let Some(mode) = self.raw.take() {
                 let start = self.i;
@@ -745,11 +764,8 @@ impl Lexer {
                         self.i = end;
                         let raw: String = self.chars[start..end].iter().collect();
                         self.raw = Some(mode);
-                        let body = if self.raw.as_ref().expect("just set").entities {
-                            decode_entities(&raw)
-                        } else {
-                            raw
-                        };
+                        let entities = self.raw.as_ref().expect("just set").entities;
+                        let body = if entities { self.decode(&raw) } else { raw };
                         return Some(Token::Text(body));
                     }
                     Some(_) => {
@@ -761,7 +777,7 @@ impl Lexer {
                         self.i = self.chars.len();
                         let raw: String = self.chars[start..].iter().collect();
                         let body = if mode.entities {
-                            decode_entities(&raw)
+                            self.decode(&raw)
                         } else {
                             raw
                         };
@@ -780,7 +796,7 @@ impl Lexer {
                     self.i += 1;
                 }
                 let raw: String = self.chars[start..self.i].iter().collect();
-                return Some(Token::Text(decode_entities(&raw)));
+                return Some(Token::Text(self.decode(&raw)));
             }
             match self.chars.get(self.i + 1).copied() {
                 Some('!') if self.matches_prefix(&['<', '!', '-', '-']) => {
@@ -910,9 +926,15 @@ impl Lexer {
 // ------------------------------------------------------------ entity decode
 
 /// Decode the accepted character-reference subset: the five markup named
-/// references, `&nbsp;`, and numeric references (trailing `;` required).
-/// Unknown sequences stay literal text, as html.parser leaves them.
-fn decode_entities(text: &str) -> String {
+/// references and `&nbsp;` (with or without the trailing `;`, like the
+/// reference's html.parser), and numeric references with HTML5's overflow,
+/// zero and C1 rules. An unsupported *named* reference — explicit
+/// `&name;` syntax outside the subset — is a dialect violation and returns
+/// an Invalid diagnostic rather than silently extracting a different value
+/// from what a browser or the reference would read (re-review finding 4);
+/// a bare `&` outside reference syntax stays literal data, as html.parser
+/// leaves it.
+fn decode_entities(text: &str) -> Result<String, Error> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0usize;
@@ -928,12 +950,57 @@ fn decode_entities(text: &str) -> String {
                 i += consumed;
             }
             None => {
+                if unsupported_reference(&chars, i + 1) {
+                    let end = reference_end(&chars, i + 1);
+                    let raw: String = chars[i..end].iter().collect();
+                    return Err(Error::invalid(format!(
+                        "unsupported character reference {raw:?}: the accepted dialect \
+                         covers the five markup names, nbsp and numeric references only"
+                    )));
+                }
                 out.push('&');
                 i += 1;
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// True when `from` starts reference syntax that a browser (and the
+/// reference's html.parser) would DECODE to something other than its
+/// literal text, yet sits outside the accepted dialect — a well-formed
+/// numeric form with a disallowed range was already handled by entity_at;
+/// what lands here is an explicit `&name;` outside the six supported
+/// names. Malformed numerics like `&#xX41;` are NOT reference syntax any
+/// parser decodes, so they stay literal text (reference parity) rather
+/// than becoming diagnostics.
+fn unsupported_reference(chars: &[char], from: usize) -> bool {
+    match chars.get(from).copied() {
+        Some('#') => {
+            // Only reject well-formed numerics that entity_at still
+            // refused (none currently); everything numeric stays literal.
+            false
+        }
+        Some(c) if c.is_ascii_alphabetic() => {
+            let mut j = from;
+            while j < chars.len() && chars[j].is_ascii_alphanumeric() {
+                j += 1;
+            }
+            j > from && chars.get(j) == Some(&';')
+        }
+        _ => false,
+    }
+}
+
+fn reference_end(chars: &[char], from: usize) -> usize {
+    let mut j = from;
+    while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '#') {
+        j += 1;
+    }
+    if chars.get(j) == Some(&';') {
+        j += 1;
+    }
+    j
 }
 
 fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
@@ -981,10 +1048,12 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
         return None;
     }
     let digits: String = chars[dstart..dend].iter().collect();
+    // u128 keeps overflowing digit strings parseable so the HTML5 overflow
+    // rule (-> U+FFFD) can apply instead of the reference staying literal.
     let code = if is_hex {
-        u32::from_str_radix(&digits, 16).ok()?
+        u128::from_str_radix(&digits, 16).ok()?
     } else {
-        digits.parse::<u32>().ok()?
+        digits.parse::<u128>().ok()?
     };
     let mut consumed = dend - from;
     if chars.get(dend) == Some(&';') {
@@ -992,12 +1061,11 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
     }
     let ch = match code {
         0 => '\u{fffd}',
-        // HTML5: mapped C1 codes take their legacy replacement; the five
-        // unmapped ones (0x81, 0x8D, 0x8F, 0x90, 0x9D) are kept as-is — the
-        // reference's html.unescape does the same.
-        0x80..=0x9f => char::from_u32(c1_replacement(code).unwrap_or(code)).expect("c1 range"),
-        0xd800..=0xdfff | 0x11_0000..=u32::MAX => '\u{fffd}',
-        _ => char::from_u32(code)?,
+        0x80..=0x9f => {
+            char::from_u32(c1_replacement(code as u32).unwrap_or(code as u32)).expect("c1 range")
+        }
+        0xd800..=0xdfff | 0x11_0000..=u128::MAX => '\u{fffd}',
+        _ => char::from_u32(code as u32)?,
     };
     Some((ch.to_string(), 1 + consumed))
 }
@@ -1214,6 +1282,9 @@ pub fn parse(text: &str, policy: SelfClosing, limits: &Limits) -> Result<Tree, E
             Token::End(tag) => builder.end(tag),
         }
     }
+    if let Some(error) = lexer.err.take() {
+        return Err(error);
+    }
     Ok(builder.finish())
 }
 
@@ -1265,7 +1336,7 @@ fn resolve<'a>(
             break;
         };
         *depth += 1;
-        if *depth > 128 {
+        if *depth > 512 {
             return Err(Error::limit("$ref chain too deep"));
         }
         if !reference.starts_with("#/$defs/") && !reference.starts_with("#/definitions/") {
@@ -1281,11 +1352,15 @@ fn resolve<'a>(
 }
 
 fn json_type(root: &Json, subschema: &Json, depth: &mut usize) -> Result<Option<String>, Error> {
+    // `depth` counts combinator DEPTH on this path only; $ref chains run on
+    // resolve()'s own per-chain budget (re-review finding 6: a 66-link
+    // acyclic chain and 512 flat siblings must both be accepted).
     *depth += 1;
-    if *depth > 512 {
+    if *depth > 64 {
         return Err(Error::limit("schema combinator nesting too deep"));
     }
-    let resolved = resolve(root, subschema, depth)?;
+    let mut chain = 0usize;
+    let resolved = resolve(root, subschema, &mut chain)?;
     if let Some(t) = resolved.get("type").and_then(|t| t.as_str()) {
         return Ok(Some(t.to_string()));
     }
@@ -1306,7 +1381,10 @@ fn json_type(root: &Json, subschema: &Json, depth: &mut usize) -> Result<Option<
         // set-arity parity).
         let mut types: BTreeSet<Option<String>> = BTreeSet::new();
         for branch in branches {
-            types.insert(json_type(root, branch, depth)?);
+            // Flat siblings share this level: each branch gets its own
+            // per-path counter seeded from the current depth.
+            let mut sibling_depth = *depth;
+            types.insert(json_type(root, branch, &mut sibling_depth)?);
         }
         if types.len() == 1 {
             return Ok(types.into_iter().next().expect("single type"));
@@ -1325,9 +1403,13 @@ fn subschema_for<'a>(root: &'a Json, parent: &'a Json, name: &str) -> Result<&'a
 }
 
 fn item_subschema<'a>(root: &'a Json, subschema: &'a Json) -> Result<&'a Json, Error> {
-    let mut depth = 0usize;
-    let resolved = resolve(root, subschema, &mut depth)?;
-    if json_type(root, subschema, &mut depth)?.as_deref() == Some("array") {
+    // Independent budgets (re-review finding 6): resolving the chain and
+    // probing its type must not charge the same hops twice, or an acyclic
+    // 66-reference chain trips the combinator-depth cap.
+    let mut chain = 0usize;
+    let resolved = resolve(root, subschema, &mut chain)?;
+    let mut probe = 0usize;
+    if json_type(root, resolved, &mut probe)?.as_deref() == Some("array") {
         return Ok(resolved.get("items").unwrap_or(&Json::Null));
     }
     Ok(subschema)
@@ -1393,11 +1475,24 @@ fn convert_untyped(root: &Json, subschema: &Json, raw: &str) -> Result<Value, Er
 /// (element, property name) pairs for the item's own properties (M1/H1).
 fn property_elements(tree: &Tree, scope: usize) -> Result<Vec<(usize, String)>, Error> {
     let mut out = Vec::new();
-    walk_properties(tree, scope, &mut out)?;
+    walk_properties(tree, scope, &mut out, 0)?;
     Ok(out)
 }
 
-fn walk_properties(tree: &Tree, scope: usize, out: &mut Vec<(usize, String)>) -> Result<(), Error> {
+/// Internal ceiling on native recursion in the reader walks and the writer.
+/// Caller-raised [`Limits`] lift the markup budget but never this one, so a
+/// raised max_depth produces a Limit outcome, never a stack overflow abort.
+const HARD_WALK_DEPTH: usize = 512;
+
+fn walk_properties(
+    tree: &Tree,
+    scope: usize,
+    out: &mut Vec<(usize, String)>,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth > HARD_WALK_DEPTH {
+        return Err(Error::limit("microdata property walk beyond the hard cap"));
+    }
     for child in tree.nodes[scope].children.clone() {
         let Child::Element(i) = child else { continue };
         if INERT.contains(&tree.nodes[i].tag.as_str()) {
@@ -1429,17 +1524,26 @@ fn walk_properties(tree: &Tree, scope: usize, out: &mut Vec<(usize, String)>) ->
             if itemscope {
                 continue; // A nested item; its properties are not the parent's.
             }
-            walk_properties(tree, i, out)?; // plain element may still carry props
+            walk_properties(tree, i, out, depth + 1)?; // plain element may still carry props
         } else if itemscope {
             continue; // A separate item.
         } else {
-            walk_properties(tree, i, out)?;
+            walk_properties(tree, i, out, depth + 1)?;
         }
     }
     Ok(())
 }
 
-fn read_value(tree: &Tree, root: &Json, element: usize, subschema: &Json) -> Result<Value, Error> {
+fn read_value(
+    tree: &Tree,
+    root: &Json,
+    element: usize,
+    subschema: &Json,
+    depth: usize,
+) -> Result<Value, Error> {
+    if depth > HARD_WALK_DEPTH {
+        return Err(Error::limit("microdata value nesting beyond the hard cap"));
+    }
     let node = &tree.nodes[element];
     let datatype = node.datatype.clone();
     if datatype.as_deref() == Some("array") {
@@ -1462,7 +1566,7 @@ fn read_value(tree: &Tree, root: &Json, element: usize, subschema: &Json) -> Res
             if !tree.nodes[*c].itemprop.iter().any(|p| p == "item") {
                 return Err(Error::invalid("array container child is not itemprop=item"));
             }
-            items.push(read_value(tree, root, *c, inner)?);
+            items.push(read_value(tree, root, *c, inner, depth + 1)?);
         }
         return Ok(Value::Array(items));
     }
@@ -1474,13 +1578,13 @@ fn read_value(tree: &Tree, root: &Json, element: usize, subschema: &Json) -> Res
             if !node.itemscope {
                 return Err(Error::invalid("data-fhr-type=object without itemscope"));
             }
-            read_scope(tree, root, element, item_schema)
+            read_scope(tree, root, element, item_schema, depth + 1)
         }
         Some(t) if TYPED.contains(&t) => parse_typed(&tree.value_of(element), t),
         Some(t) => Err(Error::unsupported(format!("unknown data-fhr-type {t:?}"))),
         None => {
             if node.itemscope {
-                read_scope(tree, root, element, item_schema)
+                read_scope(tree, root, element, item_schema, depth + 1)
             } else {
                 convert_untyped(root, item_schema, &tree.value_of(element))
             }
@@ -1490,13 +1594,22 @@ fn read_value(tree: &Tree, root: &Json, element: usize, subschema: &Json) -> Res
 
 /// Read one item scope into an ordered value tree (port of `_read_scope`),
 /// with M4 repeated-property folding and the H7 array-container unwrapping.
-fn read_scope(tree: &Tree, root: &Json, scope: usize, subschema: &Json) -> Result<Value, Error> {
+fn read_scope(
+    tree: &Tree,
+    root: &Json,
+    scope: usize,
+    subschema: &Json,
+    depth: usize,
+) -> Result<Value, Error> {
+    if depth > HARD_WALK_DEPTH {
+        return Err(Error::limit("microdata scope nesting beyond the hard cap"));
+    }
     let mut order: Vec<String> = Vec::new();
     let mut known: HashSet<String> = HashSet::new();
     let mut occurrences: HashMap<String, Vec<Value>> = HashMap::new();
     for (element, name) in property_elements(tree, scope)? {
         let field = subschema_for(root, subschema, &name)?;
-        let value = read_value(tree, root, element, field)?;
+        let value = read_value(tree, root, element, field, depth + 1)?;
         occurrences.entry(name.clone()).or_default().push(value);
         if known.insert(name.clone()) {
             order.push(name);
@@ -1623,6 +1736,21 @@ pub fn read_article_record<'a>(
     contract: &Contract<'a>,
     limits: &Limits,
 ) -> Result<Record<'a>, Error> {
+    // FHT reads are gated (re-review 6134113795 findings 2 and 7): the
+    // accepted FHT binding (bioheaders/fht_microdata.py) carries hidden-
+    // property (F7), multi-token itemprop, mixed-identity and unsupported-
+    // branch rules that the shared mechanism does not implement; reading
+    // FHT here accepted documents the reference refuses. FHT stays
+    // recognized for family detection (mixed-family failure) and its read
+    // path is its own follow-up port on Tools #244.
+    if family == Family::Fht {
+        return Err(Error::unsupported(
+            "FHT microdata reading is served by its own binding port \
+             (fht_microdata.py visibility and identity rules), tracked as a \
+             follow-up on Tools #244; this shared mechanism reads FHR, FHP \
+             and FHGFF3",
+        ));
+    }
     let policy = if family == Family::Fhgff3 {
         SelfClosing::Html
     } else {
@@ -1671,17 +1799,46 @@ pub fn read_article_record<'a>(
         ))
     })?;
     let mut selection_fields = vec![("schema".to_string(), Value::String(selection_value))];
+    let mut version_values: Vec<Value> = Vec::new();
     for (element, name) in property_elements(&tree, scope)? {
-        if name == "schemaVersion" {
-            if let Some(datatype) = tree.nodes[element].datatype.as_deref() {
-                if TYPED.contains(&datatype) {
-                    if let Ok(value) = parse_typed(&tree.value_of(element), datatype) {
-                        selection_fields.push((name, value));
-                    }
+        if name != "schemaVersion" {
+            continue;
+        }
+        // Convert exactly as extraction would: explicit datatype, else the
+        // current schema's declared type (untyped `1` under an integer
+        // property IS an integer for the reference; re-review finding 3).
+        let value = match tree.nodes[element].datatype.as_deref() {
+            Some(dt) if TYPED.contains(&dt) => parse_typed(&tree.value_of(element), dt)?,
+            Some("array") | Some("object") => {
+                return Err(Error::invalid("schemaVersion must be a scalar property"));
+            }
+            Some(other) => {
+                return Err(Error::unsupported(format!(
+                    "unknown data-fhr-type {other:?}"
+                )));
+            }
+            None => {
+                // Untyped (re-review finding 3): the FHR reference binds
+                // V6 from numeric-looking schemaVersion text regardless of
+                // markup typing; non-numeric text stays a string and
+                // selects by URL like before.
+                let raw = tree.value_of(element);
+                match parse_typed(&raw, "integer") {
+                    Ok(number) => number,
+                    Err(_) => Value::String(raw),
                 }
             }
-            break;
-        }
+        };
+        version_values.push(value);
+    }
+    if version_values.len() > 1 {
+        return Err(Error::invalid(format!(
+            "repeated schemaVersion properties ({} occurrences) cannot bind one contract",
+            version_values.len()
+        )));
+    }
+    if let Some(value) = version_values.into_iter().next() {
+        selection_fields.push(("schemaVersion".to_string(), value));
     }
     let selection_record = Value::Object(selection_fields);
     let selector = Selector::new(
@@ -1720,7 +1877,7 @@ pub fn read_article_record<'a>(
         )));
     }
     let root = contract.select(family, &reference)?;
-    let value = read_scope(&tree, root, scope, root)?;
+    let value = read_scope(&tree, root, scope, root, 0)?;
     reject_extension_fields(&value)?;
     Ok(Record {
         family,
@@ -1803,6 +1960,13 @@ fn check_representable_at(value: &Value, path: &str, depth: usize) -> Result<(),
 fn is_json_number(text: &str) -> bool {
     let b = text.as_bytes();
     if b.is_empty() {
+        return false;
+    }
+    // The accepted dialect bounds total digits: the exact-value normaliser
+    // scales with fraction digits, and no FH* contract needs kilobyte-long
+    // literals (re-review finding 8; follow-up on #214 may lift this once
+    // the shared normaliser is linear).
+    if b.iter().filter(|c| c.is_ascii_digit()).count() > 4096 {
         return false;
     }
     let mut i = 0usize;
@@ -1927,8 +2091,20 @@ fn write_property(name: &str, value: &Value, depth: usize) -> Result<String, Err
 /// consumer's presentation, per the forward-only contract). Refuses
 /// non-representable records before emitting anything.
 pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
-    if !itemtype.starts_with("https://") {
-        return Err(Error::invalid("itemtype must be an absolute https URL"));
+    // Re-review finding 5: the writer must not emit documents its own
+    // default reader refuses. The itemtype must be one this lane's reader
+    // binds, and the rendered scope must fit the default size budget.
+    let accepted = [Family::Fhr, Family::Fhp, Family::Fht, Family::Fhgff3]
+        .iter()
+        .any(|f| f.itemtypes().contains(&itemtype));
+    if !accepted {
+        return Err(Error::unsupported(format!(
+            "itemtype {itemtype:?} is not an accepted FAIR-bioHeaders family itemtype; \
+             the reader would refuse the emitted scope"
+        )));
+    }
+    if itemtype.chars().count() + 40 > Limits::default().max_html_chars / 2 {
+        return Err(Error::limit("itemtype too long"));
     }
     reject_extension_fields(record)?;
     check_representable(record, "$")?;
@@ -1939,10 +2115,17 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
     for (key, value) in items {
         content.push_str(&write_property(key, value, 0)?);
     }
-    Ok(format!(
+    let scope = format!(
         "<span itemscope itemtype=\"{}\">{content}</span>",
         escape(itemtype, true)?
-    ))
+    );
+    if scope.chars().count() > Limits::default().max_html_chars {
+        return Err(Error::limit(format!(
+            "written scope exceeds the reader's default {} character budget",
+            Limits::default().max_html_chars
+        )));
+    }
+    Ok(scope)
 }
 
 // ------------------------------------------------------------- engine face
