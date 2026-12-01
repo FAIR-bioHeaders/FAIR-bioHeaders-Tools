@@ -19,8 +19,34 @@
 //!    `write_metadata` writes it.
 //!
 //! The record is written as read: convert does not stamp or check a
-//! checksum (combine does). Output is plain UTF-8; compression, `-` and the
-//! required-value and extension warnings are the host's.
+//! checksum (combine does). Output is plain UTF-8; compression and `-` are
+//! the host's.
+//!
+//! # Warnings
+//!
+//! [`Converted::warnings`] holds the selection (V5–V7) and R14 link-scheme
+//! warnings; the host prints each as `TYPE: warning: message`, which is the
+//! reference CLI's line (checked by the convert parity lane). The reference's
+//! `_warn_required_values` empty-required-value lines and the extension
+//! notice for JSON-LD/HTML are the host CLI's to print, as for `verify`.
+//!
+//! # Where it matches the reference, and the limits
+//!
+//! The output matches the reference byte for byte for every input both
+//! read, within the engine's limits. The engine refuses, where the
+//! reference has no such limit or a different one:
+//!
+//! * a scalar over `scalar_bytes` (1 MiB by default; the reference has no
+//!   per-scalar limit, only its 1 MiB header limit, which the engine shares);
+//! * metadata files over `metadata_bytes` (64 MiB by default);
+//! * more than `yaml_nodes` YAML nodes or nesting deeper than `yaml_depth`
+//!   (20,000 and 64, the reference's own values);
+//! * nesting past [`crate::serialize::MAX_DEPTH`] when writing (unreachable
+//!   with the default reader limits).
+//!
+//! And it reads integers of more than 4,300 digits, which the reference
+//! refuses (Python's `int` conversion limit), and writes them exactly. See
+//! [`crate::serialize`] for the values only one side reads.
 
 use crate::Container;
 use crate::combine::{CombineError, serialize_error};

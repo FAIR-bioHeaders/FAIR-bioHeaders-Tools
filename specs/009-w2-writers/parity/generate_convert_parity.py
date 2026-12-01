@@ -90,13 +90,19 @@ def run(rel, form):
     source = resolve(rel)
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "out" + FORMS[form])
+        stderr = io.StringIO()
         try:
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(stderr):
                 cli._convert(Args(str(source), output))
         except Exception as error:  # noqa: BLE001 - the reference's error is the datum
             return {"error": message(error), "error_type": type(error).__name__}
         data = Path(output).read_bytes()
-    return {"output_sha256": sha256(data), "output_bytes": len(data)}
+    entry = {"output_sha256": sha256(data), "output_bytes": len(data)}
+    # The CLI's warning lines (`TYPE: warning: message`), in order.
+    warnings = [line for line in stderr.getvalue().splitlines() if line]
+    if warnings:
+        entry["warnings"] = warnings
+    return entry
 
 
 def inputs():

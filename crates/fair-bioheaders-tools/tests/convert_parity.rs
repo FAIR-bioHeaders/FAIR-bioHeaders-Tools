@@ -42,24 +42,18 @@ fn container(name: &str) -> Container {
     }
 }
 
-/// Entries whose outcome differs because of the files below; a change
-/// means the reader moved, and the list and this count must be updated.
-const KNOWN_DIVERGENT: usize = 20;
+/// Entries whose outcome differs from the reference's because of a
+/// recorded W0 reader divergence; a change means the reader moved, and the
+/// list and this count must be updated.
+const KNOWN_DIVERGENT: usize = 0;
 
-/// W0 reader divergences from PyYAML (recorded on Tools#214), by file
-/// name, where the engine's outcome can differ from the reference's:
-/// - `*-tab-on-checksum-line`: PyYAML refuses a tab after a plain scalar;
-///   the engine reader accepts it (YAML 1.2 separation).
-/// - `*-block-literal-checksum`: a clip-chomped block scalar ending the
-///   header has no final line break for PyYAML (the joined text ends
-///   there); the engine reader keeps a `\n`, so the checksum fails the
-///   schema.
-const KNOWN_READER_DIVERGENCES: [&str; 4] = [
-    "fasta-tab-on-checksum-line.fhr.fasta",
-    "gfa-tab-on-checksum-line.fhr.gfa",
-    "fasta-block-literal-checksum.fhr.fasta",
-    "gfa-block-literal-checksum.fhr.gfa",
-];
+/// W0 reader divergences from PyYAML, by file name. None remain: the
+/// review of Tools#214 W2 aligned the reader with PyYAML on the
+/// `*-tab-on-checksum-line` files (a tab after a plain scalar is refused)
+/// and the `*-block-literal-checksum` files (a block scalar ending the
+/// header has no final line break). The list stays so a new divergence is
+/// recorded, not silently exempted.
+const KNOWN_READER_DIVERGENCES: [&str; 0] = [];
 
 /// The reference message without what the engine does not repeat (the
 /// gzip input path; CPython's UTF-8 failure reason).
@@ -85,6 +79,18 @@ struct Tally {
     messages_matched: usize,
     schema_messages_not_compared: usize,
     known_divergences: usize,
+    warnings_matched: usize,
+}
+
+/// The manifest's entry count; a regenerated manifest with a different
+/// total must update this.
+const EXPECTED_ENTRIES: usize = 3021;
+
+/// The reference CLI warning lines the engine reports (selection V5–V7 and
+/// the R14 link-scheme lines). `_warn_required_values`' empty-required-value
+/// lines are the host CLI's to print, as for `verify` and combine.
+fn engine_reported(line: &str) -> bool {
+    !line.contains(": warning: required value ")
 }
 
 fn check_entry(
@@ -122,6 +128,29 @@ fn check_entry(
                     "{label}: output differs; engine wrote:\n{}",
                     String::from_utf8_lossy(&converted.output)
                 ));
+            }
+            let expected_warnings: Vec<String> = entry
+                .get("warnings")
+                .and_then(|w| w.as_array())
+                .map(|w| {
+                    w.iter()
+                        .map(|l| l.as_str().unwrap().to_owned())
+                        .filter(|l| engine_reported(l))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let engine_warnings: Vec<String> = converted
+                .warnings
+                .iter()
+                .map(|d| format!("{}: warning: {}", converted.header_type, d.message))
+                .collect();
+            if engine_warnings != expected_warnings {
+                return Err(format!(
+                    "{label}: warnings differ\n  engine:    {engine_warnings:?}\n  reference: {expected_warnings:?}"
+                ));
+            }
+            if !expected_warnings.is_empty() {
+                tally.warnings_matched += 1;
             }
             tally.outputs += 1;
             Ok(())
@@ -174,6 +203,11 @@ fn convert_matches_the_reference_byte_for_byte() {
     let manifest = manifest();
     let entries = manifest["entries"].as_array().unwrap();
     assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
+    assert_eq!(
+        entries.len(),
+        EXPECTED_ENTRIES,
+        "the manifest's entry count changed: update EXPECTED_ENTRIES"
+    );
     let engine = Engine::new().unwrap();
     let mut tally = Tally::default();
     let failures: Vec<String> = entries
@@ -191,13 +225,15 @@ fn convert_matches_the_reference_byte_for_byte() {
     );
     eprintln!(
         "convert parity: {} entries; {} outputs byte-identical; {} rejections ({} messages matched, \
-         {} schema-layer messages not compared); {} known reader divergences",
+         {} schema-layer messages not compared); {} known reader divergences; {} outputs with \
+         warnings matched",
         entries.len(),
         tally.outputs,
         tally.rejections,
         tally.messages_matched,
         tally.schema_messages_not_compared,
-        tally.known_divergences
+        tally.known_divergences,
+        tally.warnings_matched
     );
     assert_eq!(
         tally.outputs + tally.rejections + tally.known_divergences,
@@ -211,6 +247,11 @@ fn convert_matches_the_reference_byte_for_byte() {
         tally.outputs >= 1000,
         "too few outputs compared: {}",
         tally.outputs
+    );
+    assert!(
+        tally.warnings_matched >= 20,
+        "too few warnings compared: {}",
+        tally.warnings_matched
     );
 }
 
@@ -243,7 +284,75 @@ fn convert_guard_fails_on_tampered_expectations() {
         let mut failing = original.clone();
         failing["error"] = "reference rejected this".into();
         assert!(check_entry(&engine, &failing, &mut Tally::default()).is_err());
-        checked += 2;
+        let mut warned = original.clone();
+        let mut lines = warned["warnings"].as_array().cloned().unwrap_or_default();
+        lines.push("FHR: warning: relatedLink[0] uses the URI scheme 'x'".into());
+        warned["warnings"] = lines.into();
+        assert!(check_entry(&engine, &warned, &mut Tally::default()).is_err());
+        checked += 3;
     }
+    // Warning text and presence, on the entries the engine warns for.
+    let mut warned = 0;
+    for original in manifest()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["warnings"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|l| engine_reported(l.as_str().unwrap())))
+        })
+    {
+        let mut removed = original.clone();
+        removed.as_object_mut().unwrap().remove("warnings");
+        assert!(check_entry(&engine, &removed, &mut Tally::default()).is_err());
+        let mut changed = original.clone();
+        let lines: Vec<serde_json::Value> = changed["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| format!("{}.", l.as_str().unwrap()).into())
+            .collect();
+        changed["warnings"] = lines.into();
+        assert!(check_entry(&engine, &changed, &mut Tally::default()).is_err());
+        warned += 1;
+    }
+    assert!(warned >= 20, "warning mutation sample too small: {warned}");
+    // Rejections: expected to succeed, or with another message.
+    let mut rejected = 0;
+    for original in manifest()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e.get("error").is_some())
+        .step_by(7)
+    {
+        let mut tally = Tally::default();
+        if check_entry(&engine, original, &mut tally).is_err() {
+            continue;
+        }
+        let mut success = original.clone();
+        let object = success.as_object_mut().unwrap();
+        object.remove("error");
+        object.insert("output_sha256".into(), "0".repeat(64).into());
+        object.insert("output_bytes".into(), 0.into());
+        assert!(check_entry(&engine, &success, &mut Tally::default()).is_err());
+        if tally.messages_matched > 0 {
+            let mut message = original.clone();
+            let lines: Vec<String> = message["error"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .map(|l| format!("tampered {l}"))
+                .collect();
+            message["error"] = lines.join("\n").into();
+            assert!(check_entry(&engine, &message, &mut Tally::default()).is_err());
+        }
+        rejected += 1;
+    }
+    assert!(
+        rejected >= 100,
+        "rejection mutation sample too small: {rejected}"
+    );
     assert!(checked >= 100, "mutation sample too small: {checked}");
 }

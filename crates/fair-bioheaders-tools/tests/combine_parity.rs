@@ -70,20 +70,18 @@ fn read(rel: &str, digest: &str) -> Result<(PathBuf, Vec<u8>), String> {
 /// total must update this, so entries cannot silently drop out.
 const EXPECTED_ENTRIES: usize = 1057;
 
-/// Entries whose outcome differs because of the files below; a change
-/// means the reader moved, and the list and this count must be updated.
-const KNOWN_DIVERGENT: usize = 4;
+/// Entries whose outcome differs from the reference's because of a
+/// recorded W0 reader divergence; a change means the reader moved, and the
+/// list and this count must be updated.
+const KNOWN_DIVERGENT: usize = 0;
 
-/// Reference rejections the engine's W0 reader does not reproduce, by
-/// file name. PyYAML refuses a tab after a plain scalar ("found character
-/// '\t' that cannot start any token"); the engine's YAML 1.2 reader accepts
-/// it as separation, so the record reads and restamps cleanly. `verify`
-/// rejects these files in both (R5 here, YAML there). A W0 reader matter,
-/// recorded on Tools#214.
-const KNOWN_READER_DIVERGENCES: [&str; 2] = [
-    "fasta-tab-on-checksum-line.fhr.fasta",
-    "gfa-tab-on-checksum-line.fhr.gfa",
-];
+/// W0 reader divergences from PyYAML, by file name. None remain: the
+/// review of Tools#214 W2 aligned the reader with PyYAML on the
+/// `*-tab-on-checksum-line` files (a tab after a plain scalar is refused)
+/// and the `*-block-literal-checksum` files (a block scalar ending the
+/// header has no final line break). The list stays so a new divergence is
+/// recorded, not silently exempted.
+const KNOWN_READER_DIVERGENCES: [&str; 0] = [];
 
 /// The reference's message with what the engine cannot or does not repeat:
 /// the input path in a gzip error (a host matter: the engine reads bytes)

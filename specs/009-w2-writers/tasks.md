@@ -40,3 +40,8 @@
 - [x] R3 (#246) `combine_path` re-hashes in pass 2 and fails when the input changed between reads; unit test.
 - [x] R4 (#246) Combine lane: pinned entry total, warning text compared, tamper guard covers rejections, messages and warnings.
 - [x] R5 (#246) `serialize::MAX_DEPTH` bounds the serializers' recursion.
+- [x] R6 (#247) W0 reader: a block scalar ending a text without a final line break has none (port of PyYAML `scan_block_scalar`).
+- [x] R7 (#247) W0 reader: tabs refused where PyYAML refuses them, with PyYAML's messages.
+- [x] R8 (#247) W0 reader: YAML 1.1 float pattern from PyYAML 6.0.4.
+- [x] R9 (#247) Engine limits listed next to the parity claim (`convert` docs).
+- [x] R10 (#247) Convert lane compares warning lines; `_warn_required_values` documented as the host's.
