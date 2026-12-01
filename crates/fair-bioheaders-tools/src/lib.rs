@@ -28,6 +28,7 @@ mod engine;
 pub mod family;
 pub mod framing;
 pub mod gzip;
+mod html_entities;
 pub mod json;
 pub mod jsonld;
 pub mod microdata;

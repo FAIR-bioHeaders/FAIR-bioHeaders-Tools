@@ -70,13 +70,17 @@ are released together from `core-vX.Y.Z` tags; see
   64-bit digest of the stripped stream (std's `DefaultHasher`, currently
   SipHash-1-3, with a fresh `RandomState` key per call) and its length, and
   pass 2 recomputes only those while writing; any difference still fails
-  the call with the output untouched ("input … changed while combining (it
-  differs between the two reads)"). std leaves the hasher's algorithm
+  the call ("input … changed while combining (it differs between the two
+  reads)"). An output replaced through a temporary file is unchanged on
+  failure; in-place outputs and streams may retain partial bytes. std leaves the hasher's algorithm
   unspecified; combine relies only on the digest not depending on how the
   stream is split into writes, which a unit test pins. On an 860 MB FASTA,
   path to path, release builds of the parent commit and of this change run
   alternately on the same machine (load 3–5 on 8 cores): 5.1–5.4 s before,
   3.2–3.5 s after (six runs each).
+- **Python buffered combine output.** A metadata file cannot also be the
+  output, including through a symbolic or hard link. Short writes to a
+  binary stream are retried instead of reporting truncated output as complete.
 - **CI: ABI transition.** `engine-python.yml` sets
   `TOOLKIT_ABI_TRANSITION: '0.3'` until Tools-Python requires ABI 0.3
   (release/ENGINE-RELEASE.md, "Changing the ABI"); no `core-v*` tag until it

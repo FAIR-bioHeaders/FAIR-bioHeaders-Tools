@@ -928,11 +928,12 @@ fh_rc fh_engine_combine_bytes(const fh_engine *e,
  writable, and a standard-output or -error descriptor path (other
  descriptor paths naming a regular file are FH_E_INVALID_ARGUMENT). On a rejection (FH_WRITTEN_REJECTED) or a
  call error an existing replaced output is untouched and no stray file is
- left. FH_E_INVALID_ARGUMENT before the sequence is read: an output that
+ left; an in-place output may retain partial bytes after a late failure.
+ FH_E_INVALID_ARGUMENT before the sequence is read: an output that
  is the sequence or the metadata file (same path, hard or symbolic link),
  a directory metadata file or sequence, a sequence that is not a regular
- file (it is read twice), a bad container; and, output untouched, a
- sequence that changed between the two reads.
+ file (it is read twice), or a bad container. A sequence that changed
+ between the two reads also gives FH_E_INVALID_ARGUMENT.
  */
 fh_rc fh_engine_combine_file(const fh_engine *e,
                              int32_t meta_c,

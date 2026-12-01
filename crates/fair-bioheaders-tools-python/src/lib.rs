@@ -859,8 +859,9 @@ impl NativeEngine {
 
     /// Combine a sequence file, reading it twice (SHA-512/256 once). The
     /// metadata is `bytes` or a path (read streaming; also refused as the
-    /// output). With `output`, the result replaces that path all-or-nothing
-    /// (`Engine::combine_path`); without it, it is returned in memory.
+    /// output). With `output`, the result uses `Engine::combine_path`:
+    /// regular outputs are replaced only on success, and non-regular outputs
+    /// are written in place. Without `output`, it is returned in memory.
     #[pyo3(signature = (metadata_container, metadata, container_name, sequence, output = None))]
     fn combine_path<'py>(
         &self,

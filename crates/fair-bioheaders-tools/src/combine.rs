@@ -385,12 +385,11 @@ impl Engine {
         })
     }
 
-    /// Combine into a file, all-or-nothing, streaming the sequence twice
+    /// Combine into a file, streaming the sequence twice
     /// (hash, then write), as the reference does. Pass 1 computes the
     /// checksum and a keyed digest of the stripped stream; pass 2 recomputes
-    /// only that digest while writing and fails, leaving the output
-    /// untouched, when it or the length differs (the input changed between
-    /// the passes), so a stamped checksum always matches the bytes written.
+    /// only that digest while writing and fails when it or the length
+    /// differs (the input changed between the passes).
     /// The output is written to a temporary file beside it that replaces it
     /// only on success; a symbolic-link output is followed and kept; an
     /// output that is one of the inputs is refused (as the reference's
@@ -503,7 +502,7 @@ impl Engine {
             } else {
                 format!(
                     "input {} changed while combining (it differs between the two \
-                     reads); nothing was written",
+                     reads)",
                     sequence.display()
                 )
             }));

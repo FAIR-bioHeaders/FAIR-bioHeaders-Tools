@@ -21,6 +21,7 @@ Verdicts are returned in a :class:`Report`; call failures raise
 
 import io
 import mmap
+import operator
 import os
 import stat
 import tempfile
@@ -488,8 +489,12 @@ def _write_all(output, data: bytes) -> None:
             raise ValueError(
                 "the output returned None (non-blocking streams are not supported)"
             )
-        if count <= 0 and len(data) > done:
+        count = operator.index(count)
+        remaining = len(data) - done
+        if count == 0 and remaining:
             raise OSError("the output accepted no bytes")
+        if not 0 <= count <= remaining:
+            raise ValueError("invalid byte count returned by output.write")
         done += count
         if done >= len(data):
             return
@@ -837,21 +842,24 @@ class Engine:
 
         A path ``sequence`` is read twice (hash, then write) and hashed with
         SHA-512/256 once; the second read is checked against a keyed digest of
-        the first, and a change raises :class:`ValueError` with the output
-        untouched; a sequence that is not a regular file raises
+        the first, and a change raises :class:`ValueError`; a sequence that
+        is not a regular file raises
         :class:`ValueError` (it cannot be read twice). With an ``output``
         path the result is all-or-nothing by the rules of :meth:`strip`
         (temporary file beside it, symbolic links followed; written in place:
         non-regular outputs, an existing output in a read-only directory, and
-        descriptor paths such as ``/dev/stdout``); an output that is the
+        descriptor paths such as ``/dev/stdout``). In-place outputs may retain
+        partial bytes after a late failure. An output that is the
         sequence or the metadata path (by any link, in every form) raises
         :class:`ValueError` before the sequence is read. With a writable binary file object as ``output``
         nothing is written until the header has been computed and validated;
-        the second read then streams into it. Without ``output`` the combined
+        the second read then streams into it and cannot be rolled back.
+        Without ``output`` the combined
         file is returned in :attr:`CombineResult.output`.
 
         A buffer ``sequence`` is combined in memory; an ``output`` then
-        receives the result as :meth:`strip` writes a buffered payload.
+        receives the result only after validation. An output path must not
+        alias the metadata path. A binary stream must accept the entire result.
         """
         if isinstance(sequence, mmap.mmap):
             sequence = memoryview(sequence)
@@ -899,12 +907,18 @@ class Engine:
                     "output must be a path or a writable binary file object"
                 )
             return CombineResult._from_native(raw)
+        out_is_path = isinstance(output, (str, os.PathLike))
+        if output is not None and not out_is_path and not hasattr(output, "write"):
+            raise TypeError("output must be a path or a writable binary file object")
+        metadata_stat = None
         if meta_is_path:
             if isinstance(output, (str, os.PathLike)) and _same_file(
                 os.fspath(output), os.fspath(metadata)
             ):
                 raise ValueError("Output must differ from the input files")
             with open(metadata, "rb") as stream:
+                if out_is_path:
+                    metadata_stat = os.fstat(stream.fileno())
                 metadata = stream.read()
         raw = self._native.combine_bytes(
             metadata_container,
@@ -915,8 +929,16 @@ class Engine:
         result = CombineResult._from_native(raw)
         if output is None or not result.written:
             return result
-        if isinstance(output, (str, os.PathLike)):
-            _replace(os.fspath(output), result.output)
+        if out_is_path:
+            path = os.fspath(output)
+            if metadata_stat is not None:
+                try:
+                    same = os.path.samestat(metadata_stat, os.stat(path))
+                except FileNotFoundError:
+                    same = False
+                if same:
+                    raise ValueError("Output must differ from the input files")
+            _replace(path, result.output)
         else:
             _write_all(output, result.output)
         return CombineResult(

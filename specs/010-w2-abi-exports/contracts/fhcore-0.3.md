@@ -23,12 +23,12 @@ fh_rc fh_engine_combine_bytes(const fh_engine *e,
 
 /* Combine path to path (Engine::read_metadata_path + Engine::combine_path):
  * the metadata is read streaming, the sequence twice (SHA-512/256 once; the
- * second read is checked against a keyed digest of the first). All-or-nothing
- * through a temporary file beside the output, as fh_engine_strip_file.
- * FH_E_INVALID_ARGUMENT before anything is created: an output that is the
- * sequence or the metadata file (same path, hard or symbolic link), a
- * directory sequence, a bad container. FH_E_INVALID_ARGUMENT after reading,
- * output untouched: the sequence changed between the reads. */
+ * second read is checked against a keyed digest of the first). For a regular
+ * output a temporary file replaces it only on success; symbolic links are
+ * followed. A non-regular output is written in place and can retain bytes
+ * after a late failure. FH_E_INVALID_ARGUMENT: an output that points to the
+ * sequence or metadata file, a directory sequence, a bad container, or a
+ * sequence that changed between the reads. */
 fh_rc fh_engine_combine_file(const fh_engine *e,
                              int32_t meta_c, const uint8_t *meta_path, size_t meta_n,
                              int32_t seq_c, const uint8_t *seq_path, size_t seq_n,

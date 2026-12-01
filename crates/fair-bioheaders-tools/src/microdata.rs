@@ -26,12 +26,27 @@
 //!   reads as U+FFFD, and a NUL in text is dropped, as HTML parsing does.
 //! * `itemref` is refused structurally (M1), including inside inert subtrees;
 //!   `script` and `template` contents never contribute metadata (H6).
-//! * Resource limits mirror the reference: 64 MiB input, item-scope nesting
-//!   depth 128, document stack depth 1024. Exceeding one is a `Limit`
-//!   outcome, never a crash or a silent truncation.
-//! * Nothing is fetched: `$ref` resolution is local `#/$defs/...` only, and
-//!   contract selection uses caller-supplied released schema roots; remote
-//!   context or entity URIs are rejected, never resolved.
+//! * Character references decode through a structural port of the reference
+//!   environment's `html.unescape`: the complete HTML5 named table (generated
+//!   data in `html_entities.rs`, regenerate via
+//!   `crates/fair-bioheaders-tools/tools/gen_html_entities.py` —
+//!   committed as data, never hand-edited; the table values are CPython
+//!   PSF-2.0 material whose notice and license text ship with the crate),
+//!   CPython's capture grammar,
+//!   longest-prefix resolution, and the numeric invalid-charref / zero /
+//!   surrogate / overflow / invalid-codepoint rules. Unknown sequences stay
+//!   literal exactly where the reference keeps them literal.
+//! * Resource limits mirror the reference measurements: the input cap is
+//!   64 × 2^20 CHARACTERS (not bytes); nesting is 128 relative to the
+//!   outermost open item scope and 1024 document-wide, each checked against
+//!   the OPEN stack before appending, exactly as the reference does.
+//!   Exceeding one is a `Limit` outcome, never a crash or a silent
+//!   truncation; property, value and scope walks additionally carry internal
+//!   hard caps that caller-raised `Limits` cannot lift.
+//! * Nothing is fetched: `$ref` resolution accepts only the local
+//!   `#/$defs/...` and `#/definitions/...` forms the bundled registries use,
+//!   and contract selection uses caller-supplied released schema roots;
+//!   remote context or entity URIs are rejected, never resolved.
 //! * Writer and reader are exact inverses on representable records:
 //!   [`check_representable`] refuses anything that would not read back
 //!   identically (NUL text, non-JSON number lexemes, whitespace or empty
@@ -646,17 +661,10 @@ impl Lexer {
         }
     }
 
-    /// Decode references, latching the first dialect violation.
+    /// Decode references (infallible table parity port; keeps the call-site
+    /// seam for future context-sensitive rules).
     fn decode(&mut self, raw: &str) -> String {
-        match decode_entities(raw) {
-            Ok(text) => text,
-            Err(error) => {
-                if self.err.is_none() {
-                    self.err = Some(error);
-                }
-                String::new()
-            }
-        }
+        decode_entities(raw)
     }
 
     /// Elements whose content is raw text: script/style (CDATA mode) and
@@ -926,113 +934,48 @@ impl Lexer {
     }
 }
 
-// ------------------------------------------------------------ entity decode
+// ---------------------------------------------------------- char refs
+//
+// A structural port of the reference environment's `html.unescape`
+// (CPython html module): the same capture grammar, the same
+// invalid-charref / surrogate / overflow / invalid-codepoint rules for
+// numerics, and the same longest-prefix resolution over the complete
+// HTML5 named table (generated data in `html_entities.rs`, regenerate
+// with crates/fair-bioheaders-tools/tools/gen_html_entities.py).
+// Divergence from a browser's view of
+// a document was previously introduced by a hand-trimmed six-name table;
+// parity over the FULL table is the contract now (round-3 review, item 2).
+// Explicit `&name;` syntax whose longest prefix is still unknown remains
+// literal text (html.unescape behaviour) — the writer never produces
+// such sequences, and reading them is lossless in both directions.
 
-/// Decode the accepted character-reference subset: the five markup named
-/// references and `&nbsp;` (with or without the trailing `;`, like the
-/// reference's html.parser), and numeric references with HTML5's overflow,
-/// zero and C1 rules. An unsupported *named* reference — explicit
-/// `&name;` syntax outside the subset — is a dialect violation and returns
-/// an Invalid diagnostic rather than silently extracting a different value
-/// from what a browser or the reference would read (re-review finding 4);
-/// a bare `&` outside reference syntax stays literal data, as html.parser
-/// leaves it.
-fn decode_entities(text: &str) -> Result<String, Error> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] != '&' {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        match entity_at(&chars, i + 1) {
-            Some((decoded, consumed)) => {
-                out.push_str(&decoded);
-                i += consumed;
-            }
-            None => {
-                if unsupported_reference(&chars, i + 1) {
-                    let end = reference_end(&chars, i + 1);
-                    let raw: String = chars[i..end].iter().collect();
-                    return Err(Error::invalid(format!(
-                        "unsupported character reference {raw:?}: the accepted dialect \
-                         covers the five markup names, nbsp and numeric references only"
-                    )));
-                }
-                out.push('&');
-                i += 1;
-            }
-        }
-    }
-    Ok(out)
-}
+use crate::html_entities::{INVALID_CHARREFS, INVALID_CODEPOINTS, NAMED};
 
-/// True when `from` starts reference syntax that a browser (and the
-/// reference's html.parser) would DECODE to something other than its
-/// literal text, yet sits outside the accepted dialect — a well-formed
-/// numeric form with a disallowed range was already handled by entity_at;
-/// what lands here is an explicit `&name;` outside the six supported
-/// names. Malformed numerics like `&#xX41;` are NOT reference syntax any
-/// parser decodes, so they stay literal text (reference parity) rather
-/// than becoming diagnostics.
-fn unsupported_reference(chars: &[char], from: usize) -> bool {
-    match chars.get(from).copied() {
-        Some('#') => {
-            // Only reject well-formed numerics that entity_at still
-            // refused (none currently); everything numeric stays literal.
-            false
-        }
-        Some(c) if c.is_ascii_alphabetic() => {
-            let mut j = from;
-            while j < chars.len() && chars[j].is_ascii_alphanumeric() {
-                j += 1;
-            }
-            j > from && chars.get(j) == Some(&';')
-        }
-        _ => false,
-    }
-}
-
-fn reference_end(chars: &[char], from: usize) -> usize {
+/// Capture grammar: `&#digits;?`, `#[xX]hexdigits;?`, or 1..=32 characters
+/// outside {tab, LF, FF, space, <, &, #, ;} plus an optional `;`.
+fn named_capture(chars: &[char], from: usize) -> Option<(usize, usize)> {
+    // Returns (content_len_with_optional_semicolon, content_len_without)
     let mut j = from;
-    while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '#') {
+    while j < chars.len() && j - from < 32 {
+        let c = chars[j];
+        // Exactly CPython's class [^\t\n\f <&#;] — CR is NOT excluded.
+        if matches!(c, '\t' | '\n' | '\u{c}' | ' ' | '<' | '&' | '#' | ';') {
+            break;
+        }
         j += 1;
     }
+    if j == from {
+        return None;
+    }
+    let base = j;
     if chars.get(j) == Some(&';') {
-        j += 1;
+        return Some((base + 1 - from, base - from));
     }
-    j
+    Some((base - from, base - from))
 }
 
-fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
-    let named: [(&str, &str, bool); 6] = [
-        ("amp", "&", true),
-        ("lt", "<", true),
-        ("gt", ">", true),
-        ("quot", "\"", true),
-        ("apos", "'", false), // HTML5: no semicolonless legacy form
-        ("nbsp", "\u{a0}", true),
-    ];
-    // html.parser accepts legacy references with OR without the trailing
-    // semicolon for the legacy subset; match the longest known name.
-    for (name, value, semicolonless) in named {
-        let n = name.chars().count();
-        if chars.len() >= from + n
-            && chars[from..from + n]
-                .iter()
-                .zip(name.chars())
-                .all(|(a, b)| a == &b)
-        {
-            if chars.get(from + n) == Some(&';') {
-                return Some((value.to_string(), 1 + n + 1));
-            }
-            if semicolonless {
-                return Some((value.to_string(), 1 + n));
-            }
-        }
-    }
+fn numeric_capture(chars: &[char], from: usize) -> Option<(bool, usize, usize)> {
+    // (is_hex, digits_end, consumed_including_optional_semicolon)
     if chars.get(from) != Some(&'#') {
         return None;
     }
@@ -1051,70 +994,101 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
     if dend == dstart {
         return None;
     }
-    let digits: String = chars[dstart..dend].iter().collect();
-    // u128 keeps overflowing digit strings parseable so the HTML5 overflow
-    // rule (-> U+FFFD) can apply instead of the reference staying literal.
-    let code = if is_hex {
-        u128::from_str_radix(&digits, 16).ok()?
-    } else {
-        digits.parse::<u128>().ok()?
-    };
     let mut consumed = dend - from;
     if chars.get(dend) == Some(&';') {
         consumed += 1;
     }
-    let ch: Option<char> = match code {
-        0 => Some('\u{fffd}'),
-        0x80..=0x9f => Some(
-            char::from_u32(c1_replacement(code as u32).unwrap_or(code as u32)).expect("c1 range"),
-        ),
-        0xd800..=0xdfff | 0x11_0000..=u128::MAX => Some('\u{fffd}'),
-        n if is_html_noncharacter(n as u32)
-            || matches!(n, 0x01..=0x08 | 0x0b | 0x0e..=0x1f | 0x7f) =>
-        {
-            None // html.parser drops these
-        }
-        _ => Some(char::from_u32(code as u32)?),
+    Some((is_hex, dend, consumed))
+}
+
+fn named_lookup(key: &str) -> Option<&'static str> {
+    NAMED
+        .binary_search_by(|(k, _)| k.as_bytes().cmp(key.as_bytes()))
+        .ok()
+        .map(|i| NAMED[i].1)
+}
+
+/// Port of CPython `_replace_charref`'s numeric branch. Digit strings of
+/// arbitrary length saturate above every table threshold.
+fn decode_numeric(digits: &str, is_hex: bool) -> String {
+    let parsed: Option<u128> = if is_hex {
+        u128::from_str_radix(digits, 16).ok()
+    } else {
+        digits.parse().ok()
     };
-    let out = ch.map(|c| c.to_string()).unwrap_or_default();
-    Some((out, 1 + consumed))
+    let num = match parsed {
+        Some(v) => v,
+        None => return "\u{fffd}".to_string(), // unparseable > u128: beyond any table entry
+    };
+    if let Some((_, replacement)) = INVALID_CHARREFS.iter().find(|(c, _)| *c as u128 == num) {
+        return (*replacement).to_string();
+    }
+    if (0xd800..=0xdfff).contains(&num) || num > 0x10_FFFF {
+        return "\u{fffd}".to_string();
+    }
+    let narrow = num as u32;
+    if INVALID_CODEPOINTS.binary_search(&narrow).is_ok() {
+        return String::new();
+    }
+    char::from_u32(narrow)
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "\u{fffd}".to_string())
 }
 
-fn c1_replacement(code: u32) -> Option<u32> {
-    Some(match code {
-        0x80 => 0x20ac,
-        0x82 => 0x201a,
-        0x83 => 0x0192,
-        0x84 => 0x201e,
-        0x85 => 0x2026,
-        0x86 => 0x2020,
-        0x87 => 0x2021,
-        0x88 => 0x02c6,
-        0x89 => 0x2030,
-        0x8a => 0x0160,
-        0x8b => 0x2039,
-        0x8c => 0x0152,
-        0x8e => 0x017d,
-        0x91 => 0x2018,
-        0x92 => 0x2019,
-        0x93 => 0x201c,
-        0x94 => 0x201d,
-        0x95 => 0x2022,
-        0x96 => 0x2013,
-        0x97 => 0x2014,
-        0x98 => 0x02dc,
-        0x99 => 0x2122,
-        0x9a => 0x0161,
-        0x9b => 0x203a,
-        0x9c => 0x0153,
-        0x9e => 0x017e,
-        0x9f => 0x0178,
-        _ => return None,
-    })
+fn decode_named(name: &str) -> String {
+    // `name` is the capture WITHOUT the leading '&' (CPython's group(1);
+    // the generated table keys carry no '&'). Exact hit first, then the
+    // longest proper prefix down to one character
+    // (`for x in range(len(s)-1, 1, -1)` over the '&'-ful string), else the
+    // original `&name` stays literal text.
+    let chars: Vec<char> = name.chars().collect();
+    if chars.is_empty() {
+        return "&".to_string();
+    }
+    if let Some(v) = named_lookup(name) {
+        return v.to_string();
+    }
+    for x in (1..chars.len()).rev() {
+        let prefix: String = chars[..x].iter().collect();
+        if let Some(v) = named_lookup(&prefix) {
+            let rest: String = chars[x..].iter().collect();
+            return format!("{v}{rest}");
+        }
+    }
+    format!("&{name}")
 }
 
-fn is_html_noncharacter(code: u32) -> bool {
-    matches!(code, 0xfdd0..=0xfdef) || matches!(code & 0xffff, 0xfffe | 0xffff) && code <= 0x10ffff
+fn decode_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] != '&' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if let Some((is_hex, dend, consumed)) = numeric_capture(&chars, i + 1) {
+            let digits: String = chars[i + 1 + if is_hex { 2 } else { 1 }..dend]
+                .iter()
+                .collect();
+            out.push_str(&decode_numeric(&digits, is_hex));
+            i += 1 + consumed;
+            continue;
+        }
+        if let Some((full, _base)) = named_capture(&chars, i + 1) {
+            let name: String = chars[i + 1..i + 1 + full].iter().collect();
+            out.push_str(&decode_named(&name));
+            i += 1 + full;
+            continue;
+        }
+        out.push('&');
+        i += 1;
+    }
+    out
 }
 
 // ------------------------------------------------------------ tree building
@@ -1463,9 +1437,9 @@ fn parse_typed(raw: &str, datatype: &str) -> Result<Value, Error> {
         }
     }
     // Strict RFC 8259 number syntax, then an exact value from the same lexeme.
-    if !is_json_number(trimmed) {
+    if let Err(reason) = check_json_number(trimmed) {
         return Err(Error::invalid(format!(
-            "{datatype} value is not JSON: {raw:?}"
+            "{datatype} value {reason}: {raw:?}"
         )));
     }
     let number = Number::parse_json(trimmed)
@@ -1562,8 +1536,12 @@ fn read_value(
     let datatype = node.datatype.clone();
     if datatype.as_deref() == Some("array") {
         let mut items = Vec::new();
-        let mut depth = 0usize;
-        let resolved = resolve(root, subschema, &mut depth)?;
+        // The $ref chain budget is separate from the walk depth: shadowing
+        // `depth` here reset the nesting counter once per array level and
+        // let arbitrarily deep arrays bypass the hard cap (round-3 finding,
+        // reproduced on main by the corrective lane's probe).
+        let mut chain = 0usize;
+        let resolved = resolve(root, subschema, &mut chain)?;
         let inner = resolved.get("items").unwrap_or(&Json::Null);
         for child in &tree.nodes[element].children {
             let Child::Element(c) = child else {
@@ -1793,14 +1771,19 @@ pub fn read_article_record<'a>(
     let scope = scopes[0];
     reject_itemref(&tree, scope)?;
     // The schema property selects the contract first (SCHEMA-VERSIONS.md F2).
-    let mut selection: Option<String> = None;
+    let mut selection: Vec<String> = Vec::new();
     for (element, name) in property_elements(&tree, scope)? {
         if name == "schema" {
-            selection = Some(tree.value_of(element)?);
-            break;
+            selection.push(tree.value_of(element)?);
         }
     }
-    let Some(selection_value) = selection else {
+    if selection.len() > 1 {
+        return Err(Error::invalid(format!(
+            "repeated schema properties ({} occurrences) cannot bind one contract",
+            selection.len()
+        )));
+    }
+    let Some(selection_value) = selection.into_iter().next() else {
         return Err(Error::invalid(format!(
             "{} item scope has no schema property",
             family.name()
@@ -1837,7 +1820,11 @@ pub fn read_article_record<'a>(
                 // markup typing; non-numeric text stays a string and
                 // selects by URL like before.
                 let raw = tree.value_of(element)?;
-                match parse_typed(&raw, "integer") {
+                // Any JSON number whose exact value is the integer 1 binds
+                // V6 (reads_as_fhr1 compares canonical forms), so `1`,
+                // `1.0` and `1e0` all behave like the reference; non-numeric
+                // text stays a string and selects by URL as before.
+                match parse_typed(&raw, "number") {
                     Ok(number) => number,
                     Err(_) => Value::String(raw),
                 }
@@ -1958,9 +1945,9 @@ fn check_representable_at(value: &Value, path: &str, depth: usize) -> Result<(),
             // The reader parses JSON number syntax only (typed payload via
             // strict JSON grammar, untyped conversions likewise): YAML forms
             // like `0x10`, `1_000` or `+7` would not read back, so refuse.
-            if !is_json_number(number.lexeme()) {
+            if let Err(reason) = check_json_number(number.lexeme()) {
                 return Err(Error::unsupported(format!(
-                    "cannot write {path} as HTML microdata: the number lexeme {:?} is not JSON",
+                    "cannot write {path} as HTML microdata: the number lexeme {:?} {reason}",
                     number.lexeme()
                 )));
             }
@@ -1970,18 +1957,20 @@ fn check_representable_at(value: &Value, path: &str, depth: usize) -> Result<(),
     }
 }
 
-/// True when `text` is exactly one JSON number (RFC 8259 syntax).
-fn is_json_number(text: &str) -> bool {
+/// Ok when `text` is exactly one JSON number (RFC 8259 syntax) within the
+/// dialect's precision budget; the error names the actual reason, so big
+/// numbers are never mislabelled as invalid JSON (round-3 P3).
+pub(crate) fn check_json_number(text: &str) -> Result<(), &'static str> {
     let b = text.as_bytes();
     if b.is_empty() {
-        return false;
+        return Err("is not JSON number syntax");
     }
     // The accepted dialect bounds total digits: the exact-value normaliser
     // scales with fraction digits, and no FH* contract needs kilobyte-long
     // literals (re-review finding 8; follow-up on #214 may lift this once
     // the shared normaliser is linear).
     if b.iter().filter(|c| c.is_ascii_digit()).count() > 4096 {
-        return false;
+        return Err("exceeds the accepted 4096-digit precision bound");
     }
     let mut i = 0usize;
     if b[i] == b'-' {
@@ -1989,7 +1978,7 @@ fn is_json_number(text: &str) -> bool {
     }
     let int_start = i;
     if i >= b.len() || !b[i].is_ascii_digit() {
-        return false;
+        return Err("is not JSON number syntax");
     }
     if b[i] == b'0' {
         i += 1;
@@ -1999,7 +1988,7 @@ fn is_json_number(text: &str) -> bool {
         }
     }
     if i == int_start {
-        return false;
+        return Err("is not JSON number syntax");
     }
     if i < b.len() && b[i] == b'.' {
         i += 1;
@@ -2008,7 +1997,7 @@ fn is_json_number(text: &str) -> bool {
             i += 1;
         }
         if i == start {
-            return false;
+            return Err("is not JSON number syntax");
         }
     }
     if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
@@ -2021,7 +2010,7 @@ fn is_json_number(text: &str) -> bool {
             i += 1;
         }
         if i == start {
-            return false;
+            return Err("is not JSON number syntax");
         }
         // Representable-exponent bound shared by the typed reader path and
         // the writer check: the exact-value normaliser's arithmetic must
@@ -2030,10 +2019,14 @@ fn is_json_number(text: &str) -> bool {
         // build; it is now refused with a range diagnostic instead).
         let magnitude = text[start..i].trim_start_matches('0');
         if magnitude.len() > 6 {
-            return false;
+            return Err("exceeds the accepted exponent range");
         }
     }
-    i == b.len()
+    if i == b.len() {
+        Ok(())
+    } else {
+        Err("is not JSON number syntax")
+    }
 }
 
 fn check_name(name: &str, path: &str) -> Result<(), Error> {
@@ -2108,13 +2101,23 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
     // Re-review finding 5: the writer must not emit documents its own
     // default reader refuses. The itemtype must be one this lane's reader
     // binds, and the rendered scope must fit the default size budget.
-    let accepted = [Family::Fhr, Family::Fhp, Family::Fht, Family::Fhgff3]
+    // FHT itemtypes are refused by the writer too: the shared reader gates
+    // FHT reads (see read_article_record), and a writer emitting scopes the
+    // reader refuses would break the round-trip contract. Lift this
+    // exclusion together with the read gate when the dedicated FHT port
+    // lands (#244 follow-up). Consistent refusal is the supported behaviour.
+    let accepted = [Family::Fhr, Family::Fhp, Family::Fhgff3]
         .iter()
         .any(|f| f.itemtypes().contains(&itemtype));
     if !accepted {
+        let gated = Family::Fht.itemtypes().contains(&itemtype);
         return Err(Error::unsupported(format!(
-            "itemtype {itemtype:?} is not an accepted FAIR-bioHeaders family itemtype; \
-             the reader would refuse the emitted scope"
+            "itemtype {itemtype:?} is not writable by the shared mechanism: {}",
+            if gated {
+                "FHT is gated to its dedicated binding port (reads and writes together)"
+            } else {
+                "the reader would refuse the emitted scope"
+            }
         )));
     }
     if itemtype.chars().count() + 40 > Limits::default().max_html_chars / 2 {
