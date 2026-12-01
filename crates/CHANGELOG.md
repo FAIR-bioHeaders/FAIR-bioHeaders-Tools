@@ -22,9 +22,24 @@ are released together from `core-vX.Y.Z` tags; see
   `convert_value` and `convert_bytes` for JSON, YAML, FASTA, GFA and GFF3
   (GFF3 output starts with `##gff-version 3`). The record is validated as
   the reference's `fhr_validate` does, then R17 for sequence forms. HTML and
-  JSON-LD stay W4. Byte parity: 1113/1113 reference outputs in
-  `tests/corpus/convert-parity.json`; the serializer manifest now also
-  checks `output_json`.
+  JSON-LD stay W4. Byte parity: 1129/1129 reference outputs, and their
+  warning lines, in `tests/corpus/convert-parity.json`; the serializer
+  manifest now also checks `output_json`. The engine limits that apply are
+  listed in the `convert` docs.
+- **YAML reader follows PyYAML on three points (W0 reader, found by the W2
+  lanes).** A tab outside quoted scalars, block-scalar content and comments
+  is refused, with PyYAML's message ("found character '\t' that cannot
+  start any token", or its block-scalar header messages), where YAML 1.2
+  read it as separation. A block scalar running to the end of a text that
+  ends without a line break (every block scalar ending an FHR header) has
+  no final line break. The YAML 1.1 float pattern is PyYAML 6.0.4's
+  `\.[0-9][0-9_]*`, so `._`, `._1` and `._e+1` are strings. All C-SOURCE,
+  C-FROZEN (v0.6.0), C-FHT and reader-policy outcomes are unchanged; the
+  combine and convert lanes have no known reader divergences left. Still
+  stricter than PyYAML (refused, never misread): a quoted scalar's
+  continuation line indented no deeper than its block (or starting with a
+  tab), and a block-scalar line indented less than an explicit indentation
+  indicator asks for.
 - **Combine and checksum stamp/restamp (W2, Tools#214, inventory row 5).**
   New `Engine::read_metadata`, `combine_value`, `combine_bytes`,
   `restamp_bytes` and `combine_path` (engine-only; no ABI or PyO3 change).
@@ -33,15 +48,19 @@ are released together from `core-vX.Y.Z` tags; see
   `##gff-version` line first (G1), stamp the placeholder checksum, compute
   SHA-512/256 with the `verify` stream, stamp the result and validate the
   written header by reading it back. Output is plain; gzip/BGZF input is
-  decoded. `combine_path` streams the sequence twice and replaces the output
-  only on success. Byte parity: 403/403 reference outputs (Tools-Python
+  decoded. `combine_path` streams the sequence twice, fails if the second
+  read's checksum differs from the first's, and replaces the output only on
+  success. Byte parity: 403/403 reference outputs (Tools-Python
   `d104742`, PyYAML 6.0.4) in `tests/corpus/combine-parity.json`.
 - **Serializers (W2, row 6 part).** New `serialize::yaml` and
   `serialize::header`: a port of PyYAML 6.0.4's emitter as the reference's
   `_Dumper`/`_FastaDumper` drive it (R12 quoting, YAML-only line breaks,
   R11 `\x3E`/`\x40`, width-80 folding). Decimals are written as the
-  reference holds them, as binary64 with Python `repr`. 855 adversarial
-  records match in `tests/corpus/serializer-parity.json`.
+  reference holds them, as binary64 with Python `repr` (the nearest of the
+  shortest round-tripping strings, as CPython picks). 1156 adversarial
+  records match in `tests/corpus/serializer-parity.json`. Values only one
+  side reads (integers over 4,300 digits, lone surrogates) and the
+  `serialize::MAX_DEPTH` nesting bound are listed in the `serialize` docs.
 
 - **Parent links (C3), corrected to match the reference** (Tools#214, findings
   P2 and P3 on #229). A parent counts as compared only when its digest could

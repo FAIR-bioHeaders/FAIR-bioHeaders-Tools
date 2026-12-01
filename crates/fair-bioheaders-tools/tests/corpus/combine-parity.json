@@ -228,7 +228,9 @@
    "output_sha256": "5b6e6a862e2087c071c6795960b4561bd51cb29b329eebc84f2870cbf42a3e1a",
    "sequence": "{CORP}/spec-34bbe21a/conformance/valid/fasta-link-scheme-warning.fhr.fasta",
    "sequence_sha256": "0189becffb4cc9531f00c0aab069446e9c552d143b1b2a906584cf1d0b5e3e99",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: relatedLink[1] uses the URI scheme 'javascript'; links should use http or https (accepted: http, https, ftp, urn, doi, info; docs/FORMAT.md R14)"
+   ]
   },
   {
    "checksum": "ma1p3crG1VKXSyT7cfllyeFiNrZ5NU3WOODwCEmwASw=",
@@ -829,7 +831,9 @@
    "output_sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555",
    "sequence": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-main-version-1-0.fhr.fasta",
    "sequence_sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "uLUfoely+J7DI9Sx/jqgoeC//2laaG/wXEU4bl0mKIE=",
@@ -842,7 +846,9 @@
    "output_sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7",
    "sequence": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-raw-main-version-1-integer.fhr.fasta",
    "sequence_sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "TJ5XF7JXu28nqf/3lR1svPVHRe4d7KRp6VGuosPwKKg=",
@@ -855,7 +861,9 @@
    "output_sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a",
    "sequence": "{CORP}/spec-34bbe21a/conformance/valid/fasta-schema-canonical-raw-main-version-1.fhr.fasta",
    "sequence_sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "eoU+wUDnLpcJEB8kNzf1f1V7VeH6QD1NwKlLcrbjYko=",
@@ -3216,7 +3224,9 @@
    "output_sha256": "3ac00b0159897785ddfc0bb7e1a7e6f40ec14f3d00659001d22ac7084bec40cf",
    "sequence": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-link-scheme-warning.fht.fasta",
    "sequence_sha256": "95d166c8977cdfa7b0751acd69f77d7e4f17d19502bc48d3b510025fa44f3ebe",
-   "warnings": 1
+   "warnings": [
+    "FHT: warning: relatedLink[0] uses the URI scheme 'javascript'; links should use http or https (accepted: http, https, ftp, urn, doi, info; docs/FORMAT.md R14)"
+   ]
   },
   {
    "checksum": "7LqHXnJS/rBlh0S6zd+5zviGyOz980lY7UXKDVdb5l8=",
@@ -3313,7 +3323,10 @@
    "output_sha256": "a40da2c8a5ed1947284fed5133beed1364e8ea0e3d90db067aebbced767edb03",
    "sequence": "{CORP}/spec-34bbe21a/conformance/fht-v0.7.0/valid/fht-v070-fasta-optional-empty-values-retained.fht.fasta",
    "sequence_sha256": "fa08feca331531019f8519e680076cff281cee88765846b222bbd2088951a350",
-   "warnings": 2
+   "warnings": [
+    "FHT: warning: required value assemblySoftware[0].name is empty",
+    "FHT: warning: required value assemblySoftware[1].name is empty"
+   ]
   },
   {
    "checksum": "n0Kn58nHC7/kMg7ZZt6eFPGj+3O1c+v4k9uk1hkzH0c=",
@@ -4322,7 +4335,9 @@
    "output_sha256": "5b6e6a862e2087c071c6795960b4561bd51cb29b329eebc84f2870cbf42a3e1a",
    "sequence": "{CORP}/spec-v060/conformance/valid/fasta-link-scheme-warning.fhr.fasta",
    "sequence_sha256": "0189becffb4cc9531f00c0aab069446e9c552d143b1b2a906584cf1d0b5e3e99",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: relatedLink[1] uses the URI scheme 'javascript'; links should use http or https (accepted: http, https, ftp, urn, doi, info; docs/FORMAT.md R14)"
+   ]
   },
   {
    "checksum": "ma1p3crG1VKXSyT7cfllyeFiNrZ5NU3WOODwCEmwASw=",
@@ -4923,7 +4938,9 @@
    "output_sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555",
    "sequence": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-main-version-1-0.fhr.fasta",
    "sequence_sha256": "3335da06fd9659f68d5f9cee4dbab48b1c49c6350ad77651f325d777c922a555",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "uLUfoely+J7DI9Sx/jqgoeC//2laaG/wXEU4bl0mKIE=",
@@ -4936,7 +4953,9 @@
    "output_sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7",
    "sequence": "{CORP}/spec-v060/conformance/valid/fasta-schema-raw-main-version-1-integer.fhr.fasta",
    "sequence_sha256": "da3dfc3f966dd44ff3091d4e6aacfdf4583fe195185b834ea3613c1da82f18a7",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "TJ5XF7JXu28nqf/3lR1svPVHRe4d7KRp6VGuosPwKKg=",
@@ -4949,7 +4968,9 @@
    "output_sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a",
    "sequence": "{CORP}/spec-v060/conformance/valid/fasta-schema-canonical-raw-main-version-1.fhr.fasta",
    "sequence_sha256": "630bda288acee991d9f7b5040c51f4bbd3b6491029dfce7e538948aa9bb0485a",
-   "warnings": 1
+   "warnings": [
+    "FHR: warning: schemaVersion 1 via the raw-main schema URL is read as FHR 1 (v0.3.1); cite https://w3id.org/fair-bioheaders/fhr/v0.3.1 or move to schemaVersion \"2.1\""
+   ]
   },
   {
    "checksum": "eoU+wUDnLpcJEB8kNzf1f1V7VeH6QD1NwKlLcrbjYko=",

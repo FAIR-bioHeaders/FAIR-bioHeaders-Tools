@@ -46,7 +46,7 @@ A pipeline (Galaxy `combine`, Nextflow `combine`, the MP chain's checksum restam
 
 A binding or the convert command writes YAML, JSON or a header block from a metadata record.
 
-**Independent Test**: 855 adversarial records (quoting, R12 look-alikes, width-80 folding, escapes, Unicode, long and multi-line keys, numbers): the SHA-256 of `yaml`, the FASTA header and the GFA header equal the reference's `output_yaml`, `output_fasta`, `output_gfa`.
+**Independent Test**: 1156 adversarial records (quoting, R12 look-alikes, width-80 folding, escapes, Unicode, long and multi-line keys, numbers, and decimal lexemes where several shortest strings round-trip): the SHA-256 of `yaml`, the FASTA header and the GFA header equal the reference's `output_yaml`, `output_fasta`, `output_gfa`.
 
 ### User Story 3 - Convert between JSON, YAML and header forms (Priority: P2, slice B)
 
@@ -73,5 +73,5 @@ A binding or the convert command writes YAML, JSON or a header block from a meta
 ## Success Criteria *(mandatory)*
 
 - **SC-001**: 403/403 reference combine outputs byte-identical through `combine_bytes` and `combine_path`; 650 rejections where the reference rejects (345 messages compared and equal), 4 known reader divergences.
-- **SC-002**: 855/855 serializer records byte-identical in three forms.
+- **SC-002**: 1156/1156 serializer records byte-identical in three forms.
 - **SC-003**: CI green on all targets, MSRV 1.85 and cargo-deny.

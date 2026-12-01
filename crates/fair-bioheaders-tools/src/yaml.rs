@@ -11,10 +11,30 @@
 //! limits checked before a node is built, and plain scalars typed by the YAML
 //! 1.2 core schema only where YAML 1.1 (PyYAML's resolver plus `y`/`n`) reads
 //! the same type. Numbers keep their source text.
+//!
+//! The events come from `saphyr-parser` (YAML 1.2). Where PyYAML's scanner
+//! reads the same text differently, `PyScan` reproduces PyYAML:
+//!
+//! * a tab is accepted only inside a quoted scalar, inside block-scalar
+//!   content and in a comment; anywhere else PyYAML refuses it ("found
+//!   character '\t' that cannot start any token", or the block-scalar header
+//!   messages), where YAML 1.2 reads it as separation;
+//! * a block scalar (`|`, `>`) that runs to the end of a text that ends
+//!   without a line break has no final line break in PyYAML, whatever its
+//!   chomping. That is every block scalar ending an FHR header, whose YAML
+//!   text is the header lines joined by `\n`. Its value is re-read with a
+//!   port of PyYAML's `scan_block_scalar`.
+//!
+//! `saphyr-parser` stays stricter than PyYAML in two places, which are
+//! refused here (never read differently): a quoted scalar's continuation
+//! line indented no deeper than its block, or starting with a tab ("invalid
+//! indentation in quoted scalar"), and a block-scalar line indented less
+//! than an explicit indentation indicator asks for ("wrongly indented line
+//! in block scalar"). PyYAML accepts both.
 
 use crate::diagnostics::Code;
 use crate::value::{Number, Value};
-use saphyr_parser::{Event, Parser, ScalarStyle};
+use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 use std::sync::OnceLock;
 
 /// Limits that apply while loading.
@@ -88,7 +108,7 @@ fn patterns() -> &'static Patterns {
             bool11: r("yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF"),
             float11: r(concat!(
                 "[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?",
-                "|\\.[0-9_]+(?:[eE][-+][0-9]+)?",
+                "|\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?",
                 "|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*",
                 "|[-+]?\\.(?:inf|Inf|INF)",
                 "|\\.(?:nan|NaN|NAN)"
@@ -283,6 +303,10 @@ enum Key {
 
 struct Builder {
     stack: Vec<Frame>,
+    /// Start of each open collection (char index, column, is a sequence
+    /// inside a mapping), for PyYAML's block indentation
+    /// ([`PyScan::parent_indent`]).
+    starts: Vec<(usize, usize, bool)>,
     root: Option<Value>,
     non_finite: Option<(String, String)>,
     non_string_key: Option<(bool, u64)>,
@@ -334,197 +358,68 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     let _ = Builder::json_pointer_child;
     let mut builder = Builder {
         stack: Vec::new(),
+        starts: Vec::new(),
         root: None,
         non_finite: None,
         non_string_key: None,
     };
     let mut nodes: u64 = 0;
     let mut documents = 0u32;
+    let mut scan = PyScan::new(text);
     let parser = Parser::new_from_str(text);
     for item in parser {
-        let (event, span) = item.map_err(|e| {
-            fail(
-                Code::YamlSyntax,
-                e.info().to_owned(),
-                Some(e.marker().line() as u64),
-            )
-        })?;
-        let line = Some(span.start.line() as u64);
-        let is_node = matches!(
-            event,
-            Event::Scalar(..)
-                | Event::SequenceStart(..)
-                | Event::MappingStart(..)
-                | Event::Alias(..)
-        );
-        if is_node {
-            nodes += 1;
-            if nodes > limits.nodes {
-                return Err(fail(
-                    Code::LimitYamlNodes,
-                    format!("FHR metadata exceeds {} YAML nodes", limits.nodes),
-                    line,
-                ));
-            }
-            if builder.stack.len() as u64 >= limits.depth {
-                return Err(fail(
-                    Code::LimitYamlDepth,
-                    "metadata is nested too deeply",
-                    line,
-                ));
-            }
-        }
-        let is_map = matches!(event, Event::MappingStart(..));
-        match event {
-            Event::StreamStart | Event::StreamEnd | Event::Nothing | Event::DocumentEnd => {}
-            Event::DocumentStart(explicit) => {
-                documents += 1;
-                if explicit {
-                    return Err(fail(
-                        Code::R12Directive,
-                        "YAML directives and document-start markers are not allowed (R12)",
-                        line,
-                    ));
-                }
-                if documents > 1 {
-                    return Err(fail(
-                        Code::YamlSyntax,
-                        "expected a single document in the stream",
-                        line,
-                    ));
-                }
-            }
-            Event::Alias(_) => {
-                return Err(fail(
-                    Code::R8AnchorAlias,
-                    "YAML anchors and aliases are not allowed in FHR metadata",
-                    line,
-                ));
-            }
-            Event::Scalar(value, style, anchor, tag) => {
-                if anchor != 0 {
-                    return Err(fail(
-                        Code::R8AnchorAlias,
-                        "YAML anchors and aliases are not allowed in FHR metadata",
-                        line,
-                    ));
-                }
-                if let Some(tag) = tag {
-                    return Err(fail(
-                        Code::R12Tag,
-                        format!(
-                            "YAML tags such as {}{} are not allowed in FHR metadata",
-                            tag.handle, tag.suffix
-                        ),
-                        line,
-                    ));
-                }
-                if value.len() as u64 > limits.scalar_bytes {
-                    return Err(fail(
-                        Code::LimitScalarBytes,
-                        "a YAML scalar exceeds the scalar size limit",
-                        line,
-                    ));
-                }
-                let scalar = resolve(&value, style, line)?;
-                if builder.expecting_key() {
-                    if let Some(Frame::Map {
-                        keys,
-                        pending,
-                        path,
-                        ..
-                    }) = builder.stack.last_mut()
-                    {
-                        if keys.iter().any(|k| k.py_eq(&scalar)) {
-                            return Err(fail(
-                                Code::R8DuplicateKey,
-                                format!("found duplicate key {}", scalar.py_repr()),
-                                line,
-                            ));
-                        }
-                        keys.push(scalar.clone());
-                        *pending = Some(match scalar {
-                            Scalar::Str(s) => Key::Str(s),
-                            _ => {
-                                if builder.non_string_key.is_none() {
-                                    builder.non_string_key =
-                                        Some((path.is_empty(), span.start.line() as u64));
-                                }
-                                Key::Other
-                            }
-                        });
-                    }
+        let (event, span) = match item {
+            Ok(item) => item,
+            Err(e) => {
+                let error = fail(
+                    Code::YamlSyntax,
+                    e.info().to_owned(),
+                    Some(e.marker().line() as u64),
+                );
+                // PyYAML stops at the first tab it refuses; a tab error from
+                // saphyr may point before the tab, and a wrongly indented
+                // block-scalar line ends the scalar in PyYAML, which then
+                // meets a tab on that line.
+                let at = e.marker().index();
+                let limit = if e.info().contains("tab") {
+                    usize::MAX
+                } else if e.info().starts_with("wrongly indented line") {
+                    scan.line_end(at)
+                } else if e.info().starts_with("while parsing") {
+                    // A parser error: PyYAML's scanner has read the token at
+                    // `at` and the white space after it.
+                    scan.after_token(at)
                 } else {
-                    let path = builder.child_path();
-                    let value = match scalar {
-                        Scalar::Null => Value::Null,
-                        Scalar::Bool(b) => Value::Bool(b),
-                        Scalar::Number(n) => {
-                            if n.kind() == crate::value::NumberKind::Decimal
-                                && n.overflows_binary64()
-                                && builder.non_finite.is_none()
-                            {
-                                builder.non_finite = Some((path.clone(), n.lexeme().to_owned()));
-                            }
-                            Value::Number(n)
-                        }
-                        Scalar::NonFinite => {
-                            if builder.non_finite.is_none() {
-                                builder.non_finite = Some((path.clone(), value.to_string()));
-                            }
-                            Value::Null
-                        }
-                        Scalar::Str(s) => Value::String(s),
-                    };
-                    builder.push_value(value);
-                }
-            }
-            Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
-                if anchor != 0 {
-                    return Err(fail(
-                        Code::R8AnchorAlias,
-                        "YAML anchors and aliases are not allowed in FHR metadata",
-                        line,
-                    ));
-                }
-                if let Some(tag) = tag {
-                    return Err(fail(
-                        Code::R12Tag,
-                        format!(
-                            "YAML tags such as {}{} are not allowed in FHR metadata",
-                            tag.handle, tag.suffix
-                        ),
-                        line,
-                    ));
-                }
-                if builder.expecting_key() {
-                    // A collection used as a key: PyYAML refuses unhashable keys.
-                    return Err(fail(Code::YamlSyntax, "found unhashable key", line));
-                }
-                let path = builder.child_path();
-                builder.stack.push(if is_map {
-                    Frame::Map {
-                        items: Vec::new(),
-                        keys: Vec::new(),
-                        pending: None,
-                        path,
-                    }
-                } else {
-                    Frame::Seq {
-                        items: Vec::new(),
-                        path,
-                    }
-                });
-            }
-            Event::SequenceEnd | Event::MappingEnd => {
-                let frame = builder.stack.pop().expect("balanced events");
-                let value = match frame {
-                    Frame::Seq { items, .. } => Value::Array(items),
-                    Frame::Map { items, .. } => Value::Object(items),
+                    at
                 };
-                builder.push_value(value);
+                if let Some(tab) = scan.tab_error(limit) {
+                    return Err(tab);
+                }
+                if e.info().starts_with("while scanning a block scalar") {
+                    if let Some(message) = scan.block_header_error(at) {
+                        return Err(LoadError { message, ..error });
+                    }
+                }
+                return Err(error);
             }
+        };
+        let end = span.end.index();
+        if let Err(error) = step(
+            &mut scan,
+            &mut builder,
+            &mut nodes,
+            &mut documents,
+            limits,
+            event,
+            span,
+        ) {
+            // PyYAML scans one token ahead of the event it composes.
+            let limit = scan.next_token(end);
+            return Err(scan.tab_error(limit).unwrap_or(error));
         }
+    }
+    if let Some(error) = scan.tab_error(usize::MAX) {
+        return Err(error);
     }
     if let Some((top, line)) = builder.non_string_key {
         let message = if top {
@@ -538,6 +433,199 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
         value: builder.root,
         non_finite: builder.non_finite,
     })
+}
+
+/// One parser event: build the value and apply the portability rules.
+fn step(
+    scan: &mut PyScan<'_>,
+    builder: &mut Builder,
+    nodes: &mut u64,
+    documents: &mut u32,
+    limits: YamlLimits,
+    event: Event<'_>,
+    span: Span,
+) -> Result<(), LoadError> {
+    let line = Some(span.start.line() as u64);
+    let is_node = matches!(
+        event,
+        Event::Scalar(..) | Event::SequenceStart(..) | Event::MappingStart(..) | Event::Alias(..)
+    );
+    if is_node {
+        *nodes += 1;
+        if *nodes > limits.nodes {
+            return Err(fail(
+                Code::LimitYamlNodes,
+                format!("FHR metadata exceeds {} YAML nodes", limits.nodes),
+                line,
+            ));
+        }
+        if builder.stack.len() as u64 >= limits.depth {
+            return Err(fail(
+                Code::LimitYamlDepth,
+                "metadata is nested too deeply",
+                line,
+            ));
+        }
+    }
+    let is_map = matches!(event, Event::MappingStart(..));
+    match event {
+        Event::StreamStart | Event::StreamEnd | Event::Nothing | Event::DocumentEnd => {}
+        Event::DocumentStart(explicit) => {
+            *documents += 1;
+            if explicit {
+                return Err(fail(
+                    Code::R12Directive,
+                    "YAML directives and document-start markers are not allowed (R12)",
+                    line,
+                ));
+            }
+            if *documents > 1 {
+                return Err(fail(
+                    Code::YamlSyntax,
+                    "expected a single document in the stream",
+                    line,
+                ));
+            }
+        }
+        Event::Alias(_) => {
+            return Err(fail(
+                Code::R8AnchorAlias,
+                "YAML anchors and aliases are not allowed in FHR metadata",
+                line,
+            ));
+        }
+        Event::Scalar(value, style, anchor, tag) => {
+            let fixed = scan.scalar(&value, style, &span, &builder.starts);
+            let value: &str = fixed.as_deref().unwrap_or(&value);
+            if anchor != 0 {
+                return Err(fail(
+                    Code::R8AnchorAlias,
+                    "YAML anchors and aliases are not allowed in FHR metadata",
+                    line,
+                ));
+            }
+            if let Some(tag) = tag {
+                return Err(fail(
+                    Code::R12Tag,
+                    format!(
+                        "YAML tags such as {}{} are not allowed in FHR metadata",
+                        tag.handle, tag.suffix
+                    ),
+                    line,
+                ));
+            }
+            if value.len() as u64 > limits.scalar_bytes {
+                return Err(fail(
+                    Code::LimitScalarBytes,
+                    "a YAML scalar exceeds the scalar size limit",
+                    line,
+                ));
+            }
+            let scalar = resolve(value, style, line)?;
+            if builder.expecting_key() {
+                if let Some(Frame::Map {
+                    keys,
+                    pending,
+                    path,
+                    ..
+                }) = builder.stack.last_mut()
+                {
+                    if keys.iter().any(|k| k.py_eq(&scalar)) {
+                        return Err(fail(
+                            Code::R8DuplicateKey,
+                            format!("found duplicate key {}", scalar.py_repr()),
+                            line,
+                        ));
+                    }
+                    keys.push(scalar.clone());
+                    *pending = Some(match scalar {
+                        Scalar::Str(s) => Key::Str(s),
+                        _ => {
+                            if builder.non_string_key.is_none() {
+                                builder.non_string_key =
+                                    Some((path.is_empty(), span.start.line() as u64));
+                            }
+                            Key::Other
+                        }
+                    });
+                }
+            } else {
+                let path = builder.child_path();
+                let value = match scalar {
+                    Scalar::Null => Value::Null,
+                    Scalar::Bool(b) => Value::Bool(b),
+                    Scalar::Number(n) => {
+                        if n.kind() == crate::value::NumberKind::Decimal
+                            && n.overflows_binary64()
+                            && builder.non_finite.is_none()
+                        {
+                            builder.non_finite = Some((path.clone(), n.lexeme().to_owned()));
+                        }
+                        Value::Number(n)
+                    }
+                    Scalar::NonFinite => {
+                        if builder.non_finite.is_none() {
+                            builder.non_finite = Some((path.clone(), value.to_string()));
+                        }
+                        Value::Null
+                    }
+                    Scalar::Str(s) => Value::String(s),
+                };
+                builder.push_value(value);
+            }
+        }
+        Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
+            if anchor != 0 {
+                return Err(fail(
+                    Code::R8AnchorAlias,
+                    "YAML anchors and aliases are not allowed in FHR metadata",
+                    line,
+                ));
+            }
+            if let Some(tag) = tag {
+                return Err(fail(
+                    Code::R12Tag,
+                    format!(
+                        "YAML tags such as {}{} are not allowed in FHR metadata",
+                        tag.handle, tag.suffix
+                    ),
+                    line,
+                ));
+            }
+            if builder.expecting_key() {
+                // A collection used as a key: PyYAML refuses unhashable keys.
+                return Err(fail(Code::YamlSyntax, "found unhashable key", line));
+            }
+            let path = builder.child_path();
+            let in_mapping = matches!(builder.stack.last(), Some(Frame::Map { .. }));
+            builder
+                .starts
+                .push((span.start.index(), span.start.col(), !is_map && in_mapping));
+            builder.stack.push(if is_map {
+                Frame::Map {
+                    items: Vec::new(),
+                    keys: Vec::new(),
+                    pending: None,
+                    path,
+                }
+            } else {
+                Frame::Seq {
+                    items: Vec::new(),
+                    path,
+                }
+            });
+        }
+        Event::SequenceEnd | Event::MappingEnd => {
+            builder.starts.pop();
+            let frame = builder.stack.pop().expect("balanced events");
+            let value = match frame {
+                Frame::Seq { items, .. } => Value::Array(items),
+                Frame::Map { items, .. } => Value::Object(items),
+            };
+            builder.push_value(value);
+        }
+    }
+    Ok(())
 }
 
 fn resolve(value: &str, style: ScalarStyle, line: Option<u64>) -> Result<Scalar, LoadError> {
@@ -596,6 +684,544 @@ fn resolve(value: &str, style: ScalarStyle, line: Option<u64>) -> Result<Scalar,
                 line,
             ));
         }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Where PyYAML's scanner and saphyr's differ: tabs and block scalars at the
+// end of the text.
+
+/// A scalar's place in the text, in chars.
+#[derive(Clone, Copy, Debug)]
+enum Region {
+    Plain {
+        start: usize,
+        end: usize,
+    },
+    Quoted {
+        start: usize,
+        end: usize,
+    },
+    /// `start` is the indicator; `indicators_end` follows the chomping and
+    /// indentation indicators; `eol` is the header line's break; the
+    /// content PyYAML reads ends before `content_end`.
+    Block {
+        start: usize,
+        indicators_end: usize,
+        eol: usize,
+        content_end: usize,
+    },
+}
+
+impl Region {
+    fn start(&self) -> usize {
+        match *self {
+            Region::Plain { start, .. }
+            | Region::Quoted { start, .. }
+            | Region::Block { start, .. } => start,
+        }
+    }
+
+    fn end(&self) -> usize {
+        match *self {
+            Region::Plain { end, .. } | Region::Quoted { end, .. } => end,
+            Region::Block { content_end, .. } => content_end,
+        }
+    }
+}
+
+fn is_break(c: char) -> bool {
+    matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// The PyYAML side of one load: the scalars seen so far (only when the text
+/// holds a tab) and the text as chars (built only when needed).
+struct PyScan<'a> {
+    text: &'a str,
+    has_tab: bool,
+    chars: Option<Vec<char>>,
+    regions: Vec<Region>,
+}
+
+impl<'a> PyScan<'a> {
+    fn new(text: &'a str) -> PyScan<'a> {
+        PyScan {
+            text,
+            has_tab: text.contains('\t'),
+            chars: None,
+            regions: Vec::new(),
+        }
+    }
+
+    fn chars(&mut self) -> &[char] {
+        if self.chars.is_none() {
+            self.chars = Some(self.text.chars().collect());
+        }
+        self.chars.as_deref().expect("just built")
+    }
+
+    /// Record a scalar; for a block scalar that PyYAML reads differently,
+    /// return PyYAML's value.
+    fn scalar(
+        &mut self,
+        value: &str,
+        style: ScalarStyle,
+        span: &Span,
+        starts: &[(usize, usize, bool)],
+    ) -> Option<String> {
+        let (start, end) = (span.start.index(), span.end.index());
+        match style {
+            ScalarStyle::Plain => {
+                if self.has_tab {
+                    self.regions.push(Region::Plain { start, end });
+                }
+                None
+            }
+            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
+                if self.has_tab {
+                    // saphyr's span runs on over trailing white space; the
+                    // scalar ends after its closing quote.
+                    let end = closing_quote(self.chars(), start).unwrap_or(end);
+                    self.regions.push(Region::Quoted { start, end });
+                }
+                None
+            }
+            ScalarStyle::Literal | ScalarStyle::Folded => {
+                let unterminated = !self.text.is_empty() && !self.text.ends_with(is_break);
+                let at_end = unterminated && end == self.chars().len();
+                if !self.has_tab && !at_end {
+                    return None;
+                }
+                let parent = self.parent_indent(starts);
+                let column = span.start.col();
+                let chars = self.chars();
+                let read = pyyaml_block_scalar(chars, start, column, parent);
+                if self.has_tab {
+                    self.regions.push(match &read {
+                        Ok(block) => Region::Block {
+                            start,
+                            indicators_end: block.indicators_end,
+                            eol: block.eol,
+                            content_end: block.content_end,
+                        },
+                        Err(indicators_end) => Region::Block {
+                            start,
+                            indicators_end: *indicators_end,
+                            eol: usize::MAX,
+                            content_end: usize::MAX,
+                        },
+                    });
+                }
+                match read {
+                    Ok(block) if at_end && block.value != value => Some(block.value),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// PyYAML's `Scanner.indent` inside the open collections: the column of
+    /// the innermost block collection, or -1. saphyr starts a collection's
+    /// span at its first key or `-`, except an indentless sequence (a
+    /// mapping value whose `-` is at the mapping's column), whose span starts
+    /// at its first entry's content; its `-` is then found before the span
+    /// on the same line. (Any other sequence inside a mapping starts its
+    /// line.)
+    fn parent_indent(&mut self, starts: &[(usize, usize, bool)]) -> isize {
+        let chars = self.chars();
+        starts
+            .iter()
+            .map(|&(index, column, sequence_in_mapping)| {
+                if !sequence_in_mapping {
+                    return column as isize;
+                }
+                let mut back = 1;
+                while back <= column && chars[index - back] == ' ' {
+                    back += 1;
+                }
+                if back <= column && chars[index - back] == '-' {
+                    (column - back) as isize
+                } else {
+                    column as isize
+                }
+            })
+            .max()
+            .unwrap_or(-1)
+    }
+
+    /// The start of the token after the one at `at` (approximated as the
+    /// next run of non-blank chars).
+    fn after_token(&mut self, at: usize) -> usize {
+        let chars = self.chars();
+        let mut i = at;
+        while chars
+            .get(i)
+            .is_some_and(|&c| c != ' ' && c != '\t' && !is_break(c))
+        {
+            i += 1;
+        }
+        self.next_token(i)
+    }
+
+    /// The index of the line break ending the line that holds `at`.
+    fn line_end(&mut self, at: usize) -> usize {
+        let chars = self.chars();
+        (at..chars.len())
+            .find(|&i| is_break(chars[i]))
+            .unwrap_or(chars.len())
+    }
+
+    /// PyYAML's message for a block-scalar header it refuses, the indicator
+    /// at `at` (`scan_block_scalar_indicators` and `_ignored_line`).
+    fn block_header_error(&mut self, at: usize) -> Option<String> {
+        let chars = self.chars();
+        if !matches!(chars.get(at), Some('|' | '>')) {
+            return None;
+        }
+        let peek = |i: usize| chars.get(i).copied().unwrap_or('\0');
+        let breakz = |c: char| c == '\0' || is_break(c);
+        let mut i = at + 1;
+        let zero = "expected indentation indicator in the range 1-9, but found 0";
+        match peek(i) {
+            '+' | '-' => {
+                i += 1;
+                if peek(i) == '0' {
+                    return Some(zero.to_owned());
+                }
+                if peek(i).is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            '0' => return Some(zero.to_owned()),
+            c if c.is_ascii_digit() => {
+                i += 1;
+                if matches!(peek(i), '+' | '-') {
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        let found = |c: char| py_repr(&c.to_string());
+        if !(peek(i) == ' ' || breakz(peek(i))) {
+            return Some(format!(
+                "expected chomping or indentation indicators, but found {}",
+                found(peek(i))
+            ));
+        }
+        while peek(i) == ' ' {
+            i += 1;
+        }
+        if peek(i) == '#' {
+            while !breakz(peek(i)) {
+                i += 1;
+            }
+        }
+        if !breakz(peek(i)) {
+            return Some(format!(
+                "expected a comment or a line break, but found {}",
+                found(peek(i))
+            ));
+        }
+        None
+    }
+
+    /// The first char at or after `from` that starts a token: white space,
+    /// line breaks and comments skipped.
+    fn next_token(&mut self, from: usize) -> usize {
+        if !self.has_tab {
+            return from;
+        }
+        let chars = self.chars();
+        let mut i = from;
+        while let Some(&c) = chars.get(i) {
+            if c == ' ' || c == '\t' || is_break(c) {
+                i += 1;
+            } else if c == '#' {
+                while chars.get(i).is_some_and(|c| !is_break(*c)) {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        i
+    }
+
+    /// The error PyYAML raises for the first tab before `limit` that it
+    /// refuses: one outside quoted scalars, block-scalar content and
+    /// comments.
+    fn tab_error(&mut self, limit: usize) -> Option<LoadError> {
+        if !self.has_tab {
+            return None;
+        }
+        self.chars();
+        let chars = self.chars.as_deref().expect("built");
+        let regions = &self.regions;
+        let mut next = 0;
+        let mut comment = false;
+        let mut previous: Option<char> = None;
+        let mut line: u64 = 1;
+        for (i, &c) in chars.iter().enumerate().take(limit) {
+            if is_break(c) {
+                if !(c == '\r' && chars.get(i + 1) == Some(&'\n')) {
+                    line += 1;
+                }
+                comment = false;
+                previous = Some(c);
+                continue;
+            }
+            while next < regions.len() && regions[next].end() <= i {
+                next += 1;
+            }
+            let region = regions.get(next).filter(|r| r.start() <= i);
+            if comment {
+                previous = Some(c);
+                continue;
+            }
+            let refused = |message: &str| Some(fail(Code::YamlSyntax, message, Some(line)));
+            match region {
+                None => {
+                    if c == '#' {
+                        comment = true;
+                    } else if c == '\t' {
+                        return refused("found character '\\t' that cannot start any token");
+                    }
+                }
+                Some(Region::Plain { .. }) => {
+                    if c == '\t' {
+                        return refused("found character '\\t' that cannot start any token");
+                    }
+                }
+                Some(Region::Quoted { .. }) => {}
+                Some(&Region::Block {
+                    indicators_end,
+                    eol,
+                    ..
+                }) => {
+                    if (indicators_end..eol).contains(&i) {
+                        if c == '#' && previous == Some(' ') {
+                            comment = true;
+                        } else if c == '\t' {
+                            return refused(if i == indicators_end {
+                                "expected chomping or indentation indicators, but found '\\t'"
+                            } else {
+                                "expected a comment or a line break, but found '\\t'"
+                            });
+                        }
+                    }
+                }
+            }
+            previous = Some(c);
+        }
+        None
+    }
+}
+
+/// The index after the closing quote of the quoted scalar at `start`.
+fn closing_quote(chars: &[char], start: usize) -> Option<usize> {
+    let quote = *chars.get(start)?;
+    let mut i = start + 1;
+    while let Some(&c) = chars.get(i) {
+        if quote == '"' && c == '\\' {
+            i += 2;
+        } else if c == quote {
+            if quote == '\'' && chars.get(i + 1) == Some(&'\'') {
+                i += 2;
+            } else {
+                return Some(i + 1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// A block scalar as PyYAML reads it.
+struct BlockScalar {
+    value: String,
+    indicators_end: usize,
+    eol: usize,
+    content_end: usize,
+}
+
+/// A port of PyYAML 6.0.4's `Scanner.scan_block_scalar` (with
+/// `scan_block_scalar_indicators`, `_ignored_line`, `_indentation`,
+/// `_breaks` and `scan_line_break`), from the indicator at `at` (column
+/// `column`) with the scanner's block indentation `parent`. A header PyYAML
+/// refuses gives `Err` with the end of the indicators.
+fn pyyaml_block_scalar(
+    chars: &[char],
+    at: usize,
+    column: usize,
+    parent: isize,
+) -> Result<BlockScalar, usize> {
+    struct Reader<'c> {
+        chars: &'c [char],
+        i: usize,
+        column: usize,
+    }
+    impl Reader<'_> {
+        fn peek(&self) -> char {
+            self.chars.get(self.i).copied().unwrap_or('\0')
+        }
+        fn forward(&mut self) {
+            let c = self.peek();
+            self.i += 1;
+            if c == '\n'
+                || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
+                || (c == '\r' && self.peek() != '\n')
+            {
+                self.column = 0;
+            } else if c != '\u{feff}' {
+                self.column += 1;
+            }
+        }
+        fn line_break(&mut self) -> &'static str {
+            match self.peek() {
+                '\r' | '\n' | '\u{85}' => {
+                    if self.peek() == '\r' && self.chars.get(self.i + 1) == Some(&'\n') {
+                        self.forward();
+                    }
+                    self.forward();
+                    "\n"
+                }
+                '\u{2028}' => {
+                    self.forward();
+                    "\u{2028}"
+                }
+                '\u{2029}' => {
+                    self.forward();
+                    "\u{2029}"
+                }
+                _ => "",
+            }
+        }
+        fn breaks(&mut self, indent: usize) -> Vec<&'static str> {
+            let mut chunks = Vec::new();
+            while self.column < indent && self.peek() == ' ' {
+                self.forward();
+            }
+            while is_break(self.peek()) {
+                chunks.push(self.line_break());
+                while self.column < indent && self.peek() == ' ' {
+                    self.forward();
+                }
+            }
+            chunks
+        }
+    }
+    let breakz = |c: char| c == '\0' || is_break(c);
+    let mut r = Reader {
+        chars,
+        i: at,
+        column,
+    };
+    let folded = r.peek() == '>';
+    r.forward();
+    let mut chomping: Option<bool> = None;
+    let mut increment: Option<usize> = None;
+    let digit = |c: char| c.to_digit(10).map(|d| d as usize);
+    match r.peek() {
+        c @ ('+' | '-') => {
+            chomping = Some(c == '+');
+            r.forward();
+            if let Some(d) = digit(r.peek()) {
+                if d == 0 {
+                    return Err(r.i);
+                }
+                increment = Some(d);
+                r.forward();
+            }
+        }
+        c if digit(c).is_some() => {
+            let d = digit(c).expect("a digit");
+            if d == 0 {
+                return Err(r.i);
+            }
+            increment = Some(d);
+            r.forward();
+            if let c @ ('+' | '-') = r.peek() {
+                chomping = Some(c == '+');
+                r.forward();
+            }
+        }
+        _ => {}
+    }
+    let indicators_end = r.i;
+    if !(r.peek() == ' ' || breakz(r.peek())) {
+        return Err(indicators_end);
+    }
+    while r.peek() == ' ' {
+        r.forward();
+    }
+    if r.peek() == '#' {
+        while !breakz(r.peek()) {
+            r.forward();
+        }
+    }
+    if !breakz(r.peek()) {
+        return Err(indicators_end);
+    }
+    let eol = r.i;
+    r.line_break();
+    let min_indent = (parent + 1).max(1) as usize;
+    let (mut breaks, indent) = match increment {
+        Some(increment) => {
+            let indent = min_indent + increment - 1;
+            (r.breaks(indent), indent)
+        }
+        None => {
+            let mut chunks = Vec::new();
+            let mut max_indent = 0;
+            while r.peek() == ' ' || is_break(r.peek()) {
+                if r.peek() == ' ' {
+                    r.forward();
+                    max_indent = max_indent.max(r.column);
+                } else {
+                    chunks.push(r.line_break());
+                }
+            }
+            (chunks, min_indent.max(max_indent))
+        }
+    };
+    let mut value = String::new();
+    let mut line_break = "";
+    let mut content_end = eol;
+    while r.column == indent && r.peek() != '\0' {
+        value.extend(breaks.iter().copied());
+        let leading_non_space = !matches!(r.peek(), ' ' | '\t');
+        while !breakz(r.peek()) {
+            value.push(r.peek());
+            r.forward();
+        }
+        content_end = r.i;
+        line_break = r.line_break();
+        breaks = r.breaks(indent);
+        if r.column == indent && r.peek() != '\0' {
+            if folded && line_break == "\n" && leading_non_space && !matches!(r.peek(), ' ' | '\t')
+            {
+                if breaks.is_empty() {
+                    value.push(' ');
+                }
+            } else {
+                value.push_str(line_break);
+            }
+        } else {
+            break;
+        }
+    }
+    if chomping != Some(false) {
+        value.push_str(line_break);
+    }
+    if chomping == Some(true) {
+        value.extend(breaks.iter().copied());
+    }
+    Ok(BlockScalar {
+        value,
+        indicators_end,
+        eol,
+        content_end,
     })
 }
 
@@ -676,5 +1302,125 @@ mod tests {
             load("a: 1\nb: 2", small).unwrap_err().code,
             Code::LimitYamlNodes
         );
+    }
+
+    fn value_of(text: &str) -> Value {
+        match ok(text) {
+            Value::Object(items) => items.into_iter().next().unwrap().1,
+            other => other,
+        }
+    }
+
+    /// PyYAML refuses a tab outside quoted scalars, block-scalar content and
+    /// comments (Tools#214 W2 review).
+    #[test]
+    fn tabs_follow_pyyaml() {
+        let token = "found character '\\t' that cannot start any token";
+        for (text, message) in [
+            ("version: 0.0.1\t", token),
+            ("version: 0.0.1\t\n", token),
+            ("x-adv: foo\t\n", token),
+            ("key:\tvalue\n", token),
+            ("x: a\tb\n", token),
+            ("x: a \tb\n", token),
+            ("x: \"a\"\t\n", token),
+            ("x: 'a'\t\n", token),
+            ("x: 1\t# c\n", token),
+            ("x: [a,\tb]\n", token),
+            ("x\t: 1\n", token),
+            ("-\ta\n", token),
+            ("x: 1\n\t", token),
+            ("x: 1\n\t\ny: 2\n", token),
+            ("x:\n\t- a\n", token),
+            ("x: |\n\ta\n", token),
+            ("x: a\n  \tb\n", token),
+            // R12 would refuse `yes`, but PyYAML's scanner meets the tab first.
+            ("x: yes\t\n", token),
+            (
+                "x: |\t\n  a\n",
+                "expected chomping or indentation indicators, but found '\\t'",
+            ),
+            (
+                "x: |-\t\n  a\n",
+                "expected chomping or indentation indicators, but found '\\t'",
+            ),
+            (
+                "x: | \t# c\n  a\n",
+                "expected a comment or a line break, but found '\\t'",
+            ),
+        ] {
+            let error = load(text, LIMITS).unwrap_err();
+            assert_eq!(error.code, Code::YamlSyntax, "{text:?}");
+            assert_eq!(error.message, message, "{text:?}");
+        }
+        for (text, expected) in [
+            (
+                "x: 1 #\tc\n",
+                Value::Number(Number::parse_int("1").unwrap()),
+            ),
+            (
+                "#\tc\nx: 1\n",
+                Value::Number(Number::parse_int("1").unwrap()),
+            ),
+            ("x: \"a\tb\"\n", Value::String("a\tb".into())),
+            ("x: 'a\tb'   \n", Value::String("a\tb".into())),
+            ("x: |\n  a\tb\n", Value::String("a\tb\n".into())),
+            ("x: |\n  \ta\n", Value::String("\ta\n".into())),
+            ("x: | # \tc\n  a\n", Value::String("a\n".into())),
+        ] {
+            assert_eq!(value_of(text), expected, "{text:?}");
+        }
+    }
+
+    /// A block scalar running to the end of a text without a final line
+    /// break has none in PyYAML, as at the end of every FHR header.
+    #[test]
+    fn block_scalar_at_the_end_of_the_text() {
+        for (text, expected) in [
+            ("x-blk: |\n  line one\n  line two", "line one\nline two"),
+            ("x-blk: |\n  line one\n  line two\n", "line one\nline two\n"),
+            ("x-blk: >\n  line one\n  line two", "line one line two"),
+            ("x-blk: >\n  line one\n  line two\n", "line one line two\n"),
+            ("x-blk: |+\n  line one\n  line two", "line one\nline two"),
+            ("x-blk: |+\n  a\n\n  ", "a\n\n"),
+            ("x-blk: |-\n  line one\n  line two", "line one\nline two"),
+            ("x-blk: |\n  a\n  ", "a\n"),
+            ("x-blk: |+\n  a\n  ", "a\n"),
+            ("x-blk: |\n  a\n     ", "a\n   "),
+            ("x-blk: |2\n   a", " a"),
+            ("x-blk: |\n  a\n  # not a comment", "a\n# not a comment"),
+            ("x-blk: |", ""),
+            ("x-blk: |+\n", ""),
+        ] {
+            assert_eq!(value_of(text), Value::String(expected.into()), "{text:?}");
+        }
+        // Nested: the indentation comes from the enclosing collections.
+        let nested = ok("a:\n- k: |\n    v\n- - x\n- |\n  e\n  f");
+        let Value::Object(items) = nested else {
+            panic!()
+        };
+        let Value::Array(entries) = &items[0].1 else {
+            panic!()
+        };
+        assert_eq!(entries[2], Value::String("e\nf".into()));
+        assert_eq!(
+            entries[0],
+            Value::Object(vec![("k".into(), Value::String("v\n".into()))])
+        );
+    }
+
+    /// The YAML 1.1 float pattern is PyYAML 6.0.4's `\.[0-9][0-9_]*`, so
+    /// `._`, `.__`, `._1` and `._e+1` are strings, not non-portable.
+    #[test]
+    fn yaml11_float_is_pyyaml_6() {
+        for text in ["._", ".__", "._1", "._e+1", "._5"] {
+            assert_eq!(
+                value_of(&format!("x: {text}\n")),
+                Value::String(text.into()),
+                "{text}"
+            );
+        }
+        assert!(matches!(value_of("x: .5\n"), Value::Number(_)));
+        assert_eq!(err("x: .5_\n"), Code::R12NonPortable);
     }
 }
