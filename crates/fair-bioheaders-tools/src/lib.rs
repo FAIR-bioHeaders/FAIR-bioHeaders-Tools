@@ -15,6 +15,11 @@
 //! The W2 writers add byte-exact metadata serializers ([`serialize`]) and
 //! combine with checksum stamping and restamping ([`Engine::combine_bytes`],
 //! [`Engine::combine_path`]), also engine-only.
+//! The export lane (Tools #244) composes the microdata reader with those
+//! writers: [`Engine::microdata_export`] returns metadata-only YAML/JSON
+//! documents and [`Engine::microdata_embed`] emits a file-bound FH* artifact
+//! only over supplied sequence bytes ([`export`]); no new emitter, and no
+//! checksum is ever invented.
 //!
 //! The engine does no network access, reads no environment variables and
 //! starts no threads.
@@ -25,6 +30,7 @@ pub mod combine;
 pub mod convert;
 pub mod diagnostics;
 mod engine;
+pub mod export;
 pub mod family;
 pub mod framing;
 pub mod gzip;
@@ -49,6 +55,7 @@ pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,
 };
+pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{
     Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
