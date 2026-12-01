@@ -802,7 +802,10 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
         ("apos", "'"),
         ("nbsp", "\u{a0}"),
     ];
-    let rest: String = chars[from..].iter().collect();
+    let rest: String = chars[from..]
+        .iter()
+        .take_while(|&&c| c != '&')
+        .collect();
     for (name, value) in named {
         if let Some(after) = rest.strip_prefix(name).and_then(|a| a.strip_prefix(';')) {
             let _ = after;
