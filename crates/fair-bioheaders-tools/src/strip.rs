@@ -531,6 +531,23 @@ impl Engine {
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
+        // A descriptor path (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is
+        // written in place in append mode even when it resolves to a
+        // regular file (a redirected stream): replacing that file would drop
+        // what was already written to it and break `>>`.
+        if descriptor_path(output) {
+            if let Ok(meta) = std::fs::metadata(output) {
+                if same_file(input, &source, output, &meta) {
+                    return Err(invalid(format!(
+                        "output {} is the input file; it would be truncated before it is read",
+                        output.display()
+                    )));
+                }
+            }
+            let writer = open_descriptor(output).map_err(StripError::Engine)?;
+            let reader = std::fs::File::open(input)?;
+            return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+        }
         // Stat the path as given first, following links like open() does.
         // An existing non-regular file (a device, FIFO or pipe, including
         // "magic" links such as /dev/stdout or /proc/self/fd/N whose link
@@ -615,6 +632,80 @@ impl Engine {
         cleanup.disarm();
         Ok(summary)
     }
+}
+
+/// The descriptor number `path` names on Unix: `/dev/stdout` (1),
+/// `/dev/stderr` (2), `/dev/fd/N` and `/proc/self/fd/N`; None otherwise.
+fn descriptor_number(path: &Path) -> Option<u32> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let text = path.to_str()?;
+    match text {
+        "/dev/stdout" => return Some(1),
+        "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let rest = text
+        .strip_prefix("/dev/fd/")
+        .or_else(|| text.strip_prefix("/proc/self/fd/"))?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Whether `path` names an already-open descriptor or standard stream
+/// (`/dev/stdout`, `/dev/stderr`, `/dev/fd/N`, `/proc/self/fd/N`) on Unix.
+/// Such an output is never resolved and replaced, even when it is a
+/// redirected regular file (`cmd > file` or `cmd >> file`).
+///
+/// For a number other than standard output (1) or error (2) this holds only
+/// when the descriptor is a regular file, which is where a file position
+/// matters (and the write is refused, see [`open_descriptor`]); a pipe,
+/// terminal or device behind it is an ordinary non-regular output, written
+/// in place through the path.
+pub(crate) fn descriptor_path(path: &Path) -> bool {
+    match descriptor_number(path) {
+        Some(1 | 2) => true,
+        Some(_) => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
+        None => false,
+    }
+}
+
+/// Open a [`descriptor_path`] for writing. Standard output (1) and
+/// standard error (2) are written through a duplicate of the process's own
+/// descriptor, so the bytes land at its current position with its flags
+/// (`>` and `>>` alike) and later writes to it continue after them. Any
+/// other descriptor naming a regular file is refused: duplicating an arbitrary descriptor number
+/// needs `unsafe` (forbidden in this crate), and reopening the path would
+/// give a new file position that the caller's descriptor does not see, so
+/// its next write would overwrite the output. Hosts pass a file object or
+/// the file's own path instead (the Python binding duplicates the
+/// descriptor itself).
+pub(crate) fn open_descriptor(path: &Path) -> Result<std::fs::File, EngineError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let dup = |r: std::io::Result<std::os::fd::OwnedFd>| {
+            r.map(std::fs::File::from).map_err(|e| EngineError::Io {
+                message: format!("{}: {e}", path.display()),
+            })
+        };
+        match descriptor_number(path) {
+            Some(1) => return dup(std::io::stdout().as_fd().try_clone_to_owned()),
+            Some(2) => return dup(std::io::stderr().as_fd().try_clone_to_owned()),
+            _ => {}
+        }
+    }
+    Err(EngineError::InvalidArgument {
+        message: format!(
+            "output {} names a descriptor other than standard output or error \
+             that is a regular file; the engine cannot write through it without \
+             losing its file position (give the file's own path, or a file object)",
+            path.display()
+        ),
+    })
 }
 
 /// `path` with every symbolic link in its final component followed, even
@@ -708,7 +799,14 @@ pub(crate) fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::
         {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            // Name the output (what the caller asked for), not the
+            // temporary file; the kind is kept for the callers' fallbacks.
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", output.display()),
+                ));
+            }
         }
     }
 }

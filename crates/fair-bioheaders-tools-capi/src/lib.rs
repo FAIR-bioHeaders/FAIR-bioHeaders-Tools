@@ -1626,7 +1626,14 @@ pub unsafe extern "C" fn fh_engine_strip_bytes(
 /// error, no partial or stray file is left and an existing output is
 /// untouched. Written in place, NOT all-or-nothing (a rejection counts the
 /// bytes written): a non-regular output (device, FIFO; a FIFO with no reader
-/// blocks), and an existing output whose directory is not writable.
+/// blocks), an existing output whose directory is not writable, and (Unix) a
+/// descriptor path for standard output or error (/dev/stdout, /dev/stderr,
+/// /dev/fd/1|2, /proc/self/fd/1|2), written through a duplicate of the
+/// descriptor even when it is a redirected regular file (at its position, so
+/// `>` and `>>` keep earlier output). A descriptor path for any other number
+/// that is a regular file is FH_E_INVALID_ARGUMENT (a reopened descriptor
+/// would not advance the caller's position); one that is a pipe or device
+/// is a non-regular output.
 /// FH_E_INVALID_ARGUMENT, before anything is created: an output that is the
 /// input itself (same path, hard or symbolic link), a directory input, a
 /// metadata container.
@@ -2685,13 +2692,20 @@ pub unsafe extern "C" fn fh_engine_combine_bytes(
 /// Combine path to path (ABI 0.3; paths as OS bytes). The metadata is read
 /// streaming (a sequence file used as metadata is read to its end); the
 /// sequence is read twice, hashed with SHA-512/256 once, and its second read
-/// is checked against a keyed digest of the first. For regular outputs a
-/// temporary file in the target directory replaces the output only on
-/// success; symbolic links are followed and kept. Non-regular outputs
-/// are written in place and may contain bytes after a late failure.
-/// FH_E_INVALID_ARGUMENT: an output that is the sequence or metadata file
-/// (same path, hard or symbolic link), a directory sequence, a bad
-/// container, or a sequence that changed between the two reads.
+/// is checked against a keyed digest of the first. All-or-nothing as
+/// `fh_engine_strip_file`: a temporary file in the target's directory
+/// replaces the output only on success (a symbolic-link output is followed
+/// and kept). Written in place, NOT all-or-nothing, as `fh_engine_strip_file`
+/// does: a non-regular output, an existing output whose directory is not
+/// writable, and a standard-output or -error descriptor path (other
+/// descriptor paths naming a regular file are FH_E_INVALID_ARGUMENT). On a rejection (FH_WRITTEN_REJECTED) or a
+/// call error an existing replaced output is untouched and no stray file is
+/// left; an in-place output may retain partial bytes after a late failure.
+/// FH_E_INVALID_ARGUMENT before the sequence is read: an output that
+/// is the sequence or the metadata file (same path, hard or symbolic link),
+/// a directory metadata file or sequence, a sequence that is not a regular
+/// file (it is read twice), or a bad container. A sequence that changed
+/// between the two reads also gives FH_E_INVALID_ARGUMENT.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_combine_file(
     e: *const fh_engine,

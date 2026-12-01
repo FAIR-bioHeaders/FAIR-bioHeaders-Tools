@@ -25,12 +25,16 @@ explicit (`FH_C_AUTO` is `FH_E_INVALID_ARGUMENT`); combine's sequence
 container is `FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA` or `FH_C_GFF3`.
 
 `fh_engine_combine_file` reads the metadata file streaming and the sequence
-twice: it hashes it with SHA-512/256 once and checks the second read against
-a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` if the file
-changed in between. A regular output is replaced only on success; symbolic
-links are followed. Non-regular outputs are written in place and can retain
-bytes after a late failure. An output that is the sequence or metadata file,
-through any link, is refused before anything is written.
+(which must be a regular file) twice: it hashes it with SHA-512/256 once and checks the second read against
+a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` if the
+file changed in between. A temporary-file output is untouched on failure;
+an in-place output can retain partial bytes. Its output follows
+`fh_engine_strip_file`'s rules (temporary file and rename, followed symbolic
+links; non-regular outputs, outputs in a read-only directory and
+`/dev/stdout`/`/dev/stderr` written in place, not all-or-nothing; other
+descriptor paths such as `/dev/fd/5` naming a regular file refused), and an
+output that is the sequence or the metadata file, through any link, is
+refused before the sequence is read.
 
 `fh_engine_vital_stats_bytes` and `fh_engine_vital_stats_file` compute a
 FASTA's `vitalStats` (`metadata --stats-from`) into an `fh_stats`:
@@ -80,6 +84,11 @@ on any difference. The Linux shared library has SONAME `libfhcore.so.0`.
 - Outputs are borrowed from the handle that produced them until its release
   function runs. Each handle type has exactly one release function, and each
   accepts NULL. Never free engine memory with another allocator.
+- A handle must not be used after its release function has run. A freed
+  handle is marked dead, so a stale pointer passed back is usually refused
+  (`FH_E_INVALID_HANDLE`, or -1 from the status functions) before the memory
+  is reused, but that is a debugging aid, not a guarantee: use after free is
+  undefined behaviour.
 - A verdict (invalid, unsupported, limit) is `FH_OK` with a result; return
   codes are call failures. There is no thread-local "last error".
 - Engines and results are immutable and may be shared across threads. A
