@@ -97,11 +97,16 @@ pub enum LimitKind {
     ScalarBytes,
     /// Consumer exact-integer bits (unset = exact).
     ConsumerExactIntegerBits,
+    /// Parents one parent-link call accepts.
+    ParentLinkParents,
+    /// Bytes of one parent label in a parent-link call.
+    ParentLinkLabelBytes,
 }
 
 impl LimitKind {
     /// All kinds.
-    pub const ALL: [LimitKind; 8] = [
+    /// New kinds are appended, so the C ABI's integer kinds stay stable.
+    pub const ALL: [LimitKind; 10] = [
         LimitKind::HeaderBytes,
         LimitKind::HeaderLines,
         LimitKind::YamlNodes,
@@ -110,6 +115,8 @@ impl LimitKind {
         LimitKind::InMemoryDecompressedBytes,
         LimitKind::ScalarBytes,
         LimitKind::ConsumerExactIntegerBits,
+        LimitKind::ParentLinkParents,
+        LimitKind::ParentLinkLabelBytes,
     ];
 
     /// The snake-case name.
@@ -123,6 +130,8 @@ impl LimitKind {
             LimitKind::InMemoryDecompressedBytes => "in_memory_decompressed_bytes",
             LimitKind::ScalarBytes => "scalar_bytes",
             LimitKind::ConsumerExactIntegerBits => "consumer_exact_integer_bits",
+            LimitKind::ParentLinkParents => "parent_link_parents",
+            LimitKind::ParentLinkLabelBytes => "parent_link_label_bytes",
         }
     }
 
@@ -135,6 +144,8 @@ impl LimitKind {
             LimitKind::MetadataBytes => 64 << 20,
             LimitKind::InMemoryDecompressedBytes => 1 << 30,
             LimitKind::ScalarBytes => 1 << 20,
+            LimitKind::ParentLinkParents => 4096,
+            LimitKind::ParentLinkLabelBytes => 4096,
             LimitKind::ConsumerExactIntegerBits => return None,
         })
     }
@@ -414,6 +425,15 @@ impl Engine {
     /// The engine (crate) version.
     pub(crate) fn limit(&self, kind: LimitKind) -> Option<u64> {
         self.inner.limits.get(kind)
+    }
+
+    /// The header type a record's `schema` names when it parses as a
+    /// FAIR-bioHeaders schema URL, bundled or not (`None` for an absent or
+    /// foreign value, which rule V5 would read as FHR). Used by the C3
+    /// parent classification, which types parents as the reference does.
+    pub(crate) fn schema_header_type(&self, metadata: Option<&Value>) -> Option<String> {
+        let schema = metadata?.get("schema")?.as_str()?;
+        self.inner.selector.parse(schema).map(|(kind, _, _)| kind)
     }
 
     /// Container sniffing shared with [`crate::strip`] (content only, never

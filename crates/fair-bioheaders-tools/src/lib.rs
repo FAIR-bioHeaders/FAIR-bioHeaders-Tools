@@ -40,7 +40,7 @@ pub use engine::{
 pub use jsonld::ContextDiagnostic;
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,
-    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus,
+    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, ParentRow, escape_label,
 };
 pub use report::{
     ChecksumResult, Diagnostic, Layer, LayerResult, LayerStatus, Location, NotRunReason, Outcome,

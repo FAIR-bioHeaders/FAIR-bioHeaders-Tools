@@ -5,6 +5,51 @@ are released together from `core-vX.Y.Z` tags; see
 [release/ENGINE-RELEASE.md](../release/ENGINE-RELEASE.md). The toolkit
 (`fair-bioheaders`, `fhr`) has its own history in Tools-Python.
 
+## Unreleased
+
+- **Parent links (C3), corrected to match the reference** (Tools#214, findings
+  P2 and P3 on #229). A parent counts as compared only when its digest could
+  be recomputed. A same-type parent without a digest now leaves the claim
+  `NotChecked` (`NoReadableParentOfType`) instead of failing it. A parent that
+  a failing claim compared, and that no claim matched, now gets the new
+  disposition `ComparedNoMatch` instead of `NotRecorded`. A parent that
+  selection reads as FHR only through the V5 fallback (no FAIR-bioHeaders
+  schema URL) is untyped for comparison, as in the reference. A parent whose
+  `schema` parses as a FAIR-bioHeaders URL that names a release the engine
+  doesn't bundle (V4 unsupported, for example `…/fhr/v9.9.9` or a
+  `refs/tags/…` raw URL) is typed by that URL, again as in the reference.
+- **Recorded divergence, the legacy `/fhr.json` rule.** The reference types
+  any other URL ending in `/fhr.json` (old FHR 1.x locations, such as a
+  `FFRGS-Specification` raw URL) as FHR; the engine does not (ratification
+  7263775462; the rule retires at #215). What users see for such a parent: if
+  its digest doesn't match a claim, the claim is now `not-run`
+  (`NoSuppliedParentOfType`; `fail` only under `require_all`) where the
+  reference says `not matched` (exit 3). A digest match still passes, as
+  before.
+- **Parent-link API reshaped to the ratified form** (#214 comment
+  7263775462). This breaks Rust API callers; the API isn't in the C ABI or
+  PyO3 yet. Verdicts name parents by 0-based call-order index.
+  `ParentLinkReport.parents` is now `Vec<ParentRow>` (label, disposition and
+  the parent's own `Verify` report). `diagnostic_parents` maps each diagnostic
+  to its parent. `ParentInput` and `ParentLinkOptions` take containers.
+- **Diagnostic message text is escaped and bounded.** Labels, claim
+  `headerType` and `relationship`, and a parent's first-error message are
+  escaped in message text (`escape_label`). That covers every Unicode control,
+  format and surrogate character (Cc, Cf and Cs, the reference
+  `escape_controls` set), plus U+2028 and U+2029, newline and tab, written
+  `\xHH`, `\uHHHH` or `\UHHHHHHHH`. A **backslash is written `\\`**, so
+  escaped text can't be confused with a literal backslash sequence. Each
+  shown text is cut after 128 characters with a "(N more characters)"
+  marker. A message lists at most 8 parents, then "and N more". Structured
+  fields (`ParentRow.label`, the `compared`/`parents`/`unreadable` indices)
+  keep everything.
+- New limit kinds `parent_link_parents` and `parent_link_label_bytes` (4096
+  each). Going over either is `InvalidArgument`. They are appended to
+  `LimitKind::ALL`, so `provenance.limits_applied` lists two more entries.
+  ABI 0.1 has no `FH_LIMIT_*` macros for them, so the C ABI now refuses
+  kinds 8 and 9 (`FH_E_INVALID_ARGUMENT`) instead of silently accepting
+  them, until the parent-link ABI exports them.
+
 ## 0.1.0
 
 First release of the Rust engine and of the `fair-bioheaders-tools` Python
