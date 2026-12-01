@@ -562,7 +562,7 @@ impl Engine {
 /// `path` with every symbolic link in its final component followed, even
 /// when the last target does not exist yet (at most 40 links, like the
 /// kernel's limit), mirroring Python's `os.path.realpath` for that component.
-fn resolve_symlinks(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn resolve_symlinks(path: &Path) -> std::io::Result<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
         match std::fs::symlink_metadata(&current) {
@@ -591,7 +591,12 @@ fn invalid(message: String) -> StripError {
 /// paths are compared, and, for hard links that canonicalization cannot see,
 /// size and timestamps (a false match refuses a distinct file, never the
 /// reverse).
-fn same_file(input: &Path, a: &std::fs::Metadata, output: &Path, b: &std::fs::Metadata) -> bool {
+pub(crate) fn same_file(
+    input: &Path,
+    a: &std::fs::Metadata,
+    output: &Path,
+    b: &std::fs::Metadata,
+) -> bool {
     #[cfg(unix)]
     {
         let _ = (input, output);
@@ -614,7 +619,7 @@ fn same_file(input: &Path, a: &std::fs::Metadata, output: &Path, b: &std::fs::Me
 }
 
 /// A new, exclusively created temporary file in `output`'s directory.
-fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let directory = match output.parent() {
@@ -651,10 +656,10 @@ fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> 
 }
 
 /// Removes the temporary file unless disarmed (also on panic unwinding).
-struct Cleanup(Option<PathBuf>);
+pub(crate) struct Cleanup(pub(crate) Option<PathBuf>);
 
 impl Cleanup {
-    fn disarm(mut self) {
+    pub(crate) fn disarm(mut self) {
         self.0 = None;
     }
 }
