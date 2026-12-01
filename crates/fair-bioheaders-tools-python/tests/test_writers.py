@@ -321,9 +321,10 @@ def test_combine_gzip_sequence_and_outputs(engine, tmp_path):
         meta, seq, metadata_container="fasta", container="fasta", output=sink
     )
     assert sink.getvalue() == plain
-    engine.combine(
-        meta, seq, metadata_container="fasta", container="fasta", output=os.devnull
-    )
+    if os.name != "nt":  # NUL is not a statable file on Windows (as for strip)
+        engine.combine(
+            meta, seq, metadata_container="fasta", container="fasta", output=os.devnull
+        )
 
 
 def test_convert_forms_and_errors(engine, tmp_path):

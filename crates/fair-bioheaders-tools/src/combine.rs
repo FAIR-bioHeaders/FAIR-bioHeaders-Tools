@@ -525,28 +525,48 @@ impl Engine {
                 let mut file = std::fs::OpenOptions::new().write(true).open(output)?;
                 self.combine_second_pass(&first, sequence, &mut file)?
             }
-            Ok(_) | Err(_) => {
-                let resolved = resolve_symlinks(output)?;
-                let existing = std::fs::metadata(&resolved).ok();
-                if let Some(meta) = &existing {
-                    refuse(&resolved, meta)?;
-                }
-                let (temporary, file) = temporary_beside(&resolved)?;
-                let cleanup = Cleanup(Some(temporary.clone()));
-                if let Some(meta) = &existing {
-                    file.set_permissions(meta.permissions())?;
-                }
-                let mut writer = std::io::BufWriter::new(file);
-                let written = self.combine_second_pass(&first, sequence, &mut writer)?;
-                let file = writer.into_inner().map_err(|e| e.into_error())?;
-                file.sync_all()?;
-                drop(file);
-                std::fs::rename(&temporary, &resolved)?;
-                cleanup.disarm();
-                written
+            Ok(_) => self.combine_replace(&first, sequence, output, &refuse)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.combine_replace(&first, sequence, output, &refuse)?
             }
+            // Not statable for another reason (permissions, or a Windows
+            // device name such as NUL): report it rather than guess.
+            Err(e) => return Err(e.into()),
         };
         Ok(first.summary(output_bytes))
+    }
+
+    /// Replace a regular or missing `output` (a symbolic link followed)
+    /// through a temporary file beside it.
+    fn combine_replace(
+        &self,
+        first: &FirstPass<'_>,
+        sequence: &Path,
+        output: &Path,
+        refuse: &dyn Fn(&Path, &std::fs::Metadata) -> Result<(), CombineError>,
+    ) -> Result<u64, CombineError> {
+        let resolved = resolve_symlinks(output)?;
+        let existing = match std::fs::metadata(&resolved) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(meta) = &existing {
+            refuse(&resolved, meta)?;
+        }
+        let (temporary, file) = temporary_beside(&resolved)?;
+        let cleanup = Cleanup(Some(temporary.clone()));
+        if let Some(meta) = &existing {
+            file.set_permissions(meta.permissions())?;
+        }
+        let mut writer = std::io::BufWriter::new(file);
+        let written = self.combine_second_pass(first, sequence, &mut writer)?;
+        let file = writer.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, &resolved)?;
+        cleanup.disarm();
+        Ok(written)
     }
 }
 
