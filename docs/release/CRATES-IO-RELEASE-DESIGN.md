@@ -123,7 +123,7 @@ No crate may be published before its crates.io-resolvable dependencies are avail
 ### 5.2 Supply-chain and provenance (existing policy, preserve)
 
 - `deny.toml`: advisories/licenses/bans/sources required; MSRV-aware. `cargo deny` runs in CI.
-- cargo-vet: report-only, zero real audit coverage - **existing accepted policy**; do not invent a new gate. Real audits/imports remain an open gate.
+- cargo-vet: report-only, zero real audit coverage - **existing accepted policy**; do not invent a new gate. Real audits/imports remain follow-up work, not a Phase-1 release gate.
 - `Cargo.lock` committed; `--locked` required for release builds.
 - SBOM/attestations attached to engine Python release artifacts today; crates.io publication should have equivalent provenance/checksum records (at minimum SHA256SUMS, release notes, tag provenance; SBOM/attestations as feasible).
 - `rust-toolchain.toml` pins release toolchain (1.100.0); MSRV is 1.85.
