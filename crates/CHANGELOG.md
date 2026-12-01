@@ -7,6 +7,28 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Combine and checksum stamp/restamp (W2, Tools#214, inventory row 5).**
+  New `Engine::read_metadata`, `combine_value`, `combine_bytes`,
+  `restamp_bytes` and `combine_path` (engine-only; no ABI or PyO3 change).
+  They port the reference `bioheaders combine`: read the metadata, check the
+  family against the container (R17), strip the sequence, keep a GFF3
+  `##gff-version` line first (G1), stamp the placeholder checksum, compute
+  SHA-512/256 with the `verify` stream, stamp the result and validate the
+  written header by reading it back. Output is plain; gzip/BGZF input is
+  decoded. `combine_path` streams the sequence twice, fails if the second
+  read's checksum differs from the first's, and replaces the output only on
+  success. Byte parity: 403/403 reference outputs (Tools-Python
+  `d104742`, PyYAML 6.0.4) in `tests/corpus/combine-parity.json`.
+- **Serializers (W2, row 6 part).** New `serialize::yaml` and
+  `serialize::header`: a port of PyYAML 6.0.4's emitter as the reference's
+  `_Dumper`/`_FastaDumper` drive it (R12 quoting, YAML-only line breaks,
+  R11 `\x3E`/`\x40`, width-80 folding). Decimals are written as the
+  reference holds them, as binary64 with Python `repr` (the nearest of the
+  shortest round-tripping strings, as CPython picks). 1156 adversarial
+  records match in `tests/corpus/serializer-parity.json`. Values only one
+  side reads (integers over 4,300 digits, lone surrogates) and the
+  `serialize::MAX_DEPTH` nesting bound are listed in the `serialize` docs.
+
 ## 0.2.0
 
 Second engine release (Project 14 W1, Tools#214). It brings the strip and

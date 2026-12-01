@@ -436,6 +436,17 @@ impl Engine {
         self.inner.selector.parse(schema).map(|(kind, _, _)| kind)
     }
 
+    /// The record's header type as the reference's `header_type` reads it
+    /// (`FHR` for an absent or foreign `schema`).
+    pub(crate) fn record_header_type(&self, record: &Value) -> String {
+        self.inner.selector.record_header_type(record)
+    }
+
+    /// Whether this engine's profile carries FHT in FASTA (R17).
+    pub(crate) fn fht_available(&self) -> bool {
+        self.inner.selector.shared_fht_available()
+    }
+
     /// Container sniffing shared with [`crate::strip`] (content only, never
     /// a file name).
     pub(crate) fn sniff_container(start: &[u8]) -> Container {
