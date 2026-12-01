@@ -3,12 +3,19 @@
 ## Unreleased
 
 - Python 3.9 is no longer supported (end of life October 2025); 3.10 or later
-  is required. The in-repo Python copy mirrors FAIR-bioHeaders-Tools-Python
-  (`pyproject.toml`/`poetry.lock`: `^3.10`, black 26.10.1 and pytest 9.0.3
-  everywhere); `pytest.yaml` tests 3.10 and 3.13, and the engine installed-wheel
-  jobs no longer run on 3.9 (the AlmaLinux 8 glibc-floor jobs use its
-  Python 3.11). The `fair-bioheaders-tools` engine metadata is unchanged
-  (`requires-python >=3.9`, abi3-py39 wheels).
+  is required. The in-repo Python copy carries the changes of
+  FAIR-bioHeaders-Tools-Python#22: `pyproject.toml`/`poetry.lock` (`^3.10`,
+  black 26.10.1 and pytest 9.0.3 everywhere), `compat/fhr` `requires-python
+  >=3.10`, and the 3.9 wording in `docs/DCMI-EXPORT.md`, the plugin skill and
+  three code comments. `pytest.yaml` tests 3.10 and 3.13. Deferred, as in #22:
+  the capability-matrix "3.9 lane" counts and measurements (generator, tests and
+  `docs/CAPABILITY-MATRIX.md`), the now-redundant `pyld` `>=3.10` markers, and
+  historical records; this is not yet a complete mirror.
+- The `fair-bioheaders-tools` engine metadata still declares
+  `requires-python >=3.9` (abi3-py39 wheels), but 3.9 is no longer tested: the
+  installed-wheel jobs' 3.9 legs now run 3.10, and the AlmaLinux 8 glibc-floor
+  jobs use its Python 3.11. Raising the engine to `>=3.10` / abi3-py310 is
+  proposed for the next engine release (Tools#214).
 
 - `release.yml` is now the engine release workflow: `core-v*` tags build,
   test, attest and publish `fair-bioheaders-tools` (GitHub Release, then PyPI

@@ -4,8 +4,7 @@
 """JSON-LD writing and reading (FHR-Specification feature 011).
 
 Writing and canonical reading need no JSON-LD processor. The general-path tests
-(rules J3 to J5) need PyLD, the jsonld extra, and are skipped without it (on
-Python 3.9 it is not installable). Everything runs with network access disabled
+(rules J3 to J5) need PyLD, the jsonld extra, and are skipped without it. Everything runs with network access disabled
 (tests/conftest.py).
 """
 

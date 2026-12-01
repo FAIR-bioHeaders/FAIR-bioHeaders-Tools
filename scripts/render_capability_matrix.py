@@ -394,7 +394,7 @@ def suite_dir():
 def entry_points():
     """The ``[tool.poetry.scripts]`` table, read from ``pyproject.toml``.
 
-    ``tomllib`` is 3.11 and this package still supports 3.9, so the block is read
+    ``tomllib`` is 3.11 and this package still supports 3.10, so the block is read
     as text: it is the same bytes poetry uses to build the console scripts, which
     is exactly the authority wanted here.
     """
