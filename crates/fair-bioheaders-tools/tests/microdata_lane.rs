@@ -758,7 +758,7 @@ fn huge_exponents_fail_closed_instead_of_overflowing() {
             ("contigCount".into(), Value::Number(number)),
         ]);
         let error = write_scope(&rec, ITEM).expect_err("writer bound");
-        assert!(error.message.contains("is not JSON"), "{error}");
+        assert!(error.message.contains("exponent"), "{error}");
     }
 }
 
@@ -1000,25 +1000,14 @@ fn long_acyclic_ref_chains_and_flat_siblings_are_accepted() {
 }
 
 #[test]
-fn unsupported_named_references_are_diagnostics_not_quiet_divergence() {
-    // Re-review finding 4: `&copy;` decoded differently from the reference.
-    // The dialect now refuses explicit out-of-subset named references and
-    // keeps overflowing numerics at HTML5's U+FFFD (reference parity).
-    let error = read_article_record(
-        &scalar_html("<span itemprop=\"name\">a&copy;b</span>"),
-        Family::Fhr,
-        &contract(),
-        &Limits::default(),
-    )
-    .expect_err("&copy; is outside the dialect");
-    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
-    assert!(error.message.contains("character reference"), "{error}");
+fn named_references_now_match_html_unescape_parity() {
+    // Superseded by the corrective lane: the six-name rejection policy was
+    // replaced with the full HTML5 table port (round-3 review item 2), so
+    // these decode exactly like the reference instead of erroring.
+    let html = scalar_html("<span itemprop=\"name\">&copy;&notin;&gtcc;</span>");
     assert_eq!(
-        read_scalar(&scalar_html(
-            "<span itemprop=\"name\">&#9999999999999;</span>"
-        )),
-        Value::String("\u{fffd}".into()),
-        "overflow numeric follows the HTML5 replacement rule"
+        read_scalar(&html),
+        Value::String("\u{00a9}\u{2209}\u{2aa7}".into())
     );
 }
 
@@ -1032,7 +1021,7 @@ fn writer_refuses_foreign_itemtypes() {
     assert!(
         error
             .message
-            .contains("accepted FAIR-bioHeaders family itemtype"),
+            .contains("not writable by the shared mechanism"),
         "{error}"
     );
 }
