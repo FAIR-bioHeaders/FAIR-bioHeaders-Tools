@@ -42,13 +42,13 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    `Engine (Python)`.
 5. If the release changes the ABI (`ABI_VERSION` in
    `crates/fair-bioheaders-tools/src/engine.rs`, for example 0.1 → 0.2),
-   a Tools-Python PR that moves `REQUIRED_ABI` in `bioheaders/_engine.py`
-   and `.github/engine-pin.json` to the same ABI is ready to merge
-   alongside it. Development ABIs match exactly (decision 14), so the
-   released toolkit refuses the new engine in `BIOHEADERS_ENGINE=rust`
-   mode until its pin moves. The `engine-python.yml` step that points the
-   in-repo toolkit copy at the source ABI is a CI-only interim measure and
-   is removed once Tools-Python's pin has moved.
+   the sequence in "Changing the ABI" below is complete: `TOOLKIT_ABI_TRANSITION`
+   in `engine-python.yml` is empty again and `TOOLKIT_COMMIT` names a
+   Tools-Python main commit whose `REQUIRED_ABI` is the new ABI.
+   `preflight` (step 6, and `release.yml`) refuses the tag otherwise.
+   Development ABIs match exactly (decision 14), so the released toolkit
+   refuses the new engine in `BIOHEADERS_ENGINE=rust` mode until its pin
+   moves.
 6. Locally, from a clean checkout of that commit:
 
    ```bash
@@ -57,6 +57,34 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    ```
 
    It must print `version=X.Y.Z`.
+
+## Changing the ABI
+
+`engine-python.yml`'s `toolkit (python)` and `toolkit (rust)` jobs run the
+Tools-Python toolkit at `TOOLKIT_COMMIT` against the engine built from the
+commit under test, and fail when the toolkit's `REQUIRED_ABI` differs from the
+engine's `ABI_VERSION`. Tools-Python can only require a new ABI once an engine
+with it exists on Tools `main` (its `.github/engine-pin.json` must name a Tools
+`main` commit or a `core-v*` tag), so an ABI change takes three PRs, in order:
+
+1. **Tools: the ABI change.** The PR that changes `ABI_VERSION` also sets
+   `TOOLKIT_ABI_TRANSITION: 'X.Y'` (the new ABI) in `engine-python.yml`, in
+   the same diff, so review sees it. While it is set and the engine's ABI is
+   `X.Y`, the jobs warn (a `Toolkit ABI transition` annotation and a step
+   summary), skip the engine-mode toolkit suite, and run the Python-mode suite
+   with the engine uninstalled. Any other mismatch still fails.
+2. **Tools-Python: the pin.** After step 1 merges, a Tools-Python PR moves
+   `REQUIRED_ABI` in `bioheaders/_engine.py` to `X.Y` and
+   `.github/engine-pin.json` to the step 1 merge commit on Tools `main`; its
+   `engine.yml` runs the suite against that engine.
+3. **Tools: the follow-up.** After step 2 merges, a Tools PR moves
+   `TOOLKIT_COMMIT` to that Tools-Python `main` commit and clears
+   `TOOLKIT_ABI_TRANSITION` (`''`). The jobs fail if the marker is left set
+   once the toolkit requires the engine's ABI, so it cannot be forgotten.
+
+No `core-v*` tag falls between steps 1 and 3: `engine_release.py preflight`
+refuses a release while `TOOLKIT_ABI_TRANSITION` is set. After the release,
+Tools-Python moves its engine pin from the `main` commit to the tag's commit.
 
 ## Third-party notices
 

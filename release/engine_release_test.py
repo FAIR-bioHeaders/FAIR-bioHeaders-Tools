@@ -140,6 +140,44 @@ def test_preflight_refuses_missing_changelog_entry(tmp_path):
         er.preflight("core-v0.1.0", root)
 
 
+def write_workflow(root, *lines):
+    path = root / ".github" / "workflows" / "engine-python.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "jobs:\n  toolkit:\n    env:\n" + "".join(f"      {line}\n" for line in lines)
+    )
+
+
+@pytest.mark.parametrize("value", ["''", '""', "", "'' # cleared"])
+def test_preflight_accepts_cleared_toolkit_transition(tmp_path, value):
+    root = make_root(tmp_path)
+    write_workflow(root, f"TOOLKIT_ABI_TRANSITION: {value}")
+    assert er.preflight("core-v0.1.0", root)[0] == "0.1.0"
+
+
+@pytest.mark.parametrize("value", ["'0.3'", "0.3", '"0.3" # pending'])
+def test_preflight_refuses_pending_toolkit_transition(tmp_path, value):
+    root = make_root(tmp_path)
+    write_workflow(root, f"TOOLKIT_ABI_TRANSITION: {value}")
+    with pytest.raises(er.CheckError, match="TOOLKIT_ABI_TRANSITION is .*0.3"):
+        er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize("lines", [(), ("TOOLKIT_ABI_TRANSITION: ''",) * 2])
+def test_preflight_refuses_missing_or_repeated_transition_marker(tmp_path, lines):
+    root = make_root(tmp_path)
+    write_workflow(root, "TOOLKIT_COMMIT: abc", *lines)
+    with pytest.raises(er.CheckError, match="exactly once"):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_repository_workflow_has_one_transition_marker():
+    """preflight reads the real engine-python.yml (a pending value is allowed
+    here: the ABI-changing PR sets it, and only a release refuses it)."""
+    text = (ROOT / ".github" / "workflows" / "engine-python.yml").read_text()
+    assert len(er.TRANSITION_RE.findall(text)) == 1
+
+
 def test_minimal_reader_matches_tomllib(tmp_path, monkeypatch):
     root = make_root(tmp_path, version="0.3.0", bundles="0.3.0")
     monkeypatch.setattr(er, "tomllib", None)

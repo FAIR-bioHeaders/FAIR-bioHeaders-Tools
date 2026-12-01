@@ -141,7 +141,18 @@ jobs:
 
   toolkit-both-modes:
     # G1 item 3 (Clarification Q1): the toolkit's installed test suite passes with
-    # the default pure-Python reader and with the opt-in engine backend.
+    # the default pure-Python reader and with the opt-in engine backend. The
+    # toolkit is FAIR-bioHeaders-Tools-Python (its source of truth since 0.14.0,
+    # Tools#206) at TOOLKIT_COMMIT, not the pre-relocation copy in this
+    # repository, so its own REQUIRED_ABI is checked against the engine built
+    # from this commit with no rewrite. Development ABIs match exactly (decision
+    # 14), so an ABI change here follows the sequence in
+    # release/ENGINE-RELEASE.md ("Changing the ABI"): the ABI-changing PR sets
+    # TOOLKIT_ABI_TRANSITION to the new ABI, which turns the mismatch into a
+    # warning, skips the engine-mode suite and runs the Python-mode suite
+    # without the engine. The follow-up that moves TOOLKIT_COMMIT to a
+    # Tools-Python main commit requiring the new ABI clears it, and
+    # engine_release.py preflight refuses a core-v* tag while it is set.
     name: toolkit (${{ matrix.mode }})
     needs: wheels
     runs-on: ubuntu-24.04
@@ -150,50 +161,140 @@ jobs:
       fail-fast: false
       matrix:
         mode: [python, rust]
+    env:
+      # Tools-Python main after #20 (REQUIRED_ABI "0.2"; engine pin core-v0.2.0).
+      TOOLKIT_REPOSITORY: FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python
+      TOOLKIT_COMMIT: e4e74700ff1e8120b87ae97cde7f44e688d8506f
+      # Empty, or the new ABI ("MAJOR.MINOR") while an ABI change waits for
+      # Tools-Python (see above). Must be empty at release (preflight).
+      TOOLKIT_ABI_TRANSITION: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          repository: ${{ env.TOOLKIT_REPOSITORY }}
+          ref: ${{ env.TOOLKIT_COMMIT }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: The toolkit pin is on Tools-Python main
+        run: |
+          git fetch -q origin '+refs/heads/main:refs/remotes/origin/main'
+          head=$(git rev-parse HEAD)
+          if [ "$head" != "$TOOLKIT_COMMIT" ]; then
+            echo "::error::checked out $head, not TOOLKIT_COMMIT $TOOLKIT_COMMIT (engine-python.yml)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$TOOLKIT_COMMIT" origin/main; then
+            echo "::error::TOOLKIT_COMMIT $TOOLKIT_COMMIT is not on $TOOLKIT_REPOSITORY main; set it in engine-python.yml to a commit on that branch"
+            exit 1
+          fi
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: engine-wheel-manylinux_2_28-x86_64
-          path: wheels
-      - name: Point the in-repo toolkit at the engine ABI under test
-        # bioheaders/ here is the pre-relocation toolkit copy (owned by
-        # Tools-Python, Tools#206 D6), and its REQUIRED_ABI names the released
-        # engine ABI. This job tests the engine built from this commit, so for
-        # the run only the pin follows the ABI in the engine source. The
-        # source copy is never committed; Tools-Python moves its own pin with
-        # the release (decision 14). Both modes need it: the Python-mode run
-        # also exercises the engine backend in engine_backend_test.py.
-        run: |
-          abi=$(sed -n 's/^pub const ABI_VERSION: (u32, u32) = (\([0-9]*\), \([0-9]*\));$/\1.\2/p' crates/fair-bioheaders-tools/src/engine.rs)
-          test -n "$abi"
-          sed -i "s/^REQUIRED_ABI = \".*\"$/REQUIRED_ABI = \"$abi\"/" bioheaders/_engine.py
-          grep -x "REQUIRED_ABI = \"$abi\"" bioheaders/_engine.py
+          path: ${{ runner.temp }}/wheels
       - name: Install
         run: |
           python -m pip install poetry
           poetry install
           poetry run pip install --no-deps .
-          poetry run pip install wheels/*.whl
+          poetry run pip install "$RUNNER_TEMP"/wheels/*.whl
           sudo apt-get update && sudo apt-get install -y --no-install-recommends samtools tabix
           poetry run pip install pysam
+      - name: The installed toolkit accepts the engine under test
+        id: abi
+        run: |
+          # The environment's interpreter, run from outside the checkout so the
+          # installed toolkit is imported, not the source tree (as in
+          # Tools-Python's engine.yml); its check_engine_pin.py does the checks.
+          python_bin="$(poetry env info -p)/bin/python"
+          cd "$RUNNER_TEMP"
+          "$python_bin" - <<'PY'
+          import importlib.util
+          import os
+
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          spec = importlib.util.spec_from_file_location(
+              "check_engine_pin", os.path.join(workspace, "scripts", "check_engine_pin.py")
+          )
+          pin = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(pin)
+
+          import bioheaders
+          import fair_bioheaders_tools as fht
+          from bioheaders import _engine
+
+
+          def fail(message):
+              print(f"::error::{message}")
+              raise SystemExit(1)
+
+          for name, module in (("bioheaders", bioheaders), ("fair_bioheaders_tools", fht)):
+              if pin.inside(module.__file__, workspace):
+                  fail(f"{name} was imported from the checkout ({module.__file__}), not the installed package")
+          engine, toolkit = fht.ABI_VERSION, _engine.REQUIRED_ABI
+          marker = os.environ.get("TOOLKIT_ABI_TRANSITION", "")
+          commit = os.environ["TOOLKIT_COMMIT"]
+          print(f"engine {fht.__version__} ABI {engine} ({fht.__file__})")
+          print(f"toolkit {commit} REQUIRED_ABI {toolkit} ({bioheaders.__file__})")
+          if toolkit == engine:
+              if marker:
+                  fail(
+                      f"the toolkit at TOOLKIT_COMMIT already requires ABI {engine}: "
+                      "clear TOOLKIT_ABI_TRANSITION in engine-python.yml"
+                  )
+              print(pin.check({"version": fht.__version__, "abi": engine}, workspace))
+              transition = "false"
+          elif marker == engine:
+              print(
+                  f"::warning title=Toolkit ABI transition::engine ABI {engine}, toolkit "
+                  f"REQUIRED_ABI {toolkit}: the engine-mode toolkit suite is SKIPPED and the "
+                  "Python-mode suite runs without the engine until TOOLKIT_COMMIT moves "
+                  "(release/ENGINE-RELEASE.md, Changing the ABI)"
+              )
+              transition = "true"
+          else:
+              fail(
+                  f"engine ABI {engine} != toolkit REQUIRED_ABI {toolkit}: move "
+                  "TOOLKIT_COMMIT in engine-python.yml to a Tools-Python main commit whose "
+                  f"REQUIRED_ABI is {engine}"
+                  + (f" (TOOLKIT_ABI_TRANSITION is {marker!r}, not {engine!r})" if marker else "")
+                  + "; for an ABI change see release/ENGINE-RELEASE.md, Changing the ABI"
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"transition={transition}\n")
+          PY
+      - name: ABI transition (engine not tested by the toolkit)
+        if: steps.abi.outputs.transition == 'true'
+        run: |
+          echo "### Toolkit ABI transition: engine-mode suite skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "TOOLKIT_ABI_TRANSITION=$TOOLKIT_ABI_TRANSITION; see release/ENGINE-RELEASE.md, Changing the ABI." >> "$GITHUB_STEP_SUMMARY"
+          # The toolkit refuses this engine, so the Python-mode suite runs without it.
+          poetry run pip uninstall -y fair-bioheaders-tools
       - name: Specification for the comparison tests
+        if: steps.abi.outputs.transition != 'true' || matrix.mode == 'python'
         run: |
           release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
           git clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
           git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
       - name: Toolkit suite (${{ matrix.mode }})
+        if: steps.abi.outputs.transition != 'true' || matrix.mode == 'python'
         env:
           BIOHEADERS_ENGINE: ${{ matrix.mode }}
           BIOHEADERS_ENGINE_TRACE: ${{ runner.temp }}/divergences.jsonl
+          # The engine is installed in both modes: its tests must run, not skip
+          # (except during an ABI transition, when it is uninstalled above).
+          FHR_REQUIRE_ENGINE: ${{ steps.abi.outputs.transition == 'true' && '0' || '1' }}
           FHR_REQUIRE_FAIDX_TOOLS: '1'
           FHR_REQUIRE_SPECIFICATION: '1'
         run: |
           FHR_SPECIFICATION="$RUNNER_TEMP/FAIR-bioHeaders-Specification" poetry run pytest -rs
-          python -c "import bioheaders" 2>/dev/null || true
-          if [ -s "$BIOHEADERS_ENGINE_TRACE" ]; then echo "engine/Python divergences:"; cat "$BIOHEADERS_ENGINE_TRACE"; exit 1; fi
+          # Fails on any divergence; Python-path fallback events are counted only.
+          python scripts/check_engine_trace.py "$BIOHEADERS_ENGINE_TRACE"
+          # Engine mode always records events (fallbacks at least): an absent or
+          # empty trace means BIOHEADERS_ENGINE_TRACE is not wired through.
+          if [ "$BIOHEADERS_ENGINE" = rust ] && ! grep -q . "$BIOHEADERS_ENGINE_TRACE" 2>/dev/null; then
+            echo "::error::engine mode wrote no trace events to $BIOHEADERS_ENGINE_TRACE; check that BIOHEADERS_ENGINE_TRACE reaches the toolkit"
+            exit 1
+          fi
