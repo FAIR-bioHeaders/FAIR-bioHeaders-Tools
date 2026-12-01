@@ -498,6 +498,43 @@ fn strip_file_links_long_names_and_readonly_directories() {
     unsafe { fh_engine_free(e) };
 }
 
+/// "Magic" links such as /proc/self/fd/N and /dev/fd/N for a pipe point at
+/// no real path (`pipe:[NNN]`); they are written through as given, never
+/// resolved (review of #242, round 3).
+#[cfg(target_os = "linux")]
+#[test]
+fn strip_file_writes_through_pipe_fd_links() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::process::{Command, Stdio};
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-strip-pipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("in.fa");
+    std::fs::write(&src, FASTA).unwrap();
+    for prefix in ["/proc/self/fd", "/dev/fd"] {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let link = PathBuf::from(format!("{prefix}/{}", stdin.as_raw_fd()));
+        let (rc, r, msg) = strip_file(e, FH_C_AUTO, &src, &link);
+        assert_eq!(rc, FH_OK, "{prefix}: {msg}");
+        assert_eq!(unsafe { fh_strip_status(r) }, FH_STRIP_STRIPPED);
+        unsafe { fh_strip_free(r) };
+        drop(stdin);
+        let mut out = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        child.wait().unwrap();
+        assert_eq!(out, b">s1\nACGT\n", "{prefix}");
+    }
+    assert_no_temporaries(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    unsafe { fh_engine_free(e) };
+}
+
 // ------------------------------------------------------------ manifest parity
 
 fn sha256_hex(bytes: &[u8]) -> String {

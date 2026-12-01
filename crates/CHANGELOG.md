@@ -59,7 +59,9 @@ are released together from `core-vX.Y.Z` tags; see
   old content, and writing needs write access to the output's directory.
   Written in place, so not all-or-nothing: non-regular outputs (devices; a
   FIFO blocks until it has a reader) and an existing output whose directory
-  is not writable. Then come the
+  is not writable. A non-regular output is opened through the path as
+  given, without resolving links, so `/dev/stdout`, `/dev/fd/N` and
+  `/proc/self/fd/N` work when they point at pipes. Then come the
   `fh_strip` result (`fh_strip_status`, `_payload`, `_count`, `_diag_text`,
   `_diag_int`, `_free`) and the `FH_STRIP_*` constants. A framing rejection
   is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata

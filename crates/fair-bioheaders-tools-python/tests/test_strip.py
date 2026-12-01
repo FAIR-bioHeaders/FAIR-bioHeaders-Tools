@@ -204,6 +204,70 @@ def test_symlink_outputs_are_followed(engine, tmp_path, kind):
     assert (tmp_path / "created.fa").read_bytes() == b">s1\nACGT\n"
 
 
+def test_dev_stdout_to_a_pipe(tmp_path):
+    """/dev/stdout is a magic link to the process's stdout; with a pipe there
+    it must be written through, not resolved to a nonexistent pipe:[N]."""
+    if os.name == "nt":
+        return
+    import subprocess
+    import sys
+
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    code = (
+        "import sys, fair_bioheaders_tools as f\n"
+        "e = f.Engine()\n"
+        f"e.strip({FASTA!r}, output='/dev/stdout')\n"
+        "e.strip(sys.argv[1], output='/dev/stdout')\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(src)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(tmp_path),
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr.decode()
+    assert done.stdout == b">s1\nACGT\n" * 2
+
+
+def test_proc_fd_link_to_a_pipe(engine, tmp_path):
+    if not os.path.isdir("/proc/self/fd"):
+        return  # Linux only
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    for source in (src, FASTA):
+        read_fd, write_fd = os.pipe()
+        received = []
+
+        def drain():
+            with os.fdopen(read_fd, "rb") as stream:
+                received.append(stream.read())
+
+        reader = threading.Thread(target=drain)
+        reader.start()
+        try:
+            assert engine.strip(source, output=f"/proc/self/fd/{write_fd}").stripped
+        finally:
+            os.close(write_fd)
+        reader.join(timeout=30)
+        assert received == [b">s1\nACGT\n"]
+
+
+@pytest.mark.parametrize("kind", ["path", "bytes"])
+def test_multibyte_long_output_names(engine, tmp_path, kind):
+    src = tmp_path / "in.fa"
+    src.write_bytes(FASTA)
+    out = tmp_path / ("\U0001f600" * 63 + ".fa")  # 255 bytes of UTF-8
+    try:
+        out.write_bytes(b"")
+        out.unlink()
+    except OSError:
+        return  # a filesystem that cannot hold the name at all
+    engine.strip(src if kind == "path" else FASTA, output=out)
+    assert out.read_bytes() == b">s1\nACGT\n"
+
+
 @pytest.mark.parametrize("kind", ["path", "bytes"])
 def test_long_output_names(engine, tmp_path, kind):
     src = tmp_path / "in.fa"
