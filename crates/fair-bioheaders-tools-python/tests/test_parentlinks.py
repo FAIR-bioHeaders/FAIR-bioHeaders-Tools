@@ -179,3 +179,144 @@ def test_limits_and_escaping(engine, files):
         assert "\n" not in d.message and "\x1b" not in d.message
         assert "‮" not in d.message
     assert any("evil\\x0a\\x1b[2J\\u202e.fa" in d.message for d in report.diagnostics)
+
+
+def test_buffer_inputs(engine, files, tmp_path):
+    """Any C-contiguous buffer is accepted for the target and the parents
+    (one copy at most); other objects fail cleanly."""
+    import array
+    import mmap
+
+    want = engine.verify_parent_links(files["mixed"], [("g", files["genome"])])
+    path = tmp_path / "genome.fa"
+    path.write_bytes(files["genome"])
+    with open(path, "rb") as stream:
+        mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            n = len(files["genome"])
+            even = n - n % 2
+            shaped = memoryview(files["genome"][:even]).cast("B", (even // 2, 2))
+            for data in (
+                mapped,
+                bytearray(files["genome"]),
+                memoryview(files["genome"]),
+                array.array("B", files["genome"]),
+            ):
+                got = engine.verify_parent_links(
+                    bytearray(files["mixed"]), [("g", data)]
+                )
+                assert got.claims == want.claims, type(data)
+            # A 2-D C-contiguous view is read in C order (here a truncated
+            # copy, which no longer matches: the call still succeeds).
+            engine.verify_parent_links(memoryview(files["mixed"]), [("g", shaped)])
+        finally:
+            mapped.close()
+    with pytest.raises(ValueError, match="C-contiguous"):
+        engine.verify_parent_links(
+            files["mixed"], [("g", memoryview(files["genome"])[::2])]
+        )
+    with pytest.raises(ValueError, match="C-contiguous"):
+        engine.verify_parent_links(memoryview(files["mixed"])[::2])
+    with pytest.raises(TypeError, match="buffer"):
+        engine.verify_parent_links(files["mixed"], [("g", 12)])
+
+
+def _report_summary(report):
+    return {
+        "outcome": report.outcome,
+        "header_type": report.selection.header_type if report.selection else None,
+        "computed": report.checksum.computed if report.checksum else None,
+        "diagnostics": [
+            {
+                "severity": d.severity,
+                "code": d.code,
+                "rule": d.rule,
+                "layer": d.layer,
+                "message": d.message,
+                "line": d.header_line,
+                "offset": d.byte_offset,
+                "len": d.byte_len,
+                "pointer": d.json_pointer,
+            }
+            for d in report.diagnostics
+        ],
+    }
+
+
+def _summary(report):
+    return {
+        "status": report.status,
+        "claims": [
+            {
+                "index": c.index,
+                "header_type": c.header_type,
+                "checksum": c.checksum,
+                "relationship": c.relationship,
+                "verdict": c.verdict,
+                "reason": c.reason,
+                "parents": list(c.parents),
+            }
+            for c in report.claims
+        ],
+        "parents": [
+            {
+                "label": p.label,
+                "disposition": p.disposition,
+                "code": p.code,
+                "message": p.message,
+                "report": _report_summary(p.report),
+            }
+            for p in report.parents
+        ],
+        "target": _report_summary(report.target),
+        "diagnostics": [
+            {
+                "severity": d.severity,
+                "code": d.code,
+                "rule": d.rule,
+                "message": d.message,
+                "pointer": d.json_pointer,
+                "parent": parent,
+            }
+            for d, parent in zip(report.diagnostics, report.diagnostic_parents)
+        ],
+        "notices": list(report.notices),
+    }
+
+
+def test_golden_parity(engine, spec):
+    """Every configuration of the Rust/C parity test (all C3 vectors and the
+    incomplete claim, each parent withheld, both strictness modes, AUTO and
+    FASTA containers) through PyO3, compared on every field with the Rust
+    API summaries the C ABI test pins in the committed golden file."""
+    from conftest import REPO
+
+    golden = json.loads(
+        (
+            REPO / "crates/fair-bioheaders-tools/tests/corpus/c3-parentlink-golden.json"
+        ).read_text()
+    )
+    base = spec / "conformance/fht-v0.7.0"
+    dev = spec / "drafts/fht/upstream/conformance"
+
+    def read(file):
+        tree, rest = file.split("/", 1)
+        return ((base if tree == "published" else dev) / rest).read_bytes()
+
+    assert len(golden["cases"]) == golden["count"] == 44
+    for case in golden["cases"]:
+        report = engine.verify_parent_links(
+            read(case["target"]),
+            [(p["label"], read(p["file"]), case["container"]) for p in case["parents"]],
+            require_all=case["require_all"],
+            target_container=case["container"],
+        )
+        assert _summary(report) == case["expected"], (
+            case["id"],
+            len(case["parents"]),
+            case["require_all"],
+            case["container"],
+        )
+    incomplete = [c for c in golden["cases"] if c["id"] == "incomplete-claim"][0]
+    claim = incomplete["expected"]["claims"][0]
+    assert claim["header_type"] is None and claim["checksum"] is None

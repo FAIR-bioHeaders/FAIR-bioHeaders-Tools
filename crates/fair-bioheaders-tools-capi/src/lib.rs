@@ -1792,7 +1792,8 @@ struct ParentSlot {
 
 /// Parents under construction for one `fh_engine_verify_parent_links`
 /// call (ABI 0.2). Labels are copied; data stays borrowed from the caller
-/// until that call returns.
+/// until that call returns. Like `fh_options`, a set is not thread-safe:
+/// do not add to it from two threads, or while a call reads it.
 pub struct fh_parent_set {
     tag: u64,
     parents: Vec<ParentSlot>,
@@ -2156,7 +2157,8 @@ pub unsafe extern "C" fn fh_parentlinks_status(r: *const fh_parentlinks) -> i32 
     })
 }
 
-/// The target's own read result (borrowed; do not free).
+/// The target's own read result (borrowed: it dies with `r` when
+/// `fh_parentlinks_free` runs; do not free it).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_parentlinks_target(
     r: *const fh_parentlinks,
@@ -2364,8 +2366,9 @@ pub unsafe extern "C" fn fh_parentlinks_parent_unchecked(
     })
 }
 
-/// A parent's own read result (borrowed; do not free). Parent validity is
-/// separate from the C3 status, which never folds it in.
+/// A parent's own read result (borrowed: it dies with `r` when
+/// `fh_parentlinks_free` runs; do not free it). Parent validity is separate
+/// from the C3 status, which never folds it in.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_parentlinks_parent_result(
     r: *const fh_parentlinks,

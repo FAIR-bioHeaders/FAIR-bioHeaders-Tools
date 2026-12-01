@@ -8,10 +8,11 @@
 //! parity with the Rust API on the C-FHT C3 vectors.
 
 use fair_bioheaders_tools::{
-    ClaimVerdict, Engine, NotCheckedReason, ParentDisposition, ParentInput, ParentLinkOptions,
-    ParentLinkReport, ParentLinkStatus,
+    ClaimVerdict, Container, Engine, Layer, NotCheckedReason, ParentDisposition, ParentInput,
+    ParentLinkOptions, ParentLinkReport, Report,
 };
 use fhcore::*;
+use serde_json::{Value as Json, json};
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr;
@@ -572,140 +573,342 @@ fn gzip_parent_is_read() {
 
 // ------------------------------------------------------------ parity
 
-fn assert_same(r: *const fh_parentlinks, report: &ParentLinkReport, what: &str) {
-    let status = match report.status {
-        ParentLinkStatus::Pass => FH_PL_PASS,
-        ParentLinkStatus::Fail => FH_PL_FAIL,
-        ParentLinkStatus::NotRun => FH_PL_NOT_RUN,
-    };
-    assert_eq!(unsafe { fh_parentlinks_status(r) }, status, "{what}");
-    assert_eq!(
-        unsafe { fh_parentlinks_claim_count(r) },
-        report.claims.len(),
-        "{what}"
-    );
-    for (i, claim) in report.claims.iter().enumerate() {
-        let (mut verdict, mut reason, mut index) = (0, 0, 0);
-        unsafe { fh_parentlinks_claim(r, i, &mut verdict, &mut reason, &mut index) };
-        let (want_verdict, want_reason, want_parents) = match &claim.verdict {
-            ClaimVerdict::CheckedPass { parents } => (FH_CLAIM_CHECKED_PASS, -1, parents.clone()),
-            ClaimVerdict::CheckedFail { compared } => (FH_CLAIM_CHECKED_FAIL, -1, compared.clone()),
-            ClaimVerdict::NotChecked { reason } => match reason {
-                NotCheckedReason::NoSuppliedParentOfType { .. } => (
-                    FH_CLAIM_NOT_CHECKED,
-                    FH_NC_NO_SUPPLIED_PARENT_OF_TYPE,
-                    vec![],
-                ),
-                NotCheckedReason::NoReadableParentOfType { unreadable, .. } => (
-                    FH_CLAIM_NOT_CHECKED,
-                    FH_NC_NO_READABLE_PARENT_OF_TYPE,
-                    unreadable.clone(),
-                ),
-                NotCheckedReason::IncompleteClaim => {
-                    (FH_CLAIM_NOT_CHECKED, FH_NC_INCOMPLETE_CLAIM, vec![])
-                }
-            },
-        };
-        assert_eq!(
-            (verdict, reason, index),
-            (want_verdict, want_reason, claim.index),
-            "{what}"
-        );
-        let mut n = 0;
-        unsafe { fh_parentlinks_claim_parent_count(r, i, &mut n) };
-        let got: Vec<usize> = (0..n)
-            .map(|j| {
-                let mut x = 0;
-                unsafe { fh_parentlinks_claim_parent_at(r, i, j, &mut x) };
-                x
+/// Every field a parent-link result exposes, in one canonical JSON shape
+/// shared by the Rust API, the C ABI and (through the committed golden file)
+/// PyO3. Empty claim text is `null` everywhere (the C ABI's FH_E_RANGE).
+fn report_summary(report: &Report) -> Json {
+    json!({
+        "outcome": report.outcome.as_str(),
+        "header_type": report.selection.as_ref().map(|s| s.header_type.clone()),
+        "computed": report.checksum.as_ref().and_then(|c| c.computed.clone()),
+        "diagnostics": report.diagnostics.iter().map(|d| json!({
+            "severity": d.severity.as_str(),
+            "code": d.code,
+            "rule": d.rule,
+            "layer": d.layer.as_str(),
+            "message": d.message,
+            "line": d.location.header_line,
+            "offset": d.location.byte_offset,
+            "len": d.location.byte_len,
+            "pointer": d.location.json_pointer,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn rust_summary(report: &ParentLinkReport) -> Json {
+    let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+    json!({
+        "status": report.status.as_str(),
+        "claims": report.claims.iter().map(|c| {
+            let (verdict, reason, parents): (&str, Option<&str>, Vec<usize>) = match &c.verdict {
+                ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents.clone()),
+                ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared.clone()),
+                ClaimVerdict::NotChecked { reason } => match reason {
+                    NotCheckedReason::NoSuppliedParentOfType { .. } =>
+                        ("not-checked", Some("no-supplied-parent-of-type"), vec![]),
+                    NotCheckedReason::NoReadableParentOfType { unreadable, .. } =>
+                        ("not-checked", Some("no-readable-parent-of-type"), unreadable.clone()),
+                    NotCheckedReason::IncompleteClaim =>
+                        ("not-checked", Some("incomplete-claim"), vec![]),
+                },
+            };
+            json!({
+                "index": c.index,
+                "header_type": text(&c.header_type),
+                "checksum": text(&c.checksum),
+                "relationship": c.relationship,
+                "verdict": verdict,
+                "reason": reason,
+                "parents": parents,
             })
-            .collect();
-        assert_eq!(got, want_parents, "{what}");
-        let (mut p, mut len) = (ptr::null(), 0);
-        unsafe { fh_parentlinks_claim_text(r, i, FH_CLAIM_CHECKSUM, &mut p, &mut len) };
-        assert_eq!(bytes_of(p, len), claim.checksum.as_bytes(), "{what}");
-    }
-    assert_eq!(
-        unsafe { fh_parentlinks_parent_count(r) },
-        report.parents.len()
-    );
-    for (j, row) in report.parents.iter().enumerate() {
-        let mut d = 0;
-        unsafe { fh_parentlinks_parent(r, j, &mut d) };
-        let want = match row.disposition {
-            ParentDisposition::RecordedMatch => FH_PARENT_RECORDED_MATCH,
-            ParentDisposition::NotRecorded => FH_PARENT_NOT_RECORDED,
-            ParentDisposition::Unchecked { .. } => FH_PARENT_UNCHECKED,
-            ParentDisposition::ComparedNoMatch => FH_PARENT_COMPARED_NO_MATCH,
-        };
-        assert_eq!(d, want, "{what} parent {j}");
-        let (mut p, mut len) = (ptr::null(), 0);
-        unsafe { fh_parentlinks_parent_label(r, j, &mut p, &mut len) };
-        assert_eq!(bytes_of(p, len), row.label.as_bytes());
-    }
-    assert_eq!(
-        unsafe { fh_parentlinks_diagnostic_count(r) },
-        report.diagnostics.len(),
-        "{what}"
-    );
-    for (i, (diag, parent)) in report
-        .diagnostics
-        .iter()
-        .zip(&report.diagnostic_parents)
-        .enumerate()
-    {
-        let (mut p, mut len) = (ptr::null(), 0);
-        unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_CODE, &mut p, &mut len) };
-        assert_eq!(bytes_of(p, len), diag.code.as_bytes(), "{what}");
-        unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_MESSAGE, &mut p, &mut len) };
-        assert_eq!(bytes_of(p, len), diag.message.as_bytes(), "{what}");
-        let mut v = 0i64;
-        unsafe { fh_parentlinks_diag_int(r, i, FH_DIAG_PARENT_INDEX, &mut v) };
-        assert_eq!(v, parent.map_or(-1, |x| x as i64), "{what}");
+        }).collect::<Vec<_>>(),
+        "parents": report.parents.iter().map(|p| {
+            let (code, message) = match &p.disposition {
+                ParentDisposition::Unchecked { code, message } => (Some(code.clone()), Some(message.clone())),
+                _ => (None, None),
+            };
+            json!({
+                "label": p.label,
+                "disposition": p.disposition.as_str(),
+                "code": code,
+                "message": message,
+                "report": report_summary(&p.report),
+            })
+        }).collect::<Vec<_>>(),
+        "target": report_summary(&report.target_report),
+        "diagnostics": report.diagnostics.iter().zip(&report.diagnostic_parents).map(|(d, parent)| json!({
+            "severity": d.severity.as_str(),
+            "code": d.code,
+            "rule": d.rule,
+            "message": d.message,
+            "pointer": d.location.json_pointer,
+            "parent": parent,
+        })).collect::<Vec<_>>(),
+        "notices": report.notices,
+    })
+}
+
+fn text_out(f: impl Fn(*mut *const u8, *mut usize) -> fh_rc) -> Option<String> {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    match f(&mut p, &mut n) {
+        FH_OK => Some(String::from_utf8(bytes_of(p, n)).unwrap()),
+        FH_E_RANGE => None,
+        rc => panic!("accessor rc {rc}"),
     }
 }
 
-/// Every C-FHT C3 vector, with its pinned parents and with each parent
-/// withheld, through the C ABI and the Rust API, in both strictness modes.
+fn opt_int(v: i64) -> Json {
+    if v < 0 { Json::Null } else { json!(v) }
+}
+
+fn c_report_summary(r: *const fh_result) -> Json {
+    let outcome = ["valid", "invalid", "unsupported", "limit"]
+        [usize::try_from(unsafe { fh_result_outcome(r) }).unwrap()];
+    let diagnostics: Vec<Json> = (0..unsafe { fh_result_diagnostic_count(r) })
+        .map(|i| {
+            let int = |field| {
+                let mut v = 0i64;
+                assert_eq!(unsafe { fh_diag_int(r, i, field, &mut v) }, FH_OK);
+                v
+            };
+            assert_eq!(int(FH_DIAG_PARENT_INDEX), -1, "ordinary results name no parent");
+            json!({
+                "severity": if int(FH_DIAG_SEVERITY) == 0 { "error" } else { "warning" },
+                "code": text_out(|p, n| unsafe { fh_diag_text(r, i, FH_DIAG_CODE, p, n) }),
+                "rule": text_out(|p, n| unsafe { fh_diag_text(r, i, FH_DIAG_RULE, p, n) }),
+                "layer": Layer::ALL[int(FH_DIAG_LAYER) as usize].as_str(),
+                "message": text_out(|p, n| unsafe { fh_diag_text(r, i, FH_DIAG_MESSAGE, p, n) }),
+                "line": opt_int(int(FH_DIAG_LINE)),
+                "offset": opt_int(int(FH_DIAG_BYTE_OFFSET)),
+                "len": opt_int(int(FH_DIAG_BYTE_LEN)),
+                "pointer": text_out(|p, n| unsafe { fh_diag_text(r, i, FH_DIAG_JSON_POINTER, p, n) }),
+            })
+        })
+        .collect();
+    json!({
+        "outcome": outcome,
+        "header_type": text_out(|p, n| unsafe { fh_result_selection(r, FH_SEL_HEADER_TYPE, p, n) }),
+        "computed": text_out(|p, n| unsafe { fh_result_checksum(r, FH_CK_COMPUTED, p, n) }),
+        "diagnostics": diagnostics,
+    })
+}
+
+fn c_summary(r: *const fh_parentlinks) -> Json {
+    let status =
+        ["pass", "fail", "not-run"][usize::try_from(unsafe { fh_parentlinks_status(r) }).unwrap()];
+    let claims: Vec<Json> = (0..unsafe { fh_parentlinks_claim_count(r) })
+        .map(|i| {
+            let (mut verdict, mut reason, mut index) = (0, 0, 0);
+            assert_eq!(unsafe { fh_parentlinks_claim(r, i, &mut verdict, &mut reason, &mut index) }, FH_OK);
+            let mut n = 0;
+            unsafe { fh_parentlinks_claim_parent_count(r, i, &mut n) };
+            let parents: Vec<usize> = (0..n)
+                .map(|j| {
+                    let mut x = 0;
+                    unsafe { fh_parentlinks_claim_parent_at(r, i, j, &mut x) };
+                    x
+                })
+                .collect();
+            json!({
+                "index": index,
+                "header_type": text_out(|p, n| unsafe { fh_parentlinks_claim_text(r, i, FH_CLAIM_HEADER_TYPE, p, n) }),
+                "checksum": text_out(|p, n| unsafe { fh_parentlinks_claim_text(r, i, FH_CLAIM_CHECKSUM, p, n) }),
+                "relationship": text_out(|p, n| unsafe { fh_parentlinks_claim_text(r, i, FH_CLAIM_RELATIONSHIP, p, n) }),
+                "verdict": (["checked-pass", "checked-fail", "not-checked"][verdict as usize]),
+                "reason": match reason {
+                    -1 => Json::Null,
+                    0 => json!("no-supplied-parent-of-type"),
+                    1 => json!("no-readable-parent-of-type"),
+                    2 => json!("incomplete-claim"),
+                    other => panic!("reason {other}"),
+                },
+                "parents": parents,
+            })
+        })
+        .collect();
+    let parents: Vec<Json> = (0..unsafe { fh_parentlinks_parent_count(r) })
+        .map(|j| {
+            let mut d = 0;
+            unsafe { fh_parentlinks_parent(r, j, &mut d) };
+            let mut res: *const fh_result = ptr::null();
+            assert_eq!(unsafe { fh_parentlinks_parent_result(r, j, &mut res) }, FH_OK);
+            json!({
+                "label": text_out(|p, n| unsafe { fh_parentlinks_parent_label(r, j, p, n) }),
+                "disposition": (["recorded-match", "not-recorded", "unchecked", "compared-no-match"][d as usize]),
+                "code": text_out(|p, n| unsafe { fh_parentlinks_parent_unchecked(r, j, FH_PARENT_CODE, p, n) }),
+                "message": text_out(|p, n| unsafe { fh_parentlinks_parent_unchecked(r, j, FH_PARENT_MESSAGE, p, n) }),
+                "report": c_report_summary(res),
+            })
+        })
+        .collect();
+    let mut target: *const fh_result = ptr::null();
+    assert_eq!(unsafe { fh_parentlinks_target(r, &mut target) }, FH_OK);
+    let diagnostics: Vec<Json> = (0..unsafe { fh_parentlinks_diagnostic_count(r) })
+        .map(|i| {
+            let int = |field| {
+                let mut v = 0i64;
+                assert_eq!(unsafe { fh_parentlinks_diag_int(r, i, field, &mut v) }, FH_OK);
+                v
+            };
+            json!({
+                "severity": if int(FH_DIAG_SEVERITY) == 0 { "error" } else { "warning" },
+                "code": text_out(|p, n| unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_CODE, p, n) }),
+                "rule": text_out(|p, n| unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_RULE, p, n) }),
+                "message": text_out(|p, n| unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_MESSAGE, p, n) }),
+                "pointer": text_out(|p, n| unsafe { fh_parentlinks_diag_text(r, i, FH_DIAG_JSON_POINTER, p, n) }),
+                "parent": opt_int(int(FH_DIAG_PARENT_INDEX)),
+            })
+        })
+        .collect();
+    let notices: Vec<Json> = (0..unsafe { fh_parentlinks_notice_count(r) })
+        .map(|i| {
+            json!(text_out(|p, n| unsafe {
+                fh_parentlinks_notice_at(r, i, p, n)
+            }))
+        })
+        .collect();
+    json!({
+        "status": status,
+        "claims": claims,
+        "parents": parents,
+        "target": c_report_summary(target),
+        "diagnostics": diagnostics,
+        "notices": notices,
+    })
+}
+
+/// The derived JSON view agrees with the typed accessors on every field it
+/// carries.
+fn assert_json_view(r: *const fh_parentlinks, summary: &Json, what: &str) {
+    let view: Json =
+        serde_json::from_str(&text_out(|p, n| unsafe { fh_parentlinks_json(r, p, n) }).unwrap())
+            .unwrap();
+    assert_eq!(view["status"], summary["status"], "{what}");
+    assert_eq!(view["notices"], summary["notices"], "{what}");
+    assert_eq!(
+        view["target_outcome"], summary["target"]["outcome"],
+        "{what}"
+    );
+    for (got, want) in view["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(summary["claims"].as_array().unwrap())
+    {
+        for key in ["index", "relationship", "verdict", "reason", "parents"] {
+            assert_eq!(got[key], want[key], "{what} claim {key}");
+        }
+    }
+    for (got, want) in view["parents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(summary["parents"].as_array().unwrap())
+    {
+        for key in ["label", "disposition", "code", "message"] {
+            assert_eq!(got[key], want[key], "{what} parent {key}");
+        }
+        assert_eq!(got["outcome"], want["report"]["outcome"], "{what}");
+    }
+    for (got, want) in view["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(summary["diagnostics"].as_array().unwrap())
+    {
+        for key in ["severity", "code", "rule", "message", "parent"] {
+            assert_eq!(got[key], want[key], "{what} diagnostic {key}");
+        }
+    }
+    assert_eq!(
+        view["claims"].as_array().unwrap().len(),
+        summary["claims"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        view["parents"].as_array().unwrap().len(),
+        summary["parents"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        view["diagnostics"].as_array().unwrap().len(),
+        summary["diagnostics"].as_array().unwrap().len()
+    );
+}
+
+const GOLDEN: &str = "../fair-bioheaders-tools/tests/corpus/c3-parentlink-golden.json";
+
+/// Every C-FHT C3 vector, plus the incomplete-claim vector, with all its
+/// pinned parents and with each parent withheld, in both strictness modes
+/// and with AUTO and explicit FASTA containers, through the C ABI and the
+/// Rust API, compared on every exposed field. The Rust summaries are pinned
+/// in a committed golden file, which the PyO3 suite replays
+/// (`test_parentlinks.py::test_golden_parity`); `FH_UPDATE_GOLDEN=1`
+/// rewrites it.
 #[test]
 fn parity_with_the_rust_api_on_c3_vectors() {
     let Some(root) = spec() else { return };
     let base = root.join("conformance/fht-v0.7.0");
     let dev = root.join("drafts/fht/upstream/conformance");
-    let manifest: serde_json::Value =
+    let manifest: Json =
         serde_json::from_slice(&std::fs::read(base.join("manifest.json")).unwrap()).unwrap();
     let vectors = manifest["vectors"].as_array().unwrap();
     let source_map: std::collections::BTreeMap<&str, &str> = vectors
         .iter()
         .filter_map(|v| Some((v["sourceFile"].as_str()?, v["file"].as_str()?)))
         .collect();
+    let resolve = |rel: &str| -> String {
+        if let Some(f) = source_map.get(rel).filter(|f| base.join(f).exists()) {
+            format!("published/{f}")
+        } else if base.join(rel).exists() {
+            format!("published/{rel}")
+        } else {
+            format!("dev/{rel}")
+        }
+    };
+    let read = |file: &str| -> Vec<u8> {
+        match file.split_once('/').unwrap() {
+            ("published", rest) => std::fs::read(base.join(rest)).unwrap(),
+            (_, rest) => std::fs::read(dev.join(rest)).unwrap(),
+        }
+    };
+    // (id, target file, [(label, parent file)])
+    type Case = (String, String, Vec<(String, String)>);
+    let mut cases: Vec<Case> = Vec::new();
+    for vector in vectors.iter().filter(|v| v["rule"] == "C3") {
+        let parents: Vec<(String, String)> = vector["parentLink"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let rel = p["file"].as_str().unwrap();
+                (rel.to_owned(), resolve(rel))
+            })
+            .collect();
+        cases.push((
+            vector["id"].as_str().unwrap().to_owned(),
+            format!("published/{}", vector["file"].as_str().unwrap()),
+            parents,
+        ));
+    }
+    // An incomplete claim (no checksum): empty claim text is absent.
+    cases.push((
+        "incomplete-claim".into(),
+        "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta".into(),
+        vec![(
+            "parents/parent-genome.fhr.fasta".into(),
+            "dev/parents/parent-genome.fhr.fasta".into(),
+        )],
+    ));
     let safe = Engine::new().unwrap();
     let e = engine_with(ptr::null());
-    let mut ran = 0;
-    for vector in vectors.iter().filter(|v| v["rule"] == "C3") {
-        let target = std::fs::read(base.join(vector["file"].as_str().unwrap())).unwrap();
-        let mut owned = Vec::new();
-        for spec in vector["parentLink"].as_array().unwrap() {
-            let rel = spec["file"].as_str().unwrap();
-            let path = source_map
-                .get(rel)
-                .map(|f| base.join(f))
-                .filter(|p| p.exists())
-                .unwrap_or_else(|| {
-                    let direct = base.join(rel);
-                    if direct.exists() {
-                        direct
-                    } else {
-                        dev.join(rel)
-                    }
-                });
-            owned.push((rel.to_owned(), std::fs::read(path).unwrap()));
-        }
-        let mut sets: Vec<Vec<&(String, Vec<u8>)>> = vec![owned.iter().collect()];
-        for skip in 0..owned.len() {
+    let mut golden: Vec<Json> = Vec::new();
+    let mut expected = 0usize;
+    for (id, target_file, all) in &cases {
+        let target = read(target_file);
+        expected += (1 + all.len()) * 2 * 2;
+        let mut sets: Vec<Vec<&(String, String)>> = vec![all.iter().collect()];
+        for skip in 0..all.len() {
             sets.push(
-                owned
-                    .iter()
+                all.iter()
                     .enumerate()
                     .filter(|(k, _)| *k != skip)
                     .map(|(_, p)| p)
@@ -713,35 +916,122 @@ fn parity_with_the_rust_api_on_c3_vectors() {
             );
         }
         for parents in &sets {
+            let bytes: Vec<Vec<u8>> = parents.iter().map(|(_, f)| read(f)).collect();
             for flags in [0u32, FH_PL_REQUIRE_ALL] {
-                let inputs: Vec<ParentInput<'_>> = parents
-                    .iter()
-                    .map(|(l, b)| ParentInput::new(l, b))
-                    .collect();
-                let report = safe
-                    .verify_parent_links(
-                        &target,
-                        &inputs,
-                        &ParentLinkOptions {
-                            require_all: flags != 0,
-                            ..ParentLinkOptions::default()
-                        },
-                    )
-                    .unwrap();
-                let s = new_set();
-                for (label, bytes) in parents {
-                    add(s, label.as_bytes(), FH_C_AUTO, bytes);
+                for (c, container) in [(FH_C_AUTO, Container::Auto), (FH_C_FASTA, Container::Fasta)]
+                {
+                    let inputs: Vec<ParentInput<'_>> = parents
+                        .iter()
+                        .zip(&bytes)
+                        .map(|((label, _), b)| ParentInput {
+                            label,
+                            container,
+                            bytes: b,
+                        })
+                        .collect();
+                    let report = safe
+                        .verify_parent_links(
+                            &target,
+                            &inputs,
+                            &ParentLinkOptions {
+                                require_all: flags != 0,
+                                target_container: container,
+                            },
+                        )
+                        .unwrap();
+                    let s = new_set();
+                    for ((label, _), b) in parents.iter().zip(&bytes) {
+                        add(s, label.as_bytes(), c, b);
+                    }
+                    let mut r = ptr::null_mut();
+                    let mut err = ptr::null_mut();
+                    let rc = unsafe {
+                        fh_engine_verify_parent_links(
+                            e,
+                            c,
+                            target.as_ptr(),
+                            target.len(),
+                            s,
+                            flags,
+                            &mut r,
+                            &mut err,
+                        )
+                    };
+                    assert_eq!(rc, FH_OK, "{}", error_text(err));
+                    let want = rust_summary(&report);
+                    let what =
+                        format!("{id} parents={} flags={flags} container={c}", parents.len());
+                    assert_eq!(c_summary(r), want, "{what}");
+                    assert_json_view(r, &want, &what);
+                    golden.push(json!({
+                        "id": id,
+                        "target": target_file,
+                        "parents": parents.iter().map(|(l, f)| json!({"label": l, "file": f})).collect::<Vec<_>>(),
+                        "require_all": flags != 0,
+                        "container": container.as_str(),
+                        "expected": want,
+                    }));
+                    unsafe { fh_parentlinks_free(r) };
+                    unsafe { fh_parent_set_free(s) };
                 }
-                let (rc, r, msg) = verify(e, &target, s, flags);
-                assert_eq!(rc, FH_OK, "{msg}");
-                assert_same(r, &report, vector["id"].as_str().unwrap());
-                unsafe { fh_parentlinks_free(r) };
-                unsafe { fh_parent_set_free(s) };
-                ran += 1;
             }
         }
     }
     unsafe { fh_engine_free(e) };
-    assert!(ran >= 8, "only {ran} C3 configurations");
-    eprintln!("parent-link ABI parity: {ran} configurations");
+    assert_eq!(golden.len(), expected, "every configuration ran");
+    assert_eq!(
+        expected, 44,
+        "4 C3 vectors and the incomplete claim, 2x2 modes each"
+    );
+    let document = json!({
+        "comment": "Rust API parent-link summaries for the C-FHT C3 vectors (spec 34bbe21a); regenerate with FH_UPDATE_GOLDEN=1 cargo test -p fair-bioheaders-tools-capi --test parentlink_abi",
+        "count": expected,
+        "cases": golden,
+    });
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
+    let text = serde_json::to_string_pretty(&document).unwrap() + "\n";
+    if std::env::var("FH_UPDATE_GOLDEN").as_deref() == Ok("1") {
+        std::fs::write(&path, &text).unwrap();
+    }
+    // A Windows checkout may turn LF into CRLF.
+    let committed = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        committed == text,
+        "{} is stale: regenerate with FH_UPDATE_GOLDEN=1",
+        path.display()
+    );
+    eprintln!("parent-link ABI parity: {expected} configurations");
+}
+
+/// FH_DIAG_PARENT_INDEX on an ordinary (non-parent-link) result is -1.
+#[test]
+fn parent_index_is_absent_on_ordinary_results() {
+    let e = engine_with(ptr::null());
+    let mut r = ptr::null_mut();
+    let data = b"a: [";
+    assert_eq!(
+        unsafe {
+            fh_verify_bytes(
+                e,
+                FH_OP_VALIDATE,
+                FH_C_METADATA_YAML,
+                data.as_ptr(),
+                data.len(),
+                &mut r,
+                ptr::null_mut(),
+            )
+        },
+        FH_OK
+    );
+    assert!(unsafe { fh_result_diagnostic_count(r) } > 0);
+    let mut v = 0i64;
+    assert_eq!(
+        unsafe { fh_diag_int(r, 0, FH_DIAG_PARENT_INDEX, &mut v) },
+        FH_OK
+    );
+    assert_eq!(v, -1);
+    unsafe { fh_result_free(r) };
+    unsafe { fh_engine_free(e) };
 }

@@ -80,8 +80,14 @@ are released together from `core-vX.Y.Z` tags; see
   `fh_parentlinks`.
 - **Python: `Engine.verify_parent_links(target, parents, *, require_all,
   target_container)`** returns a `ParentLinkReport` (`ParentClaim`,
-  `ParentRow`). `bytes` data is borrowed without a copy, and the call runs
-  detached.
+  `ParentRow`). This deviates in shape from the ratification's sketch, which
+  had a plain dict with `parents[j]["report"]`. The fields are the same but
+  arrive as frozen dataclasses and tuples, with index tuples in
+  `ParentClaim.parents`. `bytes` data is used without a copy. Any other
+  C-contiguous buffer (bytearray, memoryview of any shape, mmap,
+  array.array) is copied once; a non-contiguous buffer raises `ValueError`.
+  The call runs detached. An incomplete claim's missing `header_type` or
+  `checksum` is `None`, matching the C ABI's `FH_E_RANGE`.
 - **Python: `Engine.strip(source, *, container="auto", output=None)`**
   returns a `StripResult`. Output paths are all-or-nothing for every source
   kind. Paths stream in Rust without the GIL. File objects stream through

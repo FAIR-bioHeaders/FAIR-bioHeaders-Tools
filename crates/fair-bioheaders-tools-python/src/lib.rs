@@ -303,8 +303,11 @@ fn parentlinks_to_py<'py>(
     for claim in &report.claims {
         let item = PyDict::new(py);
         item.set_item("index", claim.index)?;
-        item.set_item("header_type", &claim.header_type)?;
-        item.set_item("checksum", &claim.checksum)?;
+        // Empty claim text (an incomplete claim) is None, as the C ABI
+        // reports it absent (FH_E_RANGE).
+        let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+        item.set_item("header_type", text(&claim.header_type))?;
+        item.set_item("checksum", text(&claim.checksum))?;
         item.set_item("relationship", claim.relationship.as_deref())?;
         let (verdict, reason, parents): (&str, Option<&str>, &[usize]) = match &claim.verdict {
             ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
@@ -604,8 +607,9 @@ impl NativeEngine {
     }
 
     /// Verify `derivedFrom` parent links (C3). `parents` holds
-    /// `(label, data, container)` tuples; `bytes` data is borrowed without a
-    /// copy, other buffers are copied once. Engine work runs detached.
+    /// `(label, data, container)` tuples. `bytes` data is borrowed without a
+    /// copy (the Python shim turns every other buffer into `bytes` with one
+    /// copy first). Engine work runs detached.
     #[pyo3(signature = (target, parents, require_all = false, target_container = "auto"))]
     fn verify_parent_links<'py>(
         &self,

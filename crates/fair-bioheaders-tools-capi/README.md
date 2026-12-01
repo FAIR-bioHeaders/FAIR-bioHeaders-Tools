@@ -18,9 +18,13 @@ and the data is **borrowed** until `fh_engine_verify_parent_links` returns.
 Verdicts identify parents by their 0-based index in call order, so a wrapper
 maps them back to its own path or object; labels need not be unique. The
 result owns copies of everything it exposes, including the target's and each
-parent's `fh_result` (borrowed from it, released with `fh_parentlinks_free`;
+parent's `fh_result` (borrowed from it: they die with it when
+`fh_parentlinks_free` runs, so copy out anything needed later;
 `fh_result_free` on them is a no-op), so the set and the input buffers may be
-released as soon as the call returns. More parents than
+released as soon as the call returns. Like `fh_options`, an `fh_parent_set`
+is not thread-safe: build it on one thread. Empty claim text (an incomplete
+claim's missing `headerType` or `checksum`) is absent (`FH_E_RANGE`), as it
+is `None` in Python. More parents than
 `FH_LIMIT_PARENT_LINK_PARENTS` or a label longer than
 `FH_LIMIT_PARENT_LINK_LABEL_BYTES` (4096 each, raisable with
 `fh_options_raise_limit`) is `FH_E_INVALID_ARGUMENT`. Labels are escaped in

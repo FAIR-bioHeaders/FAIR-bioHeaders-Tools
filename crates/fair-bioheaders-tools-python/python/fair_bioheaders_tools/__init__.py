@@ -220,11 +220,13 @@ class ParentClaim:
     """One ``derivedFrom`` claim. ``parents`` are 0-based indices into the
     ``parents`` sequence passed in: the matching parents (``checked-pass``),
     the compared ones (``checked-fail``) or the unreadable ones
-    (``not-checked`` with ``reason == "no-readable-parent-of-type"``)."""
+    (``not-checked`` with ``reason == "no-readable-parent-of-type"``).
+    ``header_type`` and ``checksum`` are ``None`` for an incomplete claim
+    (``reason == "incomplete-claim"``), as the C ABI reports them absent."""
 
     index: int
-    header_type: str
-    checksum: str
+    header_type: Optional[str]
+    checksum: Optional[str]
     relationship: Optional[str]
     verdict: str
     reason: Optional[str]
@@ -315,6 +317,24 @@ class Stream:
     def __exit__(self, *exc):
         self.close()
         return False
+
+
+def _buffer(data, what: str) -> bytes:
+    """``data`` as ``bytes``: itself when it is ``bytes``, else one copy of a
+    C-contiguous buffer (bytearray, memoryview of any shape, mmap,
+    array.array, ...)."""
+    if isinstance(data, bytes):
+        return data
+    try:
+        view = memoryview(data)
+    except TypeError:
+        raise TypeError(
+            f"{what} must be bytes or another buffer, not {type(data).__name__}"
+        ) from None
+    with view:
+        if not view.c_contiguous:
+            raise ValueError(f"{what} must be a C-contiguous buffer")
+        return view.tobytes()
 
 
 def _replace(path: str, payload: bytes) -> None:
@@ -507,14 +527,22 @@ class Engine:
         """Check ``target``'s ``derivedFrom`` claims against candidate parent
         files (rule C3) by recomputing each parent's checksum from its bytes.
 
-        ``target`` and each parent's data are bytes-like. ``parents`` holds
-        ``(label, data)`` or ``(label, data, container)`` tuples; the label is
-        display text (at most 4096 UTF-8 bytes by default; labels need not be
-        unique) and the parent's identity in every verdict is its index.
-        ``require_all=True`` turns unchecked claims into a failure. More than
-        4096 parents, or a longer label, raises :class:`ValueError`
+        ``target`` and each parent's data are buffers: ``bytes`` (used without
+        a copy) or any other C-contiguous buffer (``bytearray``,
+        ``memoryview``, ``mmap.mmap``, ``array.array``, ...), copied once into
+        ``bytes``. A non-contiguous buffer raises :class:`ValueError`, and an
+        object that is not a buffer raises :class:`TypeError`. ``parents``
+        holds ``(label, data)`` or ``(label, data, container)`` tuples; the
+        label is display text (at most 4096 UTF-8 bytes by default; labels
+        need not be unique) and the parent's identity in every verdict is its
+        index. ``require_all=True`` turns unchecked claims into a failure.
+        More than 4096 parents, or a longer label, raises :class:`ValueError`
         (``raise_limits`` ``parent_link_parents`` and
         ``parent_link_label_bytes`` lift them).
+
+        Returns a :class:`ParentLinkReport` of dataclasses and tuples (the
+        ratification sketched plain dicts; the dataclasses carry the same
+        fields).
         """
         normalized = []
         for item in parents:
@@ -522,13 +550,10 @@ class Engine:
                 raise TypeError(
                     "each parent is a (label, data) or (label, data, container) tuple"
                 )
-            label, data = item[0], item[1]
+            label = item[0]
             container = item[2] if len(item) == 3 else "auto"
-            if not isinstance(data, (bytes, bytearray, memoryview)):
-                raise TypeError("parent data must be bytes-like")
-            normalized.append((label, data, container))
-        if not isinstance(target, (bytes, bytearray, memoryview)):
-            raise TypeError("target must be bytes-like")
+            normalized.append((label, _buffer(item[1], "parent data"), container))
+        target = _buffer(target, "target")
         return ParentLinkReport._from_native(
             self._native.verify_parent_links(
                 target, normalized, require_all, target_container

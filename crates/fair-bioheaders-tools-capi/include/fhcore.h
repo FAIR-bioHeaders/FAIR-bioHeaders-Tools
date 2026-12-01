@@ -292,7 +292,8 @@ typedef struct fh_options fh_options;
 /*
  Parents under construction for one `fh_engine_verify_parent_links`
  call (ABI 0.2). Labels are copied; data stays borrowed from the caller
- until that call returns.
+ until that call returns. Like `fh_options`, a set is not thread-safe:
+ do not add to it from two threads, or while a call reads it.
  */
 typedef struct fh_parent_set fh_parent_set;
 
@@ -713,7 +714,8 @@ fh_rc fh_engine_verify_parent_links(const fh_engine *e,
 int32_t fh_parentlinks_status(const fh_parentlinks *r);
 
 /*
- The target's own read result (borrowed; do not free).
+ The target's own read result (borrowed: it dies with `r` when
+ `fh_parentlinks_free` runs; do not free it).
  */
 fh_rc fh_parentlinks_target(const fh_parentlinks *r, const fh_result **target);
 
@@ -779,8 +781,9 @@ fh_rc fh_parentlinks_parent_unchecked(const fh_parentlinks *r,
                                       size_t *n);
 
 /*
- A parent's own read result (borrowed; do not free). Parent validity is
- separate from the C3 status, which never folds it in.
+ A parent's own read result (borrowed: it dies with `r` when
+ `fh_parentlinks_free` runs; do not free it). Parent validity is separate
+ from the C3 status, which never folds it in.
  */
 fh_rc fh_parentlinks_parent_result(const fh_parentlinks *r, size_t j, const fh_result **res);
 
