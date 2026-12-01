@@ -38,8 +38,8 @@ crates without a licence file get their texts from
   reference says `not matched` (exit 3). A digest match still passes, as
   before.
 - **Parent-link API reshaped to the ratified form** (#214 comment
-  7263775462). This breaks Rust API callers; the API isn't in the C ABI or
-  PyO3 yet. Verdicts name parents by 0-based call-order index.
+  7263775462). This breaks Rust API callers (the C ABI and PyO3 exports are
+  described below). Verdicts name parents by 0-based call-order index.
   `ParentLinkReport.parents` is now `Vec<ParentRow>` (label, disposition and
   the parent's own `Verify` report). `diagnostic_parents` maps each diagnostic
   to its parent. `ParentInput` and `ParentLinkOptions` take containers.
@@ -106,13 +106,17 @@ crates without a licence file get their texts from
   Python, holding the GIL. `ABI_VERSION` is `"0.2"`.
 - **Engine: `Engine::strip_path(container, input, output)`**, the
   all-or-nothing path-to-path strip that both bindings use.
-- **Upgrading: the toolkit pin moves together with the engine.** Development ABIs match exactly
-  (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
+- **Upgrading: the toolkit pin moves together with the engine.**
+  Development ABIs match exactly (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
   (Tools-Python `bioheaders/_engine.py`) refuses an ABI 0.2 engine in
   `BIOHEADERS_ENGINE=rust` mode. Upgrade the engine wheel and move the
   toolkit's pin in the same step. The `engine-python.yml` step that rewrites
   the in-repo toolkit copy's pin for CI runs is interim: it goes away once
   Tools-Python moves its own pin to 0.2.
+- **Release tooling.** `engine_release.py` gains a `notices` mode (supplement
+  coverage check, also run by the `notices` CI job with `--previous`) and
+  `check-dist --recovery`, which `release.yml`'s recovery path uses so an
+  older release's assets can still be re-uploaded (Tools#235, #237).
 
 ## 0.1.0
 
