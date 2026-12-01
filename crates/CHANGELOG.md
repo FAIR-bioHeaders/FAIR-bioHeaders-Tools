@@ -13,7 +13,10 @@ are released together from `core-vX.Y.Z` tags; see
   after Tools-Python#20) instead of the pre-relocation copy in this
   repository, and check its trace with Tools-Python's
   `scripts/check_engine_trace.py`. The interim step that rewrote the
-  in-repo copy's `REQUIRED_ABI` for CI runs is removed.
+  in-repo copy's `REQUIRED_ABI` for CI runs is removed. An ABI change now
+  follows the three-PR sequence in release/ENGINE-RELEASE.md ("Changing the
+  ABI"), with an explicit `TOOLKIT_ABI_TRANSITION` marker that
+  `engine_release.py preflight` refuses at release.
 
 ## 0.2.0
 

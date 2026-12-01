@@ -8,7 +8,9 @@ Commands:
   preflight --tag core-vX.Y.Z [--notes PATH]
       The tag is core-vMAJOR.MINOR.PATCH, a final release equal to the workspace
       version and the bundles dependency version, with a "## X.Y.Z" entry in
-      crates/CHANGELOG.md (written to --notes). Prints "version=X.Y.Z".
+      crates/CHANGELOG.md (written to --notes), and no toolkit ABI transition
+      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml). Prints
+      "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
   check-dist DIR --version V [--recovery]
@@ -139,6 +141,32 @@ def changelog_entry(version, root=ROOT):
     return text + "\n"
 
 
+#: engine-python.yml's toolkit ABI transition marker (ENGINE-RELEASE.md,
+#: "Changing the ABI"): one line, empty outside an ABI change.
+TRANSITION_RE = re.compile(r"(?m)^\s*TOOLKIT_ABI_TRANSITION:[ \t]*(.*?)[ \t]*$")
+
+
+def toolkit_transition(root=ROOT):
+    """Refuse a release while engine-python.yml marks a toolkit ABI transition:
+    the toolkit suite has not run against this engine (Tools#214)."""
+    path = root / ".github" / "workflows" / "engine-python.yml"
+    if not path.is_file():
+        return
+    found = TRANSITION_RE.findall(path.read_text(encoding="utf-8"))
+    if len(found) != 1:
+        raise CheckError(
+            f"{path.relative_to(root)} must set TOOLKIT_ABI_TRANSITION exactly once "
+            f"(found {len(found)})"
+        )
+    value = found[0].split("#", 1)[0].strip()
+    if value not in ("''", '""', ""):
+        raise CheckError(
+            f"TOOLKIT_ABI_TRANSITION is {value} in {path.relative_to(root)}: move "
+            "TOOLKIT_COMMIT to a Tools-Python commit that requires the new ABI and "
+            "clear it before tagging (release/ENGINE-RELEASE.md, Changing the ABI)"
+        )
+
+
 def preflight(tag, root=ROOT):
     match = TAG_RE.match(tag)
     if not match:
@@ -153,6 +181,7 @@ def preflight(tag, root=ROOT):
         raise CheckError(
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
+    toolkit_transition(root)
     return version, changelog_entry(version, root)
 
 
