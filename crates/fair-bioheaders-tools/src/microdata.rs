@@ -28,8 +28,9 @@
 //!   `script` and `template` contents never contribute metadata (H6).
 //! * Character references decode through a structural port of the reference
 //!   environment's `html.unescape`: the complete HTML5 named table (generated
-//!   data in `html_entities.rs`, regenerate via `scripts/gen_html_entities.py`
-//!   — committed as data, never hand-edited), CPython's capture grammar,
+//!   data in `html_entities.rs`, regenerate via
+//!   `crates/fair-bioheaders-tools/tools/gen_html_entities.py` —
+//!   committed as data, never hand-edited), CPython's capture grammar,
 //!   longest-prefix resolution, and the numeric invalid-charref / zero /
 //!   surrogate / overflow / invalid-codepoint rules. Unknown sequences stay
 //!   literal exactly where the reference keeps them literal.
@@ -938,7 +939,8 @@ impl Lexer {
 // invalid-charref / surrogate / overflow / invalid-codepoint rules for
 // numerics, and the same longest-prefix resolution over the complete
 // HTML5 named table (generated data in `html_entities.rs`, regenerate
-// with scripts/gen_html_entities.py). Divergence from a browser's view of
+// with crates/fair-bioheaders-tools/tools/gen_html_entities.py).
+// Divergence from a browser's view of
 // a document was previously introduced by a hand-trimmed six-name table;
 // parity over the FULL table is the contract now (round-3 review, item 2).
 // Explicit `&name;` syntax whose longest prefix is still unknown remains

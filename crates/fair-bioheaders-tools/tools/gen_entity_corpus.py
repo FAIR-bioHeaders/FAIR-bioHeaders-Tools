@@ -16,7 +16,7 @@ diff it. Scope notes (encoded again in the Rust test):
   assertions instead.
 
 Usage:
-    python3 scripts/gen_entity_corpus.py > \
+    python3 crates/fair-bioheaders-tools/tools/gen_entity_corpus.py > \
         crates/fair-bioheaders-tools/tests/corpus/entity_parity.jsonl
 """
 import html

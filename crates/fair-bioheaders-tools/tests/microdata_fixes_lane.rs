@@ -278,7 +278,7 @@ fn full_corpus_decodes_exactly_like_the_reference_unescape() {
     // Item 2's hard evidence: every vector in the committed corpus pairs a
     // raw input with `html.unescape`'s output under the reference
     // interpreter (regenerate deterministically with
-    // scripts/gen_entity_corpus.py; seeds fixed). The Rust decoder must
+    // crates/fair-bioheaders-tools/tools/gen_entity_corpus.py; seeds fixed). The Rust decoder must
     // agree on ALL of them, driven through the same reader path production
     // reads use. Tab/LF/FF-producing and whitespace-boundary vectors are
     // excluded at generation time because the reader's text handling, not
