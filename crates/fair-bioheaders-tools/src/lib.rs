@@ -37,6 +37,7 @@ pub mod selection;
 pub mod serialize;
 pub mod strip;
 pub mod value;
+pub mod vitalstats;
 pub mod yaml;
 
 pub use combine::{CombineError, CombineSummary, Combined};
@@ -56,6 +57,7 @@ pub use report::{
 };
 pub use strip::{StripError, StripSummary};
 pub use value::{Number, NumberKind, Value};
+pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};
 
 /// Named shared operations (Tools#213).
 pub mod ops {

@@ -27,7 +27,8 @@
 
 ## Phase 4: US4, slice C (PR 3)
 
-- [ ] T013 [US4] Metadata builder and `vitalStats` per `metadata.py`, with a parity manifest.
+- [x] T013 [US4] `vitalStats` (`FastaStats`, `nx_lx`, `gc_percent`) per `metadata.py`, with a parity manifest (871 entries) and chunk-independence checks.
+- [ ] T013b [US4] Record builder (`build_record`, `check_record`, `render`, option checks, `--json` #197): not taken in W2; released on #214.
 
 ## Phase 5: slice D (follow-up)
 

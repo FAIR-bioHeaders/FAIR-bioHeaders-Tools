@@ -7,6 +7,15 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **vitalStats (W2, Tools#214, inventory row 7 part).** New `vitalstats`
+  module: `FastaStats` (streaming, chunk-size independent), `nx_lx`,
+  `gc_hundredths`, `VitalStats::to_value` and
+  `Engine::vital_stats_reader`/`vital_stats_bytes`. They port the reference
+  `metadata --stats-from` statistics over the header-free FASTA (gzip/BGZF
+  decoded). Messages are the reference's without the host's `--stats-from: `
+  prefix. Parity: 871/871 reference results (633 statistics, 238 errors) in
+  `tests/corpus/vitalstats-parity.json`. The record builder
+  (`build_record`, option parsing, `--json` from #197) is not part of this.
 - **Convert serializers (W2, Tools#214, inventory row 6).** New
   `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` plus a line
   feed, decimals as Python floats) and `Engine::validate_value`,
