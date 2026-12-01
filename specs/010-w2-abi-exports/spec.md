@@ -63,7 +63,7 @@ With `BIOHEADERS_ENGINE=rust`, `bioheaders combine`, `convert` and `metadata --s
 - A GFF3 sequence: the `##gff-version` lead stays first; a missing lead is a G1 rejection.
 - gzip/BGZF sequence input: decoded; the output is plain (BGZF output is the toolkit's and falls back to Python).
 - A non-regular output (a device or FIFO): written in place, as the reference does; a magic link (`/dev/stdout`, `/proc/self/fd/N`) is written through the original path.
-- The input changes between the two reads: the call fails and the output is untouched.
+- The input changes between the two reads: the call fails. A regular output is unchanged; an in-place output may retain bytes.
 - Header limits exceeded when stamping: rejected (decision 2 of 7299911112, fail closed).
 - Empty or all-`N` FASTA for vitalStats: the reference's data messages; absent contig statistics and GC are absent, not zero.
 - Buffers other than `bytes` in Python (bytearray, memoryview, mmap, array): accepted, copied once; non-contiguous buffers refused.
@@ -73,7 +73,7 @@ With `BIOHEADERS_ENGINE=rust`, `bioheaders combine`, `convert` and `metadata --s
 ### Functional Requirements
 
 - **FR-001**: The ABI version becomes 0.3; every 0.2 symbol, constant and behaviour is unchanged.
-- **FR-002**: Combine is exported in memory (metadata bytes and container, sequence bytes and container) and path to path (metadata path and container, sequence path and container, output path) with the safety of `Engine::combine_path`: all-or-nothing temporary file and rename, followed symbolic-link outputs, non-regular outputs in place, outputs equal to an input refused, directory inputs refused.
+- **FR-002**: Combine is exported in memory (metadata bytes and container, sequence bytes and container) and path to path (metadata path and container, sequence path and container, output path) with the safety of `Engine::combine_path`: temporary file and atomic replacement for regular outputs, followed symbolic-link outputs, non-regular outputs in place, outputs equal to an input refused, directory inputs refused.
 - **FR-003**: Convert is exported in memory for every (from, to) pair of `metadata-yaml`, `metadata-json`, `fasta`, `fhp-fasta`, `gfa`, `gff3`.
 - **FR-004**: vitalStats is exported in memory and from a file path (PyO3: also from a readable file object).
 - **FR-005**: Every field of `Combined`, `CombineSummary`, `Converted`, `VitalStats` and their errors is reachable through both C and PyO3, and the tests check each against the Rust API over the full W2 manifests.
