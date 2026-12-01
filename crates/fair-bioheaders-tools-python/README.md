@@ -96,8 +96,10 @@ print(engine.vital_stats("genome.fasta").values)  # the vitalStats object
 ```
 
 A path sequence is read twice and hashed with SHA-512/256 once; a change
-between the reads raises `ValueError`. A regular output path is replaced
-only on success; symbolic links are followed. A non-regular output path or a
+between the reads raises `ValueError`. A regular output path is normally
+replaced only on success; symbolic links are followed. For buffered sequences,
+if temporary-file creation is denied, an existing writable target is written
+in place and may be truncated on failure. A non-regular output path or a
 writable binary file object may retain bytes after a late failure. An output
 path that points to the sequence or metadata input raises `ValueError`.
 Writable file objects receive bytes only after header validation. Output is
