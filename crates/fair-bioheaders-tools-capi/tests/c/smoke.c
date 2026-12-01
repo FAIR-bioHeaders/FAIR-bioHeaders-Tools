@@ -45,6 +45,26 @@ int main(void) {
     if (fh_parentlinks_target(links, &target) != FH_OK || fh_result_outcome(target) < 0) return 27;
     fh_parentlinks_free(links);
     fh_parentlinks_free(NULL);
+    /* ABI 0.3: convert, combine and vitalStats. */
+    const char *yaml = "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\n";
+    fh_written *written = NULL;
+    if (fh_engine_convert_bytes(engine, FH_C_METADATA_YAML, (const uint8_t *)yaml, strlen(yaml), FH_C_METADATA_JSON, &written, &err) != FH_OK) return 28;
+    if (fh_written_status(written) != FH_WRITTEN_REJECTED) return 29;
+    if (fh_written_diagnostic_count(written) != 1) return 30;
+    if (fh_written_output(written, &p, &n) != FH_E_RANGE) return 31;
+    fh_written_free(written);
+    if (fh_engine_combine_bytes(engine, FH_C_METADATA_YAML, (const uint8_t *)yaml, strlen(yaml), FH_C_FASTA, (const uint8_t *)fasta, strlen(fasta), &written, &err) != FH_OK) return 32;
+    if (fh_written_status(written) != FH_WRITTEN_REJECTED) return 33;
+    fh_written_free(written);
+    fh_written_free(NULL);
+    fh_stats *stats = NULL;
+    if (fh_engine_vital_stats_bytes(engine, (const uint8_t *)fasta, strlen(fasta), &stats, &err) != FH_OK) return 34;
+    uint64_t value = 0;
+    if (fh_stats_status(stats) != FH_STATS_COMPUTED) return 35;
+    if (fh_stats_value(stats, FH_STATS_TOTAL_BASE_PAIRS, &value) != FH_OK || value != 4) return 36;
+    if (fh_stats_value(stats, FH_STATS_GC_HUNDREDTHS, &value) != FH_OK || value != 5000) return 37;
+    fh_stats_free(stats);
+    fh_stats_free(NULL);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;
