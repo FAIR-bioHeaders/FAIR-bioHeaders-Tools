@@ -80,6 +80,29 @@ for claim in links.claims:
 a match confirms file identity only. Each parent row carries the parent's own
 report, which never changes the link status.
 
+The writers (ABI 0.3) produce what the `bioheaders` toolkit writes, byte for
+byte. `combine` stamps the checksum into metadata combined with a sequence
+(restamping is combining a file with itself); `convert` writes a record as
+YAML, JSON or a FASTA/FHP-FASTA/GFA/GFF3 header block; `vital_stats` computes
+a FASTA's `vitalStats`. A rejection is a verdict (`status == "rejected"` with
+a `diagnostic`); call failures raise:
+
+```python
+result = engine.combine("meta.yaml", "genome.fasta.gz", metadata_container="metadata-yaml",
+                        container="fasta", output="genome.fhr.fasta")
+print(result.status, result.checksum, [w.message for w in result.warnings])
+print(engine.convert(b"...", from_container="metadata-json", to="metadata-yaml").output)
+print(engine.vital_stats("genome.fasta").values)  # the vitalStats object
+```
+
+A path sequence is read twice and hashed with SHA-512/256 once; a change
+between the reads raises `ValueError` and leaves the output untouched. An
+`output` path follows `strip`'s rules (all-or-nothing, links followed,
+non-regular outputs in place), and an output that is the sequence or the
+metadata path raises `ValueError`. A writable file object receives the
+output once the header has been computed and validated. Output is plain;
+gzip/BGZF input is decoded.
+
 ## Installation
 
 ```bash
@@ -115,7 +138,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations

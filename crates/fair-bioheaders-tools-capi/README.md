@@ -2,13 +2,42 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.2: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.2 adds the strip
+ABI version 0.3: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.3 adds the writers
+(combine, convert, vitalStats; below); every 0.2 symbol is unchanged. 0.2 added the strip
 export (`fh_engine_strip_bytes`, `fh_engine_strip_file`, `fh_strip_*`) and the
 parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## Writers (ABI 0.3)
+
+`fh_engine_combine_bytes` and `fh_engine_combine_file` combine metadata with a
+sequence and stamp the checksum, byte for byte as `bioheaders combine` writes
+it; restamping is combining a file with itself. `fh_engine_convert_bytes`
+writes a record in another of the six engine forms (YAML, JSON, and the
+FASTA, FHP-FASTA, GFA and GFF3 header forms) after validating it. Both return
+an `fh_written`: `FH_WRITTEN_OK` with the output (in memory only), header
+type, stamped checksum (combine only), bytes produced and warning
+diagnostics, or `FH_WRITTEN_REJECTED` with one diagnostic. Containers are
+explicit (`FH_C_AUTO` is `FH_E_INVALID_ARGUMENT`); combine's sequence
+container is `FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA` or `FH_C_GFF3`.
+
+`fh_engine_combine_file` reads the metadata file streaming and the sequence
+twice: it hashes it with SHA-512/256 once and checks the second read against
+a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` (output
+untouched) if the file changed in between. Its output follows
+`fh_engine_strip_file`'s rules (temporary file and rename, followed symbolic
+links, non-regular outputs in place), and an output that is the sequence or
+the metadata file, through any link, is refused before anything is written.
+
+`fh_engine_vital_stats_bytes` and `fh_engine_vital_stats_file` compute a
+FASTA's `vitalStats` (`metadata --stats-from`) into an `fh_stats`:
+`FH_STATS_COMPUTED` with twelve statistics (`fh_stats_value`; the contig
+N50..L90 are absent when every base is N, `FH_STATS_GC_HUNDREDTHS` without
+A/C/G/T/U) and warnings, `FH_STATS_REJECTED` with the framing diagnostic, or
+`FH_STATS_NO_STATS` with the reference's message.
 
 ## Parent links (ABI 0.2)
 

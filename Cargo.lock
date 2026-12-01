@@ -399,6 +399,7 @@ version = "0.2.0"
 name = "fair-bioheaders-tools-capi"
 version = "0.2.0"
 dependencies = [
+ "data-encoding",
  "fair-bioheaders-tools",
  "flate2",
  "serde_json",

@@ -1,7 +1,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The strip export (ABI 0.2) through the installed binding, and parity with
+"""The strip export (ABI 0.2, unchanged in 0.3) through the installed binding, and parity with
 the #231 digest manifest (fair-bioheaders-tools/tests/corpus/strip-parity.json)."""
 
 import gzip
@@ -23,8 +23,8 @@ FASTA = (
 LATE = b">s1\nACGT\n;~schema: late\n"
 
 
-def test_abi_is_0_2():
-    assert fht.ABI_VERSION == "0.2"
+def test_abi_is_0_3():
+    assert fht.ABI_VERSION == "0.3"
 
 
 @pytest.mark.parametrize("wrap", [bytes, bytearray, memoryview])

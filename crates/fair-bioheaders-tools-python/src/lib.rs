@@ -8,9 +8,10 @@
 //! reaches Python. Engine work runs with the interpreter detached.
 
 use fair_bioheaders_tools::{
-    ClaimVerdict, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LimitKind,
-    NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions,
-    ParentLinkReport, Report, StripError, StripSummary, Value, Verifier,
+    ClaimVerdict, CombineError, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer,
+    LimitKind, NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentInput,
+    ParentLinkOptions, ParentLinkReport, Report, StripError, StripSummary, Value, Verifier,
+    VitalStats, VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -85,6 +86,28 @@ fn container(name: &str) -> PyResult<Container> {
             )));
         }
     })
+}
+
+/// A container that must be named (the writers do not sniff, as the C ABI
+/// refuses FH_C_AUTO).
+fn explicit_container(name: &str, what: &str) -> PyResult<Container> {
+    match container(name)? {
+        Container::Auto => Err(PyValueError::new_err(format!(
+            "{what} must be an explicit container, not 'auto'"
+        ))),
+        c => Ok(c),
+    }
+}
+
+/// A sequence container for combine (checked before anything is read, as
+/// the C ABI does).
+fn sequence_container(name: &str) -> PyResult<Container> {
+    match container(name)? {
+        c @ (Container::Fasta | Container::FhpFasta | Container::Gfa | Container::Gff3) => Ok(c),
+        _ => Err(PyValueError::new_err(
+            "the sequence container must be 'fasta', 'fhp-fasta', 'gfa' or 'gff3'",
+        )),
+    }
 }
 
 fn limit_kind(name: &str) -> PyResult<LimitKind> {
@@ -289,6 +312,140 @@ impl std::io::Write for PyWriter<'_, '_> {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// A Python buffer: `bytes` borrowed without a copy, anything else copied
+/// once (the Python shim passes only `bytes`).
+enum Buffer<'py> {
+    Borrowed(Bound<'py, PyBytes>),
+    Owned(Vec<u8>),
+}
+
+impl<'py> Buffer<'py> {
+    fn of(data: &Bound<'py, PyAny>) -> PyResult<Buffer<'py>> {
+        match data.cast::<PyBytes>() {
+            Ok(b) => Ok(Buffer::Borrowed(b.clone())),
+            Err(_) => Ok(Buffer::Owned(data.extract()?)),
+        }
+    }
+
+    fn slice(&self) -> &[u8] {
+        match self {
+            Buffer::Borrowed(b) => b.as_bytes(),
+            Buffer::Owned(v) => v,
+        }
+    }
+}
+
+/// Combine's metadata: bytes, or a path read streaming.
+enum Metadata {
+    Bytes(Vec<u8>),
+    Path(std::path::PathBuf),
+}
+
+impl Metadata {
+    fn of(data: &Bound<'_, PyAny>) -> PyResult<Metadata> {
+        if let Ok(b) = data.cast::<PyBytes>() {
+            return Ok(Metadata::Bytes(b.as_bytes().to_vec()));
+        }
+        Ok(Metadata::Path(data.extract()?))
+    }
+
+    fn read(&self, engine: &Engine, c: Container) -> Result<Value, CombineError> {
+        match self {
+            Metadata::Bytes(b) => engine.read_metadata(c, b),
+            Metadata::Path(p) => engine.read_metadata_path(c, p),
+        }
+    }
+
+    fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Metadata::Path(p) => Some(p),
+            Metadata::Bytes(_) => None,
+        }
+    }
+}
+
+/// A combine/convert result. A rejection is a verdict (status "rejected"
+/// with one diagnostic); call failures raise.
+fn written_to_py<'py>(
+    py: Python<'py>,
+    output: Option<&[u8]>,
+    header_type: &str,
+    checksum: Option<&str>,
+    output_bytes: u64,
+    warnings: &[Diagnostic],
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "written")?;
+    out.set_item("output", output.map(|o| PyBytes::new(py, o)))?;
+    out.set_item("header_type", header_type)?;
+    out.set_item("checksum", checksum)?;
+    out.set_item("output_bytes", output_bytes)?;
+    let list = PyList::empty(py);
+    for d in warnings {
+        list.append(diagnostic_to_py(py, d)?)?;
+    }
+    out.set_item("warnings", list)?;
+    out.set_item("diagnostic", py.None())?;
+    Ok(out)
+}
+
+fn rejected_to_py<'py>(py: Python<'py>, error: CombineError) -> PyResult<Bound<'py, PyDict>> {
+    match error {
+        CombineError::Rejected(d) => {
+            let out = PyDict::new(py);
+            out.set_item("status", "rejected")?;
+            out.set_item("output", py.None())?;
+            out.set_item("header_type", py.None())?;
+            out.set_item("checksum", py.None())?;
+            out.set_item("output_bytes", 0)?;
+            out.set_item("warnings", PyList::empty(py))?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+            Ok(out)
+        }
+        CombineError::Engine(e) => Err(to_py_err(e)),
+    }
+}
+
+/// A vitalStats result: "computed", "rejected" (a framing diagnostic) or
+/// "no-stats" (the reference's message); call failures raise.
+fn stats_to_py<'py>(
+    py: Python<'py>,
+    result: Result<(VitalStats, Vec<String>), VitalStatsError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "computed")?;
+    out.set_item("total_base_pairs", py.None())?;
+    out.set_item("number_contigs", py.None())?;
+    out.set_item("number_scaffolds", py.None())?;
+    out.set_item("contig_nx", py.None())?;
+    out.set_item("scaffold_nx", py.None())?;
+    out.set_item("gc_hundredths", py.None())?;
+    out.set_item("warnings", PyList::empty(py))?;
+    out.set_item("message", py.None())?;
+    out.set_item("diagnostic", py.None())?;
+    match result {
+        Ok((v, warnings)) => {
+            out.set_item("total_base_pairs", v.total_base_pairs)?;
+            out.set_item("number_contigs", v.number_contigs)?;
+            out.set_item("number_scaffolds", v.number_scaffolds)?;
+            out.set_item("contig_nx", v.contig_nx.map(|x| x.to_vec()))?;
+            out.set_item("scaffold_nx", v.scaffold_nx.to_vec())?;
+            out.set_item("gc_hundredths", v.gc_hundredths)?;
+            out.set_item("warnings", warnings)?;
+        }
+        Err(VitalStatsError::Framing(d)) => {
+            out.set_item("status", "rejected")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+        }
+        Err(VitalStatsError::Data(m)) => {
+            out.set_item("status", "no-stats")?;
+            out.set_item("message", m)?;
+        }
+        Err(VitalStatsError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
 }
 
 fn parentlinks_to_py<'py>(
@@ -669,6 +826,202 @@ impl NativeEngine {
             })
             .map_err(to_py_err)?;
         parentlinks_to_py(py, &report, self.exact_decimals)
+    }
+
+    /// Combine in memory (`Engine::combine_bytes`): metadata and sequence
+    /// buffers; the output is returned. `bytes` are borrowed without a copy.
+    fn combine_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        metadata_container: &str,
+        metadata: &Bound<'py, PyAny>,
+        container_name: &str,
+        sequence: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mc = explicit_container(metadata_container, "the metadata container")?;
+        let sc = sequence_container(container_name)?;
+        let meta = Buffer::of(metadata)?;
+        let seq = Buffer::of(sequence)?;
+        let (m, s) = (meta.slice(), seq.slice());
+        let result = py.detach(|| self.engine.combine_bytes(m, mc, s, sc));
+        match result {
+            Ok(c) => written_to_py(
+                py,
+                Some(&c.output),
+                &c.header_type,
+                Some(&c.checksum),
+                c.output.len() as u64,
+                &c.warnings,
+            ),
+            Err(e) => rejected_to_py(py, e),
+        }
+    }
+
+    /// Combine a sequence file, reading it twice (SHA-512/256 once). The
+    /// metadata is `bytes` or a path (read streaming; also refused as the
+    /// output). With `output`, the result replaces that path all-or-nothing
+    /// (`Engine::combine_path`); without it, it is returned in memory.
+    #[pyo3(signature = (metadata_container, metadata, container_name, sequence, output = None))]
+    fn combine_path<'py>(
+        &self,
+        py: Python<'py>,
+        metadata_container: &str,
+        metadata: &Bound<'py, PyAny>,
+        container_name: &str,
+        sequence: std::path::PathBuf,
+        output: Option<std::path::PathBuf>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mc = explicit_container(metadata_container, "the metadata container")?;
+        let sc = sequence_container(container_name)?;
+        let source = Metadata::of(metadata)?;
+        let result = py.detach(|| -> Result<_, CombineError> {
+            let record = source.read(&self.engine, mc)?;
+            match &output {
+                Some(target) => {
+                    let inputs: Vec<&std::path::Path> = source.path().into_iter().collect();
+                    let s = self
+                        .engine
+                        .combine_path(&record, &sequence, sc, target, &inputs)?;
+                    Ok((None, s))
+                }
+                None => {
+                    let mut sink = Vec::new();
+                    let s = self
+                        .engine
+                        .combine_path_writer(&record, &sequence, sc, &mut sink)?;
+                    Ok((Some(sink), s))
+                }
+            }
+        });
+        match result {
+            Ok((out, s)) => written_to_py(
+                py,
+                out.as_deref(),
+                &s.header_type,
+                Some(&s.checksum),
+                s.output_bytes,
+                &s.warnings,
+            ),
+            Err(e) => rejected_to_py(py, e),
+        }
+    }
+
+    /// Combine a sequence file into a writable binary file object
+    /// (`Engine::combine_path_writer`): nothing is written until the first
+    /// read has produced and validated the header. The interpreter stays
+    /// attached for the whole call, both reads included (each write calls
+    /// into Python); use `combine_path` with an output path to run detached.
+    fn combine_stream<'py>(
+        &self,
+        py: Python<'py>,
+        metadata_container: &str,
+        metadata: &Bound<'py, PyAny>,
+        container_name: &str,
+        sequence: std::path::PathBuf,
+        writer: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mc = explicit_container(metadata_container, "the metadata container")?;
+        let sc = sequence_container(container_name)?;
+        let source = Metadata::of(metadata)?;
+        let record = match py.detach(|| source.read(&self.engine, mc)) {
+            Ok(r) => r,
+            Err(e) => return rejected_to_py(py, e),
+        };
+        let error = std::cell::RefCell::new(None);
+        let mut sink = PyWriter {
+            obj: writer,
+            error: &error,
+        };
+        let result = self
+            .engine
+            .combine_path_writer(&record, &sequence, sc, &mut sink);
+        if let Some(e) = error.into_inner() {
+            return Err(e);
+        }
+        match result {
+            Ok(s) => written_to_py(
+                py,
+                None,
+                &s.header_type,
+                Some(&s.checksum),
+                s.output_bytes,
+                &s.warnings,
+            ),
+            Err(e) => rejected_to_py(py, e),
+        }
+    }
+
+    /// Convert in memory (`Engine::convert_bytes`).
+    fn convert_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        from_container: &str,
+        data: &Bound<'py, PyAny>,
+        to_container: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let from = explicit_container(from_container, "the input container")?;
+        let to = explicit_container(to_container, "the output container")?;
+        let input = Buffer::of(data)?;
+        let slice = input.slice();
+        match py.detach(|| self.engine.convert_bytes(slice, from, to)) {
+            Ok(c) => written_to_py(
+                py,
+                Some(&c.output),
+                &c.header_type,
+                None,
+                c.output.len() as u64,
+                &c.warnings,
+            ),
+            Err(e) => rejected_to_py(py, e),
+        }
+    }
+
+    /// vitalStats of a FASTA buffer (`Engine::vital_stats_bytes`).
+    fn vital_stats_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let input = Buffer::of(data)?;
+        let slice = input.slice();
+        let result = py.detach(|| self.engine.vital_stats_bytes(slice));
+        stats_to_py(py, result)
+    }
+
+    /// vitalStats of a FASTA file, streamed.
+    fn vital_stats_path<'py>(
+        &self,
+        py: Python<'py>,
+        path: std::path::PathBuf,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let result = py.detach(|| {
+            let file = std::fs::File::open(&path).map_err(|e| {
+                VitalStatsError::Engine(EngineError::Io {
+                    message: format!("{}: {e}", path.display()),
+                })
+            })?;
+            self.engine.vital_stats_reader(file)
+        });
+        stats_to_py(py, result)
+    }
+
+    /// vitalStats from a readable binary file object (the interpreter stays
+    /// attached; each read calls into Python).
+    fn vital_stats_stream<'py>(
+        &self,
+        py: Python<'py>,
+        reader: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let error = std::cell::RefCell::new(None);
+        let source = PyReader {
+            obj: reader,
+            error: &error,
+        };
+        let result = self.engine.vital_stats_reader(source);
+        if let Some(e) = error.into_inner() {
+            return Err(e);
+        }
+        stats_to_py(py, result)
     }
 
     /// A push stream.

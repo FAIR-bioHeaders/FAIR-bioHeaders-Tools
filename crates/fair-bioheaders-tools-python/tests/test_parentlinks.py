@@ -1,7 +1,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The parent-link export (ABI 0.2) through the installed binding: the C-FHT
+"""The parent-link export (ABI 0.2, unchanged in 0.3) through the installed binding: the C-FHT
 C3 vectors (decided by the published manifest), the reference
 classifications from Tools-Python ``_verify_links`` (P2/P3, V5, duplicate
 labels), limits, escaping and containers."""
