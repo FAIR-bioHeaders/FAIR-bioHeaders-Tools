@@ -2,20 +2,22 @@
 
 ## Unreleased
 
-- Python 3.9 is no longer supported (end of life October 2025); 3.10 or later
-  is required. The in-repo Python copy carries the changes of
+- The retained Python toolkit (`fair-bioheaders` / `fhr`) now requires Python
+  3.10 or later; Python 3.9 reached end of life in October 2025. Its in-repo
+  copy carries the changes of
   FAIR-bioHeaders-Tools-Python#22: `pyproject.toml`/`poetry.lock` (`^3.10`,
-  black 26.10.1 and pytest 9.0.3 everywhere), `compat/fhr` `requires-python
+  black 26.10.1 and the retained pytest 9.1.1 lock), `compat/fhr` `requires-python
   >=3.10`, and the 3.9 wording in `docs/DCMI-EXPORT.md`, the plugin skill and
   three code comments. `pytest.yaml` tests 3.10 and 3.13. Deferred, as in #22:
   the capability-matrix "3.9 lane" counts and measurements (generator, tests and
   `docs/CAPABILITY-MATRIX.md`), the now-redundant `pyld` `>=3.10` markers, and
   historical records; this is not yet a complete mirror.
-- The `fair-bioheaders-tools` engine metadata still declares
-  `requires-python >=3.9` (abi3-py39 wheels), but 3.9 is no longer tested: the
-  installed-wheel jobs' 3.9 legs now run 3.10, and the AlmaLinux 8 glibc-floor
-  jobs use its Python 3.11. Raising the engine to `>=3.10` / abi3-py310 is
-  proposed for the next engine release (Tools#214).
+- The separately released `fair-bioheaders-tools` engine retains its declared
+  `requires-python >=3.9` support and `abi3-py39` wheel identity. Its installed
+  acceptance keeps Python 3.9 and adds Python 3.10 on all five native host
+  platforms, alongside the latest Python. AlmaLinux 8 continues testing Python
+  3.9 at the glibc floor. The toolkit's Python 3.10 floor does not silently
+  change the engine distribution's support or rewrite published release metadata.
 
 - `release.yml` is now the engine release workflow: `core-v*` tags build,
   test, attest and publish `fair-bioheaders-tools` (GitHub Release, then PyPI

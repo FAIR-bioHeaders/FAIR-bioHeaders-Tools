@@ -98,15 +98,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The separate engine distribution still advertises Python >=3.9.
+        # Keep that installed floor plus the retained toolkit's new 3.10 floor.
         include:
+          - {name: ubuntu-24.04 py3.9, runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, python: '3.9'}
           - {name: ubuntu-24.04 py3.10, runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, python: '3.10'}
           - {name: ubuntu-24.04 py3.x, runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, python: '3.x'}
+          - {name: ubuntu-24.04-arm py3.9, runner: ubuntu-24.04-arm, wheel: manylinux_2_28-aarch64, python: '3.9'}
           - {name: ubuntu-24.04-arm py3.10, runner: ubuntu-24.04-arm, wheel: manylinux_2_28-aarch64, python: '3.10'}
           - {name: ubuntu-24.04-arm py3.x, runner: ubuntu-24.04-arm, wheel: manylinux_2_28-aarch64, python: '3.x'}
+          - {name: macos-15 arm64 py3.9, runner: macos-15, wheel: macos-arm64, python: '3.9'}
           - {name: macos-15 arm64 py3.10, runner: macos-15, wheel: macos-arm64, python: '3.10'}
           - {name: macos-15 arm64 py3.x, runner: macos-15, wheel: macos-arm64, python: '3.x'}
+          - {name: macos-15-intel py3.9, runner: macos-15-intel, wheel: macos-x86_64, python: '3.9'}
           - {name: macos-15-intel py3.10, runner: macos-15-intel, wheel: macos-x86_64, python: '3.10'}
           - {name: macos-15-intel py3.x, runner: macos-15-intel, wheel: macos-x86_64, python: '3.x'}
+          - {name: windows-2025 py3.9, runner: windows-2025, wheel: windows-x86_64, python: '3.9'}
           - {name: windows-2025 py3.10, runner: windows-2025, wheel: windows-x86_64, python: '3.10'}
           - {name: windows-2025 py3.x, runner: windows-2025, wheel: windows-x86_64, python: '3.x'}
           - {name: glibc-2.28 floor x86_64 (almalinux 8), runner: ubuntu-24.04, wheel: manylinux_2_28-x86_64, image: 'almalinux:8'}
@@ -139,7 +146,7 @@ jobs:
         run: |
           case "${{ matrix.image }}" in
             alpine*) setup='apk add --no-cache -q bash git python3' py=python3 ;;
-            almalinux*) setup='dnf install -y -q git python3.11 python3.11-pip' py=python3.11 ;;
+            almalinux*) setup='dnf install -y -q git python39 python39-pip' py=python3.9 ;;
           esac
           docker run --rm -e CI -e GITHUB_ACTIONS -e FH_RECEIPT_DIR=/io/receipts-out \
             -v "$GITHUB_WORKSPACE":/io -w /io "${{ matrix.image }}" \
