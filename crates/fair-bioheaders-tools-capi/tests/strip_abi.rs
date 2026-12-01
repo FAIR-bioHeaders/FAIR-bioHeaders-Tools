@@ -88,8 +88,8 @@ const FASTA: &[u8] =
 const LATE: &[u8] = b">s1\nACGT\n;~schema: late\n";
 
 #[test]
-fn version_is_0_2() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 2));
+fn version_is_0_3() {
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 3));
 }
 
 #[test]

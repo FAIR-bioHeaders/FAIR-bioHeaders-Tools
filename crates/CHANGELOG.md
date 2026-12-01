@@ -7,6 +7,35 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **C ABI 0.3 and PyO3: the writers (W2 slice D, Tools#214).** Additive:
+  every 0.2 symbol, constant and behaviour is unchanged. New C exports
+  `fh_engine_combine_bytes`, `fh_engine_combine_file` and
+  `fh_engine_convert_bytes` with the `fh_written` result
+  (`fh_written_status`, `_output`, `_text`, `_output_bytes`,
+  `_diagnostic_count`, `_diag_text`, `_diag_int`, `_free`; `FH_WRITTEN_*`),
+  and `fh_engine_vital_stats_bytes`/`_file` with the `fh_stats` result
+  (`fh_stats_status`, `_value`, `_warning_count`, `_warning_at`, `_message`,
+  `_diag_text`, `_diag_int`, `_free`; `FH_STATS_*`). A rejection is `FH_OK`
+  with a "rejected" status and one diagnostic, as for strip. Python:
+  `Engine.combine` (buffers or paths; output path, file object or memory),
+  `Engine.convert`, `Engine.vital_stats` (buffer, path or file object) and
+  `CombineResult`, `ConvertResult`, `VitalStatsResult`. Containers are
+  explicit (no `auto`). Every entry of the combine (1057), convert (3021) and
+  vitalStats (908) parity manifests gives the same field-by-field result
+  through the Rust API, C (in memory and by file) and Python (every form);
+  `tests/corpus/w2-abi-projection.json` pins the projections. New Rust API:
+  `Engine::read_metadata_path` and `Engine::combine_path_writer`.
+- **Combine hashes once.** `Engine::combine_path` no longer runs a second
+  SHA-512/256 stream over what pass 2 writes: pass 1 also takes a keyed
+  64-bit SipHash-1-3 digest (random key per call) and the length of the
+  stripped stream, and pass 2 recomputes only that while writing; any
+  difference still fails the call with the output untouched ("input …
+  changed while combining (it differs between the two reads)"). On an
+  860 MB FASTA, path to path: 4.8 s before, 3.2 s after.
+- **CI: ABI transition.** `engine-python.yml` sets
+  `TOOLKIT_ABI_TRANSITION: '0.3'` until Tools-Python requires ABI 0.3
+  (release/ENGINE-RELEASE.md, "Changing the ABI"); no `core-v*` tag until it
+  is cleared.
 - **CI: the toolkit jobs run Tools-Python.** `engine-python.yml`'s
   `toolkit (python)` and `toolkit (rust)` jobs now install the
   FAIR-bioHeaders-Tools-Python toolkit at a pinned main commit (ABI 0.2,

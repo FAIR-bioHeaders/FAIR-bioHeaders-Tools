@@ -179,6 +179,19 @@ pub(crate) fn serialize_error(
     rejected(Diagnostic::new(code, format!("{kind}: {error}")))
 }
 
+/// The record a metadata read returned, or its first framing/YAML error.
+fn metadata_of(report: Report) -> Result<Value, CombineError> {
+    if let Some(d) = first_error(&report, &[Layer::Framing, Layer::Yaml]) {
+        return Err(rejected(d));
+    }
+    report.metadata.ok_or_else(|| {
+        rejected(Diagnostic::new(
+            Code::InputNotObject,
+            "FHR metadata must be an object with string keys",
+        ))
+    })
+}
+
 /// The stamping state shared by the in-memory and path entry points.
 struct Stamp<'a> {
     engine: &'a Engine,
@@ -287,15 +300,7 @@ impl Engine {
             Operation::Validate
         };
         let report = self.verify_bytes(op, container, input)?;
-        if let Some(d) = first_error(&report, &[Layer::Framing, Layer::Yaml]) {
-            return Err(rejected(d));
-        }
-        report.metadata.ok_or_else(|| {
-            rejected(Diagnostic::new(
-                Code::InputNotObject,
-                "FHR metadata must be an object with string keys",
-            ))
-        })
+        metadata_of(report)
     }
 
     /// Combine `record` with `sequence` (any existing header is replaced),
@@ -356,17 +361,35 @@ impl Engine {
         self.combine_bytes(input, container, input, container)
     }
 
+    /// [`Engine::read_metadata`] from a file, streamed: a metadata file, or
+    /// a FASTA/GFA/GFF3 file read to its end for its header.
+    pub fn read_metadata_path(
+        &self,
+        container: Container,
+        path: &Path,
+    ) -> Result<Value, CombineError> {
+        crate::engine::guard(|| {
+            let op = if container.kind().is_some() {
+                Operation::Verify
+            } else {
+                Operation::Validate
+            };
+            let report = self.verify_path(op, container, path)?;
+            metadata_of(report)
+        })
+    }
+
     /// Combine into a file, all-or-nothing, streaming the sequence twice
-    /// (hash, then write), as the reference does. The second pass hashes
-    /// what it writes again and fails, leaving the output untouched, when
-    /// that checksum differs from the first pass's (the input changed
-    /// between the passes), so a stamped checksum always matches the bytes
-    /// written. The output is written to
-    /// a temporary file beside it that replaces it only on success; a
-    /// symbolic-link output is followed and kept; an output that is one of
-    /// the inputs is refused (as the reference's "Output must differ from
-    /// the input files"); an existing non-regular output (a device or FIFO)
-    /// is written in place, like the reference.
+    /// (hash, then write), as the reference does. Pass 1 computes the
+    /// checksum and a keyed digest of the stripped stream; pass 2 recomputes
+    /// only that digest while writing and fails, leaving the output
+    /// untouched, when it or the length differs (the input changed between
+    /// the passes), so a stamped checksum always matches the bytes written.
+    /// The output is written to a temporary file beside it that replaces it
+    /// only on success; a symbolic-link output is followed and kept; an
+    /// output that is one of the inputs is refused (as the reference's
+    /// "Output must differ from the input files"); an existing non-regular
+    /// output (a device or FIFO) is written in place, like the reference.
     pub fn combine_path(
         &self,
         record: &Value,
@@ -380,6 +403,99 @@ impl Engine {
         })
     }
 
+    /// [`Engine::combine_path`] into a writer (standard output, say): the
+    /// header is computed and validated from the first read before anything
+    /// is written, then the second read is streamed into `writer`. If the
+    /// input changed between the reads, the call fails after writing (the
+    /// writer cannot be rolled back); a host that needs all-or-nothing
+    /// output buffers or uses [`Engine::combine_path`].
+    pub fn combine_path_writer(
+        &self,
+        record: &Value,
+        sequence: &Path,
+        container: Container,
+        writer: &mut dyn Write,
+    ) -> Result<CombineSummary, CombineError> {
+        crate::engine::guard(|| {
+            let first = self.combine_first_pass(record, sequence, container)?;
+            let output_bytes = self.combine_second_pass(&first, sequence, writer)?;
+            Ok(first.summary(output_bytes))
+        })
+    }
+
+    /// Pass 1: hash lead + placeholder header + stripped body, and digest
+    /// the stripped stream; build and validate the final header.
+    fn combine_first_pass<'a>(
+        &'a self,
+        record: &Value,
+        sequence: &Path,
+        container: Container,
+    ) -> Result<FirstPass<'a>, CombineError> {
+        let stamp = Stamp::new(self, record, container)?;
+        if std::fs::metadata(sequence)?.is_dir() {
+            return Err(invalid(format!(
+                "input {} is a directory",
+                sequence.display()
+            )));
+        }
+        let keys = std::collections::hash_map::RandomState::new();
+        let mut sink = Pass::new(&stamp, None, &keys, true);
+        let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut sink);
+        if let Some(e) = sink.error.take() {
+            return Err(e);
+        }
+        stripped?;
+        let hasher = sink.take_hasher()?;
+        let seen = sink.seen();
+        let checksum = stamp.checksum(hasher)?;
+        let (header, warnings) = stamp.finish(&sink.lead, &checksum)?;
+        drop(sink);
+        #[cfg(test)]
+        tests::between_passes();
+        Ok(FirstPass {
+            stamp,
+            keys,
+            seen,
+            checksum,
+            header,
+            warnings,
+        })
+    }
+
+    /// Pass 2: write lead + header + stripped body, checking that the
+    /// stripped stream is the one pass 1 hashed.
+    fn combine_second_pass(
+        &self,
+        first: &FirstPass<'_>,
+        sequence: &Path,
+        writer: &mut dyn Write,
+    ) -> Result<u64, CombineError> {
+        let mut pass = Pass::new(
+            &first.stamp,
+            Some((writer, &first.header)),
+            &first.keys,
+            false,
+        );
+        let stripped = self.strip_reader(
+            first.stamp.container,
+            std::fs::File::open(sequence)?,
+            &mut pass,
+        );
+        if let Some(e) = pass.error.take() {
+            return Err(e);
+        }
+        stripped?;
+        let written = pass.finish_writing()?;
+        if pass.seen() != first.seen {
+            return Err(invalid(format!(
+                "input {} changed while combining (it differs between the two \
+                 reads); nothing was written",
+                sequence.display()
+            )));
+        }
+        Ok(written)
+    }
+
     fn combine_path_inner(
         &self,
         record: &Value,
@@ -388,15 +504,8 @@ impl Engine {
         output: &Path,
         inputs: &[&Path],
     ) -> Result<CombineSummary, CombineError> {
-        let stamp = Stamp::new(self, record, container)?;
-        let source = std::fs::metadata(sequence)?;
-        if source.is_dir() {
-            return Err(invalid(format!(
-                "input {} is a directory",
-                sequence.display()
-            )));
-        }
-        let mut sources = vec![(sequence, source)];
+        let first = self.combine_first_pass(record, sequence, container)?;
+        let mut sources = vec![(sequence, std::fs::metadata(sequence)?)];
         for path in inputs {
             if let Ok(meta) = std::fs::metadata(path) {
                 sources.push((path, meta));
@@ -410,41 +519,11 @@ impl Engine {
             }
             Ok(())
         };
-        // Pass 1: hash lead + placeholder header + stripped body.
-        let mut sink = Pass::new(&stamp, None)?;
-        let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut sink);
-        if let Some(e) = sink.error.take() {
-            return Err(e);
-        }
-        stripped?;
-        let checksum = stamp.checksum(sink.take_hasher()?)?;
-        let lead = sink.lead.clone();
-        let (header, warnings) = stamp.finish(&lead, &checksum)?;
-        #[cfg(test)]
-        tests::between_passes();
-        // Pass 2: write lead + header + stripped body, hashing it again.
-        let write = |writer: &mut dyn Write| -> Result<u64, CombineError> {
-            let mut pass = Pass::new(&stamp, Some((writer, &header)))?;
-            let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut pass);
-            if let Some(e) = pass.error.take() {
-                return Err(e);
-            }
-            stripped?;
-            let (written, rehashed) = pass.finish_writing()?;
-            if stamp.checksum(rehashed)? != checksum {
-                return Err(invalid(format!(
-                    "input {} changed while combining (its checksum differs between \
-                     the two reads); nothing was written",
-                    sequence.display()
-                )));
-            }
-            Ok(written)
-        };
         let output_bytes = match std::fs::metadata(output) {
             Ok(meta) if !meta.is_file() => {
                 refuse(output, &meta)?;
                 let mut file = std::fs::OpenOptions::new().write(true).open(output)?;
-                write(&mut file)?
+                self.combine_second_pass(&first, sequence, &mut file)?
             }
             Ok(_) | Err(_) => {
                 let resolved = resolve_symlinks(output)?;
@@ -458,7 +537,7 @@ impl Engine {
                     file.set_permissions(meta.permissions())?;
                 }
                 let mut writer = std::io::BufWriter::new(file);
-                let written = write(&mut writer)?;
+                let written = self.combine_second_pass(&first, sequence, &mut writer)?;
                 let file = writer.into_inner().map_err(|e| e.into_error())?;
                 file.sync_all()?;
                 drop(file);
@@ -467,12 +546,28 @@ impl Engine {
                 written
             }
         };
-        Ok(CombineSummary {
-            checksum,
-            header_type: stamp.header_type,
+        Ok(first.summary(output_bytes))
+    }
+}
+
+/// What pass 1 of a path combine leaves for pass 2.
+struct FirstPass<'a> {
+    stamp: Stamp<'a>,
+    keys: std::collections::hash_map::RandomState,
+    seen: (u64, u64),
+    checksum: String,
+    header: Vec<u8>,
+    warnings: Vec<Diagnostic>,
+}
+
+impl FirstPass<'_> {
+    fn summary(self, output_bytes: u64) -> CombineSummary {
+        CombineSummary {
+            checksum: self.checksum,
+            header_type: self.stamp.header_type,
             output_bytes,
-            warnings,
-        })
+            warnings: self.warnings,
+        }
     }
 }
 
@@ -481,14 +576,18 @@ fn invalid(message: String) -> CombineError {
 }
 
 /// A strip sink for one pass: it holds back the GFF3 lead line, then
-/// hashes lead, placeholder header and body (both passes) and, in pass 2,
-/// also writes lead, final header and body. The pass-2 checksum must equal
-/// pass 1's.
+/// writes (pass 2) lead, final header and body, and digests every stripped
+/// byte with a keyed hash (both passes). Pass 1 also feeds the checksum
+/// stream: lead, placeholder header and body. Pass 2 does not hash with
+/// SHA-512/256 again; its digest and length must equal pass 1's.
 struct Pass<'s, 'w> {
     stamp: &'s Stamp<'s>,
     lead: Vec<u8>,
     lead_done: bool,
+    checksum: bool,
     hasher: Option<crate::Verifier>,
+    digest: std::collections::hash_map::DefaultHasher,
+    length: u64,
     writer: Option<(&'w mut dyn Write, &'w [u8])>,
     written: u64,
     error: Option<CombineError>,
@@ -498,16 +597,28 @@ impl<'s, 'w> Pass<'s, 'w> {
     fn new(
         stamp: &'s Stamp<'s>,
         writer: Option<(&'w mut dyn Write, &'w Vec<u8>)>,
-    ) -> Result<Pass<'s, 'w>, CombineError> {
-        Ok(Pass {
+        keys: &std::collections::hash_map::RandomState,
+        checksum: bool,
+    ) -> Pass<'s, 'w> {
+        use std::hash::BuildHasher;
+        Pass {
             stamp,
             lead: Vec::new(),
             lead_done: false,
+            checksum,
             hasher: None,
+            digest: keys.build_hasher(),
+            length: 0,
             writer: writer.map(|(w, h)| (w, h.as_slice())),
             written: 0,
             error: None,
-        })
+        }
+    }
+
+    /// The keyed digest and length of every stripped byte seen.
+    fn seen(&self) -> (u64, u64) {
+        use std::hash::Hasher;
+        (self.digest.finish(), self.length)
     }
 
     /// Start the body: the lead is complete (or there is none).
@@ -520,7 +631,9 @@ impl<'s, 'w> Pass<'s, 'w> {
             writer.write_all(header)?;
             self.written += (self.lead.len() + header.len()) as u64;
         }
-        self.hasher = Some(self.stamp.hasher(&self.lead)?);
+        if self.checksum {
+            self.hasher = Some(self.stamp.hasher(&self.lead)?);
+        }
         self.lead_done = true;
         Ok(())
     }
@@ -530,7 +643,9 @@ impl<'s, 'w> Pass<'s, 'w> {
             return Ok(());
         }
         // A framing failure stops the stream; the checksum reports it.
-        self.hasher.as_mut().expect("started").feed(data)?;
+        if let Some(hasher) = self.hasher.as_mut() {
+            hasher.feed(data)?;
+        }
         if let Some((writer, _)) = &mut self.writer {
             writer.write_all(data)?;
             self.written += data.len() as u64;
@@ -539,6 +654,11 @@ impl<'s, 'w> Pass<'s, 'w> {
     }
 
     fn push(&mut self, mut data: &[u8]) -> Result<(), CombineError> {
+        {
+            use std::hash::Hasher;
+            self.digest.write(data);
+            self.length += data.len() as u64;
+        }
         if !self.lead_done && self.stamp.kind != Kind::Gff3 {
             self.start()?;
         }
@@ -583,8 +703,8 @@ impl<'s, 'w> Pass<'s, 'w> {
         Ok(self.hasher.take().expect("started"))
     }
 
-    /// Bytes written and the checksum stream of what was written.
-    fn finish_writing(mut self) -> Result<(u64, crate::Verifier), CombineError> {
+    /// Bytes written (lead, header and body).
+    fn finish_writing(&mut self) -> Result<u64, CombineError> {
         if let Some(e) = self.error.take() {
             return Err(e);
         }
@@ -592,7 +712,7 @@ impl<'s, 'w> Pass<'s, 'w> {
         if let Some((writer, _)) = &mut self.writer {
             writer.flush()?;
         }
-        Ok((self.written, self.hasher.take().expect("started")))
+        Ok(self.written)
     }
 }
 

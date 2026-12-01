@@ -167,7 +167,8 @@ jobs:
       TOOLKIT_COMMIT: e4e74700ff1e8120b87ae97cde7f44e688d8506f
       # Empty, or the new ABI ("MAJOR.MINOR") while an ABI change waits for
       # Tools-Python (see above). Must be empty at release (preflight).
-      TOOLKIT_ABI_TRANSITION: ''
+      # ABI 0.3 (Tools#214 W2 slice D): set until Tools-Python requires 0.3.
+      TOOLKIT_ABI_TRANSITION: '0.3'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -7,8 +7,11 @@ One implementation of header framing, exact SHA-512/256 checksum coverage,
 portable YAML/JSON metadata with exact numbers, strict gzip/BGZF input,
 record-aware schema selection (V1-V7), JSON Schema 2020-12 validation and
 family predicates for FASTA, GFA, FHP-FASTA and FHGFF3 files and YAML/JSON
-metadata files, framing-only header removal (:meth:`Engine.strip`) and
-``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`).
+metadata files, framing-only header removal (:meth:`Engine.strip`),
+``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`),
+and the writers: combine and checksum stamping (:meth:`Engine.combine`),
+conversion between the JSON, YAML and header forms (:meth:`Engine.convert`)
+and FASTA ``vitalStats`` (:meth:`Engine.vital_stats`).
 JSON-LD, microdata and model checks are outside this engine and are reported
 as not run.
 
@@ -33,6 +36,8 @@ __all__ = [
     "ENGINE_VERSION",
     "CancelledError",
     "Checksum",
+    "CombineResult",
+    "ConvertResult",
     "Diagnostic",
     "Engine",
     "EngineError",
@@ -48,6 +53,7 @@ __all__ = [
     "StateError",
     "Stream",
     "StripResult",
+    "VitalStatsResult",
     "__version__",
 ]
 
@@ -285,6 +291,138 @@ class ParentLinkReport:
             diagnostics=tuple(diagnostics),
             diagnostic_parents=tuple(diagnostic_parents),
             notices=tuple(raw["notices"]),
+        )
+
+
+def _diagnostics(raw) -> Tuple[Diagnostic, ...]:
+    return tuple(Diagnostic(**d) for d in raw)
+
+
+@dataclass(frozen=True)
+class CombineResult:
+    """The result of :meth:`Engine.combine`. ``status`` is ``"written"`` or
+    ``"rejected"`` (a verdict carrying ``diagnostic``; call failures raise).
+    ``output`` is the combined file when it was returned in memory;
+    ``output_bytes`` counts what was produced (0 when rejected). ``checksum``
+    is the stamped SHA-512/256 and ``warnings`` the advisory diagnostics of
+    the stamped record (V5-V7, R14)."""
+
+    status: str
+    output: Optional[bytes]
+    checksum: Optional[str]
+    header_type: Optional[str]
+    output_bytes: int
+    warnings: Tuple[Diagnostic, ...]
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def written(self) -> bool:
+        """Whether the output was produced."""
+        return self.status == "written"
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "CombineResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            output=raw["output"],
+            checksum=raw["checksum"],
+            header_type=raw["header_type"],
+            output_bytes=raw["output_bytes"],
+            warnings=_diagnostics(raw["warnings"]),
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class ConvertResult:
+    """The result of :meth:`Engine.convert`: as :class:`CombineResult`
+    without a checksum (convert validates, it does not stamp)."""
+
+    status: str
+    output: Optional[bytes]
+    header_type: Optional[str]
+    output_bytes: int
+    warnings: Tuple[Diagnostic, ...]
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def written(self) -> bool:
+        """Whether the output was produced."""
+        return self.status == "written"
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "ConvertResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            output=raw["output"],
+            header_type=raw["header_type"],
+            output_bytes=raw["output_bytes"],
+            warnings=_diagnostics(raw["warnings"]),
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class VitalStatsResult:
+    """The result of :meth:`Engine.vital_stats`. ``status`` is
+    ``"computed"``, ``"rejected"`` (the FASTA's framing failed:
+    ``diagnostic``) or ``"no-stats"`` (no records or no bases: ``message``,
+    the reference's text without its ``--stats-from: `` prefix). ``contig_nx``
+    and ``scaffold_nx`` are ``(N50, L50, N90, L90)``; ``contig_nx`` is None
+    when every base is N, ``gc_hundredths`` when there is no A/C/G/T/U.
+    ``warnings`` are the reference's records-without-bases notices."""
+
+    status: str
+    total_base_pairs: Optional[int]
+    number_contigs: Optional[int]
+    number_scaffolds: Optional[int]
+    contig_nx: Optional[Tuple[int, int, int, int]]
+    scaffold_nx: Optional[Tuple[int, int, int, int]]
+    gc_hundredths: Optional[int]
+    warnings: Tuple[str, ...]
+    message: Optional[str]
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def values(self) -> Optional[Dict[str, Any]]:
+        """The ``vitalStats`` object as the reference builds it (key order,
+        ``gcContent`` a float), or None when not computed."""
+        if self.status != "computed":
+            return None
+        stats: Dict[str, Any] = {
+            "totalBasePairs": self.total_base_pairs,
+            "numberContigs": self.number_contigs,
+            "numberScaffolds": self.number_scaffolds,
+        }
+        if self.contig_nx is not None:
+            stats.update(zip(("N50", "L50", "N90", "L90"), self.contig_nx))
+        stats.update(
+            zip(
+                ("scaffoldN50", "scaffoldL50", "scaffoldN90", "scaffoldL90"),
+                self.scaffold_nx,
+            )
+        )
+        if self.gc_hundredths is not None:
+            stats["gcContent"] = self.gc_hundredths / 100
+        return stats
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "VitalStatsResult":
+        diagnostic = raw["diagnostic"]
+        tup = lambda v: tuple(v) if v is not None else None  # noqa: E731
+        return cls(
+            status=raw["status"],
+            total_base_pairs=raw["total_base_pairs"],
+            number_contigs=raw["number_contigs"],
+            number_scaffolds=raw["number_scaffolds"],
+            contig_nx=tup(raw["contig_nx"]),
+            scaffold_nx=tup(raw["scaffold_nx"]),
+            gc_hundredths=raw["gc_hundredths"],
+            warnings=tuple(raw["warnings"]),
+            message=raw["message"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
         )
 
 
@@ -568,6 +706,133 @@ class Engine:
             self._native.verify_parent_links(
                 target, normalized, require_all, target_container
             )
+        )
+
+    def combine(
+        self,
+        metadata,
+        sequence,
+        *,
+        metadata_container: str,
+        container: str,
+        output=None,
+    ) -> CombineResult:
+        """Combine ``metadata`` with ``sequence``, stamping the checksum, as
+        ``bioheaders combine`` does: the sequence's own header block (if any)
+        is replaced, a GFF3 ``##gff-version`` line stays first, and the
+        stamped record is validated. Restamping a file is combining it with
+        itself.
+
+        ``metadata_container`` is ``metadata-yaml``, ``metadata-json`` or a
+        sequence container whose header is read (the whole file is framed).
+        ``container`` is the sequence's: ``fasta``, ``fhp-fasta``, ``gfa`` or
+        ``gff3`` (no sniffing). Both inputs are buffers (``bytes`` without a
+        copy, any other C-contiguous buffer copied once) or paths. gzip/BGZF
+        sequence input is decoded; the output is always plain.
+
+        A path ``sequence`` is read twice (hash, then write) and hashed with
+        SHA-512/256 once; the second read is checked against a keyed digest of
+        the first, and a change raises :class:`ValueError` with the output
+        untouched. With an ``output`` path the result is all-or-nothing by
+        the rules of :meth:`strip` (temporary file beside it, symbolic links
+        followed, non-regular outputs written in place); an output that is
+        the sequence or the metadata path (by any link) raises
+        :class:`ValueError`. With a writable binary file object as ``output``
+        nothing is written until the header has been computed and validated;
+        the second read then streams into it. Without ``output`` the combined
+        file is returned in :attr:`CombineResult.output`.
+
+        A buffer ``sequence`` is combined in memory; an ``output`` then
+        receives the result as :meth:`strip` writes a buffered payload.
+        """
+        if isinstance(sequence, mmap.mmap):
+            sequence = memoryview(sequence)
+        if isinstance(metadata, mmap.mmap):
+            metadata = memoryview(metadata)
+        meta_is_path = isinstance(metadata, (str, os.PathLike))
+        if isinstance(sequence, (str, os.PathLike)):
+            meta = (
+                os.fspath(metadata) if meta_is_path else _buffer(metadata, "metadata")
+            )
+            source = os.fspath(sequence)
+            if output is None or isinstance(output, (str, os.PathLike)):
+                raw = self._native.combine_path(
+                    metadata_container,
+                    meta,
+                    container,
+                    source,
+                    os.fspath(output) if output is not None else None,
+                )
+            elif hasattr(output, "write"):
+                raw = self._native.combine_stream(
+                    metadata_container, meta, container, source, output
+                )
+            else:
+                raise TypeError(
+                    "output must be a path or a writable binary file object"
+                )
+            return CombineResult._from_native(raw)
+        if meta_is_path:
+            with open(metadata, "rb") as stream:
+                metadata = stream.read()
+        raw = self._native.combine_bytes(
+            metadata_container,
+            _buffer(metadata, "metadata"),
+            container,
+            _buffer(sequence, "sequence"),
+        )
+        result = CombineResult._from_native(raw)
+        if output is None or not result.written:
+            return result
+        if isinstance(output, (str, os.PathLike)):
+            _replace(os.fspath(output), result.output)
+        else:
+            output.write(result.output)
+        return CombineResult(
+            result.status,
+            None,
+            result.checksum,
+            result.header_type,
+            result.output_bytes,
+            result.warnings,
+            None,
+        )
+
+    def convert(self, source, *, from_container: str, to: str) -> ConvertResult:
+        """Convert metadata between the engine's forms, as ``bioheaders
+        convert`` does: read ``source`` (``metadata-yaml``, ``metadata-json``,
+        or the header of a ``fasta``/``fhp-fasta``/``gfa``/``gff3`` file,
+        gzip/BGZF decoded), validate it, and write it as ``to`` (the same six
+        names; a GFF3 output starts with ``##gff-version 3``). The record is
+        written as read: no checksum is stamped. HTML microdata and JSON-LD
+        are not engine forms. ``source`` is a buffer or a path (read whole).
+        """
+        if isinstance(source, (str, os.PathLike)):
+            with open(source, "rb") as stream:
+                source = stream.read()
+        if isinstance(source, mmap.mmap):
+            source = memoryview(source)
+        return ConvertResult._from_native(
+            self._native.convert_bytes(from_container, _buffer(source, "source"), to)
+        )
+
+    def vital_stats(self, source) -> VitalStatsResult:
+        """``vitalStats`` of a FASTA (``metadata --stats-from``): its FHR
+        header skipped, gzip/BGZF decoded, read in the reference's 1 MiB
+        chunks. ``source`` is a buffer, a path (streamed, without the GIL) or
+        a readable binary file object (streamed, holding the GIL)."""
+        if isinstance(source, (str, os.PathLike)):
+            return VitalStatsResult._from_native(
+                self._native.vital_stats_path(os.fspath(source))
+            )
+        if hasattr(source, "read") and not isinstance(source, mmap.mmap):
+            return VitalStatsResult._from_native(
+                self._native.vital_stats_stream(source)
+            )
+        if isinstance(source, mmap.mmap):
+            source = memoryview(source)
+        return VitalStatsResult._from_native(
+            self._native.vital_stats_bytes(_buffer(source, "source"))
         )
 
     def _run(self, operation: str, source, container: str) -> Report:
