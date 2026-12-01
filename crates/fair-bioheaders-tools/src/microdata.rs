@@ -1052,15 +1052,13 @@ fn resolve<'a>(
         if *depth > 128 {
             return Err(Error::limit("$ref chain too deep"));
         }
-        let Some(rest) = reference.strip_prefix("#/$defs/") else {
+        if !reference.starts_with("#/$defs/") && !reference.starts_with("#/definitions/") {
             return Err(Error::unsupported(format!(
                 "unsupported $ref {reference:?}"
             )));
-        };
-        let key = rest.rsplit('/').next().unwrap_or(rest);
+        }
         subschema = root
-            .get("$defs")
-            .and_then(|d| d.get(key))
+            .pointer(&reference[1..])
             .ok_or_else(|| Error::unsupported(format!("unresolved $ref {reference:?}")))?;
     }
     Ok(subschema)
