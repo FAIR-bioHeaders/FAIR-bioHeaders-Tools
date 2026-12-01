@@ -30,7 +30,9 @@
 //!   environment's `html.unescape`: the complete HTML5 named table (generated
 //!   data in `html_entities.rs`, regenerate via
 //!   `crates/fair-bioheaders-tools/tools/gen_html_entities.py` —
-//!   committed as data, never hand-edited), CPython's capture grammar,
+//!   committed as data, never hand-edited; the table values are CPython
+//!   PSF-2.0 material whose notice and license text ship with the crate),
+//!   CPython's capture grammar,
 //!   longest-prefix resolution, and the numeric invalid-charref / zero /
 //!   surrogate / overflow / invalid-codepoint rules. Unknown sequences stay
 //!   literal exactly where the reference keeps them literal.

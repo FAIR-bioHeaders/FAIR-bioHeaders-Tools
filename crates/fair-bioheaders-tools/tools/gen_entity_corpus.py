@@ -7,7 +7,20 @@
 Every vector pairs a raw input with ``html.unescape``'s output under the
 reference interpreter — the oracle the Rust port must match. Deterministic:
 random sections use fixed seeds, so a reviewer can regenerate the file and
-diff it. Scope notes (encoded again in the Rust test):
+diff it. The expected outputs are the reference interpreter's `html.unescape`
+results, i.e. values from CPython's PSF-2.0 tables (see
+crates/fair-bioheaders-tools/licenses/CPYTHON-3.13.16-LICENSE.txt); the
+corpus is test data distributing those upstream values with attribution,
+not a relicenseable project work.
+
+REGENERATION PROVENANCE: after running this script, print the line count
+and SHA-256 of the output (the script reports both on stderr) and update
+the pinned CORPUS_SHA256 / CORPUS_VECTORS constants in
+crates/fair-bioheaders-tools/tests/microdata_fixes_lane.rs IN THE SAME
+COMMIT. The acceptance test enforces the exact count and digest; a
+lower bound is deliberately not accepted (PR #255 review, finding 2).
+
+Scope notes (encoded again in the Rust test):
 
 * inputs exclude '<' and NUL (they are tokenizer structure, not decode);
 * vectors whose input has leading/trailing whitespace or whose expected
@@ -20,6 +33,7 @@ Usage:
         crates/fair-bioheaders-tools/tests/corpus/entity_parity.jsonl
 """
 
+import hashlib
 import html
 import json
 import random
@@ -159,4 +173,7 @@ for text, out in vectors:
     seen.add(text)
     lines.append(json.dumps({"i": text, "o": out}, ensure_ascii=False))
 
-sys.stdout.write("\n".join(lines) + "\n")
+body = "\n".join(lines) + "\n"
+digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+sys.stderr.write("corpus vectors: %d\nsha256: %s\n" % (len(lines), digest))
+sys.stdout.write(body)
