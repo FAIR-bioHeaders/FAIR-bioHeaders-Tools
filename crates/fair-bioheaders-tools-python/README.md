@@ -34,6 +34,52 @@ True, after which `finish()` needs no more input. `validate` is header-only on
 every source: bytes after the header block are never inspected, so a late FHR
 line (R10) or gzip damage in the body is reported by `verify` only.
 
+`strip` removes the leading header block and changes nothing else (framing
+only; the header is not validated). gzip/BGZF input is decompressed and the
+payload is always plain; compressing the output is the caller's choice:
+
+```python
+result = engine.strip("genome.fhr.fasta.gz", output="genome.fasta")
+if not result.stripped:          # a late header line (R10), a BOM (R7), ...
+    print(result.diagnostic.code, result.written_bytes)
+```
+
+An `output` path is all-or-nothing: the payload goes to a temporary file
+beside it that replaces it only on success, so a rejection (`written_bytes`
+0) or failure leaves no partial or stray file and an existing output
+untouched. This needs write access to the output's directory; the output
+keeps its permissions but not its owner, and other hard links to it keep the
+old content. A symbolic-link output (even a dangling one) is followed and its
+target written. Written in place, and not all-or-nothing: a non-regular
+output (`/dev/null`, or a FIFO, which blocks until a reader opens it) and an
+existing output whose directory is not writable. An output that is the input
+itself (same path, hard or symbolic link) or a directory input raises
+`ValueError`. Streaming into a writable
+file object instead keeps the bytes written before a late rejection
+(`written_bytes` counts them). Without `output` the payload is returned and
+buffered whole in memory (about twice the payload while it is handed to
+Python). A `bytearray`, `memoryview` or `mmap` source is copied once first;
+an `mmap` is read from offset 0 whatever its position. Bytes and paths are
+processed without the GIL; streaming from or to Python file objects holds it.
+
+`verify_parent_links` checks a record's `derivedFrom` claims (rule C3)
+against candidate parent files, recomputing each parent's checksum from its
+bytes. Verdicts name parents by their index in the sequence you pass, so map
+them back to your own paths; labels are display text only:
+
+```python
+paths = ["genome.fhr.fasta.gz", "other.fhr.fasta"]
+links = engine.verify_parent_links(
+    target_bytes, [(p, open(p, "rb").read()) for p in paths], require_all=True
+)
+for claim in links.claims:
+    print(claim.verdict, [paths[i] for i in claim.parents])
+```
+
+`status` is `pass`, `fail` or `not-run`; `not-run` never means verified, and
+a match confirms file identity only. Each parent row carries the parent's own
+report, which never changes the link status.
+
 ## Installation
 
 ```bash
@@ -69,7 +115,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations

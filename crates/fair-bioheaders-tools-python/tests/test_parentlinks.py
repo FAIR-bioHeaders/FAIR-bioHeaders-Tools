@@ -1,0 +1,322 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The parent-link export (ABI 0.2) through the installed binding: the C-FHT
+C3 vectors (decided by the published manifest), the reference
+classifications from Tools-Python ``_verify_links`` (P2/P3, V5, duplicate
+labels), limits, escaping and containers."""
+
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import fair_bioheaders_tools as fht
+import pytest
+from conftest import ALLOWED_OMISSION, missing_corpus_allowed
+
+C_FHT_MANIFEST = "conformance/fht-v0.7.0/manifest.json"
+C_FHT_SHA256 = "238682707a799c274b24388159d392e74c42d16ef96593b49bb483db3f642e3a"
+
+
+@pytest.fixture(scope="module")
+def spec():
+    root = os.environ.get("FH_SPEC_34BBE21A")
+    if not root:
+        if missing_corpus_allowed():
+            pytest.skip(f"C-FHT: {ALLOWED_OMISSION}")
+        pytest.fail("set FH_SPEC_34BBE21A (a missing corpus is a failure)")
+    return Path(root)
+
+
+@pytest.fixture(scope="module")
+def files(spec):
+    base = spec / "conformance/fht-v0.7.0"
+    dev = spec / "drafts/fht/upstream/conformance"
+    genome = (dev / "parents/parent-genome.fhr.fasta").read_bytes()
+    return {
+        "mismatched": (
+            base / "invalid/fht-v070-fasta-parent-mismatched.fht.fasta"
+        ).read_bytes(),
+        "mixed": (
+            base / "invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta"
+        ).read_bytes(),
+        "genome": genome,
+        "no_checksum": b"".join(
+            line
+            for line in genome.splitlines(keepends=True)
+            if not line.startswith(b";~checksum:")
+        ),
+        "garbage": b"not a sequence file at all\n>only\nACGT\n",
+        "fht_minimal": (base / "valid/fht-v070-fasta-minimal.fht.fasta").read_bytes(),
+        "foreign": (dev / "valid/fht-fasta-minimal.fht.fasta").read_bytes(),
+    }
+
+
+def test_c_fht_c3_vectors(engine, spec):
+    """Every published C3 vector: the link verdicts the manifest pins, with
+    the target itself structurally valid."""
+    base = spec / "conformance/fht-v0.7.0"
+    dev = spec / "drafts/fht/upstream/conformance"
+    data = (spec / C_FHT_MANIFEST).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == C_FHT_SHA256
+    vectors = json.loads(data)["vectors"]
+    source_map = {v["sourceFile"]: v["file"] for v in vectors if "sourceFile" in v}
+    ran = 0
+    for vector in (v for v in vectors if v.get("rule") == "C3"):
+        target = (base / vector["file"]).read_bytes()
+        parents = []
+        for link in vector["parentLink"]:
+            rel = link["file"]
+            candidates = [base / source_map[rel]] if rel in source_map else []
+            candidates += [base / rel, dev / rel]
+            path = next(p for p in candidates if p.exists())
+            parents.append((rel, path.read_bytes()))
+        report = engine.verify_parent_links(target, parents)
+        assert report.status == "fail", vector["id"]
+        assert report.target.outcome == "valid", vector["id"]
+        for i, link in enumerate(vector["parentLink"]):
+            claim = report.claims[i]
+            if link["result"] == "checked-pass":
+                assert claim.verdict == "checked-pass", vector["id"]
+                assert link["file"] in [report.parents[j].label for j in claim.parents]
+            else:
+                assert claim.verdict == "checked-fail", vector["id"]
+        ran += 1
+    assert ran >= 4
+
+
+def test_reference_classification(engine, files):
+    """Expected outcomes are the Tools-Python reference's (``cli.py``
+    ``_verify_links`` at 702d7d9) on the same bytes; see the Rust lane
+    ``c3_reference_classification_p2_p3`` for its quoted stdout."""
+    target = files["mismatched"]
+    # P2: a typed parent without a digest is never compared.
+    p2 = engine.verify_parent_links(target, [("p2.fhr.fasta", files["no_checksum"])])
+    assert p2.claims[0].verdict == "not-checked"
+    assert p2.claims[0].reason == "no-readable-parent-of-type"
+    assert p2.claims[0].parents == (0,)
+    assert p2.parents[0].disposition == "unchecked" and p2.parents[0].code
+    assert p2.status == "not-run"
+    strict = engine.verify_parent_links(
+        target, [("p2.fhr.fasta", files["no_checksum"])], require_all=True
+    )
+    assert strict.status == "fail"
+    # P3: compared, no match.
+    p3 = engine.verify_parent_links(
+        target, [("genome.fa", files["genome"]), ("garbage.fasta", files["garbage"])]
+    )
+    assert p3.claims[0].verdict == "checked-fail" and p3.claims[0].parents == (0,)
+    assert [p.disposition for p in p3.parents] == ["compared-no-match", "unchecked"]
+    assert p3.status == "fail"
+    assert len(p3.diagnostic_parents) == len(p3.diagnostics)
+    assert 0 in p3.diagnostic_parents and 1 in p3.diagnostic_parents
+    # NotRecorded stays for a parent nobody compared; V5-typed parents too.
+    for data in (files["fht_minimal"], files["foreign"]):
+        other = engine.verify_parent_links(target, [("x.fasta", data)])
+        assert other.claims[0].reason == "no-supplied-parent-of-type"
+        assert other.parents[0].disposition == "not-recorded"
+    # Duplicate labels: indices keep them apart; each row has its report.
+    dup = engine.verify_parent_links(
+        target, [("dup.fa", files["genome"]), ("dup.fa", files["garbage"])]
+    )
+    assert dup.claims[0].parents == (0,)
+    assert dup.parents[0].report.checksum.computed
+    assert dup.parents[1].report.outcome == "invalid"
+
+
+def test_inputs_containers_and_gzip(engine, files):
+    gz = gzip.compress(files["genome"])
+    for wrap in (bytes, bytearray, memoryview):
+        report = engine.verify_parent_links(
+            wrap(files["mixed"]), [("g.fa.gz", wrap(gz), "auto")]
+        )
+        assert report.claims[0].verdict == "checked-pass"
+        assert report.parents[0].disposition == "recorded-match"
+    as_gfa = engine.verify_parent_links(
+        files["mixed"], [("g.fa", files["genome"], "gfa")], target_container="fasta"
+    )
+    assert as_gfa.parents[0].report.container == "gfa"
+    assert as_gfa.target.container == "fasta"
+    none = engine.verify_parent_links(files["mixed"])
+    assert none.status == "not-run" and none.parents == ()
+    assert any("file identity only" in n for n in none.notices)
+    with pytest.raises(ValueError):
+        engine.verify_parent_links(files["mixed"], [("g", b"", "nope")])
+    with pytest.raises(ValueError):
+        engine.verify_parent_links(files["mixed"], target_container="nope")
+    with pytest.raises(TypeError):
+        engine.verify_parent_links(files["mixed"], [("g",)])
+    with pytest.raises(TypeError):
+        engine.verify_parent_links(files["mixed"], [("g", "text")])
+    with pytest.raises(TypeError):
+        engine.verify_parent_links("target.fa")
+
+
+def test_limits_and_escaping(engine, files):
+    target = files["mismatched"]
+    engine.verify_parent_links(target, [("a" * 4096, files["genome"])])
+    with pytest.raises(ValueError, match="parent_link_label_bytes"):
+        engine.verify_parent_links(target, [("a" * 4097, files["genome"])])
+    raised = fht.Engine(raise_limits={"parent_link_label_bytes": 8192})
+    raised.verify_parent_links(target, [("a" * 4097, files["genome"])])
+    with pytest.raises(ValueError, match="parent_link_parents"):
+        engine.verify_parent_links(target, [("p", b"")] * 4097)
+    two = fht.Engine(limits={"parent_link_parents": 2})
+    with pytest.raises(ValueError):
+        two.verify_parent_links(target, [("p", b"")] * 3)
+    assert two.provenance["limits_applied"]["parent_link_parents"] == (2, False)
+    # A lone surrogate cannot be a UTF-8 label.
+    with pytest.raises(UnicodeEncodeError):
+        engine.verify_parent_links(target, [("bad\udcff", files["genome"])])
+    hostile = "evil\n\x1b[2J‮.fa"
+    report = engine.verify_parent_links(
+        target, [(hostile, files["genome"]), (hostile, files["garbage"])]
+    )
+    assert report.parents[0].label == hostile
+    for d in report.diagnostics:
+        assert "\n" not in d.message and "\x1b" not in d.message
+        assert "‮" not in d.message
+    assert any("evil\\x0a\\x1b[2J\\u202e.fa" in d.message for d in report.diagnostics)
+
+
+def test_buffer_inputs(engine, files, tmp_path):
+    """Any C-contiguous buffer is accepted for the target and the parents
+    (one copy at most); other objects fail cleanly."""
+    import array
+    import mmap
+
+    want = engine.verify_parent_links(files["mixed"], [("g", files["genome"])])
+    path = tmp_path / "genome.fa"
+    path.write_bytes(files["genome"])
+    with open(path, "rb") as stream:
+        mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            n = len(files["genome"])
+            even = n - n % 2
+            shaped = memoryview(files["genome"][:even]).cast("B", (even // 2, 2))
+            for data in (
+                mapped,
+                bytearray(files["genome"]),
+                memoryview(files["genome"]),
+                array.array("B", files["genome"]),
+            ):
+                got = engine.verify_parent_links(
+                    bytearray(files["mixed"]), [("g", data)]
+                )
+                assert got.claims == want.claims, type(data)
+            # A 2-D C-contiguous view is read in C order (here a truncated
+            # copy, which no longer matches: the call still succeeds).
+            engine.verify_parent_links(memoryview(files["mixed"]), [("g", shaped)])
+        finally:
+            mapped.close()
+    with pytest.raises(ValueError, match="C-contiguous"):
+        engine.verify_parent_links(
+            files["mixed"], [("g", memoryview(files["genome"])[::2])]
+        )
+    with pytest.raises(ValueError, match="C-contiguous"):
+        engine.verify_parent_links(memoryview(files["mixed"])[::2])
+    with pytest.raises(TypeError, match="buffer"):
+        engine.verify_parent_links(files["mixed"], [("g", 12)])
+
+
+def _report_summary(report):
+    return {
+        "outcome": report.outcome,
+        "header_type": report.selection.header_type if report.selection else None,
+        "computed": report.checksum.computed if report.checksum else None,
+        "diagnostics": [
+            {
+                "severity": d.severity,
+                "code": d.code,
+                "rule": d.rule,
+                "layer": d.layer,
+                "message": d.message,
+                "line": d.header_line,
+                "offset": d.byte_offset,
+                "len": d.byte_len,
+                "pointer": d.json_pointer,
+            }
+            for d in report.diagnostics
+        ],
+    }
+
+
+def _summary(report):
+    return {
+        "status": report.status,
+        "claims": [
+            {
+                "index": c.index,
+                "header_type": c.header_type,
+                "checksum": c.checksum,
+                "relationship": c.relationship,
+                "verdict": c.verdict,
+                "reason": c.reason,
+                "parents": list(c.parents),
+            }
+            for c in report.claims
+        ],
+        "parents": [
+            {
+                "label": p.label,
+                "disposition": p.disposition,
+                "code": p.code,
+                "message": p.message,
+                "report": _report_summary(p.report),
+            }
+            for p in report.parents
+        ],
+        "target": _report_summary(report.target),
+        "diagnostics": [
+            {
+                "severity": d.severity,
+                "code": d.code,
+                "rule": d.rule,
+                "message": d.message,
+                "pointer": d.json_pointer,
+                "parent": parent,
+            }
+            for d, parent in zip(report.diagnostics, report.diagnostic_parents)
+        ],
+        "notices": list(report.notices),
+    }
+
+
+def test_golden_parity(engine, spec):
+    """Every configuration of the Rust/C parity test (all C3 vectors and the
+    incomplete claim, each parent withheld, both strictness modes, AUTO and
+    FASTA containers) through PyO3, compared on every field with the Rust
+    API summaries the C ABI test pins in the committed golden file."""
+    from conftest import REPO
+
+    golden = json.loads(
+        (
+            REPO / "crates/fair-bioheaders-tools/tests/corpus/c3-parentlink-golden.json"
+        ).read_text()
+    )
+    base = spec / "conformance/fht-v0.7.0"
+    dev = spec / "drafts/fht/upstream/conformance"
+
+    def read(file):
+        tree, rest = file.split("/", 1)
+        return ((base if tree == "published" else dev) / rest).read_bytes()
+
+    assert len(golden["cases"]) == golden["count"] == 44
+    for case in golden["cases"]:
+        report = engine.verify_parent_links(
+            read(case["target"]),
+            [(p["label"], read(p["file"]), case["container"]) for p in case["parents"]],
+            require_all=case["require_all"],
+            target_container=case["container"],
+        )
+        assert _summary(report) == case["expected"], (
+            case["id"],
+            len(case["parents"]),
+            case["require_all"],
+            case["container"],
+        )
+    incomplete = [c for c in golden["cases"] if c["id"] == "incomplete-claim"][0]
+    claim = incomplete["expected"]["claims"][0]
+    assert claim["header_type"] is None and claim["checksum"] is None

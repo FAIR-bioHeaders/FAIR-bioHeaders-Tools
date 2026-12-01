@@ -1,0 +1,3246 @@
+{
+  "comment": "Rust API parent-link summaries for the C-FHT C3 vectors (spec 34bbe21a); regenerate with FH_UPDATE_GOLDEN=1 cargo test -p fair-bioheaders-tools-capi --test parentlink_abi",
+  "count": 44,
+  "cases": [
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mismatched",
+      "target": "published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "dpDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "XW+Elca7dw2VyFWbJpIlfzXVmpFv1WSO9DjMqZxgesE=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-subset.fhr.fasta",
+          "file": "dev/parents/parent-genome-subset.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-subset.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "6j+hYGoiuIO0VoiY4NwaOsnOzhtsEL97A0ss66imAdI=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-subset.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-subset.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-subset.fhr.fasta",
+          "file": "dev/parents/parent-genome-subset.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-subset.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "6j+hYGoiuIO0VoiY4NwaOsnOzhtsEL97A0ss66imAdI=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-subset.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-subset.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-subset.fhr.fasta",
+          "file": "dev/parents/parent-genome-subset.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-subset.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "6j+hYGoiuIO0VoiY4NwaOsnOzhtsEL97A0ss66imAdI=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-subset.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-subset.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-subset.fhr.fasta",
+          "file": "dev/parents/parent-genome-subset.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-subset.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "6j+hYGoiuIO0VoiY4NwaOsnOzhtsEL97A0ss66imAdI=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-subset.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-subset.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-real-digest-wrong-file",
+      "target": "published/invalid/fht-v070-fasta-parent-real-digest-wrong-file.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "cuekO7RBm9pXF1w1Uz1GdgeOBqXhWTyyfJfWYPJCPKg=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-masked.fhr.fasta",
+          "file": "dev/parents/parent-genome-masked.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-masked.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "2WBzTRWHA/8A0y8TvwMCVENlk1FetSR9Gt4zz0hrCT8=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-masked.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-masked.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-masked.fhr.fasta",
+          "file": "dev/parents/parent-genome-masked.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-masked.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "2WBzTRWHA/8A0y8TvwMCVENlk1FetSR9Gt4zz0hrCT8=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-masked.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-masked.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-masked.fhr.fasta",
+          "file": "dev/parents/parent-genome-masked.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-masked.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "2WBzTRWHA/8A0y8TvwMCVENlk1FetSR9Gt4zz0hrCT8=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-masked.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-masked.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome-masked.fhr.fasta",
+          "file": "dev/parents/parent-genome-masked.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome-masked.fhr.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "2WBzTRWHA/8A0y8TvwMCVENlk1FetSR9Gt4zz0hrCT8=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[0] (FHR transcribedFrom) claims a checksum that no supplied parent recomputes to (compared: parents/parent-genome-masked.fhr.fasta)",
+            "pointer": "/derivedFrom/0/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome-masked.fhr.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-case-folded-digest",
+      "target": "published/invalid/fht-v070-fasta-parent-case-folded-digest.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "B0qhZWskSN7gaLFA1Uwcx0HIGY2DyumV+uLFbpYk3CI=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        },
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              1
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          },
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 1
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        },
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              1
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          },
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 1
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        },
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              1
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          },
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 1
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        },
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              1
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          },
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 1
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "valid/fht-fasta-minimal.fht.fasta",
+          "file": "published/valid/fht-v070-fasta-minimal.fht.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "checked-fail",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          }
+        ],
+        "parents": [
+          {
+            "label": "valid/fht-fasta-minimal.fht.fasta",
+            "disposition": "compared-no-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "valid",
+              "header_type": "FHT",
+              "computed": "by+KsnxX4r/3uzj1Q1WWHJVLqf3ZtScpIxLW5iPbg8c=",
+              "diagnostics": []
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: no supplied file of header type FHR",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.link-checksum-mismatch",
+            "rule": "C3",
+            "message": "derivedFrom[1] (FHT filteredFrom) claims a checksum that no supplied parent recomputes to (compared: valid/fht-fasta-minimal.fht.fasta)",
+            "pointer": "/derivedFrom/1/checksum",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent valid/fht-fasta-minimal.fht.fasta was compared and matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[1] is not checked: no supplied file of header type FHT",
+            "pointer": "/derivedFrom/1",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[1] is not checked: no supplied file of header type FHT",
+            "pointer": "/derivedFrom/1",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[1] is not checked: no supplied file of header type FHT",
+            "pointer": "/derivedFrom/1",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "fht-v070-fasta-parent-mixed-verdicts",
+      "target": "published/invalid/fht-v070-fasta-parent-mixed-verdicts.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": "FHR",
+            "checksum": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+            "relationship": "transcribedFrom",
+            "verdict": "checked-pass",
+            "reason": null,
+            "parents": [
+              0
+            ]
+          },
+          {
+            "index": 1,
+            "header_type": "FHT",
+            "checksum": "jprV6TbP1evu4BPuWQS4nKUvwtr4FAN4EuuqtaJW4mA=",
+            "relationship": "filteredFrom",
+            "verdict": "not-checked",
+            "reason": "no-supplied-parent-of-type",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "recorded-match",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "valid",
+          "header_type": "FHT",
+          "computed": "qh3tLmAhcWnh1f/cLfczkRz/OnW6vVMPirBfsdQR7Mc=",
+          "diagnostics": []
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.link-unchecked",
+            "rule": "C3",
+            "message": "derivedFrom[1] is not checked: no supplied file of header type FHT",
+            "pointer": "/derivedFrom/1",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "not-recorded",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "not-recorded",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "not-recorded",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [
+        {
+          "label": "parents/parent-genome.fhr.fasta",
+          "file": "dev/parents/parent-genome.fhr.fasta"
+        }
+      ],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [
+          {
+            "label": "parents/parent-genome.fhr.fasta",
+            "disposition": "not-recorded",
+            "code": null,
+            "message": null,
+            "report": {
+              "outcome": "invalid",
+              "header_type": "FHR",
+              "computed": "pdDy56KE7+tzfZfk9eVOAQOPc/Fj78DfNBWOpJC4xac=",
+              "diagnostics": [
+                {
+                  "severity": "error",
+                  "code": "SCHEMA.fhr",
+                  "rule": null,
+                  "layer": "schema",
+                  "message": "'assemblyAuthor' is a required property",
+                  "line": null,
+                  "offset": null,
+                  "len": null,
+                  "pointer": ""
+                }
+              ]
+            }
+          }
+        ],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "warning",
+            "code": "C3.parent-not-recorded",
+            "rule": "C3",
+            "message": "supplied parent parents/parent-genome.fhr.fasta matches no derivedFrom checksum",
+            "pointer": null,
+            "parent": 0
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "auto",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [],
+      "require_all": false,
+      "container": "fasta",
+      "expected": {
+        "status": "not-run",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "auto",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    },
+    {
+      "id": "incomplete-claim",
+      "target": "published/invalid/fht-v070-fasta-derived-from-no-checksum.fht.fasta",
+      "parents": [],
+      "require_all": true,
+      "container": "fasta",
+      "expected": {
+        "status": "fail",
+        "claims": [
+          {
+            "index": 0,
+            "header_type": null,
+            "checksum": null,
+            "relationship": null,
+            "verdict": "not-checked",
+            "reason": "incomplete-claim",
+            "parents": []
+          }
+        ],
+        "parents": [],
+        "target": {
+          "outcome": "invalid",
+          "header_type": "FHT",
+          "computed": "9sIFMkAOqCxUiAXQWX/4tm23zA+66RVku/Eg6kdpngM=",
+          "diagnostics": [
+            {
+              "severity": "error",
+              "code": "SCHEMA.fht",
+              "rule": null,
+              "layer": "schema",
+              "message": "'checksum' is a required property",
+              "line": null,
+              "offset": null,
+              "len": null,
+              "pointer": "/derivedFrom/0"
+            }
+          ]
+        },
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "C3.claim-incomplete",
+            "rule": "C3",
+            "message": "derivedFrom[0] is not checked: claim is missing headerType or checksum",
+            "pointer": "/derivedFrom/0",
+            "parent": null
+          },
+          {
+            "severity": "error",
+            "code": "C3.strict-unchecked-required",
+            "rule": "C3",
+            "message": "require-all: unchecked parent claims are reported as failures",
+            "pointer": null,
+            "parent": null
+          }
+        ],
+        "notices": [
+          "A match confirms file identity only, not that the translations are correct."
+        ]
+      }
+    }
+  ]
+}

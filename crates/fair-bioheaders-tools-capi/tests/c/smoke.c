@@ -18,6 +18,33 @@ int main(void) {
     if (fh_diag_text(result, 0, FH_DIAG_CODE, &p, &n) != FH_OK || n == 0 || p[n] != 0) return 15;
     printf("%.*s\n", (int)n, (const char *)p);
     fh_result_free(result);
+    /* ABI 0.2: strip a header through the C header's declarations. */
+    const char *fasta = ";~a: 1\n>s\nACGT\n";
+    fh_strip *stripped = NULL;
+    if (fh_engine_strip_bytes(engine, FH_C_FASTA, (const uint8_t *)fasta, strlen(fasta), &stripped, &err) != FH_OK) return 16;
+    if (fh_strip_status(stripped) != FH_STRIP_STRIPPED) return 17;
+    uint64_t lines = 0;
+    if (fh_strip_count(stripped, FH_STRIP_HEADER_LINES, &lines) != FH_OK || lines != 1) return 18;
+    if (fh_strip_payload(stripped, &p, &n) != FH_OK || n != 8 || memcmp(p, ">s\nACGT\n", 8) != 0) return 19;
+    fh_strip_free(stripped);
+    fh_strip_free(NULL);
+    /* ABI 0.2: parent links through the builder; the result outlives it. */
+    fh_parent_set *set = NULL;
+    size_t index = 99;
+    if (fh_parent_set_new(&set) != FH_OK) return 20;
+    if (fh_parent_set_add(set, (const uint8_t *)"p.fa", 4, FH_C_AUTO, (const uint8_t *)fasta, strlen(fasta), &index) != FH_OK || index != 0) return 21;
+    fh_parentlinks *links = NULL;
+    if (fh_engine_verify_parent_links(engine, FH_C_FASTA, (const uint8_t *)fasta, strlen(fasta), set, FH_PL_REQUIRE_ALL, &links, &err) != FH_OK) return 22;
+    fh_parent_set_free(set);
+    if (fh_parentlinks_status(links) != FH_PL_NOT_RUN) return 23;
+    if (fh_parentlinks_parent_count(links) != 1) return 24;
+    int32_t disposition = -1;
+    if (fh_parentlinks_parent(links, 0, &disposition) != FH_OK || disposition != FH_PARENT_UNCHECKED) return 25;
+    if (fh_parentlinks_parent_label(links, 0, &p, &n) != FH_OK || n != 4) return 26;
+    const fh_result *target = NULL;
+    if (fh_parentlinks_target(links, &target) != FH_OK || fh_result_outcome(target) < 0) return 27;
+    fh_parentlinks_free(links);
+    fh_parentlinks_free(NULL);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

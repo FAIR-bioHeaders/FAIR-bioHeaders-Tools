@@ -49,6 +49,60 @@ are released together from `core-vX.Y.Z` tags; see
   ABI 0.1 has no `FH_LIMIT_*` macros for them, so the C ABI now refuses
   kinds 8 and 9 (`FH_E_INVALID_ARGUMENT`) instead of silently accepting
   them, until the parent-link ABI exports them.
+- **C ABI 0.2 (additive): the strip export** (Tools#214, W1 slice B). Adds
+  `fh_engine_strip_bytes` (all-or-nothing, in memory) and
+  `fh_engine_strip_file` (streaming, path to path, plain output,
+  all-or-nothing through a temporary file beside the output; an output that
+  is the input itself and a directory input are refused). A symbolic-link
+  output, even a dangling one, is followed and its target written. The output
+  keeps its permissions but not its owner. Other hard links to it keep the
+  old content, and writing needs write access to the output's directory.
+  Written in place, so not all-or-nothing: non-regular outputs (devices; a
+  FIFO blocks until it has a reader) and an existing output whose directory
+  is not writable. A non-regular output is opened through the path as
+  given, without resolving links, so `/dev/stdout`, `/dev/fd/N` and
+  `/proc/self/fd/N` work when they point at pipes. Then come the
+  `fh_strip` result (`fh_strip_status`, `_payload`, `_count`, `_diag_text`,
+  `_diag_int`, `_free`) and the `FH_STRIP_*` constants. A framing rejection
+  is a verdict (`FH_OK`, `FH_STRIP_REJECTED`, one diagnostic); a metadata
+  container is `FH_E_INVALID_ARGUMENT`. Every 0.1 symbol is unchanged, but
+  `fh_abi_minor()` is now 2, and development ABIs match exactly.
+- **C ABI 0.2: the parent-link export** (Tools#214, W1 slice C), in the
+  ratified shape (comment 7263775462). The `fh_parent_set` builder copies
+  labels and borrows data until the call returns.
+  `fh_engine_verify_parent_links` and the `fh_parentlinks_*` accessors give
+  claims with parent indices, parent rows with labels, dispositions, the
+  unchecked reason (`fh_parentlinks_parent_unchecked`, an addition to the
+  ratified list) and each parent's own `fh_result`. They also give
+  diagnostics with `FH_DIAG_PARENT_INDEX`, notices and a JSON view.
+  `FH_LIMIT_PARENT_LINK_PARENTS` and `FH_LIMIT_PARENT_LINK_LABEL_BYTES` are
+  limit kinds 8 and 9, which `fh_options_set_limit` and
+  `fh_options_raise_limit` now accept. `fh_diag_int` accepts `FH_DIAG_PARENT_INDEX` (-1 on
+  ordinary results). `fh_result_free` is a no-op on results borrowed from an
+  `fh_parentlinks`.
+- **Python: `Engine.verify_parent_links(target, parents, *, require_all,
+  target_container)`** returns a `ParentLinkReport` (`ParentClaim`,
+  `ParentRow`). This deviates in shape from the ratification's sketch, which
+  had a plain dict with `parents[j]["report"]`. The fields are the same but
+  arrive as frozen dataclasses and tuples, with index tuples in
+  `ParentClaim.parents`. `bytes` data is used without a copy. Any other
+  C-contiguous buffer (bytearray, memoryview of any shape, mmap,
+  array.array) is copied once; a non-contiguous buffer raises `ValueError`.
+  The call runs detached. An incomplete claim's missing `header_type` or
+  `checksum` is `None`, matching the C ABI's `FH_E_RANGE`.
+- **Python: `Engine.strip(source, *, container="auto", output=None)`**
+  returns a `StripResult`. Output paths are all-or-nothing for every source
+  kind. Paths stream in Rust without the GIL. File objects stream through
+  Python, holding the GIL. `ABI_VERSION` is `"0.2"`.
+- **Engine: `Engine::strip_path(container, input, output)`**, the
+  all-or-nothing path-to-path strip that both bindings use.
+- **Upgrading needs a coordinated pin move.** Development ABIs match exactly
+  (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
+  (Tools-Python `bioheaders/_engine.py`) refuses an ABI 0.2 engine in
+  `BIOHEADERS_ENGINE=rust` mode. Upgrade the engine wheel and move the
+  toolkit's pin in the same step. The `engine-python.yml` step that rewrites
+  the in-repo toolkit copy's pin for CI runs is interim: it goes away once
+  Tools-Python moves its own pin to 0.2.
 
 ## 0.1.0
 

@@ -41,7 +41,7 @@ def fasta(metadata=FHR, body=b">s\nACGT\n"):
 
 def test_versions_and_provenance():
     engine = fht.Engine()
-    assert fht.ABI_VERSION == "0.1"
+    assert fht.ABI_VERSION == "0.2"
     assert fht.ENGINE_VERSION
     provenance = engine.provenance
     assert provenance["profile_id"] == "python"

@@ -8,8 +8,9 @@
 //! reaches Python. Engine work runs with the interpreter detached.
 
 use fair_bioheaders_tools::{
-    Container, Engine, EngineBuilder, EngineError, Layer, LimitKind, NumberKind, Operation, Report,
-    Value, Verifier,
+    ClaimVerdict, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer, LimitKind,
+    NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions,
+    ParentLinkReport, Report, StripError, StripSummary, Value, Verifier,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -152,6 +153,215 @@ fn value_to_py<'py>(
     })
 }
 
+fn diagnostic_to_py<'py>(py: Python<'py>, d: &Diagnostic) -> PyResult<Bound<'py, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item("severity", d.severity.as_str())?;
+    item.set_item("code", d.code)?;
+    item.set_item("rule", d.rule)?;
+    item.set_item("layer", d.layer.as_str())?;
+    item.set_item("message", &d.message)?;
+    item.set_item("header_line", d.location.header_line)?;
+    item.set_item("byte_offset", d.location.byte_offset)?;
+    item.set_item("byte_len", d.location.byte_len)?;
+    item.set_item("json_pointer", d.location.json_pointer.as_deref())?;
+    Ok(item)
+}
+
+/// Project a strip result: a framing rejection is a verdict, call failures
+/// raise. `streamed` is false when the payload was being collected for
+/// return (nothing reached the caller), so a rejection reports 0 written
+/// bytes.
+fn strip_to_py<'py>(
+    py: Python<'py>,
+    result: Result<(Option<Vec<u8>>, StripSummary), StripError>,
+    streamed: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    match result {
+        Ok((payload, summary)) => {
+            out.set_item("status", "stripped")?;
+            out.set_item("payload", payload.map(|p| PyBytes::new(py, &p)))?;
+            out.set_item("header_lines", summary.header_lines)?;
+            out.set_item("header_bytes", summary.header_bytes)?;
+            out.set_item("payload_bytes", summary.payload_bytes)?;
+            out.set_item("written_bytes", summary.payload_bytes)?;
+            out.set_item("diagnostic", py.None())?;
+        }
+        Err(StripError::Framing {
+            diagnostic,
+            written_bytes,
+        }) => {
+            out.set_item("status", "rejected")?;
+            out.set_item("payload", py.None())?;
+            out.set_item("header_lines", py.None())?;
+            out.set_item("header_bytes", py.None())?;
+            out.set_item("payload_bytes", py.None())?;
+            out.set_item("written_bytes", if streamed { written_bytes } else { 0 })?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &diagnostic)?)?;
+        }
+        Err(StripError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
+}
+
+/// A Python binary file object as `std::io::Read`. The interpreter stays
+/// attached (each call needs it); a Python exception is kept and re-raised
+/// unchanged after the engine returns.
+struct PyReader<'a, 'py> {
+    obj: &'a Bound<'py, PyAny>,
+    error: &'a std::cell::RefCell<Option<PyErr>>,
+}
+
+impl std::io::Read for PyReader<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let chunk = self.obj.call_method1("read", (buf.len(),)).and_then(|c| {
+            if c.is_none() {
+                // A non-blocking stream with no data yet: treat as empty
+                // is wrong (it would end the input), so refuse.
+                Err(PyValueError::new_err(
+                    "the source returned None (non-blocking streams are not supported)",
+                ))
+            } else {
+                c.extract::<Vec<u8>>().map_err(|_| {
+                    pyo3::exceptions::PyTypeError::new_err("expected a binary file object")
+                })
+            }
+        });
+        match chunk {
+            Ok(bytes) => {
+                if bytes.len() > buf.len() {
+                    *self.error.borrow_mut() = Some(PyValueError::new_err(
+                        "the source returned more bytes than requested",
+                    ));
+                    return Err(std::io::Error::other("python read failed"));
+                }
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+            Err(e) => {
+                *self.error.borrow_mut() = Some(e);
+                Err(std::io::Error::other("python read failed"))
+            }
+        }
+    }
+}
+
+/// A Python binary file object as `std::io::Write` (see [`PyReader`]).
+struct PyWriter<'a, 'py> {
+    obj: &'a Bound<'py, PyAny>,
+    error: &'a std::cell::RefCell<Option<PyErr>>,
+}
+
+impl std::io::Write for PyWriter<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let py = self.obj.py();
+        let mut done = 0;
+        // `write` on a raw file may write less than asked; loop until all
+        // bytes are accepted (None, a non-blocking raw stream, is refused).
+        while done < buf.len() {
+            match self
+                .obj
+                .call_method1("write", (PyBytes::new(py, &buf[done..]),))
+                .and_then(|n| {
+                    if n.is_none() {
+                        Err(PyValueError::new_err(
+                            "the output returned None (non-blocking streams are not supported)",
+                        ))
+                    } else {
+                        n.extract::<usize>()
+                    }
+                }) {
+                Ok(0) => {
+                    *self.error.borrow_mut() =
+                        Some(PyOSError::new_err("the output accepted no bytes"));
+                    return Err(std::io::Error::other("python write failed"));
+                }
+                Ok(n) => done += n.min(buf.len() - done),
+                Err(e) => {
+                    *self.error.borrow_mut() = Some(e);
+                    return Err(std::io::Error::other("python write failed"));
+                }
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn parentlinks_to_py<'py>(
+    py: Python<'py>,
+    report: &ParentLinkReport,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", report.status.as_str())?;
+    out.set_item("require_all", report.require_all)?;
+    let claims = PyList::empty(py);
+    for claim in &report.claims {
+        let item = PyDict::new(py);
+        item.set_item("index", claim.index)?;
+        // Empty claim text (an incomplete claim) is None, as the C ABI
+        // reports it absent (FH_E_RANGE).
+        let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+        item.set_item("header_type", text(&claim.header_type))?;
+        item.set_item("checksum", text(&claim.checksum))?;
+        item.set_item("relationship", claim.relationship.as_deref())?;
+        let (verdict, reason, parents): (&str, Option<&str>, &[usize]) = match &claim.verdict {
+            ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
+            ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared),
+            ClaimVerdict::NotChecked { reason } => match reason {
+                NotCheckedReason::NoSuppliedParentOfType { .. } => {
+                    ("not-checked", Some("no-supplied-parent-of-type"), &[])
+                }
+                NotCheckedReason::NoReadableParentOfType { unreadable, .. } => (
+                    "not-checked",
+                    Some("no-readable-parent-of-type"),
+                    unreadable,
+                ),
+                NotCheckedReason::IncompleteClaim => ("not-checked", Some("incomplete-claim"), &[]),
+            },
+        };
+        item.set_item("verdict", verdict)?;
+        item.set_item("reason", reason)?;
+        item.set_item("parents", parents.to_vec())?;
+        claims.append(item)?;
+    }
+    out.set_item("claims", claims)?;
+    let parents = PyList::empty(py);
+    for row in &report.parents {
+        let item = PyDict::new(py);
+        item.set_item("label", &row.label)?;
+        item.set_item("disposition", row.disposition.as_str())?;
+        let (code, message) = match &row.disposition {
+            ParentDisposition::Unchecked { code, message } => {
+                (Some(code.as_str()), Some(message.as_str()))
+            }
+            _ => (None, None),
+        };
+        item.set_item("code", code)?;
+        item.set_item("message", message)?;
+        item.set_item("report", report_to_py(py, &row.report, exact_decimals)?)?;
+        parents.append(item)?;
+    }
+    out.set_item("parents", parents)?;
+    out.set_item(
+        "target",
+        report_to_py(py, &report.target_report, exact_decimals)?,
+    )?;
+    let diagnostics = PyList::empty(py);
+    for (d, parent) in report.diagnostics.iter().zip(&report.diagnostic_parents) {
+        let item = diagnostic_to_py(py, d)?;
+        item.set_item("parent", *parent)?;
+        diagnostics.append(item)?;
+    }
+    out.set_item("diagnostics", diagnostics)?;
+    out.set_item("notices", report.notices.clone())?;
+    Ok(out)
+}
+
 fn report_to_py<'py>(
     py: Python<'py>,
     report: &Report,
@@ -172,17 +382,7 @@ fn report_to_py<'py>(
     out.set_item("layers", layers)?;
     let diagnostics = PyList::empty(py);
     for d in &report.diagnostics {
-        let item = PyDict::new(py);
-        item.set_item("severity", d.severity.as_str())?;
-        item.set_item("code", d.code)?;
-        item.set_item("rule", d.rule)?;
-        item.set_item("layer", d.layer.as_str())?;
-        item.set_item("message", &d.message)?;
-        item.set_item("header_line", d.location.header_line)?;
-        item.set_item("byte_offset", d.location.byte_offset)?;
-        item.set_item("byte_len", d.location.byte_len)?;
-        item.set_item("json_pointer", d.location.json_pointer.as_deref())?;
-        diagnostics.append(item)?;
+        diagnostics.append(diagnostic_to_py(py, d)?)?;
     }
     out.set_item("diagnostics", diagnostics)?;
     match &report.selection {
@@ -312,6 +512,163 @@ impl NativeEngine {
             .detach(|| self.engine.verify_path(op, c, &path))
             .map_err(to_py_err)?;
         report_to_py(py, &report, self.exact_decimals)
+    }
+
+    /// Strip the header block from an in-memory input, all-or-nothing.
+    fn strip_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        container_name: &str,
+        data: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let c = container(container_name)?;
+        let result = if let Ok(bytes) = data.cast::<PyBytes>() {
+            let slice: &[u8] = bytes.as_bytes();
+            py.detach(|| self.engine.strip_bytes(c, slice))
+        } else {
+            let owned: Vec<u8> = data.extract()?;
+            py.detach(|| self.engine.strip_bytes(c, &owned))
+        };
+        strip_to_py(py, result.map(|(p, s)| (Some(p), s)), false)
+    }
+
+    /// Strip a file, streaming. With `output`, the plain payload replaces
+    /// that path all-or-nothing (temporary file plus rename; nothing is left
+    /// on rejection or failure; the input itself, through any link, and a
+    /// directory input are refused). Without it, the payload is returned,
+    /// buffered whole in memory. Engine work runs detached.
+    #[pyo3(signature = (container_name, source, output = None))]
+    fn strip_path<'py>(
+        &self,
+        py: Python<'py>,
+        container_name: &str,
+        source: std::path::PathBuf,
+        output: Option<std::path::PathBuf>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let c = container(container_name)?;
+        let result = py.detach(|| -> Result<_, StripError> {
+            match &output {
+                Some(target) => Ok((None, self.engine.strip_path(c, &source, target)?)),
+                None => {
+                    if c.as_str().starts_with("metadata") {
+                        return Err(StripError::Engine(EngineError::InvalidArgument {
+                            message: format!(
+                                "container {} has no FAIR-bioHeaders header block to strip",
+                                c.as_str()
+                            ),
+                        }));
+                    }
+                    let reader = std::fs::File::open(&source)?;
+                    let mut sink = Vec::new();
+                    let summary = self.engine.strip_reader(c, reader, &mut sink)?;
+                    Ok((Some(sink), summary))
+                }
+            }
+        });
+        strip_to_py(py, result, output.is_some())
+    }
+
+    /// Strip from a binary file object, streaming to a writable binary file
+    /// object (or returning the payload when `writer` is None). The
+    /// interpreter stays attached throughout (each read and write calls into
+    /// Python).
+    #[pyo3(signature = (container_name, reader, writer = None))]
+    fn strip_stream<'py>(
+        &self,
+        py: Python<'py>,
+        container_name: &str,
+        reader: &Bound<'py, PyAny>,
+        writer: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let c = container(container_name)?;
+        let error = std::cell::RefCell::new(None);
+        let source = PyReader {
+            obj: reader,
+            error: &error,
+        };
+        let result = match writer {
+            Some(obj) => {
+                let sink = PyWriter { obj, error: &error };
+                self.engine
+                    .strip_reader(c, source, sink)
+                    .map(|summary| (None, summary))
+            }
+            None => {
+                let mut sink = Vec::new();
+                self.engine
+                    .strip_reader(c, source, &mut sink)
+                    .map(|summary| (Some(sink), summary))
+            }
+        };
+        if let Some(e) = error.into_inner() {
+            return Err(e);
+        }
+        strip_to_py(py, result, writer.is_some())
+    }
+
+    /// Verify `derivedFrom` parent links (C3). `parents` holds
+    /// `(label, data, container)` tuples. `bytes` data is borrowed without a
+    /// copy (the Python shim turns every other buffer into `bytes` with one
+    /// copy first). Engine work runs detached.
+    #[pyo3(signature = (target, parents, require_all = false, target_container = "auto"))]
+    fn verify_parent_links<'py>(
+        &self,
+        py: Python<'py>,
+        target: &Bound<'py, PyAny>,
+        parents: Vec<(String, Bound<'py, PyAny>, String)>,
+        require_all: bool,
+        target_container: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let opts = ParentLinkOptions {
+            require_all,
+            target_container: container(target_container)?,
+        };
+        // Owned copies for non-`bytes` buffers, kept alive across the call.
+        let mut owned: Vec<Option<Vec<u8>>> = Vec::with_capacity(parents.len() + 1);
+        let mut kept: Vec<Option<Bound<'py, PyBytes>>> = Vec::with_capacity(parents.len() + 1);
+        let mut containers = Vec::with_capacity(parents.len());
+        for item in std::iter::once(target).chain(parents.iter().map(|(_, d, _)| d)) {
+            match item.cast::<PyBytes>() {
+                Ok(b) => {
+                    kept.push(Some(b.clone()));
+                    owned.push(None);
+                }
+                Err(_) => {
+                    kept.push(None);
+                    owned.push(Some(item.extract::<Vec<u8>>()?));
+                }
+            }
+        }
+        for (_, _, c) in &parents {
+            containers.push(container(c)?);
+        }
+        let slices: Vec<&[u8]> = kept
+            .iter()
+            .zip(&owned)
+            .map(|(k, o)| match (k, o) {
+                (Some(b), _) => b.as_bytes(),
+                (None, Some(v)) => v.as_slice(),
+                (None, None) => &[],
+            })
+            .collect();
+        let inputs: Vec<ParentInput<'_>> = parents
+            .iter()
+            .zip(&containers)
+            .zip(&slices[1..])
+            .map(|(((label, _, _), c), bytes)| ParentInput {
+                label,
+                container: *c,
+                bytes,
+            })
+            .collect();
+        let target_bytes = slices[0];
+        let report = py
+            .detach(|| {
+                self.engine
+                    .verify_parent_links(target_bytes, &inputs, &opts)
+            })
+            .map_err(to_py_err)?;
+        parentlinks_to_py(py, &report, self.exact_decimals)
     }
 
     /// A push stream.

@@ -24,20 +24,20 @@
 
 ## Phase 3: US2, strip export (slice B, PR 2)
 
-- [ ] T011 [US2] `ABI_VERSION` 0.2; cbindgen header text; README ABI line.
-- [ ] T012 [US2] capi: `fh_strip` handle, `fh_engine_strip_bytes`, `fh_engine_strip_file`, accessors, free; regenerate `fhcore.h`.
-- [ ] T013 [US2] capi tests `tests/strip_abi.rs`: NULL and zero-length, metadata container, rejection diagnostic, gzip, file variant (including a late rejection's written bytes), manifest parity.
-- [ ] T014 [US2] PyO3 `NativeEngine.strip_bytes`/`strip_path`/`strip_stream`, plus the `Engine.strip` shim and `StripResult`.
-- [ ] T015 [US2] pytest `tests/test_strip.py`, including manifest parity.
-- [ ] T016 [US2] CHANGELOG; PyO3 README/API docs.
+- [x] T011 [US2] `ABI_VERSION` 0.2; cbindgen header text; README ABI line.
+- [x] T012 [US2] capi: `fh_strip` handle, `fh_engine_strip_bytes`, `fh_engine_strip_file`, accessors, free; regenerate `fhcore.h`.
+- [x] T013 [US2] capi tests `tests/strip_abi.rs`: NULL and zero-length, metadata container, rejection diagnostic, gzip, file variant (including a late rejection's written bytes), manifest parity.
+- [x] T014 [US2] PyO3 `NativeEngine.strip_bytes`/`strip_path`/`strip_stream`, plus the `Engine.strip` shim and `StripResult`.
+- [x] T015 [US2] pytest `tests/test_strip.py`, including manifest parity.
+- [x] T016 [US2] CHANGELOG; PyO3 README/API docs.
 
 ## Phase 4: US3, parent-link export (slice C, PR 3)
 
-- [ ] T017 [US3] capi: `fh_parent_set` builder, `fh_engine_verify_parent_links`, `fh_parentlinks_*` and the constants; `FH_DIAG_PARENT_INDEX` in `fh_diag_int`; regenerate `fhcore.h`.
-- [ ] T018 [US3] capi tests `tests/parentlink_abi.rs`: NULL/zero-length, invalid UTF-8, limits (and raising them), gzip parent, lifetimes after builder free, parity with the Rust API on the C3 vectors.
-- [ ] T019 [US3] PyO3 `verify_parent_links` (buffer borrowing, detached), shim dataclasses.
-- [ ] T020 [US3] pytest `tests/test_parentlinks.py`: parity with the C-FHT C3 vectors, limits, escaping, duplicate labels.
-- [ ] T021 [US3] CHANGELOG; docs.
+- [x] T017 [US3] capi: `fh_parent_set` builder, `fh_engine_verify_parent_links`, `fh_parentlinks_*` and the constants; `FH_DIAG_PARENT_INDEX` in `fh_diag_int`; regenerate `fhcore.h`.
+- [x] T018 [US3] capi tests `tests/parentlink_abi.rs`: NULL/zero-length, invalid UTF-8, limits (and raising them), gzip parent, lifetimes after builder free, parity with the Rust API on the C3 vectors.
+- [x] T019 [US3] PyO3 `verify_parent_links` (buffer borrowing, detached), shim dataclasses.
+- [x] T020 [US3] pytest `tests/test_parentlinks.py`: parity with the C-FHT C3 vectors, limits, escaping, duplicate labels.
+- [x] T021 [US3] CHANGELOG; docs.
 
 ## Phase 5: US4, Tools-Python routing (slice D, draft PR 4; after B and C merge)
 

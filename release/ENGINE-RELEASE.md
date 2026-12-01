@@ -40,7 +40,16 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    `Cargo.toml` is `X.Y.Z` (no `-dev`), `crates/CHANGELOG.md` has a
    `## X.Y.Z` entry, and CI on that `main` commit is green, including
    `Engine (Python)`.
-5. Locally, from a clean checkout of that commit:
+5. If the release changes the ABI (`ABI_VERSION` in
+   `crates/fair-bioheaders-tools/src/engine.rs`, for example 0.1 → 0.2),
+   a Tools-Python PR that moves `REQUIRED_ABI` in `bioheaders/_engine.py`
+   and `.github/engine-pin.json` to the same ABI is ready to merge
+   alongside it. Development ABIs match exactly (decision 14), so the
+   released toolkit refuses the new engine in `BIOHEADERS_ENGINE=rust`
+   mode until its pin moves. The `engine-python.yml` step that points the
+   in-repo toolkit copy at the source ABI is a CI-only interim measure and
+   is removed once Tools-Python's pin has moved.
+6. Locally, from a clean checkout of that commit:
 
    ```bash
    git fetch origin && git checkout --detach origin/main
