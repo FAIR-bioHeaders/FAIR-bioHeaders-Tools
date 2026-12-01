@@ -22,6 +22,7 @@
 
 pub mod checksum;
 pub mod combine;
+pub mod convert;
 pub mod diagnostics;
 mod engine;
 pub mod family;
@@ -39,6 +40,7 @@ pub mod value;
 pub mod yaml;
 
 pub use combine::{CombineError, CombineSummary, Combined};
+pub use convert::Converted;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,

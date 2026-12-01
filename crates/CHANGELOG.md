@@ -7,6 +7,15 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Convert serializers (W2, Tools#214, inventory row 6).** New
+  `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` plus a line
+  feed, decimals as Python floats) and `Engine::validate_value`,
+  `convert_value` and `convert_bytes` for JSON, YAML, FASTA, GFA and GFF3
+  (GFF3 output starts with `##gff-version 3`). The record is validated as
+  the reference's `fhr_validate` does, then R17 for sequence forms. HTML and
+  JSON-LD stay W4. Byte parity: 1113/1113 reference outputs in
+  `tests/corpus/convert-parity.json`; the serializer manifest now also
+  checks `output_json`.
 - **Combine and checksum stamp/restamp (W2, Tools#214, inventory row 5).**
   New `Engine::read_metadata`, `combine_value`, `combine_bytes`,
   `restamp_bytes` and `combine_path` (engine-only; no ABI or PyO3 change).

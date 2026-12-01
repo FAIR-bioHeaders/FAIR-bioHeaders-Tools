@@ -4,8 +4,8 @@
 
 //! Serializer byte parity (Tools#214, W2): adversarial records (quoting, R12
 //! look-alikes, width-80 folding, escapes, Unicode, long and multi-line keys,
-//! numbers) with the SHA-256 of the reference's `output_yaml`, `output_fasta`
-//! and `output_gfa`, captured as DATA in `corpus/serializer-parity.json` by
+//! numbers) with the SHA-256 of the reference's `output_yaml`, `output_fasta`,
+//! `output_gfa` and `output_json`, captured as DATA in `corpus/serializer-parity.json` by
 //! `specs/009-w2-writers/parity/generate_serializer_parity.py` (reference
 //! commit and PyYAML version recorded there). No Python runs here.
 
@@ -38,6 +38,7 @@ fn check(engine: &Engine, entry: &serde_json::Value) -> Result<(), String> {
         ("yaml_sha256", serialize::yaml(&record)),
         ("fasta_sha256", serialize::header(&record, Kind::Fasta)),
         ("gfa_sha256", serialize::header(&record, Kind::Gfa)),
+        ("json_sha256", serialize::json(&record)),
     ];
     for (field, text) in forms {
         let text = text.map_err(|e| format!("{input}: {e}"))?;
@@ -80,7 +81,7 @@ fn serializer_guard_fails_on_tampered_expectations() {
     let manifest = manifest();
     let mut checked = 0;
     for original in manifest["entries"].as_array().unwrap().iter().step_by(17) {
-        for field in ["yaml_sha256", "fasta_sha256", "gfa_sha256"] {
+        for field in ["yaml_sha256", "fasta_sha256", "gfa_sha256", "json_sha256"] {
             let mut tampered = original.clone();
             let good = tampered[field].as_str().unwrap().to_owned();
             let flipped = format!(

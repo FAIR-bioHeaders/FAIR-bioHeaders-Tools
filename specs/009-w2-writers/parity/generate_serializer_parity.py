@@ -3,7 +3,7 @@
 Not run in CI. Builds deterministic adversarial metadata records (quoting,
 R12 type look-alikes, folding at width 80, escapes, Unicode, long and
 multi-line keys, numbers) and records the SHA-256 of the reference's
-`fhr.output_yaml`, `output_fasta` and `output_gfa` for each, plus the input as
+`fhr.output_yaml`, `output_fasta`, `output_gfa` and `output_json` for each, plus the input as
 JSON text (ASCII, `json.dumps` escapes). The Rust lane reads the JSON with the
 engine reader and compares its serializers' bytes.
 
@@ -347,6 +347,7 @@ def main():
                 "yaml_sha256": sha256(data.output_yaml()),
                 "fasta_sha256": sha256(data.output_fasta()),
                 "gfa_sha256": sha256(data.output_gfa()),
+                "json_sha256": sha256(data.output_json()),
             }
         )
     commit = subprocess.run(
@@ -361,7 +362,7 @@ def main():
             "commit": commit,
             "pyyaml": yaml.__version__,
             "python": sys.version.split()[0],
-            "code_path": "bioheaders.fhr._input then output_yaml / output_fasta / output_gfa",
+            "code_path": "bioheaders.fhr._input then output_yaml / output_fasta / output_gfa / output_json",
         },
         "count": len(entries),
         "entries": entries,

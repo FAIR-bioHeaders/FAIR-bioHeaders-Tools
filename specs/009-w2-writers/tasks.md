@@ -21,9 +21,9 @@
 
 ## Phase 3: US3, slice B (PR 2)
 
-- [ ] T010 [US3] `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` + LF).
-- [ ] T011 [US3] `Engine::convert_*`: read, validate, R17 for sequence forms, write; GFF3 `##gff-version 3` lead.
-- [ ] T012 [US3] Convert parity manifest over the corpora (JSON/YAML/FASTA/GFA/GFF3 pairs).
+- [x] T010 [US3] `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` + LF).
+- [x] T011 [US3] `Engine::convert_*`: read, validate, R17 for sequence forms, write; GFF3 `##gff-version 3` lead.
+- [x] T012 [US3] Convert parity manifest over the corpora (JSON/YAML/FASTA/GFA/GFF3 pairs).
 
 ## Phase 4: US4, slice C (PR 3)
 
