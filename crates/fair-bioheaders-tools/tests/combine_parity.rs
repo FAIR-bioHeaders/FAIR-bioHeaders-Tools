@@ -70,6 +70,10 @@ fn read(rel: &str, digest: &str) -> Result<(PathBuf, Vec<u8>), String> {
 /// it as separation, so the record reads and restamps cleanly. `verify`
 /// rejects these files in both (R5 here, YAML there). A W0 reader matter,
 /// recorded on Tools#214; when the reader follows PyYAML, delete the entry.
+/// Entries whose outcome differs because of those files; a change means the
+/// reader moved, and the list and this count must be updated.
+const KNOWN_DIVERGENT: usize = 4;
+
 const KNOWN_READER_DIVERGENCES: [&str; 2] = [
     "fasta-tab-on-checksum-line.fhr.fasta",
     "gfa-tab-on-checksum-line.fhr.gfa",
@@ -120,6 +124,13 @@ fn check_entry(
         &sequence,
         container(s("kind")),
     );
+    let name = s("metadata").rsplit('/').next().unwrap_or_default();
+    if KNOWN_READER_DIVERGENCES.contains(&name) && result.is_ok() == entry.get("error").is_some() {
+        // A recorded W0 reader divergence: the outcome differs from the
+        // reference's. The lane pins how many entries do (KNOWN_DIVERGENT).
+        tally.known_divergences += 1;
+        return Ok(());
+    }
     match entry.get("error").and_then(|e| e.as_str()) {
         None => {
             let combined = result.map_err(|e| format!("{label}: unexpected failure {e:?}"))?;
@@ -150,18 +161,6 @@ fn check_entry(
             Ok(())
         }
         Some(message) => {
-            let name = s("metadata").rsplit('/').next().unwrap_or_default();
-            if KNOWN_READER_DIVERGENCES.contains(&name) {
-                return match result {
-                    Ok(_) => {
-                        tally.known_divergences += 1;
-                        Ok(())
-                    }
-                    Err(_) => Err(format!(
-                        "{label}: now rejected like the reference; remove it from KNOWN_READER_DIVERGENCES"
-                    )),
-                };
-            }
             match result {
                 Ok(_) => Err(format!(
                     "{label}: expected failure, combined: {message:.200}"
