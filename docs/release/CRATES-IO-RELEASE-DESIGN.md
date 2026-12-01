@@ -140,8 +140,8 @@ Use this checklist before any human-authorized crates.io publication. Items mark
 - [ ] **BLOCKER** Add README and LICENSE files to public crates; verify package includes intended data/schemas/notices.
 - [ ] **BLOCKER** Add versioned internal dependencies for publishable path deps (capi/python if published).
 - [ ] **BLOCKER** Set `publish = true` only for approved public crates.
-- [ ] **BLOCKER** `cargo package` succeeds for each public crate in dependency order.
-- [ ] **BLOCKER** `cargo publish --dry-run` succeeds for each public crate in dependency order (candidate evidence only).
+- [ ] **BLOCKER** `cargo package -p fair-bioheaders-tools-bundles -p fair-bioheaders-tools` succeeds with the pinned release toolchain; add `-p fair-bioheaders-tools-capi` if approved. Select the dependency graph together so unpublished internal versions can be validated without uploading them.
+- [ ] **BLOCKER** `cargo publish --dry-run` succeeds with the same multi-package selection (candidate evidence only; no upload).
 - [ ] **BLOCKER** Packaged crate consumption smoke outside workspace: at least `cargo check` for library crates; for any CLI crate, `cargo install --path`/`cargo install --locked` from packaged source as appropriate (N/A if no CLI).
 - [ ] **BLOCKER** Run `cargo deny check` / relevant CI on the exact candidate commit.
 - [ ] **BLOCKER** Record exact crate versions, git commit/tag, Cargo.lock, MSRV, feature flags, and checksums.
