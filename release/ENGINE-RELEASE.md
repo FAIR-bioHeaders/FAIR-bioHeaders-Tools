@@ -46,9 +46,10 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    and `.github/engine-pin.json` to the same ABI is ready to merge
    alongside it. Development ABIs match exactly (decision 14), so the
    released toolkit refuses the new engine in `BIOHEADERS_ENGINE=rust`
-   mode until its pin moves. The `engine-python.yml` step that points the
-   in-repo toolkit copy at the source ABI is a CI-only interim measure and
-   is removed once Tools-Python's pin has moved.
+   mode until its pin moves. `engine-python.yml`'s `toolkit` jobs run the
+   Tools-Python toolkit at the commit in their `TOOLKIT_COMMIT` against the
+   engine built from the commit under test, so an ABI change here also moves
+   that pin to a Tools-Python commit that requires the new ABI.
 6. Locally, from a clean checkout of that commit:
 
    ```bash

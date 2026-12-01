@@ -141,7 +141,13 @@ jobs:
 
   toolkit-both-modes:
     # G1 item 3 (Clarification Q1): the toolkit's installed test suite passes with
-    # the default pure-Python reader and with the opt-in engine backend.
+    # the default pure-Python reader and with the opt-in engine backend. The
+    # toolkit is FAIR-bioHeaders-Tools-Python (its source of truth since 0.14.0,
+    # Tools#206) at the pinned commit below, not the pre-relocation copy in this
+    # repository, so its own REQUIRED_ABI is checked against the engine built
+    # from this commit with no rewrite. Development ABIs match exactly (decision
+    # 14): when this repository's ABI moves, this pin moves to a Tools-Python
+    # commit that requires the new ABI (release/ENGINE-RELEASE.md step 5).
     name: toolkit (${{ matrix.mode }})
     needs: wheels
     runs-on: ubuntu-24.04
@@ -150,38 +156,47 @@ jobs:
       fail-fast: false
       matrix:
         mode: [python, rust]
+    env:
+      # Tools-Python main after #20 (REQUIRED_ABI "0.2"; engine pin core-v0.2.0).
+      TOOLKIT_REPOSITORY: FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python
+      TOOLKIT_COMMIT: e4e74700ff1e8120b87ae97cde7f44e688d8506f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          repository: ${{ env.TOOLKIT_REPOSITORY }}
+          ref: ${{ env.TOOLKIT_COMMIT }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: The toolkit pin is on Tools-Python main
+        run: |
+          git fetch -q origin '+refs/heads/main:refs/remotes/origin/main'
+          test "$(git rev-parse HEAD)" = "$TOOLKIT_COMMIT"
+          git merge-base --is-ancestor "$TOOLKIT_COMMIT" origin/main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: engine-wheel-manylinux_2_28-x86_64
-          path: wheels
-      - name: Point the in-repo toolkit at the engine ABI under test
-        # bioheaders/ here is the pre-relocation toolkit copy (owned by
-        # Tools-Python, Tools#206 D6), and its REQUIRED_ABI names the released
-        # engine ABI. This job tests the engine built from this commit, so for
-        # the run only the pin follows the ABI in the engine source. The
-        # source copy is never committed; Tools-Python moves its own pin with
-        # the release (decision 14). Both modes need it: the Python-mode run
-        # also exercises the engine backend in engine_backend_test.py.
-        run: |
-          abi=$(sed -n 's/^pub const ABI_VERSION: (u32, u32) = (\([0-9]*\), \([0-9]*\));$/\1.\2/p' crates/fair-bioheaders-tools/src/engine.rs)
-          test -n "$abi"
-          sed -i "s/^REQUIRED_ABI = \".*\"$/REQUIRED_ABI = \"$abi\"/" bioheaders/_engine.py
-          grep -x "REQUIRED_ABI = \"$abi\"" bioheaders/_engine.py
+          path: ${{ runner.temp }}/wheels
       - name: Install
         run: |
           python -m pip install poetry
           poetry install
           poetry run pip install --no-deps .
-          poetry run pip install wheels/*.whl
+          poetry run pip install "$RUNNER_TEMP"/wheels/*.whl
           sudo apt-get update && sudo apt-get install -y --no-install-recommends samtools tabix
           poetry run pip install pysam
+      - name: The toolkit accepts the engine under test
+        run: |
+          python_bin="$(poetry env info -p)/bin/python"
+          cd "$RUNNER_TEMP"
+          "$python_bin" - <<'PY'
+          import fair_bioheaders_tools
+          from bioheaders import _engine
+          print(f"engine ABI {fair_bioheaders_tools.ABI_VERSION}, toolkit REQUIRED_ABI {_engine.REQUIRED_ABI}")
+          assert fair_bioheaders_tools.ABI_VERSION == _engine.REQUIRED_ABI
+          PY
       - name: Specification for the comparison tests
         run: |
           release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
@@ -191,9 +206,11 @@ jobs:
         env:
           BIOHEADERS_ENGINE: ${{ matrix.mode }}
           BIOHEADERS_ENGINE_TRACE: ${{ runner.temp }}/divergences.jsonl
+          # The engine is installed in both modes: its tests must run, not skip.
+          FHR_REQUIRE_ENGINE: '1'
           FHR_REQUIRE_FAIDX_TOOLS: '1'
           FHR_REQUIRE_SPECIFICATION: '1'
         run: |
           FHR_SPECIFICATION="$RUNNER_TEMP/FAIR-bioHeaders-Specification" poetry run pytest -rs
-          python -c "import bioheaders" 2>/dev/null || true
-          if [ -s "$BIOHEADERS_ENGINE_TRACE" ]; then echo "engine/Python divergences:"; cat "$BIOHEADERS_ENGINE_TRACE"; exit 1; fi
+          # Fails on any divergence; Python-path fallback events are counted only.
+          python scripts/check_engine_trace.py "$BIOHEADERS_ENGINE_TRACE"

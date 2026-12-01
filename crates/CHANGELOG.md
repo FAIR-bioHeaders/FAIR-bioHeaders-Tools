@@ -7,6 +7,14 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the toolkit jobs run Tools-Python.** `engine-python.yml`'s
+  `toolkit (python)` and `toolkit (rust)` jobs now install the
+  FAIR-bioHeaders-Tools-Python toolkit at a pinned main commit (ABI 0.2,
+  after Tools-Python#20) instead of the pre-relocation copy in this
+  repository, and check its trace with Tools-Python's
+  `scripts/check_engine_trace.py`. The interim step that rewrote the
+  in-repo copy's `REQUIRED_ABI` for CI runs is removed.
+
 ## 0.2.0
 
 Second engine release (Project 14 W1, Tools#214). It brings the strip and
