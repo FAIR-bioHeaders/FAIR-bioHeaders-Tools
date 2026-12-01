@@ -29,9 +29,13 @@ are released together from `core-vX.Y.Z` tags; see
   SHA-512/256 stream over what pass 2 writes: pass 1 also takes a keyed
   64-bit SipHash-1-3 digest (random key per call) and the length of the
   stripped stream, and pass 2 recomputes only that while writing; any
-  difference still fails the call with the output untouched ("input …
-  changed while combining (it differs between the two reads)"). On an
-  860 MB FASTA, path to path: 4.8 s before, 3.2 s after.
+  difference still fails the call ("input … changed while combining (it
+  differs between the two reads)"). A regular output path is unchanged on
+  failure; bytes written to a stream or non-regular path cannot be rolled
+  back. On an 860 MB FASTA, path to path: 4.8 s before, 3.2 s after.
+- **Python buffered combine output.** A metadata file cannot also be the
+  output, including through a symbolic or hard link. Short writes to a
+  binary stream are retried instead of reporting truncated output as complete.
 - **CI: ABI transition.** `engine-python.yml` sets
   `TOOLKIT_ABI_TRANSITION: '0.3'` until Tools-Python requires ABI 0.3
   (release/ENGINE-RELEASE.md, "Changing the ABI"); no `core-v*` tag until it
