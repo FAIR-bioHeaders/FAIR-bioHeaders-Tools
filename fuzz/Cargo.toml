@@ -38,3 +38,9 @@ name = "verify"
 path = "fuzz_targets/verify.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "writers"
+path = "fuzz_targets/writers.rs"
+test = false
+doc = false

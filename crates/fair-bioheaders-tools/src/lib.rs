@@ -12,12 +12,17 @@
 //! outside this engine and reported as not run; `derivedFrom` parent-link identity
 //! (rule C3) is provided by [`Engine::verify_parent_links`] as a separate,
 //! additive result (the read `Report` model and ABI are unchanged).
+//! The W2 writers add byte-exact metadata serializers ([`serialize`]) and
+//! combine with checksum stamping and restamping ([`Engine::combine_bytes`],
+//! [`Engine::combine_path`]), also engine-only.
 //!
 //! The engine does no network access, reads no environment variables and
 //! starts no threads.
 #![forbid(unsafe_code)]
 
 pub mod checksum;
+pub mod combine;
+pub mod convert;
 pub mod diagnostics;
 mod engine;
 pub mod family;
@@ -27,13 +32,18 @@ pub mod json;
 pub mod jsonld;
 pub mod microdata;
 pub mod parentlink;
+mod pyrepr_table;
 pub mod report;
 pub mod schema;
 pub mod selection;
+pub mod serialize;
 pub mod strip;
 pub mod value;
+pub mod vitalstats;
 pub mod yaml;
 
+pub use combine::{CombineError, CombineSummary, Combined};
+pub use convert::Converted;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,
@@ -54,6 +64,7 @@ pub use report::{
 };
 pub use strip::{StripError, StripSummary};
 pub use value::{Number, NumberKind, Value};
+pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};
 
 /// Named shared operations (Tools#213).
 pub mod ops {
