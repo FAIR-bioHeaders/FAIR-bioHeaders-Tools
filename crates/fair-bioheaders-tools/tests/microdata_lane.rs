@@ -660,3 +660,255 @@ fn to_value(json: &serde_json::Value) -> Value {
         ),
     }
 }
+
+// ------------------------------------- regression tests, review round 1
+// ------------------------------------- (both cross-family reviews, at 31ef844)
+
+fn scalar_html(inner: &str) -> String {
+    format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>{inner}</span>"
+    )
+}
+
+fn read_scalar(html: &str) -> Value {
+    let parsed = read_article_record(html, Family::Fhr, &contract(), &Limits::default()).unwrap();
+    let Value::Object(items) = parsed.value else {
+        panic!("object")
+    };
+    items
+        .into_iter()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v)
+        .unwrap()
+}
+
+#[test]
+fn entity_decoding_is_linear_time() {
+    // Review P1: the first-cut decoder copied the suffix per '&'. 200 KB of
+    // writer-escaped ampersands must read back quickly even unoptimized.
+    let heavy = "&".repeat(100_000);
+    let rec = Value::Object(vec![
+        ("schema".into(), Value::String(SCHEMA_URL.into())),
+        ("name".into(), Value::String(heavy.clone())),
+    ]);
+    let html = write_scope(&rec, ITEM).expect("write");
+    let started = std::time::Instant::now();
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect("read");
+    let elapsed = started.elapsed();
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    let got = items
+        .iter()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(got, Value::String(heavy));
+    assert!(
+        elapsed.as_millis() < 3000,
+        "entity decode regressed to quadratic: {elapsed:?}"
+    );
+}
+
+#[test]
+fn many_distinct_properties_read_in_linear_time() {
+    // Review P1/P2: read_scope's order bookkeeping was a linear scan per key.
+    let mut inner = String::new();
+    for i in 0..4000 {
+        inner.push_str(&format!("<span class=\"c{i}\">t</span>"));
+    }
+    let html = scalar_html(&inner);
+    let started = std::time::Instant::now();
+    parse(&html, SelfClosing::Legacy, &Limits::default()).expect("parse");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_millis() < 3000,
+        "property scan regressed: {elapsed:?}"
+    );
+}
+
+#[test]
+fn huge_exponents_fail_closed_instead_of_overflowing() {
+    let html = scalar_html(
+        "<span itemprop=\"contigCount\" data-fhr-type=\"number\">10e9223372036854775807</span>",
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("bounded exponent required");
+    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
+    // The writer refuses the same class, keeping the round-trip symmetric.
+    if let Ok(number) = Number::parse_json("1e99999999") {
+        let rec = Value::Object(vec![
+            ("schema".into(), Value::String(SCHEMA_URL.into())),
+            ("contigCount".into(), Value::Number(number)),
+        ]);
+        let error = write_scope(&rec, ITEM).expect_err("writer bound");
+        assert!(error.message.contains("is not JSON"), "{error}");
+    }
+}
+
+#[test]
+fn truncated_markup_fails_closed() {
+    // Drop the final '>' of the OUTER close tag: the reference leaves the
+    // scope open (Invalid), Rust must agree rather than read a record.
+    let full = scalar_html("<span itemprop=\"name\">x</span>");
+    let truncated = full.replacen("</span>", "</span", 2);
+    let error = read_article_record(&truncated, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("truncated close tag");
+    assert_eq!(error.kind, ErrorKind::Invalid, "{error}");
+}
+
+#[test]
+fn script_raw_text_cannot_invent_attributes() {
+    // Review P2: a string inside <script> must never surface as markup.
+    let html = scalar_html(
+        "<script>const s = '<span itemref=x>';</script><span itemprop=\"name\">ok</span>",
+    );
+    let parsed = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect("script body is inert raw text");
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    assert!(items.iter().any(|(k, _)| k == "name"), "name survives");
+}
+
+#[test]
+fn rcdata_and_cdata_match_the_reference() {
+    // textarea keeps markup as text; CDATA sections are consumed whole.
+    let html = scalar_html("<textarea itemprop=\"name\">A<b>B</b></textarea>");
+    assert_eq!(read_scalar(&html), Value::String("A<b>B</b>".into()));
+    let html = scalar_html("<span itemprop=\"name\">A</span><![CDATA[ X > Y ]]>");
+    assert_eq!(read_scalar(&html), Value::String("A".into()));
+}
+
+#[test]
+fn p_closers_table_is_complete() {
+    // <td> must close an open <p> (and li/dt/tr family alike).
+    let html = scalar_html("<p itemprop=\"name\">A<td>B</td></p>");
+    assert_eq!(read_scalar(&html), Value::String("A".into()));
+}
+
+#[test]
+fn legacy_self_closing_leaves_append_without_implied_close() {
+    let html = scalar_html("<p itemprop=\"name\">A<div />B</p>");
+    assert_eq!(read_scalar(&html), Value::String("AB".into()));
+}
+
+#[test]
+fn scope_depth_limit_matches_the_reference_measurement() {
+    // The reference tests the OPEN stack: 128 nested elements under the
+    // scope are accepted, the 129th is the first refusal.
+    let inside = |levels: usize| -> String {
+        format!(
+            "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>{}{}</span>",
+            "<i>".repeat(levels),
+            "</i>".repeat(levels)
+        )
+    };
+    parse(&inside(128), SelfClosing::Legacy, &Limits::default()).expect("128 accepted");
+    let deep = inside(129);
+    let error = match parse(&deep, SelfClosing::Legacy, &Limits::default()) {
+        Ok(_) => panic!("129 levels must exceed the scope budget"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::Limit);
+}
+
+#[test]
+fn typed_payloads_use_json_whitespace_only() {
+    let error = read_article_record(
+        &scalar_html("<span itemprop=\"contigCount\" data-fhr-type=\"integer\">\u{a0}17</span>"),
+        Family::Fhr,
+        &contract(),
+        &Limits::default(),
+    )
+    .expect_err("NBSP must not be trimmed");
+    assert_eq!(error.kind, ErrorKind::Invalid);
+}
+
+#[test]
+fn untyped_conversion_preserves_unknown_schema_branches() {
+    // anyOf:[integer, {}] has no single type: the value stays a string (M3).
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "schema": {"type": "string"},
+            "name": {"anyOf": [{"type": "integer"}, {}]},
+        },
+    });
+    let empty: std::collections::HashMap<&str, &serde_json::Value> =
+        std::collections::HashMap::new();
+    let contract = Contract {
+        current: &schema,
+        releases: empty,
+    };
+    let html = scalar_html("<span itemprop=\"name\">17</span>");
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract, &Limits::default()).expect("read");
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    let name = items
+        .iter()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(name, Value::String("17".into()));
+}
+
+#[test]
+fn every_top_level_x_dash_key_is_refused_on_both_sides() {
+    // M5 covers prefix-only/malformed keys: x-_a and x- are extension keys
+    // for the reader; the writer must refuse to emit what the reader refuses.
+    let html = scalar_html("<span itemprop=\"x-_a\" data-fhr-type=\"string\">v</span>");
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("M5 prefix rule");
+    assert!(error.message.contains("extension fields"), "{error}");
+    let rec = Value::Object(vec![
+        ("schema".into(), Value::String(SCHEMA_URL.into())),
+        ("x-".into(), Value::String("v".into())),
+    ]);
+    let error = write_scope(&rec, ITEM).expect_err("writer M5");
+    assert!(error.message.contains("extension fields"), "{error}");
+}
+
+#[test]
+fn writer_refuses_records_deeper_than_the_reader_accepts() {
+    let mut deep = Value::String("leaf".into());
+    for _ in 0..200 {
+        deep = Value::Array(vec![deep]);
+    }
+    let rec = Value::Object(vec![
+        ("schema".into(), Value::String(SCHEMA_URL.into())),
+        ("tags".into(), deep),
+    ]);
+    let error = write_scope(&rec, ITEM).expect_err("depth cap");
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+}
+
+#[test]
+fn legacy_numeric_references_without_semicolon() {
+    assert_eq!(
+        read_scalar(&scalar_html("<span itemprop=\"name\">&#128;&#65</span>")),
+        Value::String("\u{20ac}A".into())
+    );
+}
+
+#[test]
+fn fht_historical_alias_is_not_a_selector() {
+    // selection.py excludes the FHR-Specification alias for shared FHT forms;
+    // the readable shared-FHT path must reject it as a contract selection.
+    let item = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fht.json";
+    let alias = "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fht.json";
+    let html = format!(
+        "<span itemscope itemtype=\"{item}\"><span itemprop=\"schema\">{alias}</span></span>"
+    );
+    let error = read_article_record(&html, Family::Fht, &contract(), &Limits::default())
+        .expect_err("alias selection refused");
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+}
+
+#[test]
+fn apostrophe_escaping_is_byte_equal_to_the_reference() {
+    assert_eq!(escape("O'Brien", true).unwrap(), "O&#x27;Brien");
+}

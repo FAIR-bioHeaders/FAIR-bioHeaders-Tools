@@ -3,7 +3,8 @@
   "repository": "FAIR-bioHeaders-Tools-Python",
   "commit": "d104742ebc27a5c90061e571e6de8f4120b5561c",
   "reference": "bioheaders/_microdata.py (d104742 lane of Tools #244)",
-  "tool": "Python 3 + bioheaders._microdata, run out of repo, committed as DATA only"
+  "tool": "Python 3 + bioheaders._microdata, run out of repo, committed as DATA only",
+  "extended": "2026-12-01: markup-semantics cases (raw text, RCDATA, legacy startendtag, CDATA, legacy entities) verified against the pinned reference"
  },
  "cases": [
   {
@@ -116,6 +117,64 @@
     ]
    },
    "writer": false
+  },
+  {
+   "why": "script raw",
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\">A</span><script>let x = \"<template>\";</script></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "A"
+   },
+   "writer": false
+  },
+  {
+   "why": "textarea rcdata",
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><textarea itemprop=\"name\">A<b>B</b></textarea></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "A<b>B</b>"
+   },
+   "writer": false
+  },
+  {
+   "why": "legacy p startend",
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><p itemprop=\"name\">A<div />B</p></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "AB"
+   },
+   "writer": false
+  },
+  {
+   "why": "cdata consumed",
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\">A</span><![CDATA[ X > Y ]]></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "A"
+   },
+   "writer": false
+  },
+  {
+   "why": "entities legacy",
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\">&#128;&#65</span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "\u20acA"
+   },
+   "writer": false
+  },
+  {
+   "why": "quote/apostrophe escaping",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "O'Brien \"q\" & <x> \u20ac"
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\" data-fhr-type=\"string\">O&#x27;Brien &quot;q&quot; &amp; &lt;x&gt; \u20ac</span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "O'Brien \"q\" & <x> \u20ac"
+   },
+   "writer": true
   }
  ],
  "note": "writer=true cases assert write_scope(record) reproduces the reference html byte for byte; writer=false cases (hand-crafted markup such as M4 repetition) assert reader parity only: the reference-extracted record equals our read of the same html."

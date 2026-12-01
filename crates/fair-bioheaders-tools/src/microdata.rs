@@ -219,7 +219,15 @@ impl Family {
     /// and `w3id.org/fair-bioheaders/{family}/vX.Y.Z` (SCHEMA-VERSIONS.md).
     fn select_url(self, value: &str) -> Option<String> {
         let lower = self.name().to_ascii_lowercase();
-        for repo in ["FHR-Specification", "FAIR-bioHeaders-Specification"] {
+        // FHT's shared forms deliberately exclude the historical repository
+        // alias (selection.py FHT_SHARED_RAW); every other family accepts
+        // both names (same file, pre- and post-rename).
+        let repos: &[&str] = if self == Family::Fht {
+            &["FAIR-bioHeaders-Specification"]
+        } else {
+            &["FHR-Specification", "FAIR-bioHeaders-Specification"]
+        };
+        for repo in repos {
             let prefix = format!("https://raw.githubusercontent.com/FAIR-bioHeaders/{repo}/");
             let suffix = format!("/{lower}.json");
             if let Some(mid) = value
@@ -241,6 +249,13 @@ impl Family {
         }
         None
     }
+}
+
+/// JSON's insignificant whitespace only — deliberately narrower than
+/// `str::trim`, which also strips U+00A0 and other Unicode blanks that the
+/// reference's `json.loads` refuses.
+fn json_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r')
 }
 
 fn is_html_ws(c: char) -> bool {
@@ -274,6 +289,9 @@ pub fn escape(value: &str, quote: bool) -> Result<String, Error> {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' if quote => out.push_str("&quot;"),
+            // html.escape(quote=True) maps the apostrophe as a numeric
+            // reference; byte parity with the reference writer.
+            '\'' if quote => out.push_str("&#x27;"),
             '\r' => out.push_str("&#13;"),
             other => out.push(other),
         }
@@ -367,10 +385,12 @@ fn p_closers(tag: &str) -> bool {
             | "article"
             | "aside"
             | "blockquote"
+            | "dd"
             | "details"
             | "dialog"
             | "div"
             | "dl"
+            | "dt"
             | "fieldset"
             | "figcaption"
             | "figure"
@@ -385,6 +405,7 @@ fn p_closers(tag: &str) -> bool {
             | "header"
             | "hgroup"
             | "hr"
+            | "li"
             | "main"
             | "menu"
             | "nav"
@@ -394,6 +415,12 @@ fn p_closers(tag: &str) -> bool {
             | "search"
             | "section"
             | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
             | "ul"
     )
 }
@@ -594,7 +621,14 @@ enum Token {
 struct Lexer {
     chars: Vec<char>,
     i: usize,
-    raw_text: bool,
+    raw: Option<RawMode>,
+}
+
+/// Raw-text mode: scan to `</name` without tokenising markup; RCDATA
+/// elements additionally decode character references in the body.
+struct RawMode {
+    needle: Vec<char>,
+    entities: bool,
 }
 
 impl Lexer {
@@ -602,22 +636,34 @@ impl Lexer {
         Self {
             chars: text.chars().collect(),
             i: 0,
-            raw_text: false,
+            raw: None,
         }
     }
 
-    fn set_raw_text(&mut self) {
-        self.raw_text = true;
+    /// Elements whose content is raw text: script/style (CDATA mode) and
+    /// textarea/title (RCDATA mode) — html.parser's content-model sets.
+    fn raw_mode(tag: &str) -> Option<bool> {
+        match tag {
+            "script" | "style" => Some(false),
+            "textarea" | "title" => Some(true),
+            _ => None,
+        }
     }
 
-    fn raw_text_end(&self) -> Option<usize> {
-        let needle = ['<', '/', 's', 'c', 'r', 'i', 'p', 't'];
+    fn set_raw(&mut self, name: &str, entities: bool) {
+        self.raw = Some(RawMode {
+            needle: format!("</{name}").chars().collect(),
+            entities,
+        });
+    }
+
+    fn raw_text_end(&self, needle: &[char]) -> Option<usize> {
         let last = self.chars.len().saturating_sub(needle.len());
         for start in self.i..=last {
             if self.chars[start..start + needle.len()]
                 .iter()
                 .zip(needle)
-                .all(|(actual, expected)| actual.eq_ignore_ascii_case(&expected))
+                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
                 && self
                     .chars
                     .get(start + needle.len())
@@ -690,19 +736,38 @@ impl Lexer {
 
     fn next(&mut self) -> Option<Token> {
         loop {
-            if self.raw_text {
+            if let Some(mode) = self.raw.take() {
                 let start = self.i;
-                match self.raw_text_end() {
+                match self.raw_text_end(&mode.needle) {
                     Some(end) if end > start => {
+                        // Body text remains raw; the `</name` stays for the
+                        // end-tag branch (RCDATA bodies decode references).
                         self.i = end;
-                        let raw = self.chars[start..end].iter().collect();
-                        return Some(Token::Text(raw));
+                        let raw: String = self.chars[start..end].iter().collect();
+                        self.raw = Some(mode);
+                        let body = if self.raw.as_ref().expect("just set").entities {
+                            decode_entities(&raw)
+                        } else {
+                            raw
+                        };
+                        return Some(Token::Text(body));
                     }
-                    Some(_) => self.raw_text = false,
+                    Some(_) => {
+                        // `</name...>`: leave it to the end-tag branch.
+                    }
                     None => {
+                        // Unclosed raw element: body runs to EOF (parser
+                        // behaviour), then normal scanning ends.
                         self.i = self.chars.len();
-                        self.raw_text = false;
-                        return Some(Token::Text(self.chars[start..].iter().collect()));
+                        let raw: String = self.chars[start..].iter().collect();
+                        let body = if mode.entities {
+                            decode_entities(&raw)
+                        } else {
+                            raw
+                        };
+                        if !body.is_empty() {
+                            return Some(Token::Text(body));
+                        }
                     }
                 }
             }
@@ -732,6 +797,24 @@ impl Lexer {
                     }
                     continue; // comment consumed; get the next real token
                 }
+                Some('!')
+                    if self.matches_prefix(&['<', '!', '[', 'C', 'D', 'A', 'T', 'A', '[']) =>
+                {
+                    self.i += 9;
+                    let mut closed = false;
+                    while self.i + 3 <= self.chars.len() {
+                        if self.matches_prefix(&[']', ']', '>']) {
+                            self.i += 3;
+                            closed = true;
+                            break;
+                        }
+                        self.i += 1;
+                    }
+                    if !closed {
+                        self.i = self.chars.len();
+                    }
+                    continue;
+                }
                 Some('!') => {
                     self.skip_to_gt();
                     continue;
@@ -743,7 +826,15 @@ impl Lexer {
                 Some('/') => {
                     self.i += 2;
                     let name = self.read_name();
-                    self.skip_to_gt();
+                    while self.i < self.chars.len() && self.chars[self.i] != '>' {
+                        self.i += 1;
+                    }
+                    if self.i >= self.chars.len() {
+                        // EOF inside `</...`: html.parser buffers and drops it
+                        // at close(); the scope stays open and fails closed.
+                        return None;
+                    }
+                    self.i += 1;
                     if name.is_empty() {
                         continue;
                     }
@@ -754,6 +845,7 @@ impl Lexer {
                     let name = self.read_name();
                     let mut attrs: Vec<(String, String)> = Vec::new();
                     let mut self_closing = false;
+                    let mut terminated = false;
                     loop {
                         self.skip_ws();
                         if self.i >= self.chars.len() {
@@ -762,12 +854,14 @@ impl Lexer {
                         match self.chars[self.i] {
                             '>' => {
                                 self.i += 1;
+                                terminated = true;
                                 break;
                             }
                             '/' => {
                                 if self.chars.get(self.i + 1) == Some(&'>') {
                                     self_closing = true;
                                     self.i += 2;
+                                    terminated = true;
                                     break;
                                 }
                                 self.i += 1;
@@ -797,6 +891,10 @@ impl Lexer {
                                 }
                             }
                         }
+                    }
+                    if !terminated {
+                        // EOF inside a start tag: never emitted by the parser.
+                        return None;
                     }
                     return Some(Token::Start(name, attrs, self_closing));
                 }
@@ -847,37 +945,61 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
         ("apos", "'"),
         ("nbsp", "\u{a0}"),
     ];
-    let rest: String = chars[from..].iter().take_while(|&&c| c != '&').collect();
+    // html.parser accepts legacy references with OR without the trailing
+    // semicolon; match the longest known name at this position.
     for (name, value) in named {
-        if let Some(after) = rest.strip_prefix(name).and_then(|a| a.strip_prefix(';')) {
-            let _ = after;
-            // consumed spans the whole `&name;` sequence, including the `&`.
-            return Some((value.to_string(), 1 + name.chars().count() + 1));
+        let n = name.chars().count();
+        if chars.len() >= from + n
+            && chars[from..from + n]
+                .iter()
+                .zip(name.chars())
+                .all(|(a, b)| a == &b)
+        {
+            let mut consumed = n;
+            if chars.get(from + n) == Some(&';') {
+                consumed += 1;
+            }
+            return Some((value.to_string(), 1 + consumed));
         }
     }
-    let is_hex = rest.starts_with("#x") || rest.starts_with("#X");
-    let body = if is_hex {
-        &rest[2..]
-    } else {
-        rest.strip_prefix('#')?
-    };
-    let semis = body.find(';')?;
-    let digits = &body[..semis];
-    if digits.is_empty() {
+    if chars.get(from) != Some(&'#') {
         return None;
     }
+    let is_hex = matches!(chars.get(from + 1), Some('x') | Some('X'));
+    let dstart = from + if is_hex { 2 } else { 1 };
+    let mut dend = dstart;
+    while dend < chars.len()
+        && if is_hex {
+            chars[dend].is_ascii_hexdigit()
+        } else {
+            chars[dend].is_ascii_digit()
+        }
+    {
+        dend += 1;
+    }
+    if dend == dstart {
+        return None;
+    }
+    let digits: String = chars[dstart..dend].iter().collect();
     let code = if is_hex {
-        u32::from_str_radix(digits, 16).ok()?
+        u32::from_str_radix(&digits, 16).ok()?
     } else {
         digits.parse::<u32>().ok()?
     };
+    let mut consumed = dend - from;
+    if chars.get(dend) == Some(&';') {
+        consumed += 1;
+    }
     let ch = match code {
-        0 | 0xd800..=0xdfff | 0x11_0000..=u32::MAX => '\u{fffd}',
-        _ => char::from_u32(c1_replacement(code).unwrap_or(code))?,
+        0 => '\u{fffd}',
+        // HTML5: mapped C1 codes take their legacy replacement; the five
+        // unmapped ones (0x81, 0x8D, 0x8F, 0x90, 0x9D) are kept as-is — the
+        // reference's html.unescape does the same.
+        0x80..=0x9f => char::from_u32(c1_replacement(code).unwrap_or(code)).expect("c1 range"),
+        0xd800..=0xdfff | 0x11_0000..=u32::MAX => '\u{fffd}',
+        _ => char::from_u32(code)?,
     };
-    // semis indexes ASCII digits, so byte length == token length here.
-    let consumed = 1 + if is_hex { 2 } else { 1 } + semis + 1;
-    Some((ch.to_string(), consumed))
+    Some((ch.to_string(), 1 + consumed))
 }
 
 fn c1_replacement(code: u32) -> Option<u32> {
@@ -965,16 +1087,27 @@ impl Builder {
         attrs: Vec<(String, String)>,
         self_closing: bool,
     ) -> Result<(), Error> {
+        if self_closing && self.policy == SelfClosing::Legacy {
+            // handle_startendtag legacy path: the leaf is appended directly —
+            // no implied closes, no stack push, no limit accounting (the
+            // reference bypasses both).
+            let node = Node::new(tag, first_wins(attrs));
+            let id = self.tree.nodes.len();
+            self.tree.nodes.push(node);
+            let parent = *self.stack.last().unwrap();
+            self.tree.nodes[parent].children.push(Child::Element(id));
+            return Ok(());
+        }
         if p_closers(&tag) {
             self.pop_through(&["p"], BUTTON_SCOPE);
         }
         if let Some((targets, boundaries)) = implied_by_start(&tag) {
             self.pop_through(targets, boundaries);
         }
-        let projected = self.stack.len() + 1;
-        if projected > self.limits.max_document_depth
+        // The reference tests the OPEN stack before appending the new node.
+        if self.stack.len() > self.limits.max_document_depth
             || (self.scope_start.is_some()
-                && projected - self.scope_start.unwrap() > self.limits.max_depth)
+                && self.stack.len() - self.scope_start.unwrap() > self.limits.max_depth)
         {
             return Err(Error::limit("HTML microdata nested too deeply"));
         }
@@ -985,9 +1118,6 @@ impl Builder {
         let parent = *self.stack.last().unwrap();
         self.tree.nodes[parent].children.push(Child::Element(id));
         if VOID.contains(&tag.as_str()) {
-            return Ok(());
-        }
-        if self_closing && self.policy == SelfClosing::Legacy {
             return Ok(());
         }
         if itemscope && self.scope_start.is_none() {
@@ -1069,11 +1199,16 @@ pub fn parse(text: &str, policy: SelfClosing, limits: &Limits) -> Result<Tree, E
                 }
             }
             Token::Start(tag, attrs, self_closing) => {
-                let script_text =
-                    tag == "script" && !(self_closing && policy == SelfClosing::Legacy);
-                builder.start(tag, attrs, self_closing)?;
-                if script_text {
-                    lexer.set_raw_text();
+                let raw_kind = if self_closing && policy == SelfClosing::Legacy {
+                    None // legacy leaf never opens
+                } else {
+                    Lexer::raw_mode(&tag)
+                };
+                builder.start(tag.clone(), attrs, self_closing)?;
+                if let Some(entities) = raw_kind {
+                    if !VOID.contains(&tag.as_str()) {
+                        lexer.set_raw(&tag, entities);
+                    }
                 }
             }
             Token::End(tag) => builder.end(tag),
@@ -1146,23 +1281,35 @@ fn resolve<'a>(
 }
 
 fn json_type(root: &Json, subschema: &Json, depth: &mut usize) -> Result<Option<String>, Error> {
+    *depth += 1;
+    if *depth > 512 {
+        return Err(Error::limit("schema combinator nesting too deep"));
+    }
     let resolved = resolve(root, subschema, depth)?;
     if let Some(t) = resolved.get("type").and_then(|t| t.as_str()) {
         return Ok(Some(t.to_string()));
     }
+    // Python truthiness: an empty `anyOf` list falls through to `oneOf`.
     let branches = resolved
         .get("anyOf")
         .and_then(|a| a.as_array())
-        .or_else(|| resolved.get("oneOf").and_then(|a| a.as_array()));
+        .filter(|list| !list.is_empty())
+        .or_else(|| {
+            resolved
+                .get("oneOf")
+                .and_then(|a| a.as_array())
+                .filter(|list| !list.is_empty())
+        });
     if let Some(branches) = branches {
-        let mut types: BTreeSet<String> = BTreeSet::new();
+        // Unknown (`None`) branch types are preserved: `anyOf: [integer, {}]`
+        // holds two distinct types and yields no conversion (M3, reference
+        // set-arity parity).
+        let mut types: BTreeSet<Option<String>> = BTreeSet::new();
         for branch in branches {
-            if let Some(t) = json_type(root, branch, depth)? {
-                types.insert(t);
-            }
+            types.insert(json_type(root, branch, depth)?);
         }
         if types.len() == 1 {
-            return Ok(types.into_iter().next());
+            return Ok(types.into_iter().next().expect("single type"));
         }
     }
     Ok(None)
@@ -1192,7 +1339,7 @@ const TYPED: [&str; 5] = ["string", "integer", "number", "boolean", "null"];
 /// integers/decimals keep their exact source lexeme (`Number`), never a
 /// host-rounded approximation.
 fn parse_typed(raw: &str, datatype: &str) -> Result<Value, Error> {
-    let trimmed = raw.trim();
+    let trimmed = json_trim(raw);
     match datatype {
         "string" => return Ok(Value::String(raw.to_string())),
         "null" => {
@@ -1345,12 +1492,13 @@ fn read_value(tree: &Tree, root: &Json, element: usize, subschema: &Json) -> Res
 /// with M4 repeated-property folding and the H7 array-container unwrapping.
 fn read_scope(tree: &Tree, root: &Json, scope: usize, subschema: &Json) -> Result<Value, Error> {
     let mut order: Vec<String> = Vec::new();
+    let mut known: HashSet<String> = HashSet::new();
     let mut occurrences: HashMap<String, Vec<Value>> = HashMap::new();
     for (element, name) in property_elements(tree, scope)? {
         let field = subschema_for(root, subschema, &name)?;
         let value = read_value(tree, root, element, field)?;
         occurrences.entry(name.clone()).or_default().push(value);
-        if !order.contains(&name) {
+        if known.insert(name.clone()) {
             order.push(name);
         }
     }
@@ -1407,7 +1555,10 @@ fn reject_extension_fields(record: &Value) -> Result<(), Error> {
     };
     let bad: Vec<&str> = items
         .iter()
-        .filter(|(k, _)| is_extension_key(k))
+        // Python's M5 rule treats EVERY top-level `x-` key as an extension
+        // key, well-formed or not; the anchored R15 syntax check is for
+        // legitimate extension areas, not for what microdata may carry.
+        .filter(|(k, _)| k.starts_with("x-"))
         .map(|(k, _)| k.as_str())
         .collect();
     if !bad.is_empty() {
@@ -1420,18 +1571,6 @@ fn reject_extension_fields(record: &Value) -> Result<(), Error> {
         )));
     }
     Ok(())
-}
-
-fn is_extension_key(key: &str) -> bool {
-    let Some(rest) = key.strip_prefix("x-") else {
-        return false;
-    };
-    let mut chars = rest.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// One reader's worth of contract schemas: the current (`main`) root plus the
@@ -1598,17 +1737,41 @@ pub fn read_article_record<'a>(
 /// writer must fail rather than emit it (writer -> reader parity). Recursive
 /// over values, property names and number lexemes.
 pub fn check_representable(value: &Value, path: &str) -> Result<(), Error> {
+    check_representable_at(value, path, 0)
+}
+
+/// Writer-side nesting ceiling: the reader's *default* item-scope budget
+/// ([`Limits::max_depth`]). Emitting deeper than the default reader accepts
+/// would break the round-trip guarantee, so the writer refuses first.
+const MAX_WRITE_NESTING: usize = 128;
+
+fn check_representable_at(value: &Value, path: &str, depth: usize) -> Result<(), Error> {
+    if depth > MAX_WRITE_NESTING {
+        return Err(Error::limit(format!(
+            "cannot write {path}: record nests deeper than the reader's default budget (128)"
+        )));
+    }
     match value {
         Value::Object(items) => {
+            if depth == 0 {
+                for (name, _) in items {
+                    if name.starts_with("x-") {
+                        return Err(Error::unsupported(format!(
+                            "cannot write {path}.{name}: microdata carries no extension \
+                             fields (docs/MICRODATA.md M5)"
+                        )));
+                    }
+                }
+            }
             for (name, child) in items {
                 check_name(name, &format!("{path}.{name}"))?;
-                check_representable(child, &format!("{path}.{name}"))?;
+                check_representable_at(child, &format!("{path}.{name}"), depth + 1)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                check_representable(item, &format!("{path}[{index}]"))?;
+                check_representable_at(item, &format!("{path}[{index}]"), depth + 1)?;
             }
             Ok(())
         }
@@ -1682,6 +1845,15 @@ fn is_json_number(text: &str) -> bool {
         if i == start {
             return false;
         }
+        // Representable-exponent bound shared by the typed reader path and
+        // the writer check: the exact-value normaliser's arithmetic must
+        // never see an exponent large enough to overflow its bookkeeping
+        // (a `10e9223372036854775807` payload once panicked the debug
+        // build; it is now refused with a range diagnostic instead).
+        let magnitude = text[start..i].trim_start_matches('0');
+        if magnitude.len() > 6 {
+            return false;
+        }
     }
     i == b.len()
 }
@@ -1702,13 +1874,18 @@ fn check_name(name: &str, path: &str) -> Result<(), Error> {
     }
 }
 
-fn write_property(name: &str, value: &Value) -> Result<String, Error> {
+fn write_property(name: &str, value: &Value, depth: usize) -> Result<String, Error> {
+    if depth > MAX_WRITE_NESTING {
+        return Err(Error::limit(
+            "cannot write microdata: record nests too deeply",
+        ));
+    }
     let prop = escape(name, true)?;
     match value {
         Value::Object(items) => {
             let mut content = String::new();
             for (key, item) in items {
-                content.push_str(&write_property(key, item)?);
+                content.push_str(&write_property(key, item, depth + 1)?);
             }
             Ok(format!(
                 "<span itemprop=\"{prop}\" itemscope data-fhr-type=\"object\">{content}</span>"
@@ -1717,7 +1894,7 @@ fn write_property(name: &str, value: &Value) -> Result<String, Error> {
         Value::Array(items) => {
             let mut content = String::new();
             for item in items {
-                content.push_str(&write_property("item", item)?);
+                content.push_str(&write_property("item", item, depth + 1)?);
             }
             Ok(format!(
                 "<span itemprop=\"{prop}\" data-fhr-type=\"array\">{content}</span>"
@@ -1760,7 +1937,7 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
     };
     let mut content = String::new();
     for (key, value) in items {
-        content.push_str(&write_property(key, value)?);
+        content.push_str(&write_property(key, value, 0)?);
     }
     Ok(format!(
         "<span itemscope itemtype=\"{}\">{content}</span>",
