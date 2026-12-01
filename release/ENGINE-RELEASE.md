@@ -103,7 +103,7 @@ whose notices still hold `NOT FOUND`.
 
 The published `core-v0.1.0` files predate this: their notices still hold
 `NOT FOUND` for the 26 crates (46 licence texts) and they carry no supplement.
-The next engine release (0.1.1 or later) is the first with complete notices.
+Engine 0.2.0 is the first release with complete notices.
 
 ## Release
 

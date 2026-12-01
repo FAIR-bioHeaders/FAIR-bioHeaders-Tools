@@ -29,6 +29,17 @@ are released together from `core-vX.Y.Z` tags; see
   side reads (integers over 4,300 digits, lone surrogates) and the
   `serialize::MAX_DEPTH` nesting bound are listed in the `serialize` docs.
 
+## 0.2.0
+
+Second engine release (Project 14 W1, Tools#214). It brings the strip and
+parent-link exports to the C ABI and Python, and corrects parent-link
+verification to match the reference. The C ABI is now version **0.2**, which
+is additive over 0.1. Development ABIs match exactly, so a toolkit has to move
+to ABI 0.2 at the same time (see "Upgrading" below). This is also the first
+release whose wheels and sdist carry complete third-party notices: the 26
+crates without a licence file get their texts from
+`THIRD-PARTY-LICENSES-SUPPLEMENT.json` (Tools#237).
+
 - **Parent links (C3), corrected to match the reference** (Tools#214, findings
   P2 and P3 on #229). A parent counts as compared only when its digest could
   be recomputed. A same-type parent without a digest now leaves the claim
@@ -49,8 +60,8 @@ are released together from `core-vX.Y.Z` tags; see
   reference says `not matched` (exit 3). A digest match still passes, as
   before.
 - **Parent-link API reshaped to the ratified form** (#214 comment
-  7263775462). This breaks Rust API callers; the API isn't in the C ABI or
-  PyO3 yet. Verdicts name parents by 0-based call-order index.
+  7263775462). This breaks Rust API callers (the C ABI and PyO3 exports are
+  described below). Verdicts name parents by 0-based call-order index.
   `ParentLinkReport.parents` is now `Vec<ParentRow>` (label, disposition and
   the parent's own `Verify` report). `diagnostic_parents` maps each diagnostic
   to its parent. `ParentInput` and `ParentLinkOptions` take containers.
@@ -68,9 +79,8 @@ are released together from `core-vX.Y.Z` tags; see
 - New limit kinds `parent_link_parents` and `parent_link_label_bytes` (4096
   each). Going over either is `InvalidArgument`. They are appended to
   `LimitKind::ALL`, so `provenance.limits_applied` lists two more entries.
-  ABI 0.1 has no `FH_LIMIT_*` macros for them, so the C ABI now refuses
-  kinds 8 and 9 (`FH_E_INVALID_ARGUMENT`) instead of silently accepting
-  them, until the parent-link ABI exports them.
+  The C ABI exports them as `FH_LIMIT_PARENT_LINK_PARENTS` (8) and
+  `FH_LIMIT_PARENT_LINK_LABEL_BYTES` (9); see the parent-link export below.
 - **C ABI 0.2 (additive): the strip export** (Tools#214, W1 slice B). Adds
   `fh_engine_strip_bytes` (all-or-nothing, in memory) and
   `fh_engine_strip_file` (streaming, path to path, plain output,
@@ -118,13 +128,17 @@ are released together from `core-vX.Y.Z` tags; see
   Python, holding the GIL. `ABI_VERSION` is `"0.2"`.
 - **Engine: `Engine::strip_path(container, input, output)`**, the
   all-or-nothing path-to-path strip that both bindings use.
-- **Upgrading needs a coordinated pin move.** Development ABIs match exactly
-  (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
+- **Upgrading: the toolkit pin moves together with the engine.**
+  Development ABIs match exactly (decision 14), so a toolkit that pins `REQUIRED_ABI = "0.1"`
   (Tools-Python `bioheaders/_engine.py`) refuses an ABI 0.2 engine in
   `BIOHEADERS_ENGINE=rust` mode. Upgrade the engine wheel and move the
   toolkit's pin in the same step. The `engine-python.yml` step that rewrites
   the in-repo toolkit copy's pin for CI runs is interim: it goes away once
   Tools-Python moves its own pin to 0.2.
+- **Release tooling.** `engine_release.py` gains a `notices` mode (supplement
+  coverage check, also run by the `notices` CI job with `--previous`) and
+  `check-dist --recovery`, which `release.yml`'s recovery path uses so an
+  older release's assets can still be re-uploaded (Tools#235, #237).
 
 ## 0.1.0
 
