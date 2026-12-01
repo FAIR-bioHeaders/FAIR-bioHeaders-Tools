@@ -121,7 +121,7 @@ impl Number {
             mantissa,
             exponent,
         };
-        number.normalize();
+        number.normalize()?;
         Ok(number)
     }
 
@@ -144,16 +144,17 @@ impl Number {
         }
     }
 
-    fn normalize(&mut self) {
+    fn normalize(&mut self) -> Result<(), NumberError> {
         if self.mantissa.is_zero() {
             self.exponent = 0;
-            return;
+            return Ok(());
         }
         let ten = BigInt::from(10);
         while (&self.mantissa % &ten).is_zero() {
             self.mantissa /= &ten;
-            self.exponent += 1;
+            self.exponent = self.exponent.checked_add(1).ok_or(NumberError)?;
         }
+        Ok(())
     }
 
     /// The number's kind.
@@ -215,7 +216,7 @@ impl Number {
         // exact binary value; exactness is decided by printing with enough digits.
         let text = format!("{value:.1100e}");
         let mut number = Number::parse_decimal(&text).ok()?;
-        number.normalize();
+        number.normalize().ok()?;
         Some(number)
     }
 
