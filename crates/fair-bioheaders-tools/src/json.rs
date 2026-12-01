@@ -8,6 +8,9 @@
 //! duplicate object keys are refused, numbers keep their text, and the
 //! non-standard `NaN`/`Infinity` tokens Python accepts are read so that R13
 //! (not a syntax error) rejects them. Node and depth limits apply as for YAML.
+//! Syntax errors end with Python's position text, `line L column C (char
+//! P)` (P in characters); the wording before it follows `json.decoder`
+//! where the engine's parser fails at the same place.
 
 use crate::diagnostics::Code;
 use crate::value::{Number, Value};
@@ -50,10 +53,29 @@ impl Reader<'_> {
             .count() as u64
     }
 
+    /// Python's `JSONDecodeError` position: `line L column C (char P)`,
+    /// where P counts characters (not bytes) and C is 1-based from the
+    /// last line feed.
     fn error(&self, message: &str) -> LoadError {
+        self.error_at(message, self.position)
+    }
+
+    /// [`Reader::error`] at `position`, where Python's scanner reports it.
+    fn error_at(&self, message: &str, position: usize) -> LoadError {
+        let before = &self.text[..position.min(self.text.len())];
+        let chars = |bytes: &[u8]| bytes.iter().filter(|b| (**b & 0xC0) != 0x80).count();
+        let line_start = before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
         LoadError {
             code: Code::JsonSyntax,
-            message: format!("{message}: line {} (char {})", self.line(), self.position),
+            message: format!(
+                "{message}: line {} column {} (char {})",
+                self.line(),
+                chars(&before[line_start..]) + 1,
+                chars(before)
+            ),
             line: Some(self.line()),
         }
     }
@@ -177,11 +199,12 @@ impl Reader<'_> {
 
     fn string(&mut self) -> Result<String, LoadError> {
         let t = self.text;
+        let start = self.position;
         self.position += 1; // opening quote
         let mut out: Vec<u8> = Vec::new();
         loop {
             let Some(&b) = t.get(self.position) else {
-                return Err(self.error("Unterminated string starting at"));
+                return Err(self.error_at("Unterminated string starting at", start));
             };
             match b {
                 b'"' => {
@@ -231,7 +254,7 @@ impl Reader<'_> {
                             let mut buffer = [0u8; 4];
                             out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
                         }
-                        _ => return Err(self.error("Invalid \\escape")),
+                        _ => return Err(self.error_at("Invalid \\escape", self.position - 2)),
                     }
                 }
                 0..=0x1f => return Err(self.error("Invalid control character at")),
@@ -243,14 +266,17 @@ impl Reader<'_> {
         }
     }
 
+    /// Four hex digits after `\u` (Python reports a bad one at the `u`).
     fn hex4(&mut self) -> Result<u32, LoadError> {
+        let bad = || self.error_at("Invalid \\uXXXX escape", self.position - 1);
         let digits = self
             .text
             .get(self.position..self.position + 4)
-            .ok_or_else(|| self.error("Invalid \\uXXXX escape"))?;
-        let text = std::str::from_utf8(digits).map_err(|_| self.error("Invalid \\uXXXX escape"))?;
-        let value =
-            u32::from_str_radix(text, 16).map_err(|_| self.error("Invalid \\uXXXX escape"))?;
+            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))
+            .ok_or_else(bad)?;
+        let value = digits.iter().fold(0, |acc, d| {
+            acc * 16 + (*d as char).to_digit(16).expect("hex digit")
+        });
         self.position += 4;
         Ok(value)
     }
@@ -269,7 +295,16 @@ impl Reader<'_> {
             items.push(self.value(depth + 1, child)?);
             self.skip_space();
             match self.peek() {
-                Some(b',') => self.position += 1,
+                Some(b',') => {
+                    let comma = self.position;
+                    self.position += 1;
+                    self.skip_space();
+                    if self.peek() == Some(b']') {
+                        return Err(
+                            self.error_at("Illegal trailing comma before end of array", comma)
+                        );
+                    }
+                }
                 Some(b']') => {
                     self.position += 1;
                     return Ok(Value::Array(items));
@@ -315,7 +350,16 @@ impl Reader<'_> {
             items.push((key, value));
             self.skip_space();
             match self.peek() {
-                Some(b',') => self.position += 1,
+                Some(b',') => {
+                    let comma = self.position;
+                    self.position += 1;
+                    self.skip_space();
+                    if self.peek() == Some(b'}') {
+                        return Err(
+                            self.error_at("Illegal trailing comma before end of object", comma)
+                        );
+                    }
+                }
                 Some(b'}') => {
                     self.position += 1;
                     return Ok(Value::Object(items));
@@ -335,6 +379,46 @@ mod tests {
         depth: 64,
         scalar_bytes: 1 << 20,
     };
+
+    /// The messages of CPython 3.13's `json` module, position included
+    /// (`column`, and `char` counted in characters).
+    #[test]
+    fn syntax_errors_carry_pythons_position() {
+        for (text, message) in [
+            ("{\"a\": }", "Expecting value: line 1 column 7 (char 6)"),
+            (
+                "{\n  \"é\": \"x\",\n  \"b\": tru}",
+                "Expecting value: line 3 column 8 (char 21)",
+            ),
+            (
+                "{\"a\": 1,}",
+                "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+            ),
+            (
+                "[1 ,  ]",
+                "Illegal trailing comma before end of array: line 1 column 4 (char 3)",
+            ),
+            (
+                "{\"a\": \"é\\q\"}",
+                "Invalid \\escape: line 1 column 9 (char 8)",
+            ),
+            (
+                "{\"a\": \"\\u12G4\"}",
+                "Invalid \\uXXXX escape: line 1 column 9 (char 8)",
+            ),
+            (
+                "{\"a\": \"\\u+123\"}",
+                "Invalid \\uXXXX escape: line 1 column 9 (char 8)",
+            ),
+            (
+                "\"abc",
+                "Unterminated string starting at: line 1 column 1 (char 0)",
+            ),
+            ("{\"a\":1}x", "Extra data: line 1 column 8 (char 7)"),
+        ] {
+            assert_eq!(load(text, LIMITS).unwrap_err().message, message, "{text}");
+        }
+    }
 
     #[test]
     fn reads_exact_numbers_and_rejects_duplicates() {

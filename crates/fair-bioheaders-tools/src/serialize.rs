@@ -984,6 +984,85 @@ pub fn header(value: &Value, kind: Kind) -> Result<String, SerializeError> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// JSON: `json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"`.
+
+/// `json` string encoding with `ensure_ascii=False`: `"`, `\\` and the C0
+/// controls are escaped (`\b \f \n \r \t` by name, others `\u00xx`);
+/// everything else, DEL and non-ASCII included, is written as is.
+fn json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn json_value(out: &mut String, value: &Value, level: usize) {
+    let newline = |out: &mut String, level: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(level));
+    };
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::String(s) => json_string(out, s),
+        Value::Number(n) => match python_number(n, "").expect("numbers checked first") {
+            PyNumber::Int(text) => out.push_str(&text),
+            PyNumber::Float(f) => out.push_str(&py_float_repr(f)),
+        },
+        Value::Array(items) if items.is_empty() => out.push_str("[]"),
+        Value::Object(items) if items.is_empty() => out.push_str("{}"),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                newline(out, level + 1);
+                json_value(out, item, level + 1);
+            }
+            newline(out, level);
+            out.push(']');
+        }
+        Value::Object(items) => {
+            out.push('{');
+            for (index, (key, item)) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                newline(out, level + 1);
+                json_string(out, key);
+                out.push_str(": ");
+                json_value(out, item, level + 1);
+            }
+            newline(out, level);
+            out.push('}');
+        }
+    }
+}
+
+/// `fhr.output_json`: `json.dumps(metadata, ensure_ascii=False, indent=2)`
+/// plus a line feed. Decimals are Python floats (`repr`), as in [`yaml`].
+pub fn json(value: &Value) -> Result<String, SerializeError> {
+    check_numbers(value, "")?;
+    let mut out = String::new();
+    json_value(&mut out, value, 0);
+    out.push('\n');
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1048,12 +1127,14 @@ mod tests {
                 let deepest = nest(MAX_DEPTH);
                 assert!(yaml(&deepest).is_ok());
                 assert!(header(&deepest, Kind::Fasta).is_ok());
+                assert!(json(&deepest).is_ok());
                 let deeper = nest(MAX_DEPTH + 1);
                 assert!(matches!(yaml(&deeper), Err(SerializeError::TooDeep { .. })));
                 assert!(matches!(
                     header(&deeper, Kind::Gfa),
                     Err(SerializeError::TooDeep { .. })
                 ));
+                assert!(matches!(json(&deeper), Err(SerializeError::TooDeep { .. })));
             })
             .unwrap()
             .join()

@@ -22,6 +22,7 @@
 
 pub mod checksum;
 pub mod combine;
+pub mod convert;
 pub mod diagnostics;
 mod engine;
 pub mod family;
@@ -31,15 +32,18 @@ pub mod json;
 pub mod jsonld;
 pub mod microdata;
 pub mod parentlink;
+mod pyrepr_table;
 pub mod report;
 pub mod schema;
 pub mod selection;
 pub mod serialize;
 pub mod strip;
 pub mod value;
+pub mod vitalstats;
 pub mod yaml;
 
 pub use combine::{CombineError, CombineSummary, Combined};
+pub use convert::Converted;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
     LimitKind, Operation, Progress, Verifier,
@@ -60,6 +64,7 @@ pub use report::{
 };
 pub use strip::{StripError, StripSummary};
 pub use value::{Number, NumberKind, Value};
+pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};
 
 /// Named shared operations (Tools#213).
 pub mod ops {

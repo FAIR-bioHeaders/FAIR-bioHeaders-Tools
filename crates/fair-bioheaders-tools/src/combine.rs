@@ -164,7 +164,13 @@ fn with_checksum(record: &Value, checksum: &str) -> Value {
     Value::Object(items)
 }
 
-fn serialize_error(engine: &Engine, record: &Value, error: SerializeError) -> CombineError {
+/// A serializer failure as a rejection: R13 for a non-finite number, the
+/// YAML depth limit for nesting past [`serialize::MAX_DEPTH`].
+pub(crate) fn serialize_error(
+    engine: &Engine,
+    record: &Value,
+    error: SerializeError,
+) -> CombineError {
     let kind = engine.record_header_type(record);
     let code = match error {
         SerializeError::NonFinite { .. } => Code::R13NonFinite,

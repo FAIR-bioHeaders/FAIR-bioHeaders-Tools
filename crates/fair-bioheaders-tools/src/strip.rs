@@ -160,6 +160,10 @@ struct StripPump<'a, W> {
     summary: StripSummary,
     written_bytes: u64,
     io_error: Option<std::io::Error>,
+    /// Windowed mode: the decompressed input is framed in windows of this
+    /// many bytes (the last one shorter), and the writer is flushed after
+    /// each window frames cleanly. Holds the incomplete window.
+    window: Option<(usize, Vec<u8>)>,
     writer: W,
 }
 
@@ -191,6 +195,7 @@ impl<'a, W: Write> StripPump<'a, W> {
             summary: StripSummary::default(),
             written_bytes: 0,
             io_error: None,
+            window: None,
             writer,
         })
     }
@@ -250,8 +255,40 @@ impl<'a, W: Write> StripPump<'a, W> {
         Ok(())
     }
 
-    /// One decompressed piece: the sniff buffer first, then framing.
+    /// One decompressed piece; in windowed mode, gathered into whole
+    /// windows first.
     fn deliver(&mut self, piece: &[u8]) -> Result<(), StripError> {
+        let Some((size, mut held)) = self.window.take() else {
+            return self.deliver_now(piece);
+        };
+        held.extend_from_slice(piece);
+        let mut start = 0;
+        let mut outcome = Ok(());
+        while held.len() - start >= size {
+            outcome = self
+                .deliver_now(&held[start..start + size])
+                .and_then(|()| self.window_end());
+            start += size;
+            if outcome.is_err() {
+                break;
+            }
+        }
+        held.drain(..start);
+        self.window = Some((size, held));
+        outcome
+    }
+
+    /// A window framed cleanly: the writer may use what it received.
+    fn window_end(&mut self) -> Result<(), StripError> {
+        self.writer.flush().map_err(|e| {
+            StripError::Engine(EngineError::Io {
+                message: e.to_string(),
+            })
+        })
+    }
+
+    /// One decompressed piece: the sniff buffer first, then framing.
+    fn deliver_now(&mut self, piece: &[u8]) -> Result<(), StripError> {
         if let Some(buffer) = &mut self.detect {
             buffer.extend_from_slice(piece);
             if buffer.len() < 16 {
@@ -363,6 +400,11 @@ impl<'a, W: Write> StripPump<'a, W> {
                 });
             }
         }
+        if let Some((_, held)) = self.window.take() {
+            self.deliver_now(&held)?;
+            self.framing(None)?;
+            return self.window_end();
+        }
         self.framing(None)
     }
 
@@ -404,11 +446,27 @@ impl Engine {
     pub fn strip_reader<R: Read, W: Write>(
         &self,
         container: Container,
+        reader: R,
+        writer: W,
+    ) -> Result<StripSummary, StripError> {
+        self.strip_reader_windows(container, reader, writer, None)
+    }
+
+    /// [`Engine::strip_reader`], optionally framing the decompressed input
+    /// in windows of `window` bytes, as the reference reads it
+    /// (`read_chunks`, 1 MiB): the writer is flushed after each window
+    /// frames cleanly, so a writer that only acts on flush never sees data
+    /// from a window that holds a framing error (a late header line).
+    pub(crate) fn strip_reader_windows<R: Read, W: Write>(
+        &self,
+        container: Container,
         mut reader: R,
         writer: W,
+        window: Option<usize>,
     ) -> Result<StripSummary, StripError> {
         crate::engine::guard(|| {
             let mut pump = StripPump::new(self, container, writer)?;
+            pump.window = window.map(|size| (size, Vec::new()));
             let mut buffer = vec![0u8; 1 << 16];
             loop {
                 let read = reader.read(&mut buffer).map_err(|e| EngineError::Io {

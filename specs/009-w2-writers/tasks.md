@@ -21,13 +21,14 @@
 
 ## Phase 3: US3, slice B (PR 2)
 
-- [ ] T010 [US3] `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` + LF).
-- [ ] T011 [US3] `Engine::convert_*`: read, validate, R17 for sequence forms, write; GFF3 `##gff-version 3` lead.
-- [ ] T012 [US3] Convert parity manifest over the corpora (JSON/YAML/FASTA/GFA/GFF3 pairs).
+- [x] T010 [US3] `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` + LF).
+- [x] T011 [US3] `Engine::convert_*`: read, validate, R17 for sequence forms, write; GFF3 `##gff-version 3` lead.
+- [x] T012 [US3] Convert parity manifest over the corpora (JSON/YAML/FASTA/GFA/GFF3 pairs).
 
 ## Phase 4: US4, slice C (PR 3)
 
-- [ ] T013 [US4] Metadata builder and `vitalStats` per `metadata.py`, with a parity manifest.
+- [x] T013 [US4] `vitalStats` (`FastaStats`, `nx_lx`, `gc_percent`) per `metadata.py`, with a parity manifest (871 entries) and chunk-independence checks.
+- [ ] T013b [US4] Record builder (`build_record`, `check_record`, `render`, option checks, `--json` #197): not taken in W2; released on #214.
 
 ## Phase 5: slice D (follow-up)
 
@@ -40,3 +41,10 @@
 - [x] R3 (#246) `combine_path` re-hashes in pass 2 and fails when the input changed between reads; unit test.
 - [x] R4 (#246) Combine lane: pinned entry total, warning text compared, tamper guard covers rejections, messages and warnings.
 - [x] R5 (#246) `serialize::MAX_DEPTH` bounds the serializers' recursion.
+- [x] R6 (#247) W0 reader: a block scalar ending a text without a final line break has none (port of PyYAML `scan_block_scalar`).
+- [x] R7 (#247) W0 reader: tabs refused where PyYAML refuses them, with PyYAML's messages.
+- [x] R8 (#247) W0 reader: YAML 1.1 float pattern from PyYAML 6.0.4.
+- [x] R9 (#247) Engine limits listed next to the parity claim (`convert` docs).
+- [x] R10 (#247) Convert lane compares warning lines; `_warn_required_values` documented as the host's.
+- [x] R11 (#248) `yaml::py_repr` escapes what Python's `str.isprintable` rejects (table generated from CPython 3.13); vitalStats inputs with stray 0xA0/0xAD and non-printable names.
+- [x] R12 (#248) vitalStats lane: chunk independence through the strip stage (header-bearing and gzip inputs), the reference's 1 MiB framing window, tamper guard on gcContent, warnings and errors; `writers` fuzz target; JSON error positions as Python's (`column`).
