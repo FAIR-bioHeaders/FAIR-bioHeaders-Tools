@@ -570,3 +570,133 @@ def test_dev_stdout_redirected_to_a_file(engine, tmp_path, mode):
     want += combined * 2 + stripped * 2 + b"after\n"
     assert out.read_bytes() == want
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out.txt", "seq.fa"]
+
+
+# ------------------------------------------------------------ review of #257
+
+
+class BytesOnly(io.RawIOBase):
+    """A writer that requires ``bytes`` (and accepts all of it)."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, b):
+        assert isinstance(b, bytes), type(b)
+        self.data += b
+        return len(b)
+
+
+class NoneWriter(io.RawIOBase):
+    def writable(self):
+        return True
+
+    def write(self, b):
+        return None
+
+
+def test_full_writes_pass_the_bytes_object(engine):
+    sink = BytesOnly()
+    result = engine.combine(
+        EXAMPLE.read_bytes(),
+        SEQ,
+        metadata_container="fasta",
+        container="fasta",
+        output=sink,
+    )
+    assert result.written and len(sink.data) == result.output_bytes
+    sink = BytesOnly()
+    assert engine.strip(EXAMPLE.read_bytes(), container="fasta", output=sink).stripped
+
+
+def test_a_writer_returning_none_is_refused(engine):
+    """A ``write`` that returns None (a non-blocking raw stream with no room)
+    is an error, as in the engine's own writer (a behaviour change from the
+    single unchecked write before #257)."""
+    with pytest.raises(ValueError, match="non-blocking"):
+        engine.combine(
+            EXAMPLE.read_bytes(),
+            SEQ,
+            metadata_container="fasta",
+            container="fasta",
+            output=NoneWriter(),
+        )
+    with pytest.raises(ValueError, match="non-blocking"):
+        engine.strip(EXAMPLE.read_bytes(), container="fasta", output=NoneWriter())
+
+
+def test_other_descriptor_paths_keep_the_callers_position(engine, tmp_path):
+    """``/dev/fd/N`` for a descriptor other than 1 and 2: path and buffer
+    forms alike write through a duplicate, so later writes on N continue
+    after the output instead of overwriting it (review of #257, B1)."""
+    if os.name == "nt":
+        return  # the session forbids skips; no /dev/fd
+    seq = tmp_path / "seq.fa"
+    seq.write_bytes(SEQ)
+    target = tmp_path / "f5"
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        path = f"/dev/fd/{fd}"
+        os.write(fd, b"pre\n")
+        engine.combine(
+            EXAMPLE, seq, metadata_container="fasta", container="fasta", output=path
+        )
+        engine.combine(
+            EXAMPLE.read_bytes(),
+            SEQ,
+            metadata_container="fasta",
+            container="fasta",
+            output=path,
+        )
+        engine.strip(EXAMPLE, container="fasta", output=path)
+        engine.strip(EXAMPLE.read_bytes(), container="fasta", output=path)
+        os.write(fd, b"post\n")
+    finally:
+        os.close(fd)
+    combined = engine.combine(
+        EXAMPLE, SEQ, metadata_container="fasta", container="fasta"
+    ).output
+    stripped = engine.strip(EXAMPLE, container="fasta").payload
+    assert target.read_bytes() == b"pre\n" + combined * 2 + stripped * 2 + b"post\n"
+    with pytest.raises(OSError, match="/dev/fd/987654"):
+        engine.strip(EXAMPLE, container="fasta", output="/dev/fd/987654")
+    with pytest.raises(OSError, match="/dev/fd/"):
+        engine.combine(
+            EXAMPLE,
+            seq,
+            metadata_container="fasta",
+            container="fasta",
+            output="/dev/fd/" + "9" * 30,
+        )
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f5", "seq.fa"]
+
+
+@pytest.mark.parametrize("sequence_form", ["path", "bytes"])
+def test_error_kinds_match_across_forms(engine, tmp_path, sequence_form):
+    seq = tmp_path / "seq.fa"
+    seq.write_bytes(SEQ)
+    sequence = seq if sequence_form == "path" else SEQ
+    with pytest.raises(ValueError, match="is a directory"):
+        engine.combine(
+            tmp_path, sequence, metadata_container="fasta", container="fasta"
+        )
+    if os.name == "nt" or _root():
+        return  # the session forbids skips; chmod cannot deny root or NTFS
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o555)
+    try:
+        with pytest.raises(OSError) as raised:
+            engine.combine(
+                EXAMPLE,
+                sequence,
+                metadata_container="fasta",
+                container="fasta",
+                output=ro / "new.fa",
+            )
+    finally:
+        ro.chmod(0o755)
+    assert "new.fa" in str(raised.value) and "fhstrip.tmp" not in str(raised.value)

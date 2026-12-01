@@ -396,6 +396,12 @@ impl Engine {
     /// output that is one of the inputs is refused (as the reference's
     /// "Output must differ from the input files"); an existing non-regular
     /// output (a device or FIFO) is written in place, like the reference.
+    /// Also written in place, and NOT all-or-nothing (a failure after the
+    /// header is validated leaves partial output): an existing output whose
+    /// directory is not writable, and standard output or error named as
+    /// `/dev/stdout`, `/dev/stderr`, `/dev/fd/1|2` or `/proc/self/fd/1|2`
+    /// (written through a duplicate of the descriptor). Other descriptor
+    /// paths naming a regular file are refused before anything is read.
     pub fn combine_path(
         &self,
         record: &Value,
@@ -533,11 +539,13 @@ impl Engine {
         };
         let target = if descriptor_path(output) {
             // A redirected stream (/dev/stdout, /dev/fd/N, /proc/self/fd/N):
-            // written in place, appending, even when it is a regular file.
+            // written in place, never replaced, even when it is a regular file.
             if let Ok(meta) = std::fs::metadata(output) {
                 refuse(output, &meta)?;
             }
-            Target::Descriptor
+            // Opened before the sequence is read: a descriptor other than
+            // standard output or error is refused (see `open_descriptor`).
+            Target::Descriptor(open_descriptor(output)?)
         } else {
             match std::fs::metadata(output) {
                 Ok(meta) if !meta.is_file() => {
@@ -555,8 +563,7 @@ impl Engine {
         };
         let first = self.combine_first_pass(record, sequence, container)?;
         let output_bytes = match target {
-            Target::Descriptor => {
-                let mut file = open_descriptor(output)?;
+            Target::Descriptor(mut file) => {
                 self.combine_second_pass(&first, sequence, &mut file)?
             }
             Target::InPlace(path) => {
@@ -615,8 +622,8 @@ impl Engine {
 
 /// Where a path combine writes.
 enum Target {
-    /// A descriptor path, opened for appending.
-    Descriptor,
+    /// Standard output or error, through a duplicate of the descriptor.
+    Descriptor(std::fs::File),
     /// An existing non-regular file (a device or FIFO), written in place.
     InPlace(std::path::PathBuf),
     /// A regular or missing file (symbolic links followed), replaced.

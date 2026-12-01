@@ -681,10 +681,13 @@ fh_rc fh_engine_strip_bytes(const fh_engine *e,
  untouched. Written in place, NOT all-or-nothing (a rejection counts the
  bytes written): a non-regular output (device, FIFO; a FIFO with no reader
  blocks), an existing output whose directory is not writable, and (Unix) a
- descriptor path (/dev/stdout, /dev/stderr, /dev/fd/N, /proc/self/fd/N),
- never replaced even when it is a redirected regular file: standard output
- and error are written through a duplicate of the descriptor (at its
- position, so `>` and `>>` keep earlier output), others are appended to.
+ descriptor path for standard output or error (/dev/stdout, /dev/stderr,
+ /dev/fd/1|2, /proc/self/fd/1|2), written through a duplicate of the
+ descriptor even when it is a redirected regular file (at its position, so
+ `>` and `>>` keep earlier output). A descriptor path for any other number
+ that is a regular file is FH_E_INVALID_ARGUMENT (a reopened descriptor
+ would not advance the caller's position); one that is a pipe or device
+ is a non-regular output.
  FH_E_INVALID_ARGUMENT, before anything is created: an output that is the
  input itself (same path, hard or symbolic link), a directory input, a
  metadata container.
@@ -920,9 +923,10 @@ fh_rc fh_engine_combine_bytes(const fh_engine *e,
  is checked against a keyed digest of the first. All-or-nothing as
  `fh_engine_strip_file`: a temporary file in the target's directory
  replaces the output only on success (a symbolic-link output is followed
- and kept). Written in place as `fh_engine_strip_file` does: a non-regular
- output, an existing output whose directory is not writable, and a
- descriptor path (as `fh_engine_strip_file`). On a rejection (FH_WRITTEN_REJECTED) or a
+ and kept). Written in place, NOT all-or-nothing, as `fh_engine_strip_file`
+ does: a non-regular output, an existing output whose directory is not
+ writable, and a standard-output or -error descriptor path (other
+ descriptor paths naming a regular file are FH_E_INVALID_ARGUMENT). On a rejection (FH_WRITTEN_REJECTED) or a
  call error an existing replaced output is untouched and no stray file is
  left. FH_E_INVALID_ARGUMENT before the sequence is read: an output that
  is the sequence or the metadata file (same path, hard or symbolic link),

@@ -1295,21 +1295,29 @@ fn combine_file_review_rules() {
         assert_eq!(std::fs::read(ro.join("out.fa")).unwrap(), expected);
         // A missing output there still fails (nothing to write in place).
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let (rc, _) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &ro.join("new.fa"));
+        let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &ro.join("new.fa"));
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(rc, FH_E_IO);
+        // The error names the output, not the temporary file.
+        assert!(
+            msg.contains("new.fa") && !msg.contains("fhstrip.tmp"),
+            "{msg}"
+        );
     }
     std::fs::remove_dir_all(&dir).unwrap();
     unsafe { fh_engine_free(e) };
 }
 
-/// A descriptor path (`/dev/fd/N`) that is a redirected regular file is
-/// appended to in place, never replaced: earlier content stays (`>>`, and a
-/// `>` file already written to). Standard output itself is duplicated, not
-/// reopened; the PyO3 tests run that through real `>` and `>>` redirects.
+/// A descriptor path for a number other than standard output or error
+/// (`/dev/fd/N`) is refused by path, before anything is read or written:
+/// reopening it would give a new file position the caller's descriptor does
+/// not see, so its next write would overwrite the output (review of #257).
+/// Standard output itself is duplicated; the PyO3 tests run that through
+/// real `>` and `>>` redirects, and the Python binding writes other
+/// descriptors through its own duplicate.
 #[cfg(unix)]
 #[test]
-fn descriptor_outputs_are_appended_in_place() {
+fn other_descriptor_paths_are_refused() {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     let e = engine();
@@ -1319,73 +1327,37 @@ fn descriptor_outputs_are_appended_in_place() {
     let meta = dir.join("meta.fhr.fasta");
     std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
     let seq = dir.join("seq.fa");
-    let with_header = std::fs::read(&meta).unwrap();
-    std::fs::write(&seq, &with_header).unwrap();
-    let combined = Engine::new()
-        .unwrap()
-        .combine_bytes(
-            &with_header,
-            Container::Fasta,
-            &with_header,
-            Container::Fasta,
+    std::fs::write(&seq, std::fs::read(&meta).unwrap()).unwrap();
+    let target = dir.join("redirected");
+    let mut file = std::fs::File::create(&target).unwrap();
+    file.write_all(b"pre\n").unwrap();
+    let fd = Path::new("/dev/fd").join(file.as_raw_fd().to_string());
+    let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &fd);
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{msg}");
+    assert!(
+        msg.contains("descriptor other than standard output"),
+        "{msg}"
+    );
+    let (src, dst) = (path_bytes(&seq), path_bytes(&fd));
+    let mut r = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_strip_file(
+            e,
+            FH_C_FASTA,
+            src.as_ptr(),
+            src.len(),
+            dst.as_ptr(),
+            dst.len(),
+            &mut r,
+            &mut err,
         )
-        .unwrap()
-        .output;
-    let stripped = Engine::new()
-        .unwrap()
-        .strip_bytes(Container::Fasta, &with_header)
-        .unwrap()
-        .0;
-    for append in [false, true] {
-        let target = dir.join(format!("redirected-{append}"));
-        let mut file = if append {
-            std::fs::write(&target, b"before\n").unwrap();
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&target)
-                .unwrap()
-        } else {
-            let mut f = std::fs::File::create(&target).unwrap();
-            f.write_all(b"before\n").unwrap();
-            f
-        };
-        let fd = Path::new("/dev/fd").join(file.as_raw_fd().to_string());
-        let (rc, msg) = combine_file_c(e, FH_C_FASTA, &meta, FH_C_FASTA, &seq, &fd);
-        assert_eq!(rc, FH_OK, "{msg}");
-        // strip through the same descriptor.
-        let (src, dst) = (path_bytes(&seq), path_bytes(&fd));
-        let mut r = ptr::null_mut();
-        let mut err = ptr::null_mut();
-        let rc = unsafe {
-            fh_engine_strip_file(
-                e,
-                FH_C_FASTA,
-                src.as_ptr(),
-                src.len(),
-                dst.as_ptr(),
-                dst.len(),
-                &mut r,
-                &mut err,
-            )
-        };
-        assert_eq!(rc, FH_OK, "{}", error_text(err));
-        unsafe { fh_strip_free(r) };
-        // A reopened descriptor does not advance this one's position, so
-        // only an appending writer continues after the engine's bytes.
-        if append {
-            file.write_all(b"after\n").unwrap();
-        }
-        drop(file);
-        let mut want = b"before\n".to_vec();
-        want.extend_from_slice(&combined);
-        want.extend_from_slice(&stripped);
-        if append {
-            want.extend_from_slice(b"after\n");
-        }
-        assert_eq!(std::fs::read(&target).unwrap(), want, "append {append}");
-        let names = std::fs::read_dir(&dir).unwrap().count();
-        assert_eq!(names, 3 + usize::from(append), "no temporaries left");
-    }
+    };
+    assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{}", error_text(err));
+    assert!(r.is_null());
+    file.write_all(b"post\n").unwrap();
+    drop(file);
+    assert_eq!(std::fs::read(&target).unwrap(), b"pre\npost\n");
     std::fs::remove_dir_all(&dir).unwrap();
     unsafe { fh_engine_free(e) };
 }

@@ -29,8 +29,9 @@ container is `FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA` or `FH_C_GFF3`.
 a keyed digest of the first, failing with `FH_E_INVALID_ARGUMENT` (output
 untouched) if the file changed in between. Its output follows
 `fh_engine_strip_file`'s rules (temporary file and rename, followed symbolic
-links; non-regular outputs, outputs in a read-only directory and descriptor
-paths such as `/dev/stdout` written in place, the last appended to), and an
+links; non-regular outputs, outputs in a read-only directory and
+`/dev/stdout`/`/dev/stderr` written in place, not all-or-nothing; other
+descriptor paths such as `/dev/fd/5` naming a regular file refused), and an
 output that is the sequence or the metadata file, through any link, is
 refused before the sequence is read.
 

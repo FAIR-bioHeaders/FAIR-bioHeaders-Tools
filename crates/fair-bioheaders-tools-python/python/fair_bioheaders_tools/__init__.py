@@ -476,20 +476,59 @@ def _buffer(data, what: str) -> bytes:
 
 
 def _write_all(output, data: bytes) -> None:
-    """Write all of ``data`` to a binary file object: a raw ``write`` may
-    accept fewer bytes than given (``None``, a non-blocking stream with no
-    room, and 0 are errors), as the engine's own writer handles it."""
-    view = memoryview(data)
+    """Write all of ``data`` to a binary file object. The object itself is
+    written first (a writer may require ``bytes``); after a short write the
+    rest follows as memoryview slices. ``None`` (a non-blocking stream with
+    no room) and 0 are errors, as in the engine's own writer."""
+    view = None
     done = 0
-    while done < len(view):
-        count = output.write(view[done:])
+    while True:
+        count = output.write(data if view is None else view[done:])
         if count is None:
             raise ValueError(
                 "the output returned None (non-blocking streams are not supported)"
             )
-        if count <= 0:
+        if count <= 0 and len(data) > done:
             raise OSError("the output accepted no bytes")
         done += count
+        if done >= len(data):
+            return
+        if view is None:
+            view = memoryview(data)
+
+
+def _flush_standard_streams() -> None:
+    """Flush Python's own standard streams (when open) before writing through
+    a duplicate of a descriptor, so their buffered text comes first."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not getattr(stream, "closed", False):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+
+
+class _Descriptor:
+    """A binary writer over a duplicate of descriptor ``number`` (named by
+    ``path`` in errors); written in place at its position."""
+
+    def __init__(self, number: int, path: str):
+        _flush_standard_streams()
+        try:
+            self.stream = os.fdopen(os.dup(number), "wb", buffering=0)
+        except (OSError, OverflowError) as error:
+            raise OSError(
+                getattr(error, "errno", None) or 9, f"{path}: {error}"
+            ) from None
+
+    def __enter__(self):
+        return self.stream
+
+    def __exit__(self, *exc):
+        self.stream.close()
+        return False
 
 
 def _descriptor_number(path: str) -> Optional[int]:
@@ -535,7 +574,7 @@ def _replace(path: str, payload: bytes) -> None:
     if number is not None:
         # A redirected stream (`> file` or `>> file`): written through a
         # duplicate of the descriptor, at its position, never replaced.
-        with os.fdopen(os.dup(number), "wb", buffering=0) as stream:
+        with _Descriptor(number, path) as stream:
             _write_all(stream, payload)
         return
     try:
@@ -559,9 +598,10 @@ def _replace(path: str, payload: bytes) -> None:
         descriptor, temporary = tempfile.mkstemp(
             prefix=f".{name}.", suffix=".fhstrip.tmp", dir=directory
         )
-    except PermissionError:
+    except PermissionError as error:
         if status is None:
-            raise
+            # Name the output, not the temporary file (as the engine does).
+            raise PermissionError(error.errno, error.strerror, path) from None
         with open(target, "wb") as stream:
             stream.write(payload)
         return
@@ -670,6 +710,22 @@ class Engine:
             return self._deliver(StripResult._from_native(raw), output)
         is_path = isinstance(source, (str, os.PathLike))
         out_path = isinstance(output, (str, os.PathLike))
+        number = _descriptor_number(os.fspath(output)) if out_path else None
+        if is_path and number is not None:
+            # Through this process's own duplicate of the descriptor (the
+            # engine refuses numbers other than 1 and 2 by path).
+            if os.path.isdir(source):
+                raise ValueError(f"input {os.fspath(source)} is a directory")
+            if _same_file(os.fspath(output), os.fspath(source)):
+                raise ValueError(
+                    f"output {os.fspath(output)} is the input file; it would be "
+                    "truncated before it is read"
+                )
+            with open(source, "rb") as stream:
+                with _Descriptor(number, os.fspath(output)) as sink:
+                    return StripResult._from_native(
+                        self._native.strip_stream(container, stream, sink)
+                    )
         if is_path and (output is None or out_path):
             return StripResult._from_native(
                 self._native.strip_path(
@@ -802,11 +858,30 @@ class Engine:
         if isinstance(metadata, mmap.mmap):
             metadata = memoryview(metadata)
         meta_is_path = isinstance(metadata, (str, os.PathLike))
+        if meta_is_path and os.path.isdir(metadata):
+            raise ValueError(f"input {os.fspath(metadata)} is a directory")
         if isinstance(sequence, (str, os.PathLike)):
             meta = (
                 os.fspath(metadata) if meta_is_path else _buffer(metadata, "metadata")
             )
             source = os.fspath(sequence)
+            number = (
+                _descriptor_number(os.fspath(output))
+                if isinstance(output, (str, os.PathLike))
+                else None
+            )
+            if number is not None:
+                # Through this process's own duplicate of the descriptor, as
+                # the buffer form writes it (the engine refuses numbers other
+                # than 1 and 2 by path).
+                for source_path in ([meta] if meta_is_path else []) + [source]:
+                    if _same_file(os.fspath(output), source_path):
+                        raise ValueError("Output must differ from the input files")
+                with _Descriptor(number, os.fspath(output)) as stream:
+                    raw = self._native.combine_stream(
+                        metadata_container, meta, container, source, stream
+                    )
+                return CombineResult._from_native(raw)
             if output is None or isinstance(output, (str, os.PathLike)):
                 raw = self._native.combine_path(
                     metadata_container,
