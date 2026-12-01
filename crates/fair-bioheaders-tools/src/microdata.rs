@@ -43,6 +43,8 @@
 //! verify path, which stay a separate operation (Tools #244 acceptance and
 //! the spec #248 route table).
 
+use crate::engine::EngineError;
+use crate::selection::{Bundle, Choice, Profile, Selector};
 use crate::value::{Number, NumberKind, Value};
 use serde_json::Value as Json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -125,8 +127,8 @@ impl Error {
     }
 }
 
-/// A microdata failure is an invalid argument at the entry surface unless it
-/// is an internal engine condition.
+/// A microdata failure retains its structured classification at the engine
+/// entry surface.
 impl From<Error> for EngineError {
     fn from(error: Error) -> Self {
         match error.kind {
@@ -532,10 +534,7 @@ impl Tree {
         let mut families = BTreeSet::new();
         for i in self.scopes() {
             for family in [Family::Fhr, Family::Fhp, Family::Fhgff3, Family::Fht] {
-                if family.matches(&self.nodes[i].itemtype)
-                    || family.name() == "FHT"
-                        && self.nodes[i].itemtype.iter().any(|t| fht_shared_form(t))
-                {
+                if matches_family(family, &self.nodes[i].itemtype) {
                     families.insert(family.name());
                 }
             }
@@ -564,6 +563,11 @@ fn fht_shared_form(token: &str) -> bool {
     false
 }
 
+fn matches_family(family: Family, itemtype: &[String]) -> bool {
+    family.matches(itemtype)
+        || family == Family::Fht && itemtype.iter().any(|token| fht_shared_form(token))
+}
+
 fn is_main_or_release(reference: &str) -> bool {
     reference == "main" || is_version(reference)
 }
@@ -590,6 +594,7 @@ enum Token {
 struct Lexer {
     chars: Vec<char>,
     i: usize,
+    raw_text: bool,
 }
 
 impl Lexer {
@@ -597,7 +602,31 @@ impl Lexer {
         Self {
             chars: text.chars().collect(),
             i: 0,
+            raw_text: false,
         }
+    }
+
+    fn set_raw_text(&mut self) {
+        self.raw_text = true;
+    }
+
+    fn raw_text_end(&self) -> Option<usize> {
+        let needle = ['<', '/', 's', 'c', 'r', 'i', 'p', 't'];
+        let last = self.chars.len().saturating_sub(needle.len());
+        for start in self.i..=last {
+            if self.chars[start..start + needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(actual, expected)| actual.eq_ignore_ascii_case(&expected))
+                && self
+                    .chars
+                    .get(start + needle.len())
+                    .is_some_and(|c| is_html_ws(*c) || matches!(c, '/' | '>'))
+            {
+                return Some(start);
+            }
+        }
+        None
     }
 
     fn matches_prefix(&self, pat: &[char]) -> bool {
@@ -661,6 +690,22 @@ impl Lexer {
 
     fn next(&mut self) -> Option<Token> {
         loop {
+            if self.raw_text {
+                let start = self.i;
+                match self.raw_text_end() {
+                    Some(end) if end > start => {
+                        self.i = end;
+                        let raw = self.chars[start..end].iter().collect();
+                        return Some(Token::Text(raw));
+                    }
+                    Some(_) => self.raw_text = false,
+                    None => {
+                        self.i = self.chars.len();
+                        self.raw_text = false;
+                        return Some(Token::Text(self.chars[start..].iter().collect()));
+                    }
+                }
+            }
             if self.i >= self.chars.len() {
                 return None;
             }
@@ -802,10 +847,7 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
         ("apos", "'"),
         ("nbsp", "\u{a0}"),
     ];
-    let rest: String = chars[from..]
-        .iter()
-        .take_while(|&&c| c != '&')
-        .collect();
+    let rest: String = chars[from..].iter().take_while(|&&c| c != '&').collect();
     for (name, value) in named {
         if let Some(after) = rest.strip_prefix(name).and_then(|a| a.strip_prefix(';')) {
             let _ = after;
@@ -825,18 +867,50 @@ fn entity_at(chars: &[char], from: usize) -> Option<(String, usize)> {
         return None;
     }
     let code = if is_hex {
-        let trimmed = digits.trim_start_matches(['0', 'x', 'X']);
-        u32::from_str_radix(trimmed, 16).ok()?
+        u32::from_str_radix(digits, 16).ok()?
     } else {
         digits.parse::<u32>().ok()?
     };
     let ch = match code {
-        0 | 0x80..=0x9f | 0xd800..=0xdfff | 0x11_0000..=u32::MAX => '\u{fffd}',
-        _ => char::from_u32(code)?,
+        0 | 0xd800..=0xdfff | 0x11_0000..=u32::MAX => '\u{fffd}',
+        _ => char::from_u32(c1_replacement(code).unwrap_or(code))?,
     };
     // semis indexes ASCII digits, so byte length == token length here.
     let consumed = 1 + if is_hex { 2 } else { 1 } + semis + 1;
     Some((ch.to_string(), consumed))
+}
+
+fn c1_replacement(code: u32) -> Option<u32> {
+    Some(match code {
+        0x80 => 0x20ac,
+        0x82 => 0x201a,
+        0x83 => 0x0192,
+        0x84 => 0x201e,
+        0x85 => 0x2026,
+        0x86 => 0x2020,
+        0x87 => 0x2021,
+        0x88 => 0x02c6,
+        0x89 => 0x2030,
+        0x8a => 0x0160,
+        0x8b => 0x2039,
+        0x8c => 0x0152,
+        0x8e => 0x017d,
+        0x91 => 0x2018,
+        0x92 => 0x2019,
+        0x93 => 0x201c,
+        0x94 => 0x201d,
+        0x95 => 0x2022,
+        0x96 => 0x2013,
+        0x97 => 0x2014,
+        0x98 => 0x02dc,
+        0x99 => 0x2122,
+        0x9a => 0x0161,
+        0x9b => 0x203a,
+        0x9c => 0x0153,
+        0x9e => 0x017e,
+        0x9f => 0x0178,
+        _ => return None,
+    })
 }
 
 // ------------------------------------------------------------ tree building
@@ -994,7 +1068,14 @@ pub fn parse(text: &str, policy: SelfClosing, limits: &Limits) -> Result<Tree, E
                     builder.tree.nodes[parent].children.push(Child::Text(id));
                 }
             }
-            Token::Start(tag, attrs, self_closing) => builder.start(tag, attrs, self_closing)?,
+            Token::Start(tag, attrs, self_closing) => {
+                let script_text =
+                    tag == "script" && !(self_closing && policy == SelfClosing::Legacy);
+                builder.start(tag, attrs, self_closing)?;
+                if script_text {
+                    lexer.set_raw_text();
+                }
+            }
             Token::End(tag) => builder.end(tag),
         }
     }
@@ -1387,6 +1468,8 @@ pub struct Record<'a> {
     pub contract: String,
     /// The selected contract's schema root.
     pub schema: &'a Json,
+    /// Selection warnings, such as V6's legacy FHR interpretation.
+    pub warnings: Vec<(&'static str, String)>,
     /// The extracted, order-preserving exact-value record.
     pub value: Value,
 }
@@ -1417,7 +1500,7 @@ pub fn read_article_record<'a>(
     let scopes: Vec<usize> = tree
         .scopes()
         .into_iter()
-        .filter(|i| family.matches(&tree.nodes[*i].itemtype))
+        .filter(|i| matches_family(family, &tree.nodes[*i].itemtype))
         .collect();
     if scopes.len() != 1 {
         return Err(Error::invalid(format!(
@@ -1442,12 +1525,61 @@ pub fn read_article_record<'a>(
             family.name()
         )));
     };
-    let reference = family.select_url(&selection_value).ok_or_else(|| {
+    let selected_url = family.select_url(&selection_value).ok_or_else(|| {
         Error::unsupported(format!(
             "unsupported {} schema selection: {selection_value:?}",
             family.name()
         ))
     })?;
+    let mut selection_fields = vec![("schema".to_string(), Value::String(selection_value))];
+    for (element, name) in property_elements(&tree, scope)? {
+        if name == "schemaVersion" {
+            if let Some(datatype) = tree.nodes[element].datatype.as_deref() {
+                if TYPED.contains(&datatype) {
+                    if let Ok(value) = parse_typed(&tree.value_of(element), datatype) {
+                        selection_fields.push((name, value));
+                    }
+                }
+            }
+            break;
+        }
+    }
+    let selection_record = Value::Object(selection_fields);
+    let selector = Selector::new(
+        Bundle::load(),
+        Profile::load("python").ok_or_else(|| Error::unsupported("missing python profile"))?,
+        false,
+    );
+    let choice = selector.select_record(&selection_record);
+    let warnings = selector.warnings(&selection_record);
+    let reference = match choice {
+        Choice::Selected {
+            header_type,
+            release,
+            rule,
+            ..
+        } if header_type == family.name() => {
+            if matches!(rule, "V1" | "V7") {
+                "main".to_string()
+            } else {
+                release
+            }
+        }
+        Choice::Selected { .. } => {
+            return Err(Error::unsupported(format!(
+                "schema selection does not match {}",
+                family.name()
+            )));
+        }
+        Choice::Unsupported { message, .. } | Choice::OutsideProfile { message, .. } => {
+            return Err(Error::unsupported(message));
+        }
+    };
+    if selected_url != "main" && selected_url != reference {
+        return Err(Error::unsupported(format!(
+            "schema selection resolved inconsistently: {selected_url}"
+        )));
+    }
     let root = contract.select(family, &reference)?;
     let value = read_scope(&tree, root, scope, root)?;
     reject_extension_fields(&value)?;
@@ -1455,6 +1587,7 @@ pub fn read_article_record<'a>(
         family,
         contract: reference,
         schema: root,
+        warnings,
         value,
     })
 }
@@ -1620,6 +1753,7 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
     if !itemtype.starts_with("https://") {
         return Err(Error::invalid("itemtype must be an absolute https URL"));
     }
+    reject_extension_fields(record)?;
     check_representable(record, "$")?;
     let Value::Object(items) = record else {
         return Err(Error::invalid("record must be an object"));
@@ -1636,7 +1770,7 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
 
 // ------------------------------------------------------------- engine face
 
-use crate::engine::{Engine, EngineError, guard};
+use crate::engine::{Engine, guard};
 
 impl Engine {
     /// Read exactly one article record of `family` from microdata markup.
@@ -1649,12 +1783,12 @@ impl Engine {
         family: Family,
         contract: &Contract<'a>,
         limits: &Limits,
-    ) -> Result<Record<'a>, EngineError> {
-        guard(|| read_article_record(text, family, contract, limits)).map_err(EngineError::from)
+    ) -> Result<Record<'a>, Error> {
+        guard(|| read_article_record(text, family, contract, limits))
     }
 
     /// Render a metadata record as the approved microdata item scope.
-    pub fn microdata_write(&self, record: &Value, itemtype: &str) -> Result<String, EngineError> {
-        guard(|| write_scope(record, itemtype)).map_err(EngineError::from)
+    pub fn microdata_write(&self, record: &Value, itemtype: &str) -> Result<String, Error> {
+        guard(|| write_scope(record, itemtype))
     }
 }

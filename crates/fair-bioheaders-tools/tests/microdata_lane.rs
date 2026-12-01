@@ -10,6 +10,7 @@ use fair_bioheaders_tools::microdata::{
     escape, parse, read_article_record, write_scope,
 };
 use fair_bioheaders_tools::value::{Number, Value};
+use fair_bioheaders_tools::{Engine, MicrodataErrorKind};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -166,6 +167,52 @@ fn inert_subtrees_never_contribute_metadata() {
         .collect();
     assert_eq!(names.len(), 1, "only the real property survives");
     assert_eq!(names[0], &Value::String("Real".into()));
+}
+
+#[test]
+fn script_raw_text_cannot_break_out_of_inert_content() {
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <div><script>const s = '</div><span itemprop=\"name\">evil</span>';</script></div>\
+         <span itemprop=\"name\">Real</span></span>"
+    );
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect("read");
+    let Value::Object(items) = parsed.value else {
+        panic!("object")
+    };
+    let names: Vec<_> = items
+        .iter()
+        .filter(|(key, _)| key == "name")
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(names, [&Value::String("Real".into())]);
+}
+
+#[test]
+fn numeric_references_follow_html_zero_and_c1_rules() {
+    for (reference, expected) in [
+        ("&#x0;", "\u{fffd}"),
+        ("&#x0000;", "\u{fffd}"),
+        ("&#xx41;", "&#xx41;"),
+        ("&#128;", "€"),
+        ("&#x80;", "€"),
+        ("&#129;", "\u{81}"),
+    ] {
+        let html = format!(
+            "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+             <span itemprop=\"name\">{reference}</span></span>"
+        );
+        let parsed =
+            read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect("read");
+        let Value::Object(items) = parsed.value else {
+            panic!("object")
+        };
+        assert!(
+            items.contains(&("name".into(), Value::String(expected.into()))),
+            "{reference}"
+        );
+    }
 }
 
 #[test]
@@ -399,6 +446,130 @@ fn extension_fields_cannot_enter_through_microdata() {
         read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect_err("M5");
     assert_eq!(error.kind, ErrorKind::Unsupported);
     assert!(error.message.contains("extension fields"), "{error}");
+}
+
+#[test]
+fn writer_refuses_extension_fields_before_emitting_scope() {
+    let rec = Value::Object(vec![
+        ("schema".into(), Value::String(SCHEMA_URL.into())),
+        ("x-note".into(), Value::String("note".into())),
+    ]);
+    let error = write_scope(&rec, ITEM).expect_err("M5");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.message.contains("extension fields"), "{error}");
+}
+
+#[test]
+fn shared_fht_itemtypes_are_readable() {
+    let fht_schema = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v0.8.0/fht.json";
+    let schema = schema();
+    let contract = Contract {
+        current: schema,
+        releases: HashMap::from([("v0.8.0", schema)]),
+    };
+    for fht_itemtype in [
+        "https://w3id.org/fair-bioheaders/fht/v0.8.0",
+        "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v0.8.0/fht.json",
+    ] {
+        let html = format!(
+            "<span itemscope itemtype=\"{fht_itemtype}\">\
+             <span itemprop=\"schema\">{fht_schema}</span><span itemprop=\"name\">RNA</span></span>"
+        );
+        let parsed =
+            read_article_record(&html, Family::Fht, &contract, &Limits::default()).expect("read");
+        assert_eq!(parsed.family, Family::Fht);
+        assert_eq!(parsed.contract, "v0.8.0");
+    }
+}
+
+#[test]
+fn bundled_fhr_schema_definitions_resolve_during_round_trip() {
+    let root: serde_json::Value = serde_json::from_slice(
+        fair_bioheaders_tools_bundles::schema("fhr-2.1.json").expect("bundled schema"),
+    )
+    .expect("schema JSON");
+    let item = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json";
+    let contract = Contract {
+        current: &root,
+        releases: HashMap::new(),
+    };
+    let record = Value::Object(vec![
+        ("schema".into(), Value::String(item.into())),
+        ("checksum".into(), Value::String("abc".into())),
+    ]);
+    let html = write_scope(&record, item).expect("write");
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract, &Limits::default()).expect("read");
+    assert_eq!(parsed.contract, "main");
+    assert_eq!(parsed.value, record);
+    assert!(matches!(
+        parsed.value.get("checksum"),
+        Some(Value::String(value)) if value == "abc"
+    ));
+}
+
+#[test]
+fn record_aware_fhr_selection_uses_v6_and_preserves_warning() {
+    let current: serde_json::Value = serde_json::from_slice(
+        fair_bioheaders_tools_bundles::schema("fhr-2.1.json").expect("current schema"),
+    )
+    .expect("current schema JSON");
+    let legacy: serde_json::Value = serde_json::from_slice(
+        fair_bioheaders_tools_bundles::schema("fhr-1.json").expect("legacy schema"),
+    )
+    .expect("legacy schema JSON");
+    let contract = Contract {
+        current: &current,
+        releases: HashMap::from([("v0.3.1", &legacy)]),
+    };
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\">\
+         <span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"schemaVersion\" data-fhr-type=\"integer\">1</span>\
+         <span itemprop=\"genome\">Prosapia</span></span>"
+    );
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract, &Limits::default()).expect("read");
+    assert_eq!(parsed.contract, "v0.3.1");
+    assert!(
+        parsed
+            .warnings
+            .iter()
+            .any(|(_, warning)| warning.contains("schemaVersion 1"))
+    );
+}
+
+#[test]
+fn engine_microdata_methods_preserve_failure_kinds() {
+    let engine = Engine::new().expect("engine");
+    let contract = contract();
+    let limits = Limits {
+        max_html_chars: 0,
+        ..Limits::default()
+    };
+    let error = engine
+        .microdata_read("x", Family::Fhr, &contract, &limits)
+        .expect_err("input limit");
+    assert_eq!(error.kind, MicrodataErrorKind::Limit);
+
+    let error = engine
+        .microdata_read("<p></p>", Family::Fhr, &contract, &Limits::default())
+        .expect_err("missing scope");
+    assert_eq!(error.kind, MicrodataErrorKind::Invalid);
+
+    let unsupported = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">latest</span></span>"
+    );
+    let error = engine
+        .microdata_read(&unsupported, Family::Fhr, &contract, &Limits::default())
+        .expect_err("unsupported schema");
+    assert_eq!(error.kind, MicrodataErrorKind::Unsupported);
+
+    let record = Value::Object(vec![("x-note".into(), Value::String("n".into()))]);
+    let error = engine
+        .microdata_write(&record, ITEM)
+        .expect_err("extension field");
+    assert_eq!(error.kind, MicrodataErrorKind::Unsupported);
 }
 
 #[test]
