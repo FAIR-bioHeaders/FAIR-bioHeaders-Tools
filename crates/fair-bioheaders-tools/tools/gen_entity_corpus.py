@@ -19,6 +19,7 @@ Usage:
     python3 crates/fair-bioheaders-tools/tools/gen_entity_corpus.py > \
         crates/fair-bioheaders-tools/tests/corpus/entity_parity.jsonl
 """
+
 import html
 import json
 import random
@@ -43,25 +44,65 @@ def add(text: str) -> None:
 
 # 1) the complete named table: as written, plus a glued tail, plus bare.
 for key in sorted(html5):
-    add("&" + key)          # key already carries ';' for most entries
-    add("&" + key + "z")    # longest-prefix continuation
+    add("&" + key)  # key already carries ';' for most entries
+    add("&" + key + "z")  # longest-prefix continuation
     stripped = key.rstrip(";")
     if stripped != key:
-        add("&" + stripped)      # legacy no-semicolon form
+        add("&" + stripped)  # legacy no-semicolon form
         add("&" + stripped + ";")  # canonical
 
 # 2) numeric space: interesting codepoints, decimal and hex, with and
 #    without the semicolon, plus leading zeros and saturation cases.
-for n in list(range(0, 0x30)) + list(range(0x7F, 0xA0)) + [
-    0xA0, 0x221, 0x222, 0x225, 0x226, 0x227, 0x2C7, 0x2D8, 0x2DB, 0x2DC,
-    0x2DD, 0x3DD, 0x80, 0x81, 0x85, 0x8E, 0x99, 0x9F, 0x1FF, 0x2FF,
-    0x370, 0xFFF, 0x1000, 0x7FFF, 0x8000, 0xD7FF, 0xD800, 0xDBFF, 0xDC00,
-    0xDFFF, 0xE000, 0xFFFD, 0xFFFE, 0xFFFF, 0x10000, 0x10FFFF, 0x110000,
-    0x1FFFFF, 0x100000000, 2**64, 10**40,
-]:
+for n in (
+    list(range(0, 0x30))
+    + list(range(0x7F, 0xA0))
+    + [
+        0xA0,
+        0x221,
+        0x222,
+        0x225,
+        0x226,
+        0x227,
+        0x2C7,
+        0x2D8,
+        0x2DB,
+        0x2DC,
+        0x2DD,
+        0x3DD,
+        0x80,
+        0x81,
+        0x85,
+        0x8E,
+        0x99,
+        0x9F,
+        0x1FF,
+        0x2FF,
+        0x370,
+        0xFFF,
+        0x1000,
+        0x7FFF,
+        0x8000,
+        0xD7FF,
+        0xD800,
+        0xDBFF,
+        0xDC00,
+        0xDFFF,
+        0xE000,
+        0xFFFD,
+        0xFFFE,
+        0xFFFF,
+        0x10000,
+        0x10FFFF,
+        0x110000,
+        0x1FFFFF,
+        0x100000000,
+        2**64,
+        10**40,
+    ]
+):
     add(f"&#{n};")
     add(f"&#{n}")
-    add(f"&#{n:013d};")   # leading zeros still parse to n
+    add(f"&#{n:013d};")  # leading zeros still parse to n
     add(f"&#x{n:x};")
     add(f"&#X{n:X}")
     add(f"&#0*{n}x")  # malformed-ish: must not match numeric, falls to named
@@ -103,7 +144,9 @@ for _ in range(2500):
         elif pick < 0.7:
             pieces.append(f"&#{random.randint(-5, 0x140000)};")
         elif pick < 0.85:
-            pieces.append(f"&#{random.randint(0, 0x2000):x}".replace("&#", "&#x", 1) + ";")
+            pieces.append(
+                f"&#{random.randint(0, 0x2000):x}".replace("&#", "&#x", 1) + ";"
+            )
         else:
             pieces.append(random.choice("x;&&#139;"))
     add("".join(pieces))
