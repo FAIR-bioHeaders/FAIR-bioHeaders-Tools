@@ -29,28 +29,6 @@ Third-party material retains its own applicable licenses and notices.
 Previously distributed versions retain the permissions under which they
 were distributed. This notice does not revoke any previously granted rights.
 
-Third-party source data carried in this repository (record 2026-12-01):
-the generated table file crates/fair-bioheaders-tools/src/html_entities.rs
-embeds values extracted from the Python standard library modules
-`html.entities.html5`, `html._invalid_charrefs` and
-`html._invalid_codepoints` of CPython 3.13.16, which are distributed under
-the Python Software Foundation License Version 2, with the notice
-"Copyright (c) 2001-2024 Python Software Foundation; All Rights Reserved".
-The complete upstream license text is preserved unmodified at
-crates/fair-bioheaders-tools/licenses/CPYTHON-3.13.16-LICENSE.txt
-(SHA-256 78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb,
-copied byte-for-byte from that interpreter's LICENSE.txt), and the
-generated file's header records the extraction, the summary of changes and
-the generator path. Those table values are not MPL-2.0 material; the MPL
-notice on that file covers only the project's contribution. The parity corpus
-crates/fair-bioheaders-tools/tests/corpus/entity_parity.jsonl
-similarly ships reference `html.unescape` outputs as
-test data with the same upstream attribution.
-The named character reference lists themselves originate from the HTML5
-specification published by WHATWG; this record states the immediate
-source's terms and claims no conclusion about upstream data licensing
-beyond it.
-
 The historical USDA notice is reproduced verbatim in section 3, including
 its original FAQ and attribution. Its references to government authorship
 apply to the historical USDA material, not to all present-day contributors
