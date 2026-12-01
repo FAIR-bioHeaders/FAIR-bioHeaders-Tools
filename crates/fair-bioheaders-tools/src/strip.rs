@@ -46,9 +46,12 @@
 //! all-or-nothing guarantee of the reference CLI's `write_output`: the
 //! payload goes to a temporary file beside the output, which replaces the
 //! output only on success, so a rejection or failure leaves no partial or
-//! stray file and an existing output untouched. It refuses an output that is
-//! the input itself (same path, hard link or symbolic link), which would
-//! otherwise be truncated before it is read, and a directory input.
+//! stray file and an existing output untouched. A symbolic-link output is
+//! followed to its target. It refuses an output that is the input itself
+//! (same path, hard link or symbolic link), which would otherwise be
+//! truncated before it is read, and a directory input. Two cases are written
+//! in place and are not all-or-nothing: a non-regular output (device, FIFO),
+//! and an existing output in a directory the caller cannot write.
 //!
 //! Out of scope, by design: `combine`, checksum restamping, metadata repair
 //! of any kind and serializers.
@@ -425,14 +428,21 @@ impl Engine {
 
     /// Strip the file at `input` into the file at `output`, all-or-nothing.
     ///
-    /// The payload is streamed into a temporary file in `output`'s directory
-    /// that replaces `output` (keeping an existing output's permissions)
-    /// only on success. On a framing rejection or any failure the temporary
-    /// file is removed and `output` is untouched; a rejection then reports
-    /// `written_bytes == 0`. An existing output that is not a regular file
-    /// (a device or FIFO, such as `/dev/null`) is written directly, as the
-    /// reference does, and a rejection reports the bytes it already
-    /// received. Refused before anything is created, as
+    /// A symbolic-link `output` (even a dangling one) is followed to its
+    /// final target, which is what gets written; the link is kept. The
+    /// payload is streamed into a temporary file in that target's directory
+    /// that replaces it (keeping an existing output's permissions, not its
+    /// owner) only on success, so writing needs write access to that
+    /// directory; other hard links to an existing output keep the old
+    /// content. On a framing rejection or any failure the temporary file is
+    /// removed and the output is untouched; a rejection then reports
+    /// `written_bytes == 0`.
+    ///
+    /// Written in place instead, and therefore NOT all-or-nothing (a
+    /// rejection reports the bytes already written): an existing output that
+    /// is not a regular file (a device or FIFO, such as `/dev/null`, as the
+    /// reference does; a FIFO with no reader blocks until one opens it), and
+    /// an existing regular output whose directory is not writable. Refused before anything is created, as
     /// [`EngineError::InvalidArgument`]: an output that is the input itself
     /// (same path, hard link or symbolic link), a directory input, and a
     /// metadata container.
@@ -463,6 +473,10 @@ impl Engine {
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
+        // Follow a symbolic-link output (even a dangling one) to its final
+        // target, so the link is kept and its target is what gets replaced.
+        let resolved = resolve_symlinks(output)?;
+        let output = resolved.as_path();
         let existing = match std::fs::metadata(output) {
             Ok(meta) => Some(meta),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -483,7 +497,21 @@ impl Engine {
             }
         }
         let reader = std::fs::File::open(input)?;
-        let (temporary, file) = temporary_beside(output)?;
+        let (temporary, file) = match temporary_beside(output) {
+            Ok(created) => created,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
+                // The directory is not writable but the existing output may
+                // be: write it in place. This one case is NOT all-or-nothing
+                // (a rejection leaves the bytes written, counted in
+                // written_bytes).
+                let writer = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(output)?;
+                return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
+            }
+            Err(e) => return Err(e.into()),
+        };
         let cleanup = Cleanup(Some(temporary.clone()));
         if let Some(meta) = &existing {
             file.set_permissions(meta.permissions())?;
@@ -507,6 +535,29 @@ impl Engine {
         cleanup.disarm();
         Ok(summary)
     }
+}
+
+/// `path` with every symbolic link in its final component followed, even
+/// when the last target does not exist yet (at most 40 links, like the
+/// kernel's limit), mirroring Python's `os.path.realpath` for that component.
+fn resolve_symlinks(path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = std::fs::read_link(&current)?;
+                current = match current.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "too many levels of symbolic links: {}",
+        path.display()
+    )))
 }
 
 fn invalid(message: String) -> StripError {
@@ -548,10 +599,20 @@ fn temporary_beside(output: &Path) -> std::io::Result<(PathBuf, std::fs::File)> 
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let name = output
+    // Keep the temporary name well inside NAME_MAX (255 bytes) whatever the
+    // output's name: at most 64 characters of it (up to 256 bytes of UTF-8 is
+    // too much, so also cap the bytes at a character boundary).
+    let full = output
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "output".into());
+    let mut name = String::new();
+    for ch in full.chars().take(64) {
+        if name.len() + ch.len_utf8() > 128 {
+            break;
+        }
+        name.push(ch);
+    }
     loop {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!(".{name}.{}.{n}.fhstrip.tmp", std::process::id()));
