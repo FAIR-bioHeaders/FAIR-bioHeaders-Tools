@@ -1,5 +1,5 @@
 {
- "count": 871,
+ "count": 908,
  "entries": [
   {
    "file": "{CORP}/spec-34bbe21a/conformance/valid/fasta-lf.fhr.fasta",
@@ -13147,6 +13147,378 @@
   {
    "error": "--stats-from: the FASTA records hold no bases",
    "input_base64": "PiBsZWFkDT5jYWbDqSB4"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\xa0', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUOgR1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\xad', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUOtR1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\x85', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUOFR1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\x9f', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUOfR1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\u00ff', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUP/R1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\x7f', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUN/R1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\x1b', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUMbR1QK"
+  },
+  {
+   "error": "--stats-from: record 'r' holds '\\x00', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnIKQUMAR1QK"
+  },
+  {
+   "error": "--stats-from: record 'nbsp\\xa0x' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "Pm5ic3DCoHgKQUNHVFgK"
+  },
+  {
+   "input_base64": "Pm5ic3DCoHgKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'nbsp\\xa0x'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'soft\\xadhyphen' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnNvZnTCrWh5cGhlbgpBQ0dUWAo="
+  },
+  {
+   "input_base64": "PnNvZnTCrWh5cGhlbgo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'soft\\xadhyphen'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'line\\u2028sep' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PmxpbmXigKhzZXAKQUNHVFgK"
+  },
+  {
+   "input_base64": "PmxpbmXigKhzZXAKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'line\\u2028sep'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'para\\u2029sep' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnBhcmHigKlzZXAKQUNHVFgK"
+  },
+  {
+   "input_base64": "PnBhcmHigKlzZXAKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'para\\u2029sep'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'zero\\u200bwidth' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "Pnplcm/igIt3aWR0aApBQ0dUWAo="
+  },
+  {
+   "input_base64": "Pnplcm/igIt3aWR0aAo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'zero\\u200bwidth'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'bom\\ufeff' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PmJvbe+7vwpBQ0dUWAo="
+  },
+  {
+   "input_base64": "PmJvbe+7vwo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'bom\\ufeff'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'private\\ue000' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnByaXZhdGXugIAKQUNHVFgK"
+  },
+  {
+   "input_base64": "PnByaXZhdGXugIAKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'private\\ue000'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'unassigned\\u0378' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnVuYXNzaWduZWTNuApBQ0dUWAo="
+  },
+  {
+   "input_base64": "PnVuYXNzaWduZWTNuAo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'unassigned\\u0378'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'emoji\ud83d\ude00' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PmVtb2pp8J+YgApBQ0dUWAo="
+  },
+  {
+   "input_base64": "PmVtb2pp8J+YgAo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'emoji\ud83d\ude00'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'tag\\U000e0001' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnRhZ/OggIEKQUNHVFgK"
+  },
+  {
+   "input_base64": "PnRhZ/OggIEKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'tag\\U000e0001'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'plane16\\U0010fffd' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnBsYW5lMTb0j7+9CkFDR1RYCg=="
+  },
+  {
+   "input_base64": "PnBsYW5lMTb0j7+9Cj5uZXh0CkFDR1QK",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'plane16\\U0010fffd'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'nel\\x85x' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "Pm5lbMKFeApBQ0dUWAo="
+  },
+  {
+   "input_base64": "Pm5lbMKFeAo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'nel\\x85x'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'ideographic\\u3000space' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PmlkZW9ncmFwaGlj44CAc3BhY2UKQUNHVFgK"
+  },
+  {
+   "input_base64": "PmlkZW9ncmFwaGlj44CAc3BhY2UKPm5leHQKQUNHVAo=",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'ideographic\\u3000space'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'ogham\\u1680mark' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "Pm9naGFt4ZqAbWFyawpBQ0dUWAo="
+  },
+  {
+   "input_base64": "Pm9naGFt4ZqAbWFyawo+bmV4dApBQ0dUCg==",
+   "stats": {
+    "L50": 1,
+    "L90": 1,
+    "N50": 4,
+    "N90": 4,
+    "gcContent": "50.0",
+    "numberContigs": 1,
+    "numberScaffolds": 1,
+    "scaffoldL50": 1,
+    "scaffoldL90": 1,
+    "scaffoldN50": 4,
+    "scaffoldN90": 4,
+    "totalBasePairs": 4
+   },
+   "warnings": [
+    "--stats-from: 1 record(s) without bases are not counted as scaffolds: 'ogham\\u1680mark'"
+   ]
+  },
+  {
+   "error": "--stats-from: record 'rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\ufffd' holds 'X', which is not an IUPAC nucleotide code; vitalStats are computed for nucleotide FASTA only",
+   "input_base64": "PnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnLCoApBQ0dUWAo="
   }
  ],
  "reference": {

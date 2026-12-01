@@ -206,7 +206,22 @@ fn portable_plain_tag(value: &str) -> Option<Tag> {
     Some(tag)
 }
 
-/// Python `repr` of a string, for messages.
+/// Python's `str.isprintable` for one character: false for general
+/// categories Cc, Cf, Cs, Co, Cn, Zl, Zp and Zs other than the space
+/// (Unicode 15.1, Python 3.13's tables; see `pyrepr_table`).
+pub(crate) fn py_printable(c: char) -> bool {
+    let code = c as u32;
+    if (0x20..0x7f).contains(&code) {
+        return true;
+    }
+    let table = &crate::pyrepr_table::NOT_PRINTABLE;
+    let after = table.partition_point(|&(low, _)| low <= code);
+    after == 0 || table[after - 1].1 < code
+}
+
+/// Python `repr` of a string, for messages: `\\`, `\n`, `\r`, `\t` and the
+/// quote escaped, and every character `str.isprintable` rejects written as
+/// `\xHH`, `\uHHHH` or `\UHHHHHHHH`.
 pub fn py_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -225,11 +240,15 @@ pub fn py_repr(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
-            c if (0x80..0xa0).contains(&(c as u32)) => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
+            c if !py_printable(c) => {
+                let code = c as u32;
+                if code <= 0xff {
+                    out.push_str(&format!("\\x{code:02x}"));
+                } else if code <= 0xffff {
+                    out.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08x}"));
+                }
             }
             c => out.push(c),
         }

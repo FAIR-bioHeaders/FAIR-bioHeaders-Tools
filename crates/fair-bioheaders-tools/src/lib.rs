@@ -31,6 +31,7 @@ pub mod gzip;
 pub mod json;
 pub mod jsonld;
 pub mod parentlink;
+mod pyrepr_table;
 pub mod report;
 pub mod schema;
 pub mod selection;

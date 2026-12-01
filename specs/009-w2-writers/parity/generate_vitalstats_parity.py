@@ -7,7 +7,8 @@ Not run in CI. Each entry is the reference's
 message. Inputs: every FASTA of the strip-parity manifest, every FASTA in the
 toolkit's tests/ and examples/, and deterministic synthetic FASTA (N runs,
 case, IUPAC codes, comments, CR/CRLF, empty records, long names, invalid
-bytes) embedded in the manifest as base64.
+bytes, and names and stray bytes Python's `repr` escapes) embedded in the
+manifest as base64.
 
 usage: python generate_vitalstats_parity.py REFERENCE_CHECKOUT TOOLS_CHECKOUT \
            SPEC_34BBE21A SPEC_V060 OUTPUT_JSON
@@ -112,6 +113,36 @@ def synthetic():
         yield data
 
 
+def printable_cases():
+    """Stray bytes and record names whose Python `repr` escapes characters
+    `str.isprintable` rejects (NBSP, soft hyphen, separators, format,
+    private-use and unassigned code points), in errors and warnings."""
+    for byte in [0xA0, 0xAD, 0x85, 0x9F, 0xFF, 0x7F, 0x1B, 0x00]:
+        yield b">r\nAC" + bytes([byte]) + b"GT\n"
+    names = [
+        "nbsp\u00a0x",
+        "soft\u00adhyphen",
+        "line\u2028sep",
+        "para\u2029sep",
+        "zero\u200bwidth",
+        "bom\ufeff",
+        "private\ue000",
+        "unassigned\u0378",
+        "emoji\U0001f600",
+        "tag\U000e0001",
+        "plane16\U0010fffd",
+        "nel\u0085x",
+        "ideographic\u3000space",
+        "ogham\u1680mark",
+    ]
+    for name in names:
+        encoded = name.encode("utf-8")
+        yield b">" + encoded + b"\nACGTX\n"
+        yield b">" + encoded + b"\n>next\nACGT\n"
+    # A multi-byte character cut at the 80-byte label limit.
+    yield b">" + b"r" * 79 + "\u00a0".encode("utf-8") + b"\nACGTX\n"
+
+
 def main():
     entries = []
     strip = json.loads(
@@ -132,7 +163,7 @@ def main():
         entry = {"file": rel, "sha256": hashlib.sha256(data).hexdigest()}
         entry.update(compute(str(path)))
         entries.append(entry)
-    for data in synthetic():
+    for data in [*synthetic(), *printable_cases()]:
         entry = {"input_base64": base64.b64encode(data).decode("ascii")}
         entry.update(compute(data))
         entries.append(entry)

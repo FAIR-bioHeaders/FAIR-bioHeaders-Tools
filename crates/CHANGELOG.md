@@ -13,9 +13,24 @@ are released together from `core-vX.Y.Z` tags; see
   `Engine::vital_stats_reader`/`vital_stats_bytes`. They port the reference
   `metadata --stats-from` statistics over the header-free FASTA (gzip/BGZF
   decoded). Messages are the reference's without the host's `--stats-from: `
-  prefix. Parity: 871/871 reference results (633 statistics, 238 errors) in
-  `tests/corpus/vitalstats-parity.json`. The record builder
-  (`build_record`, option parsing, `--json` from #197) is not part of this.
+  prefix. The input is framed in the reference's 1 MiB read chunks: a late
+  header line wins over a bad base in the same chunk, as in the reference,
+  however the input is read. Parity: 908/908 reference results (647
+  statistics, 261 errors) in `tests/corpus/vitalstats-parity.json`, each
+  also read a few bytes at a time (header-bearing and gzip inputs
+  included). The record builder (`build_record`, option parsing, `--json`
+  from #197) is not part of this. New fuzz target `writers` (convert,
+  combine, vitalStats, write/read-back) in the scheduled fuzz job.
+- **Python `repr` in messages follows `str.isprintable`.** Every message
+  that quotes a value the Python way (`yaml::py_repr`: vitalStats, YAML,
+  JSON, selection and schema messages) now escapes all characters Python
+  does: categories Cc, Cf, Cs, Co, Cn, Zl, Zp and Zs other than the space
+  (NBSP, soft hyphen, U+2028, U+200B, U+FEFF, private-use, unassigned), as
+  `\xHH`, `\uHHHH` or `\UHHHHHHHH`. Checked against CPython 3.13 for every
+  code point; the table is generated from it.
+- **JSON syntax errors carry Python's position.** `line L column C (char
+  P)`, with P counted in characters; the trailing-comma messages, and the
+  positions of bad escapes and unterminated strings, are CPython 3.13's.
 - **Convert serializers (W2, Tools#214, inventory row 6).** New
   `serialize::json` (`json.dumps(indent=2, ensure_ascii=False)` plus a line
   feed, decimals as Python floats) and `Engine::validate_value`,

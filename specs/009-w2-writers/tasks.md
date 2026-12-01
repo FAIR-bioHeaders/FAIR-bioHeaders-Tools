@@ -46,3 +46,5 @@
 - [x] R8 (#247) W0 reader: YAML 1.1 float pattern from PyYAML 6.0.4.
 - [x] R9 (#247) Engine limits listed next to the parity claim (`convert` docs).
 - [x] R10 (#247) Convert lane compares warning lines; `_warn_required_values` documented as the host's.
+- [x] R11 (#248) `yaml::py_repr` escapes what Python's `str.isprintable` rejects (table generated from CPython 3.13); vitalStats inputs with stray 0xA0/0xAD and non-printable names.
+- [x] R12 (#248) vitalStats lane: chunk independence through the strip stage (header-bearing and gzip inputs), the reference's 1 MiB framing window, tamper guard on gcContent, warnings and errors; `writers` fuzz target; JSON error positions as Python's (`column`).

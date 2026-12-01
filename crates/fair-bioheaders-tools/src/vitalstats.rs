@@ -378,26 +378,40 @@ pub fn nx_lx(lengths: &[u64]) -> [u64; 4] {
     result
 }
 
-/// A strip sink that feeds the statistics.
+/// The reference's read size (`read_chunks`, `CHUNK_SIZE = 2**20`): it
+/// checks each chunk of decompressed input for a late header line before
+/// any of the chunk's data reaches the statistics, so a framing error
+/// anywhere in a chunk wins over a data error earlier in it.
+const REFERENCE_CHUNK: usize = 1 << 20;
+
+/// A strip sink that holds one reference chunk's stripped bytes and feeds
+/// them to the statistics when the strip stage flushes (the chunk framed
+/// cleanly).
 struct Sink<'a> {
     stats: &'a mut FastaStats,
+    held: Vec<u8>,
     error: Option<String>,
 }
 
 impl Write for Sink<'_> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.error.is_none() {
-            if let Err(e) = self.stats.feed(data) {
-                self.error = Some(e);
-            }
-        }
         if self.error.is_some() {
             return Err(std::io::Error::other("vitalStats failed"));
         }
+        self.held.extend_from_slice(data);
         Ok(data.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        if self.error.is_none() {
+            if let Err(e) = self.stats.feed(&self.held) {
+                self.error = Some(e);
+            }
+        }
+        self.held.clear();
+        if self.error.is_some() {
+            return Err(std::io::Error::other("vitalStats failed"));
+        }
         Ok(())
     }
 }
@@ -413,9 +427,15 @@ impl Engine {
             let mut stats = FastaStats::new();
             let mut sink = Sink {
                 stats: &mut stats,
+                held: Vec::new(),
                 error: None,
             };
-            let stripped = self.strip_reader(Container::Fasta, reader, &mut sink);
+            let stripped = self.strip_reader_windows(
+                Container::Fasta,
+                reader,
+                &mut sink,
+                Some(REFERENCE_CHUNK),
+            );
             if let Some(e) = sink.error.take() {
                 return Err(VitalStatsError::Data(e));
             }
