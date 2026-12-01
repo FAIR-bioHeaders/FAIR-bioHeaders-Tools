@@ -493,10 +493,12 @@ fn combine_file_c(
         return (rc, error_text(err));
     }
     let file = std::fs::read(out).ok();
+    // The output file stands in for the in-memory output; a descriptor
+    // output (write-only on macOS) cannot be read back and has none.
     let p = c_written(
         r,
         if unsafe { fh_written_status(r) } == FH_WRITTEN_OK {
-            Some(file.as_deref().expect("output written"))
+            file.as_deref()
         } else {
             None
         },
