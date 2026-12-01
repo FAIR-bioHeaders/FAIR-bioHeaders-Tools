@@ -1,0 +1,491 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Microdata lane tests (Tools #244 slice 1): native round trips, failure
+//! classes, escaping, scope binding and parser resource limits.
+
+use fair_bioheaders_tools::microdata::{
+    Contract, ErrorKind, Family, Limits, SelfClosing, check_representable, document_families,
+    escape, parse, read_article_record, write_scope,
+};
+use fair_bioheaders_tools::value::{Number, Value};
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+fn schema() -> &'static serde_json::Value {
+    static S: OnceLock<serde_json::Value> = OnceLock::new();
+    S.get_or_init(|| {
+        json!({
+            "type": "object",
+            "properties": {
+                "schema": {"type": "string"},
+                "name": {"type": "string"},
+                "contigCount": {"type": "integer"},
+                "lvalue": {"type": ["number", "string"]},
+                "remark": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "flagged": {"type": "boolean"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "counts": {"type": "array", "items": {"type": "integer"}},
+                "taxon": {
+                    "type": "object",
+                    "properties": {
+                        "scientificName": {"type": "string"},
+                        "taxId": {"type": "integer"},
+                    },
+                },
+            },
+        })
+    })
+}
+
+fn contract() -> Contract<'static> {
+    Contract {
+        current: schema(),
+        releases: HashMap::new(),
+    }
+}
+
+const ITEM: &str =
+    "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json";
+const SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json";
+
+fn record() -> Value {
+    Value::Object(vec![
+        ("schema".into(), Value::String(SCHEMA_URL.into())),
+        ("name".into(), Value::String("Prosapia genome".into())),
+        (
+            "contigCount".into(),
+            Value::Number(Number::parse_json("5231").unwrap()),
+        ),
+        (
+            "tags".into(),
+            Value::Array(vec![
+                Value::String("INSDC:mirror".into()),
+                Value::String("x-ray".into()),
+            ]),
+        ),
+        ("remark".into(), Value::Null),
+        ("flagged".into(), Value::Bool(true)),
+        (
+            "taxon".into(),
+            Value::Object(vec![
+                (
+                    "scientificName".into(),
+                    Value::String("Prosapia teaprobius".into()),
+                ),
+                (
+                    "taxId".into(),
+                    Value::Number(Number::parse_json("1838351").unwrap()),
+                ),
+            ]),
+        ),
+    ])
+}
+
+#[test]
+fn round_trip_preserves_types_order_and_lexemes() {
+    let html = write_scope(&record(), ITEM).expect("write");
+    let parsed = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect("round trip reads back");
+    assert_eq!(parsed.family, Family::Fhr);
+    assert_eq!(parsed.contract, "main");
+    assert_eq!(
+        parsed.value,
+        record(),
+        "semantic equality of the exact value tree"
+    );
+    // Lexeme identity specifically: numbers came back with source text.
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    let Value::Number(n) = &items[2].1 else {
+        panic!("number")
+    };
+    assert_eq!(n.lexeme(), "5231");
+}
+
+#[test]
+fn escaping_round_trips_markup_and_control_characters() {
+    let mut pairs = vec![
+        ("a & b < c > d \"e\"", "ampersand, angle brackets, quotes"),
+        ("line1\r\nline2", "CRLF (CR must arrive as &#13;)"),
+        ("tab\there", "tab is legal raw"),
+        ("\u{a0}nbsp", "non-breaking space via entity or raw"),
+    ];
+    for (text, why) in pairs.drain(..) {
+        let rec = Value::Object(vec![
+            ("schema".into(), Value::String(SCHEMA_URL.into())),
+            ("name".into(), Value::String(text.to_string())),
+        ]);
+        let html = write_scope(&rec, ITEM).unwrap_or_else(|e| panic!("write {why}: {e}"));
+        let back = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+            .unwrap_or_else(|e| panic!("read {why}: {e}"));
+        let Value::Object(items) = &back.value else {
+            panic!("object")
+        };
+        let got = items
+            .iter()
+            .find(|(k, _)| k == "name")
+            .map(|(_, v)| v.clone());
+        assert_eq!(got, Some(Value::String(text.to_string())), "{why}");
+    }
+}
+
+#[test]
+fn itemref_is_refused_structurally() {
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span id=\"extra\" itemref=\"x\"></span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("itemref must fail closed");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.message.contains("itemref"), "{error}");
+}
+
+#[test]
+fn inert_subtrees_never_contribute_metadata() {
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <script>var p = '<span itemprop=\"name\">evil</span>'; document.write(p);</script>\
+         <template><span itemprop=\"name\">cloned</span></template>\
+         <span itemprop=\"name\">Real</span></span>"
+    );
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect("read");
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    let names: Vec<&Value> = items
+        .iter()
+        .filter(|(k, _)| k == "name")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(names.len(), 1, "only the real property survives");
+    assert_eq!(names[0], &Value::String("Real".into()));
+}
+
+#[test]
+fn missing_or_ambiguous_scope_fails_closed() {
+    let none = "<p>no metadata here</p>";
+    let error = read_article_record(none, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("absent scope must fail");
+    assert_eq!(error.kind, ErrorKind::Invalid);
+    assert!(error.message.contains("exactly one"), "{error}");
+
+    let dup = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span></span>\
+         <span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span></span>"
+    );
+    let error = read_article_record(&dup, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("two scopes are ambiguous");
+    assert!(error.message.contains("found 2"), "{error}");
+}
+
+#[test]
+fn incomplete_required_structure_produces_diagnostics() {
+    // No schema property: the contract cannot be bound; fail before extract.
+    let html =
+        format!("<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"name\">x</span></span>");
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("no schema");
+    assert!(error.message.contains("no schema property"), "{error}");
+
+    // Unknown datatype token.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"name\" data-fhr-type=\"frobnicate\">x</span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("unknown datatype");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+
+    // Typed integer payload that is not JSON.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"contigCount\" data-fhr-type=\"integer\">5,231</span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("bad int");
+    assert_eq!(error.kind, ErrorKind::Invalid);
+    assert!(error.message.contains("not JSON"), "{error}");
+
+    // Array container with stray text.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"tags\" data-fhr-type=\"array\">oops<span itemprop=\"item\">t</span></span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("stray text");
+    assert!(error.message.contains("stray text"), "{error}");
+
+    // Object without itemscope.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"taxon\" data-fhr-type=\"object\"></span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("no itemscope");
+    assert!(
+        error.message.contains("object without itemscope"),
+        "{error}"
+    );
+}
+
+#[test]
+fn unclosed_scope_is_invalid() {
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("unclosed");
+    assert_eq!(error.kind, ErrorKind::Invalid);
+    assert!(error.message.contains("not closed"), "{error}");
+}
+
+#[test]
+fn mixed_families_are_refused() {
+    let fhp = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhp.json";
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span></span>\
+         <span itemscope itemtype=\"{fhp}\"><span itemprop=\"schema\">{fhp}</span></span>"
+    );
+    let families = document_families(&html, &Limits::default()).expect_err("mixed");
+    assert_eq!(families.kind, ErrorKind::Unsupported);
+    assert!(families.message.contains("mixed-family"), "{families}");
+}
+
+#[test]
+fn repeated_scalar_properties_fold_to_lists() {
+    // M4: two plain properties with the same name read back as an array.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"name\">one</span><span itemprop=\"name\">two</span></span>"
+    );
+    let parsed =
+        read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect("read");
+    let Value::Object(items) = &parsed.value else {
+        panic!("object")
+    };
+    let name = items
+        .iter()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v)
+        .unwrap();
+    assert_eq!(
+        name,
+        &Value::Array(vec![
+            Value::String("one".into()),
+            Value::String("two".into())
+        ]),
+        "M4 flat list"
+    );
+}
+
+#[test]
+fn first_repeated_attribute_wins_and_nul_becomes_replacement() {
+    let tree = parse(
+        "<span itemscope itemscope=\"x\" itemtype=\"a\" itemtype=\"b\"></span>",
+        SelfClosing::Legacy,
+        &Limits::default(),
+    )
+    .expect("parse");
+    let scopes = tree.scopes();
+    assert_eq!(scopes.len(), 1);
+    // R9: first itemtype applies; second is dropped.
+    let html = "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\u{0}garbage\"></span>";
+    let tree = parse(html, SelfClosing::Legacy, &Limits::default()).expect("parse");
+    let scope = tree.scopes()[0];
+    assert!(
+        tree.itemtypes(scope)[0].ends_with("\u{fffd}garbage"),
+        "NUL in attr reads U+FFFD"
+    );
+}
+
+#[test]
+fn depth_and_size_limits_report_as_limit() {
+    let deep = format!(
+        "<span itemscope itemtype=\"{ITEM}\">{}{}</span>",
+        "<b>".repeat(130),
+        ""
+    );
+    let error = read_article_record(&deep, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("depth");
+    assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+
+    let tight = Limits {
+        max_html_chars: 64,
+        ..Limits::default()
+    };
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\">{}</span>",
+        "x".repeat(500)
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &tight).expect_err("size");
+    assert_eq!(error.kind, ErrorKind::Limit);
+}
+
+#[test]
+fn writer_refuses_values_that_cannot_round_trip() {
+    // NUL text (reference message parity).
+    let rec = Value::Object(vec![("name".into(), Value::String("a\u{0}b".into()))]);
+    let error = write_scope(&rec, ITEM).expect_err("NUL refused");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(
+        error
+            .message
+            .contains("retain the original JSON or YAML record"),
+        "{error}"
+    );
+
+    // A YAML-hex lexeme has no JSON payload form.
+    let hex = Value::Object(vec![(
+        "contigCount".into(),
+        Value::Number(Number::parse_int("0x10").unwrap()),
+    )]);
+    let error = check_representable(&hex, "$").expect_err("hex lexeme refused");
+    assert!(error.message.contains("not JSON"), "{error}");
+
+    // Property names with whitespace would split into other properties.
+    let bad = Value::Object(vec![("two words".into(), Value::Bool(true))]);
+    let error = check_representable(&bad, "$").expect_err("name split");
+    assert!(error.message.contains("ASCII whitespace"), "{error}");
+}
+
+#[test]
+fn escape_matches_the_reference_policy() {
+    assert_eq!(
+        escape("a&b<c>d\"e", true).unwrap(),
+        "a&amp;b&lt;c&gt;d&quot;e"
+    );
+    assert_eq!(escape("a&b<c>d\"e", false).unwrap(), "a&amp;b&lt;c&gt;d\"e");
+    assert_eq!(escape("x\ry", true).unwrap(), "x&#13;y");
+    assert!(escape("x\u{0}y", true).is_err());
+}
+
+#[test]
+fn self_closing_policy_differences_are_explicit() {
+    let doc = format!(
+        "<span itemscope itemtype=\"{ITEM}\" /><span itemprop=\"schema\">{SCHEMA_URL}</span></span>"
+    );
+    // Legacy: the self-closed span is an empty scope; the property is outside.
+    let legacy = parse(&doc, SelfClosing::Legacy, &Limits::default()).expect("legacy");
+    assert_eq!(legacy.scopes().len(), 1);
+    assert!(legacy.unclosed_scopes().is_empty());
+    // Html: the slash does not close it; the scope absorbs the following span.
+    let html = parse(&doc, SelfClosing::Html, &Limits::default()).expect("html");
+    assert_eq!(html.scopes().len(), 1);
+    let scope = html.scopes()[0];
+    let kids = html.element_children(scope);
+    assert_eq!(
+        kids.len(),
+        1,
+        "under HTML rules the schema span is inside the item"
+    );
+}
+
+#[test]
+fn extension_fields_cannot_enter_through_microdata() {
+    // M5: `x-` top-level properties are refused on read (they are not schema
+    // properties, so they survive extraction and must be rejected).
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">{SCHEMA_URL}</span>\
+         <span itemprop=\"x-note\" data-fhr-type=\"string\">sneak</span></span>"
+    );
+    let error =
+        read_article_record(&html, Family::Fhr, &contract(), &Limits::default()).expect_err("M5");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.message.contains("extension fields"), "{error}");
+}
+
+#[test]
+fn contract_selection_is_explicit_and_release_bound() {
+    // A future release reference without a supplied root fails closed.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">\
+         https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v9.9.9/fhr.json\
+         </span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("unknown release");
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.message.contains("v9.9.9"), "{error}");
+
+    // An unqualified non-URL selection is rejected before extraction.
+    let html = format!(
+        "<span itemscope itemtype=\"{ITEM}\"><span itemprop=\"schema\">latest</span></span>"
+    );
+    let error = read_article_record(&html, Family::Fhr, &contract(), &Limits::default())
+        .expect_err("bad ref");
+    assert!(error.message.contains("schema selection"), "{error}");
+}
+
+/// Writer/reader parity against the accepted Python mechanism: the corpus
+/// below was generated **out of repository** by running `bioheaders._microdata`
+/// from Tools-Python `d104742` once and committed as DATA (no Python executes
+/// in Rust CI lanes; reference identity is recorded in the file).
+#[test]
+fn parity_vectors_match_the_accepted_reference() {
+    let raw = include_str!("corpus/microdata-parity.json");
+    let corpus: serde_json::Value = serde_json::from_str(raw).expect("corpus parses");
+    assert_eq!(
+        corpus["oracle"]["commit"].as_str().unwrap(),
+        "d104742ebc27a5c90061e571e6de8f4120b5561c",
+        "oracle identity"
+    );
+    let cases = corpus["cases"].as_array().unwrap();
+    assert!(cases.len() >= 6, "the corpus shrank: {}", cases.len());
+    let mut schema_json: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for (k, v) in schema().as_object().unwrap() {
+        schema_json.insert(k.clone(), v.clone());
+    }
+    for case in cases {
+        let why = case["why"].as_str().unwrap();
+        let mine;
+        if case["writer"].as_bool().unwrap_or(true) {
+            // Writer parity: our write_scope reproduces the reference markup
+            // byte for byte from the same record.
+            let record = to_value(&case["record"]);
+            mine = write_scope(&record, ITEM).unwrap_or_else(|e| panic!("write {why}: {e}"));
+            assert_eq!(
+                mine,
+                case["html"].as_str().unwrap(),
+                "writer parity for {why}"
+            );
+        } else {
+            mine = case["html"].as_str().unwrap().to_string();
+        }
+        // Reader parity: the reference-extracted record equals our read.
+        let parsed = read_article_record(&mine, Family::Fhr, &contract(), &Limits::default())
+            .unwrap_or_else(|e| panic!("read {why}: {e}"));
+        let expected = to_value(&case["back"]);
+        assert_eq!(parsed.value, expected, "reader parity for {why}");
+    }
+}
+
+/// Convert JSON (from the committed corpus) to the exact-value tree, keeping
+/// integer lexemes exactly as the oracle wrote them.
+fn to_value(json: &serde_json::Value) -> Value {
+    match json {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => {
+            let text = n.to_string();
+            match Number::parse_json(&text) {
+                Ok(number) => Value::Number(number),
+                Err(_) => panic!("corpus lexeme {text} is not JSON"),
+            }
+        }
+        serde_json::Value::String(s) => Value::String(s.clone()),
+        serde_json::Value::Array(items) => Value::Array(items.iter().map(to_value).collect()),
+        serde_json::Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(k, v)| (k.clone(), to_value(v)))
+                .collect(),
+        ),
+    }
+}

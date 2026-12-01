@@ -25,6 +25,7 @@ pub mod framing;
 pub mod gzip;
 pub mod json;
 pub mod jsonld;
+pub mod microdata;
 pub mod parentlink;
 pub mod report;
 pub mod schema;
@@ -38,6 +39,11 @@ pub use engine::{
     LimitKind, Operation, Progress, Verifier,
 };
 pub use jsonld::ContextDiagnostic;
+pub use microdata::{
+    Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
+    Limits as MicrodataLimits, Record as MicrodataRecord, SelfClosing, document_families,
+    read_article_record, write_scope,
+};
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,
     ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, ParentRow, escape_label,

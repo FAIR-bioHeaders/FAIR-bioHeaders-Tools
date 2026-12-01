@@ -1,0 +1,122 @@
+{
+ "oracle": {
+  "repository": "FAIR-bioHeaders-Tools-Python",
+  "commit": "d104742ebc27a5c90061e571e6de8f4120b5561c",
+  "reference": "bioheaders/_microdata.py (d104742 lane of Tools #244)",
+  "tool": "Python 3 + bioheaders._microdata, run out of repo, committed as DATA only"
+ },
+ "cases": [
+  {
+   "why": "full record",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "Prosapia genome",
+    "contigCount": 5231,
+    "tags": [
+     "INSDC:mirror",
+     "x-ray"
+    ],
+    "remark": null,
+    "flagged": true,
+    "taxon": {
+     "scientificName": "Prosapia teaprobius",
+     "taxId": 1838351
+    }
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\" data-fhr-type=\"string\">Prosapia genome</span><span itemprop=\"contigCount\" data-fhr-type=\"integer\">5231</span><span itemprop=\"tags\" data-fhr-type=\"array\"><span itemprop=\"item\" data-fhr-type=\"string\">INSDC:mirror</span><span itemprop=\"item\" data-fhr-type=\"string\">x-ray</span></span><span itemprop=\"remark\" data-fhr-type=\"null\">null</span><span itemprop=\"flagged\" data-fhr-type=\"boolean\">true</span><span itemprop=\"taxon\" itemscope data-fhr-type=\"object\"><span itemprop=\"scientificName\" data-fhr-type=\"string\">Prosapia teaprobius</span><span itemprop=\"taxId\" data-fhr-type=\"integer\">1838351</span></span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "Prosapia genome",
+    "contigCount": 5231,
+    "tags": [
+     "INSDC:mirror",
+     "x-ray"
+    ],
+    "remark": null,
+    "flagged": true,
+    "taxon": {
+     "scientificName": "Prosapia teaprobius",
+     "taxId": 1838351
+    }
+   },
+   "writer": true
+  },
+  {
+   "why": "markup chars",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "a & b < c > d \"e\""
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\" data-fhr-type=\"string\">a &amp; b &lt; c &gt; d &quot;e&quot;</span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "a & b < c > d \"e\""
+   },
+   "writer": true
+  },
+  {
+   "why": "CRLF via &#13;",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "line1\r\nline2"
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\" data-fhr-type=\"string\">line1&#13;\nline2</span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "line1\r\nline2"
+   },
+   "writer": true
+  },
+  {
+   "why": "empty array",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "tags": []
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"tags\" data-fhr-type=\"array\"></span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "tags": []
+   },
+   "writer": true
+  },
+  {
+   "why": "big ints exact",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "counts": [
+     0,
+     -7,
+     9007199254740993
+    ]
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"counts\" data-fhr-type=\"array\"><span itemprop=\"item\" data-fhr-type=\"integer\">0</span><span itemprop=\"item\" data-fhr-type=\"integer\">-7</span><span itemprop=\"item\" data-fhr-type=\"integer\">9007199254740993</span></span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "counts": [
+     0,
+     -7,
+     9007199254740993
+    ]
+   },
+   "writer": true
+  },
+  {
+   "why": "M4 repeated",
+   "record": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": "one"
+   },
+   "html": "<span itemscope itemtype=\"https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json\"><span itemprop=\"schema\" data-fhr-type=\"string\">https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json</span><span itemprop=\"name\">one</span><span itemprop=\"name\">two</span></span>",
+   "back": {
+    "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.json",
+    "name": [
+     "one",
+     "two"
+    ]
+   },
+   "writer": false
+  }
+ ],
+ "note": "writer=true cases assert write_scope(record) reproduces the reference html byte for byte; writer=false cases (hand-crafted markup such as M4 repetition) assert reader parity only: the reference-extracted record equals our read of the same html."
+}
