@@ -496,6 +496,637 @@ fn to_pointer(path: &[String]) -> String {
         .collect()
 }
 
+/// One element of a Python `jsonschema` `absolute_path`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PySeg {
+    /// An object key.
+    Key(String),
+    /// An array index.
+    Index(usize),
+}
+
+impl PySeg {
+    fn cmp_py(&self, other: &PySeg) -> std::cmp::Ordering {
+        match (self, other) {
+            (PySeg::Key(a), PySeg::Key(b)) => a.cmp(b),
+            (PySeg::Index(a), PySeg::Index(b)) => a.cmp(b),
+            // Python cannot compare the two; one instance has only one kind
+            // of child, so this does not arise. Keep a total order.
+            (PySeg::Index(_), PySeg::Key(_)) => std::cmp::Ordering::Less,
+            (PySeg::Key(_), PySeg::Index(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+/// `ValidationError.json_path` of an `absolute_path`.
+pub(crate) fn json_path(path: &[PySeg]) -> String {
+    let mut out = String::from("$");
+    for seg in path {
+        match seg {
+            PySeg::Key(k) => {
+                out.push('.');
+                out.push_str(k);
+            }
+            PySeg::Index(i) => {
+                out.push('[');
+                out.push_str(&i.to_string());
+                out.push(']');
+            }
+        }
+    }
+    out
+}
+
+/// Python's sort of `absolute_path` lists.
+pub(crate) fn cmp_py_path(a: &[PySeg], b: &[PySeg]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b) {
+        let o = x.cmp_py(y);
+        if o != std::cmp::Ordering::Equal {
+            return o;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// One schema error as the reference's `header_report` sees it: the
+/// `absolute_path`, `validation_message(error)`, whether `_is_link_error`
+/// classifies it as a genome-link error, and whether the message is the
+/// reference's text (false only for an error kind the bundled contracts do
+/// not use, whose text is the engine's).
+#[derive(Clone, Debug)]
+pub(crate) struct PyError {
+    pub path: Vec<PySeg>,
+    pub message: String,
+    pub link: bool,
+    pub exact: bool,
+}
+
+/// Python `repr` of a metadata value, as `jsonschema` shows instances (the
+/// reader's numbers are Python `int` or `float`).
+pub(crate) fn py_value_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => match n.kind() {
+            crate::value::NumberKind::Int => n
+                .to_bigint()
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| n.lexeme().to_owned()),
+            _ => crate::serialize::py_float_repr(n.as_f64().0),
+        },
+        Value::String(s) => crate::yaml::py_repr(s),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(py_value_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(items) => format!(
+            "{{{}}}",
+            items
+                .iter()
+                .map(|(k, v)| format!("{}: {}", crate::yaml::py_repr(k), py_value_repr(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn value_at<'a>(record: &'a Value, path: &[PySeg]) -> Option<&'a Value> {
+    let mut at = record;
+    for seg in path {
+        at = match (seg, at) {
+            (PySeg::Key(k), Value::Object(items)) => &items.iter().find(|(key, _)| key == k)?.1,
+            (PySeg::Index(i), Value::Array(items)) => items.get(*i)?,
+            _ => return None,
+        };
+    }
+    Some(at)
+}
+
+fn escape_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// Python `jsonschema`'s iteration order: a depth-first walk of the schema
+/// in key order over the instance, numbering each (instance location,
+/// keyword location) pair the first time it is reached. Keyword locations
+/// are absolute in the schema document, as the Rust validator reports them
+/// (a `$ref` continues at its target). `then`/`else` are reached from `if`,
+/// where Python's `if` keyword yields their errors.
+struct Order<'a> {
+    root: &'a Json,
+    seen: std::collections::HashMap<(String, String), usize>,
+}
+
+impl<'a> Order<'a> {
+    fn mark(&mut self, instance: &str, keyword: &str) {
+        let next = self.seen.len();
+        self.seen
+            .entry((instance.to_owned(), keyword.to_owned()))
+            .or_insert(next);
+    }
+
+    fn walk(&mut self, schema: &'a Json, at: &str, instance: &Json, iptr: &str, depth: usize) {
+        let Some(object) = schema.as_object() else {
+            return;
+        };
+        if depth > 64 {
+            return;
+        }
+        for (key, sub) in object {
+            let kloc = format!("{at}/{}", escape_token(key));
+            if matches!(key.as_str(), "then" | "else") && object.contains_key("if") {
+                continue; // reached from `if`
+            }
+            self.mark(iptr, &kloc);
+            match key.as_str() {
+                "$ref" => {
+                    if let Some(rest) = sub.as_str().and_then(|r| r.strip_prefix('#')) {
+                        if let Some(target) = self.root.pointer(rest) {
+                            self.walk(target, rest, instance, iptr, depth + 1);
+                        }
+                    }
+                }
+                "properties" => {
+                    if let (Some(props), Some(inst)) = (sub.as_object(), instance.as_object()) {
+                        for (name, s) in props {
+                            if let Some(child) = inst.get(name) {
+                                let cptr = format!("{iptr}/{}", escape_token(name));
+                                self.walk(
+                                    s,
+                                    &format!("{kloc}/{}", escape_token(name)),
+                                    child,
+                                    &cptr,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                    }
+                }
+                "patternProperties" => {
+                    if let (Some(patterns), Some(inst)) = (sub.as_object(), instance.as_object()) {
+                        for (pattern, s) in patterns {
+                            let Ok(regex) = regress::Regex::with_flags(pattern, "u") else {
+                                continue;
+                            };
+                            for (name, child) in inst {
+                                if regex.find(name).is_some() {
+                                    let cptr = format!("{iptr}/{}", escape_token(name));
+                                    self.walk(
+                                        s,
+                                        &format!("{kloc}/{}", escape_token(pattern)),
+                                        child,
+                                        &cptr,
+                                        depth + 1,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                "additionalProperties" => {
+                    if let (Some(_), Some(inst)) = (sub.as_object(), instance.as_object()) {
+                        for (name, child) in inst {
+                            let cptr = format!("{iptr}/{}", escape_token(name));
+                            self.walk(sub, &kloc, child, &cptr, depth + 1);
+                        }
+                    }
+                }
+                "items" => {
+                    if let Some(items) = instance.as_array() {
+                        for (i, child) in items.iter().enumerate() {
+                            self.walk(sub, &kloc, child, &format!("{iptr}/{i}"), depth + 1);
+                        }
+                    }
+                }
+                "prefixItems" => {
+                    if let (Some(schemas), Some(items)) = (sub.as_array(), instance.as_array()) {
+                        for (i, (s, child)) in schemas.iter().zip(items).enumerate() {
+                            self.walk(
+                                s,
+                                &format!("{kloc}/{i}"),
+                                child,
+                                &format!("{iptr}/{i}"),
+                                depth + 1,
+                            );
+                        }
+                    }
+                }
+                "allOf" | "anyOf" | "oneOf" => {
+                    if let Some(branches) = sub.as_array() {
+                        for (i, s) in branches.iter().enumerate() {
+                            self.walk(s, &format!("{kloc}/{i}"), instance, iptr, depth + 1);
+                        }
+                    }
+                }
+                "if" => {
+                    for branch in ["then", "else"] {
+                        if let Some(s) = object.get(branch) {
+                            let bloc = format!("{at}/{branch}");
+                            self.mark(iptr, &bloc);
+                            self.walk(s, &bloc, instance, iptr, depth + 1);
+                        }
+                    }
+                }
+                "propertyNames" => {
+                    if let Some(inst) = instance.as_object() {
+                        for name in inst.keys() {
+                            self.walk(sub, &kloc, &Json::String(name.clone()), iptr, depth + 1);
+                        }
+                    }
+                }
+                "dependentSchemas" => {
+                    if let (Some(deps), Some(inst)) = (sub.as_object(), instance.as_object()) {
+                        for (name, s) in deps {
+                            if inst.contains_key(name) {
+                                self.walk(
+                                    s,
+                                    &format!("{kloc}/{}", escape_token(name)),
+                                    instance,
+                                    iptr,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn pointer_to_segments(error_instance: &jsonschema::paths::Location) -> Vec<PySeg> {
+    error_instance
+        .iter()
+        .map(|seg| match seg {
+            jsonschema::paths::LocationSegment::Property(k) => PySeg::Key(k.into_owned()),
+            jsonschema::paths::LocationSegment::Index(i) => PySeg::Index(i),
+        })
+        .collect()
+}
+
+/// The reference's `GENOME_LINK_MISSING`.
+pub(crate) const GENOME_LINK_MISSING: &str = "no genome link: give a derivedFrom item with headerType FHR and relationship \
+annotates, or a genomeReference with accession and seqcol_id (FAIR-bioHeaders-Specification docs/FHGFF3.md G2)";
+
+impl Schemas {
+    /// Every schema error of `record` against `file`, in the reference's
+    /// order (`sorted(validator.iter_errors(record), key=absolute_path)`),
+    /// with `validation_message` text and `_is_link_error` (Tools-Python
+    /// `bioheaders.gff3`). `None` when `file` is not bundled.
+    pub(crate) fn python_errors(&self, file: &str, record: &Value) -> Option<Vec<PyError>> {
+        let (validator, root) = self.compiled.get(file)?;
+        let instance = record.to_json();
+        let mut order = Order {
+            root,
+            seen: std::collections::HashMap::new(),
+        };
+        order.walk(root, "", &instance, "", 0);
+        let mut found: Vec<(Vec<PySeg>, usize, usize, PyError)> = Vec::new();
+        for (emitted, error) in validator.iter_errors(&instance).enumerate() {
+            let iptr = error.instance_path().as_str().to_owned();
+            let kloc = error.schema_path().as_str().to_owned();
+            let path = pointer_to_segments(error.instance_path());
+            let rank = order
+                .seen
+                .get(&(iptr.clone(), kloc.clone()))
+                .copied()
+                .unwrap_or(usize::MAX);
+            let py = python_error(&error, &path, root, record);
+            found.push((path, rank, emitted, py));
+        }
+        found.sort_by(|a, b| {
+            cmp_py_path(&a.0, &b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
+        Some(found.into_iter().map(|(_, _, _, e)| e).collect())
+    }
+}
+
+fn python_error(
+    error: &ValidationError<'_>,
+    path: &[PySeg],
+    root: &Json,
+    record: &Value,
+) -> PyError {
+    use jsonschema::error::ValidationErrorKind as K;
+    // propertyNames: Python yields the inner error, at the object's path.
+    let (kind_error, keyword_location): (&ValidationError<'_>, String) = match error.kind() {
+        K::PropertyNames { error: inner } => (
+            inner.as_ref(),
+            format!(
+                "{}/{}",
+                error.schema_path().as_str(),
+                inner.schema_path().as_str().trim_start_matches('/')
+            ),
+        ),
+        _ => (error, error.schema_path().as_str().to_owned()),
+    };
+    let validator_value = root.pointer(&keyword_location);
+    let instance_repr = || match kind_error.kind() {
+        _ if matches!(error.kind(), K::PropertyNames { .. }) => {
+            python_literal(kind_error.instance())
+        }
+        _ => value_at(record, path)
+            .map(py_value_repr)
+            .unwrap_or_else(|| python_literal(kind_error.instance())),
+    };
+    let mut exact = true;
+    let mut extension = None;
+    let message = match kind_error.kind() {
+        K::Not { schema } if schema == &serde_json::json!({"pattern": "^x-"}) => {
+            let key = kind_error
+                .instance()
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let text = if !is_extension_key(&key) {
+                unknown_field_message(&[key])
+            } else {
+                format!(
+                    "{}: extension fields (x- keys) are not allowed in a record that states the older schemaVersion; \
+                     state the version that adds them (FHR '2.1', FHP and FHGFF3 '1.1') ({EXTENSION_RULE})",
+                    crate::yaml::py_repr(&key)
+                )
+            };
+            extension = Some(text.clone());
+            text
+        }
+        K::Not { schema } if schema == &serde_json::json!({"pattern": "\n"}) => {
+            let key = kind_error.instance().as_str().unwrap_or_default();
+            let text = format!(
+                "the key {} contains a line feed ({EXTENSION_RULE})",
+                crate::yaml::py_repr(key)
+            );
+            extension = Some(text.clone());
+            text
+        }
+        K::AdditionalProperties { unexpected } => {
+            let parent = keyword_location
+                .rfind('/')
+                .and_then(|cut| root.pointer(&keyword_location[..cut]));
+            let known = parent
+                .and_then(|p| p.get("properties"))
+                .and_then(Json::as_object);
+            let patterns = parent
+                .and_then(|p| p.get("patternProperties"))
+                .and_then(Json::as_object);
+            let keys: Vec<String> = match value_at(record, path) {
+                Some(Value::Object(items)) => items.iter().map(|(k, _)| k.clone()).collect(),
+                _ => unexpected.clone(),
+            };
+            let not_known = |k: &String| known.is_none_or(|m| !m.contains_key(k));
+            if let Some(patterns) = patterns.filter(|p| !p.is_empty()) {
+                let unknown: Vec<String> = keys
+                    .iter()
+                    .filter(|k| not_known(k))
+                    .filter(|k| {
+                        !patterns.keys().any(|p| {
+                            regress::Regex::with_flags(p, "u").is_ok_and(|r| r.find(k).is_some())
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                let text = unknown_field_message(&unknown);
+                extension = Some(text.clone());
+                text
+            } else {
+                let unknown: Vec<String> = keys.iter().filter(|k| not_known(k)).cloned().collect();
+                let has_version = known.is_some_and(|m| m.contains_key("schemaVersion"));
+                if path.is_empty()
+                    && has_version
+                    && !unknown.is_empty()
+                    && unknown.iter().all(|k| is_extension_key(k))
+                {
+                    let text = format!(
+                        "{}: this schema has no extension fields (x- keys); cite a v0.5.0 or later schema and state its \
+                         schemaVersion (FHR '2.1', FHP and FHGFF3 '1.1') ({EXTENSION_RULE})",
+                        quoted(&unknown)
+                    );
+                    extension = Some(text.clone());
+                    text
+                } else {
+                    let mut sorted = unexpected.clone();
+                    sorted.sort();
+                    let verb = if sorted.len() == 1 { "was" } else { "were" };
+                    format!(
+                        "Additional properties are not allowed ({} {verb} unexpected)",
+                        quoted(&sorted)
+                    )
+                }
+            }
+        }
+        K::AnyOf { .. } => format!(
+            "{} is not valid under any of the given schemas",
+            instance_repr()
+        ),
+        K::OneOfNotValid { .. } => format!(
+            "{} is not valid under any of the given schemas",
+            instance_repr()
+        ),
+        K::Not { schema } => format!(
+            "{} should not be valid under {}",
+            instance_repr(),
+            python_literal(schema)
+        ),
+        K::Required { property } => format!("{} is a required property", python_literal(property)),
+        K::Type { kind } => {
+            let names = match kind {
+                jsonschema::error::TypeKind::Single(t) => crate::yaml::py_repr(&t.to_string()),
+                jsonschema::error::TypeKind::Multiple(ts) => ts
+                    .iter()
+                    .map(|t| crate::yaml::py_repr(&t.to_string()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            format!("{} is not of type {names}", instance_repr())
+        }
+        K::Enum { options } => format!(
+            "{} is not one of {}",
+            instance_repr(),
+            python_literal(options)
+        ),
+        K::Constant { expected_value } => {
+            format!("{} was expected", python_literal(expected_value))
+        }
+        K::Format { format } => format!(
+            "{} is not a {}",
+            instance_repr(),
+            crate::yaml::py_repr(format)
+        ),
+        K::Custom { keyword, .. } if keyword == "pattern" => {
+            let pattern = validator_value.and_then(Json::as_str).unwrap_or_default();
+            format!(
+                "{} does not match {}",
+                instance_repr(),
+                crate::yaml::py_repr(pattern)
+            )
+        }
+        K::Pattern { pattern } => format!(
+            "{} does not match {}",
+            instance_repr(),
+            crate::yaml::py_repr(pattern)
+        ),
+        K::MinLength { limit } | K::MinItems { limit } => format!(
+            "{} {}",
+            instance_repr(),
+            if *limit == 1 {
+                "should be non-empty"
+            } else {
+                "is too short"
+            }
+        ),
+        K::MaxLength { limit } | K::MaxItems { limit } => format!(
+            "{} {}",
+            instance_repr(),
+            if *limit == 0 {
+                "is expected to be empty"
+            } else {
+                "is too long"
+            }
+        ),
+        K::Minimum { limit } => format!(
+            "{} is less than the minimum of {}",
+            instance_repr(),
+            python_literal(limit)
+        ),
+        K::Maximum { limit } => format!(
+            "{} is greater than the maximum of {}",
+            instance_repr(),
+            python_literal(limit)
+        ),
+        K::ExclusiveMinimum { limit } => format!(
+            "{} is less than or equal to the minimum of {}",
+            instance_repr(),
+            python_literal(limit)
+        ),
+        K::ExclusiveMaximum { limit } => format!(
+            "{} is greater than or equal to the maximum of {}",
+            instance_repr(),
+            python_literal(limit)
+        ),
+        K::UniqueItems => format!("{} has non-unique elements", instance_repr()),
+        K::Contains => format!(
+            "{} does not contain items matching the given schema",
+            instance_repr()
+        ),
+        K::FalseSchema => format!("False schema does not allow {}", instance_repr()),
+        _ => {
+            exact = false;
+            kind_error.to_string()
+        }
+    };
+    // validation_message's special cases, then _is_link_error.
+    let rule = validator_value.map(|v| v.to_string()).unwrap_or_default();
+    let is_any_of = matches!(kind_error.kind(), K::AnyOf { .. });
+    let is_not = matches!(kind_error.kind(), K::Not { .. });
+    let fhr_const = matches!(kind_error.kind(), K::Constant { expected_value } if expected_value.as_ref() == &Json::String("FHR".into()))
+        && path.first() == Some(&PySeg::Key("derivedFrom".into()))
+        && path.last() == Some(&PySeg::Key("headerType".into()));
+    let link = extension.is_none()
+        && (((is_any_of || is_not) && rule.contains("genomeReference"))
+            || (is_not && rule.contains("Annotates"))
+            || fhr_const);
+    let message = if extension.is_some() {
+        message
+    } else if is_any_of && rule.contains("genomeReference") {
+        GENOME_LINK_MISSING.to_owned()
+    } else if is_not && rule.contains("Annotates") {
+        "more than one derivedFrom item has the relationship annotates".to_owned()
+    } else if fhr_const {
+        "a derivedFrom item that annotates must name an FHR genome (headerType FHR)".to_owned()
+    } else if matches!(kind_error.kind(), K::Type { kind: jsonschema::error::TypeKind::Single(t) } if t.to_string() == "string")
+        && matches!(value_at(record, path), Some(Value::Number(_)))
+        && matches!(path.last(), Some(PySeg::Key(k)) if k != "schemaVersion")
+    {
+        format!("{message}; quote the value exactly as written to keep it a string")
+    } else {
+        message
+    };
+    PyError {
+        path: path.to_vec(),
+        message,
+        link,
+        exact,
+    }
+}
+
+/// The reference's `check_checksums` (R4), exactly as `header_report` runs
+/// it: `$ref`, `properties` and `items` only, the first non-canonical
+/// standard checksum, with its `absolute_path`.
+pub(crate) fn python_check_checksums(record: &Value, schema: &Json) -> Option<Vec<PySeg>> {
+    fn visit(
+        value: &Value,
+        part: &Json,
+        root: &Json,
+        path: &mut Vec<PySeg>,
+        depth: usize,
+    ) -> Option<Vec<PySeg>> {
+        let part = part.as_object()?;
+        if depth > 64 {
+            return None;
+        }
+        if let Some(reference) = part.get("$ref").and_then(Json::as_str) {
+            if let Some(rest) = reference.strip_prefix("#/") {
+                let pointer = format!("/{rest}");
+                if let Some(resolved) = root.pointer(&pointer) {
+                    if let Some(found) = visit(value, resolved, root, path, depth + 1) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        match value {
+            Value::Object(items) => {
+                if let Some(properties) = part.get("properties").and_then(Json::as_object) {
+                    for (key, definition) in properties {
+                        let Some((_, child)) = items.iter().find(|(k, _)| k == key) else {
+                            continue;
+                        };
+                        if key.starts_with("x-") {
+                            continue;
+                        }
+                        path.push(PySeg::Key(key.clone()));
+                        if key == "checksum" {
+                            if let Value::String(text) = child {
+                                if !crate::checksum::is_canonical_base64_digest(text.as_bytes()) {
+                                    return Some(path.clone());
+                                }
+                                path.pop();
+                                continue;
+                            }
+                        }
+                        if let Some(found) = visit(child, definition, root, path, depth + 1) {
+                            return Some(found);
+                        }
+                        path.pop();
+                    }
+                }
+            }
+            Value::Array(items) => {
+                if let Some(item_schema @ Json::Object(_)) = part.get("items") {
+                    for (index, child) in items.iter().enumerate() {
+                        path.push(PySeg::Index(index));
+                        if let Some(found) = visit(child, item_schema, root, path, depth + 1) {
+                            return Some(found);
+                        }
+                        path.pop();
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+    visit(record, schema, schema, &mut Vec::new(), 0)
+}
+
 /// The outcome of FHT C1.
 pub enum C1 {
     /// Satisfied, or not applicable (schema errors stay with the schema).

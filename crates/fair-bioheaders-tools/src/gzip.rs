@@ -177,9 +177,12 @@ impl Decoder {
                         self.state = State::Padding;
                     } else {
                         if input[0] != MAGIC[0] {
+                            // As zlib says when the next member's magic is
+                            // wrong ("non-gzip data after final member" is
+                            // for bytes after NUL padding).
                             return Err(PushError::Gzip(error(
                                 Code::R1GzipTrailing,
-                                "non-gzip data after final member",
+                                "incorrect header check (not a gzip member)",
                             )));
                         }
                         self.state = State::Header(Vec::new());

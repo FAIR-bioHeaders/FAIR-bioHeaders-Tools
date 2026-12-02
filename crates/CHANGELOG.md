@@ -7,6 +7,27 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **GFF3 header report (Project 14 W3, Tools#214, inventory row 19; Rust
+  API only).** `Engine::gff3_header_report(label, bytes, genome)` is the
+  engine's port of Tools-Python `bioheaders.gff3.header_report`, which
+  gff3-validator's `headers` extra maps to HDR-004..010. It covers
+  placement, YAML, checksum, selection and schema (the first five errors in
+  Python `jsonschema` order and wording, then R4), the genome link, the
+  directive warnings, and the HDR-009 genome match, including the one-genome
+  `genomeReference` (D-08) comparison. Every field matches the reference
+  over a 2170-entry manifest generated from Tools-Python `3380f95`, the two
+  pinned corpora and gff3-validator `dbd98ea`
+  (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
+  is the engine reader's, and the report lists such checks in `inexact`.
+  Where the reference raises (an unreadable genome), the call returns
+  `HeaderReportError::Raised` with the Python exception type. No ABI or
+  PyO3 change.
+- The gzip decoder now says "incorrect header check (not a gzip member)",
+  as zlib does, when the bytes after a member are neither NUL padding nor a
+  new member. It used to say "non-gzip data after final member", which now
+  means only bytes after padding. The code (`R1.gzip-trailing-data`) is
+  unchanged.
+
 ## 0.3.0
 
 Third engine release (Project 14 W2, Tools#214). It brings the writers to the

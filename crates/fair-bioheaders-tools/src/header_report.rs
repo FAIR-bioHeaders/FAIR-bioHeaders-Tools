@@ -1,0 +1,847 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The FHGFF3 header report of a GFF3 file (Tools#214 W3, inventory row 19):
+//! a port of Tools-Python `bioheaders.gff3.header_report`, which
+//! gff3-validator's `headers` extra maps to its rules HDR-004 to HDR-010
+//! (FAIR-bioHeaders-Specification spec 007, contracts/validator.md).
+//!
+//! Every check is a [`Check`]: `ok` is `Some(true)`, `Some(false)` (a
+//! finding, with the reference's message) or `None` (not checked because an
+//! earlier check failed, with the reference's reason). Messages are the
+//! reference's text, field by field, with two documented exceptions:
+//!
+//! * a PyYAML syntax error is reported with the engine reader's message
+//!   (PyYAML's context, position marks and snippets are not reproduced), and
+//!   a deflate-data failure with the engine decoder's; the report lists such
+//!   checks in [`HeaderReport::inexact`];
+//! * where the reference raises out of `header_report` (a genome whose
+//!   framing, compression or YAML is unreadable, or whose `accessionID` is
+//!   neither an object nor empty), the call returns
+//!   [`HeaderReportError::Raised`] with the Python exception type.
+//!
+//! Inputs beyond the engine's limits (header bytes or lines, YAML nodes or
+//! depth, scalar bytes, in-memory bytes) are [`HeaderReportError::Limit`]:
+//! the reference has no such limits, so there is no report to match.
+//!
+//! The genome is the caller's bytes and label: nothing here opens a file.
+//! [`container_for_name`] is the reference's rule for the container of a
+//! genome path (`_parent`: the name's suffix, after one `.gz`/`.bgz`).
+
+use crate::diagnostics::Code;
+use crate::engine::{Engine, EngineError, guard};
+use crate::report::Diagnostic;
+use crate::schema;
+use crate::selection::Choice;
+use crate::value::Value;
+use crate::{Container, yaml};
+
+/// One check of the report: the reference's `{"ok": ..., "message": ...}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// `Some(true)` passed, `Some(false)` failed, `None` not checked.
+    pub ok: Option<bool>,
+    /// The failure, the not-checked reason, or the pass note (often empty).
+    pub message: String,
+}
+
+impl Check {
+    fn pass(message: impl Into<String>) -> Check {
+        Check {
+            ok: Some(true),
+            message: message.into(),
+        }
+    }
+
+    fn fail(message: impl Into<String>) -> Check {
+        Check {
+            ok: Some(false),
+            message: message.into(),
+        }
+    }
+
+    fn skipped(reason: &str) -> Check {
+        Check {
+            ok: None,
+            message: format!("not checked: {reason}"),
+        }
+    }
+}
+
+/// The HDR-009 comparison of the genome link with a supplied genome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenomeMatch {
+    /// The genome is the linked one.
+    Matched,
+    /// The genome is not the linked one.
+    NotMatched,
+    /// The genome could not be compared.
+    NotChecked,
+}
+
+impl GenomeMatch {
+    /// The reference's string (`"matched"`, `"not matched"`, `"not checked"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GenomeMatch::Matched => "matched",
+            GenomeMatch::NotMatched => "not matched",
+            GenomeMatch::NotChecked => "not checked",
+        }
+    }
+}
+
+/// The reference's `header_report` result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderReport {
+    /// Any `#~` header lines (or a placement failure).
+    pub present: bool,
+    /// The header type, once the header has been read.
+    pub header_type: Option<String>,
+    /// HDR-004: the header block is well placed and the file decodes.
+    pub placement: Check,
+    /// HDR-006: the header is YAML holding an object.
+    pub yaml: Check,
+    /// HDR-005: the checksum line and the recomputed checksum.
+    pub checksum: Check,
+    /// HDR-007: selection and the bundled schema (the first five errors).
+    pub schema: Check,
+    /// HDR-008: the genome link (G2, D-03).
+    pub genome_link: Check,
+    /// HDR-009: only with a genome and a passing genome link.
+    pub genome_match: Option<GenomeMatch>,
+    /// The HDR-009 detail (empty without a comparison).
+    pub genome_detail: String,
+    /// HDR-010: header and native directive disagreements.
+    pub warnings: Vec<String>,
+    /// The checks whose message is the engine's text, not the reference's:
+    /// `"yaml"` for a PyYAML syntax error (PyYAML's context and marks are not
+    /// reproduced), `"placement"` for a deflate-data or gzip header-field
+    /// failure (zlib's wording is not reproduced), `"schema"` for an error
+    /// kind the bundled contracts do not use. Empty in every other case.
+    pub inexact: Vec<&'static str>,
+}
+
+/// A genome to compare the genome link with (`header_report`'s `genome`).
+#[derive(Clone, Copy, Debug)]
+pub struct GenomeInput<'a> {
+    /// The genome's label: the path the reference is given. It appears in
+    /// `genome_detail` as given.
+    pub label: &'a str,
+    /// The container to read it as; `None` for a name the reference does
+    /// not read ("unsupported file type"). See [`container_for_name`].
+    pub container: Option<Container>,
+    /// The file's bytes, possibly gzip/BGZF compressed.
+    pub bytes: &'a [u8],
+}
+
+/// Where the reference raises instead of returning a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderReportError {
+    /// The reference's `header_report` raises this Python exception.
+    Raised {
+        /// The exception's type name: `ValueError`, `AttributeError`, or
+        /// `YAMLError` for any PyYAML error class.
+        python_type: String,
+        /// `str(exception)`, exactly when `message_exact`.
+        message: String,
+        /// False for PyYAML errors, whose text here is the engine reader's.
+        message_exact: bool,
+    },
+    /// An engine limit was reached; the reference has none.
+    Limit(Box<Diagnostic>),
+    /// The call failed (invalid argument, internal error).
+    Engine(EngineError),
+}
+
+impl From<EngineError> for HeaderReportError {
+    fn from(e: EngineError) -> Self {
+        HeaderReportError::Engine(e)
+    }
+}
+
+/// The container the reference reads a genome path as: the suffix of the
+/// name (after removing one `.gz` or `.bgz`), lower-cased, among the FASTA,
+/// GFA and GFF3 suffixes of `bioheaders.cli.FORMATS`. `None` is "unsupported
+/// file type".
+pub fn container_for_name(name: &str) -> Option<Container> {
+    fn suffix(name: &str) -> &str {
+        let base = name.rsplit(['/']).next().unwrap_or(name);
+        match base.rfind('.') {
+            Some(i) if i > 0 && i < base.len() - 1 => &base[i..],
+            _ => "",
+        }
+    }
+    let mut name = name.trim_end_matches('/');
+    let first = suffix(name).to_lowercase();
+    if first == ".gz" || first == ".bgz" {
+        name = &name[..name.len() - first.len()];
+    }
+    match suffix(name).to_lowercase().as_str() {
+        ".fa" | ".fasta" | ".fas" | ".fna" | ".faa" | ".ffn" | ".frn" | ".fsa" | ".mpfa" => {
+            Some(Container::Fasta)
+        }
+        ".gfa" => Some(Container::Gfa),
+        ".gff3" | ".gff" => Some(Container::Gff3),
+        _ => None,
+    }
+}
+
+fn is_limit(d: &Diagnostic) -> bool {
+    d.code.starts_with("LIMIT.")
+}
+
+/// `" ".join(str(error).split())`.
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `str(UnicodeDecodeError)` of CPython's strict UTF-8 decoder for the first
+/// invalid sequence in `bytes`.
+fn utf8_error_message(bytes: &[u8], error: std::str::Utf8Error) -> String {
+    let start = error.valid_up_to();
+    let first = bytes[start];
+    let (end, reason) = match error.error_len() {
+        None => (bytes.len(), "unexpected end of data"),
+        Some(_) => {
+            // CPython reports an invalid start byte alone, and an invalid
+            // continuation with the bytes up to (not including) the bad one.
+            let width = match first {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => 0,
+            };
+            if width == 0 {
+                (start + 1, "invalid start byte")
+            } else {
+                let mut i = start + 1;
+                let ok = |i: usize, b: u8| -> bool {
+                    let (lo, hi) = match (first, i - start) {
+                        (0xE0, 1) => (0xA0, 0xBF),
+                        (0xED, 1) => (0x80, 0x9F),
+                        (0xF0, 1) => (0x90, 0xBF),
+                        (0xF4, 1) => (0x80, 0x8F),
+                        _ => (0x80, 0xBF),
+                    };
+                    (lo..=hi).contains(&b)
+                };
+                while i < start + width && i < bytes.len() && ok(i, bytes[i]) {
+                    i += 1;
+                }
+                (i, "invalid continuation byte")
+            }
+        }
+    };
+    if end - start == 1 {
+        format!("'utf-8' codec can't decode byte 0x{first:02x} in position {start}: {reason}")
+    } else {
+        format!(
+            "'utf-8' codec can't decode bytes in position {start}-{}: {reason}",
+            end - 1
+        )
+    }
+}
+
+/// `header_text(line, prefix)`: the YAML text of one header line.
+fn header_text(line: &[u8], prefix: &[u8]) -> Result<String, String> {
+    let mut body = &line[prefix.len()..];
+    while let Some((last, rest)) = body.split_last() {
+        if *last == b'\n' || *last == b'\r' {
+            body = rest;
+        } else {
+            break;
+        }
+    }
+    let text = std::str::from_utf8(body).map_err(|e| utf8_error_message(body, e))?;
+    if text.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return Err("FHR header lines must not contain U+0085, U+2028, or U+2029".into());
+    }
+    Ok(text.to_owned())
+}
+
+/// Why a header could not be read (`_input_header_lines`).
+enum ReadFailure {
+    /// `ValueError` and its kind (`UnicodeDecodeError`, `ValueError`),
+    /// exact text.
+    Value(String),
+    /// A PyYAML error; the text is the engine reader's.
+    Yaml(String),
+    /// An engine limit.
+    Limit(Box<Diagnostic>),
+}
+
+/// `fhr()._input_header_lines(lines, prefix)`: the metadata record.
+fn read_header(
+    engine: &Engine,
+    lines: &[(Vec<u8>, u64)],
+    prefix: &[u8],
+) -> Result<Value, ReadFailure> {
+    let mut texts = Vec::with_capacity(lines.len());
+    for (line, _) in lines {
+        texts.push(header_text(line, prefix).map_err(ReadFailure::Value)?);
+    }
+    let loaded = match yaml::load(&texts.join("\n"), engine.yaml_limits()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            let diagnostic = Diagnostic::new(e.code, e.message.clone());
+            if is_limit(&diagnostic) {
+                // Includes the depth limit: the reference reads until Python's
+                // recursion limit, then says "metadata is nested too deeply".
+                return Err(ReadFailure::Limit(Box::new(diagnostic)));
+            }
+            if e.code == Code::InputNotObject {
+                return Err(ReadFailure::Value(e.message));
+            }
+            return Err(ReadFailure::Yaml(e.message));
+        }
+    };
+    let Some(record @ Value::Object(_)) = loaded.value else {
+        return Err(ReadFailure::Value(
+            "FHR metadata must be an object with string keys".into(),
+        ));
+    };
+    if let Some((path, _)) = loaded.non_finite {
+        let kind = engine.record_header_type(&record);
+        return Err(ReadFailure::Value(format!(
+            "{kind}: {path} is not a finite number (FORMAT.md R13)"
+        )));
+    }
+    Ok(record)
+}
+
+/// `SequenceScan.checksum()`: the recomputed checksum or the reference's
+/// `ValueError` text.
+fn scan_checksum(
+    engine: &Engine,
+    scan: &crate::checksum::Scan,
+    prefix: &[u8],
+    record: &Value,
+) -> Result<String, String> {
+    if scan.candidate_count() != 1 {
+        return Err("Expected exactly one scalar checksum header line".into());
+    }
+    let (line, _) = scan.checksum_line().expect("one candidate");
+    let stated = header_text(line, prefix)
+        .ok()
+        .and_then(|text| yaml::load(&text, engine.yaml_limits()).ok())
+        .and_then(|loaded| loaded.value)
+        .and_then(|value| match value {
+            Value::Object(items) if items.len() == 1 && items[0].0 == "checksum" => {
+                match &items[0].1 {
+                    Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+    let consistent = stated
+        .as_deref()
+        .is_some_and(|s| record.get("checksum").and_then(Value::as_str) == Some(s));
+    if !consistent {
+        return Err(
+            "The checksum header line must contain the complete checksum value as a single-line scalar".into(),
+        );
+    }
+    if !crate::checksum::checksum_line_is_strict(&line[prefix.len()..]) {
+        return Err(
+            "The checksum header line must hold only the checksum value: 44 canonical base64 characters, optionally \
+             quoted, with no comment, tag, tab or other text (FAIR-bioHeaders-Specification docs/FORMAT.md R4 and R5)"
+                .into(),
+        );
+    }
+    Ok(scan.computed().map(|(c, _)| c).unwrap_or_default())
+}
+
+/// Python `str()` of a metadata value.
+fn py_str(value: Option<&Value>) -> String {
+    match value {
+        None => "None".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => schema::py_value_repr(v),
+    }
+}
+
+/// Python `==` between metadata values (`1 == 1.0`, `True == 1`).
+fn py_eq(a: &Value, b: &Value) -> bool {
+    fn numeric(v: &Value) -> Option<f64> {
+        match v {
+            Value::Bool(b) => Some(f64::from(u8::from(*b))),
+            Value::Number(n) => Some(n.as_f64().0),
+            _ => None,
+        }
+    }
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => match (x.to_bigint(), y.to_bigint()) {
+            (Some(p), Some(q)) if x.is_integral() && y.is_integral() => p == q,
+            _ => x.as_f64().0 == y.as_f64().0,
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(k, v)| {
+                    y.iter()
+                        .find(|(k2, _)| k2 == k)
+                        .is_some_and(|(_, w)| py_eq(v, w))
+                })
+        }
+        _ => match (numeric(a), numeric(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+    }
+}
+
+/// Python truthiness of a metadata value.
+fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().0 != 0.0,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `_parent(genome)`: (computed checksum, header type, reason, metadata).
+struct Parent {
+    computed: Option<String>,
+    header_type: Option<String>,
+    reason: Option<String>,
+    metadata: Option<Value>,
+}
+
+fn raised(python_type: &str, message: impl Into<String>, exact: bool) -> HeaderReportError {
+    HeaderReportError::Raised {
+        python_type: python_type.into(),
+        message: message.into(),
+        message_exact: exact,
+    }
+}
+
+/// The reference's text for a decoding or framing failure of the file at
+/// `label` (`_GzipStream`: zlib's messages, with the path), and whether it is
+/// exactly the reference's.
+fn framing_message(message: &str, label: &str) -> (String, bool) {
+    let Some(reason) = message.strip_prefix("Invalid gzip input: ") else {
+        return (message.to_owned(), true);
+    };
+    let zlib = |text: &str| format!("Error -3 while decompressing data: {text}");
+    let (reason, exact) = match reason {
+        "truncated gzip member" | "non-gzip data after final member" => (reason.to_owned(), true),
+        "header crc mismatch" | "unknown compression method" | "unknown header flags set" => {
+            (zlib(reason), true)
+        }
+        "incorrect header check (not a gzip member)" => (zlib("incorrect header check"), true),
+        "CRC-32 mismatch" => (zlib("incorrect data check"), true),
+        "length (ISIZE) mismatch" => (zlib("incorrect length check"), true),
+        other => (other.to_owned(), false),
+    };
+    (format!("Invalid gzip input {label}: {reason}"), exact)
+}
+
+fn read_parent(engine: &Engine, genome: &GenomeInput<'_>) -> Result<Parent, HeaderReportError> {
+    let unsupported = Parent {
+        computed: None,
+        header_type: None,
+        reason: Some("unsupported file type".into()),
+        metadata: None,
+    };
+    let Some(container) = genome.container else {
+        return Ok(unsupported);
+    };
+    let Some(kind) = container.kind() else {
+        return Ok(unsupported);
+    };
+    let scan = match engine.scan_sequence(container, genome.bytes)? {
+        Ok(scan) => scan,
+        Err(d) if is_limit(&d) => return Err(HeaderReportError::Limit(Box::new(d))),
+        Err(d) => {
+            let (message, exact) = framing_message(&d.message, genome.label);
+            return Err(raised("ValueError", message, exact));
+        }
+    };
+    let prefix = kind.prefix();
+    let failed = |reason: String| Parent {
+        computed: None,
+        header_type: None,
+        reason: Some(reason),
+        metadata: None,
+    };
+    if scan.header.is_empty() {
+        return Ok(failed(format!(
+            "No {} FHR metadata header found",
+            String::from_utf8_lossy(prefix)
+        )));
+    }
+    let record = match read_header(engine, &scan.header, prefix) {
+        Ok(record) => record,
+        Err(ReadFailure::Value(message)) => return Ok(failed(message)),
+        // PyYAML's error class (ScannerError, ParserError, ConstructorError,
+        // ...) is not distinguished: every one is a YAMLError.
+        Err(ReadFailure::Yaml(message)) => return Err(raised("YAMLError", message, false)),
+        Err(ReadFailure::Limit(d)) => return Err(HeaderReportError::Limit(d)),
+    };
+    let computed = match scan_checksum(engine, &scan, prefix, &record) {
+        Ok(c) => c,
+        Err(message) => return Ok(failed(message)),
+    };
+    let schema = record.get("schema");
+    let header_type = match schema.and_then(Value::as_str) {
+        Some(s) if engine.selector().parse(s).is_some() => Some(engine.record_header_type(&record)),
+        Some(s) if s.ends_with("/fhr.json") => Some("FHR".to_owned()),
+        _ => None,
+    };
+    Ok(Parent {
+        computed: Some(computed),
+        header_type,
+        reason: None,
+        metadata: Some(record),
+    })
+}
+
+/// `_genome_match(metadata, genome)` (spec 007 D-03, D-08).
+fn genome_match(
+    engine: &Engine,
+    metadata: &Value,
+    genome: &GenomeInput<'_>,
+) -> Result<(GenomeMatch, String), HeaderReportError> {
+    let parent = read_parent(engine, genome)?;
+    let label = genome.label;
+    let annotates: Vec<&Value> = match metadata.get("derivedFrom") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter(|item| {
+                matches!(item, Value::Object(_))
+                    && matches!(item.get("relationship"), Some(Value::String(r)) if r == "annotates")
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !annotates.is_empty() {
+        let Some(computed) = parent.computed.as_deref() else {
+            return Ok((
+                GenomeMatch::NotChecked,
+                format!("{label}: {}", parent.reason.unwrap_or_default()),
+            ));
+        };
+        let recorded = annotates
+            .iter()
+            .find_map(|item| item.get("checksum").filter(|c| !matches!(c, Value::Null)));
+        let Some(recorded) = recorded else {
+            return Ok((
+                GenomeMatch::NotChecked,
+                format!("{label}: no derivedFrom checksum recorded"),
+            ));
+        };
+        if matches!(recorded, Value::String(s) if s == computed) {
+            return Ok((
+                GenomeMatch::Matched,
+                format!("{label} has the recorded FHR checksum"),
+            ));
+        }
+        return Ok((
+            GenomeMatch::NotMatched,
+            format!("{label} has checksum {computed}"),
+        ));
+    }
+    let Some(reference @ Value::Object(_)) = metadata.get("genomeReference") else {
+        return Ok((
+            GenomeMatch::NotChecked,
+            format!("{label}: no genome reference recorded"),
+        ));
+    };
+    // genome_reference_result(reference, [parent])
+    if parent.computed.is_none() || parent.header_type.as_deref() != Some("FHR") {
+        return Ok((GenomeMatch::NotChecked, "no FHR genome supplied".into()));
+    }
+    let genome_metadata = parent
+        .metadata
+        .as_ref()
+        .expect("a computed parent has metadata");
+    let Some(Value::String(seqcol)) = genome_metadata.get("seqcol_id") else {
+        return Ok((
+            GenomeMatch::NotChecked,
+            format!("{label}: no seqcol_id recorded"),
+        ));
+    };
+    // (metadata.get("accessionID") or {}).get("name")
+    let accession = match genome_metadata.get("accessionID") {
+        Some(v) if !py_truthy(v) => None,
+        None => None,
+        Some(Value::Object(items)) => items.iter().find(|(k, _)| k == "name").map(|(_, v)| v),
+        Some(other) => {
+            let type_name = match other {
+                Value::String(_) => "str",
+                Value::Array(_) => "list",
+                Value::Bool(_) => "bool",
+                Value::Number(n) if n.kind() == crate::value::NumberKind::Int => "int",
+                Value::Number(_) => "float",
+                _ => "object",
+            };
+            return Err(raised(
+                "AttributeError",
+                format!("'{type_name}' object has no attribute 'get'"),
+                true,
+            ));
+        }
+    };
+    let same_seqcol = reference
+        .get("seqcol_id")
+        .is_some_and(|v| py_eq(&Value::String(seqcol.clone()), v));
+    let same = same_seqcol
+        && match accession {
+            None | Some(Value::Null) => true,
+            Some(a) => py_eq(a, reference.get("accession").unwrap_or(&Value::Null)),
+        };
+    if same {
+        return Ok((GenomeMatch::Matched, label.to_owned()));
+    }
+    Ok((
+        GenomeMatch::NotMatched,
+        format!("{label} records seqcol_id {seqcol}"),
+    ))
+}
+
+/// `_link_form(metadata)`.
+fn link_form(metadata: &Value) -> &'static str {
+    let checksum = matches!(metadata.get("derivedFrom"), Some(Value::Array(items)) if items.iter().any(|item| {
+        matches!(item, Value::Object(_))
+            && matches!(item.get("relationship"), Some(Value::String(r)) if r == "annotates")
+            && matches!(item.get("headerType"), Some(Value::String(h)) if h == "FHR")
+    }));
+    let reference = matches!(metadata.get("genomeReference"), Some(Value::Object(_)));
+    match (checksum, reference) {
+        (true, true) => "both",
+        (true, false) => "checksum",
+        (false, true) => "reference",
+        // Python formats None; a passing genome link always has a form.
+        (false, false) => "None",
+    }
+}
+
+impl Engine {
+    /// The FHGFF3 header report of the GFF3 bytes `target` (gzip/BGZF
+    /// decoded), as Tools-Python `bioheaders.gff3.header_report(path,
+    /// genome)` returns it for a file at `target_label` (the label appears in
+    /// a gzip failure, as the path does in the reference).
+    ///
+    /// `genome` is read only when the genome link passes, as in the
+    /// reference. Never panics across FFI: a contained panic is
+    /// [`EngineError::Internal`].
+    pub fn gff3_header_report(
+        &self,
+        target_label: &str,
+        target: &[u8],
+        genome: Option<GenomeInput<'_>>,
+    ) -> Result<HeaderReport, HeaderReportError> {
+        guard(|| self.gff3_header_report_inner(target_label, target, genome))
+    }
+
+    fn gff3_header_report_inner(
+        &self,
+        target_label: &str,
+        target: &[u8],
+        genome: Option<GenomeInput<'_>>,
+    ) -> Result<HeaderReport, HeaderReportError> {
+        let no_header = "no header";
+        let mut report = HeaderReport {
+            present: false,
+            header_type: None,
+            placement: Check::skipped(no_header),
+            yaml: Check::skipped(no_header),
+            checksum: Check::skipped(no_header),
+            schema: Check::skipped(no_header),
+            genome_link: Check::skipped(no_header),
+            genome_match: None,
+            genome_detail: String::new(),
+            warnings: Vec::new(),
+            inexact: Vec::new(),
+        };
+        let scan = match self.scan_sequence(Container::Gff3, target)? {
+            Ok(scan) => scan,
+            Err(d) if is_limit(&d) => return Err(HeaderReportError::Limit(Box::new(d))),
+            Err(d) => {
+                report.present = true;
+                let (message, exact) = framing_message(&d.message, target_label);
+                if !exact {
+                    report.inexact.push("placement");
+                }
+                report.placement = Check::fail(message);
+                let reason = "the header block is not well placed";
+                report.yaml = Check::skipped(reason);
+                report.checksum = Check::skipped(reason);
+                report.schema = Check::skipped(reason);
+                report.genome_link = Check::skipped(reason);
+                return Ok(report);
+            }
+        };
+        if scan.header.is_empty() {
+            return Ok(report);
+        }
+        report.present = true;
+        report.placement = Check::pass("");
+        let prefix = crate::framing::Kind::Gff3.prefix();
+        let record = match read_header(self, &scan.header, prefix) {
+            Ok(record) => record,
+            Err(failure) => {
+                let message = match failure {
+                    ReadFailure::Value(message) => message,
+                    ReadFailure::Yaml(message) => {
+                        report.inexact.push("yaml");
+                        message
+                    }
+                    ReadFailure::Limit(d) => return Err(HeaderReportError::Limit(d)),
+                };
+                report.yaml = Check::fail(collapse(&message));
+                let reason = "the header cannot be read";
+                report.checksum = Check::skipped(reason);
+                report.schema = Check::skipped(reason);
+                report.genome_link = Check::skipped(reason);
+                return Ok(report);
+            }
+        };
+        report.yaml = Check::pass("");
+        let header_type = self.record_header_type(&record);
+        report.header_type = Some(header_type.clone());
+        report.checksum = match scan_checksum(self, &scan, prefix, &record) {
+            Err(message) => Check::fail(message),
+            Ok(computed) => {
+                if record.get("checksum").and_then(Value::as_str) == Some(computed.as_str()) {
+                    Check::pass("")
+                } else {
+                    Check::fail(format!(
+                        "recorded {}, computed {computed}",
+                        py_str(record.get("checksum"))
+                    ))
+                }
+            }
+        };
+        let directive_warnings = |record: &Value| -> Vec<String> {
+            if header_type != "FHGFF3" {
+                return Vec::new();
+            }
+            crate::family::directive_warnings(record, &scan.directives)
+                .into_iter()
+                .map(|d| d.message)
+                .collect()
+        };
+        let file = match self.selector().select_record(&record) {
+            Choice::Selected { file, .. } => file,
+            Choice::Unsupported { message, .. } | Choice::OutsideProfile { message, .. } => {
+                report.schema = Check::fail(message);
+                report.genome_link = Check::skipped("the schema version is unsupported");
+                report.warnings = directive_warnings(&record);
+                return Ok(report);
+            }
+        };
+        let mut errors = self
+            .schemas()
+            .python_errors(&file, &record)
+            .ok_or_else(|| EngineError::Internal {
+                message: format!("no bundled schema {file}"),
+            })?;
+        let document = self.schemas().document(&file).expect("compiled above");
+        let checksum_error = schema::python_check_checksums(&record, document);
+        if let Some(path) = &checksum_error {
+            errors.push(schema::PyError {
+                path: path.clone(),
+                message: "R4: checksum must be canonical base64 SHA-512/256".into(),
+                link: false,
+                exact: true,
+            });
+        }
+        let (links, other): (Vec<_>, Vec<_>) = errors.into_iter().partition(|e| e.link);
+        if other.iter().take(5).any(|e| !e.exact) {
+            report.inexact.push("schema");
+        }
+        report.schema = if other.is_empty() {
+            Check::pass(format!("valid against the bundled {header_type} schema"))
+        } else {
+            Check::fail(
+                other
+                    .iter()
+                    .take(5)
+                    .map(|e| format!("{}: {}", schema::json_path(&e.path), e.message))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        };
+        report.genome_link = if header_type != "FHGFF3" {
+            Check::skipped(&format!("the header is {header_type}, not FHGFF3"))
+        } else if checksum_error.is_some() {
+            Check::skipped("a standard checksum is not canonical (R4)")
+        } else if !links.is_empty() {
+            Check::fail(
+                links
+                    .iter()
+                    .map(|e| e.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        } else {
+            Check::pass(format!("genome link by {}", link_form(&record)))
+        };
+        report.warnings = directive_warnings(&record);
+        if let Some(genome) = genome {
+            if report.genome_link.ok == Some(true) {
+                let (status, detail) = genome_match(self, &record, &genome)?;
+                report.genome_match = Some(status);
+                report.genome_detail = detail;
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_names_follow_the_reference() {
+        assert_eq!(container_for_name("genome.fa"), Some(Container::Fasta));
+        assert_eq!(
+            container_for_name("a/b/genome.FASTA.gz"),
+            Some(Container::Fasta)
+        );
+        assert_eq!(container_for_name("genome.fa.bgz"), Some(Container::Fasta));
+        assert_eq!(container_for_name("x.gff"), Some(Container::Gff3));
+        assert_eq!(container_for_name("x.gfa"), Some(Container::Gfa));
+        assert_eq!(container_for_name("genome.txt"), None);
+        assert_eq!(container_for_name("genome.json"), None);
+        assert_eq!(container_for_name(".fa"), None);
+        assert_eq!(container_for_name("genome.gz"), None);
+        assert_eq!(container_for_name("genome.fa.gz.gz"), None);
+    }
+
+    #[test]
+    fn utf8_messages_are_cpythons() {
+        let msg = |b: &[u8]| utf8_error_message(b, std::str::from_utf8(b).unwrap_err());
+        assert_eq!(
+            msg(b"caf\xff"),
+            "'utf-8' codec can't decode byte 0xff in position 3: invalid start byte"
+        );
+        assert_eq!(
+            msg(b"caf\xc3x"),
+            "'utf-8' codec can't decode byte 0xc3 in position 3: invalid continuation byte"
+        );
+        assert_eq!(
+            msg(b"caf\xe2\x82"),
+            "'utf-8' codec can't decode bytes in position 3-4: unexpected end of data"
+        );
+        assert_eq!(
+            msg(b"\xed\xa0\x80"),
+            "'utf-8' codec can't decode byte 0xed in position 0: invalid continuation byte"
+        );
+        assert_eq!(
+            msg(b"\xe2\x82x"),
+            "'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte"
+        );
+    }
+}

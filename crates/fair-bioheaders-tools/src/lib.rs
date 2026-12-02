@@ -34,6 +34,7 @@ pub mod export;
 pub mod family;
 pub mod framing;
 pub mod gzip;
+pub mod header_report;
 mod html_entities;
 pub mod json;
 pub mod jsonld;
@@ -56,6 +57,7 @@ pub use engine::{
     LimitKind, Operation, Progress, Verifier,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
+pub use header_report::{Check, GenomeInput, GenomeMatch, HeaderReport, HeaderReportError};
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{
     Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
