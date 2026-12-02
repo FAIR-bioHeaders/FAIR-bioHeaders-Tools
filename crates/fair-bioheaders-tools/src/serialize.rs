@@ -207,6 +207,33 @@ enum PyNumber {
     Float(f64),
 }
 
+/// Number text shared by the emitters and export loss accounting.
+#[derive(Clone, Copy)]
+pub(crate) enum NumberFormat {
+    Json,
+    Yaml,
+}
+
+pub(crate) fn number_text(
+    number: &crate::value::Number,
+    format: NumberFormat,
+) -> Result<String, SerializeError> {
+    match python_number(number, "")? {
+        PyNumber::Int(text) => Ok(text),
+        PyNumber::Float(value) => {
+            let mut text = py_float_repr(value);
+            if matches!(format, NumberFormat::Yaml) {
+                // PyYAML SafeRepresenter.represent_float.
+                text = text.to_lowercase();
+                if !text.contains('.') && text.contains('e') {
+                    text = text.replacen('e', ".0e", 1);
+                }
+            }
+            Ok(text)
+        }
+    }
+}
+
 fn child(path: &str, key: &str) -> String {
     if path.is_empty() {
         key.to_owned()
@@ -704,17 +731,7 @@ impl Emitter {
             Value::Bool(true) => "true".to_owned(),
             Value::Bool(false) => "false".to_owned(),
             Value::String(s) => return self.string_scalar(s),
-            Value::Number(n) => match python_number(n, "").expect("numbers checked first") {
-                PyNumber::Int(text) => text,
-                PyNumber::Float(f) => {
-                    // SafeRepresenter.represent_float.
-                    let mut text = py_float_repr(f).to_lowercase();
-                    if !text.contains('.') && text.contains('e') {
-                        text = text.replacen('e', ".0e", 1);
-                    }
-                    text
-                }
-            },
+            Value::Number(n) => number_text(n, NumberFormat::Yaml).expect("numbers checked first"),
             Value::Array(_) | Value::Object(_) => unreachable!("collections are nodes"),
         };
         Scalar {
@@ -1018,10 +1035,9 @@ fn json_value(out: &mut String, value: &Value, level: usize) {
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
         Value::String(s) => json_string(out, s),
-        Value::Number(n) => match python_number(n, "").expect("numbers checked first") {
-            PyNumber::Int(text) => out.push_str(&text),
-            PyNumber::Float(f) => out.push_str(&py_float_repr(f)),
-        },
+        Value::Number(n) => {
+            out.push_str(&number_text(n, NumberFormat::Json).expect("numbers checked first"))
+        }
         Value::Array(items) if items.is_empty() => out.push_str("[]"),
         Value::Object(items) if items.is_empty() => out.push_str("{}"),
         Value::Array(items) => {
