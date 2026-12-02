@@ -14,6 +14,10 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT"
 
 REV="$(git rev-parse HEAD)"
+# The provenance file states the engine version; take it from the workspace
+# so it cannot go stale at a release (it said 0.2.0 after core-v0.3.0).
+ENGINE_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
+[ -n "$ENGINE_VERSION" ] || { echo "no workspace version in Cargo.toml" >&2; exit 1; }
 TAG_CANDIDATE="fh-core-alpine:candidate-$REV"
 TAG_ACCEPT="fh-core-alpine:acceptance-$REV"
 PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
@@ -26,11 +30,11 @@ git archive "$REV" Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates \
 
 echo "== build candidate =="
 docker buildx build --load -f "$CTX/crates/fair-bioheaders-tools-capi/container/Dockerfile" \
-  --build-arg CORE_REVISION="$REV" --target candidate -t "$TAG_CANDIDATE" "$CTX"
+  --build-arg CORE_REVISION="$REV" --build-arg ENGINE_VERSION="$ENGINE_VERSION" --target candidate -t "$TAG_CANDIDATE" "$CTX"
 
 echo "== build acceptance overlay (candidate bytes unchanged; RUN executes the harness at build) =="
 docker buildx build --load -f "$CTX/crates/fair-bioheaders-tools-capi/container/Dockerfile" \
-  --build-arg CORE_REVISION="$REV" --target acceptance -t "$TAG_ACCEPT" "$CTX"
+  --build-arg CORE_REVISION="$REV" --build-arg ENGINE_VERSION="$ENGINE_VERSION" --target acceptance -t "$TAG_ACCEPT" "$CTX"
 
 echo "== execute acceptance against the INSTALLED artifacts (fresh container) =="
 docker run --rm --entrypoint /usr/local/libexec/fh-acceptance/acceptance "$TAG_ACCEPT"
