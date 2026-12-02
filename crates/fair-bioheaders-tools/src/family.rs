@@ -265,10 +265,16 @@ pub fn directive_warnings(record: &Value, directives: &[(String, String)]) -> Ve
     let reference = record
         .get("genomeReference")
         .filter(|v| matches!(v, Value::Object(_)));
+    // Python compares any non-None value: a non-string never equals the
+    // directive's text and is shown as Python's str() shows it.
+    let shown = |v: &Value| match v {
+        Value::String(s) => (s.clone(), true),
+        other => (crate::schema::py_value_repr(other), false),
+    };
     let mut accession = reference
         .and_then(|r| r.get("accession"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        .filter(|v| !matches!(v, Value::Null))
+        .map(shown);
     if accession.is_none() {
         if let Some(Value::Array(items)) = record.get("derivedFrom") {
             let annotates: Vec<&Value> = items
@@ -294,28 +300,30 @@ pub fn directive_warnings(record: &Value, directives: &[(String, String)]) -> Ve
                     .and_then(|a| a.get("name"))
                     .and_then(Value::as_str)
                 {
-                    accession = Some(name.to_owned());
+                    accession = Some((name.to_owned(), true));
                     break;
                 }
             }
         }
     }
-    if let (Some(accession), Some(native)) = (accession, get("#!genome-build-accession")) {
+    if let (Some((accession, is_text)), Some(native)) = (accession, get("#!genome-build-accession"))
+    {
         let stripped = strip_accession_prefix(native);
-        if stripped != accession {
+        if !is_text || stripped != accession {
             messages.push(format!(
                 "genome accession {accession} differs from #!genome-build-accession {native}"
             ));
         }
     }
-    if let Some(name) = reference
+    if let Some((name, is_text)) = reference
         .and_then(|r| r.get("assemblyName"))
-        .and_then(Value::as_str)
+        .filter(|v| !matches!(v, Value::Null))
+        .map(shown)
     {
         for directive in ["##genome-build", "#!genome-build"] {
             if let Some(value) = get(directive) {
                 let build = value.split_whitespace().last().unwrap_or("");
-                if build != name {
+                if !is_text || build != name {
                     messages.push(format!(
                         "assemblyName {name} differs from {directive} {value}"
                     ));
@@ -384,5 +392,38 @@ mod tests {
             Some("9606")
         );
         assert_eq!(taxon_id(Some("Homo sapiens")), None);
+    }
+
+    #[test]
+    fn non_string_reference_values_are_compared_as_python_does() {
+        let record = crate::json::load(
+            r#"{"genomeReference": {"accession": 40, "assemblyName": false}}"#,
+            crate::yaml::YamlLimits {
+                nodes: 100,
+                depth: 16,
+                scalar_bytes: 1000,
+            },
+        )
+        .unwrap()
+        .value
+        .unwrap();
+        let directives = vec![
+            (
+                "#!genome-build-accession".to_owned(),
+                "NCBI_Assembly:40".to_owned(),
+            ),
+            ("##genome-build".to_owned(), "NCBI False".to_owned()),
+        ];
+        let messages: Vec<String> = directive_warnings(&record, &directives)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "genome accession 40 differs from #!genome-build-accession NCBI_Assembly:40",
+                "assemblyName False differs from ##genome-build NCBI False",
+            ]
+        );
     }
 }

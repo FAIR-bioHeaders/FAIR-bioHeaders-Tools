@@ -373,8 +373,61 @@ impl Builder {
 }
 
 /// Load one YAML document under the portability rules.
+/// PyYAML's `Reader.NON_PRINTABLE` test: the characters it refuses
+/// anywhere in a stream, before scanning.
+pub fn pyyaml_printable(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{7e}' | '\u{85}' | '\u{a0}'..='\u{d7ff}'
+        | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+/// The first character PyYAML's reader refuses, with its character index
+/// (`ReaderError`: "unacceptable character #x...: special characters are not
+/// allowed", at "position" index).
+pub fn pyyaml_unprintable(text: &str) -> Option<(usize, char)> {
+    text.chars()
+        .enumerate()
+        .find(|(_, c)| !pyyaml_printable(*c))
+}
+
+/// Whether the first token PyYAML scans is a document end (`...` at column
+/// 0 followed by white space, a line break or the end), after blank and
+/// comment lines: PyYAML then parses an implicit document and fails with
+/// "expected the node content, but found '<document end>'".
+fn starts_with_document_end(text: &str) -> Option<u64> {
+    for (number, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let end = line
+            .strip_prefix("...")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']));
+        return end.then_some(number as u64 + 1);
+    }
+    None
+}
+
 pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     let _ = Builder::json_pointer_child;
+    // PyYAML's reader refuses these before it scans anything.
+    if let Some((_, c)) = pyyaml_unprintable(text) {
+        return Err(fail(
+            Code::YamlSyntax,
+            format!(
+                "unacceptable character #x{:04x}: special characters are not allowed",
+                u32::from(c)
+            ),
+            None,
+        ));
+    }
+    if let Some(line) = starts_with_document_end(text) {
+        return Err(fail(
+            Code::YamlSyntax,
+            "expected the node content, but found '<document end>'",
+            Some(line),
+        ));
+    }
     let mut builder = Builder {
         stack: Vec::new(),
         starts: Vec::new(),
@@ -541,6 +594,19 @@ fn step(
                 ));
             }
             let scalar = resolve(value, style, line)?;
+            if builder.expecting_key()
+                && value.is_empty()
+                && style == ScalarStyle::Plain
+                && scan.empty_block_key(span.start.index())
+            {
+                // `: a` at the start of a line: PyYAML's block parser has no
+                // implicit empty key.
+                return Err(fail(
+                    Code::YamlSyntax,
+                    "expected <block end>, but found ':'",
+                    line,
+                ));
+            }
             if builder.expecting_key() {
                 if let Some(Frame::Map {
                     keys,
@@ -763,6 +829,25 @@ struct PyScan<'a> {
 }
 
 impl<'a> PyScan<'a> {
+    /// Whether the empty key at char index `at` is a `:` that only spaces
+    /// precede on its line (a block-context empty key).
+    fn empty_block_key(&mut self, at: usize) -> bool {
+        let text = self.text;
+        let chars = self.chars.get_or_insert_with(|| text.chars().collect());
+        if chars.get(at) != Some(&':') {
+            return false;
+        }
+        let mut i = at;
+        while i > 0 {
+            match chars[i - 1] {
+                ' ' => i -= 1,
+                '\n' | '\r' => return true,
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn new(text: &'a str) -> PyScan<'a> {
         PyScan {
             text,
@@ -1441,5 +1526,46 @@ mod tests {
         }
         assert!(matches!(value_of("x: .5\n"), Value::Number(_)));
         assert_eq!(err("x: .5_\n"), Code::R12NonPortable);
+    }
+
+    #[test]
+    fn pyyaml_reader_refusals() {
+        for c in [
+            '\u{1}', '\u{b}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9f}', '\u{fffe}', '\u{ffff}',
+        ] {
+            let e = load(&format!("a: x{c}"), LIMITS).unwrap_err();
+            assert_eq!(
+                e.message,
+                format!(
+                    "unacceptable character #x{:04x}: special characters are not allowed",
+                    u32::from(c)
+                )
+            );
+        }
+        for ok in ["a: \u{85}x", "a: \u{a0}", "a: \u{feff}"] {
+            assert!(pyyaml_unprintable(ok).is_none(), "{ok:?}");
+        }
+        for text in [
+            "...\na: b",
+            "... \na: b",
+            "... #c\na: b",
+            "# c\n\n...\na: b",
+        ] {
+            let e = load(text, LIMITS).unwrap_err();
+            assert_eq!(
+                e.message, "expected the node content, but found '<document end>'",
+                "{text:?}"
+            );
+        }
+        assert!(load("a: b\n...\n", LIMITS).is_ok());
+        assert!(load("....: b", LIMITS).is_ok());
+        for text in [": a", "a: 1\n: b"] {
+            let e = load(text, LIMITS).unwrap_err();
+            assert_eq!(e.message, "expected <block end>, but found ':'", "{text:?}");
+        }
+        assert_eq!(
+            load("~: a", LIMITS).unwrap_err().message,
+            "FHR metadata must be an object with string keys"
+        );
     }
 }

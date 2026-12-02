@@ -23,6 +23,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The piece size in-memory inputs are fed in: framing then never holds a
+/// whole multi-gigabyte input as one line buffer.
+const FEED_CHUNK: usize = 64 << 10;
+
 /// The C ABI version this engine implements.
 pub const ABI_VERSION: (u32, u32) = (0, 3);
 
@@ -518,7 +522,9 @@ impl Engine {
             });
         }
         let mut stream = self.stream(Operation::Verify, container);
-        stream.feed_all(input)?;
+        for chunk in input.chunks(FEED_CHUNK) {
+            stream.feed_all(chunk)?;
+        }
         stream.finish_scan()
     }
 
@@ -578,7 +584,11 @@ impl Engine {
         input: &[u8],
     ) -> Result<Report, EngineError> {
         let mut stream = self.stream(op, container);
-        stream.feed_all(input)?;
+        for chunk in input.chunks(FEED_CHUNK) {
+            if stream.feed(chunk)? == Progress::Complete && op == Operation::Validate {
+                break;
+            }
+        }
         stream.finish()
     }
 
