@@ -14,10 +14,6 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT"
 
 REV="$(git rev-parse HEAD)"
-# The provenance file states the engine version; take it from the workspace
-# so it cannot go stale at a release (it said 0.2.0 after core-v0.3.0).
-ENGINE_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
-[ -n "$ENGINE_VERSION" ] || { echo "no workspace version in Cargo.toml" >&2; exit 1; }
 TAG_CANDIDATE="fh-core-alpine:candidate-$REV"
 TAG_ACCEPT="fh-core-alpine:acceptance-$REV"
 PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
@@ -30,11 +26,11 @@ git archive "$REV" Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates \
 
 echo "== build candidate =="
 docker buildx build --load -f "$CTX/crates/fair-bioheaders-tools-capi/container/Dockerfile" \
-  --build-arg CORE_REVISION="$REV" --build-arg ENGINE_VERSION="$ENGINE_VERSION" --target candidate -t "$TAG_CANDIDATE" "$CTX"
+  --build-arg CORE_REVISION="$REV" --target candidate -t "$TAG_CANDIDATE" "$CTX"
 
 echo "== build acceptance overlay (candidate bytes unchanged; RUN executes the harness at build) =="
 docker buildx build --load -f "$CTX/crates/fair-bioheaders-tools-capi/container/Dockerfile" \
-  --build-arg CORE_REVISION="$REV" --build-arg ENGINE_VERSION="$ENGINE_VERSION" --target acceptance -t "$TAG_ACCEPT" "$CTX"
+  --build-arg CORE_REVISION="$REV" --target acceptance -t "$TAG_ACCEPT" "$CTX"
 
 echo "== execute acceptance against the INSTALLED artifacts (fresh container) =="
 docker run --rm --entrypoint /usr/local/libexec/fh-acceptance/acceptance "$TAG_ACCEPT"
@@ -54,33 +50,44 @@ docker run --rm --entrypoint sh "$TAG_ACCEPT" -c \
   'apk add --no-cache binutils >/dev/null 2>&1 && nm -g /usr/local/lib/libfhcore.a 2>/dev/null | grep -cE " T fh_"' | \
   awk '{print "exported fh_* symbols in the installed archive: "$1}'
 
-expect_artifact_rejection() {
+expect_rejection() {
   local name="$1"
-  shift
+  local expected_check="$2"
+  shift 2
   local output
   if output="$(docker run --rm "$@" "$TAG_ACCEPT" 2>&1)"; then
     echo "FAIL $name: acceptance unexpectedly succeeded" >&2
     exit 1
   fi
-  if ! grep -Fq 'FAIL installed-artifact-identity' <<<"$output"; then
+  if ! grep -Fq "FAIL $expected_check" <<<"$output"; then
     echo "FAIL $name: acceptance failed for an unexpected reason" >&2
     printf '%s\n' "$output" >&2
     exit 1
   fi
-  echo "PASS $name: installed-artifact-identity rejected the artifact"
+  echo "PASS $name: $expected_check rejected the input"
 }
 
 echo "--- installed-artifact identity negative controls ---"
 CORRUPT_ARTIFACT="$(mktemp /tmp/fh-core-corrupt.XXXXXX)"
 trap 'rm -rf "$CTX"; rm -f "$CORRUPT_ARTIFACT"' EXIT
-expect_artifact_rejection "missing archive" \
+expect_rejection "missing archive" "installed-artifact-identity" \
   --mount type=tmpfs,destination=/usr/local/lib
-expect_artifact_rejection "missing header" \
+expect_rejection "missing header" "installed-artifact-identity" \
   --mount type=tmpfs,destination=/usr/local/include
-expect_artifact_rejection "corrupted archive" \
+expect_rejection "corrupted archive" "installed-artifact-identity" \
   --mount "type=bind,source=$CORRUPT_ARTIFACT,target=/usr/local/lib/libfhcore.a,readonly"
-expect_artifact_rejection "corrupted header" \
+expect_rejection "corrupted header" "installed-artifact-identity" \
   --mount "type=bind,source=$CORRUPT_ARTIFACT,target=/usr/local/include/fhcore.h,readonly"
+
+echo "--- forged engine provenance must not pass ---"
+FORGED_PROVENANCE="$(mktemp /tmp/fh-core-provenance.XXXXXX)"
+trap 'rm -rf "$CTX"; rm -f "$CORRUPT_ARTIFACT" "$FORGED_PROVENANCE"' EXIT
+docker run --rm --entrypoint cat "$TAG_CANDIDATE" \
+  /usr/local/share/doc/libfhcore/PROVENANCE \
+  | sed 's/^engine_version=.*/engine_version=0.0.0-forged/' > "$FORGED_PROVENANCE"
+grep -Fxq 'engine_version=0.0.0-forged' "$FORGED_PROVENANCE"
+expect_rejection "forged engine version" "provenance-agrees" \
+  --mount "type=bind,source=$FORGED_PROVENANCE,target=/usr/local/share/doc/libfhcore/PROVENANCE,readonly"
 
 echo "--- no compilers/cargo/sources in the final image (must print nothing) ---"
 docker run --rm --entrypoint sh "$TAG_CANDIDATE" -c \
