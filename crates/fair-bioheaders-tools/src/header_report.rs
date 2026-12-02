@@ -21,6 +21,10 @@
 //!   neither an object nor empty), the call returns
 //!   [`HeaderReportError::Raised`] with the Python exception type.
 //!
+//! One deliberate divergence: a truthy non-iterable `derivedFrom` (`1`,
+//! `1.5`, `true`) makes the reference raise `TypeError`, but here gives a
+//! report (its schema check says `derivedFrom` is not an array).
+//!
 //! Inputs beyond the engine's limits (header bytes or lines, YAML nodes or
 //! depth, scalar bytes, in-memory bytes) are [`HeaderReportError::Limit`]:
 //! the reference has no such limits, so there is no report to match.
@@ -165,19 +169,23 @@ impl From<EngineError> for HeaderReportError {
 /// GFA and GFF3 suffixes of `bioheaders.cli.FORMATS`. `None` is "unsupported
 /// file type".
 pub fn container_for_name(name: &str) -> Option<Container> {
-    fn suffix(name: &str) -> &str {
-        let base = name.rsplit(['/']).next().unwrap_or(name);
+    // pathlib's last component: empty and `.` segments are dropped.
+    let base = name
+        .split('/')
+        .rfind(|part| !part.is_empty() && *part != ".")
+        .unwrap_or("");
+    fn suffix(base: &str) -> &str {
         match base.rfind('.') {
             Some(i) if i > 0 && i < base.len() - 1 => &base[i..],
             _ => "",
         }
     }
-    let mut name = name.trim_end_matches('/');
-    let first = suffix(name).to_lowercase();
+    let mut base = base;
+    let first = suffix(base).to_lowercase();
     if first == ".gz" || first == ".bgz" {
-        name = &name[..name.len() - first.len()];
+        base = &base[..base.len() - first.len()];
     }
-    match suffix(name).to_lowercase().as_str() {
+    match suffix(base).to_lowercase().as_str() {
         ".fa" | ".fasta" | ".fas" | ".fna" | ".faa" | ".ffn" | ".frn" | ".fsa" | ".mpfa" => {
             Some(Container::Fasta)
         }
@@ -189,6 +197,16 @@ pub fn container_for_name(name: &str) -> Option<Container> {
 
 fn is_limit(d: &Diagnostic) -> bool {
     d.code.starts_with("LIMIT.")
+}
+
+/// Whether gzip/BGZF `input` has a decoding fault anywhere.
+fn gzip_fault(input: &[u8]) -> bool {
+    if !input.starts_with(&crate::gzip::MAGIC) {
+        return false;
+    }
+    let mut decoder = crate::gzip::Decoder::new();
+    let mut sink = |_: &[u8]| -> Result<(), ()> { Ok(()) };
+    decoder.push(input, &mut sink).is_err() || decoder.finish().is_err()
 }
 
 /// `" ".join(str(error).split())`.
@@ -265,8 +283,9 @@ enum ReadFailure {
     /// `ValueError` and its kind (`UnicodeDecodeError`, `ValueError`),
     /// exact text.
     Value(String),
-    /// A PyYAML error; the text is the engine reader's.
-    Yaml(String),
+    /// A PyYAML error: `str(error)` when `exact`, else the engine reader's
+    /// text.
+    Yaml { message: String, exact: bool },
     /// An engine limit.
     Limit(Box<Diagnostic>),
 }
@@ -281,7 +300,18 @@ fn read_header(
     for (line, _) in lines {
         texts.push(header_text(line, prefix).map_err(ReadFailure::Value)?);
     }
-    let loaded = match yaml::load(&texts.join("\n"), engine.yaml_limits()) {
+    let text = texts.join("\n");
+    // PyYAML's reader refuses these before scanning, with this exact text.
+    if let Some((position, c)) = yaml::pyyaml_unprintable(&text) {
+        return Err(ReadFailure::Yaml {
+            message: format!(
+                "unacceptable character #x{:04x}: special characters are not allowed\n  in \"<unicode string>\", position {position}",
+                u32::from(c)
+            ),
+            exact: true,
+        });
+    }
+    let loaded = match yaml::load(&text, engine.yaml_limits()) {
         Ok(loaded) => loaded,
         Err(e) => {
             let diagnostic = Diagnostic::new(e.code, e.message.clone());
@@ -293,7 +323,10 @@ fn read_header(
             if e.code == Code::InputNotObject {
                 return Err(ReadFailure::Value(e.message));
             }
-            return Err(ReadFailure::Yaml(e.message));
+            return Err(ReadFailure::Yaml {
+                message: e.message,
+                exact: false,
+            });
         }
     };
     let Some(record @ Value::Object(_)) = loaded.value else {
@@ -484,7 +517,9 @@ fn read_parent(engine: &Engine, genome: &GenomeInput<'_>) -> Result<Parent, Head
         Err(ReadFailure::Value(message)) => return Ok(failed(message)),
         // PyYAML's error class (ScannerError, ParserError, ConstructorError,
         // ...) is not distinguished: every one is a YAMLError.
-        Err(ReadFailure::Yaml(message)) => return Err(raised("YAMLError", message, false)),
+        Err(ReadFailure::Yaml { message, exact }) => {
+            return Err(raised("YAMLError", message, exact));
+        }
         Err(ReadFailure::Limit(d)) => return Err(HeaderReportError::Limit(d)),
     };
     let computed = match scan_checksum(engine, &scan, prefix, &record) {
@@ -668,7 +703,14 @@ impl Engine {
             Err(d) if is_limit(&d) => return Err(HeaderReportError::Limit(Box::new(d))),
             Err(d) => {
                 report.present = true;
-                let (message, exact) = framing_message(&d.message, target_label);
+                let (message, mut exact) = framing_message(&d.message, target_label);
+                if exact && !d.message.starts_with("Invalid gzip input") && gzip_fault(target) {
+                    // The reference decompresses 64 KiB of compressed input
+                    // per call and loses that call's output on a gzip error,
+                    // so a later gzip fault can be reported before this
+                    // framing failure. The outcome is the same.
+                    exact = false;
+                }
                 if !exact {
                     report.inexact.push("placement");
                 }
@@ -692,8 +734,10 @@ impl Engine {
             Err(failure) => {
                 let message = match failure {
                     ReadFailure::Value(message) => message,
-                    ReadFailure::Yaml(message) => {
-                        report.inexact.push("yaml");
+                    ReadFailure::Yaml { message, exact } => {
+                        if !exact {
+                            report.inexact.push("yaml");
+                        }
                         message
                     }
                     ReadFailure::Limit(d) => return Err(HeaderReportError::Limit(d)),
@@ -818,6 +862,9 @@ mod tests {
         assert_eq!(container_for_name(".fa"), None);
         assert_eq!(container_for_name("genome.gz"), None);
         assert_eq!(container_for_name("genome.fa.gz.gz"), None);
+        assert_eq!(container_for_name("a.fa/."), Some(Container::Fasta));
+        assert_eq!(container_for_name("a/./b.gff3//"), Some(Container::Gff3));
+        assert_eq!(container_for_name(".."), None);
     }
 
     #[test]

@@ -13,7 +13,8 @@
 - [x] T004 `Schemas::python_errors`: Python order, `validation_message` and `_is_link_error`. `python_check_checksums` as the reference walks it.
 - [x] T005 `header_report.rs`: placement, YAML (CPython UTF-8 texts), checksum, selection and schema, genome link and form, directive warnings, `_parent`, `_genome_match` and the one-parent D-08 comparison, `container_for_name`, `inexact`, `Raised`, `Limit`.
 - [x] T006 gzip: zlib's text for a bad member start, with the code unchanged.
-- [x] T007 `tests/header_report_parity.rs`: field-by-field lane, pinned counts (entries 2170, inexact YAML 14, limits 1, reader divergences 3), tamper guard.
+- [x] T007 `tests/header_report_parity.rs`: field-by-field lane, pinned counts (entries 2371; inexact YAML 20 and placement 2; limit 1, by name; reader divergences 9; raise divergences 4; exact totals of reports, raises, genome matches, schema failures and warnings), tamper guard.
+- [x] T008a Review fixes (Claude Sonnet 5.5 via Adam): W0 reader refuses PyYAML's unprintable characters, a leading `...` and a block empty key; non-string directive values compared as Python does; gzip header judged with zlib's byte counts; two-fault gzip inexact; in-memory inputs fed in 64 KiB pieces; `container_for_name` normalises `.` segments; mutations for each; exact pins.
 - [ ] T008 CHANGELOG. Full workspace tests, clippy and fmt. PR, CI green, report.
 
 ## Phase 3: Proposal (before PR b)

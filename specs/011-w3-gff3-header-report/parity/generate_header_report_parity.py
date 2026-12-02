@@ -643,6 +643,89 @@ def mutations():
     text("not-gzip-magic-only", b"\x1f")
     text("binary", bytes(range(256)))
     text("nul-in-feature", stamp(good + b"chr1\t.\tgene\t1\t2\t.\t+\t.\tID=\x00\n"))
+    # Review of Tools#264: characters PyYAML's reader refuses, a leading
+    # document end, lone surrogates, unindented flow continuations, an empty
+    # block key, gzip edge cases and non-string directive comparisons.
+    for code in [0x01, 0x08, 0x0B, 0x0C, 0x0E, 0x1F, 0x7F, 0x80, 0x9F, 0xFFFE, 0xFFFF]:
+        line = "#~annotation: a" + chr(code) + "b\n"
+        with_header(
+            f"yaml-control-{code:04x}",
+            gheader[:annotation] + [line.encode()] + gheader[annotation + 1 :],
+            False,
+        )
+    with_header(
+        "yaml-control-in-comment",
+        [b"#~# note \x07\n"] + gheader,
+        False,
+    )
+    for name, first in [
+        ("yaml-document-end", b"#~...\n"),
+        ("yaml-document-end-space", b"#~... \n"),
+        ("yaml-document-end-comment", b"#~... #c\n"),
+        ("yaml-document-end-after-comment", b"#~# c\n#~...\n"),
+    ]:
+        with_header(name, [first] + gheader)
+    with_header(
+        "yaml-document-end-last",
+        gheader + [b"#~...\n"],
+    )
+    with_header(
+        "yaml-lone-surrogate",
+        gheader[:annotation]
+        + [b'#~annotation: "a\\ud800b"\n']
+        + gheader[annotation + 1 :],
+    )
+    with_header(
+        "yaml-flow-unindented",
+        gheader[:annotation]
+        + [b"#~annotation: [\n", b"#~a\n", b"#~]\n"]
+        + gheader[annotation + 1 :],
+    )
+    with_header("yaml-empty-key", [b"#~: a\n"] + gheader)
+    with_header(
+        "yaml-empty-key-later",
+        gheader[:annotation] + [b"#~: a\n"] + gheader[annotation:],
+    )
+    with_header(
+        "yaml-null-key", gheader[:annotation] + [b"#~~: a\n"] + gheader[annotation:]
+    )
+    packed = gzip.compress(good, mtime=0)
+    text("gzip-trailing-one-byte", packed + b"X")
+    text("gzip-trailing-two-bytes", packed + b"XY")
+    text("gzip-trailing-magic-byte", packed + b"\x1f")
+    text("gzip-padding-then-junk", packed + b"\0\0X")
+    text("gzip-three-bytes-bad-method", b"\x1f\x8b\x07")
+    text("gzip-four-bytes-bad-method", b"\x1f\x8b\x07\x00")
+    text("gzip-bad-flags", b"\x1f\x8b\x08\xe0" + packed[4:])
+    corrupt = bytearray(packed)
+    corrupt[10] = 0xFF  # invalid deflate block type
+    text("gzip-deflate-error", bytes(corrupt))
+    two_faults = bytearray(gzip.compress(b"\xef\xbb\xbf" + good, mtime=0))
+    two_faults[-8] ^= 0xFF  # a CRC fault after a BOM (a framing fault)
+    text("gzip-two-faults", bytes(two_faults))
+    for name, value in [("int", 1), ("float", 1.5), ("negative", -1), ("true", True)]:
+        edit(f"derivedfrom-{name}", lambda m, v=value: m.update(derivedFrom=v))
+    for name, value in [
+        ("int", 40),
+        ("false", False),
+        ("list", ["GCF_1"]),
+        ("object", {"a": 1}),
+        ("text", "GCF_000001405.40"),
+    ]:
+        directives(
+            f"accession-{name}",
+            [
+                b"#!genome-build-accession NCBI_Assembly:GCF_000001405.40\n",
+                b"##genome-build NCBI GRCh38\n",
+            ],
+            lambda m, v=value: m.update(
+                genomeReference={
+                    **reference,
+                    "accession": v,
+                    "assemblyName": json.loads(json.dumps(v)),
+                }
+            ),
+        )
     return out
 
 

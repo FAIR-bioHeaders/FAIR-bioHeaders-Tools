@@ -29,13 +29,14 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2170;
+const EXPECTED_ENTRIES: usize = 2371;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
-const EXPECTED_INEXACT_YAML: usize = 14;
-/// Deflate-data and gzip header-field failures, by count.
-const EXPECTED_INEXACT_PLACEMENT: usize = 0;
+const EXPECTED_INEXACT_YAML: usize = 20;
+/// Deflate-data failures, and a framing failure in gzip input that also has
+/// a gzip fault (the reference may report either first), by count.
+const EXPECTED_INEXACT_PLACEMENT: usize = 2;
 /// Schema errors of a kind the bundled contracts do not use, by count.
 const EXPECTED_INEXACT_SCHEMA: usize = 0;
 
@@ -44,13 +45,41 @@ const EXPECTED_INEXACT_SCHEMA: usize = 0;
 /// appear inside a document", YAML 1.2); PyYAML reads it as a character.
 /// Each of these entries is a report the reference reads and the engine
 /// does not (yaml fails); a change means the reader moved.
-const KNOWN_READER_DIVERGENCES: [&str; 1] = ["mutation/bom-in-header"];
-const EXPECTED_READER_DIVERGENCES: usize = 3;
+///
+/// Also refused by the engine and read by PyYAML: a lone-surrogate escape
+/// (`"\ud800"`; Rust strings cannot hold one) and a flow sequence whose
+/// continuation lines are not indented (PyYAML ignores indentation inside
+/// flow collections; the reader does not).
+const KNOWN_READER_DIVERGENCES: [&str; 3] = [
+    "mutation/bom-in-header",
+    "mutation/yaml-lone-surrogate",
+    "mutation/yaml-flow-unindented",
+];
+
+/// Where the reference raises and the engine reports, deliberately: a
+/// truthy non-iterable `derivedFrom` (1, 1.5, -1, true) makes the
+/// reference's `_link_form`/`cross_check` iterate it and raise `TypeError`
+/// (so gff3-validator crashes); the engine returns the report, whose schema
+/// check already says `derivedFrom` is not an array.
+const KNOWN_RAISE_DIVERGENCES: [&str; 4] = [
+    "mutation/derivedfrom-int",
+    "mutation/derivedfrom-float",
+    "mutation/derivedfrom-negative",
+    "mutation/derivedfrom-true",
+];
+const EXPECTED_READER_DIVERGENCES: usize = 9;
 
 /// Entries where the engine reaches one of its limits and the reference,
 /// which has none, returns a report. A change means a limit or an input
 /// moved: update the count.
 const EXPECTED_LIMITS: usize = 1;
+/// The limited entries, by target: a 200-deep flow sequence (engine depth
+/// limit 64; the reference's recursion limit is deeper).
+const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
+const EXPECTED_RAISE_DIVERGENCES: usize = 4;
+/// (reports equal field by field, raises equal, of which reports with a
+/// genome match, with a failing schema check, with directive warnings).
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2202, 155, 1542, 544, 186);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",
@@ -144,6 +173,8 @@ struct Tally {
     raised: usize,
     inexact: Vec<&'static str>,
     reader_divergences: usize,
+    raise_divergences: usize,
+    limit_targets: Vec<String>,
     limits: usize,
     genome_compared: usize,
     schema_failures: usize,
@@ -255,6 +286,15 @@ fn check_entry(
     };
     let target_label = manifest["reference"]["target_label"].as_str().unwrap();
     let result = engine.gff3_header_report(target_label, &target, genome);
+    if KNOWN_RAISE_DIVERGENCES.contains(&entry["target"].as_str().unwrap_or_default()) {
+        return match (&result, entry["raises"]["type"].as_str()) {
+            (Ok(r), Some("TypeError")) if r.schema.ok == Some(false) => {
+                tally.raise_divergences += 1;
+                Ok(())
+            }
+            _ => Err(format!("{label}: the recorded raise divergence changed")),
+        };
+    }
     if KNOWN_READER_DIVERGENCES.contains(&entry["target"].as_str().unwrap_or_default()) {
         match (&result, &entry["report"]["yaml"]["ok"]) {
             (Ok(r), Json::Bool(true)) if r.yaml.ok == Some(false) => {
@@ -267,6 +307,9 @@ fn check_entry(
     match (&entry["report"], &entry["raises"], result) {
         (_, _, Err(HeaderReportError::Limit(d))) => {
             tally.limits += 1;
+            tally
+                .limit_targets
+                .push(entry["target"].as_str().unwrap_or_default().to_owned());
             eprintln!("{label}: engine limit {} ({})", d.code, d.message);
             Ok(())
         }
@@ -362,7 +405,11 @@ fn header_report_matches_the_reference_field_by_field() {
         tally.limits
     );
     assert_eq!(
-        tally.reports + tally.raised + tally.limits + tally.reader_divergences,
+        tally.reports
+            + tally.raised
+            + tally.limits
+            + tally.reader_divergences
+            + tally.raise_divergences,
         entries.len()
     );
     let count = |field: &str| tally.inexact.iter().filter(|f| **f == field).count();
@@ -386,18 +433,26 @@ fn header_report_matches_the_reference_field_by_field() {
         "the known reader divergences changed: update the list and the count"
     );
     assert_eq!(tally.limits, EXPECTED_LIMITS, "update EXPECTED_LIMITS");
-    // The lane is not a no-op.
-    assert!(
-        tally.genome_compared >= 1000,
-        "too few genome comparisons: {}",
-        tally.genome_compared
+    assert_eq!(
+        tally.limit_targets, LIMIT_TARGETS,
+        "the limited entries changed"
     );
-    assert!(
-        tally.schema_failures >= 60,
-        "too few schema failures: {}",
-        tally.schema_failures
+    assert_eq!(
+        tally.raise_divergences, EXPECTED_RAISE_DIVERGENCES,
+        "the known raise divergences changed: update the list and the count"
     );
-    assert!(tally.raised >= 100, "too few raises: {}", tally.raised);
+    // Exact totals: an entry cannot silently move between outcomes.
+    assert_eq!(
+        (
+            tally.reports,
+            tally.raised,
+            tally.genome_compared,
+            tally.schema_failures,
+            tally.warnings
+        ),
+        EXPECTED_TOTALS,
+        "(reports, raised, genome matches, schema failures, with warnings) changed: update EXPECTED_TOTALS"
+    );
 }
 
 #[test]

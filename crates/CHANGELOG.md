@@ -32,13 +32,33 @@ are released together from `core-vX.Y.Z` tags; see
   Python `jsonschema` order and wording, then R4), the genome link, the
   directive warnings, and the HDR-009 genome match, including the one-genome
   `genomeReference` (D-08) comparison. Every field matches the reference
-  over a 2170-entry manifest generated from Tools-Python `3380f95`, the two
+  over a 2371-entry manifest generated from Tools-Python `3380f95`, the two
   pinned corpora and gff3-validator `dbd98ea`
   (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
   is the engine reader's, and the report lists such checks in `inexact`.
   Where the reference raises (an unreadable genome), the call returns
   `HeaderReportError::Raised` with the Python exception type. No ABI or
   PyO3 change.
+- **W0 reader, closer to PyYAML** (review of #264). It now refuses what PyYAML refuses:
+  - the characters PyYAML's reader refuses (U+0001–0008, 000B, 000C,
+    000E–001F, 007F, 0080–009F except 0085, U+FFFE/FFFF), with PyYAML's
+    "unacceptable character #x…: special characters are not allowed";
+  - a header whose first token is a document end (`...`);
+  - a block-context empty key (`: a`).
+
+  These change verify and validate outcomes for such headers only. No
+  conformance vector changes. Still pinned as divergences: U+FEFF inside a
+  value, lone-surrogate escapes, and unindented flow continuation lines,
+  which PyYAML reads and the reader refuses.
+- FHGFF3 directive warnings compare a non-string
+  `genomeReference.accession`/`assemblyName` as the reference does: never
+  equal, shown as Python's `str()`.
+- In-memory inputs (`verify_bytes` and the header report) are fed to the
+  framer in 64 KiB pieces. A 380 MB GFF3 report peaks at the input's size
+  plus well under a megabyte.
+- The gzip decoder judges a member header with zlib's byte counts: two bytes
+  for the magic, four for the method and flags. A shorter tail is a
+  truncated member.
 - The gzip decoder now says "incorrect header check (not a gzip member)",
   as zlib does, when the bytes after a member are neither NUL padding nor a
   new member. It used to say "non-gzip data after final member", which now
