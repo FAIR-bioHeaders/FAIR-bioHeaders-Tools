@@ -129,7 +129,7 @@ impl From<EngineError> for ExportError {
 /// advisory — anything with error severity fails the call instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
-    /// Stable code (`V6`, `R14`, ...).
+    /// Stable diagnostic code from the shared engine.
     pub code: String,
     /// The producing layer's message.
     pub message: String,
@@ -230,7 +230,9 @@ pub struct Embedded<'a> {
     pub losses: Vec<Loss>,
     /// Input/contract/engine identities, format `embedded-<container>`.
     pub provenance: ExportProvenance,
-    /// SHA-256 of the exact sequence bytes the checksum covers.
+    /// SHA-256 of the exact caller-supplied input, including any existing
+    /// header or compression framing, before combine strips/decompresses it.
+    /// This input identity is distinct from the emitted artifact's checksum.
     pub sequence_sha256: String,
 }
 
@@ -247,17 +249,6 @@ fn contract_digest(root: &serde_json::Value) -> String {
             .expect("JSON schema root serializes")
             .as_bytes(),
     )
-}
-
-fn selection_warnings(record: &Record) -> Vec<Warning> {
-    record
-        .warnings
-        .iter()
-        .map(|(code, message)| Warning {
-            code: (*code).to_owned(),
-            message: message.clone(),
-        })
-        .collect()
 }
 
 fn validation_warnings(diagnostics: Vec<Diagnostic>) -> Vec<Warning> {
@@ -371,10 +362,10 @@ impl Engine {
                 },
                 &mut losses,
             )?;
-            let mut warnings = selection_warnings(&record);
-            warnings.extend(validation_warnings(
-                self.validate_metadata_document(&record.value, record.schema)?,
-            ));
+            // The shared validator already returns selection warnings with
+            // canonical engine codes; Record retains the reader's own notes.
+            let warnings =
+                validation_warnings(self.validate_metadata_document(&record.value, record.schema)?);
             let provenance =
                 self.export_provenance(text.as_bytes(), &record, format.label().to_owned());
             Ok(Exported {
@@ -413,7 +404,7 @@ impl Engine {
                 )));
             }
             let record = microdata::read_article_record(text, family, contract, limits)?;
-            let mut warnings = selection_warnings(&record);
+            let mut warnings = Vec::new();
             // Check bounded emission and exact-number preservation first.
             // A missing checksum is allowed in metadata; combine supplies and
             // validates the real derived checksum before returning an artifact.
@@ -430,7 +421,11 @@ impl Engine {
                 self.validate_metadata_document(&record.value, record.schema)?,
             ));
             let combined = self.combine_value(&record.value, sequence, container)?;
-            warnings.extend(validation_warnings(combined.warnings.clone()));
+            for warning in validation_warnings(combined.warnings.clone()) {
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
             let provenance = self.export_provenance(
                 text.as_bytes(),
                 &record,

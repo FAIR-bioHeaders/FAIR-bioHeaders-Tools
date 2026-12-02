@@ -1047,3 +1047,101 @@ fn metadata_export_preserves_configured_engine_reader_limits() {
         );
     }
 }
+
+#[test]
+fn export_and_embed_report_shared_selection_warnings_once() {
+    let engine = Engine::new().unwrap();
+    let legacy_root: serde_json::Value =
+        serde_json::from_slice(fair_bioheaders_tools_bundles::schema("fhr-1.json").unwrap())
+            .unwrap();
+    let selected = Contract {
+        current: root(),
+        releases: HashMap::from([("v0.3.1", &legacy_root)]),
+    };
+    let mut record = full_record();
+    if let Value::Object(items) = &mut record {
+        items.iter_mut().find(|(key, _)| key == "schema").unwrap().1 = Value::String(ITEM.into());
+        items
+            .iter_mut()
+            .find(|(key, _)| key == "schemaVersion")
+            .unwrap()
+            .1 = Value::Number(fair_bioheaders_tools::Number::parse_int("1").unwrap());
+    }
+    let table = table_of(&record);
+    for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+        let out = engine
+            .microdata_export(&table, Family::Fhr, &selected, format, &Limits::default())
+            .unwrap();
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter(|w| w.code.starts_with("V6"))
+                .count(),
+            1,
+            "{:?}",
+            out.warnings
+        );
+    }
+    let out = engine
+        .microdata_embed(
+            &table,
+            Family::Fhr,
+            &selected,
+            b">x\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| w.code.starts_with("V6"))
+            .count(),
+        1,
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn embedded_sequence_provenance_hashes_physical_input_before_transformations() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let engine = Engine::new().unwrap();
+    let payload = b">x\nACGT\n";
+    let headed = engine
+        .combine_value(&full_record(), payload, Container::Fasta)
+        .unwrap()
+        .output;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&headed).unwrap();
+    let compressed = encoder.finish().unwrap();
+    for supplied in [headed, compressed] {
+        let out = engine
+            .microdata_embed(
+                &table_of(&full_record()),
+                Family::Fhr,
+                &contract(),
+                &supplied,
+                Container::Fasta,
+                &Limits::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            out.sequence_sha256,
+            format!("{:x}", Sha256::digest(&supplied))
+        );
+        assert_ne!(
+            out.sequence_sha256,
+            format!("{:x}", Sha256::digest(payload))
+        );
+        let report = engine
+            .verify_bytes(
+                fair_bioheaders_tools::Operation::Verify,
+                Container::Fasta,
+                &out.combined.output,
+            )
+            .unwrap();
+        assert_eq!(report.outcome, fair_bioheaders_tools::Outcome::Valid);
+    }
+}
