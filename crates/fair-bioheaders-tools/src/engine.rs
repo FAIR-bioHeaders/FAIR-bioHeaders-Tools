@@ -430,8 +430,12 @@ impl Engine {
         guard(|| {
             // Reuse emitter depth/finiteness bounds before recursive schema
             // evaluation, but do not reparse or substitute the emitted values.
-            crate::serialize::yaml(record)
+            let text = crate::serialize::yaml(record)
                 .map_err(|e| crate::combine::serialize_error(self, record, e))?;
+            // Preserve configured metadata-size, depth, node and scalar
+            // limits through the shared reader. Discard its parsed values:
+            // schema evaluation below must use the exact original record.
+            self.read_metadata(Container::MetadataYaml, text.as_bytes())?;
             if !matches!(record, Value::Object(_)) {
                 return Err(crate::combine::CombineError::Rejected(Box::new(
                     Diagnostic::new(

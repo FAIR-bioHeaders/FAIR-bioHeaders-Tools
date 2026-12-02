@@ -1003,3 +1003,47 @@ fn export_rejects_a_caller_schema_that_differs_from_the_bundled_validator() {
         "wrong embed error layer: {error}"
     );
 }
+
+#[test]
+fn metadata_export_preserves_configured_engine_reader_limits() {
+    use fair_bioheaders_tools::{CombineError, EngineBuilder, LimitKind};
+    for (kind, bound) in [
+        (LimitKind::YamlDepth, 1),
+        (LimitKind::YamlNodes, 1),
+        (LimitKind::ScalarBytes, 8),
+        (LimitKind::MetadataBytes, 8),
+    ] {
+        let engine = EngineBuilder::new().limit(kind, bound).build().unwrap();
+        let table = example_table();
+        let record =
+            read_article_record(&table, Family::Fhr, &contract(), &Limits::default()).unwrap();
+        assert!(
+            engine.validate_value(&record.value).is_err(),
+            "fixture must exceed {kind:?}"
+        );
+        for format in [ExportFormat::MetadataYaml, ExportFormat::MetadataJson] {
+            let error = engine
+                .microdata_export(&table, Family::Fhr, &contract(), format, &Limits::default())
+                .expect_err("export must preserve configured engine limits");
+            match error {
+                ExportError::Metadata(CombineError::Rejected(d)) => {
+                    assert!(d.code.starts_with("LIMIT."), "{kind:?}: {d:?}")
+                }
+                other => panic!("{kind:?}: expected limit diagnostic, got {other}"),
+            }
+        }
+        let error = engine
+            .microdata_embed(
+                &table,
+                Family::Fhr,
+                &contract(),
+                b">x\nACGT\n",
+                Container::Fasta,
+                &Limits::default(),
+            )
+            .expect_err("embed must preserve the same engine limits");
+        assert!(
+            matches!(error, ExportError::Metadata(CombineError::Rejected(d)) if d.code.starts_with("LIMIT."))
+        );
+    }
+}
