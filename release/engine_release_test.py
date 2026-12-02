@@ -79,6 +79,8 @@ def make_sdist(path, licences=er.LICENSE_FILES, notices=FILLED_NOTICES):
 UNFILLED_NOTICES = FILLED_NOTICES + "  - license: X\n    text: NOT FOUND\n"
 #: The licence files of a release cut before Tools#237 (core-v0.1.0).
 LEGACY = dict(licences=("LICENSE", er.NOTICES), notices=UNFILLED_NOTICES)
+#: The licence files of a release cut before engine 0.3.0 (core-v0.2.0).
+BEFORE_CPYTHON = dict(licences=("LICENSE", er.NOTICES, er.SUPPLEMENT))
 
 
 def make_dist(directory, version="0.1.0", **licences):
@@ -319,6 +321,27 @@ def test_recovery_keeps_the_complete_rule_for_releases_with_the_supplement(tmp_p
     assert "win_amd64.whl: THIRD-PARTY-LICENSES.yaml has NOT FOUND" in str(error.value)
 
 
+def test_recovery_accepts_a_release_cut_before_the_cpython_licence(tmp_path):
+    """core-v0.2.0 carries the supplement but not the CPython licence."""
+    dist = make_dist(tmp_path / "dist", **BEFORE_CPYTHON)
+    assert len(er.check_dist(dist, "0.1.0", recovery=True)) == 8
+    with pytest.raises(
+        er.CheckError, match=f"no .dist-info/licenses/{er.CPYTHON_LICENSE}"
+    ):
+        er.check_dist(dist, "0.1.0")
+
+
+def test_recovery_requires_the_cpython_licence_everywhere_once_carried(tmp_path):
+    dist = make_dist(tmp_path / "dist")
+    make_wheel(dist / WIN, **BEFORE_CPYTHON)
+    with pytest.raises(
+        er.CheckError,
+        match=f"win_amd64.whl: no .dist-info/licenses/{er.CPYTHON_LICENSE}",
+    ) as error:
+        er.check_dist(dist, "0.1.0", recovery=True)
+    assert str(error.value).count(er.CPYTHON_LICENSE) == 1
+
+
 def test_only_recovery_relaxes_the_licence_rule():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     lines = [line for line in workflow.splitlines() if "check-dist" in line]
@@ -542,9 +565,23 @@ def test_engine_licence_is_the_repository_licence():
     assert (crate / "THIRD-PARTY-LICENSES.yaml").is_file()
     pyproject = (crate / "pyproject.toml").read_text(encoding="utf-8")
     assert (
-        'license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml", "THIRD-PARTY-LICENSES-SUPPLEMENT.json"]'
+        'license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml", '
+        '"THIRD-PARTY-LICENSES-SUPPLEMENT.json", "CPYTHON-3.13.16-LICENSE.txt"]'
         in pyproject
     )
+
+
+def test_cpython_licence_copy_matches_the_engine_crate():
+    """The wheel's PSF text is the one html_entities.rs names (PEP 639
+    license-files cannot reach outside the python crate, so it is a copy)."""
+    original = (
+        ROOT / "crates" / "fair-bioheaders-tools" / "licenses" / er.CPYTHON_LICENSE
+    )
+    copy = ROOT / "crates" / "fair-bioheaders-tools-python" / er.CPYTHON_LICENSE
+    assert copy.read_bytes() == original.read_bytes()
+    assert er.CPYTHON_LICENSE in (
+        ROOT / "crates" / "fair-bioheaders-tools" / "src" / "html_entities.rs"
+    ).read_text(encoding="utf-8")
 
 
 TOOLING = sorted(

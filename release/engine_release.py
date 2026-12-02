@@ -17,10 +17,12 @@ Commands:
       DIR holds exactly the seven release wheels and one sdist of
       fair-bioheaders-tools V, and nothing else; each wheel's METADATA names
       that distribution and version; every wheel and the sdist carry
-      LICENSE, THIRD-PARTY-LICENSES.yaml and THIRD-PARTY-LICENSES-SUPPLEMENT.json,
-      and no notices hold a NOT FOUND licence text. With --recovery (re-publishing
-      an existing tag), releases whose files lack the supplement (cut before
-      Tools#237, such as core-v0.1.0) need only LICENSE and the notices.
+      LICENSE, THIRD-PARTY-LICENSES.yaml, THIRD-PARTY-LICENSES-SUPPLEMENT.json and
+      CPYTHON-3.13.16-LICENSE.txt, and no notices hold a NOT FOUND licence text.
+      With --recovery (re-publishing an existing tag), the supplement and the
+      CPython licence are each required only if the release's files carry it:
+      releases cut before Tools#237 (core-v0.1.0) need only LICENSE and the
+      notices, and releases cut before engine 0.3.0 no CPython licence.
   notices --generated JSON [--supplement JSON] [--notices YAML]
       JSON is `cargo bundle-licenses --format json` output without --previous.
       Every crate licence it records as NOT FOUND has an entry (same name,
@@ -69,8 +71,13 @@ SUMS = "SHA256SUMS"
 CRATE = ROOT / "crates" / "fair-bioheaders-tools-python"
 NOTICES = "THIRD-PARTY-LICENSES.yaml"
 SUPPLEMENT = "THIRD-PARTY-LICENSES-SUPPLEMENT.json"
+#: The PSF License of the CPython 3.13.16 data in html_entities.rs (engine 0.3.0).
+CPYTHON_LICENSE = "CPYTHON-3.13.16-LICENSE.txt"
 #: Licence files every wheel (in .dist-info/licenses/) and the sdist carry.
-LICENSE_FILES = ("LICENSE", NOTICES, SUPPLEMENT)
+LICENSE_FILES = ("LICENSE", NOTICES, SUPPLEMENT, CPYTHON_LICENSE)
+#: Licence files added after the first release: --recovery requires each only
+#: when the release's files carry it (the rule that release was built under).
+LATER_LICENSE_FILES = (SUPPLEMENT, CPYTHON_LICENSE)
 #: cargo-bundle-licenses 5.0.0 writes this when a crate ships no licence text.
 NOT_FOUND = "NOT FOUND"
 #: A licence text whose scalar value is NOT FOUND: plain or quoted, on the
@@ -230,14 +237,15 @@ def artifact_licences(path):
     return present, notices
 
 
-def licence_problems(name, present, notices, complete=True):
+def licence_problems(name, present, notices, required=LICENSE_FILES):
     """Licence files missing from one artifact, or notices with NOT FOUND texts.
 
-    COMPLETE False is the rule for releases cut before Tools#237 (core-v0.1.0):
-    LICENSE and the notices only, which may hold NOT FOUND texts.
+    REQUIRED is LICENSE_FILES except in recovery of an older release. Without
+    the supplement (releases cut before Tools#237, core-v0.1.0) the notices
+    may hold NOT FOUND texts.
     """
     where = "no .dist-info/licenses/" if name.endswith(".whl") else "no top-level "
-    required = LICENSE_FILES if complete else (LICENSE_FILES[0], NOTICES)
+    complete = SUPPLEMENT in required
     problems = [f"{name}: {where}{f}" for f in required if f not in present]
     if complete and notices is not None and NOT_FOUND_RE.search(notices):
         problems.append(f"{name}: {NOTICES} has NOT FOUND licence texts")
@@ -272,10 +280,12 @@ def refuse_tracked(directory):
 def check_dist(directory, version, recovery=False):
     """Check a release's distribution files.
 
-    RECOVERY (pypi-recovery on an existing tag) applies the complete-notices
-    rule (Tools#237: the supplement in every artifact, no NOT FOUND text) only
-    when the release's files carry the supplement; releases cut before it are
-    checked against the rule they were built under.
+    RECOVERY (pypi-recovery on an existing tag) requires each later licence
+    file (LATER_LICENSE_FILES) only when the release's files carry it, so
+    releases cut before it are checked against the rule they were built under:
+    the complete-notices rule (Tools#237: the supplement in every artifact, no
+    NOT FOUND text) and the CPython licence (engine 0.3.0). A file some
+    artifacts carry is required in all of them.
     """
     directory = Path(directory)
     refuse_tracked(directory)
@@ -290,11 +300,15 @@ def check_dist(directory, version, recovery=False):
         problems.append("missing files: " + ", ".join(missing))
     artifacts = sorted(set(present) & set(expected))
     licences = {name: artifact_licences(directory / name) for name in artifacts}
-    complete = not recovery or any(
-        SUPPLEMENT in found for found, _ in licences.values()
+    required = tuple(
+        licence
+        for licence in LICENSE_FILES
+        if not recovery
+        or licence not in LATER_LICENSE_FILES
+        or any(licence in found for found, _ in licences.values())
     )
     for name in artifacts:
-        problems.extend(licence_problems(name, *licences[name], complete=complete))
+        problems.extend(licence_problems(name, *licences[name], required=required))
         if not name.endswith(".whl"):
             continue
         fields = wheel_metadata(directory / name)
