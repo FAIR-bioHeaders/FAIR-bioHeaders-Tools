@@ -44,16 +44,21 @@ fi
 # A wheel needs neither clippy nor rustfmt: RUSTUP_TOOLCHAIN selects the pinned
 # channel without the file's components, and RUSTUP_AUTO_INSTALL=0 makes any
 # later proxy call use exactly what is installed here or fail.
+# RUSTUP_AUTO_INSTALL is honoured from rustup 1.28.1; an older rustup ignores
+# it, but the explicit install and RUSTUP_TOOLCHAIN still pin the toolchain.
+# Without rustup (a host Rust from elsewhere), the same version check applies:
+# a release wheel is built with the pinned rustc or not at all.
+channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+[ -n "$channel" ] || { echo "build-wheel.sh: no channel in rust-toolchain.toml" >&2; exit 1; }
 if command -v rustup >/dev/null 2>&1; then
-  channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
-  [ -n "$channel" ] || { echo "build-wheel.sh: no channel in rust-toolchain.toml" >&2; exit 1; }
   export RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$channel"
   rustup toolchain install "$channel" --profile minimal --no-self-update
-  case "$(rustc --version)" in
-    "rustc $channel "*) ;;
-    *) echo "build-wheel.sh: rustc is not the pinned $channel: $(rustc --version)" >&2; exit 1 ;;
-  esac
 fi
+version=$(rustc --version)
+case "$version" in
+  "rustc $channel "*) echo "$version" ;;
+  *) echo "build-wheel.sh: rustc is not the pinned $channel: $version" >&2; exit 1 ;;
+esac
 
 # A Python to run maturin: the manylinux/musllinux images keep theirs in /opt/python.
 py=""
@@ -71,7 +76,6 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ] && command -v git >/dev/null 2>&1; then
 fi
 [ -n "${SOURCE_DATE_EPOCH:-}" ] && export SOURCE_DATE_EPOCH
 
-rustc --version || true
 mkdir -p "$out"
 if [ "$compat" = sdist ]; then
   "$vpy" -m maturin sdist -m "$manifest" -o "$out"
