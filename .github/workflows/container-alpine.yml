@@ -1,0 +1,62 @@
+name: Alpine container candidate
+# Builds the libfhcore Alpine runtime candidate and EXECUTES the
+# Rust-native acceptance harness against the installed artifacts on
+# linux/amd64. Never logs in, never pushes (publication needs separate
+# authority; Tools #210 container slice).
+
+on:
+  pull_request:
+    paths:
+      - crates/fair-bioheaders-tools-capi/**
+      - crates/fair-bioheaders-tools/**
+      - crates/fair-bioheaders-tools-bundles/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - LICENSE
+      - .github/workflows/container-alpine.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  alpine-acceptance:
+    name: alpine acceptance (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Notices bundle is current (cargo-bundle-licenses 5.0.0)
+        run: |
+          cargo install --locked cargo-bundle-licenses@5.0.0
+          cd crates/fair-bioheaders-tools-capi
+          cargo bundle-licenses --format yaml \
+            --previous ../fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+            --output "$RUNNER_TEMP/capi.yaml"
+          cmp container/notices/THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/capi.yaml" \
+            || { diff -u container/notices/THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/capi.yaml" | head -40; \
+                 echo "container notices bundle is stale; regenerate (container/README.md)" >&2; exit 1; }
+      - name: Build candidate + acceptance and run the harness
+        run: |
+          bash crates/fair-bioheaders-tools-capi/container/build-and-verify.sh \
+            | tee container-acceptance.log
+      - name: Platform and identity receipts
+        run: |
+          docker run --rm --entrypoint cat \
+            "fh-core-alpine:candidate-$(git rev-parse HEAD)" \
+            /usr/local/share/doc/libfhcore/PROVENANCE | tee container-provenance.txt
+          docker version --format 'daemon={{.Server.Os}}/{{.Server.Arch}}' | tee -a container-provenance.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: alpine-container-acceptance
+          path: |
+            container-acceptance.log
+            container-provenance.txt
