@@ -197,8 +197,8 @@ tables (Tools#244; Rust API only). The wheels are still `cp39-abi3` with
   the reference limits, and `write_scope`/`check_representable`, which refuse
   any record that would not read back identically. Character references
   decode as CPython's `html.unescape` does, from a generated HTML5 table
-  (`html_entities.rs`, CPython 3.13.16 data under the PSF License, whose text
-  is kept in `crates/fair-bioheaders-tools/licenses/`); an 11,953-vector
+  (`html_entities.rs`, CPython 3.13.16 data under the PSF License; see
+  "Licence files" below); an 11,953-vector
   differential corpus checks it. FHT itemtypes are refused by reader and
   writer alike until their dedicated port lands. New `export` module:
   `Engine::microdata_export` returns a metadata document (YAML or JSON) that
@@ -214,6 +214,13 @@ tables (Tools#244; Rust API only). The wheels are still `cp39-abi3` with
   native hosts alongside the latest Python, and still tests Python 3.9 on
   AlmaLinux 8 at the glibc floor. Raising the engine floor to 3.10 is an
   open maintainer decision for a later release.
+- **Licence files: the PSF License ships with the engine.** Every wheel
+  (`.dist-info/licenses/`) and the sdist (top level) now carry
+  `CPYTHON-3.13.16-LICENSE.txt`, the licence of the CPython data in
+  `html_entities.rs`, next to `LICENSE` and the notices, whether or not the
+  table is linked into the native module. `engine_release.py check-dist`
+  requires it; `--recovery` still accepts releases cut before 0.3.0 without
+  it, but not a release that carries it in only some files.
 - **Release tooling.** `engine_release.py preflight` (and so `release.yml`)
   refuses a tag while `TOOLKIT_ABI_TRANSITION` is set in
   `engine-python.yml`, and the runbook gains "Changing the ABI". The

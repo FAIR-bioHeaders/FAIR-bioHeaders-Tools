@@ -54,6 +54,16 @@ jobs:
           mkdir dist
           cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz dist/
           python3 release/engine_release.py check-dist dist --version "$VERSION"
+      - name: Licence files in every artifact
+        run: |
+          for f in dist/*.whl; do
+            echo "$(basename "$f"):"; unzip -Z1 "$f" | grep '\.dist-info/licenses/' | sed 's/^/  /'
+          done
+          for f in dist/*.tar.gz; do
+            echo "$(basename "$f"):"; tar tzf "$f" | grep -E '^[^/]+/(LICENSE|THIRD-PARTY-LICENSES[^/]*|CPYTHON-[^/]*)$' | sed 's/^/  /'
+          done
+          test "$(for f in dist/*.whl; do unzip -Z1 "$f"; done | grep -c '\.dist-info/licenses/CPYTHON-3\.13\.16-LICENSE\.txt$')" -eq 7
+          test "$(tar tzf dist/*.tar.gz | grep -c '^[^/]*/CPYTHON-3\.13\.16-LICENSE\.txt$')" -eq 1
       - name: Staging in the tracked release/ directory is refused
         run: |
           cp "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz release/

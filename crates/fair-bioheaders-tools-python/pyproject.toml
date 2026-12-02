@@ -7,7 +7,10 @@ name = "fair-bioheaders-tools"
 description = "FAIR-bioHeaders read/validate/verify engine (Rust) for Python"
 requires-python = ">=3.9"
 license = "MPL-2.0"
-license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml", "THIRD-PARTY-LICENSES-SUPPLEMENT.json"]
+# CPYTHON-3.13.16-LICENSE.txt is a byte-identical copy of
+# crates/fair-bioheaders-tools/licenses/ (PEP 639 license-files may not leave
+# this directory): the PSF License of the CPython data in html_entities.rs.
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.yaml", "THIRD-PARTY-LICENSES-SUPPLEMENT.json", "CPYTHON-3.13.16-LICENSE.txt"]
 readme = "README.md"
 authors = [{ name = "FAIR-bioHeaders contributors" }]
 keywords = ["bioinformatics", "fasta", "gfa", "gff3", "metadata", "fair"]

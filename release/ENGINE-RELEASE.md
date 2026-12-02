@@ -88,8 +88,11 @@ Tools-Python moves its engine pin from the `main` commit to the tag's commit.
 
 ## Third-party notices
 
-Every wheel and the sdist carry `LICENSE`, `THIRD-PARTY-LICENSES.yaml` and
-`THIRD-PARTY-LICENSES-SUPPLEMENT.json` (`crates/fair-bioheaders-tools-python/`).
+Every wheel and the sdist carry `LICENSE`, `THIRD-PARTY-LICENSES.yaml`,
+`THIRD-PARTY-LICENSES-SUPPLEMENT.json` and `CPYTHON-3.13.16-LICENSE.txt`
+(`crates/fair-bioheaders-tools-python/`). The last is the PSF License of the
+CPython data in `html_entities.rs`, a byte-identical copy of
+`crates/fair-bioheaders-tools/licenses/` (`engine_release_test.py` checks it).
 `THIRD-PARTY-LICENSES.yaml` is exactly what `cargo-bundle-licenses` 5.0.0
 writes; `Engine (Python)` → `notices` regenerates and compares it. Some crates
 ship no licence file, so the tool records their text as `NOT FOUND`. Their
@@ -126,12 +129,13 @@ option (Tools#237). Whenever `Cargo.lock` changes:
    python3 ../../release/engine_release.py notices --generated /tmp/generated.json
    ```
 
-`check-dist` refuses a wheel or sdist without the three licence files, or
+`check-dist` refuses a wheel or sdist without the four licence files, or
 whose notices still hold `NOT FOUND`.
 
 The published `core-v0.1.0` files predate this: their notices still hold
 `NOT FOUND` for the 26 crates (46 licence texts) and they carry no supplement.
-Engine 0.2.0 is the first release with complete notices.
+Engine 0.2.0 is the first release with complete notices, and 0.3.0 the
+first with the CPython licence.
 
 ## Release
 
@@ -181,7 +185,9 @@ Tools#205 and specification#296.
   applies only when the release's files carry the supplement. Releases cut
   before Tools#237, such as `core-v0.1.0`, are checked against the rule they
   were built under; a release with the supplement in some files but not all
-  is refused.
+  is refused. The CPython licence follows the same rule: releases before
+  0.3.0 need not carry it, but a release that carries it in some files must
+  carry it in all.
 - **The first upload was rejected by PyPI** (name taken, publisher mismatch):
   nothing else is changed. Do not upload under another name; record the error
   on Tools-Python#4 for a maintainer decision.

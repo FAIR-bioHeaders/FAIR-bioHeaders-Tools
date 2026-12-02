@@ -147,8 +147,9 @@ of the matching `core-vX.Y.Z` tag and carry build-provenance attestations
 (`gh attestation verify FILE -R FAIR-bioHeaders/FAIR-bioHeaders-Tools`). Each
 wheel ships `LICENSE`, the third-party notices (`THIRD-PARTY-LICENSES.yaml`,
 with the sources of the licence texts that crates do not ship in
-`THIRD-PARTY-LICENSES-SUPPLEMENT.json`) and a CycloneDX SBOM in its
-`.dist-info`.
+`THIRD-PARTY-LICENSES-SUPPLEMENT.json`), the PSF License of the CPython data
+the engine includes (`CPYTHON-3.13.16-LICENSE.txt`) and a CycloneDX SBOM in
+its `.dist-info`.
 
 To roll back, pin the previous version (`fair-bioheaders-tools==X.Y.Z`). A bad
 release is yanked on PyPI and replaced by a new version; files are never
