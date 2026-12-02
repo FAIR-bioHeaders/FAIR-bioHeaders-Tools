@@ -7,12 +7,26 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **CI: ABI 0.3 transition complete.** `engine-python.yml`'s toolkit jobs
-  run Tools-Python at `f8aae9e` (after its #21: `REQUIRED_ABI` 0.3, with
-  `combine`, `convert` and `metadata --stats-from` routed through the
-  engine in engine mode), and `TOOLKIT_ABI_TRANSITION` is cleared, so the
+## 0.3.0
+
+Third engine release (Project 14 W2, Tools#214). It brings the writers to the
+engine, the C ABI and Python: `combine` (with checksum stamping), `convert`
+(JSON, YAML, FASTA, GFA and GFF3) and vitalStats, each matching every entry
+of the reference toolkit's parity manifests. The C ABI is now version **0.3**,
+which is additive over 0.2; development ABIs match exactly, so a toolkit has
+to move to ABI 0.3 at the same time (see "Upgrading" below). The YAML and JSON
+readers follow PyYAML and CPython more closely, and the engine gains a bounded
+microdata reader/writer and metadata-export API for the Janeway article
+tables (Tools#244; Rust API only). The wheels are still `cp39-abi3` with
+`requires-python >=3.9`.
+
+- **CI: the ABI 0.3 change followed the three-PR sequence.** The ABI 0.3
+  PR set `TOOLKIT_ABI_TRANSITION: '0.3'` in `engine-python.yml`; it is now
+  cleared, and the toolkit jobs run Tools-Python at `f8aae9e` (main after
+  its #21 and #22: `REQUIRED_ABI` 0.3, with `combine`, `convert` and
+  `metadata --stats-from` routed through the engine in engine mode), so the
   engine-mode toolkit suite runs again and `preflight` allows a `core-v*`
-  release (step 3 of release/ENGINE-RELEASE.md, "Changing the ABI").
+  release (release/ENGINE-RELEASE.md, "Changing the ABI").
 - **Writer review fixes (post-merge review of #253).**
   - The Python shim completes short writes: `Engine.combine` and
     `Engine.strip` with an in-memory result and a file-object output loop
@@ -54,7 +68,9 @@ are released together from `core-vX.Y.Z` tags; see
     form.
   - C ABI README: handles must not be used after their release function.
 - **C ABI 0.3 and PyO3: the writers (W2 slice D, Tools#214).** Additive:
-  every 0.2 symbol, constant and behaviour is unchanged. New C exports
+  every 0.2 symbol and constant is unchanged (the 0.2 path forms' output
+  handling changed with the writer review fixes above), `fh_abi_minor()` is
+  now 3 and Python's `ABI_VERSION` is `"0.3"`. New C exports
   `fh_engine_combine_bytes`, `fh_engine_combine_file` and
   `fh_engine_convert_bytes` with the `fh_written` result
   (`fh_written_status`, `_output`, `_text`, `_output_bytes`,
@@ -87,14 +103,10 @@ are released together from `core-vX.Y.Z` tags; see
 - **Python buffered combine output.** A metadata file cannot also be the
   output, including through a symbolic or hard link. Short writes to a
   binary stream are retried instead of reporting truncated output as complete.
-- **CI: ABI transition.** `engine-python.yml` sets
-  `TOOLKIT_ABI_TRANSITION: '0.3'` until Tools-Python requires ABI 0.3
-  (release/ENGINE-RELEASE.md, "Changing the ABI"); no `core-v*` tag until it
-  is cleared.
 - **CI: the toolkit jobs run Tools-Python.** `engine-python.yml`'s
   `toolkit (python)` and `toolkit (rust)` jobs now install the
-  FAIR-bioHeaders-Tools-Python toolkit at a pinned main commit (ABI 0.2,
-  after Tools-Python#20) instead of the pre-relocation copy in this
+  FAIR-bioHeaders-Tools-Python toolkit at a pinned main commit
+  (`TOOLKIT_COMMIT`) instead of the pre-relocation copy in this
   repository, and check its trace with Tools-Python's
   `scripts/check_engine_trace.py`. The interim step that rewrote the
   in-repo copy's `REQUIRED_ABI` for CI runs is removed. An ABI change now
@@ -131,8 +143,9 @@ are released together from `core-vX.Y.Z` tags; see
   `convert_value` and `convert_bytes` for JSON, YAML, FASTA, GFA and GFF3
   (GFF3 output starts with `##gff-version 3`). The record is validated as
   the reference's `fhr_validate` does, then R17 for sequence forms. HTML and
-  JSON-LD stay W4. Byte parity: 1129/1129 reference outputs, and their
-  warning lines, in `tests/corpus/convert-parity.json`; the serializer
+  JSON-LD stay W4. Parity: all 3021 reference results, 1129 outputs byte
+  for byte with their warning lines and 1892 errors, in
+  `tests/corpus/convert-parity.json`; the serializer
   manifest now also checks `output_json`. The engine limits that apply are
   listed in the `convert` docs.
 - **YAML reader follows PyYAML on three points (W0 reader, found by the W2
@@ -151,16 +164,18 @@ are released together from `core-vX.Y.Z` tags; see
   indicator asks for.
 - **Combine and checksum stamp/restamp (W2, Tools#214, inventory row 5).**
   New `Engine::read_metadata`, `combine_value`, `combine_bytes`,
-  `restamp_bytes` and `combine_path` (engine-only; no ABI or PyO3 change).
+  `restamp_bytes` and `combine_path` (exported to C and Python by the ABI 0.3
+  entry above).
   They port the reference `bioheaders combine`: read the metadata, check the
   family against the container (R17), strip the sequence, keep a GFF3
   `##gff-version` line first (G1), stamp the placeholder checksum, compute
   SHA-512/256 with the `verify` stream, stamp the result and validate the
   written header by reading it back. Output is plain; gzip/BGZF input is
-  decoded. `combine_path` streams the sequence twice, fails if the second
-  read's checksum differs from the first's, and replaces the output only on
-  success. Byte parity: 403/403 reference outputs (Tools-Python
-  `d104742`, PyYAML 6.0.4) in `tests/corpus/combine-parity.json`.
+  decoded. `combine_path` streams the sequence twice and fails if the
+  second read differs from the first (see "Combine hashes once"). Parity:
+  all 1057 reference results, 403 outputs byte for byte and 654 errors
+  (Tools-Python `d104742`, PyYAML 6.0.4), in
+  `tests/corpus/combine-parity.json`.
 - **Serializers (W2, row 6 part).** New `serialize::yaml` and
   `serialize::header`: a port of PyYAML 6.0.4's emitter as the reference's
   `_Dumper`/`_FastaDumper` drive it (R12 quoting, YAML-only line breaks,
@@ -170,6 +185,45 @@ are released together from `core-vX.Y.Z` tags; see
   records match in `tests/corpus/serializer-parity.json`. Values only one
   side reads (integers over 4,300 digits, lone surrogates) and the
   `serialize::MAX_DEPTH` nesting bound are listed in the `serialize` docs.
+
+- **Microdata reader/writer and metadata export (Tools#244 slices 1 and 2;
+  #250, #255, #258).** Rust API only: no ABI, PyO3 or dependency change.
+  New `microdata` module, a bounded port of the reference
+  `bioheaders/_microdata.py` (Tools-Python `d104742`) for the accepted
+  FAIR-bioHeaders microdata dialect: typed reading into exact values (no
+  binary64 rounding), contract selection from the record's own `schema`
+  against caller-supplied roots (nothing fetched; unknown or repeated
+  selections fail closed), `itemref` and extension-field refusal,
+  the reference limits, and `write_scope`/`check_representable`, which refuse
+  any record that would not read back identically. Character references
+  decode as CPython's `html.unescape` does, from a generated HTML5 table
+  (`html_entities.rs`, CPython 3.13.16 data under the PSF License, whose text
+  is kept in `crates/fair-bioheaders-tools/licenses/`); an 11,953-vector
+  differential corpus checks it. FHT itemtypes are refused by reader and
+  writer alike until their dedicated port lands. New `export` module:
+  `Engine::microdata_export` returns a metadata document (YAML or JSON) that
+  never carries an invented checksum, and `Engine::microdata_embed` writes a
+  file-bound header only from the supplied sequence bytes, through `combine`.
+  Both refuse value changes (exact decimals and integers are compared before
+  and after emitting) and a caller-selected contract root that differs from
+  the validator the record selects.
+- **Python 3.9.** The engine distribution keeps `requires-python >=3.9` and
+  `cp39-abi3` wheels. The retained in-repo toolkit copy now requires Python
+  3.10 (#254, mirroring Tools-Python#22), so installed acceptance in
+  `engine-wheels.yml` keeps its Python 3.9 legs, adds Python 3.10 on all five
+  native hosts alongside the latest Python, and still tests Python 3.9 on
+  AlmaLinux 8 at the glibc floor. Raising the engine floor to 3.10 is an
+  open maintainer decision for a later release.
+- **Release tooling.** `engine_release.py preflight` (and so `release.yml`)
+  refuses a tag while `TOOLKIT_ABI_TRANSITION` is set in
+  `engine-python.yml`, and the runbook gains "Changing the ABI". The
+  scheduled fuzz job runs the new `writers` target.
+- **Upgrading: the toolkit pin moves together with the engine.** A toolkit
+  that pins `REQUIRED_ABI = "0.2"` refuses this engine in
+  `BIOHEADERS_ENGINE=rust` mode. Tools-Python main already requires ABI 0.3
+  (its #21) with `.github/engine-pin.json` on a Tools `main` commit; after
+  this release it moves that pin to the `core-v0.3.0` tag commit, with
+  version 0.3.0.
 
 ## 0.2.0
 
