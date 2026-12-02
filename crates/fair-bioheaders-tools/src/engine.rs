@@ -442,6 +442,17 @@ impl Engine {
         self.inner.selector.record_header_type(record)
     }
 
+    pub(crate) fn selected_schema_matches(
+        &self,
+        record: &Value,
+        schema: &serde_json::Value,
+    ) -> bool {
+        match self.inner.selector.select_record(record) {
+            Choice::Selected { file, .. } => self.inner.schemas.document(&file) == Some(schema),
+            Choice::Unsupported { .. } | Choice::OutsideProfile { .. } => false,
+        }
+    }
+
     /// Whether this engine's profile carries FHT in FASTA (R17).
     pub(crate) fn fht_available(&self) -> bool {
         self.inner.selector.shared_fht_available()

@@ -98,6 +98,39 @@ impl Engine {
         })
     }
 
+    /// Validate a metadata document when its root checksum is optional.
+    /// The validation-only checksum is never returned or used for export.
+    pub(crate) fn validate_metadata_document(
+        &self,
+        record: &Value,
+        schema: &serde_json::Value,
+    ) -> Result<Vec<Diagnostic>, CombineError> {
+        let checksum_required = schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|required| {
+                required
+                    .iter()
+                    .any(|name| name.as_str() == Some("checksum"))
+            });
+        let has_checksum = matches!(
+            record,
+            Value::Object(items) if items.iter().any(|(key, _)| key == "checksum")
+        );
+        if !checksum_required || has_checksum {
+            return self.validate_value(record);
+        }
+
+        let mut validation_record = record.clone();
+        if let Value::Object(items) = &mut validation_record {
+            items.push((
+                "checksum".to_owned(),
+                Value::String("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()),
+            ));
+        }
+        self.validate_value(&validation_record)
+    }
+
     /// Write `record` in `to`: `MetadataJson`, `MetadataYaml`, `Fasta`,
     /// `FhpFasta`, `Gfa` or `Gff3`, after validating it.
     pub fn convert_value(&self, record: &Value, to: Container) -> Result<Converted, CombineError> {

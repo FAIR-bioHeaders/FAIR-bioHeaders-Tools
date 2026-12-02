@@ -265,11 +265,68 @@ fn validation_warnings(diagnostics: Vec<Diagnostic>) -> Vec<Warning> {
         .collect()
 }
 
-/// Walk a value and report every number whose written Python text differs
-/// from the source lexeme. The emitters refuse non-finite and over-deep
-/// values outright; here they are skipped (the export call fails elsewhere
-/// with a diagnostic, never a silent loss).
-fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
+#[derive(Clone, Copy)]
+enum NumberTextFormat {
+    Json,
+    Yaml,
+}
+
+fn emitted_number_text(number: &Number, format: NumberTextFormat) -> Option<String> {
+    match number.kind() {
+        NumberKind::Int => number.to_bigint().map(|value| value.to_string()),
+        NumberKind::Decimal => {
+            if number.overflows_binary64() {
+                return None;
+            }
+            let (value, _) = number.as_f64();
+            let negative_zero = number.lexeme().trim_start().starts_with('-') && value == 0.0;
+            let mut written =
+                serialize::py_float_repr(if negative_zero { -0.0 } else { value }).to_lowercase();
+            if matches!(format, NumberTextFormat::Yaml)
+                && !written.contains('.')
+                && written.contains('e')
+            {
+                written = written.replacen('e', ".0e", 1);
+            }
+            Some(written)
+        }
+    }
+}
+
+fn value_change(value: &Value, path: &str, format: NumberTextFormat) -> Option<String> {
+    match value {
+        Value::Object(items) => items.iter().find_map(|(key, item)| {
+            let child = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            value_change(item, &child, format)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(index, item)| value_change(item, &format!("{path}[{index}]"), format)),
+        Value::Number(number) => {
+            let written = emitted_number_text(number, format)?;
+            let emitted = Number::parse_json(&written).ok()?;
+            (emitted != *number).then(|| {
+                format!(
+                    "{}: source number {:?} would be emitted as {:?}, changing its exact value",
+                    if path.is_empty() { "(root)" } else { path },
+                    number.lexeme(),
+                    written
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Walk a value and report every value-preserving number-text normalization
+/// for the selected emitter. The emitters refuse non-finite and over-deep
+/// values outright; here they are skipped (the export call fails elsewhere).
+fn scan_losses(value: &Value, path: &str, format: NumberTextFormat, out: &mut Vec<Loss>) {
     match value {
         Value::Object(items) => {
             for (key, item) in items {
@@ -278,16 +335,16 @@ fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
                 } else {
                     format!("{path}.{key}")
                 };
-                scan_losses(item, &child, out);
+                scan_losses(item, &child, format, out);
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                scan_losses(item, &format!("{path}[{index}]"), out);
+                scan_losses(item, &format!("{path}[{index}]"), format, out);
             }
         }
         Value::Number(number) => {
-            if let Some(detail) = normalised_number_text(number) {
+            if let Some(detail) = normalised_number_text(number, format) {
                 out.push(Loss {
                     path: if path.is_empty() {
                         "(root)".to_owned()
@@ -303,22 +360,34 @@ fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
     }
 }
 
-fn normalised_number_text(number: &Number) -> Option<String> {
-    let written = match number.kind() {
-        NumberKind::Int => number.to_bigint()?.to_string(),
-        NumberKind::Decimal => {
-            if number.overflows_binary64() {
-                return None; // the emitter refuses: not a loss, an error
-            }
-            let (value, _) = number.as_f64();
-            let negative_zero = number.lexeme().trim_start().starts_with('-') && value == 0.0;
-            serialize::py_float_repr(if negative_zero { -0.0 } else { value })
-        }
-    };
+fn normalised_number_text(number: &Number, format: NumberTextFormat) -> Option<String> {
+    let written = emitted_number_text(number, format)?;
     let lexeme = number.lexeme();
     (written != lexeme).then(|| {
         format!("table carried {lexeme:?}, the document writes {written:?} (same exact value)")
     })
+}
+
+fn check_number_values(value: &Value, format: NumberTextFormat) -> Result<(), ExportError> {
+    if let Some(message) = value_change(value, "", format) {
+        return Err(ExportError::Metadata(CombineError::Engine(
+            EngineError::InvalidArgument { message },
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_selected_schema(engine: &Engine, record: &Record) -> Result<(), ExportError> {
+    if engine.selected_schema_matches(&record.value, record.schema) {
+        return Ok(());
+    }
+    Err(ExportError::Metadata(CombineError::Engine(
+        EngineError::InvalidArgument {
+            message:
+                "the caller-selected microdata schema does not match the engine's bundled validator"
+                    .to_owned(),
+        },
+    )))
 }
 
 impl Engine {
@@ -336,18 +405,26 @@ impl Engine {
     ) -> Result<Exported<'a>, ExportError> {
         crate::engine::guard(|| {
             let record = microdata::read_article_record(text, family, contract, limits)?;
+            ensure_selected_schema(self, &record)?;
+            let number_format = match format {
+                ExportFormat::MetadataJson => NumberTextFormat::Json,
+                ExportFormat::MetadataYaml => NumberTextFormat::Yaml,
+            };
+            check_number_values(&record.value, number_format)?;
             // Schema validation FIRST (inside `validate_value`): incomplete
             // required metadata or invalid values fail closed before any
             // document is returned.
             let mut warnings = selection_warnings(&record);
-            warnings.extend(validation_warnings(self.validate_value(&record.value)?));
+            warnings.extend(validation_warnings(
+                self.validate_metadata_document(&record.value, record.schema)?,
+            ));
             let document = match format {
                 ExportFormat::MetadataJson => serialize::json(&record.value),
                 ExportFormat::MetadataYaml => serialize::yaml(&record.value),
             }
             .map_err(|error| crate::combine::serialize_error(self, &record.value, error))?;
             let mut losses = Vec::new();
-            scan_losses(&record.value, "", &mut losses);
+            scan_losses(&record.value, "", number_format, &mut losses);
             let provenance =
                 self.export_provenance(text.as_bytes(), &record, format.label().to_owned());
             Ok(Exported {
@@ -385,15 +462,13 @@ impl Engine {
                 )));
             }
             let record = microdata::read_article_record(text, family, contract, limits)?;
+            ensure_selected_schema(self, &record)?;
+            check_number_values(&record.value, NumberTextFormat::Yaml)?;
             let mut warnings = selection_warnings(&record);
-            // combine_value validates the stamped record itself; run the
-            // shared validation first so the failure surface matches
-            // microdata_export (contract rejections before any output).
-            warnings.extend(validation_warnings(self.validate_value(&record.value)?));
             let combined = self.combine_value(&record.value, sequence, container)?;
             warnings.extend(validation_warnings(combined.warnings.clone()));
             let mut losses = Vec::new();
-            scan_losses(&record.value, "", &mut losses);
+            scan_losses(&record.value, "", NumberTextFormat::Yaml, &mut losses);
             let provenance = self.export_provenance(
                 text.as_bytes(),
                 &record,

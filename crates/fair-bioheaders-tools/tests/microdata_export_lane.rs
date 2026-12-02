@@ -247,10 +247,7 @@ fn escaping_survives_the_export() {
 #[test]
 fn metadata_only_export_never_invents_a_checksum() {
     let engine = Engine::new().unwrap();
-    // A record WITHOUT a checksum cannot pass schema validation (checksum is
-    // required), so a metadata-only document carrying a checksum can only
-    // have inherited it from the table verbatim — the export never stamps
-    // one. The example table's checksum passes through unchanged.
+    // The example table's supplied checksum passes through unchanged.
     let out = engine
         .microdata_export(
             &example_table(),
@@ -281,6 +278,35 @@ fn metadata_only_export_never_invents_a_checksum() {
         report.checksum.is_none(),
         "a metadata document is never a checksum verification"
     );
+}
+
+#[test]
+fn metadata_only_export_accepts_missing_checksum_in_json_and_yaml() {
+    let engine = Engine::new().unwrap();
+    let mut record = full_record();
+    if let Value::Object(items) = &mut record {
+        items.retain(|(key, _)| key != "checksum");
+    }
+    let table = table_of(&record);
+    for (format, container) in [
+        (ExportFormat::MetadataJson, Container::MetadataJson),
+        (ExportFormat::MetadataYaml, Container::MetadataYaml),
+    ] {
+        let out = engine
+            .microdata_export(&table, Family::Fhr, &contract(), format, &Limits::default())
+            .expect("checksum-free metadata export");
+        assert!(
+            out.record.value.get("checksum").is_none(),
+            "validation must not add a checksum to the record"
+        );
+        let back = engine
+            .read_metadata(container, &out.document)
+            .expect("re-read checksum-free document");
+        assert!(
+            back.get("checksum").is_none(),
+            "output must not contain a fabricated checksum"
+        );
+    }
 }
 
 #[test]
@@ -364,6 +390,33 @@ fn embedded_export_stamps_a_real_checksum_over_the_supplied_bytes() {
 }
 
 #[test]
+fn embedded_export_derives_a_missing_checksum() {
+    let engine = Engine::new().unwrap();
+    let mut record = full_record();
+    if let Value::Object(items) = &mut record {
+        items.retain(|(key, _)| key != "checksum");
+    }
+    let embedded = engine
+        .microdata_embed(
+            &table_of(&record),
+            Family::Fhr,
+            &contract(),
+            b">scaffold_1\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .expect("combine derives the missing checksum");
+    assert_ne!(
+        embedded.combined.checksum,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    );
+    assert!(
+        embedded.record.value.get("checksum").is_none(),
+        "the source record remains unchanged"
+    );
+}
+
+#[test]
 fn embedded_export_requires_the_sequence_bytes() {
     let engine = Engine::new().unwrap();
     let table = table_of(&full_record());
@@ -392,7 +445,7 @@ fn incomplete_required_metadata_fails_before_any_document() {
     let engine = Engine::new().unwrap();
     let mut record = full_record();
     if let Value::Object(items) = &mut record {
-        items.retain(|(k, _)| k != "masking"); // drop a required field
+        items.retain(|(k, _)| k != "masking" && k != "checksum"); // missing required metadata
     }
     let table = table_of(&record);
     let error = engine
@@ -563,4 +616,116 @@ fn number_text_normalisation_is_reported_as_a_loss_not_silenced() {
     assert!(!plain.provenance.contract_sha256.is_empty());
     assert_eq!(plain.provenance.family, "FHR");
     assert_eq!(plain.provenance.format, "metadata-yaml");
+}
+
+#[test]
+fn number_text_loss_uses_the_selected_emitter_and_rejects_value_changes() {
+    let engine = Engine::new().unwrap();
+    let table = example_table().replace(
+        "<span itemprop=\"gcContent\" data-fhr-type=\"number\">37.5</span>",
+        "<span itemprop=\"gcContent\" data-fhr-type=\"number\">1e-07</span>",
+    );
+    assert_ne!(table, example_table(), "fixture must carry 1e-07");
+    let json = engine
+        .microdata_export(
+            &table,
+            Family::Fhr,
+            &contract(),
+            ExportFormat::MetadataJson,
+            &Limits::default(),
+        )
+        .expect("JSON export");
+    assert!(
+        json.losses.is_empty(),
+        "JSON writes the source number text unchanged: {:?}",
+        json.losses
+    );
+    let yaml = engine
+        .microdata_export(
+            &table,
+            Family::Fhr,
+            &contract(),
+            ExportFormat::MetadataYaml,
+            &Limits::default(),
+        )
+        .expect("YAML export");
+    assert_eq!(yaml.losses.len(), 1);
+    assert_eq!(yaml.losses[0].kind, "number-text-normalised");
+    assert!(
+        yaml.losses[0].detail.contains("1.0e-07"),
+        "{:?}",
+        yaml.losses[0]
+    );
+
+    for changed in ["37.500000000000001", "1e-400"] {
+        let table = example_table().replace(
+            "<span itemprop=\"gcContent\" data-fhr-type=\"number\">37.5</span>",
+            &format!("<span itemprop=\"gcContent\" data-fhr-type=\"number\">{changed}</span>"),
+        );
+        for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+            let error = engine
+                .microdata_export(&table, Family::Fhr, &contract(), format, &Limits::default())
+                .expect_err("numeric value changes must fail");
+            assert!(
+                matches!(error, ExportError::Metadata(_)),
+                "wrong error layer for {changed}: {error}"
+            );
+        }
+        let error = engine
+            .microdata_embed(
+                &table,
+                Family::Fhr,
+                &contract(),
+                b">scaffold_1\nACGT\n",
+                Container::Fasta,
+                &Limits::default(),
+            )
+            .expect_err("embedded numeric value changes must fail");
+        assert!(
+            matches!(error, ExportError::Metadata(_)),
+            "wrong embed error layer for {changed}: {error}"
+        );
+    }
+}
+
+#[test]
+fn export_rejects_a_caller_schema_that_differs_from_the_bundled_validator() {
+    let engine = Engine::new().unwrap();
+    let mut changed_root = root().clone();
+    changed_root["required"]
+        .as_array_mut()
+        .expect("schema required list")
+        .push(serde_json::Value::String("reviewRequired".to_owned()));
+    let changed_contract = Contract {
+        current: root(),
+        releases: HashMap::from([("v0.6.0", &changed_root)]),
+    };
+    let table = example_table();
+    let error = engine
+        .microdata_export(
+            &table,
+            Family::Fhr,
+            &changed_contract,
+            ExportFormat::MetadataJson,
+            &Limits::default(),
+        )
+        .expect_err("caller-selected schema differs from validator");
+    assert!(
+        matches!(error, ExportError::Metadata(_)),
+        "wrong error layer: {error}"
+    );
+    let error = engine
+        .microdata_embed(
+            &table,
+            Family::Fhr,
+            &changed_contract,
+            b">scaffold_1\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .expect_err("embed must reject a different selected schema");
+    assert!(
+        matches!(error, ExportError::Metadata(_)),
+        "wrong embed error layer: {error}"
+    );
 }
