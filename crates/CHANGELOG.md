@@ -7,6 +7,23 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **C ABI 0.4 and PyO3: the GFF3 header report (Project 14 W3, Tools#214).**
+  This is additive: every 0.3 symbol is unchanged.
+  - `fh_engine_gff3_header_report` returns an `fh_header_report` (status
+    report, raised or limit), read through the `fh_header_report_*`
+    accessors. `fh_container_for_name` gives the reference's genome-name
+    rule.
+  - In Python, `Engine.gff3_header_report(source, genome=None, *,
+    label=None)` returns `HeaderReportResult`, whose `report` is Tools-Python
+    `header_report`'s dict, and `container_for_name` is exported.
+  - Every manifest entry agrees through C (`header_report_abi.rs`) and
+    through the installed wheel (`test_header_report.py`), from buffers and
+    from paths.
+  - Development ABIs match exactly, so this follows the three-PR sequence.
+    `TOOLKIT_ABI_TRANSITION` is `'0.4'` until Tools-Python requires 0.4, and
+    no `core-v*` release can be tagged meanwhile (release/ENGINE-RELEASE.md,
+    "Changing the ABI").
+
 - **GFF3 header report (Project 14 W3, Tools#214, inventory row 19; Rust
   API only).** `Engine::gff3_header_report(label, bytes, genome)` is the
   engine's port of Tools-Python `bioheaders.gff3.header_report`, which

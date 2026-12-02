@@ -175,7 +175,7 @@ fn main() {
         let version = take_string(|p, n| fh_engine_version(p, n)).unwrap_or_default();
         check(
             "abi-identity",
-            (major, minor) == (0, 3),
+            (major, minor) == (0, 4),
             &format!("libfhcore ABI {major}.{minor}, engine version {version:?}"),
         );
 

@@ -105,6 +105,14 @@ path that points to the sequence or metadata input raises `ValueError`.
 Writable file objects receive bytes only after header validation. Output is
 plain; gzip/BGZF input is decoded.
 
+`Engine.gff3_header_report(source, genome=None, *, label=None)` (ABI 0.4) returns a `HeaderReportResult`. Its `status` is one of:
+
+- `"report"`: `report` is Tools-Python `bioheaders.gff3.header_report`'s dict, field for field.
+- `"raised"`: the reference raises for this input.
+- `"limit"`: an engine limit was reached.
+
+`inexact` lists the checks whose message is the engine's text, such as a PyYAML syntax error. `exact` is true when the whole result is the reference's. A genome path is read only when the genome link passes, as in the reference, and its container comes from its name (`container_for_name`).
+
 ## Installation
 
 ```bash

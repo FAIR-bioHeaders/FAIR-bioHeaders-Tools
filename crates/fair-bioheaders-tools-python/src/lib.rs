@@ -8,10 +8,10 @@
 //! reaches Python. Engine work runs with the interpreter detached.
 
 use fair_bioheaders_tools::{
-    ClaimVerdict, CombineError, Container, Diagnostic, Engine, EngineBuilder, EngineError, Layer,
-    LimitKind, NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentInput,
-    ParentLinkOptions, ParentLinkReport, Report, StripError, StripSummary, Value, Verifier,
-    VitalStats, VitalStatsError,
+    ClaimVerdict, CombineError, Container, Diagnostic, Engine, EngineBuilder, EngineError,
+    GenomeInput, GenomeMatch, HeaderReport, HeaderReportError, Layer, LimitKind, NotCheckedReason,
+    NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport,
+    Report, StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -444,6 +444,60 @@ fn stats_to_py<'py>(
             out.set_item("message", m)?;
         }
         Err(VitalStatsError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
+}
+
+fn header_report_to_py<'py>(
+    py: Python<'py>,
+    result: Result<HeaderReport, HeaderReportError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "report")?;
+    out.set_item("report", py.None())?;
+    out.set_item("inexact", PyList::empty(py))?;
+    out.set_item("raised", py.None())?;
+    out.set_item("diagnostic", py.None())?;
+    match result {
+        Ok(r) => {
+            let report = PyDict::new(py);
+            report.set_item("present", r.present)?;
+            report.set_item("header_type", r.header_type.as_deref())?;
+            for (key, check) in [
+                ("placement", &r.placement),
+                ("yaml", &r.yaml),
+                ("checksum", &r.checksum),
+                ("schema", &r.schema),
+                ("genome_link", &r.genome_link),
+            ] {
+                let item = PyDict::new(py);
+                item.set_item("ok", check.ok)?;
+                item.set_item("message", &check.message)?;
+                report.set_item(key, item)?;
+            }
+            report.set_item("genome_match", r.genome_match.map(GenomeMatch::as_str))?;
+            report.set_item("genome_detail", &r.genome_detail)?;
+            report.set_item("warnings", &r.warnings)?;
+            out.set_item("report", report)?;
+            out.set_item("inexact", r.inexact.to_vec())?;
+        }
+        Err(HeaderReportError::Raised {
+            python_type,
+            message,
+            message_exact,
+        }) => {
+            out.set_item("status", "raised")?;
+            let raised = PyDict::new(py);
+            raised.set_item("type", python_type)?;
+            raised.set_item("message", message)?;
+            raised.set_item("exact", message_exact)?;
+            out.set_item("raised", raised)?;
+        }
+        Err(HeaderReportError::Limit(d)) => {
+            out.set_item("status", "limit")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+        }
+        Err(HeaderReportError::Engine(e)) => return Err(to_py_err(e)),
     }
     Ok(out)
 }
@@ -1025,6 +1079,39 @@ impl NativeEngine {
         stats_to_py(py, result)
     }
 
+    /// The FHGFF3 header report of a GFF3 buffer (`Engine::gff3_header_report`).
+    /// `genome` is None or `(label, container, buffer)`, with `container`
+    /// None for a name the reference does not read.
+    #[pyo3(signature = (label, data, genome=None))]
+    fn gff3_header_report<'py>(
+        &self,
+        py: Python<'py>,
+        label: &str,
+        data: &Bound<'py, PyAny>,
+        genome: Option<(String, Option<String>, Bound<'py, PyAny>)>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let input = Buffer::of(data)?;
+        let genome_buffer = match &genome {
+            Some((_, _, buffer)) => Some(Buffer::of(buffer)?),
+            None => None,
+        };
+        let genome_container = match &genome {
+            Some((_, Some(name), _)) => Some(sequence_container(name)?),
+            _ => None,
+        };
+        let slice = input.slice();
+        let genome_input = match (&genome, &genome_buffer) {
+            (Some((glabel, _, _)), Some(buffer)) => Some(GenomeInput {
+                label: glabel.as_str(),
+                container: genome_container,
+                bytes: buffer.slice(),
+            }),
+            _ => None,
+        };
+        let result = py.detach(|| self.engine.gff3_header_report(label, slice, genome_input));
+        header_report_to_py(py, result)
+    }
+
     /// A push stream.
     fn stream(&self, operation_name: &str, container_name: &str) -> PyResult<NativeStream> {
         let verifier = self
@@ -1114,6 +1201,18 @@ impl NativeStream {
     }
 }
 
+/// The container the reference reads a genome path as ('fasta', 'gfa',
+/// 'gff3'), or None ("unsupported file type").
+#[pyfunction]
+fn container_for_name(name: &str) -> Option<&'static str> {
+    match fair_bioheaders_tools::header_report::container_for_name(name)? {
+        Container::Fasta => Some("fasta"),
+        Container::Gfa => Some("gfa"),
+        Container::Gff3 => Some("gff3"),
+        _ => None,
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ENGINE_VERSION", Engine::version())?;
@@ -1121,6 +1220,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ABI_VERSION", format!("{major}.{minor}"))?;
     m.add("FAULT_INJECTION", cfg!(feature = "fault-injection"))?;
     m.add_class::<NativeEngine>()?;
+    m.add_function(wrap_pyfunction!(container_for_name, m)?)?;
     m.add_class::<NativeStream>()?;
     let py = m.py();
     m.add("EngineError", py.get_type::<EngineErrorBase>())?;
