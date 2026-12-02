@@ -24,12 +24,35 @@ if command -v cygpath >/dev/null 2>&1; then work=$(cygpath -u "$work"); fi
 work=$work/fht-build
 
 if ! command -v cargo >/dev/null 2>&1; then
-  # Containers have no Rust: a private rustup per build. The toolchain itself
-  # comes from rust-toolchain.toml on first use.
+  # Containers have no Rust: a private rustup per build, with no toolchain
+  # until the explicit install below.
   export RUSTUP_HOME="$work/rustup" CARGO_HOME="$work/cargo"
   curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
   # shellcheck disable=SC1091
   . "$CARGO_HOME/env"
+fi
+
+# Install the pinned toolchain once, explicitly, before anything else can run a
+# rustup proxy, and then stop rustup from installing anything on its own.
+# pip runs `rustc --version` with a 0.5 s timeout for its user agent. Under
+# rustup's auto-install, that call from the repository root starts installing
+# the rust-toolchain.toml toolchain with its clippy and rustfmt, and pip kills
+# it part-way. The next rustup call then has to recover the partial toolchain,
+# which fails at random with "failed to install component:
+# 'clippy-preview-<target>', detected conflict: 'bin/cargo-clippy'" (seen on
+# the aarch64 container builds, including the core-v0.3.0 release run).
+# A wheel needs neither clippy nor rustfmt: RUSTUP_TOOLCHAIN selects the pinned
+# channel without the file's components, and RUSTUP_AUTO_INSTALL=0 makes any
+# later proxy call use exactly what is installed here or fail.
+if command -v rustup >/dev/null 2>&1; then
+  channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+  [ -n "$channel" ] || { echo "build-wheel.sh: no channel in rust-toolchain.toml" >&2; exit 1; }
+  export RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN="$channel"
+  rustup toolchain install "$channel" --profile minimal --no-self-update
+  case "$(rustc --version)" in
+    "rustc $channel "*) ;;
+    *) echo "build-wheel.sh: rustc is not the pinned $channel: $(rustc --version)" >&2; exit 1 ;;
+  esac
 fi
 
 # A Python to run maturin: the manylinux/musllinux images keep theirs in /opt/python.
