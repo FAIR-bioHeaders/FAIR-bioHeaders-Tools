@@ -49,7 +49,10 @@ A host that has the engine (Rust today; Python after the exports) gets the same 
 - A header family other than FHGFF3: `genome_link` is "not checked: the header is X, not FHGFF3", and there are no directive warnings.
 - A non-canonical standard checksum (R4): `schema` lists it after the sorted errors, and `genome_link` is "not checked: a standard checksum is not canonical (R4)".
 - A genome given a name the reference doesn't read (`.txt`, `.json`): "unsupported file type".
-- A YAML BOM (U+FEFF) inside the header: PyYAML reads it as a character, but the engine reader refuses it under YAML 1.2. This is a recorded W0 reader divergence, pinned by count.
+- A YAML BOM (U+FEFF) inside the header, a lone-surrogate escape, and a flow sequence with unindented continuation lines: PyYAML reads them and the engine reader refuses them. These are recorded W0 reader divergences, pinned by count.
+- Control characters PyYAML refuses, a leading `...` and a block empty key: refused as PyYAML refuses them (W0 reader aligned in the review of #264).
+- A truthy non-iterable `derivedFrom`: the reference raises `TypeError`, and the engine reports (a deliberate divergence, pinned).
+- gzip input with both a framing fault and a gzip fault: either may come first in the reference, so placement is marked inexact.
 
 ## Requirements *(mandatory)*
 
