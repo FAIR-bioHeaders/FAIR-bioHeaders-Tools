@@ -417,6 +417,49 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 }
 
 impl Engine {
+    /// Validate a metadata-only document against the exact selected bundled
+    /// root. Only an absent root checksum is permitted; supplied checksums and
+    /// all other constraints remain checked. No checksum value is invented.
+    /// Unlike reference conversion, schema evaluation uses the exact original
+    /// values rather than values rounded through a YAML serialization.
+    pub fn validate_metadata_document(
+        &self,
+        record: &Value,
+        selected_schema: &serde_json::Value,
+    ) -> Result<Vec<Diagnostic>, crate::combine::CombineError> {
+        guard(|| {
+            // Reuse emitter depth/finiteness bounds before recursive schema
+            // evaluation, but do not reparse or substitute the emitted values.
+            crate::serialize::yaml(record)
+                .map_err(|e| crate::combine::serialize_error(self, record, e))?;
+            if !matches!(record, Value::Object(_)) {
+                return Err(crate::combine::CombineError::Rejected(Box::new(
+                    Diagnostic::new(
+                        Code::InputNotObject,
+                        "FHR metadata must be an object with string keys",
+                    ),
+                )));
+            }
+            let mut ev = Evaluation::new(Operation::Validate, self.provenance().clone());
+            ev.container = Container::MetadataYaml;
+            ev.ran(Layer::Yaml);
+            evaluate_record_mode(&self.inner, &mut ev, record, None, Some(selected_schema));
+            let report = ev.finish();
+            if let Some(d) = report
+                .diagnostics
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+            {
+                return Err(crate::combine::CombineError::Rejected(Box::new(d.clone())));
+            }
+            Ok(report
+                .diagnostics
+                .into_iter()
+                .filter(|d| d.severity == Severity::Warning)
+                .collect())
+        })
+    }
+
     /// A default engine (`python` profile).
     pub fn new() -> Result<Engine, EngineError> {
         EngineBuilder::new().build()
@@ -1362,6 +1405,16 @@ fn dotted_to_pointer(path: &str) -> String {
 }
 
 fn evaluate_record(inner: &Inner, ev: &mut Evaluation, record: &Value, kind: Option<Kind>) {
+    evaluate_record_mode(inner, ev, record, kind, None);
+}
+
+fn evaluate_record_mode(
+    inner: &Inner,
+    ev: &mut Evaluation,
+    record: &Value,
+    kind: Option<Kind>,
+    document_schema: Option<&serde_json::Value>,
+) {
     let selector = &inner.selector;
     ev.ran(Layer::Selection);
     for (rule, message) in selector.warnings(record) {
@@ -1414,14 +1467,28 @@ fn evaluate_record(inner: &Inner, ev: &mut Evaluation, record: &Value, kind: Opt
         }
     };
     ev.ran(Layer::Schema);
-    for d in inner.schemas.validate(&file, &header_type, record) {
-        ev.add(d);
-    }
     let document = inner
         .schemas
         .document(&file)
         .cloned()
         .unwrap_or(serde_json::Value::Null);
+    if let Some(expected) = document_schema {
+        if expected != &document {
+            ev.add(Diagnostic::new(
+                Code::SchemaEvaluation,
+                format!("caller-selected contract does not match bundled validator {file}"),
+            ));
+            return;
+        }
+    }
+    let diagnostics = if document_schema.is_some() {
+        inner.schemas.validate_document(&file, &header_type, record)
+    } else {
+        inner.schemas.validate(&file, &header_type, record)
+    };
+    for d in diagnostics {
+        ev.add(d);
+    }
     if let Some(d) = schema::check_checksums(record, &document) {
         ev.add(d);
     }

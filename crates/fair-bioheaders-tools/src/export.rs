@@ -9,8 +9,8 @@
 //! * the table is read by [`crate::microdata::read_article_record`] —
 //!   typed values, order, identifiers, contract selection, resource limits
 //!   and diagnostics are exactly that reader's (slice 1, PRs #250/#255);
-//! * the record is validated by [`crate::convert`]'s shared no-checksum
-//!   validation layer (`Engine::validate_value`), so incomplete required
+//! * the record is validated by the shared metadata-document validation
+//!   layer ([`Engine::validate_metadata_document`]), so incomplete required
 //!   metadata and schema violations fail closed before any document is
 //!   returned;
 //! * the document bytes are written by [`crate::serialize::yaml`] /
@@ -41,12 +41,13 @@
 //! diagnostics of contract selection (V5–V7) and validation (R14 etc.), an
 //! explicit `losses` list (documented below) and [`ExportProvenance`]
 //! binding the output to: the exact input bytes (SHA-256), the caller's
-//! selected contract root (SHA-256 of its canonical serialization), the
+//! selected contract root (SHA-256 of its compact, insertion-ordered JSON serialization), the
 //! engine/bundle/spec/profile identities and the output format.
 //!
 //! # Losses
 //!
-//! Nothing inside the supported dialect is silently altered. The one
+//! No exact numeric value may change: exports that would round or underflow
+//! are refused before returning an artifact. Within that boundary, the one
 //! representational normalization the reference performs is number TEXT:
 //! `Value::Number` keeps the source lexeme, while the reference writes
 //! `str(int)` / `repr(float)` — e.g. a table cell `1.50` exports as `1.5`
@@ -67,12 +68,11 @@ use crate::engine::EngineError;
 use crate::microdata::{self, Contract, Error as MicrodataError, Family, Limits, Record};
 use crate::report::{Diagnostic, Provenance};
 use crate::serialize;
-use crate::value::{Number, NumberKind, Value};
+use crate::value::{Number, Value};
 use sha2::{Digest, Sha256};
 
-/// Why an export call failed, keeping the two rejection layers distinct so
-/// consumers can tell table/dialect problems from metadata-contract
-/// problems.
+/// Why an export failed: table/dialect, metadata contract, or an exact
+/// numeric value that the reference serializer would change.
 #[derive(Debug)]
 pub enum ExportError {
     /// The table itself: malformed markup, ambiguous or absent scope,
@@ -180,8 +180,8 @@ const NUMBER_TEXT_NORMALISED: &str = "number-text-normalised";
 pub struct ExportProvenance {
     /// SHA-256 of the exact table bytes the export read.
     pub source_sha256: String,
-    /// SHA-256 of the caller-supplied selected contract root, serialized
-    /// canonically by the engine's JSON layer.
+    /// SHA-256 of the caller-supplied selected contract root's compact JSON.
+    /// Insertion order is preserved; this is not a canonical-JSON digest.
     pub contract_sha256: String,
     /// The family whose scope was exported.
     pub family: &'static str,
@@ -239,9 +239,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn contract_digest(root: &serde_json::Value) -> String {
-    // serde_json::Value without preserve_order maps keys through BTreeMap,
-    // so this serialization is deterministic for a given parsed root.
-    sha256_hex(serde_json::to_string(root).unwrap_or_default().as_bytes())
+    // The workspace enables preserve_order: compact JSON retains the
+    // supplied root's insertion order. This is not canonical JSON and a
+    // reordered root may have a different provenance digest.
+    sha256_hex(
+        serde_json::to_string(root)
+            .expect("JSON schema root serializes")
+            .as_bytes(),
+    )
 }
 
 fn selection_warnings(record: &Record) -> Vec<Warning> {
@@ -269,7 +274,12 @@ fn validation_warnings(diagnostics: Vec<Diagnostic>) -> Vec<Warning> {
 /// from the source lexeme. The emitters refuse non-finite and over-deep
 /// values outright; here they are skipped (the export call fails elsewhere
 /// with a diagnostic, never a silent loss).
-fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
+fn scan_losses(
+    value: &Value,
+    path: &str,
+    format: serialize::NumberFormat,
+    out: &mut Vec<Loss>,
+) -> Result<(), ExportError> {
     match value {
         Value::Object(items) => {
             for (key, item) in items {
@@ -278,16 +288,16 @@ fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
                 } else {
                     format!("{path}.{key}")
                 };
-                scan_losses(item, &child, out);
+                scan_losses(item, &child, format, out)?;
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                scan_losses(item, &format!("{path}[{index}]"), out);
+                scan_losses(item, &format!("{path}[{index}]"), format, out)?;
             }
         }
         Value::Number(number) => {
-            if let Some(detail) = normalised_number_text(number) {
+            if let Some(detail) = normalised_number_text(number, path, format)? {
                 out.push(Loss {
                     path: if path.is_empty() {
                         "(root)".to_owned()
@@ -301,24 +311,32 @@ fn scan_losses(value: &Value, path: &str, out: &mut Vec<Loss>) {
         }
         _ => {}
     }
+    Ok(())
 }
 
-fn normalised_number_text(number: &Number) -> Option<String> {
-    let written = match number.kind() {
-        NumberKind::Int => number.to_bigint()?.to_string(),
-        NumberKind::Decimal => {
-            if number.overflows_binary64() {
-                return None; // the emitter refuses: not a loss, an error
-            }
-            let (value, _) = number.as_f64();
-            let negative_zero = number.lexeme().trim_start().starts_with('-') && value == 0.0;
-            serialize::py_float_repr(if negative_zero { -0.0 } else { value })
-        }
-    };
+fn normalised_number_text(
+    number: &Number,
+    path: &str,
+    format: serialize::NumberFormat,
+) -> Result<Option<String>, ExportError> {
+    // The complete emitter has already checked all numbers and depth. Use
+    // its own scalar function, including YAML's exponent spelling.
+    let written = serialize::number_text(number, format).expect("numbers checked by emitter");
+    let emitted = Number::parse_json(&written).expect("finite emitter number is JSON-compatible");
+    if number.canonical() != emitted.canonical() {
+        return Err(ExportError::Metadata(CombineError::Engine(
+            EngineError::InvalidArgument {
+                message: format!(
+                    "numeric value at {path} would change from {} to {written}; export refused",
+                    number.lexeme(),
+                ),
+            },
+        )));
+    }
     let lexeme = number.lexeme();
-    (written != lexeme).then(|| {
+    Ok((written != lexeme).then(|| {
         format!("table carried {lexeme:?}, the document writes {written:?} (same exact value)")
-    })
+    }))
 }
 
 impl Engine {
@@ -336,18 +354,27 @@ impl Engine {
     ) -> Result<Exported<'a>, ExportError> {
         crate::engine::guard(|| {
             let record = microdata::read_article_record(text, family, contract, limits)?;
-            // Schema validation FIRST (inside `validate_value`): incomplete
-            // required metadata or invalid values fail closed before any
-            // document is returned.
-            let mut warnings = selection_warnings(&record);
-            warnings.extend(validation_warnings(self.validate_value(&record.value)?));
+            // Prepare bounded serializer text, but return no artifact until
+            // exact numeric preservation and selected-root validation pass.
             let document = match format {
                 ExportFormat::MetadataJson => serialize::json(&record.value),
                 ExportFormat::MetadataYaml => serialize::yaml(&record.value),
             }
             .map_err(|error| crate::combine::serialize_error(self, &record.value, error))?;
             let mut losses = Vec::new();
-            scan_losses(&record.value, "", &mut losses);
+            scan_losses(
+                &record.value,
+                "",
+                match format {
+                    ExportFormat::MetadataJson => serialize::NumberFormat::Json,
+                    ExportFormat::MetadataYaml => serialize::NumberFormat::Yaml,
+                },
+                &mut losses,
+            )?;
+            let mut warnings = selection_warnings(&record);
+            warnings.extend(validation_warnings(
+                self.validate_metadata_document(&record.value, record.schema)?,
+            ));
             let provenance =
                 self.export_provenance(text.as_bytes(), &record, format.label().to_owned());
             Ok(Exported {
@@ -361,7 +388,8 @@ impl Engine {
     }
 
     /// Emit a file-bound FH* artifact from the table: the record must pass
-    /// the same validation, and the checksum is computed by the combine
+    /// metadata-document validation (an absent checksum is allowed), and the
+    /// checksum is computed and validated by the combine
     /// layer over the EXACT `sequence` bytes. No sequence, no artifact —
     /// this call cannot fabricate or carry forward a checksum.
     pub fn microdata_embed<'a>(
@@ -386,14 +414,23 @@ impl Engine {
             }
             let record = microdata::read_article_record(text, family, contract, limits)?;
             let mut warnings = selection_warnings(&record);
-            // combine_value validates the stamped record itself; run the
-            // shared validation first so the failure surface matches
-            // microdata_export (contract rejections before any output).
-            warnings.extend(validation_warnings(self.validate_value(&record.value)?));
+            // Check bounded emission and exact-number preservation first.
+            // A missing checksum is allowed in metadata; combine supplies and
+            // validates the real derived checksum before returning an artifact.
+            serialize::yaml(&record.value)
+                .map_err(|e| crate::combine::serialize_error(self, &record.value, e))?;
+            let mut losses = Vec::new();
+            scan_losses(
+                &record.value,
+                "",
+                serialize::NumberFormat::Yaml,
+                &mut losses,
+            )?;
+            warnings.extend(validation_warnings(
+                self.validate_metadata_document(&record.value, record.schema)?,
+            ));
             let combined = self.combine_value(&record.value, sequence, container)?;
             warnings.extend(validation_warnings(combined.warnings.clone()));
-            let mut losses = Vec::new();
-            scan_losses(&record.value, "", &mut losses);
             let provenance = self.export_provenance(
                 text.as_bytes(),
                 &record,

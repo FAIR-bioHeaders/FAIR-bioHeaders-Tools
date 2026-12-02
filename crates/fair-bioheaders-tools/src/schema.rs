@@ -128,6 +128,27 @@ impl Schemas {
     /// Validate `record` against `file`; diagnostics in the order the
     /// validator reports them, the Python `best_match` choice first.
     pub fn validate(&self, file: &str, header_type: &str, record: &Value) -> Vec<Diagnostic> {
+        self.validate_record(file, header_type, record, false)
+    }
+
+    /// Metadata-only documents may omit the root checksum, without relaxing
+    /// supplied checksum values, nested requirements or any other constraint.
+    pub(crate) fn validate_document(
+        &self,
+        file: &str,
+        header_type: &str,
+        record: &Value,
+    ) -> Vec<Diagnostic> {
+        self.validate_record(file, header_type, record, true)
+    }
+
+    fn validate_record(
+        &self,
+        file: &str,
+        header_type: &str,
+        record: &Value,
+        allow_absent_checksum: bool,
+    ) -> Vec<Diagnostic> {
         let Some((validator, schema)) = self.compiled.get(file) else {
             return vec![Diagnostic::new(
                 Code::SchemaEvaluation,
@@ -137,6 +158,14 @@ impl Schemas {
         let instance = record.to_json();
         let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
         for error in validator.iter_errors(&instance) {
+            if allow_absent_checksum
+                && record.get("checksum").is_none()
+                && error.instance_path().as_str().is_empty()
+                && matches!(error.kind(), jsonschema::error::ValidationErrorKind::Required { property }
+                    if property.as_str() == Some("checksum"))
+            {
+                continue;
+            }
             let depth = error.instance_path().iter().count();
             let weak = matches!(
                 error.kind(),
@@ -535,6 +564,26 @@ pub fn check_fht_completeness(record: &Value, consumer_bits: Option<u32>) -> C1 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn metadata_exception_does_not_remove_nested_checksum_requirements() {
+        let root = serde_json::json!({
+            "type": "object", "required": ["checksum", "parent"],
+            "properties": {
+                "checksum": {"type": "string"},
+                "parent": {"type": "object", "required": ["checksum"]}
+            }
+        });
+        let validator = validator_options().build(&root).unwrap();
+        let schemas = Schemas {
+            compiled: BTreeMap::from([("test.json".into(), (Arc::new(validator), root))]),
+        };
+        let record = Value::Object(vec![("parent".into(), Value::Object(vec![]))]);
+        assert_eq!(schemas.validate("test.json", "FHR", &record).len(), 2);
+        let errors = schemas.validate_document("test.json", "FHR", &record);
+        assert_eq!(errors.len(), 1, "only the missing root checksum is exempt");
+        assert!(errors[0].message.contains("checksum"));
+    }
+
     use super::*;
 
     /// Decision 9: `pattern` is ECMA-262 (regress), not a translation: `\d`

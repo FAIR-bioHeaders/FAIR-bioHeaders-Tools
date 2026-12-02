@@ -247,10 +247,8 @@ fn escaping_survives_the_export() {
 #[test]
 fn metadata_only_export_never_invents_a_checksum() {
     let engine = Engine::new().unwrap();
-    // A record WITHOUT a checksum cannot pass schema validation (checksum is
-    // required), so a metadata-only document carrying a checksum can only
-    // have inherited it from the table verbatim — the export never stamps
-    // one. The example table's checksum passes through unchanged.
+    // A supplied checksum passes through unchanged; separate regressions
+    // below cover checksum-free metadata without any placeholder.
     let out = engine
         .microdata_export(
             &example_table(),
@@ -563,4 +561,277 @@ fn number_text_normalisation_is_reported_as_a_loss_not_silenced() {
     assert!(!plain.provenance.contract_sha256.is_empty());
     assert_eq!(plain.provenance.family, "FHR");
     assert_eq!(plain.provenance.format, "metadata-yaml");
+}
+
+fn without_checksum() -> Value {
+    let mut record = full_record();
+    if let Value::Object(items) = &mut record {
+        items.retain(|(key, _)| key != "checksum");
+    }
+    record
+}
+
+fn gc_table(lexeme: &str) -> String {
+    let table = example_table();
+    let changed = table.replace(
+        "<span itemprop=\"gcContent\" data-fhr-type=\"number\">37.5</span>",
+        &format!("<span itemprop=\"gcContent\" data-fhr-type=\"number\">{lexeme}</span>"),
+    );
+    assert_ne!(
+        changed, table,
+        "the regression must change its source bytes"
+    );
+    changed
+}
+
+#[test]
+fn exports_refuse_exact_numeric_value_changes_before_returning_artifacts() {
+    let engine = Engine::new().unwrap();
+    for lexeme in [
+        "37.500000000000001",
+        "1e-400",
+        "-1e-400",
+        "100.000000000000001",
+    ] {
+        let table = gc_table(lexeme);
+        for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+            let error = engine
+                .microdata_export(&table, Family::Fhr, &contract(), format, &Limits::default())
+                .expect_err("rounding/underflow must not silently change a value");
+            assert!(
+                error
+                    .to_string()
+                    .contains("numeric value at vitalStats.gcContent would change"),
+                "{error}"
+            );
+        }
+        let error = engine
+            .microdata_embed(
+                &table,
+                Family::Fhr,
+                &contract(),
+                b">x\nACGT\n",
+                Container::Fasta,
+                &Limits::default(),
+            )
+            .expect_err("embedded numeric value changes must also be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("numeric value at vitalStats.gcContent would change"),
+            "{error}"
+        );
+    }
+    // Compare exact source and written decimal values, not binary64
+    // representability: the shared emitter still writes 0.1 as 0.1.
+    for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+        let out = engine
+            .microdata_export(
+                &gc_table("0.1"),
+                Family::Fhr,
+                &contract(),
+                format,
+                &Limits::default(),
+            )
+            .expect("the emitted decimal value is unchanged");
+        assert!(out.losses.is_empty());
+    }
+}
+
+#[test]
+fn caller_selected_contract_must_match_the_actual_bundled_validator() {
+    let engine = Engine::new().unwrap();
+    let mut stricter = root().clone();
+    stricter["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("notInTheTable"));
+    let selected = Contract {
+        current: &stricter,
+        releases: HashMap::from([("v0.6.0", &stricter)]),
+    };
+    for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+        let error = engine
+            .microdata_export(
+                &example_table(),
+                Family::Fhr,
+                &selected,
+                format,
+                &Limits::default(),
+            )
+            .expect_err("must not claim validation against an altered caller root");
+        assert!(
+            error
+                .to_string()
+                .contains("caller-selected contract does not match bundled validator"),
+            "{error}"
+        );
+    }
+    let error = engine
+        .microdata_embed(
+            &example_table(),
+            Family::Fhr,
+            &selected,
+            b">x\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .expect_err("embed must bind the same actual validator");
+    assert!(
+        error
+            .to_string()
+            .contains("caller-selected contract does not match bundled validator"),
+        "{error}"
+    );
+}
+
+#[test]
+fn loss_accounting_uses_each_target_emitters_number_text() {
+    let engine = Engine::new().unwrap();
+    let table = gc_table("1e-07");
+    let json = engine
+        .microdata_export(
+            &table,
+            Family::Fhr,
+            &contract(),
+            ExportFormat::MetadataJson,
+            &Limits::default(),
+        )
+        .unwrap();
+    assert!(json.losses.is_empty(), "JSON writes the source spelling");
+    assert!(String::from_utf8(json.document).unwrap().contains("1e-07"));
+    let yaml = engine
+        .microdata_export(
+            &table,
+            Family::Fhr,
+            &contract(),
+            ExportFormat::MetadataYaml,
+            &Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(yaml.losses.len(), 1);
+    assert_eq!(yaml.losses[0].kind, "number-text-normalised");
+    assert!(yaml.losses[0].detail.contains("1.0e-07"));
+    assert!(
+        String::from_utf8(yaml.document)
+            .unwrap()
+            .contains("1.0e-07")
+    );
+    let embedded = engine
+        .microdata_embed(
+            &table,
+            Family::Fhr,
+            &contract(),
+            b">x\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(embedded.losses, yaml.losses);
+    assert!(
+        String::from_utf8(embedded.combined.output)
+            .unwrap()
+            .contains("1.0e-07")
+    );
+}
+
+#[test]
+fn checksum_free_metadata_exports_without_fabricating_a_value() {
+    let engine = Engine::new().unwrap();
+    let record = without_checksum();
+    assert!(
+        engine.validate_value(&record).is_err(),
+        "ordinary validation remains strict"
+    );
+    for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+        let out = engine
+            .microdata_export(
+                &table_of(&record),
+                Family::Fhr,
+                &contract(),
+                format,
+                &Limits::default(),
+            )
+            .expect("checksum-free metadata download");
+        let container = match format {
+            ExportFormat::MetadataJson => Container::MetadataJson,
+            ExportFormat::MetadataYaml => Container::MetadataYaml,
+        };
+        let back = engine.read_metadata(container, &out.document).unwrap();
+        assert_eq!(back, record);
+        assert!(back.get("checksum").is_none());
+        assert!(out.record.value.get("checksum").is_none());
+        let strict = engine
+            .verify_bytes(
+                fair_bioheaders_tools::Operation::Validate,
+                container,
+                &out.document,
+            )
+            .unwrap();
+        assert_eq!(
+            strict.outcome,
+            fair_bioheaders_tools::Outcome::Invalid,
+            "no global relaxation of header contracts"
+        );
+    }
+}
+
+#[test]
+fn metadata_checksum_exception_preserves_other_constraints_and_supplied_checksums() {
+    let engine = Engine::new().unwrap();
+    let mut missing = without_checksum();
+    if let Value::Object(items) = &mut missing {
+        items.retain(|(key, _)| key != "masking");
+    }
+    let mut bad_checksum = full_record();
+    if let Value::Object(items) = &mut bad_checksum {
+        items
+            .iter_mut()
+            .find(|(key, _)| key == "checksum")
+            .unwrap()
+            .1 = Value::String("not-a-checksum".into());
+    }
+    for record in [missing, bad_checksum] {
+        for format in [ExportFormat::MetadataJson, ExportFormat::MetadataYaml] {
+            assert!(matches!(
+                engine.microdata_export(
+                    &table_of(&record),
+                    Family::Fhr,
+                    &contract(),
+                    format,
+                    &Limits::default(),
+                ),
+                Err(ExportError::Metadata(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn checksum_free_table_is_stamped_and_the_derived_checksum_is_validated() {
+    let engine = Engine::new().unwrap();
+    let record = without_checksum();
+    let embedded = engine
+        .microdata_embed(
+            &table_of(&record),
+            Family::Fhr,
+            &contract(),
+            b">x\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .expect("combine derives the absent checksum");
+    assert!(
+        embedded.record.value.get("checksum").is_none(),
+        "extracted metadata is not rewritten"
+    );
+    let report = engine
+        .verify_bytes(
+            fair_bioheaders_tools::Operation::Verify,
+            Container::Fasta,
+            &embedded.combined.output,
+        )
+        .unwrap();
+    assert_eq!(report.outcome, fair_bioheaders_tools::Outcome::Valid);
+    assert_eq!(report.checksum.unwrap().matches, Some(true));
 }
