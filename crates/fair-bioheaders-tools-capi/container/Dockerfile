@@ -1,0 +1,105 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Alpine runtime-container CANDIDATE for the shared Rust core
+# (FAIR-bioHeaders-Tools #210 container slice; maintainer direction
+# 2026-12-01). Lives in the Rust-owned crate that produces the artifact;
+# the Python-owned root `Dockerfile` and `docker/` are untouched.
+#
+# MEASURED PLATFORM FACT (recorded 2026-12-02, pinned toolchain 1.100.0 —
+# see container/README.md): the Rust toolchain does NOT produce a `cdylib`
+# for `*-linux-musl` targets ("dropping unsupported crate type `cdylib`"),
+# on either x86_64 or aarch64. The compiled artifact the core actually
+# offers on Alpine is therefore the C ABI STATIC LIBRARY plus its header;
+# this candidate ships exactly that — a library-only link base, no CLI
+# (none exists), no Python, no invented shared object.
+#
+# Build via container/build-and-verify.sh (git-tracked context only).
+#
+# Pinned inputs (digest is the contract; tags for readability):
+ARG BUILDER=rust:1.100.1-alpine3.22@sha256:419cec9d3164c20ff947f01dc63ac3f0c826d8dadb04946099353b05526ebfb5
+ARG RUNTIME=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+
+# ---------------------------------------------------------------- build
+# Cargo, rustc, C toolchains and crate sources stay in this stage.
+# `rust-toolchain.toml` pins the exact release toolchain (1.100.0)
+# regardless of the builder tag's patch level; the check below proves it.
+FROM ${BUILDER} AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+RUN set -eux; \
+    rustup show active-toolchain 2>/dev/null | grep -E '^1\.100\.0(-| )'; \
+    cargo build --release -p fair-bioheaders-tools-capi --locked; \
+    test -f target/release/libfhcore.a; \
+    ar t target/release/libfhcore.a | head -3
+
+# The acceptance harness compiles HERE, linking the SAME archive the image
+# installs; the binary then runs inside the candidate to prove the
+# installed artifact (header + archive identities are pinned in
+# PROVENANCE and re-checked at runtime). Never part of the candidate.
+# Its build-time archive and header hashes are embedded into the harness.
+FROM build AS harness
+RUN set -eux; \
+    archive_sha256="$(sha256sum /src/target/release/libfhcore.a | cut -d' ' -f1)"; \
+    header_sha256="$(sha256sum /src/crates/fair-bioheaders-tools-capi/include/fhcore.h | cut -d' ' -f1)"; \
+    FH_EXPECTED_ARCHIVE_SHA256="$archive_sha256" \
+    FH_EXPECTED_HEADER_SHA256="$header_sha256" \
+      rustc --edition 2021 -O -C codegen-units=1 \
+        crates/fair-bioheaders-tools-capi/container/acceptance/main.rs \
+        -L native=/src/target/release \
+        -l static=fhcore \
+        -l dylib=m \
+        -o /fh-acceptance
+
+# ------------------------------------------------------------ candidate
+# Final runtime: ONLY the offered compiled artifact (static archive + C
+# header for wrapper builds), the license/notices distribution must carry
+# (project MPL-2.0 + historical USDA record, the preserved upstream CPython
+# PSF-2.0 text for the microdata tables, and the cargo-bundle-licenses
+# report for this artifact's dependency graph), and provenance. No
+# compilers, Cargo, sources, caches, on-disk schemas (the contract bundle
+# is compiled in, digest-pinned) or test tooling.
+FROM ${RUNTIME} AS candidate
+ARG CORE_REPOSITORY=https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
+ARG CORE_REVISION=unknown
+ARG ENGINE_VERSION=0.2.0
+ARG ABI=0.3
+ARG BUILDER
+ARG RUNTIME
+COPY --from=build /src/target/release/libfhcore.a /usr/local/lib/libfhcore.a
+COPY crates/fair-bioheaders-tools-capi/include/fhcore.h /usr/local/include/fhcore.h
+COPY LICENSE /usr/local/share/licenses/libfhcore/LICENSE
+COPY crates/fair-bioheaders-tools/licenses/CPYTHON-3.13.16-LICENSE.txt \
+     /usr/local/share/licenses/libfhcore/CPYTHON-3.13.16-LICENSE.txt
+COPY crates/fair-bioheaders-tools-capi/container/notices/THIRD-PARTY-LICENSES.yaml \
+     /usr/local/share/licenses/libfhcore/THIRD-PARTY-LICENSES.yaml
+RUN set -eux; \
+    mkdir -p /usr/local/share/doc/libfhcore; \
+    { \
+      echo "artifact=libfhcore.a (C ABI static library; library-only base)"; \
+      echo "no_native_cli=the core offers no CLI on any platform as of this revision"; \
+      echo "no_shared_object_on_musl=rustc 1.100.0 drops crate-type cdylib for *-linux-musl (measured; see container/README.md)"; \
+      echo "core_repository=${CORE_REPOSITORY}"; \
+      echo "core_revision=${CORE_REVISION}"; \
+      echo "engine_version=${ENGINE_VERSION}"; \
+      echo "abi=${ABI}"; \
+      echo "builder=${BUILDER}"; \
+      echo "runtime=${RUNTIME}"; \
+      echo "arch=$(uname -m)"; \
+      echo "libc=musl"; \
+      echo "archive_sha256=$(sha256sum /usr/local/lib/libfhcore.a | cut -d' ' -f1)"; \
+      echo "header_sha256=$(sha256sum /usr/local/include/fhcore.h | cut -d' ' -f1)"; \
+    } > /usr/local/share/doc/libfhcore/PROVENANCE
+
+# ---------------------------------------------------- acceptance overlay
+# `--target acceptance` = candidate + harness + fixtures. Candidate bytes
+# are unchanged, so the harness exercises EXACTLY the installed artifact
+# (the same libfhcore.a and fhcore.h consumers bind against). Build-only;
+# never published or used as a base.
+FROM candidate AS acceptance
+COPY --from=harness /fh-acceptance /usr/local/libexec/fh-acceptance/acceptance
+COPY crates/fair-bioheaders-tools-capi/container/fixtures/ /opt/fh-acceptance/
+RUN /usr/local/libexec/fh-acceptance/acceptance
+CMD ["/usr/local/libexec/fh-acceptance/acceptance"]
