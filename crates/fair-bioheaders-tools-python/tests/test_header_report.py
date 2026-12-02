@@ -35,8 +35,25 @@ PYYAML = {
     "ConstructorError",
     "ReaderError",
 }
-READER_DIVERGENCES = {"mutation/bom-in-header"}
-EXPECTED = {"entries": 2170, "inexact": 14, "limits": 1, "divergences": 3}
+READER_DIVERGENCES = {
+    "mutation/bom-in-header",
+    "mutation/yaml-lone-surrogate",
+    "mutation/yaml-flow-unindented",
+}
+# The reference raises TypeError; the engine reports (deliberate).
+RAISE_DIVERGENCES = {
+    "mutation/derivedfrom-int",
+    "mutation/derivedfrom-float",
+    "mutation/derivedfrom-negative",
+    "mutation/derivedfrom-true",
+}
+EXPECTED = {
+    "entries": 2371,
+    "inexact": 22,
+    "limits": 1,
+    "divergences": 9,
+    "raise_divergences": 4,
+}
 
 
 def _target(entry):
@@ -58,6 +75,12 @@ def _target(entry):
 def _compare(label, result, entry, tally):
     if result.status == "limit":
         tally["limits"] += 1
+        return
+    if entry["target"] in RAISE_DIVERGENCES:
+        assert result.status == "report", label
+        assert entry["raises"]["type"] == "TypeError", label
+        assert result.report["schema"]["ok"] is False, label
+        tally["raise_divergences"] += 1
         return
     if entry["target"] in READER_DIVERGENCES:
         assert result.status == "report" and result.report["yaml"]["ok"] is False, label
@@ -90,7 +113,7 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
     entries = MANIFEST["entries"]
     assert len(entries) == MANIFEST["count"] == EXPECTED["entries"]
     label = MANIFEST["reference"]["target_label"]
-    tally = {"limits": 0, "inexact": 0, "divergences": 0}
+    tally = {"limits": 0, "inexact": 0, "divergences": 0, "raise_divergences": 0}
     paths = 0
     for index, entry in enumerate(entries):
         target = _target(entry)
@@ -121,6 +144,7 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
     assert tally["inexact"] == EXPECTED["inexact"]
     assert tally["limits"] == EXPECTED["limits"]
     assert tally["divergences"] == EXPECTED["divergences"]
+    assert tally["raise_divergences"] == EXPECTED["raise_divergences"]
     assert paths >= 200
 
 
