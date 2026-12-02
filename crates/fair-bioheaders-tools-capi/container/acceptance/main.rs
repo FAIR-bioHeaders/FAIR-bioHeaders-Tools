@@ -4,8 +4,8 @@
 
 //! Rust-native acceptance harness for the Alpine runtime container
 //! candidate (Tools #210 container slice). The candidate's offered
-//! artifact is the C ABI STATIC LIBRARY `libfhcore.a` (rustc does not
-//! produce cdylib for musl targets — measured, see README). This harness
+//! artifact is the C ABI STATIC LIBRARY `libfhcore.a` (selected for this candidate; full FH-core musl shared-library
+//! delivery is not qualified — see README). This harness
 //! is linked against EXACTLY the archive the image installs (same file,
 //! pinned by `archive_sha256` in PROVENANCE) and runs INSIDE the
 //! candidate, proving the installed artifact through its C ABI on the
