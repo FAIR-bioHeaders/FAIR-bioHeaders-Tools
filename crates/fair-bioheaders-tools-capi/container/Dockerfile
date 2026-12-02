@@ -7,13 +7,12 @@
 # 2026-12-01). Lives in the Rust-owned crate that produces the artifact;
 # the Python-owned root `Dockerfile` and `docker/` are untouched.
 #
-# MEASURED PLATFORM FACT (recorded 2026-12-02, pinned toolchain 1.100.0 —
-# see container/README.md): the Rust toolchain does NOT produce a `cdylib`
-# for `*-linux-musl` targets ("dropping unsupported crate type `cdylib`"),
-# on either x86_64 or aarch64. The compiled artifact the core actually
-# offers on Alpine is therefore the C ABI STATIC LIBRARY plus its header;
-# this candidate ships exactly that — a library-only link base, no CLI
-# (none exists), no Python, no invented shared object.
+# This candidate deliberately ships the C ABI STATIC LIBRARY and header.
+# The default musl build drops cdylib with static CRT linkage. That is not
+# an unconditional compiler limitation: a minimal native-aarch64 probe on
+# pinned Rust 1.100.0 produced a cdylib with -C target-feature=-crt-static.
+# Full FH-core shared-library delivery is not qualified by that probe.
+# No CLI or shared-library runtime support is claimed by this candidate.
 #
 # Build via container/build-and-verify.sh (git-tracked context only).
 #
@@ -35,6 +34,18 @@ RUN set -eux; \
     test -f target/release/libfhcore.a; \
     ar t target/release/libfhcore.a | head -3
 
+# Read identity from the SAME compiled archive, not Docker ARG defaults.
+# This helper and its cross-version regression remain build-only.
+FROM build AS identity
+RUN set -eux; \
+    rustc --edition 2024 --test \
+      crates/fair-bioheaders-tools-capi/container/identity.rs -o /identity-test; \
+    /identity-test; \
+    rustc --edition 2024 -O \
+      crates/fair-bioheaders-tools-capi/container/identity.rs \
+      -L native=/src/target/release -l static=fhcore -l dylib=m -o /fh-identity; \
+    /fh-identity > /artifact-identity
+
 # The acceptance harness compiles HERE, linking the SAME archive the image
 # installs; the binary then runs inside the candidate to prove the
 # installed artifact (header + archive identities are pinned in
@@ -54,7 +65,7 @@ RUN set -eux; \
         -o /fh-acceptance
 
 # ------------------------------------------------------------ candidate
-# Final runtime: ONLY the offered compiled artifact (static archive + C
+# Final runtime: ONLY the selected compiled artifact (static archive + C
 # header for wrapper builds), the license/notices distribution must carry
 # (project MPL-2.0 + historical USDA record, the preserved upstream CPython
 # PSF-2.0 text for the microdata tables, and the cargo-bundle-licenses
@@ -64,8 +75,6 @@ RUN set -eux; \
 FROM ${RUNTIME} AS candidate
 ARG CORE_REPOSITORY=https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools
 ARG CORE_REVISION=unknown
-ARG ENGINE_VERSION=0.2.0
-ARG ABI=0.3
 ARG BUILDER
 ARG RUNTIME
 COPY --from=build /src/target/release/libfhcore.a /usr/local/lib/libfhcore.a
@@ -75,23 +84,24 @@ COPY crates/fair-bioheaders-tools/licenses/CPYTHON-3.13.16-LICENSE.txt \
      /usr/local/share/licenses/libfhcore/CPYTHON-3.13.16-LICENSE.txt
 COPY crates/fair-bioheaders-tools-capi/container/notices/THIRD-PARTY-LICENSES.yaml \
      /usr/local/share/licenses/libfhcore/THIRD-PARTY-LICENSES.yaml
+COPY --from=identity /artifact-identity /tmp/fh-artifact-identity
 RUN set -eux; \
     mkdir -p /usr/local/share/doc/libfhcore; \
     { \
       echo "artifact=libfhcore.a (C ABI static library; library-only base)"; \
       echo "no_native_cli=the core offers no CLI on any platform as of this revision"; \
-      echo "no_shared_object_on_musl=rustc 1.100.0 drops crate-type cdylib for *-linux-musl (measured; see container/README.md)"; \
+      echo "linkage=static archive selected for this candidate; full FH-core musl shared-library delivery unqualified"; \
       echo "core_repository=${CORE_REPOSITORY}"; \
       echo "core_revision=${CORE_REVISION}"; \
-      echo "engine_version=${ENGINE_VERSION}"; \
-      echo "abi=${ABI}"; \
+      cat /tmp/fh-artifact-identity; \
       echo "builder=${BUILDER}"; \
       echo "runtime=${RUNTIME}"; \
       echo "arch=$(uname -m)"; \
       echo "libc=musl"; \
       echo "archive_sha256=$(sha256sum /usr/local/lib/libfhcore.a | cut -d' ' -f1)"; \
       echo "header_sha256=$(sha256sum /usr/local/include/fhcore.h | cut -d' ' -f1)"; \
-    } > /usr/local/share/doc/libfhcore/PROVENANCE
+    } > /usr/local/share/doc/libfhcore/PROVENANCE; \
+    rm /tmp/fh-artifact-identity
 
 # ---------------------------------------------------- acceptance overlay
 # `--target acceptance` = candidate + harness + fixtures. Candidate bytes

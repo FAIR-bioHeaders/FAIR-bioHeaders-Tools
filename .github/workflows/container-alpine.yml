@@ -15,6 +15,17 @@ on:
       - rust-toolchain.toml
       - LICENSE
       - .github/workflows/container-alpine.yml
+  push:
+    branches: [main]
+    paths:
+      - crates/fair-bioheaders-tools-capi/**
+      - crates/fair-bioheaders-tools/**
+      - crates/fair-bioheaders-tools-bundles/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - LICENSE
+      - .github/workflows/container-alpine.yml
   workflow_dispatch:
 
 permissions:

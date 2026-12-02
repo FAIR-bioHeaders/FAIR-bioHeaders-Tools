@@ -20,21 +20,25 @@ native Rust CLI in the core today**, so this candidate is honestly a
 copied into it. A future native CLI (crates.io plan, #210) would supersede
 this statement and the image contents together, in its own reviewed change.
 
-**Measured shared-library constraint (2026-12-02, this candidate's pinned
-toolchain 1.100.0, alpine3.22 builder, both x86_64 and aarch64):** the Rust
-toolchain refuses to produce a `cdylib` for `*-linux-musl` targets
-(`dropping unsupported crate type cdylib`), with or without crt-linkage
-flags. The C-ABI artifact the core can actually offer on Alpine is the
-**static library** `libfhcore.a` plus `fhcore.h`; the image ships exactly
-that. Wrapper images link it at build time into their own language
-extension; nothing here claims a `dlopen`-able Alpine `.so`, and a glibc
-`.so` must not be copied into a musl runtime (maintainer direction).
+**Static delivery is a candidate choice, not a musl compiler restriction.**
+The default build uses static CRT linkage and drops the cdylib crate type.
+A minimal native-aarch64 probe in the pinned Alpine builder, using exact
+Rust 1.100.0 and `--crate-type cdylib -C target-feature=-crt-static`, did
+produce a shared object (as did builder-default 1.100.1). That probe does
+not qualify the complete FH-core C ABI, its runtime dependencies, other
+architectures, or any language wrapper as shared-library-ready.
+
+This candidate selects **`libfhcore.a` plus `fhcore.h`**. A future musl
+shared-library delivery needs its own full-library build/load/ABI/native
+acceptance evidence. No glibc `.so` may be copied into a musl runtime.
+Wrapper owners retain their accepted binding design; this static link
+base is not automatically a dlopen-able provider for FFI::Platypus or Julia.
 
 ## Final image contents (candidate)
 
 | Path | Purpose |
 | --- | --- |
-| `/usr/local/lib/libfhcore.a` | the only compiled artifact the core offers on musl (C ABI static library) |
+| `/usr/local/lib/libfhcore.a` | the C ABI static archive selected for this candidate |
 | `/usr/local/include/fhcore.h` | cbindgen header (generated with the crate; consumers compile against it) |
 | `/usr/local/share/licenses/libfhcore/LICENSE` | project MPL-2.0 + preserved historical USDA notice |
 | `/usr/local/share/licenses/libfhcore/CPYTHON-3.13.16-LICENSE.txt` | upstream PSF-2.0 text for the microdata table data (PR #255) |
@@ -52,7 +56,13 @@ only in the `acceptance` overlay target and in build stages).
   toolchain (verified during the build);
 * runtime `alpine:3.22@sha256:49340b34…e898f`;
 * sources: `--locked` over the committed `Cargo.lock`, built from an exact
-  git revision passed as `CORE_REVISION` and recorded in `PROVENANCE`.
+  git revision passed as `CORE_REVISION` and recorded in `PROVENANCE`;
+* engine version and ABI: `identity.rs` links the same compiled archive
+  installed by the candidate and queries `fh_engine_version` / `fh_abi_*`.
+  Its build-stage output supplies PROVENANCE; no engine/ABI Docker ARG can
+  override it. A standalone regression links a different-version provider
+  (engine 41.42.43-probe, ABI 7.9) to guard against fixed current literals.
+  The independent acceptance executable checks the stamped identity again.
 
 ## Build and acceptance
 
@@ -72,14 +82,14 @@ PROVENANCE values against build-time hashes, capability inventory, full
 metadata `Validate`, PROVENANCE agreement with the linked artifact, one-byte
 payload tamper → INVALID with checksum mismatch, and broken metadata →
 schema FAIL. The build script also checks that missing or corrupted installed
-artifacts fail the identity check. Fixtures under `container/fixtures/` are
+artifacts fail the identity check, and that a forged engine version in
+PROVENANCE fails the separate agreement check. Fixtures under `container/fixtures/` are
 derived from the reviewed `examples/example.fhr.fasta`.
 
 ## Platform claims
 
 Only platforms actually BUILT AND EXECUTED may be claimed; record per run:
-image architecture, compressed + unpacked size, layer inventory, `ldd` of
-the artifact, and the absence of build tooling in the final image
+image architecture, compressed + unpacked size, layer inventory, static archive/header identity, and the absence of build tooling in the final image
 (`build-and-verify.sh` prints all of these). The local candidate and the
 CI job each claim their own architecture; no multi-arch manifest list and
 no other libc/runtime combination is claimed by this candidate.
@@ -96,12 +106,17 @@ FROM <registry>/fairbioheaders/core-alpine@sha256:<candidate-digest> AS base
 ```
 
 * **Tools-Python (#2):** the wheel must be the **musl** build of the same
-  core revision; link-test against `libfhcore` symbols/ABI, not file
-  existence.
-* **Tools-R (#29) / Julia (#21) / Perl (#2):** compile your extension against
-  `/usr/local/include/fhcore.h`, linking `/usr/local/lib/libfhcore.a` at
-  YOUR build stage (musl); assert ABI 0.x at startup; never mix a
-  glibc-compiled binding into this musl base.
+  core revision; exercise the actual installed PyO3 binding/native API, not file existence.
+  PyO3 consumes the Rust API; this base does not change that design.
+* **Tools-R (#29):** retain the accepted extendr/Rust API architecture;
+  qualify its own musl package/runtime build rather than treating this
+  C-ABI archive as an already-installed R binding.
+* **Julia (#21) / Perl (#2):** their accepted C-ABI loading paths require a
+  qualified compatible provider. A static archive alone cannot be loaded
+  by `dlopen`; a build-time adapter or shared-library delivery must be
+  separately designed and tested. For accepted static-link consumers,
+  use `fhcore.h` and `libfhcore.a` in YOUR build stage and assert ABI 0.x.
+  Never mix a glibc-compiled binding into this musl base.
 * **Nextflow (#43):** launcher-only use; task containers keep their own
   dependencies.
 * **JavaScript:** independent; does not consume this base.
