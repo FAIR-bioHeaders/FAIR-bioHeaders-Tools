@@ -582,6 +582,7 @@ mod tests {
         let errors = schemas.validate_document("test.json", "FHR", &record);
         assert_eq!(errors.len(), 1, "only the missing root checksum is exempt");
         assert!(errors[0].message.contains("checksum"));
+        assert_eq!(errors[0].location.json_pointer.as_deref(), Some("/parent"));
     }
 
     use super::*;
