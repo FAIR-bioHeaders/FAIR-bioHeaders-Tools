@@ -8,7 +8,7 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 - **CI: ABI 0.3 transition complete.** `engine-python.yml`'s toolkit jobs
-  run Tools-Python at `e0a2bb4` (its #21: `REQUIRED_ABI` 0.3, with
+  run Tools-Python at `f8aae9e` (after its #21: `REQUIRED_ABI` 0.3, with
   `combine`, `convert` and `metadata --stats-from` routed through the
   engine in engine mode), and `TOOLKIT_ABI_TRANSITION` is cleared, so the
   engine-mode toolkit suite runs again and `preflight` allows a `core-v*`
