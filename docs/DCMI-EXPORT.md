@@ -45,8 +45,8 @@ packaged context/loss data are compared independently as well.
 
 RDFLib is a **development-only** independent parser, not an exporter dependency.
 The locked [RDFLib 7.6.0 metadata](https://pypi.org/project/rdflib/7.6.0/) declares
-Python >=3.8.1, compatible with this project's Python 3.9 floor. Python CI checks
-3.9 and 3.13; both ordinary and release-test jobs install a noneditable copy
+Python >=3.8.1, compatible with this project's Python 3.10 floor. Python CI checks
+3.10 and 3.13; both ordinary and release-test jobs install a noneditable copy
 before pytest. Existing shared conformance, canonical JSON-LD, schema.org and MIxS
 checks continue unchanged. The generated capability matrix lists the command
 separately and does not count Turtle as a whole-header serialization.

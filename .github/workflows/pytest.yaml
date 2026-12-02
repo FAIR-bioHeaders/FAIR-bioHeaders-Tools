@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   build:
-    # Python 3.9 builds are available on 24.04, not the 26.04 latest image.
+    # Pinned runner image; check Python build availability before changing it.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       matrix:
-        python: ['3.9', '3.13']
+        python: ['3.10', '3.13']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

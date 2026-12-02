@@ -47,7 +47,7 @@ from pathlib import Path
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python < 3.11: the toolkit's test matrix includes 3.9
+except ModuleNotFoundError:  # Python < 3.11 (3.10 is still supported)
     tomllib = None
 
 ROOT = Path(__file__).resolve().parents[1]

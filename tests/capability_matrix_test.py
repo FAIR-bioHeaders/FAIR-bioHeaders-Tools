@@ -798,7 +798,7 @@ def test_the_index_cells_cite_a_wrapped_record(generator):
 def test_the_command_table_lists_every_installed_command(generator):
     """Read from the table the document itself reads: pyproject's scripts block.
 
-    Not `tomllib`, which is 3.11 and later while this package still tests on 3.9 -
+    Not `tomllib`, which is 3.11 and later while this package still supports 3.10 -
     the generator parses the same block for the same reason.
     """
     names = sorted(generator.entry_points())

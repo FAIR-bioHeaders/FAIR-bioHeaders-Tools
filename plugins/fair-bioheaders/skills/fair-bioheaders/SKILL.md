@@ -62,7 +62,7 @@ See the current repository AGENTS.md for the complete Round 16 policy.
 ## 1. Install
 
 ```bash
-pip install fair-bioheaders        # command: bioheaders (Python 3.9+)
+pip install fair-bioheaders        # command: bioheaders (Python 3.10+)
 bioheaders --version
 ```
 

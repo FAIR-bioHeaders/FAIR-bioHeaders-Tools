@@ -19,7 +19,7 @@ packages = [{include = "bioheaders"}, {include = "fhr.py"}]
 include = ["bioheaders/schemas/*.json", "bioheaders/mappings/*.json", "bioheaders/pins.json", "bioheaders/fhr_schema.json", "bioheaders/fhp_schema.json", "bioheaders/fhgff3_schema.json", "bioheaders/fhr.context.jsonld", "bioheaders/fhp.context.jsonld", "bioheaders/assess/data/**/*.json"]
 
 [tool.poetry.dependencies]
-python = "^3.9"
+python = "^3.10"
 jsonschema = {version = "^4.21.1", extras = ["format"]}
 pyyaml = "^6.0.1"
 # Optional: reading JSON-LD that is not in the canonical form (rules J3 to J6).
@@ -36,16 +36,10 @@ mypy = "^1.8.0"
 types-pyyaml = "^6.0.12.12"
 types-jsonschema = "^4.21.0.20240118"
 isort = "^5.13.2"
-black = [
-    { version = "^26.10.1", python = ">=3.10" },
-    { version = ">=24.3.0,<26", python = "<3.10" },
-]
+black = "^26.10.1"
 ruff = "^0.2.1"
-# pytest 9.0.3 fixes CVE-2025-71176 but needs Python 3.10; 8.4 is the newest for 3.9.
-pytest = [
-    { version = "^9.0.3", python = ">=3.10" },
-    { version = "^8.4.2", python = "<3.10" },
-]
+# pytest 9.0.3 fixes CVE-2025-71176.
+pytest = "^9.0.3"
 pyld = {version = "^3.3", python = ">=3.10"}
 
 [tool.poetry.urls]
@@ -95,7 +89,7 @@ ignore_missing_imports = true
 profile = "black"
 
 [tool.black]
-target-version = ["py39"]
+target-version = ["py310"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]

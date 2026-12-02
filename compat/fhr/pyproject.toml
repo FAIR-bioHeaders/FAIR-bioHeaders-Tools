@@ -8,7 +8,7 @@ name = "fhr"
 version = "0.13.1"
 description = "Renamed to fair-bioheaders: installing fhr installs fair-bioheaders"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     {name = "David Molik", email = "molik@fhref.org"},
     {name = "Adam Wright", email = "wright@fhref.org"},
