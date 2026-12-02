@@ -39,13 +39,19 @@ RUN set -eux; \
 # installs; the binary then runs inside the candidate to prove the
 # installed artifact (header + archive identities are pinned in
 # PROVENANCE and re-checked at runtime). Never part of the candidate.
+# Its build-time archive and header hashes are embedded into the harness.
 FROM build AS harness
-RUN rustc --edition 2021 -O -C codegen-units=1 \
-      crates/fair-bioheaders-tools-capi/container/acceptance/main.rs \
-      -L native=/src/target/release \
-      -l static=fhcore \
-      -l dylib=m \
-      -o /fh-acceptance
+RUN set -eux; \
+    archive_sha256="$(sha256sum /src/target/release/libfhcore.a | cut -d' ' -f1)"; \
+    header_sha256="$(sha256sum /src/crates/fair-bioheaders-tools-capi/include/fhcore.h | cut -d' ' -f1)"; \
+    FH_EXPECTED_ARCHIVE_SHA256="$archive_sha256" \
+    FH_EXPECTED_HEADER_SHA256="$header_sha256" \
+      rustc --edition 2021 -O -C codegen-units=1 \
+        crates/fair-bioheaders-tools-capi/container/acceptance/main.rs \
+        -L native=/src/target/release \
+        -l static=fhcore \
+        -l dylib=m \
+        -o /fh-acceptance
 
 # ------------------------------------------------------------ candidate
 # Final runtime: ONLY the offered compiled artifact (static archive + C

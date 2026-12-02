@@ -65,13 +65,15 @@ bash crates/fair-bioheaders-tools-capi/container/build-and-verify.sh
 
 The harness (`container/acceptance/main.rs`, Rust-native, linked against
 exactly the installed `libfhcore.a` and executed INSIDE the candidate — no
-second copy, import-only checks would be insufficient) must pass all seven
-checks: ABI/engine identity, capability inventory, full `Verify` (all
-layers incl. exact-byte checksum) of a valid FH* FASTA, metadata
-`Validate`, PROVENANCE agreement with the linked artifact, one-byte payload
-tamper → INVALID with checksum mismatch, broken metadata → schema FAIL.
-Fixtures under `container/fixtures/` are derived from the reviewed
-`examples/example.fhr.fasta`.
+second copy, import-only checks would be insufficient) must pass all eight
+checks: ABI/engine identity, installed archive/header hashes and their
+PROVENANCE values against build-time hashes, capability inventory, full
+`Verify` (all layers incl. exact-byte checksum) of a valid FH* FASTA,
+metadata `Validate`, PROVENANCE agreement with the linked artifact, one-byte
+payload tamper → INVALID with checksum mismatch, and broken metadata →
+schema FAIL. The build script also checks that missing or corrupted installed
+artifacts fail the identity check. Fixtures under `container/fixtures/` are
+derived from the reviewed `examples/example.fhr.fasta`.
 
 ## Platform claims
 

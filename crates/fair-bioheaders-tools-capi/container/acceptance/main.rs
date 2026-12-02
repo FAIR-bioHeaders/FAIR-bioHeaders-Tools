@@ -26,6 +26,7 @@
 
 use std::ffi::c_void;
 use std::process::exit;
+use std::process::Command;
 
 type FhRc = i32;
 
@@ -87,8 +88,22 @@ const SEL_RELEASE: i32 = 1;
 const SEL_SCHEMA_SHA256: i32 = 3;
 const CAP_PROFILES: i32 = 0;
 const CAP_CONTAINERS: i32 = 1;
+const EXPECTED_ARCHIVE_SHA256: &str = env!("FH_EXPECTED_ARCHIVE_SHA256");
+const EXPECTED_HEADER_SHA256: &str = env!("FH_EXPECTED_HEADER_SHA256");
 
 static mut FAILURES: u32 = 0;
+
+fn sha256(path: &str) -> Option<String> {
+    let output = Command::new("sha256sum").arg(path).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+}
 
 fn check(name: &str, ok: bool, detail: &str) {
     if ok {
@@ -164,6 +179,29 @@ fn main() {
             &format!("libfhcore ABI {major}.{minor}, engine version {version:?}"),
         );
 
+        let archive_sha256 = sha256("/usr/local/lib/libfhcore.a");
+        let header_sha256 = sha256("/usr/local/include/fhcore.h");
+        let provenance = std::fs::read_to_string("/usr/local/share/doc/libfhcore/PROVENANCE")
+            .unwrap_or_default();
+        let claimed_archive_sha256 = provenance
+            .lines()
+            .find_map(|l| l.strip_prefix("archive_sha256="))
+            .unwrap_or_default();
+        let claimed_header_sha256 = provenance
+            .lines()
+            .find_map(|l| l.strip_prefix("header_sha256="))
+            .unwrap_or_default();
+        check(
+            "installed-artifact-identity",
+            archive_sha256.as_deref() == Some(EXPECTED_ARCHIVE_SHA256)
+                && header_sha256.as_deref() == Some(EXPECTED_HEADER_SHA256)
+                && claimed_archive_sha256 == EXPECTED_ARCHIVE_SHA256
+                && claimed_header_sha256 == EXPECTED_HEADER_SHA256,
+            &format!(
+                "archive={archive_sha256:?} header={header_sha256:?} provenance archive={claimed_archive_sha256:?} header={claimed_header_sha256:?}"
+            ),
+        );
+
         let mut opts: *mut c_void = std::ptr::null_mut();
         if fh_options_new(&mut opts) != 0 {
             println!("FAIL options-new");
@@ -222,8 +260,6 @@ fn main() {
         // library's own selection digests above: the schemas are compiled
         // into libfhcore (digest-pinned bundle), the image carries no
         // schema directory, and nothing was fetched.
-        let provenance =
-            std::fs::read_to_string("/usr/local/share/doc/libfhcore/PROVENANCE").unwrap_or_default();
         let claimed_engine = provenance
             .lines()
             .find_map(|l| l.strip_prefix("engine_version="))
@@ -266,7 +302,7 @@ fn main() {
         fh_engine_free(engine);
         let failures = FAILURES;
         if failures == 0 {
-            println!("ACCEPTANCE OK (7/7 checks)");
+            println!("ACCEPTANCE OK (8/8 checks)");
             exit(0);
         }
         println!("ACCEPTANCE FAILED ({failures} check(s))");
