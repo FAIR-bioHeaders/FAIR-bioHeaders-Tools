@@ -43,11 +43,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from refget.utils import (
-    fasta_to_seqcol_dict,
-    seqcol_dict_to_level1_dict,
-    seqcol_digest,
-)
+from refget.utils import fasta_to_seqcol_dict, seqcol_dict_to_level1_dict, seqcol_digest
 
 PINS = {"refget": "0.14.0", "gtars": "0.12.0"}
 for package, version in PINS.items():
@@ -69,15 +65,30 @@ FASTA = (".fa", ".fasta", ".fas", ".fna", ".faa")
 
 # The ruling's vectors: accession, NCBI file, sequences, level-0 digest.
 RULING = [
-    ("GCF_001277935.1", "GCF_001277935.1_ASM127793v1_genomic.fna.gz", 6,
-     "xbRRdgZ5pbSmZ_l1QFtR7nXSQD4CXTbo"),
-    ("GCA_001277935.1", "GCA_001277935.1_ASM127793v1_genomic.fna.gz", 6,
-     "LX2hYGpo9-GsgJTGPzBdwPbS2VECZ5JS"),
-    ("GCA_000005115.1", "GCA_000005115.1_dana_caf1_genomic.fna.gz", 13749,
-     "JpZUOWCdrUxBuclH0rbvPszL9b8HpHZj"),
-    ("GCA_047716325.1",
-     "GCA_047716325.1_idCulSono.KS.ABADRU.1.0.female_genomic.fna.gz", 10,
-     "MFlSSCVb1NsqfKB9Xzk-qiqMxb-a17Um"),
+    (
+        "GCF_001277935.1",
+        "GCF_001277935.1_ASM127793v1_genomic.fna.gz",
+        6,
+        "xbRRdgZ5pbSmZ_l1QFtR7nXSQD4CXTbo",
+    ),
+    (
+        "GCA_001277935.1",
+        "GCA_001277935.1_ASM127793v1_genomic.fna.gz",
+        6,
+        "LX2hYGpo9-GsgJTGPzBdwPbS2VECZ5JS",
+    ),
+    (
+        "GCA_000005115.1",
+        "GCA_000005115.1_dana_caf1_genomic.fna.gz",
+        13749,
+        "JpZUOWCdrUxBuclH0rbvPszL9b8HpHZj",
+    ),
+    (
+        "GCA_047716325.1",
+        "GCA_047716325.1_idCulSono.KS.ABADRU.1.0.female_genomic.fna.gz",
+        10,
+        "MFlSSCVb1NsqfKB9Xzk-qiqMxb-a17Um",
+    ),
 ]
 # Ruling vectors small enough to carry their level-2 arrays.
 ARRAYS_UP_TO = 100
@@ -105,9 +116,7 @@ def compute(path, arrays):
         "level1": {k: level1[k] for k in ("names", "lengths", "sequences")},
     }
     if arrays:
-        result["arrays"] = {
-            k: collection[k] for k in ("names", "lengths", "sequences")
-        }
+        result["arrays"] = {k: collection[k] for k in ("names", "lengths", "sequences")}
     return result
 
 
@@ -169,15 +178,57 @@ def plain_gzip(data):
 
 
 NAMES = [
-    b"chr1", b"chr1 description here", b"  lead", b"tab\tafter", b"",
-    b" ", "café".encode(), "nb sp".encode(), "ls x".encode(),
-    "em space".encode(), b"q\"uote", b"back\\slash", b"ctl\x01x",
-    b"del\x7fx", b"fs\x1cx", b"vt\x0bx", "\U0001f600".encode(), b"r" * 300,
-    b"dup", b"dup", b"NC_000001.11 Homo sapiens chromosome 1",
+    b"chr1",
+    b"chr1 description here",
+    b"  lead",
+    b"tab\tafter",
+    b"",
+    b" ",
+    "café".encode(),
+    "nb sp".encode(),
+    "ls x".encode(),
+    "em space".encode(),
+    b'q"uote',
+    b"back\\slash",
+    b"ctl\x01x",
+    b"del\x7fx",
+    b"fs\x1cx",
+    b"vt\x0bx",
+    "\U0001f600".encode(),
+    b"r" * 300,
+    b"dup",
+    b"dup",
+    b"NC_000001.11 Homo sapiens chromosome 1",
 ]
-PIECES = [b"A", b"C", b"G", b"T", b"U", b"N", b"a", b"c", b"g", b"t", b"n",
-          b"R", b"y", b"S", b"w", b"K", b"m", b"B", b"d", b"H", b"v", b"-",
-          b"*", b".", b"0", b"x", b"X"]
+PIECES = [
+    b"A",
+    b"C",
+    b"G",
+    b"T",
+    b"U",
+    b"N",
+    b"a",
+    b"c",
+    b"g",
+    b"t",
+    b"n",
+    b"R",
+    b"y",
+    b"S",
+    b"w",
+    b"K",
+    b"m",
+    b"B",
+    b"d",
+    b"H",
+    b"v",
+    b"-",
+    b"*",
+    b".",
+    b"0",
+    b"x",
+    b"X",
+]
 
 
 def synthetic():
@@ -202,9 +253,7 @@ def synthetic():
                     if rng.random() < 0.08:
                         line = line[: len(line) // 2] + b" " + line[len(line) // 2 :]
                     if rng.random() < 0.08:
-                        line += rng.choice(
-                            [b" ", b" \t", " ".encode(), "　".encode()]
-                        )
+                        line += rng.choice([b" ", b" \t", " ".encode(), "　".encode()])
                     lines.append(line)
             records.append(ending.join(lines))
         data = ending.join(records) + (ending if rng.random() < 0.8 else b"")
@@ -319,8 +368,12 @@ def ruling():
 
 def main():
     files = []
-    for root in (ROOTS["{CORP}/spec-v060"], ROOTS["{CORP}/spec-34bbe21a"],
-                 ROOTS["{REPO}"] / "tests", ROOTS["{REPO}"] / "examples"):
+    for root in (
+        ROOTS["{CORP}/spec-v060"],
+        ROOTS["{CORP}/spec-34bbe21a"],
+        ROOTS["{REPO}"] / "tests",
+        ROOTS["{REPO}"] / "examples",
+    ):
         for path in sorted(root.rglob("*")):
             plain = path.name[:-3] if path.name.endswith(".gz") else path.name
             if (
@@ -359,7 +412,9 @@ def main():
     def commit(root):
         return subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
 
     manifest = {
