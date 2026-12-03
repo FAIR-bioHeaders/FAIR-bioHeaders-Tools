@@ -7,6 +7,35 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
+  inventory row 18; Rust API only).** `Engine::fhgm_check_models` now runs:
+  - K3, NFC model identity, with the reference's ambiguity text;
+  - K4, which resolves each `featureId` to exactly one local root `gene` or
+    `SO:0000704` row. Row IDs are strictly percent-decoded as UTF-8, and an
+    untrustworthy inventory (wrong column count, malformed escapes, disguised
+    or duplicate IDs) leaves K4 `not-run`, never a rejection;
+  - K5, the record reference against the file genome link.
+
+  A carrier that passes K5 reports the model `not-run` under K6 until part 3,
+  so the engine still never reports a model `pass`.
+  - Parity is now 1,675 calls. 1,090 are exact, up from 860. 503 that the
+    reference carries to K6 or into a predecessor are equal on every ported
+    layer, down from 729. 10 are PyYAML texts. 72 divergences are pinned:
+    part 1's 58, plus 2 lone-surrogate `featureId` escapes, which the W0
+    reader refuses before K4, plus 12 `NewerUnicode` entries.
+  - New dependency: `unicode-normalization` 0.1.26 (`(MIT OR Apache-2.0) AND
+    Unicode-3.0`), a caret requirement, and its `tinyvec` 1.13.3 (`Zlib OR
+    Apache-2.0 OR MIT`), for K3's NFC. Notices are regenerated. There is no
+    C ABI or PyO3 change.
+  - K3 deliberately follows current Unicode data, which is 18.0 here (Adam's
+    decision on #275). A Python reference uses its interpreter's
+    `unicodedata`: 15.1.0 for this manifest, and Unicode 13–16 across Python
+    3.10–3.14. The two differ on code points whose decomposition (20) or
+    canonical combining class (80) is newer than 15.1, so K3 can reject a
+    pair of IDs that the reference keeps apart. The `NewerUnicode` entries
+    are 3 decomposition pairs and 3 combining-class reorderings (U+1AD0,
+    U+0897, U+10ECB), each under both selections.
+
 ### SeqCol level-1 serialization aliasing fix (Tools #274)
 
 `SeqColLevel1::digest` now emits its two public field values as canonical
@@ -19,7 +48,6 @@ shared one digest. Engine 0.4.0 was published with the pre-fix behaviour
 and stays immutable; this lands in current source for a reviewed follow-up
 release decision — no retag, no historical receipt changes.
 Refs #274.
-
 
 ## 0.4.0
 
