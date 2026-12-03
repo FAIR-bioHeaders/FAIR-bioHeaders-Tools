@@ -7,6 +7,17 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **`genomeReference` D-08 check (W6 slice B, Tools#214, inventory row 16;
+  Rust API only).** `Engine::genome_reference_result(reference, parents)`
+  is Tools-Python's `cli.genome_reference_result` with each parent read as
+  `cli._parent` reads it: the `verify-links` comparison of an annotation's
+  `genomeReference` with supplied FHR genomes' recorded `seqcol_id` and
+  accession (spec 007 D-08; no SeqCol digest is computed). It returns the
+  status, the reference's detail text and the matching parents, or the
+  reference's exception. The W3 header report's genome match now uses the
+  same code. Parity: 998 calls generated from Tools-Python `3380f95`, all
+  equal (59 PyYAML messages are the engine reader's text, pinned). No C ABI,
+  PyO3 or dependency change; `verify_parent_links` is unchanged.
 - **C ABI 0.4 and PyO3: the GFF3 header report (Project 14 W3, Tools#214).**
   This is additive: every 0.3 symbol is unchanged.
   - `fh_engine_gff3_header_report` returns an `fh_header_report` (status

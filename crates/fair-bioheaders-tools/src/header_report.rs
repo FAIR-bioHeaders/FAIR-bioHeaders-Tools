@@ -656,55 +656,127 @@ fn genome_match(
         ));
     };
     // genome_reference_result(reference, [parent])
-    if parent.computed.is_none() || parent.header_type.as_deref() != Some("FHR") {
-        return Ok((GenomeMatch::NotChecked, "no FHR genome supplied".into()));
+    let result = genome_reference(reference, &[(label, &parent)])?;
+    Ok((result.status, result.detail))
+}
+
+/// The `genomeReference` (spec 007 D-08) verdict of
+/// [`Engine::genome_reference_result`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenomeReferenceResult {
+    /// `matched`, `not matched` or `not checked`.
+    pub status: GenomeMatch,
+    /// The reference's detail text: the matching labels, the labels and
+    /// recorded SeqCol IDs that differ, or why nothing was compared.
+    pub detail: String,
+    /// The indices of the matching parents, in call order (the reference's
+    /// matched paths, which `verify-links` counts as used parents).
+    pub matched: Vec<usize>,
+}
+
+/// Python's `type(value).__name__` for a metadata value.
+fn py_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.kind() == crate::value::NumberKind::Int => "int",
+        Value::Number(_) => "float",
+        Value::Object(_) => "dict",
     }
-    let genome_metadata = parent
-        .metadata
-        .as_ref()
-        .expect("a computed parent has metadata");
-    let Some(Value::String(seqcol)) = genome_metadata.get("seqcol_id") else {
-        return Ok((
-            GenomeMatch::NotChecked,
-            format!("{label}: no seqcol_id recorded"),
-        ));
+}
+
+/// `value.get(key)` as Python evaluates it on a metadata value: a `dict`
+/// lookup, or `AttributeError` for any other type.
+fn py_get<'v>(value: &'v Value, key: &str) -> Result<Option<&'v Value>, HeaderReportError> {
+    match value {
+        Value::Object(items) => Ok(items.iter().find(|(k, _)| k == key).map(|(_, v)| v)),
+        other => Err(raised(
+            "AttributeError",
+            format!("'{}' object has no attribute 'get'", py_type_name(other)),
+            true,
+        )),
+    }
+}
+
+/// `cli.genome_reference_result(reference, parents)` (Tools-Python): compare
+/// a `genomeReference` with supplied FHR genomes' recorded `seqcol_id` and
+/// accession. No SeqCol digest is computed (spec 007 D-08).
+fn genome_reference(
+    reference: &Value,
+    parents: &[(&str, &Parent)],
+) -> Result<GenomeReferenceResult, HeaderReportError> {
+    let not_checked = |detail: String| GenomeReferenceResult {
+        status: GenomeMatch::NotChecked,
+        detail,
+        matched: Vec::new(),
     };
-    // (metadata.get("accessionID") or {}).get("name")
-    let accession = match genome_metadata.get("accessionID") {
-        Some(v) if !py_truthy(v) => None,
-        None => None,
-        Some(Value::Object(items)) => items.iter().find(|(k, _)| k == "name").map(|(_, v)| v),
-        Some(other) => {
-            let type_name = match other {
-                Value::String(_) => "str",
-                Value::Array(_) => "list",
-                Value::Bool(_) => "bool",
-                Value::Number(n) if n.kind() == crate::value::NumberKind::Int => "int",
-                Value::Number(_) => "float",
-                _ => "object",
-            };
-            return Err(raised(
-                "AttributeError",
-                format!("'{type_name}' object has no attribute 'get'"),
-                true,
-            ));
-        }
-    };
-    let same_seqcol = reference
-        .get("seqcol_id")
-        .is_some_and(|v| py_eq(&Value::String(seqcol.clone()), v));
-    let same = same_seqcol
-        && match accession {
-            None | Some(Value::Null) => true,
-            Some(a) => py_eq(a, reference.get("accession").unwrap_or(&Value::Null)),
+    // genomes = [p for p in parents if p[1] is not None and p[2] == "FHR"]
+    let genomes: Vec<(usize, &str, &Value)> = parents
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, p))| p.computed.is_some() && p.header_type.as_deref() == Some("FHR"))
+        .map(|(i, (label, p))| {
+            let metadata = p.metadata.as_ref().expect("a computed parent has metadata");
+            (i, *label, metadata)
+        })
+        .collect();
+    if genomes.is_empty() {
+        return Ok(not_checked("no FHR genome supplied".into()));
+    }
+    // recorded = [p for p in genomes if isinstance(p[4].get("seqcol_id"), str)]
+    let recorded: Vec<(usize, &str, &Value, &str)> = genomes
+        .iter()
+        .filter_map(|&(i, label, metadata)| match metadata.get("seqcol_id") {
+            Some(Value::String(seqcol)) => Some((i, label, metadata, seqcol.as_str())),
+            _ => None,
+        })
+        .collect();
+    if recorded.is_empty() {
+        let names: Vec<&str> = genomes.iter().map(|&(_, label, _)| label).collect();
+        return Ok(not_checked(format!(
+            "{}: no seqcol_id recorded",
+            names.join(", ")
+        )));
+    }
+    let mut matched = Vec::new();
+    for &(index, _, metadata, seqcol) in &recorded {
+        // accession = (metadata.get("accessionID") or {}).get("name")
+        let accession = match metadata.get("accessionID") {
+            Some(v) if py_truthy(v) => py_get(v, "name")?,
+            _ => None,
         };
-    if same {
-        return Ok((GenomeMatch::Matched, label.to_owned()));
+        // metadata["seqcol_id"] == reference.get("seqcol_id") and (
+        //     accession is None or accession == reference.get("accession"))
+        let same_seqcol = py_get(reference, "seqcol_id")?
+            .is_some_and(|v| py_eq(&Value::String(seqcol.to_owned()), v));
+        let same = same_seqcol
+            && match accession {
+                None | Some(Value::Null) => true,
+                Some(a) => py_eq(a, py_get(reference, "accession")?.unwrap_or(&Value::Null)),
+            };
+        if same {
+            matched.push(index);
+        }
     }
-    Ok((
-        GenomeMatch::NotMatched,
-        format!("{label} records seqcol_id {seqcol}"),
-    ))
+    if !matched.is_empty() {
+        let labels: Vec<&str> = matched.iter().map(|&i| parents[i].0).collect();
+        return Ok(GenomeReferenceResult {
+            status: GenomeMatch::Matched,
+            detail: labels.join(", "),
+            matched,
+        });
+    }
+    let details: Vec<String> = recorded
+        .iter()
+        .map(|&(_, label, _, seqcol)| format!("{label} records seqcol_id {seqcol}"))
+        .collect();
+    Ok(GenomeReferenceResult {
+        status: GenomeMatch::NotMatched,
+        detail: details.join("; "),
+        matched: Vec::new(),
+    })
 }
 
 /// Whether the reference raises `TypeError` for this record: a truthy
@@ -772,6 +844,47 @@ fn link_form(metadata: &Value) -> &'static str {
 }
 
 impl Engine {
+    /// The `genomeReference` check of `verify-links` (spec 007 D-08,
+    /// Tools#214 W6 slice B, inventory row 16): Tools-Python
+    /// `cli.genome_reference_result(reference, parents)`, with each parent
+    /// read as `cli._parent(path)` reads it (its container from its name, see
+    /// [`container_for_name`]; its checksum, header type and metadata).
+    ///
+    /// `reference` is the target's `genomeReference` value; the reference
+    /// calls this only when it is truthy. Each recorded FHR genome's
+    /// `seqcol_id` (and `accessionID.name`, when recorded) is compared with
+    /// it; no SeqCol digest is computed. Parents are read in order, and the
+    /// first one the reference cannot read raises, as the reference does
+    /// before comparing anything. A parent over an engine limit gives
+    /// [`HeaderReportError::Limit`], where the reference has no limit (as in
+    /// [`Engine::gff3_header_report`]).
+    ///
+    /// This is the comparison only: printing `genomeReference <accession>:
+    /// <status> (<detail>)`, counting `matched` as used parents and folding
+    /// the status into an exit code are the caller's, and no caller is part
+    /// of this API.
+    ///
+    /// Never panics across FFI: a contained panic is
+    /// [`EngineError::Internal`].
+    pub fn genome_reference_result(
+        &self,
+        reference: &Value,
+        parents: &[GenomeInput<'_>],
+    ) -> Result<GenomeReferenceResult, HeaderReportError> {
+        guard(|| {
+            let read: Vec<Parent> = parents
+                .iter()
+                .map(|parent| read_parent(self, parent))
+                .collect::<Result<_, _>>()?;
+            let labelled: Vec<(&str, &Parent)> = parents
+                .iter()
+                .zip(&read)
+                .map(|(input, parent)| (input.label, parent))
+                .collect();
+            genome_reference(reference, &labelled)
+        })
+    }
+
     /// The FHGFF3 header report of the GFF3 bytes `target` (gzip/BGZF
     /// decoded), as Tools-Python `bioheaders.gff3.header_report(path,
     /// genome)` returns it for a file at `target_label` (the label appears in

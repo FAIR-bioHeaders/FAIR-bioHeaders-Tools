@@ -60,7 +60,9 @@ pub use engine::{
     LimitKind, Operation, Progress, Verifier,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
-pub use header_report::{Check, GenomeInput, GenomeMatch, HeaderReport, HeaderReportError};
+pub use header_report::{
+    Check, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
+};
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{
     Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
