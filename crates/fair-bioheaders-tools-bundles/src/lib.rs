@@ -69,6 +69,34 @@ pub const PROFILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The FHGM model-contract registry (`data/fhgm/registry.json`): the
+/// `modelContracts.FHGM` (published native 0.1) and `drafts.FHGM` (historical
+/// owning V7 snapshot) rows of the toolkit's `bioheaders/schemas/bundled.json`,
+/// verbatim. Kept apart from [`BUNDLE_JSON`]: FHGM is a native model carried by
+/// FHGFF3, not a header schema, and never takes part in header selection.
+pub const FHGM_REGISTRY: &str = include_str!("../data/fhgm/registry.json");
+
+/// The FHGM contract bytes the registry rows name, by their `file` value.
+pub const FHGM_FILES: &[(&str, &[u8])] = &[
+    (
+        "schemas/fhgm-model-0.1.json",
+        include_bytes!("../data/fhgm/fhgm-model-0.1.json"),
+    ),
+    (
+        "schemas/fhgm-model-draft.json",
+        include_bytes!("../data/fhgm/fhgm-model-draft.json"),
+    ),
+    (
+        "schemas/fhgm-transport-draft.json",
+        include_bytes!("../data/fhgm/fhgm-transport-draft.json"),
+    ),
+];
+
+/// The bytes of the FHGM contract file `name` (a registry row's `file`).
+pub fn fhgm_file(name: &str) -> Option<&'static [u8]> {
+    FHGM_FILES.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
 /// The bytes of the bundled schema `name`.
 pub fn schema(name: &str) -> Option<&'static [u8]> {
     SCHEMAS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)

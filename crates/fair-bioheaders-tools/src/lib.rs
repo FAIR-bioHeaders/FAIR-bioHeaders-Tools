@@ -34,6 +34,7 @@ pub mod diagnostics;
 mod engine;
 pub mod export;
 pub mod family;
+pub mod fhgm;
 pub mod framing;
 pub mod gzip;
 pub mod header_report;
@@ -60,6 +61,10 @@ pub use engine::{
     LimitKind, Operation, Progress, Verifier,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
+pub use fhgm::{
+    ChecksumVerdict as FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
+    Verdict as FhgmVerdict,
+};
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
 };

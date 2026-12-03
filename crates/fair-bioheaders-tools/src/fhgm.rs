@@ -1,0 +1,1356 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! FHGM native model checks (Tools#214, W6 slice C; inventory row 18): a
+//! port of Tools-Python `bioheaders.fhgm.check_models`.
+//!
+//! FHGM records ride a released FHGFF3 header under the one extension key
+//! `x-fhgm-models` (FAIR-bioHeaders-Specification docs/FORMAT.md R15). They
+//! are judged by a model contract selected apart from header selection: the
+//! published native contract 0.1 by default, or the preserved owning V7
+//! snapshot when the caller asks for the historical replay. Both rows, their
+//! pinned bytes and the base registry are `fair_bioheaders_tools_bundles`'
+//! [`FHGM_REGISTRY`](fair_bioheaders_tools_bundles::FHGM_REGISTRY).
+//!
+//! The lane is opt-in. The reference opens it with
+//! `BIOHEADERS_EXPERIMENTAL_FHGM=1` and selects the contract with
+//! `BIOHEADERS_FHGM_CONTRACT`; the engine reads no environment, so both are
+//! [`FhgmOptions`] fields, with [`gate_value_enabled`] and
+//! [`FhgmContract::from_selection`] reading those variables' values the way
+//! the reference does. A closed gate refuses with the reference's text.
+//!
+//! The report keeps every layer apart, as the reference's `FHGMReport` does:
+//! the released FHGFF3 header verdict, the file checksum, the model verdict
+//! with per-rule evidence, and the GFF3 feature layer, which is never run
+//! here. A layer that did not run is `not-run`, never a pass.
+//!
+//! **Scope of this slice (PR 1 of 3).** The B1 boundary (header read, cited
+//! base schema, checksum), K1 (base selection and transport overlay) and K2
+//! (the whole-record contract) are ported. K3–K6 are not yet: a carrier that
+//! passes K2 reports the model layer `not-run` under K3 with
+//! [`UNPORTED_REASON`], so this engine never reports a model `pass`.
+
+use crate::engine::{Engine, EngineError, LimitKind, guard};
+use crate::framing::{Framer, Kind, Part};
+use crate::report::Diagnostic;
+use crate::schema;
+use crate::selection::Choice;
+use crate::value::Value;
+use crate::yaml;
+use jsonschema::Validator;
+use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// The reference's opt-in variable; [`FhgmOptions::enabled`] is its value.
+pub const DRAFT_ENV: &str = "BIOHEADERS_EXPERIMENTAL_FHGM";
+/// The reference's contract selection variable ([`FhgmContract::from_selection`]).
+pub const CONTRACT_ENV: &str = "BIOHEADERS_FHGM_CONTRACT";
+/// The one top-level extension key that carries FHGM records.
+pub const MODELS: &str = "x-fhgm-models";
+/// The owning development repository, named in the historical replay warning.
+pub const REPOSITORY: &str = "FAIR-bioHeaders/FHGM-Specification";
+/// The reason the model layer is `not-run` once K1 and K2 pass, until K3–K6
+/// are ported (Tools#214, W6 slice C parts 2 and 3).
+pub const UNPORTED_REASON: &str = "K3-K6 are not yet ported to the engine (Tools#214, W6 slice C); \
+no FHGM model verdict is claimed";
+
+const FEATURE_REASON: &str = "not run here: GFF3 syntax and biology belong to gff3-validator";
+const PREREQUISITE: &str = "prerequisite not met";
+
+/// Which model contract judges the records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FhgmContract {
+    /// The published native contract 0.1 (`modelContracts.FHGM`), the default.
+    #[default]
+    Native,
+    /// The historical owning V7 snapshot (`drafts.FHGM`), replayed explicitly.
+    Draft,
+}
+
+impl FhgmContract {
+    /// The selection a `BIOHEADERS_FHGM_CONTRACT` value makes, as the
+    /// reference's `active_entry` reads it: surrounding white space ignored,
+    /// `draft` the historical replay, unset, empty or `0.1` the native
+    /// contract, anything else refused (never substituted).
+    pub fn from_selection(value: Option<&str>) -> Result<FhgmContract, FhgmError> {
+        let requested = py_strip(value.unwrap_or(""));
+        match requested {
+            "draft" => Ok(FhgmContract::Draft),
+            "" | "0.1" => Ok(FhgmContract::Native),
+            other => Err(FhgmError::Lane(format!(
+                "unsupported FHGM model contract {}",
+                py_repr_of_repr(other)
+            ))),
+        }
+    }
+}
+
+/// Whether a `BIOHEADERS_EXPERIMENTAL_FHGM` value opens the lane: `1`,
+/// `true`, `yes` or `on`, case-insensitive, surrounding white space ignored
+/// (the reference's shared lane vocabulary). Unset is closed.
+pub fn gate_value_enabled(value: Option<&str>) -> bool {
+    let value = py_strip(value.unwrap_or("")).to_lowercase();
+    matches!(value.as_str(), "1" | "true" | "yes" | "on")
+}
+
+/// The options of one FHGM run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FhgmOptions {
+    /// The opt-in (the reference's `BIOHEADERS_EXPERIMENTAL_FHGM`). Closed by
+    /// default: a closed lane evaluates nothing and refuses.
+    pub enabled: bool,
+    /// The model contract (the reference's `BIOHEADERS_FHGM_CONTRACT`).
+    pub contract: FhgmContract,
+}
+
+/// A layer verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The layer passed.
+    Pass,
+    /// The layer rejected the input.
+    Reject,
+    /// The layer did not run; never a pass.
+    NotRun,
+}
+
+impl Verdict {
+    /// The reference's spelling: `pass`, `reject` or `not-run`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Pass => "pass",
+            Verdict::Reject => "reject",
+            Verdict::NotRun => "not-run",
+        }
+    }
+}
+
+/// The file-bound checksum verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecksumVerdict {
+    /// The stated SHA-512/256 covers these bytes.
+    Verify,
+    /// The header states a digest these bytes no longer produce.
+    Stale,
+    /// No checksum was computed.
+    NotRun,
+}
+
+impl ChecksumVerdict {
+    /// The reference's spelling: `verify`, `stale` or `not-run`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChecksumVerdict::Verify => "verify",
+            ChecksumVerdict::Stale => "stale",
+            ChecksumVerdict::NotRun => "not-run",
+        }
+    }
+}
+
+/// One rule's evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleEvidence {
+    /// Its status.
+    pub status: Verdict,
+    /// Why.
+    pub reason: String,
+}
+
+impl RuleEvidence {
+    fn not_run() -> RuleEvidence {
+        RuleEvidence {
+            status: Verdict::NotRun,
+            reason: PREREQUISITE.into(),
+        }
+    }
+
+    fn pass(reason: &str) -> RuleEvidence {
+        RuleEvidence {
+            status: Verdict::Pass,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// One revision pointer's verdict (K6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    /// The model whose `predecessor` this is.
+    pub model_id: String,
+    /// `resolvable` or `unresolvable`.
+    pub verdict: String,
+    /// Why.
+    pub detail: String,
+}
+
+/// The rule evidence of one supplied predecessor snapshot (K6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotEvidence {
+    /// What the snapshot is (`supplied predecessor`).
+    pub subject: String,
+    /// K1–K6 for it.
+    pub rules: BTreeMap<String, RuleEvidence>,
+}
+
+/// One FHGM run with every layer kept apart (the reference's `FHGMReport`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FhgmReport {
+    /// `FHGM model 0.1` or `FHGM draft lane`: every report line's prefix.
+    pub label: String,
+    /// The selected contract: `status`, `modelContractVersion`, `identifier`,
+    /// `release` and its `record` file row, as the reference reports it.
+    pub contract: Json,
+    /// The FHGM model verdict.
+    pub model: Verdict,
+    /// The released FHGFF3 header verdict (header selection, not K1).
+    pub header: Verdict,
+    /// The file-bound checksum verdict.
+    pub checksum: ChecksumVerdict,
+    /// The GFF3 feature syntax/biology layer: always [`Verdict::NotRun`].
+    pub feature: Verdict,
+    /// Why the feature layer did not run.
+    pub feature_reason: String,
+    /// The rule of a `reject` or `not-run` model verdict (`B1`, `K1`–`K6`).
+    pub rule: Option<String>,
+    /// Its reason.
+    pub reason: Option<String>,
+    /// `repository@ref` of the base release that judged the carrier.
+    pub base: Option<String>,
+    /// That base's SHA-256.
+    pub base_sha256: Option<String>,
+    /// The number of declared records, when the array was read.
+    pub records: Option<usize>,
+    /// One verdict per revision pointer (K6).
+    pub pointers: Vec<Pointer>,
+    /// The number of predecessor snapshots that established history.
+    pub history: usize,
+    /// The selected contract's provenance disclosure.
+    pub disclosure: Option<String>,
+    /// K1–K6 evidence.
+    pub rules: BTreeMap<String, RuleEvidence>,
+    /// Per supplied predecessor, its rule evidence.
+    pub snapshots: Vec<SnapshotEvidence>,
+    /// Warnings the reference emits (`FHGMDraftWarning`): the historical
+    /// replay names its pinned provenance on every run.
+    pub warnings: Vec<String>,
+    /// Fields whose text is the engine's own rather than the reference's
+    /// (`reason` for a PyYAML error message, or a schema error kind the
+    /// contracts do not use).
+    pub inexact: Vec<&'static str>,
+}
+
+impl FhgmReport {
+    /// Whether the model layer passed; the other layers say their own piece.
+    pub fn ok(&self) -> bool {
+        self.model == Verdict::Pass
+    }
+
+    /// The report block, one line per layer (the reference's `lines()`).
+    pub fn lines(&self) -> Vec<String> {
+        let label = &self.label;
+        let records = self
+            .records
+            .map_or_else(|| "unread".to_owned(), |n| n.to_string());
+        let mut out = vec![
+            format!(
+                "{label}: model result: {}{}",
+                self.model.as_str(),
+                match &self.reason {
+                    Some(reason) if !reason.is_empty() =>
+                        format!(" ({}): {reason}", self.rule.as_deref().unwrap_or("None")),
+                    _ => String::new(),
+                }
+            ),
+            format!("{label}: released FHGFF3 header: {}", self.header.as_str()),
+            format!("{label}: file checksum: {}", self.checksum.as_str()),
+            format!(
+                "{label}: GFF3 feature syntax/biology: {} - {}",
+                self.feature.as_str(),
+                self.feature_reason
+            ),
+            format!(
+                "{label}: base: {}{}",
+                self.base.as_deref().unwrap_or("not selected"),
+                self.base_sha256
+                    .as_ref()
+                    .map(|s| format!(" (sha256 {s})"))
+                    .unwrap_or_default()
+            ),
+            format!(
+                "{label}: records: {records}; prior snapshots supplied: {}",
+                self.history
+            ),
+        ];
+        for pointer in &self.pointers {
+            out.push(format!(
+                "{label}: model {} predecessor is {}: {}",
+                yaml::py_repr(&pointer.model_id),
+                pointer.verdict,
+                pointer.detail
+            ));
+        }
+        if !self.pointers.is_empty() {
+            out.push(format!(
+                "{label}: a resolvable pointer identifies a predecessor record; it never asserts curator acceptance"
+            ));
+        }
+        if let Some(disclosure) = &self.disclosure {
+            out.push(format!("{label}: {disclosure}"));
+        }
+        out
+    }
+
+    /// The report block as one string.
+    pub fn text(&self) -> String {
+        self.lines().join("\n")
+    }
+
+    fn refused(&mut self, rule: &str, reason: String) {
+        self.model = Verdict::Reject;
+        self.rule = Some(rule.to_owned());
+        if let Some(evidence) = self.rules.get_mut(rule) {
+            *evidence = RuleEvidence {
+                status: Verdict::Reject,
+                reason: reason.clone(),
+            };
+        }
+        self.reason = Some(reason);
+    }
+}
+
+/// Where the reference raises instead of returning a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FhgmError {
+    /// The lane cannot report at all (`FHGMLaneError`): the gate is closed,
+    /// the contract selection is unknown, or pinned bytes drifted. The text
+    /// is the reference's.
+    Lane(String),
+    /// The reference raises this Python exception while reading the carrier
+    /// (`ValueError` or `UnicodeDecodeError` from its framing and header
+    /// line decoding).
+    Raised {
+        /// The exception's type name.
+        python_type: String,
+        /// `str(exception)`, exactly when `message_exact`.
+        message: String,
+        /// Whether `message` is the reference's text.
+        message_exact: bool,
+    },
+    /// An engine limit was reached; the reference has none.
+    Limit(Box<Diagnostic>),
+    /// The call failed (invalid argument, internal error).
+    Engine(EngineError),
+}
+
+impl From<EngineError> for FhgmError {
+    fn from(e: EngineError) -> Self {
+        FhgmError::Engine(e)
+    }
+}
+
+impl std::fmt::Display for FhgmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FhgmError::Lane(message) => write!(f, "{message}"),
+            FhgmError::Raised {
+                python_type,
+                message,
+                ..
+            } => write!(f, "{python_type}: {message}"),
+            FhgmError::Limit(d) => write!(f, "{}", d.message),
+            FhgmError::Engine(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for FhgmError {}
+
+/// A rule refusal inside the lane (`ModelCheckError`), with whether its
+/// text is the reference's.
+struct Refusal {
+    rule: &'static str,
+    message: String,
+    exact: bool,
+}
+
+impl Refusal {
+    fn new(rule: &'static str, message: String) -> Refusal {
+        Refusal {
+            rule,
+            message,
+            exact: true,
+        }
+    }
+}
+
+enum Stop {
+    Refused(Refusal),
+    Error(FhgmError),
+}
+
+impl From<FhgmError> for Stop {
+    fn from(e: FhgmError) -> Self {
+        Stop::Error(e)
+    }
+}
+
+// --- the registry ------------------------------------------------------------
+
+struct Registry {
+    json: Json,
+}
+
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(|| Registry {
+        json: serde_json::from_str(fair_bioheaders_tools_bundles::FHGM_REGISTRY)
+            .expect("the bundled FHGM registry is valid JSON"),
+    })
+}
+
+impl Registry {
+    fn entry(&self, contract: FhgmContract) -> &Json {
+        match contract {
+            FhgmContract::Native => &self.json["modelContracts"]["FHGM"],
+            FhgmContract::Draft => &self.json["drafts"]["FHGM"],
+        }
+    }
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn text_of(value: &Json) -> String {
+    match value {
+        Json::String(s) => s.clone(),
+        Json::Null => "None".into(),
+        other => other.to_string(),
+    }
+}
+
+/// The selected entry, after the reference's provenance check of a native row.
+fn active_entry(contract: FhgmContract) -> Result<&'static Json, FhgmError> {
+    let entry = registry().entry(contract);
+    if contract == FhgmContract::Native
+        && (entry.get("modelContractVersion").and_then(Json::as_str) != Some("0.1")
+            || entry.get("status").and_then(Json::as_str) != Some("released"))
+    {
+        return Err(FhgmError::Lane(
+            "invalid bundled FHGM native model provenance".into(),
+        ));
+    }
+    Ok(entry)
+}
+
+fn lane_label(contract: FhgmContract) -> &'static str {
+    match contract {
+        FhgmContract::Native => "FHGM model 0.1",
+        FhgmContract::Draft => "FHGM draft lane",
+    }
+}
+
+/// The reference's `draft_warning()`: the selected contract's disclosure.
+fn disclosure(entry: &Json) -> Option<String> {
+    let rows = entry.get("files").and_then(Json::as_object);
+    if entry.get("status").and_then(Json::as_str) == Some("released") {
+        let record = rows.and_then(|r| r.get("record"));
+        let field = |v: Option<&Json>, key: &str| {
+            v.and_then(|v| v.get(key))
+                .map(text_of)
+                .unwrap_or_else(|| "None".into())
+        };
+        return Some(format!(
+            "native FHGM model contract 0.1; {}; release {} commit {}, sha256 {}; implementation opt-in via \
+             {DRAFT_ENV}; model validation is separate from feature syntax and biology",
+            field(Some(entry), "identifier"),
+            field(Some(entry), "release"),
+            field(record, "revision"),
+            field(record, "sha256"),
+        ));
+    }
+    let mut kinds: Vec<(&String, &Json)> = rows.map(|r| r.iter().collect()).unwrap_or_default();
+    kinds.sort_by(|a, b| a.0.cmp(b.0));
+    let parts: Vec<String> = kinds
+        .iter()
+        .filter_map(|(kind, row)| {
+            let revision = row
+                .get("revision")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())?;
+            let sha = row
+                .get("sha256")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())?;
+            Some(format!(
+                "{kind} commit {revision}, sha256 {sha} of those bytes"
+            ))
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let tail = entry
+        .get("suite")
+        .and_then(|s| s.get("revision"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|r| format!("; its suite is pinned apart from it at commit {r}"))
+        .unwrap_or_default();
+    Some(format!(
+        "{MODELS} records were read against the bundled FHGM draft contract ({}{tail}) - development bytes, \
+         distinct from the published native contract, opt-in via {DRAFT_ENV} (see docs/FHGM-DRAFT-LANE.md)",
+        parts.join("; ")
+    ))
+}
+
+/// The reference's `_warn_draft`: the historical replay's warning, or none.
+fn draft_warning(entry: &Json) -> Option<String> {
+    if entry.get("status").and_then(Json::as_str) == Some("released") {
+        return None;
+    }
+    let files = entry.get("files");
+    let revision = |kind: &str| {
+        files
+            .and_then(|f| f.get(kind))
+            .and_then(|r| r.get("revision"))
+            .map(text_of)
+            .unwrap_or_else(|| "None".into())
+    };
+    let checker = entry.get("suite").and_then(|s| s.get("checker"));
+    let checker_field = |key: &str| {
+        checker
+            .and_then(|c| c.get(key))
+            .map(text_of)
+            .unwrap_or_else(|| "None".into())
+    };
+    Some(format!(
+        "Historical FHGM V7 replay reads the owning development snapshot on {REPOSITORY} (record contract commit \
+         {}, transport overlay commit {}); this snapshot has no release-form identity and is distinct from \
+         native0.1; checker semantics are matched to commit {} (sha256 {}); historical replay is not published \
+         native selection (FAIR-bioHeaders-Tools#135)",
+        revision("record"),
+        revision("transport"),
+        checker_field("revision"),
+        checker_field("sha256"),
+    ))
+}
+
+fn contract_identity(entry: &Json) -> Json {
+    let mut out = serde_json::Map::new();
+    for key in ["status", "modelContractVersion", "identifier", "release"] {
+        out.insert(key.into(), entry.get(key).cloned().unwrap_or(Json::Null));
+    }
+    out.insert(
+        "record".into(),
+        entry
+            .get("files")
+            .and_then(|f| f.get("record"))
+            .cloned()
+            .unwrap_or(Json::Null),
+    );
+    Json::Object(out)
+}
+
+/// The compiled validator of one pinned FHGM contract, digest-checked.
+fn pinned(entry: &Json, kind: &str) -> Result<(&'static Validator, &'static Json), FhgmError> {
+    let row = entry.get("files").and_then(|f| f.get(kind));
+    let Some(name) = row.and_then(|r| r.get("file")).and_then(Json::as_str) else {
+        return Err(FhgmError::Lane(format!(
+            "schemas/bundled.json carries no selected FHGM artifact row for {}",
+            yaml::py_repr(kind)
+        )));
+    };
+    let compiled = compiled_contract(name)?;
+    let recorded = row.and_then(|r| r.get("sha256")).and_then(Json::as_str);
+    if recorded != Some(compiled.2.as_str()) {
+        return Err(FhgmError::Lane(format!(
+            "the bundled FHGM {kind} bytes do not match their recorded digest"
+        )));
+    }
+    Ok((&compiled.0, &compiled.1))
+}
+
+type Compiled = (Validator, Json, String);
+
+fn compiled_contract(name: &str) -> Result<&'static Compiled, FhgmError> {
+    static CONTRACTS: OnceLock<BTreeMap<&'static str, Result<Compiled, String>>> = OnceLock::new();
+    let all = CONTRACTS.get_or_init(|| {
+        fair_bioheaders_tools_bundles::FHGM_FILES
+            .iter()
+            .map(|(file, bytes)| {
+                let compiled = serde_json::from_slice::<Json>(bytes)
+                    .map_err(|e| e.to_string())
+                    .and_then(|json| {
+                        contract_validator_options()
+                            .build(&json)
+                            .map(|v| (v, json, hex_sha256(bytes)))
+                            .map_err(|e| e.to_string())
+                    });
+                (*file, compiled)
+            })
+            .collect()
+    });
+    match all.get(name) {
+        Some(Ok(compiled)) => Ok(compiled),
+        Some(Err(e)) => Err(FhgmError::Engine(EngineError::Internal {
+            message: format!("{name}: {e}"),
+        })),
+        None => Err(FhgmError::Lane(format!(
+            "schemas/bundled.json names FHGM bytes {name} this build does not bundle"
+        ))),
+    }
+}
+
+/// The reference's `draft_validator`: the header contracts' corrected
+/// `pattern` and `date`, plus `format: uri` by RFC 3986 `URI` as the
+/// reference's environment checks it ([`is_uri`]).
+fn contract_validator_options() -> jsonschema::ValidationOptions<'static> {
+    schema::validator_options().with_format("uri", is_uri)
+}
+
+// --- `format: uri` -------------------------------------------------------------
+
+/// `format: uri` as the reference checks it: `rfc3987.parse(value,
+/// rule="URI")`, the RFC 3986 `URI` production (`scheme ":" hier-part [ "?"
+/// query ] [ "#" fragment ]`, ASCII only). `rfc3987` anchors its pattern
+/// with Python's `$`, which also matches before one final line feed, so a
+/// value ending in `\n` is checked without it.
+pub fn is_uri(value: &str) -> bool {
+    let value = value.strip_suffix('\n').unwrap_or(value);
+    uri::uri(value.as_bytes())
+}
+
+mod uri {
+    fn unreserved(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~')
+    }
+
+    fn sub_delim(c: u8) -> bool {
+        matches!(
+            c,
+            b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+        )
+    }
+
+    /// `*( allowed / pct-encoded )` over all of `s`.
+    fn run(s: &[u8], allowed: impl Fn(u8) -> bool) -> bool {
+        let mut i = 0;
+        while i < s.len() {
+            if s[i] == b'%' {
+                if i + 2 < s.len() && s[i + 1].is_ascii_hexdigit() && s[i + 2].is_ascii_hexdigit() {
+                    i += 3;
+                    continue;
+                }
+                return false;
+            }
+            if !allowed(s[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    fn pchar(c: u8) -> bool {
+        unreserved(c) || sub_delim(c) || c == b':' || c == b'@'
+    }
+
+    fn h16(s: &[u8]) -> bool {
+        (1..=4).contains(&s.len()) && s.iter().all(u8::is_ascii_hexdigit)
+    }
+
+    fn dec_octet(s: &[u8]) -> bool {
+        // `25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?`
+        match s {
+            [a] => a.is_ascii_digit(),
+            [a, b] => (a.is_ascii_digit()) && b.is_ascii_digit(),
+            [a, b, c] => {
+                c.is_ascii_digit()
+                    && b.is_ascii_digit()
+                    && match a {
+                        b'0' | b'1' => true,
+                        b'2' => *b < b'5' || (*b == b'5' && *c <= b'5'),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    fn ipv4(s: &[u8]) -> bool {
+        let parts: Vec<&[u8]> = s.split(|&c| c == b'.').collect();
+        parts.len() == 4 && parts.iter().all(|p| dec_octet(p))
+    }
+
+    fn ls32_groups(groups: &[&[u8]]) -> Option<usize> {
+        // The number of 16-bit pieces a valid tail occupies, or None.
+        match groups {
+            [] => None,
+            [last] if ipv4(last) => Some(2),
+            [_] => None,
+            _ => {
+                let (last, rest) = groups.split_last().unwrap();
+                if ipv4(last) && rest.iter().all(|g| h16(g)) {
+                    Some(rest.len() + 2)
+                } else if groups.iter().all(|g| h16(g)) {
+                    Some(groups.len())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn ipv6(s: &[u8]) -> bool {
+        let text = s;
+        let double = text.windows(2).position(|w| w == b"::");
+        let split = |part: &[u8]| -> Vec<Vec<u8>> {
+            if part.is_empty() {
+                Vec::new()
+            } else {
+                part.split(|&c| c == b':').map(<[u8]>::to_vec).collect()
+            }
+        };
+        match double {
+            None => {
+                let groups = split(text);
+                let refs: Vec<&[u8]> = groups.iter().map(Vec::as_slice).collect();
+                refs.len() >= 2 && ls32_groups(&refs) == Some(8)
+            }
+            Some(at) => {
+                let (left, right) = (&text[..at], &text[at + 2..]);
+                if right.windows(2).any(|w| w == b"::") {
+                    return false;
+                }
+                let left = split(left);
+                if left.iter().any(|g| !h16(g)) {
+                    return false;
+                }
+                let right = split(right);
+                let rrefs: Vec<&[u8]> = right.iter().map(Vec::as_slice).collect();
+                let right_pieces = if rrefs.is_empty() {
+                    Some(0)
+                } else if rrefs.len() == 1 && !rrefs[0].contains(&b'.') {
+                    h16(rrefs[0]).then_some(1)
+                } else {
+                    ls32_groups(&rrefs)
+                };
+                match right_pieces {
+                    // `::` stands for at least one piece.
+                    Some(r) => left.len() + r <= 7,
+                    None => false,
+                }
+            }
+        }
+    }
+
+    fn ipvfuture(s: &[u8]) -> bool {
+        // `v HEXDIG+ "." ( unreserved / sub-delims / ":" )+`
+        let Some(rest) = s.strip_prefix(b"v") else {
+            return false;
+        };
+        let Some(dot) = rest.iter().position(|&c| c == b'.') else {
+            return false;
+        };
+        let (hex, tail) = (&rest[..dot], &rest[dot + 1..]);
+        !hex.is_empty()
+            && hex.iter().all(u8::is_ascii_hexdigit)
+            && !tail.is_empty()
+            && tail
+                .iter()
+                .all(|&c| unreserved(c) || sub_delim(c) || c == b':')
+    }
+
+    fn authority(s: &[u8]) -> bool {
+        // `[ userinfo "@" ] host [ ":" port ]`; userinfo has no `@`.
+        let (userinfo, hostport) = match s.iter().position(|&c| c == b'@') {
+            Some(at) => (Some(&s[..at]), &s[at + 1..]),
+            None => (None, s),
+        };
+        if let Some(userinfo) = userinfo {
+            if !run(userinfo, |c| unreserved(c) || sub_delim(c) || c == b':') {
+                return false;
+            }
+        }
+        let (host, port) = if hostport.first() == Some(&b'[') {
+            let Some(close) = hostport.iter().position(|&c| c == b']') else {
+                return false;
+            };
+            let literal = &hostport[1..close];
+            if !(ipv6(literal) || ipvfuture(literal)) {
+                return false;
+            }
+            (None, &hostport[close + 1..])
+        } else {
+            match hostport.iter().position(|&c| c == b':') {
+                Some(colon) => (Some(&hostport[..colon]), &hostport[colon..]),
+                None => (Some(hostport), &hostport[hostport.len()..]),
+            }
+        };
+        if let Some(host) = host {
+            // reg-name (an IPv4 address is also a reg-name).
+            if !run(host, |c| unreserved(c) || sub_delim(c)) {
+                return false;
+            }
+        }
+        match port {
+            [] => true,
+            [b':', digits @ ..] => digits.iter().all(u8::is_ascii_digit),
+            _ => false,
+        }
+    }
+
+    fn path_abempty(s: &[u8]) -> bool {
+        s.is_empty() || (s[0] == b'/' && run(s, |c| pchar(c) || c == b'/'))
+    }
+
+    /// RFC 3986 `URI`.
+    pub(super) fn uri(s: &[u8]) -> bool {
+        let Some(colon) = s.iter().position(|&c| c == b':') else {
+            return false;
+        };
+        let scheme = &s[..colon];
+        if !(scheme.first().is_some_and(u8::is_ascii_alphabetic)
+            && scheme
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')))
+        {
+            return false;
+        }
+        let rest = &s[colon + 1..];
+        let (rest, fragment) = match rest.iter().position(|&c| c == b'#') {
+            Some(hash) => (&rest[..hash], Some(&rest[hash + 1..])),
+            None => (rest, None),
+        };
+        let (hier, query) = match rest.iter().position(|&c| c == b'?') {
+            Some(q) => (&rest[..q], Some(&rest[q + 1..])),
+            None => (rest, None),
+        };
+        let tail_ok =
+            |t: Option<&[u8]>| t.is_none_or(|t| run(t, |c| pchar(c) || c == b'/' || c == b'?'));
+        if !tail_ok(query) || !tail_ok(fragment) {
+            return false;
+        }
+        if let Some(after) = hier.strip_prefix(b"//") {
+            let end = after.iter().position(|&c| c == b'/').unwrap_or(after.len());
+            authority(&after[..end]) && path_abempty(&after[end..])
+        } else {
+            // path-absolute, path-rootless or path-empty: segments of pchar;
+            // path-absolute's first segment is non-empty (`//` is authority).
+            run(hier, |c| pchar(c) || c == b'/')
+        }
+    }
+}
+
+// --- reading a snapshot ------------------------------------------------------------
+
+/// Python `str.strip()` white space.
+fn py_space(c: char) -> bool {
+    matches!(c, '\u{1c}'..='\u{1f}' | '\u{85}') || c.is_whitespace()
+}
+
+fn py_strip(text: &str) -> &str {
+    text.trim_matches(py_space)
+}
+
+/// `repr()` of a `str`: the reference shows a refused selection with it.
+fn py_repr_of_repr(text: &str) -> String {
+    yaml::py_repr(&yaml::py_repr(text))
+}
+
+/// `shown(value)`: `repr` of a decoded header value (`None` when absent).
+fn shown(value: Option<&Value>) -> String {
+    match value {
+        None => "None".into(),
+        Some(v) => schema::py_value_repr(v),
+    }
+}
+
+/// `parse_snapshot`: the header document of the carrier's exact bytes.
+/// The reference reads NaN and infinities here (no R13 check), and so does
+/// the engine: they reach the base schema as numbers.
+fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
+    let mut framer = Framer::new(
+        Kind::Gff3,
+        engine.limit(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
+        engine.limit(LimitKind::HeaderLines).unwrap_or(u64::MAX),
+    );
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    let mut collect = |part: Part<'_>| {
+        if let Part::Header(line, _) = part {
+            lines.push(line.to_vec());
+        }
+    };
+    let framed = framer
+        .push(Some(data), &mut collect)
+        .and_then(|()| framer.push(None, &mut collect));
+    if let Err(e) = framed {
+        let diagnostic = Diagnostic::new(e.code, e.message.clone());
+        if diagnostic.code.starts_with("LIMIT.") {
+            return Err(Stop::Error(FhgmError::Limit(Box::new(diagnostic))));
+        }
+        return Err(Stop::Error(FhgmError::Raised {
+            python_type: "ValueError".into(),
+            message: e.message,
+            message_exact: true,
+        }));
+    }
+    let mut texts = Vec::with_capacity(lines.len());
+    for line in &lines {
+        match crate::header_report::header_text(line, Kind::Gff3.prefix()) {
+            Ok(text) => texts.push(text),
+            Err(message) => {
+                let python_type = if message.starts_with("'utf-8' codec") {
+                    "UnicodeDecodeError"
+                } else {
+                    "ValueError"
+                };
+                return Err(Stop::Error(FhgmError::Raised {
+                    python_type: python_type.into(),
+                    message,
+                    message_exact: true,
+                }));
+            }
+        }
+    }
+    let text = texts.join("\n");
+    let cannot_read = |message: String, exact: bool| {
+        Stop::Refused(Refusal {
+            rule: "B1",
+            message: format!("the FHGFF3 header cannot be read: {message}"),
+            exact,
+        })
+    };
+    if let Some((position, c)) = yaml::pyyaml_unprintable(&text) {
+        return Err(cannot_read(
+            format!(
+                "unacceptable character #x{:04x}: special characters are not allowed\n  in \"<unicode string>\", position {position}",
+                u32::from(c)
+            ),
+            true,
+        ));
+    }
+    let loaded = match yaml::load(&text, engine.yaml_limits()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            if crate::diagnostics::entry(e.code).code.starts_with("LIMIT.") {
+                return Err(Stop::Error(FhgmError::Limit(Box::new(Diagnostic::new(
+                    e.code, e.message,
+                )))));
+            }
+            // Includes a non-string key, which PyYAML reads (and the
+            // reference then fails on, outside its reports).
+            return Err(cannot_read(e.message, false));
+        }
+    };
+    let value = match loaded.value {
+        Some(value @ Value::Object(_)) => value,
+        _ => {
+            return Err(Stop::Refused(Refusal::new(
+                "B1",
+                "the FHGFF3 header metadata must be an object".into(),
+            )));
+        }
+    };
+    Ok(value)
+}
+
+/// `released_verdict`: the header layer by shared header selection.
+fn released_verdict(engine: &Engine, header: &Value) -> Verdict {
+    let Choice::Selected {
+        header_type, file, ..
+    } = engine.selector().select_record(header)
+    else {
+        return Verdict::Reject;
+    };
+    if header_type != "FHGFF3" {
+        return Verdict::Reject;
+    }
+    match engine.schemas().compiled(&file) {
+        Some((validator, _)) if validator.is_valid(&header.to_json()) => Verdict::Pass,
+        _ => Verdict::Reject,
+    }
+}
+
+/// The registered base row a citation selects (K1).
+fn base_for<'r>(entry: &'r Json, cited: Option<&Value>) -> Result<&'r Json, Stop> {
+    let bases = entry
+        .get("bases")
+        .and_then(Json::as_array)
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| {
+            FhgmError::Lane(
+                "schemas/bundled.json records no FHGM base registry, so the lane cannot say which released \
+                 FHGFF3 bytes judge a carrier"
+                    .into(),
+            )
+        })?;
+    let Some(Value::String(cited)) = cited else {
+        return Err(Stop::Refused(Refusal::new(
+            "K1",
+            "the carrier states no schema URL, so no FHGFF3 base release can be selected; a carrier must cite \
+             the released fhgff3.json it follows"
+                .into(),
+        )));
+    };
+    let matches: Vec<&Json> = bases
+        .iter()
+        .filter(|row| {
+            row.get("schemaUrls")
+                .and_then(Json::as_array)
+                .is_some_and(|urls| urls.iter().any(|u| u.as_str() == Some(cited.as_str())))
+        })
+        .collect();
+    if matches.len() != 1 {
+        let mut refs: Vec<String> = bases
+            .iter()
+            .map(|row| row.get("ref").map(text_of).unwrap_or_default())
+            .collect();
+        refs.sort();
+        return Err(Stop::Refused(Refusal::new(
+            "K1",
+            format!(
+                "the carrier cites schema {}, which no registered FHGFF3 base release answers to; the registered \
+                 bases are {}",
+                yaml::py_repr(cited),
+                refs.join(", ")
+            ),
+        )));
+    }
+    Ok(matches[0])
+}
+
+/// The compiled base schema a registry row names, digest-checked.
+fn base_validator<'e>(
+    engine: &'e Engine,
+    row: &Json,
+) -> Result<(&'e Validator, &'e Json), FhgmError> {
+    let file = row.get("file").and_then(Json::as_str).unwrap_or_default();
+    let name = file.strip_prefix("schemas/").unwrap_or(file);
+    let recorded = row
+        .get("sha256")
+        .map(text_of)
+        .unwrap_or_else(|| "None".into());
+    let bytes = fair_bioheaders_tools_bundles::schema(name).ok_or_else(|| {
+        FhgmError::Lane(format!(
+            "the FHGM base registry names {file}, which this build does not bundle"
+        ))
+    })?;
+    let actual = hex_sha256(bytes);
+    if actual != recorded {
+        return Err(FhgmError::Lane(format!(
+            "the bundled FHGFF3 base {file} has sha256 {actual}, not the {recorded} the FHGM base registry records \
+             for {}: these are not the bytes that release names",
+            row.get("ref").map(text_of).unwrap_or_else(|| "None".into())
+        )));
+    }
+    engine.schemas().compiled(name).ok_or_else(|| {
+        FhgmError::Engine(EngineError::Internal {
+            message: format!("no compiled bundled schema {name}"),
+        })
+    })
+}
+
+fn first_error(
+    validator: &Validator,
+    root: &Json,
+    instance: &Value,
+) -> Option<(String, String, bool)> {
+    schema::first_error_by_path_text(validator, root, instance)
+}
+
+/// The carrier's checksum: the reference's `cli.checksum(data, "gff3")`.
+fn file_checksum(
+    engine: &Engine,
+    data: &[u8],
+    header: &Value,
+) -> Result<Result<String, String>, FhgmError> {
+    let scan = match engine.scan_sequence(crate::engine::Container::Gff3, data)? {
+        Ok(scan) => scan,
+        Err(d) if d.code.starts_with("LIMIT.") => return Err(FhgmError::Limit(Box::new(d))),
+        Err(d) => return Ok(Err(d.message)),
+    };
+    Ok(crate::header_report::scan_checksum(
+        engine,
+        &scan,
+        Kind::Gff3.prefix(),
+        header,
+    ))
+}
+
+/// K1 and K2 over one snapshot (the ported part of `check_snapshot`).
+fn check_snapshot(
+    engine: &Engine,
+    entry: &Json,
+    header: &Value,
+    transport: (&Validator, &Json),
+    contract: (&Validator, &Json),
+    rules: &mut BTreeMap<String, RuleEvidence>,
+) -> Result<(), Stop> {
+    let row = base_for(entry, header.get("schema"))?;
+    let (validator, root) = base_validator(engine, row)?;
+    if let Some((path, message, exact)) = first_error(validator, root, header) {
+        return Err(Stop::Refused(Refusal {
+            rule: "B1",
+            message: format!(
+                "the carrier does not satisfy the released FHGFF3 base it cites ({}): {path}: {message}",
+                row.get("ref").map(text_of).unwrap_or_default()
+            ),
+            exact,
+        }));
+    }
+    if let Some((path, message, exact)) = first_error(transport.0, transport.1, header) {
+        return Err(Stop::Refused(Refusal {
+            rule: "K1",
+            message: format!(
+                "the carrier does not satisfy the FHGM transport overlay: {path}: {message}"
+            ),
+            exact,
+        }));
+    }
+    rules.insert("K1".into(), RuleEvidence::pass("transport evaluated"));
+    let models = match header.get(MODELS) {
+        None => {
+            return Err(Stop::Refused(Refusal::new(
+                "K1",
+                format!("the carrier carries no {MODELS} key, so there is no FHGM snapshot"),
+            )));
+        }
+        Some(Value::Array(models)) => models,
+        Some(_) => {
+            return Err(Stop::Refused(Refusal::new(
+                "K1",
+                format!("{MODELS} must be an array of model records"),
+            )));
+        }
+    };
+    for (position, model) in models.iter().enumerate() {
+        if let Some((path, message, exact)) = first_error(contract.0, contract.1, model) {
+            return Err(Stop::Refused(Refusal {
+                rule: "K2",
+                message: format!(
+                    "model record {position} is invalid under draft contract v0.1: {path}: {message}"
+                ),
+                exact,
+            }));
+        }
+    }
+    rules.insert(
+        "K2".into(),
+        RuleEvidence::pass("all record shapes evaluated"),
+    );
+    Ok(())
+}
+
+impl Engine {
+    /// Run the selected FHGM model checks over one carrier's exact bytes, as
+    /// Tools-Python `bioheaders.fhgm.check_models(data, predecessors)` with
+    /// `BIOHEADERS_EXPERIMENTAL_FHGM` and `BIOHEADERS_FHGM_CONTRACT` as in
+    /// `options`.
+    ///
+    /// `data` is the carrier as the reference's library receives it: exact,
+    /// already decompressed bytes (a gzip stream has no readable header
+    /// here, as in the reference). `predecessors` are prior snapshots' exact
+    /// bytes, the only history a K6 pointer may resolve against; this slice
+    /// does not read them yet (see the module documentation).
+    ///
+    /// A model-rule rejection is a `reject` inside the report; an error is
+    /// returned only where the reference raises. Never panics across FFI: a
+    /// contained panic is [`EngineError::Internal`].
+    pub fn fhgm_check_models(
+        &self,
+        data: &[u8],
+        predecessors: &[&[u8]],
+        options: FhgmOptions,
+    ) -> Result<FhgmReport, FhgmError> {
+        guard(|| self.fhgm_check_models_inner(data, predecessors, options))
+    }
+
+    fn fhgm_check_models_inner(
+        &self,
+        data: &[u8],
+        _predecessors: &[&[u8]],
+        options: FhgmOptions,
+    ) -> Result<FhgmReport, FhgmError> {
+        let entry = active_entry(options.contract)?;
+        let label = lane_label(options.contract);
+        if !options.enabled {
+            return Err(FhgmError::Lane(format!(
+                "the {label} is closed: set {DRAFT_ENV}=1 to run model checks (default behaviour is unchanged \
+                 without it)"
+            )));
+        }
+        let mut report = FhgmReport {
+            label: label.into(),
+            contract: contract_identity(entry),
+            model: Verdict::NotRun,
+            header: Verdict::NotRun,
+            checksum: ChecksumVerdict::NotRun,
+            feature: Verdict::NotRun,
+            feature_reason: FEATURE_REASON.into(),
+            rule: None,
+            reason: None,
+            base: None,
+            base_sha256: None,
+            records: None,
+            pointers: Vec::new(),
+            history: 0,
+            disclosure: disclosure(entry),
+            rules: (1..=6)
+                .map(|n| (format!("K{n}"), RuleEvidence::not_run()))
+                .collect(),
+            snapshots: Vec::new(),
+            warnings: draft_warning(entry).into_iter().collect(),
+            inexact: Vec::new(),
+        };
+        let transport = pinned(entry, "transport")?;
+        let contract = pinned(entry, "record")?;
+        let refuse = |report: &mut FhgmReport, refusal: Refusal| {
+            if !refusal.exact {
+                report.inexact.push("reason");
+            }
+            report.refused(refusal.rule, refusal.message);
+        };
+        let header = match parse_snapshot(self, data) {
+            Ok(parsed) => parsed,
+            Err(Stop::Refused(refusal)) => {
+                refuse(&mut report, refusal);
+                return Ok(report);
+            }
+            Err(Stop::Error(e)) => return Err(e),
+        };
+        report.header = released_verdict(self, &header);
+        let recomputed = match file_checksum(self, data, &header)? {
+            Ok(recomputed) => recomputed,
+            Err(message) => {
+                report.checksum = ChecksumVerdict::NotRun;
+                report.reason = Some(format!("no file checksum could be computed: {message}"));
+                return Ok(report);
+            }
+        };
+        let stated = header.get("checksum");
+        report.checksum = if stated.and_then(Value::as_str) == Some(recomputed.as_str()) {
+            ChecksumVerdict::Verify
+        } else {
+            ChecksumVerdict::Stale
+        };
+        if report.checksum != ChecksumVerdict::Verify {
+            let reason = format!(
+                "File checksum mismatch: the header states {} and these bytes produce {}; no FHGM model verdict is \
+                 claimed over them",
+                shown(stated),
+                yaml::py_repr(&recomputed)
+            );
+            report.refused("B1", reason);
+            return Ok(report);
+        }
+        match check_snapshot(self, entry, &header, transport, contract, &mut report.rules) {
+            Ok(()) => {}
+            Err(Stop::Error(e)) => return Err(e),
+            Err(Stop::Refused(refusal)) => {
+                refuse(&mut report, refusal);
+                // Even a rejection names the release that judged it.
+                if let Ok(row) = base_for(entry, header.get("schema")) {
+                    report.base = Some(format!(
+                        "{}@{}",
+                        row.get("repository").map(text_of).unwrap_or_default(),
+                        row.get("ref").map(text_of).unwrap_or_default()
+                    ));
+                    report.base_sha256 = Some(row.get("sha256").map(text_of).unwrap_or_default());
+                }
+                report.records = match header.get(MODELS) {
+                    Some(Value::Array(models)) => Some(models.len()),
+                    _ => None,
+                };
+                return Ok(report);
+            }
+        }
+        // K1 and K2 passed. K3-K6 are not ported yet: no model verdict.
+        let row = base_for(entry, header.get("schema")).map_err(|_| EngineError::Internal {
+            message: "a base selected under K1 is no longer selectable".into(),
+        })?;
+        report.base = Some(format!(
+            "{}@{}",
+            row.get("repository").map(text_of).unwrap_or_default(),
+            row.get("ref").map(text_of).unwrap_or_default()
+        ));
+        report.base_sha256 = Some(row.get("sha256").map(text_of).unwrap_or_default());
+        report.records = match header.get(MODELS) {
+            Some(Value::Array(models)) => Some(models.len()),
+            _ => None,
+        };
+        report.model = Verdict::NotRun;
+        report.rule = Some("K3".into());
+        report.reason = Some(UNPORTED_REASON.into());
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_follows_rfc3986() {
+        for good in [
+            "https://example.org/a",
+            "urn:isbn:0451450523",
+            "https://user@/",
+            "https://[::1]/x",
+            "https://[v1.x]/",
+            "https://example.org:/x",
+            "mailto:a@example.org",
+            "https:",
+            "https://example.org/x\n",
+            "https://[1:2:3:4:5:6:7:8]/",
+            "https://[::ffff:1.2.3.4]/",
+        ] {
+            assert!(is_uri(good), "{good}");
+        }
+        for bad in [
+            "not a uri",
+            "",
+            "https://[zz]/",
+            "https://example.org/%zz",
+            "https://example.org/\u{e9}",
+            "https://example.org:x/",
+            "//example.org/x",
+            "1https://example.org/",
+            "https://example.org/#a#b",
+            "https://[1:2:3:4:5:6:7:8:9]/",
+            "https://[1::2::3]/",
+            "https://example.org/x\n\n",
+        ] {
+            assert!(!is_uri(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn gate_and_selection_read_values_as_the_reference_does() {
+        for on in ["1", "true", "YES", " on ", "On\u{1f}"] {
+            assert!(gate_value_enabled(Some(on)), "{on}");
+        }
+        for off in ["", "0", "enabled", "2"] {
+            assert!(!gate_value_enabled(Some(off)), "{off}");
+        }
+        assert!(!gate_value_enabled(None));
+        assert_eq!(FhgmContract::from_selection(None), Ok(FhgmContract::Native));
+        assert_eq!(
+            FhgmContract::from_selection(Some(" draft")),
+            Ok(FhgmContract::Draft)
+        );
+        assert_eq!(
+            FhgmContract::from_selection(Some("0.2")),
+            Err(FhgmError::Lane(
+                "unsupported FHGM model contract \"'0.2'\"".into()
+            ))
+        );
+    }
+}

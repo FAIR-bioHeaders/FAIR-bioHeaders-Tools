@@ -523,9 +523,17 @@ pub(crate) fn json_path(path: &[PySeg]) -> String {
     let mut out = String::from("$");
     for seg in path {
         match seg {
-            PySeg::Key(k) => {
+            // `_JSON_PATH_COMPATIBLE_PROPERTY_PATTERN`, `^[a-zA-Z][a-zA-Z0-9_]*$`
+            // by `re.match`, whose `$` also matches before one final line
+            // feed; any other key is quoted, with `\\` and `'` escaped.
+            PySeg::Key(k) if json_path_identifier(k) => {
                 out.push('.');
                 out.push_str(k);
+            }
+            PySeg::Key(k) => {
+                out.push_str("['");
+                out.push_str(&k.replace('\\', "\\\\").replace('\'', "\\'"));
+                out.push_str("']");
             }
             PySeg::Index(i) => {
                 out.push('[');
@@ -535,6 +543,13 @@ pub(crate) fn json_path(path: &[PySeg]) -> String {
         }
     }
     out
+}
+
+/// Whether `jsonschema`'s `json_path` writes `key` unquoted.
+fn json_path_identifier(key: &str) -> bool {
+    let key = key.strip_suffix('\n').unwrap_or(key);
+    key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Python's sort of `absolute_path` lists.
@@ -792,32 +807,95 @@ impl Schemas {
     /// `bioheaders.gff3`). `None` when `file` is not bundled.
     pub(crate) fn python_errors(&self, file: &str, record: &Value) -> Option<Vec<PyError>> {
         let (validator, root) = self.compiled.get(file)?;
-        let instance = record.to_json();
-        let mut order = Order {
-            root,
-            seen: std::collections::HashMap::new(),
-        };
-        order.walk(root, "", &instance, "", 0);
-        let mut found: Vec<(Vec<PySeg>, usize, usize, PyError)> = Vec::new();
-        for (emitted, error) in validator.iter_errors(&instance).enumerate() {
-            let iptr = error.instance_path().as_str().to_owned();
-            let kloc = error.schema_path().as_str().to_owned();
-            let path = pointer_to_segments(error.instance_path());
-            let rank = order
-                .seen
-                .get(&(iptr.clone(), kloc.clone()))
-                .copied()
-                .unwrap_or(usize::MAX);
-            let py = python_error(&error, &path, root, record);
-            found.push((path, rank, emitted, py));
-        }
+        let mut found = ranked_python_errors(validator, root, record, false);
         found.sort_by(|a, b| {
-            cmp_py_path(&a.0, &b.0)
-                .then(a.1.cmp(&b.1))
-                .then(a.2.cmp(&b.2))
+            cmp_py_path(&a.path, &b.path)
+                .then(a.rank.cmp(&b.rank))
+                .then(a.emitted.cmp(&b.emitted))
         });
-        Some(found.into_iter().map(|(_, _, _, e)| e).collect())
+        Some(found.into_iter().map(|r| r.error).collect())
     }
+
+    /// The compiled validator and document of the bundled schema `file`.
+    pub(crate) fn compiled(&self, file: &str) -> Option<(&Validator, &Json)> {
+        self.compiled.get(file).map(|(v, j)| (v.as_ref(), j))
+    }
+}
+
+/// One schema error with the keys the reference's orderings use: its
+/// `absolute_path`, its place in Python `jsonschema`'s iteration order
+/// (`rank`) and the Rust validator's emission order (`emitted`, a tie-break).
+pub(crate) struct RankedError {
+    pub path: Vec<PySeg>,
+    pub rank: usize,
+    pub emitted: usize,
+    pub error: PyError,
+}
+
+/// Every error of `record` against the compiled `validator` of `root`, with
+/// Python `jsonschema` text: `validation_message` text (the header report's)
+/// unless `raw`, which keeps `ValidationError.message` as `jsonschema` writes it.
+pub(crate) fn ranked_python_errors(
+    validator: &Validator,
+    root: &Json,
+    record: &Value,
+    raw: bool,
+) -> Vec<RankedError> {
+    let instance = record.to_json();
+    let mut order = Order {
+        root,
+        seen: std::collections::HashMap::new(),
+    };
+    order.walk(root, "", &instance, "", 0);
+    let mut found = Vec::new();
+    for (emitted, error) in validator.iter_errors(&instance).enumerate() {
+        let iptr = error.instance_path().as_str().to_owned();
+        let kloc = error.schema_path().as_str().to_owned();
+        let path = pointer_to_segments(error.instance_path());
+        let rank = order.seen.get(&(iptr, kloc)).copied().unwrap_or(usize::MAX);
+        let py = python_error(&error, &path, root, record, raw);
+        found.push(RankedError {
+            path,
+            rank,
+            emitted,
+            error: py,
+        });
+    }
+    found
+}
+
+/// `str(error.path)` of a top-level error: the `repr` of its `deque` path,
+/// the key Tools-Python's FHGM lane sorts errors by.
+pub(crate) fn py_deque_repr(path: &[PySeg]) -> String {
+    let items: Vec<String> = path
+        .iter()
+        .map(|seg| match seg {
+            PySeg::Key(k) => crate::yaml::py_repr(k),
+            PySeg::Index(i) => i.to_string(),
+        })
+        .collect();
+    format!("deque([{}])", items.join(", "))
+}
+
+/// The first error of `sorted(validator.iter_errors(record), key=lambda e:
+/// str(e.path))` (a stable sort of Python's iteration order), as
+/// `(error.json_path, error.message)`, with whether the text is the
+/// reference's.
+pub(crate) fn first_error_by_path_text(
+    validator: &Validator,
+    root: &Json,
+    record: &Value,
+) -> Option<(String, String, bool)> {
+    let found = ranked_python_errors(validator, root, record, true);
+    found
+        .into_iter()
+        .map(|r| (py_deque_repr(&r.path), r))
+        .min_by(|(ka, a), (kb, b)| {
+            ka.cmp(kb)
+                .then(a.rank.cmp(&b.rank))
+                .then(a.emitted.cmp(&b.emitted))
+        })
+        .map(|(_, r)| (json_path(&r.path), r.error.message, r.error.exact))
 }
 
 fn python_error(
@@ -825,6 +903,7 @@ fn python_error(
     path: &[PySeg],
     root: &Json,
     record: &Value,
+    raw: bool,
 ) -> PyError {
     use jsonschema::error::ValidationErrorKind as K;
     // propertyNames: Python yields the inner error, at the object's path.
@@ -851,7 +930,7 @@ fn python_error(
     let mut exact = true;
     let mut extension = None;
     let message = match kind_error.kind() {
-        K::Not { schema } if schema == &serde_json::json!({"pattern": "^x-"}) => {
+        K::Not { schema } if !raw && schema == &serde_json::json!({"pattern": "^x-"}) => {
             let key = kind_error
                 .instance()
                 .as_str()
@@ -869,7 +948,7 @@ fn python_error(
             extension = Some(text.clone());
             text
         }
-        K::Not { schema } if schema == &serde_json::json!({"pattern": "\n"}) => {
+        K::Not { schema } if !raw && schema == &serde_json::json!({"pattern": "\n"}) => {
             let key = kind_error.instance().as_str().unwrap_or_default();
             let text = format!(
                 "the key {} contains a line feed ({EXTENSION_RULE})",
@@ -893,7 +972,42 @@ fn python_error(
                 _ => unexpected.clone(),
             };
             let not_known = |k: &String| known.is_none_or(|m| !m.contains_key(k));
-            if let Some(patterns) = patterns.filter(|p| !p.is_empty()) {
+            let matches_pattern = |k: &String, patterns: &Map<String, Json>| {
+                patterns
+                    .keys()
+                    .any(|p| regress::Regex::with_flags(p, "u").is_ok_and(|r| r.find(k).is_some()))
+            };
+            if raw {
+                // `additionalProperties` as `jsonschema` words it.
+                let patterns = patterns.filter(|p| !p.is_empty());
+                let mut extras: Vec<String> = keys
+                    .iter()
+                    .filter(|k| not_known(k))
+                    .filter(|k| patterns.is_none_or(|p| !matches_pattern(k, p)))
+                    .cloned()
+                    .collect();
+                extras.sort();
+                if let Some(patterns) = patterns {
+                    let mut names: Vec<&String> = patterns.keys().collect();
+                    names.sort();
+                    format!(
+                        "{} {} not match any of the regexes: {}",
+                        quoted(&extras),
+                        if extras.len() == 1 { "does" } else { "do" },
+                        names
+                            .iter()
+                            .map(|p| crate::yaml::py_repr(p))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    format!(
+                        "Additional properties are not allowed ({} {} unexpected)",
+                        quoted(&extras),
+                        if extras.len() == 1 { "was" } else { "were" }
+                    )
+                }
+            } else if let Some(patterns) = patterns.filter(|p| !p.is_empty()) {
                 let unknown: Vec<String> = keys
                     .iter()
                     .filter(|k| not_known(k))
@@ -947,6 +1061,15 @@ fn python_error(
             python_literal(schema)
         ),
         K::Required { property } => format!("{} is a required property", python_literal(property)),
+        K::MinProperties { limit } => format!(
+            "{} {}",
+            instance_repr(),
+            if *limit == 1 {
+                "should be non-empty"
+            } else {
+                "does not have enough properties"
+            }
+        ),
         K::Type { kind } => {
             let names = match kind {
                 jsonschema::error::TypeKind::Single(t) => crate::yaml::py_repr(&t.to_string()),
@@ -1044,7 +1167,7 @@ fn python_error(
         && (((is_any_of || is_not) && rule.contains("genomeReference"))
             || (is_not && rule.contains("Annotates"))
             || fhr_const);
-    let message = if extension.is_some() {
+    let message = if raw || extension.is_some() {
         message
     } else if is_any_of && rule.contains("genomeReference") {
         GENOME_LINK_MISSING.to_owned()
@@ -1257,6 +1380,21 @@ mod tests {
         assert!(!is_full_date("2023-02-29"));
         assert!(!is_full_date("2023-13-01"));
         assert!(!is_full_date("2023-1-01"));
+    }
+
+    #[test]
+    fn json_path_quotes_as_jsonschema_does() {
+        let key = |k: &str| PySeg::Key(k.to_owned());
+        assert_eq!(
+            json_path(&[key("a"), PySeg::Index(0), key("b_1")]),
+            "$.a[0].b_1"
+        );
+        assert_eq!(json_path(&[key("x-fhgm-models")]), "$['x-fhgm-models']");
+        assert_eq!(json_path(&[key("it's\\")]), "$['it\\'s\\\\']");
+        // `re.match`'s `$` admits one final line feed.
+        assert_eq!(json_path(&[key("a\n")]), "$.a\n");
+        assert_eq!(json_path(&[key("a\n\n")]), "$['a\n\n']");
+        assert_eq!(json_path(&[key("\n")]), "$['\n']");
     }
 
     #[test]

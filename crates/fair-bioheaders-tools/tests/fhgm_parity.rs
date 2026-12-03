@@ -1,0 +1,859 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! FHGM model-check parity (Tools#214, W6 slice C; inventory row 18):
+//! Tools-Python `bioheaders.fhgm.check_models(data, predecessors)` with
+//! `BIOHEADERS_EXPERIMENTAL_FHGM` and `BIOHEADERS_FHGM_CONTRACT` set per
+//! entry, captured as DATA in `corpus/fhgm-parity.json` by
+//! `specs/014-w6-fhgm-k-rules/parity/generate_fhgm_parity.py`. Every input
+//! is embedded (gzip, base64), so this lane needs no checkout.
+//!
+//! This slice ports the B1 boundary, K1 and K2. An entry the reference ends
+//! there (or where it raises) must match exactly: every layer, the rule, the
+//! reason text, the base, the record count and the rule evidence. An entry
+//! the reference carries past K2 must report the same header, checksum,
+//! base, record count and K1/K2 evidence, and a `not-run` model under K3
+//! with `UNPORTED_REASON`; those entries are counted and pinned until K3–K6
+//! are ported. PyYAML messages that are the engine reader's own and the
+//! named divergences are pinned too.
+
+use data_encoding::BASE64;
+use fair_bioheaders_tools::fhgm::{UNPORTED_REASON, gate_value_enabled};
+use fair_bioheaders_tools::{Engine, FhgmContract, FhgmError, FhgmOptions, FhgmReport};
+use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+/// The manifest's entry count; a regenerated manifest must update it.
+const EXPECTED_ENTRIES: usize = 1657;
+/// The reference commit the manifest was generated from.
+const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
+/// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
+const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
+/// Entries the reference carries past K2 (or into a supplied predecessor),
+/// which report `not-run` under K3 here until K3–K6 are ported.
+const EXPECTED_UNPORTED: usize = 729;
+/// B1 refusals whose PyYAML message is the engine reader's own text, by
+/// mutation (each under both selections).
+const EXPECTED_INEXACT_YAML: &[&str] = &[
+    "mutation/frame-anchor",
+    "mutation/frame-bad-yaml",
+    "mutation/frame-duplicate-key",
+    "mutation/frame-tab-yaml",
+    "mutation/frame-two-checksum-lines",
+];
+
+/// How a pinned entry differs from the reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Divergence {
+    /// Decision 9 (specification#296): `pattern` is ECMA-262, whose `\s`
+    /// has U+FEFF and not U+001C–U+001F or U+0085; Python's has the reverse. The
+    /// record is rejected under K2 either way, by `^\S` in one and by the
+    /// `not` pattern in the other, so only the K2 message differs.
+    EcmaWhitespace,
+    /// A header with a non-string top-level key: PyYAML reads it and the reference
+    /// then fails outside its report (`TypeError` in a pattern match); the
+    /// engine's reader refuses it, as every released command does, under B1.
+    NonStringKey,
+    /// Decision 9 again, in an accession's `^\\S+$` (the base schema's
+    /// `genomeReference`, checked at B1, and the record's, at K2), where it
+    /// changes the verdict: U+0085 and U+001C–U+001F are white space to
+    /// Python and not to ECMA-262, so the reference rejects and the engine
+    /// passes that rule; U+FEFF is the reverse.
+    EcmaWhitespaceAccession,
+    /// A non-string key below the top level: PyYAML reads it, and the
+    /// reference judges the value (an `x-` value passes; inside a record it is
+    /// a K2 `additionalProperties` reject). The engine's reader (W0) refuses a
+    /// non-string key at any depth, under B1. Raised on #214 for a decision.
+    NestedNonStringKey,
+    /// A plain scalar with U+FEFF in a header value: PyYAML reads it; the
+    /// engine's reader refuses it (B1), per the U+FEFF ruling on #214
+    /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
+    /// stripped). Quoted forms match the reference.
+    ByteOrderMarkValue,
+    /// The reference raises while reading a supplied predecessor (K6, slice C
+    /// part 3); the engine does not read predecessors yet and reports the
+    /// carrier's ported layers with K3–K6 unported.
+    PredecessorRaises,
+}
+
+/// Entries where the engine differs, by id.
+const DIVERGENCES: &[(&str, Divergence)] = &[
+    (
+        "mutation/b1-accession-nel-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-nel-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-nel-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-fs-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-fs-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-us-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-us-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-bom-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-bom-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/frame-nested-key-extension@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension-deep@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension-deep@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record-genome@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record-genome@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-taxon@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-taxon@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-bom-value-plain@0.1",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain@draft",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain-alone@0.1",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain-alone@draft",
+        Divergence::ByteOrderMarkValue,
+    ),
+    ("mutation/frame-int-key@0.1", Divergence::NonStringKey),
+    ("mutation/frame-int-key@draft", Divergence::NonStringKey),
+    (
+        "mutation/k6-history-not-a-carrier@0.1",
+        Divergence::PredecessorRaises,
+    ),
+    (
+        "mutation/k6-history-not-a-carrier@draft",
+        Divergence::PredecessorRaises,
+    ),
+    ("mutation/k2-featureId-bom@0.1", Divergence::EcmaWhitespace),
+    (
+        "mutation/k2-featureId-bom@draft",
+        Divergence::EcmaWhitespace,
+    ),
+    ("mutation/k2-featureId-fs@0.1", Divergence::EcmaWhitespace),
+    ("mutation/k2-featureId-fs@draft", Divergence::EcmaWhitespace),
+    ("mutation/k2-modelId-bom@0.1", Divergence::EcmaWhitespace),
+    ("mutation/k2-modelId-bom@draft", Divergence::EcmaWhitespace),
+    ("mutation/k2-modelId-fs@0.1", Divergence::EcmaWhitespace),
+    ("mutation/k2-modelId-fs@draft", Divergence::EcmaWhitespace),
+    (
+        "mutation/k2-modelVersion-bom@0.1",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-modelVersion-bom@draft",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-modelVersion-fs@0.1",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-modelVersion-fs@draft",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-reuseConditions-bom@0.1",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-reuseConditions-bom@draft",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-reuseConditions-fs@0.1",
+        Divergence::EcmaWhitespace,
+    ),
+    (
+        "mutation/k2-reuseConditions-fs@draft",
+        Divergence::EcmaWhitespace,
+    ),
+];
+
+fn manifest() -> Json {
+    serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/fhgm-parity.json"),
+        )
+        .expect("committed FHGM parity manifest"),
+    )
+    .unwrap()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn blob(manifest: &Json, digest: &str) -> Vec<u8> {
+    let packed = BASE64
+        .decode(manifest["blobs"][digest].as_str().expect("blob").as_bytes())
+        .unwrap();
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&packed[..])
+        .read_to_end(&mut out)
+        .unwrap();
+    assert_eq!(sha256_hex(&out), digest, "blob digest");
+    out
+}
+
+/// The reference layers with the selection's constant fields restored and
+/// the rule evidence expanded.
+fn expand(manifest: &Json, entry: &Json) -> Json {
+    let selection = &manifest["selections"][entry["selection"].as_str().unwrap()];
+    let mut layers = entry["layers"].clone();
+    for key in ["contract", "disclosure", "feature_reason"] {
+        layers[key] = selection[key].clone();
+    }
+    layers["rules"] = expand_rules(&layers["rules"]);
+    if let Some(snapshots) = layers["snapshots"].as_array_mut() {
+        for snapshot in snapshots {
+            snapshot["rules"] = expand_rules(&snapshot["rules"]);
+        }
+    }
+    layers
+}
+
+fn expand_rules(rules: &Json) -> Json {
+    let standard = |rule: &str| match rule {
+        "K1" => "transport evaluated",
+        "K2" => "all record shapes evaluated",
+        "K3" => "all model identities evaluated",
+        "K4" => "complete inventory evaluated",
+        "K5" => "all references compared",
+        _ => "selected-file revision claims evaluated",
+    };
+    let mut out = serde_json::Map::new();
+    for n in 1..=6 {
+        let rule = format!("K{n}");
+        let value = match rules.get(&rule) {
+            None => json!({"status": "not-run", "reason": "prerequisite not met"}),
+            Some(Json::String(s)) if s == "pass" => {
+                json!({"status": "pass", "reason": standard(&rule)})
+            }
+            Some(other) => other.clone(),
+        };
+        out.insert(rule, value);
+    }
+    Json::Object(out)
+}
+
+/// The engine report as the reference's `layers()`.
+fn layers_of(report: &FhgmReport) -> Json {
+    let rules: serde_json::Map<String, Json> = report
+        .rules
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                json!({"status": v.status.as_str(), "reason": v.reason}),
+            )
+        })
+        .collect();
+    json!({
+        "model": report.model.as_str(),
+        "contract": report.contract,
+        "header": report.header.as_str(),
+        "checksum": report.checksum.as_str(),
+        "feature": report.feature.as_str(),
+        "rule": report.rule,
+        "reason": report.reason,
+        "base": report.base,
+        "base_sha256": report.base_sha256,
+        "records": report.records,
+        "pointers": report.pointers.iter().map(|p| json!({
+            "modelId": p.model_id, "verdict": p.verdict, "detail": p.detail
+        })).collect::<Vec<_>>(),
+        "history": report.history,
+        "feature_reason": report.feature_reason,
+        "disclosure": report.disclosure,
+        "rules": rules,
+        "snapshots": report.snapshots.iter().map(|s| json!({
+            "subject": s.subject,
+            "rules": s.rules.iter().map(|(k, v)| (k.clone(), json!({"status": v.status.as_str(), "reason": v.reason}))).collect::<serde_json::Map<_, _>>()
+        })).collect::<Vec<_>>(),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Equal to the reference.
+    Exact,
+    /// Equal on every ported layer; K3–K6 not yet ported.
+    Unported,
+    /// Equal but for a PyYAML message that is the engine reader's own.
+    InexactYaml,
+}
+
+fn reference_terminal(layers: &Json) -> bool {
+    let rule = layers["rule"].as_str();
+    let snapshots = layers["snapshots"]
+        .as_array()
+        .is_some_and(|s| !s.is_empty());
+    !snapshots
+        && match layers["model"].as_str() {
+            Some("reject") => matches!(rule, Some("B1" | "K1" | "K2")),
+            Some("not-run") => rule.is_none(),
+            _ => false,
+        }
+}
+
+fn run(engine: &Engine, manifest: &Json, entry: &Json) -> Result<FhgmReport, FhgmError> {
+    let data = blob(manifest, entry["input"].as_str().unwrap());
+    let prior: Vec<Vec<u8>> = entry["predecessors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| blob(manifest, d.as_str().unwrap()))
+        .collect();
+    let prior: Vec<&[u8]> = prior.iter().map(Vec::as_slice).collect();
+    FhgmContract::from_selection(entry["contract"].as_str()).and_then(|contract| {
+        engine.fhgm_check_models(
+            &data,
+            &prior,
+            FhgmOptions {
+                enabled: gate_value_enabled(entry["enabled"].as_str()),
+                contract,
+            },
+        )
+    })
+}
+
+/// Whether a pinned entry still differs in exactly the pinned way.
+fn check_divergence(
+    engine: &Engine,
+    manifest: &Json,
+    entry: &Json,
+    kind: Divergence,
+) -> Result<(), String> {
+    let id = entry["id"].as_str().unwrap();
+    let report = run(engine, manifest, entry).map_err(|e| format!("{id}: engine error {e:?}"))?;
+    let got = layers_of(&report);
+    match kind {
+        Divergence::EcmaWhitespace => {
+            let expected = expand(manifest, entry);
+            let mut same = got.clone();
+            same["reason"] = expected["reason"].clone();
+            same["rules"]["K2"]["reason"] = expected["rules"]["K2"]["reason"].clone();
+            let pattern = |r: &Json| {
+                r.as_str().is_some_and(|r| {
+                    r.contains("does not match '^\\\\S'")
+                        || r.contains("should not be valid under {'pattern': '\\\\s$|")
+                })
+            };
+            if same == expected
+                && expected["rule"] == "K2"
+                && pattern(&got["reason"])
+                && got["reason"] != expected["reason"]
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned pattern divergence: {got}"))
+            }
+        }
+        Divergence::NonStringKey => {
+            let reason =
+                "the FHGFF3 header cannot be read: FHR metadata must be an object with string keys";
+            if entry["raises"]["type"] == "TypeError"
+                && got["model"] == "reject"
+                && got["rule"] == "B1"
+                && got["reason"] == reason
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned non-string-key divergence: {got}"
+                ))
+            }
+        }
+        Divergence::EcmaWhitespaceAccession => {
+            let expected = expand(manifest, entry);
+            let by_accession = |r: &Json| {
+                r.as_str().is_some_and(|r| {
+                    r.contains("genomeReference.accession: ")
+                        && r.contains("does not match '^\\\\S+$'")
+                })
+            };
+            if by_accession(&expected["reason"]) != by_accession(&got["reason"]) {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned accession divergence: {got}"))
+            }
+        }
+        Divergence::NestedNonStringKey => {
+            let reason = "the FHGFF3 header cannot be read: Metadata object keys must be strings";
+            if entry.get("raises").is_none()
+                && got["model"] == "reject"
+                && got["rule"] == "B1"
+                && got["reason"] == reason
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned nested-key divergence: {got}"))
+            }
+        }
+        Divergence::ByteOrderMarkValue => {
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if entry["layers"]["model"] == "pass"
+                && got["rule"] == "B1"
+                && reason.starts_with("the FHGFF3 header cannot be read: ")
+                && reason.contains("byte order mark")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned byte-order-mark divergence: {got}"
+                ))
+            }
+        }
+        Divergence::PredecessorRaises => {
+            if entry.get("raises").is_some()
+                && got["model"] == "not-run"
+                && got["reason"] == UNPORTED_REASON
+                && got["checksum"] == "verify"
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned predecessor divergence: {got}"
+                ))
+            }
+        }
+    }
+}
+
+fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, String> {
+    let differs = |what: String| Err(format!("{}: {what}", entry["id"]));
+    let got = run(engine, manifest, entry);
+    match (got, entry.get("raises")) {
+        (Err(error), Some(raises)) => {
+            let (python_type, message, exact) = match &error {
+                FhgmError::Lane(message) => ("FHGMLaneError", message.as_str(), true),
+                FhgmError::Raised {
+                    python_type,
+                    message,
+                    message_exact,
+                } => (python_type.as_str(), message.as_str(), *message_exact),
+                other => return differs(format!("engine error {other:?}")),
+            };
+            if python_type != raises["type"] || (exact && message != raises["message"]) {
+                return differs(format!(
+                    "raises {python_type}: {message}\n  reference {raises}"
+                ));
+            }
+            if !exact {
+                return differs(format!("inexact {python_type}: {message}"));
+            }
+            Ok(Outcome::Exact)
+        }
+        (Ok(report), None) => {
+            let expected = expand(manifest, entry);
+            let got = layers_of(&report);
+            let selection = &manifest["selections"][entry["selection"].as_str().unwrap()];
+            let warnings: Vec<String> = match entry.get("warnings") {
+                None => Vec::new(),
+                Some(Json::String(s)) if s == "selection" => selection["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|w| w["message"].as_str().unwrap().to_owned())
+                    .collect(),
+                Some(other) => return differs(format!("unexpected warnings {other}")),
+            };
+            if report.warnings != warnings {
+                return differs(format!("warnings {:?}", report.warnings));
+            }
+            if report.label != selection["label"] {
+                return differs(format!("label {}", report.label));
+            }
+            if reference_terminal(&expected) {
+                if report.inexact.contains(&"reason") {
+                    let prefix = "the FHGFF3 header cannot be read: ";
+                    let mut same = got.clone();
+                    same["reason"] = expected["reason"].clone();
+                    if same != expected
+                        || !expected["reason"]
+                            .as_str()
+                            .is_some_and(|r| r.starts_with(prefix))
+                        || !report
+                            .reason
+                            .as_deref()
+                            .is_some_and(|r| r.starts_with(prefix))
+                    {
+                        return differs(format!(
+                            "inexact\n  engine    {got}\n  reference {expected}"
+                        ));
+                    }
+                    return Ok(Outcome::InexactYaml);
+                }
+                if got != expected {
+                    let keys: Vec<String> = expected
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(k, v)| &got[k.as_str()] != *v)
+                        .map(|(k, v)| format!("\n  {k}: engine {} reference {v}", got[k.as_str()]))
+                        .collect();
+                    return differs(keys.concat());
+                }
+                if let Some(text) = entry.get("text") {
+                    if report.text() != text.as_str().unwrap() {
+                        return differs(format!(
+                            "text\n{}\n  reference\n{}",
+                            report.text(),
+                            text.as_str().unwrap()
+                        ));
+                    }
+                }
+                return Ok(Outcome::Exact);
+            }
+            // The reference continued past K2 (or into a predecessor).
+            for key in [
+                "header",
+                "checksum",
+                "base",
+                "base_sha256",
+                "records",
+                "contract",
+                "disclosure",
+                "feature",
+                "feature_reason",
+            ] {
+                if got[key] != expected[key] {
+                    return differs(format!(
+                        "{key}: engine {} reference {}",
+                        got[key], expected[key]
+                    ));
+                }
+            }
+            for rule in ["K1", "K2"] {
+                if got["rules"][rule] != expected["rules"][rule] {
+                    return differs(format!(
+                        "{rule}: engine {} reference {}",
+                        got["rules"][rule], expected["rules"][rule]
+                    ));
+                }
+            }
+            let unported = json!({
+                "model": "not-run", "rule": "K3", "reason": UNPORTED_REASON,
+                "history": 0, "pointers": [], "snapshots": [],
+            });
+            for (key, value) in unported.as_object().unwrap() {
+                if &got[key] != value {
+                    return differs(format!(
+                        "{key}: engine {} (expected the unported state)",
+                        got[key]
+                    ));
+                }
+            }
+            for n in 3..=6 {
+                if got["rules"][format!("K{n}")]
+                    != json!({"status": "not-run", "reason": "prerequisite not met"})
+                {
+                    return differs(format!("K{n} evidence {}", got["rules"][format!("K{n}")]));
+                }
+            }
+            Ok(Outcome::Unported)
+        }
+        (got, _) => differs(format!(
+            "engine {got:?}\n  reference {}",
+            entry.get("raises").unwrap_or(&entry["layers"])
+        )),
+    }
+}
+
+#[test]
+fn fhgm_matches_the_reference() {
+    let manifest = manifest();
+    let entries = manifest["entries"].as_array().unwrap();
+    let engine = Engine::new().unwrap();
+    let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    let mut failures = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut diverged = Vec::new();
+    let mut inexact = std::collections::BTreeSet::new();
+    for entry in entries {
+        let id = entry["id"].as_str().unwrap();
+        match check(&engine, &manifest, entry) {
+            Ok(outcome) => {
+                if outcome == Outcome::InexactYaml {
+                    inexact.insert(id.rsplit_once('@').unwrap().0.to_owned());
+                }
+                if divergences.contains_key(id) {
+                    failures.push(format!("{id}: pinned as a divergence but now matches"));
+                }
+                *counts.entry(format!("{outcome:?}")).or_default() += 1;
+            }
+            Err(_) if divergences.contains_key(id) => {
+                match check_divergence(&engine, &manifest, entry, divergences[id]) {
+                    Ok(()) => diverged.push(id),
+                    Err(f) => failures.push(f),
+                }
+            }
+            Err(f) => failures.push(f),
+        }
+    }
+    for f in failures.iter().take(25) {
+        eprintln!("{f}\n");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} entries differ; outcomes {counts:?}",
+        failures.len(),
+        entries.len()
+    );
+    assert_eq!(
+        diverged.len(),
+        DIVERGENCES.len(),
+        "every pinned divergence still diverges"
+    );
+    assert_eq!(entries.len(), EXPECTED_ENTRIES, "update EXPECTED_ENTRIES");
+    assert_eq!(
+        counts.get("Unported").copied().unwrap_or(0),
+        EXPECTED_UNPORTED,
+        "{counts:?}"
+    );
+    assert_eq!(
+        counts.get("InexactYaml").copied().unwrap_or(0),
+        2 * EXPECTED_INEXACT_YAML.len(),
+        "{counts:?}"
+    );
+    let expected: std::collections::BTreeSet<String> = EXPECTED_INEXACT_YAML
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert_eq!(inexact, expected, "inexact PyYAML messages");
+}
+
+#[test]
+fn fhgm_manifest_is_the_pinned_one() {
+    let manifest = manifest();
+    let entries = manifest["entries"].as_array().unwrap();
+    assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
+    assert_eq!(entries.len(), EXPECTED_ENTRIES);
+    assert_eq!(manifest["reference"]["commit"], REFERENCE_COMMIT);
+    assert_eq!(manifest["suite"]["commit"], SUITE_COMMIT);
+    let ids: std::collections::BTreeSet<&str> =
+        entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), entries.len(), "entry ids are unique");
+    for digest in manifest["blobs"].as_object().unwrap().keys() {
+        blob(&manifest, digest);
+    }
+    // Every suite vector is present, sealed and as its twin, per selection.
+    let suite = manifest["suite"]["files"].as_object().unwrap();
+    // 92 vectors over 88 files: some vectors share a file with another context.
+    assert_eq!(suite.len(), 88, "suite files");
+    let suite_entries = entries.iter().filter(|e| e["family"] == "suite").count();
+    assert_eq!(suite_entries, 92 * 2 * 2);
+    for (id, _) in DIVERGENCES {
+        assert!(
+            ids.contains(id),
+            "pinned divergence {id} is a manifest entry"
+        );
+    }
+}
+
+#[test]
+fn fhgm_guard_fails_on_tampered_expectations() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let entries = manifest["entries"].as_array().unwrap();
+    let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    // The same manifest with one selection's label changed.
+    let relabelled = |selection: &str| {
+        let mut other = manifest.clone();
+        other["selections"][selection]["label"] = "FHGM tampered".into();
+        other
+    };
+    let relabelled = [
+        ("native", relabelled("native")),
+        ("draft", relabelled("draft")),
+    ];
+    let mut checked = 0;
+    let mut unported = 0;
+    for original in entries
+        .iter()
+        .filter(|e| !divergences.contains_key(e["id"].as_str().unwrap()))
+    {
+        let outcome = check(&engine, &manifest, original).unwrap();
+        if let Some(raises) = original.get("raises") {
+            let mut tampered = original.clone();
+            tampered["raises"]["message"] =
+                format!("{}.", raises["message"].as_str().unwrap()).into();
+            assert!(check(&engine, &manifest, &tampered).is_err());
+            let mut tampered = original.clone();
+            tampered["raises"]["type"] = "KeyError".into();
+            assert!(check(&engine, &manifest, &tampered).is_err());
+            checked += 1;
+            continue;
+        }
+        for (key, value) in [
+            ("header", json!("tampered")),
+            ("checksum", json!("tampered")),
+            ("base", json!("tampered")),
+            ("records", json!(99_999)),
+        ] {
+            let mut tampered = original.clone();
+            tampered["layers"][key] = value;
+            assert!(check(&engine, &manifest, &tampered).is_err(), "{key}");
+        }
+        // Rule evidence, label and warnings are compared for every entry,
+        // including those whose K3-K6 are not yet ported.
+        for rule in ["K1", "K2"] {
+            let mut tampered = original.clone();
+            tampered["layers"]["rules"][rule] = json!({"status": "reject", "reason": "tampered"});
+            assert!(check(&engine, &manifest, &tampered).is_err(), "{rule}");
+        }
+        let selection = original["selection"].as_str().unwrap();
+        let (_, other) = relabelled.iter().find(|(s, _)| *s == selection).unwrap();
+        assert!(check(&engine, other, original).is_err(), "label");
+        let mut tampered = original.clone();
+        match original.get("warnings") {
+            Some(_) => tampered.as_object_mut().unwrap().remove("warnings"),
+            None => tampered
+                .as_object_mut()
+                .unwrap()
+                .insert("warnings".into(), json!([{"message": "tampered"}])),
+        };
+        assert!(check(&engine, &manifest, &tampered).is_err(), "warnings");
+        if outcome == Outcome::Unported {
+            unported += 1;
+        }
+        if outcome == Outcome::Exact {
+            let mut tampered = original.clone();
+            let reason = original["layers"]["reason"].as_str().unwrap_or_default();
+            tampered["layers"]["reason"] = format!("{reason}.").into();
+            assert!(check(&engine, &manifest, &tampered).is_err());
+            let mut tampered = original.clone();
+            tampered["layers"]["model"] = "pass".into();
+            assert!(check(&engine, &manifest, &tampered).is_err());
+        }
+        checked += 1;
+    }
+    assert!(checked >= 1000, "mutation sample too small: {checked}");
+    assert_eq!(
+        unported, EXPECTED_UNPORTED,
+        "every unported entry is tampered"
+    );
+}
