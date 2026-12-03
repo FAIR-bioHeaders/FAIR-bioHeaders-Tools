@@ -157,7 +157,7 @@
    ]
   }
  },
- "count": 1675,
+ "count": 1701,
  "entries": [
   {
    "id": "suite/both-reference-forms/sealed@0.1",
@@ -53080,6 +53080,747 @@
    },
    "warnings": "selection",
    "selection": "draft"
+  },
+  {
+   "id": "mutation/k6-history-bad-yaml@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "b7026e22073ef0e54f71e8aef4aabadc142f8759c7ff6125ac732c2e21280efa"
+   ],
+   "raises": {
+    "type": "ScannerError",
+    "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 22, column 5:\n    a: b: c\n        ^",
+    "yaml_class": "yaml.scanner.ScannerError"
+   }
+  },
+  {
+   "id": "mutation/k6-history-bad-yaml@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "b7026e22073ef0e54f71e8aef4aabadc142f8759c7ff6125ac732c2e21280efa"
+   ],
+   "raises": {
+    "type": "ScannerError",
+    "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 22, column 5:\n    a: b: c\n        ^",
+    "yaml_class": "yaml.scanner.ScannerError"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-bom@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "0c3ddf51e204943e8cc1ba0594f1fe5bdf15ba9d62d88e1fb835f9fa75c02d65"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "FASTA/GFA files must not begin with a UTF-8 byte order mark"
+   }
+  },
+  {
+   "id": "mutation/k6-history-bom@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "0c3ddf51e204943e8cc1ba0594f1fe5bdf15ba9d62d88e1fb835f9fa75c02d65"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "FASTA/GFA files must not begin with a UTF-8 byte order mark"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-non-utf8@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "d170b0e17e2bea3d81ee1c04964ac06362e775f5b6c3da6cae51d5fcfca95f2e"
+   ],
+   "raises": {
+    "type": "UnicodeDecodeError",
+    "message": "'utf-8' codec can't decode byte 0xff in position 5: invalid start byte"
+   }
+  },
+  {
+   "id": "mutation/k6-history-non-utf8@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "d170b0e17e2bea3d81ee1c04964ac06362e775f5b6c3da6cae51d5fcfca95f2e"
+   ],
+   "raises": {
+    "type": "UnicodeDecodeError",
+    "message": "'utf-8' codec can't decode byte 0xff in position 5: invalid start byte"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-no-checksum-line@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "1cb3c8e5815f2af467ab70fb4e7a63f12120f77f010a69b81221575e3618a90e"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   }
+  },
+  {
+   "id": "mutation/k6-history-no-checksum-line@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "1cb3c8e5815f2af467ab70fb4e7a63f12120f77f010a69b81221575e3618a90e"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-two-checksum-lines@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "ea23fce94fb732452c63438a3632f57288bcc9d6b5aad0a7a49cf525a2ff8f95"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   }
+  },
+  {
+   "id": "mutation/k6-history-two-checksum-lines@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "ea23fce94fb732452c63438a3632f57288bcc9d6b5aad0a7a49cf525a2ff8f95"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-list-header@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "794e066da96e09453a9ae873a41d628b4ae26f8e4e9291649b552a7721da4695"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   }
+  },
+  {
+   "id": "mutation/k6-history-list-header@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "794e066da96e09453a9ae873a41d628b4ae26f8e4e9291649b552a7721da4695"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-empty@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   }
+  },
+  {
+   "id": "mutation/k6-history-empty@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-gzip@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "7b77a7ee2181d8df799545ea944d7e7dcc3b449f1189f2b2b222ba365eb2b7ec"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   }
+  },
+  {
+   "id": "mutation/k6-history-gzip@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "7b77a7ee2181d8df799545ea944d7e7dcc3b449f1189f2b2b222ba365eb2b7ec"
+   ],
+   "raises": {
+    "type": "ValueError",
+    "message": "Expected exactly one scalar checksum header line"
+   },
+   "warnings": "selection"
+  },
+  {
+   "id": "mutation/k6-history-k2@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "76d7a7b3aa696e6a894faddfa714f48a71387031065bc538a32b7b37c9b5d9c2"
+   ],
+   "layers": {
+    "model": "not-run",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K2",
+    "reason": "model record 0 is invalid under draft contract v0.1: $.modelVersion: 1 is not of type 'string'",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [],
+    "history": 0,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass"
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": {
+        "status": "reject",
+        "reason": "model record 0 is invalid under draft contract v0.1: $.modelVersion: 1 is not of type 'string'"
+       }
+      }
+     }
+    ]
+   },
+   "selection": "native"
+  },
+  {
+   "id": "mutation/k6-history-k2@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "76d7a7b3aa696e6a894faddfa714f48a71387031065bc538a32b7b37c9b5d9c2"
+   ],
+   "layers": {
+    "model": "not-run",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K2",
+    "reason": "model record 0 is invalid under draft contract v0.1: $.modelVersion: 1 is not of type 'string'",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [],
+    "history": 0,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass"
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": {
+        "status": "reject",
+        "reason": "model record 0 is invalid under draft contract v0.1: $.modelVersion: 1 is not of type 'string'"
+       }
+      }
+     }
+    ]
+   },
+   "warnings": "selection",
+   "selection": "draft"
+  },
+  {
+   "id": "mutation/k6-history-raw-main@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "c09442aed04a81a012ac5f4af3e644bda918b1708d3736df41563d1a8fe8477b"
+   ],
+   "layers": {
+    "model": "not-run",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K1",
+    "reason": "the carrier cites schema 'https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhgff3.json', which no registered FHGFF3 base release answers to; the registered bases are v0.5.0, v0.6.0",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [],
+    "history": 0,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass"
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": {
+        "status": "reject",
+        "reason": "the carrier cites schema 'https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhgff3.json', which no registered FHGFF3 base release answers to; the registered bases are v0.5.0, v0.6.0"
+       }
+      }
+     }
+    ]
+   },
+   "selection": "native"
+  },
+  {
+   "id": "mutation/k6-history-raw-main@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "c09442aed04a81a012ac5f4af3e644bda918b1708d3736df41563d1a8fe8477b"
+   ],
+   "layers": {
+    "model": "not-run",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K1",
+    "reason": "the carrier cites schema 'https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhgff3.json', which no registered FHGFF3 base release answers to; the registered bases are v0.5.0, v0.6.0",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [],
+    "history": 0,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass"
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": {
+        "status": "reject",
+        "reason": "the carrier cites schema 'https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhgff3.json', which no registered FHGFF3 base release answers to; the registered bases are v0.5.0, v0.6.0"
+       }
+      }
+     }
+    ]
+   },
+   "warnings": "selection",
+   "selection": "draft"
+  },
+  {
+   "id": "mutation/k6-history-repeated@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "cd17aa374638baab946eba4df58d7c85699ddb790cd1541a00bfd31fc5c956a2",
+   "predecessors": [
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963"
+   ],
+   "layers": {
+    "model": "reject",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K6",
+    "reason": "Model 'model-a' predecessor is unresolvable: the predecessor records version '2', not '1'",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [
+     {
+      "modelId": "model-a",
+      "verdict": "unresolvable",
+      "detail": "the predecessor records version '2', not '1'"
+     }
+    ],
+    "history": 2,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass",
+     "K6": {
+      "status": "reject",
+      "reason": "Model 'model-a' predecessor is unresolvable: the predecessor records version '2', not '1'"
+     }
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     }
+    ]
+   },
+   "selection": "native"
+  },
+  {
+   "id": "mutation/k6-history-repeated@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "cd17aa374638baab946eba4df58d7c85699ddb790cd1541a00bfd31fc5c956a2",
+   "predecessors": [
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963"
+   ],
+   "layers": {
+    "model": "reject",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K6",
+    "reason": "Model 'model-a' predecessor is unresolvable: the predecessor records version '2', not '1'",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [
+     {
+      "modelId": "model-a",
+      "verdict": "unresolvable",
+      "detail": "the predecessor records version '2', not '1'"
+     }
+    ],
+    "history": 2,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass",
+     "K6": {
+      "status": "reject",
+      "reason": "Model 'model-a' predecessor is unresolvable: the predecessor records version '2', not '1'"
+     }
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     }
+    ]
+   },
+   "warnings": "selection",
+   "selection": "draft"
+  },
+  {
+   "id": "mutation/k6-history-repeated-successor@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "c8214b9834105b3ead0518ca9b252e611adf62e398955d866c40dcc6ab702ccc",
+   "predecessors": [
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655"
+   ],
+   "layers": {
+    "model": "reject",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K6",
+    "reason": "Model 'model-a' predecessor is unresolvable: the pointed record already has a recorded successor in supplied snapshot o02WkVBq...",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [
+     {
+      "modelId": "model-a",
+      "verdict": "unresolvable",
+      "detail": "the pointed record already has a recorded successor in supplied snapshot o02WkVBq..."
+     }
+    ],
+    "history": 2,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass",
+     "K6": {
+      "status": "reject",
+      "reason": "Model 'model-a' predecessor is unresolvable: the pointed record already has a recorded successor in supplied snapshot o02WkVBq..."
+     }
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     }
+    ]
+   },
+   "selection": "native"
+  },
+  {
+   "id": "mutation/k6-history-repeated-successor@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "c8214b9834105b3ead0518ca9b252e611adf62e398955d866c40dcc6ab702ccc",
+   "predecessors": [
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655"
+   ],
+   "layers": {
+    "model": "reject",
+    "header": "pass",
+    "checksum": "verify",
+    "feature": "not-run",
+    "rule": "K6",
+    "reason": "Model 'model-a' predecessor is unresolvable: the pointed record already has a recorded successor in supplied snapshot o02WkVBq...",
+    "base": "FAIR-bioHeaders/FAIR-bioHeaders-Specification@v0.6.0",
+    "base_sha256": "1942be4cefc8b3a2537942c2252b45fbcef87a5532486e4fd0f5d4c540e0fbf9",
+    "records": 1,
+    "pointers": [
+     {
+      "modelId": "model-a",
+      "verdict": "unresolvable",
+      "detail": "the pointed record already has a recorded successor in supplied snapshot o02WkVBq..."
+     }
+    ],
+    "history": 2,
+    "rules": {
+     "K1": "pass",
+     "K2": "pass",
+     "K3": "pass",
+     "K4": "pass",
+     "K5": "pass",
+     "K6": {
+      "status": "reject",
+      "reason": "Model 'model-a' predecessor is unresolvable: the pointed record already has a recorded successor in supplied snapshot o02WkVBq..."
+     }
+    },
+    "snapshots": [
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     },
+     {
+      "subject": "supplied predecessor",
+      "rules": {
+       "K1": "pass",
+       "K2": "pass",
+       "K3": "pass",
+       "K4": "pass",
+       "K5": "pass"
+      }
+     }
+    ]
+   },
+   "warnings": "selection",
+   "selection": "draft"
+  },
+  {
+   "id": "mutation/k6-history-second-bad@0.1",
+   "family": "mutation",
+   "contract": "0.1",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "b7026e22073ef0e54f71e8aef4aabadc142f8759c7ff6125ac732c2e21280efa"
+   ],
+   "raises": {
+    "type": "ScannerError",
+    "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 22, column 5:\n    a: b: c\n        ^",
+    "yaml_class": "yaml.scanner.ScannerError"
+   }
+  },
+  {
+   "id": "mutation/k6-history-second-bad@draft",
+   "family": "mutation",
+   "contract": "draft",
+   "enabled": "1",
+   "input": "db14f8354f333f831528d98af9c75b0059ed1bc24f928f26b040d76b2fc87655",
+   "predecessors": [
+    "b99b0ddc45d34a5f3984c19a7fbd5cb6a76fe74838c9601955f01a78ab462963",
+    "b7026e22073ef0e54f71e8aef4aabadc142f8759c7ff6125ac732c2e21280efa"
+   ],
+   "raises": {
+    "type": "ScannerError",
+    "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 22, column 5:\n    a: b: c\n        ^",
+    "yaml_class": "yaml.scanner.ScannerError"
+   },
+   "warnings": "selection"
   },
   {
    "id": "lane/enabled=None@None",

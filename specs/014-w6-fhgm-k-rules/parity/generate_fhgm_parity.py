@@ -1152,6 +1152,26 @@ mutation(
     restamp(SURROGATE.replace(b"surrogate-placeholder", b'"t\\ud800"', 1)),
 )
 
+# Part 3: predecessors that cannot establish history, read in the
+# reference's order (the checksum first, then the snapshot).
+mutation("k6-history-bad-yaml", V2, [FRAMES["bad-yaml"]])
+mutation("k6-history-bom", V2, [FRAMES["bom"]])
+mutation("k6-history-non-utf8", V2, [FRAMES["non-utf8"]])
+mutation("k6-history-no-checksum-line", V2, [FRAMES["no-checksum-line"]])
+mutation("k6-history-two-checksum-lines", V2, [FRAMES["two-checksum-lines"]])
+mutation("k6-history-list-header", V2, [FRAMES["list-header"]])
+mutation("k6-history-empty", V2, [b""])
+mutation("k6-history-gzip", V2, [gzip.compress(V1, mtime=0)])
+mutation("k6-history-k2", V2, [carrier(header([record(modelVersion=1)]))])
+mutation(
+    "k6-history-raw-main",
+    V2,
+    [carrier(header([record(modelVersion="1")], schema=RAW_MAIN, version="1.1"))],
+)
+mutation("k6-history-repeated", V3, [V1, V2, V1])
+mutation("k6-history-repeated-successor", SKIP, [V2, V1, V2])
+mutation("k6-history-second-bad", V2, [V1, FRAMES["bad-yaml"]])
+
 # --- the lane itself ---------------------------------------------------------
 
 for enabled in (None, "0", "", "1", "true", "YES", " on ", "enabled", "2"):

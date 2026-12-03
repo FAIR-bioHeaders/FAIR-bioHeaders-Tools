@@ -76,8 +76,24 @@ Outcomes:
   - **`k4-lone-surrogate`** is a pinned divergence, because the W0 reader refuses the escape before K4.
 - **Results.** Every other K3, K4 and K5 outcome matches exactly: 38 K3 rejects, 87 K4 rejects, 60 K4 `not-run` and 50 K5 rejects, plus the collision pair. The unported count falls from 729 to 503.
 
+## R4c. Part 3 (K6)
+
+- **Order of predecessor reading.** `check_models` evaluates `_checksum(bytes(prior))` before `check_snapshot`. `SequenceScan.checksum` loads the whole header, so a predecessor's PyYAML error, decoding error or non-mapping header is raised, not refused. The engine reads predecessors in that order (`check_prior`).
+- **New manifest entries (`k6-history-*`, 13 mutations under both selections).** These cover:
+  - unreadable, BOM, non-UTF-8, empty and gzip predecessors;
+  - predecessors with no checksum line or with two;
+  - a list header;
+  - a K2-invalid predecessor and a raw-main citation;
+  - repeated checksums, with and without a recorded successor;
+  - a bad second predecessor.
+- **Results.** Every entry is now compared in full. That retires the 503 unported entries and the 2 `PredecessorRaises` divergences:
+  - 1,617 entries are exact.
+  - 14 are inexact PyYAML texts. Two of those are predecessor `ScannerError`s, raised with the engine reader's text; their type is checked by `yaml_class`.
+  - 70 divergences are pinned.
+- **Pass safety.** `engine_passes_only_where_the_reference_passes` checks every engine `pass` against the reference. The only exceptions are the 6 decision-9 accession entries, whose exact engine outcome the `EcmaWhitespaceAccession` check now pins.
+
 ## R5. Not done here
 
 - K3, K4 and K5: done in part 2.
-- K6 and predecessor snapshots, per-snapshot evidence and pointer lines: part 3. The manifest already holds their entries.
+- K6: done in part 3.
 - Exports. ABI/PyO3 exposure and Tools-Python routing are agreed on #214 after W3's ABI 0.4 settles.

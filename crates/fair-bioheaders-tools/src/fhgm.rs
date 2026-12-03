@@ -25,13 +25,15 @@
 //! with per-rule evidence, and the GFF3 feature layer, which is never run
 //! here. A layer that did not run is `not-run`, never a pass.
 //!
-//! **Scope so far (parts 1 and 2 of 3).** The B1 boundary (header read,
-//! cited base schema, checksum), K1 (base selection and transport overlay),
-//! K2 (the whole-record contract), K3 (NFC model identity), K4 (the feature
-//! row a record targets, over a strictly percent-decoded inventory) and K5
-//! (the record reference against the file genome link) are ported. K6 is not
-//! yet: a carrier that passes K5 reports the model layer `not-run` under K6
-//! with [`UNPORTED_REASON`], so this engine never reports a model `pass`.
+//! The rules are the reference's: the B1 boundary (header read, cited base
+//! schema, checksum), K1 (base selection and transport overlay), K2 (the
+//! whole-record contract), K3 (NFC model identity, by current Unicode data),
+//! K4 (the feature row a record targets, over a strictly percent-decoded
+//! inventory), K5 (the record reference against the file genome link) and K6
+//! (each revision pointer against the supplied predecessor snapshots only,
+//! each of which first passes K1–K5 itself). A model `pass` means every rule
+//! ran and passed; a resolvable pointer identifies a predecessor record and
+//! never asserts curator acceptance.
 
 use crate::engine::{Engine, EngineError, LimitKind, guard};
 use crate::framing::{Framer, Kind, Part};
@@ -54,10 +56,6 @@ pub const CONTRACT_ENV: &str = "BIOHEADERS_FHGM_CONTRACT";
 pub const MODELS: &str = "x-fhgm-models";
 /// The owning development repository, named in the historical replay warning.
 pub const REPOSITORY: &str = "FAIR-bioHeaders/FHGM-Specification";
-/// The reason the model layer is `not-run` once K1–K5 pass, until K6 and
-/// predecessor history are ported (Tools#214, W6 slice C part 3).
-pub const UNPORTED_REASON: &str = "K6 is not yet ported to the engine (Tools#214, W6 slice C); \
-no FHGM model verdict is claimed";
 
 const FEATURE_REASON: &str = "not run here: GFF3 syntax and biology belong to gff3-validator";
 const PREREQUISITE: &str = "prerequisite not met";
@@ -879,19 +877,38 @@ fn shown(value: Option<&Value>) -> String {
 }
 
 /// `parse_snapshot`: the header document of the carrier's exact bytes.
-/// The reference reads NaN and infinities here (no R13 check), and so does
-/// the engine: they reach the base schema as numbers.
-fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
+/// Why a header document could not be loaded.
+enum HeaderFailure {
+    /// The reference raises (`header_text`'s `ValueError` or
+    /// `UnicodeDecodeError`), or an engine limit.
+    Raise(FhgmError),
+    /// PyYAML refuses it: the message (the reference's when `exact`) and the
+    /// PyYAML class where the engine's failure identifies it.
+    Yaml {
+        message: String,
+        exact: bool,
+        class: &'static str,
+    },
+    /// The document is not a mapping.
+    NotObject,
+}
+
+/// Frame the carrier's exact bytes (no decompression, as the reference's
+/// library reads them): its header lines and its checksum scan, or the
+/// framing `ValueError` the reference raises.
+fn frame(engine: &Engine, data: &[u8]) -> Result<(Vec<Vec<u8>>, crate::checksum::Scan), FhgmError> {
     let mut framer = Framer::new(
         Kind::Gff3,
         engine.limit(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
         engine.limit(LimitKind::HeaderLines).unwrap_or(u64::MAX),
     );
     let mut lines: Vec<Vec<u8>> = Vec::new();
+    let mut scan = crate::checksum::Scan::new(Kind::Gff3);
     let mut collect = |part: Part<'_>| {
         if let Part::Header(line, _) = part {
             lines.push(line.to_vec());
         }
+        scan.part(&part);
     };
     let framed = framer
         .push(Some(data), &mut collect)
@@ -899,16 +916,23 @@ fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
     if let Err(e) = framed {
         let diagnostic = Diagnostic::new(e.code, e.message.clone());
         if diagnostic.code.starts_with("LIMIT.") {
-            return Err(Stop::Error(FhgmError::Limit(Box::new(diagnostic))));
+            return Err(FhgmError::Limit(Box::new(diagnostic)));
         }
-        return Err(Stop::Error(FhgmError::Raised {
+        return Err(FhgmError::Raised {
             python_type: "ValueError".into(),
             message: e.message,
             message_exact: true,
-        }));
+        });
     }
+    scan.finish();
+    Ok((lines, scan))
+}
+
+/// `load_yaml("\n".join(header_text(line) ...))`. The reference reads NaN
+/// and infinities here (no R13 check), and so does the engine.
+fn load_header(engine: &Engine, lines: &[Vec<u8>]) -> Result<Value, HeaderFailure> {
     let mut texts = Vec::with_capacity(lines.len());
-    for line in &lines {
+    for line in lines {
         match crate::header_report::header_text(line, Kind::Gff3.prefix()) {
             Ok(text) => texts.push(text),
             Err(message) => {
@@ -917,7 +941,7 @@ fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
                 } else {
                     "ValueError"
                 };
-                return Err(Stop::Error(FhgmError::Raised {
+                return Err(HeaderFailure::Raise(FhgmError::Raised {
                     python_type: python_type.into(),
                     message,
                     message_exact: true,
@@ -926,46 +950,57 @@ fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
         }
     }
     let text = texts.join("\n");
-    let cannot_read = |message: String, exact: bool| {
-        Stop::Refused(Refusal {
-            rule: "B1",
-            message: format!("the FHGFF3 header cannot be read: {message}"),
-            exact,
-            inventory: false,
-        })
-    };
     if let Some((position, c)) = yaml::pyyaml_unprintable(&text) {
-        return Err(cannot_read(
-            format!(
+        return Err(HeaderFailure::Yaml {
+            message: format!(
                 "unacceptable character #x{:04x}: special characters are not allowed\n  in \"<unicode string>\", position {position}",
                 u32::from(c)
             ),
-            true,
-        ));
+            exact: true,
+            class: "ReaderError",
+        });
     }
     let loaded = match yaml::load(&text, engine.yaml_limits()) {
         Ok(loaded) => loaded,
         Err(e) => {
             if crate::diagnostics::entry(e.code).code.starts_with("LIMIT.") {
-                return Err(Stop::Error(FhgmError::Limit(Box::new(Diagnostic::new(
-                    e.code, e.message,
-                )))));
+                return Err(HeaderFailure::Raise(FhgmError::Limit(Box::new(
+                    Diagnostic::new(e.code, e.message),
+                ))));
             }
-            // Includes a non-string key, which PyYAML reads (and the
-            // reference then fails on, outside its reports).
-            return Err(cannot_read(e.message, false));
+            // Includes a non-string key, which PyYAML reads.
+            let class = crate::header_report::pyyaml_class(e.code, &e.message);
+            return Err(HeaderFailure::Yaml {
+                message: e.message,
+                exact: false,
+                class,
+            });
         }
     };
-    let value = match loaded.value {
-        Some(value @ Value::Object(_)) => value,
-        _ => {
-            return Err(Stop::Refused(Refusal::new(
-                "B1",
-                "the FHGFF3 header metadata must be an object".into(),
-            )));
-        }
-    };
-    Ok(value)
+    match loaded.value {
+        Some(value @ Value::Object(_)) => Ok(value),
+        _ => Err(HeaderFailure::NotObject),
+    }
+}
+
+/// `parse_snapshot` for the carrier: framing and line decoding raise; a
+/// YAML or non-object header is a B1 refusal.
+fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<(Value, crate::checksum::Scan), Stop> {
+    let (lines, scan) = frame(engine, data)?;
+    match load_header(engine, &lines) {
+        Ok(header) => Ok((header, scan)),
+        Err(HeaderFailure::Raise(e)) => Err(Stop::Error(e)),
+        Err(HeaderFailure::Yaml { message, exact, .. }) => Err(Stop::Refused(Refusal {
+            rule: "B1",
+            message: format!("the FHGFF3 header cannot be read: {message}"),
+            exact,
+            inventory: false,
+        })),
+        Err(HeaderFailure::NotObject) => Err(Stop::Refused(Refusal::new(
+            "B1",
+            "the FHGFF3 header metadata must be an object".into(),
+        ))),
+    }
 }
 
 /// `released_verdict`: the header layer by shared header selection.
@@ -1072,33 +1107,31 @@ fn first_error(
     schema::first_error_by_path_text(validator, root, instance)
 }
 
-/// The carrier's checksum: the reference's `cli.checksum(data, "gff3")`.
+/// `SequenceScan.checksum()` over the framed bytes, once the header is read.
 fn file_checksum(
     engine: &Engine,
-    data: &[u8],
+    scan: &crate::checksum::Scan,
     header: &Value,
-) -> Result<Result<String, String>, FhgmError> {
-    let scan = match engine.scan_sequence(crate::engine::Container::Gff3, data)? {
-        Ok(scan) => scan,
-        Err(d) if d.code.starts_with("LIMIT.") => return Err(FhgmError::Limit(Box::new(d))),
-        Err(d) => return Ok(Err(d.message)),
-    };
-    Ok(crate::header_report::scan_checksum(
-        engine,
-        &scan,
-        Kind::Gff3.prefix(),
-        header,
-    ))
+) -> Result<String, String> {
+    crate::header_report::scan_checksum(engine, scan, Kind::Gff3.prefix(), header)
 }
 
-/// K1–K5 over one snapshot (`check_snapshot`).
+/// The selected transport overlay and record contract.
+#[derive(Clone, Copy)]
+struct Contracts<'a> {
+    transport: (&'a Validator, &'a Json),
+    record: (&'a Validator, &'a Json),
+}
+
+/// K1–K5 over one snapshot (`check_snapshot`); `checksum` is the digest
+/// its bytes produce.
 fn check_snapshot(
     engine: &Engine,
     entry: &Json,
     data: &[u8],
     header: &Value,
-    transport: (&Validator, &Json),
-    contract: (&Validator, &Json),
+    contracts: Contracts<'_>,
+    checksum: &str,
     rules: &mut BTreeMap<String, RuleEvidence>,
 ) -> Result<(), Stop> {
     let row = base_for(entry, header.get("schema"))?;
@@ -1114,7 +1147,9 @@ fn check_snapshot(
             inventory: false,
         }));
     }
-    if let Some((path, message, exact)) = first_error(transport.0, transport.1, header) {
+    if let Some((path, message, exact)) =
+        first_error(contracts.transport.0, contracts.transport.1, header)
+    {
         return Err(Stop::Refused(Refusal {
             rule: "K1",
             message: format!(
@@ -1125,6 +1160,17 @@ fn check_snapshot(
         }));
     }
     rules.insert("K1".into(), RuleEvidence::pass("transport evaluated"));
+    // The B1 boundary: no model verdict over bytes whose digest is stale.
+    if header.get("checksum").and_then(Value::as_str) != Some(checksum) {
+        return Err(Stop::Refused(Refusal::new(
+            "B1",
+            format!(
+                "File checksum mismatch: the header states {} and these bytes produce {}",
+                shown(header.get("checksum")),
+                yaml::py_repr(checksum)
+            ),
+        )));
+    }
     let models = match header.get(MODELS) {
         None => {
             return Err(Stop::Refused(Refusal::new(
@@ -1141,7 +1187,9 @@ fn check_snapshot(
         }
     };
     for (position, model) in models.iter().enumerate() {
-        if let Some((path, message, exact)) = first_error(contract.0, contract.1, model) {
+        if let Some((path, message, exact)) =
+            first_error(contracts.record.0, contracts.record.1, model)
+        {
             return Err(Stop::Refused(Refusal {
                 rule: "K2",
                 message: format!(
@@ -1487,6 +1535,186 @@ fn check_reference(model: &Value, file_keys: &LinkKeys) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A snapshot that passed K1–K5 (the reference's `Snapshot`).
+struct Snapshot {
+    checksum: String,
+    header: Value,
+    /// `{str(modelId): model}` in first-occurrence order (K3 made the IDs
+    /// unique).
+    models: Vec<(String, Value)>,
+}
+
+impl Snapshot {
+    fn model(&self, id: &str) -> Option<&Value> {
+        self.models.iter().find(|(k, _)| k == id).map(|(_, v)| v)
+    }
+}
+
+fn carrier_models(header: &Value) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    if let Some(Value::Array(models)) = header.get(MODELS) {
+        for model in models {
+            let id = py_str(model.get("modelId"));
+            match out.iter_mut().find(|(k, _)| *k == id) {
+                Some((_, slot)) => *slot = model.clone(),
+                None => out.push((id, model.clone())),
+            }
+        }
+    }
+    out
+}
+
+/// One supplied predecessor through K1–K5, in the reference's order: its
+/// checksum first (`SequenceScan.checksum`, which reads the header and
+/// raises what it meets), then the snapshot.
+fn check_prior(
+    engine: &Engine,
+    entry: &Json,
+    data: &[u8],
+    contracts: Contracts<'_>,
+    rules: &mut BTreeMap<String, RuleEvidence>,
+) -> Result<Snapshot, Stop> {
+    let raise = |message: String| {
+        Stop::Error(FhgmError::Raised {
+            python_type: "ValueError".into(),
+            message,
+            message_exact: true,
+        })
+    };
+    let (lines, scan) = frame(engine, data)?;
+    if scan.candidate_count() != 1 {
+        return Err(raise(
+            "Expected exactly one scalar checksum header line".into(),
+        ));
+    }
+    let header = match load_header(engine, &lines) {
+        Ok(header) => header,
+        Err(HeaderFailure::Raise(e)) => return Err(Stop::Error(e)),
+        Err(HeaderFailure::Yaml {
+            message,
+            exact,
+            class,
+        }) => {
+            return Err(Stop::Error(FhgmError::Raised {
+                python_type: class.into(),
+                message,
+                message_exact: exact,
+            }));
+        }
+        Err(HeaderFailure::NotObject) => return Err(raise(INCOMPLETE_CHECKSUM_LINE.into())),
+    };
+    let checksum = file_checksum(engine, &scan, &header).map_err(raise)?;
+    check_snapshot(engine, entry, data, &header, contracts, &checksum, rules)?;
+    Ok(Snapshot {
+        checksum: py_str(header.get("checksum")),
+        models: carrier_models(&header),
+        header,
+    })
+}
+
+const INCOMPLETE_CHECKSUM_LINE: &str =
+    "The checksum header line must contain the complete checksum value as a single-line scalar";
+
+fn first_chars(text: &str, n: usize) -> String {
+    text.chars().take(n).collect()
+}
+
+/// Python `==` between two decoded values (K6 compares strings K2 checked).
+fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    a == b
+}
+
+/// `resolve_predecessor`: `(resolvable, detail)` for one revision pointer,
+/// against the supplied history only.
+fn resolve_predecessor(
+    model_id: &str,
+    model: &Value,
+    carrier: &Snapshot,
+    history: &[(String, Snapshot)],
+) -> (bool, String) {
+    let unresolvable = |detail: String| (false, detail);
+    let pointer = model.get("predecessor");
+    let field = |key: &str| pointer.and_then(|p| p.get(key));
+    let snapshot = py_str(field("annotationChecksum"));
+    let prior = history.iter().find(|(k, _)| *k == snapshot).map(|(_, s)| s);
+    let Some(prior) = prior.filter(|_| snapshot != carrier.checksum) else {
+        return unresolvable(
+            "the predecessor snapshot is the current file or was not supplied".into(),
+        );
+    };
+    let named = py_str(field("modelId"));
+    if named != model_id {
+        return unresolvable(format!(
+            "the pointer names another model ID {}",
+            yaml::py_repr(&named)
+        ));
+    }
+    let Some(prior_model) = prior.model(model_id) else {
+        return unresolvable(format!(
+            "the predecessor snapshot has no model {}",
+            yaml::py_repr(model_id)
+        ));
+    };
+    let repr = |v: Option<&Value>| shown(v);
+    if !same(prior_model.get("modelVersion"), field("modelVersion")) {
+        return unresolvable(format!(
+            "the predecessor records version {}, not {}",
+            repr(prior_model.get("modelVersion")),
+            repr(field("modelVersion"))
+        ));
+    }
+    if same(prior_model.get("modelVersion"), model.get("modelVersion")) {
+        return unresolvable("the revision reuses the predecessor model version".into());
+    }
+    for (other_checksum, other) in history {
+        if *other_checksum == snapshot {
+            continue;
+        }
+        let Some(other_model) = other.model(model_id) else {
+            continue;
+        };
+        let Some(other_pointer @ Value::Object(items)) = other_model.get("predecessor") else {
+            continue;
+        };
+        if !items.is_empty()
+            && other_pointer
+                .get("annotationChecksum")
+                .and_then(Value::as_str)
+                == Some(snapshot.as_str())
+            && other_pointer.get("modelId").and_then(Value::as_str) == Some(model_id)
+            && same(other_pointer.get("modelVersion"), field("modelVersion"))
+            && !same(
+                other_model.get("modelVersion"),
+                prior_model.get("modelVersion"),
+            )
+            && links_match(&assembly_keys(&other.header), &assembly_keys(&prior.header))
+            && links_match(&reference_keys(other_model), &reference_keys(prior_model))
+        {
+            return unresolvable(format!(
+                "the pointed record already has a recorded successor in supplied snapshot {}...",
+                first_chars(other_checksum, 8)
+            ));
+        }
+    }
+    if !links_match(
+        &assembly_keys(&carrier.header),
+        &assembly_keys(&prior.header),
+    ) {
+        return unresolvable("no matching assembly link with the predecessor snapshot".into());
+    }
+    if !links_match(&reference_keys(model), &reference_keys(prior_model)) {
+        return unresolvable("no matching record reference with the predecessor record".into());
+    }
+    (
+        true,
+        format!(
+            "predecessor {}... version {}",
+            first_chars(&snapshot, 8),
+            repr(field("modelVersion"))
+        ),
+    )
+}
+
 impl Engine {
     /// Run the selected FHGM model checks over one carrier's exact bytes, as
     /// Tools-Python `bioheaders.fhgm.check_models(data, predecessors)` with
@@ -1496,8 +1724,8 @@ impl Engine {
     /// `data` is the carrier as the reference's library receives it: exact,
     /// already decompressed bytes (a gzip stream has no readable header
     /// here, as in the reference). `predecessors` are prior snapshots' exact
-    /// bytes, the only history a K6 pointer may resolve against; this slice
-    /// does not read them yet (see the module documentation).
+    /// bytes, the only history a K6 pointer may resolve against; each must
+    /// pass K1–K5 itself before it establishes history.
     ///
     /// A model-rule rejection is a `reject` inside the report; an error is
     /// returned only where the reference raises. Never panics across FFI: a
@@ -1514,7 +1742,7 @@ impl Engine {
     fn fhgm_check_models_inner(
         &self,
         data: &[u8],
-        _predecessors: &[&[u8]],
+        predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, FhgmError> {
         let entry = active_entry(options.contract)?;
@@ -1548,15 +1776,17 @@ impl Engine {
             warnings: draft_warning(entry).into_iter().collect(),
             inexact: Vec::new(),
         };
-        let transport = pinned(entry, "transport")?;
-        let contract = pinned(entry, "record")?;
+        let contracts = Contracts {
+            transport: pinned(entry, "transport")?,
+            record: pinned(entry, "record")?,
+        };
         let refuse = |report: &mut FhgmReport, refusal: Refusal| {
             if !refusal.exact {
                 report.inexact.push("reason");
             }
             report.refused(refusal.rule, refusal.message);
         };
-        let header = match parse_snapshot(self, data) {
+        let (header, scan) = match parse_snapshot(self, data) {
             Ok(parsed) => parsed,
             Err(Stop::Refused(refusal)) => {
                 refuse(&mut report, refusal);
@@ -1565,7 +1795,7 @@ impl Engine {
             Err(Stop::Error(e)) => return Err(e),
         };
         report.header = released_verdict(self, &header);
-        let recomputed = match file_checksum(self, data, &header)? {
+        let recomputed = match file_checksum(self, &scan, &header) {
             Ok(recomputed) => recomputed,
             Err(message) => {
                 report.checksum = ChecksumVerdict::NotRun;
@@ -1589,28 +1819,60 @@ impl Engine {
             report.refused("B1", reason);
             return Ok(report);
         }
-        match check_snapshot(
+        let mut history: Vec<(String, Snapshot)> = Vec::new();
+        let checked = check_snapshot(
             self,
             entry,
             data,
             &header,
-            transport,
-            contract,
+            contracts,
+            &recomputed,
             &mut report.rules,
-        ) {
+        )
+        .and_then(|()| {
+            for prior in predecessors {
+                report.snapshots.push(SnapshotEvidence {
+                    subject: "supplied predecessor".into(),
+                    rules: (1..=6)
+                        .map(|n| (format!("K{n}"), RuleEvidence::not_run()))
+                        .collect(),
+                });
+                let rules = &mut report.snapshots.last_mut().expect("pushed").rules;
+                let snapshot = check_prior(self, entry, prior, contracts, rules)?;
+                // A dict assignment: a repeated checksum keeps its place.
+                match history.iter_mut().find(|(k, _)| *k == snapshot.checksum) {
+                    Some((_, slot)) => *slot = snapshot,
+                    None => history.push((snapshot.checksum.clone(), snapshot)),
+                }
+            }
+            Ok(())
+        });
+        match checked {
             Ok(()) => {}
             Err(Stop::Error(e)) => return Err(e),
-            Err(Stop::Refused(refusal)) if refusal.inventory => {
-                // Missing evidence never earns a rejection: K4 did not run.
+            Err(Stop::Refused(refusal)) if refusal.inventory || !report.snapshots.is_empty() => {
+                // Missing evidence, or a supplied snapshot that cannot
+                // establish history, never earns a rejection of the carrier.
+                if !refusal.exact {
+                    report.inexact.push("reason");
+                }
                 report.model = Verdict::NotRun;
                 report.rule = Some(refusal.rule.to_owned());
-                report.rules.insert(
-                    refusal.rule.into(),
-                    RuleEvidence {
-                        status: Verdict::NotRun,
+                let status = if refusal.inventory {
+                    Verdict::NotRun
+                } else {
+                    Verdict::Reject
+                };
+                let target = match report.snapshots.last_mut() {
+                    Some(snapshot) => &mut snapshot.rules,
+                    None => &mut report.rules,
+                };
+                if let Some(evidence) = target.get_mut(refusal.rule) {
+                    *evidence = RuleEvidence {
+                        status,
                         reason: refusal.message.clone(),
-                    },
-                );
+                    };
+                }
                 report.reason = Some(refusal.message);
                 self.fhgm_name_base(&mut report, entry, &header);
                 return Ok(report);
@@ -1633,23 +1895,53 @@ impl Engine {
                 return Ok(report);
             }
         }
-        // K1-K5 passed. K6 is not ported yet: no model verdict.
-        let row = base_for(entry, header.get("schema")).map_err(|_| EngineError::Internal {
-            message: "a base selected under K1 is no longer selectable".into(),
-        })?;
-        report.base = Some(format!(
-            "{}@{}",
-            row.get("repository").map(text_of).unwrap_or_default(),
-            row.get("ref").map(text_of).unwrap_or_default()
-        ));
-        report.base_sha256 = Some(row.get("sha256").map(text_of).unwrap_or_default());
-        report.records = match header.get(MODELS) {
-            Some(Value::Array(models)) => Some(models.len()),
-            _ => None,
+        // K1-K5 passed for the carrier and every supplied snapshot.
+        self.fhgm_name_base(&mut report, entry, &header);
+        let models = carrier_models(&header);
+        report.records = Some(models.len());
+        report.history = history.len();
+        report.model = Verdict::Pass;
+        report.rules.insert(
+            "K6".into(),
+            RuleEvidence::pass("selected-file revision claims evaluated"),
+        );
+        let carrier = Snapshot {
+            checksum: py_str(header.get("checksum")),
+            header: header.clone(),
+            models: models.clone(),
         };
-        report.model = Verdict::NotRun;
-        report.rule = Some("K6".into());
-        report.reason = Some(UNPORTED_REASON.into());
+        for (model_id, model) in &models {
+            if model.get("predecessor").is_none() {
+                continue;
+            }
+            let (resolvable, detail) = resolve_predecessor(model_id, model, &carrier, &history);
+            let verdict = if resolvable {
+                "resolvable"
+            } else {
+                "unresolvable"
+            };
+            report.pointers.push(Pointer {
+                model_id: model_id.clone(),
+                verdict: verdict.into(),
+                detail: detail.clone(),
+            });
+            if !resolvable {
+                let reason = format!(
+                    "Model {} predecessor is {verdict}: {detail}",
+                    yaml::py_repr(model_id)
+                );
+                report.model = Verdict::Reject;
+                report.rule = Some("K6".into());
+                report.rules.insert(
+                    "K6".into(),
+                    RuleEvidence {
+                        status: Verdict::Reject,
+                        reason: reason.clone(),
+                    },
+                );
+                report.reason = Some(reason);
+            }
+        }
         Ok(report)
     }
 

@@ -1,6 +1,6 @@
 # Feature Specification: W6 slice C — FHGM model checks (engine)
 
-**Feature Branch**: `p14-w6c-fhgm` (part 1, #270), `p14-w6c-fhgm-k3k5` (part 2)
+**Feature Branch**: `p14-w6c-fhgm` (part 1, #270), `p14-w6c-fhgm-k3k5` (part 2, #275), `p14-w6c-fhgm-k6` (part 3)
 
 **Created**: 2026-12-03
 
@@ -45,6 +45,17 @@ Answered from the tasking, the reference and the W6 status note, without asking 
 - Q: K5? → A: As the reference's `assembly_keys`/`reference_keys`. Values are compared as Python `str()` forms, so a shared key that differs contradicts, and no shared key is incomparable.
 - Q: What remains? → A: K6 and predecessor history (part 3). A carrier that passes K5 reports `not-run` under K6.
 
+### Session 2026-12-03 (part 3: K6 history)
+
+- Q: In what order are predecessors read? → A: In the reference's order. Each one's checksum comes first (`cli.checksum`, i.e. `SequenceScan.checksum`):
+  - Framing errors, a checksum line count other than one, header-line decoding errors and PyYAML errors are raised.
+  - A non-mapping header raises the incomplete-checksum-line `ValueError`.
+
+  Then the snapshot goes through K1–K5, including the stale-digest B1 check (the stated checksum must equal the one its bytes produce). Bytes are framed without decompression, as the reference's library reads them.
+- Q: What does a failed predecessor do? → A: It leaves the carrier's model `not-run` under the failing rule. The rule's evidence goes to that snapshot's `snapshots[-1].rules` (`reject`, or `not-run` for an unavailable inventory). The carrier's own K1–K5 evidence stays `pass`.
+- Q: How is history keyed? → A: As the reference's dict: by the snapshot's stated checksum. A repeated checksum keeps its first position and takes the later snapshot.
+- Q: When is a model `pass` reported? → A: Only when the carrier and every supplied snapshot pass K1–K5 and every pointer is resolvable. A test asserts that every engine `pass` in the manifest is a reference `pass` with every layer equal. The only exceptions are the 6 pinned decision-9 accession entries: an accession that ECMA-262 reads as non-space (U+0085, U+001C, U+001F) in both header and record passes here and is rejected at B1 by the reference.
+
 ### Limits of this slice's evidence
 
 - K3–K6 and predecessor reading are not ported. Entries the reference carries past K2 are compared on every ported layer (header, checksum, base, record count, K1/K2 evidence) and counted.
@@ -75,5 +86,5 @@ A caller that has opted in to FHGM gets the reference's layered report for a car
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,675 entries, with 1,090 exact, 503 unported, 10 inexact and 72 divergences.
+- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,675 entries, with 1,090 exact, 503 unported, 10 inexact and 72 divergences. Part 3: 1,701 entries, with 1,617 exact, 0 unported, 14 inexact and 70 divergences.
 - **SC-002**: CI green. Independent review by a different model before Adam merges (Claude Sonnet 5.5: approve with fixes; all six findings fixed).

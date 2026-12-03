@@ -7,6 +7,31 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
+  row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
+  supplied predecessor snapshots, in the reference's order:
+  1. each snapshot's checksum, which raises what `SequenceScan.checksum`
+     raises;
+  2. the snapshot itself through K1–K5. A snapshot that cannot establish
+     history leaves the model `not-run`, with its evidence under
+     `snapshots`;
+  3. each revision pointer against that history only (deviations D2 and D3,
+     version reuse, assembly and record links).
+
+  The engine now reports a model `pass` when every rule ran and passed.
+  `UNPORTED_REASON` is removed (the crate is unpublished).
+  - Parity: 1,701 calls generated from Tools-Python `3380f95`, all compared
+    in full:
+    - 1,617 are exact in every layer, pointer, history count and
+      per-snapshot evidence, plus the report text where recorded;
+    - 14 are PyYAML texts, now including predecessors' raised PyYAML errors;
+    - 70 divergences are pinned by name.
+  - A new test checks that every engine `pass` is a reference `pass` with
+    equal layers. The only exceptions are 6 pinned decision-9 entries: where
+    header and record agree on an accession that ECMA-262 reads as
+    non-space, the engine passes and the reference rejects at B1.
+  - No C ABI, PyO3 or dependency change.
+
 - **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
   inventory row 18; Rust API only).** `Engine::fhgm_check_models` now runs:
   - K3, NFC model identity, with the reference's ambiguity text;
