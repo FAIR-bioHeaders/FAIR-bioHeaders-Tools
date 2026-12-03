@@ -7,6 +7,20 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+### SeqCol level-1 serialization aliasing fix (Tools #274)
+
+`SeqColLevel1::digest` now emits its two public field values as canonical
+JSON string literals instead of raw interpolation. For the 32-character
+base64url digests the engine computes the hashed bytes are unchanged
+(verified: full parity corpus 1,185 entries and both ruling-vector tests
+byte-identical); for malformed caller-supplied strings the serialization
+is injective, closing the #274 reproducer where two different field pairs
+shared one digest. Engine 0.4.0 was published with the pre-fix behaviour
+and stays immutable; this lands in current source for a reviewed follow-up
+release decision — no retag, no historical receipt changes.
+Refs #274.
+
+
 ## 0.4.0
 
 Fourth engine release (Project 14 W3 and W6, Tools#214). It brings the GFF3
