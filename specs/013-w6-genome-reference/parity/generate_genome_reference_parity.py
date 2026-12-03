@@ -211,7 +211,10 @@ def main():
         data = path.read_bytes()
         label = f"corpus{number}-{path.name}"
         corpus = {"file": relative(path), "sha256": hashlib.sha256(data).hexdigest()}
-        for parents in ([(label, data)], [(label, data), ("match.fhr.fa", by_label["match.fhr.fa"])]):
+        for parents in (
+            [(label, data)],
+            [(label, data), ("match.fhr.fa", by_label["match.fhr.fa"])],
+        ):
             entries.append(
                 {
                     "reference": 0,
@@ -224,7 +227,9 @@ def main():
     def commit(root):
         return subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
 
     manifest = {
