@@ -60,8 +60,24 @@ Outcomes:
 - **A plain-scalar U+FEFF in a header value** (4 entries; review round 1). PyYAML reads it. The engine refuses it under the U+FEFF ruling (#214 comment 7358197481). Quoted and escaped forms match the reference.
 - **A predecessor the reference cannot read** (2 entries, part 3). The reference raises `ValueError` from the predecessor's checksum. The engine does not read predecessors yet.
 
+## R4b. Part 2 (K3–K5)
+
+- **NFC and the Unicode version.** `unicode-normalization` 0.1.26 carries Unicode 18.0, and K3 follows it deliberately (Adam's decision on #275). The reference's `unicodedata` is its interpreter's: 15.1.0 here, recorded in the manifest. Compared over all code points:
+  - **Decompositions:** 20 differ. All are unassigned in 15.1, and I found them with a code-point probe.
+  - **Combining classes:** 80 more differ, as the review found (e.g. U+05C8, U+0897, U+1ACF–U+1AF0, U+10D69–U+10D6D, U+10ECB).
+
+  For those code points, K3 can make two spellings one ID where the reference keeps them apart. A brief detour pinned the crate to `=0.1.23` (Unicode 15.1.0), which removed all 100 differences. It was reverted at Adam's direction, and the notices and lock are byte-identical to the first push.
+- **Manifest entries.**
+  - **`k3-unicode-after-15-1-*`:** three decomposition pairs.
+  - **`k3-ccc-reorder`, `-0897` and `-10ecb`:** `a`+mark+U+0323 against U+1EA1+mark, for U+1AD0, U+0897 and U+10ECB.
+
+  Both sets are pinned as `NewerUnicode(first, second)`, so 12 entries over the two selections. The check requires the reference's model `pass` and exactly the engine's K3 rejection, naming the first spelling, with every other layer equal.
+  - **`k3-ccc-reorder-distinct`** and **`k3-ccc-reorder-collides`** (U+0323/U+0301 in either order) agree with the reference.
+  - **`k4-lone-surrogate`** is a pinned divergence, because the W0 reader refuses the escape before K4.
+- **Results.** Every other K3, K4 and K5 outcome matches exactly: 38 K3 rejects, 87 K4 rejects, 60 K4 `not-run` and 50 K5 rejects, plus the collision pair. The unported count falls from 729 to 503.
+
 ## R5. Not done here
 
-- K3 (NFC identity needs a normalisation table; a dependency decision for part 2), K4 (inventory, strict percent-decoding), K5 (reference keys): part 2.
+- K3, K4 and K5: done in part 2.
 - K6 and predecessor snapshots, per-snapshot evidence and pointer lines: part 3. The manifest already holds their entries.
 - Exports. ABI/PyO3 exposure and Tools-Python routing are agreed on #214 after W3's ABI 0.4 settles.

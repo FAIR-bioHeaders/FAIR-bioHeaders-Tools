@@ -222,7 +222,7 @@ fn collapse(text: &str) -> String {
 
 /// `str(UnicodeDecodeError)` of CPython's strict UTF-8 decoder for the first
 /// invalid sequence in `bytes`.
-fn utf8_error_message(bytes: &[u8], error: std::str::Utf8Error) -> String {
+pub(crate) fn utf8_error_message(bytes: &[u8], error: std::str::Utf8Error) -> String {
     let start = error.valid_up_to();
     let first = bytes[start];
     let (end, reason) = match error.error_len() {
@@ -422,7 +422,7 @@ pub(crate) fn scan_checksum(
 }
 
 /// Python `str()` of a metadata value.
-fn py_str(value: Option<&Value>) -> String {
+pub(crate) fn py_str(value: Option<&Value>) -> String {
     match value {
         None => "None".into(),
         Some(Value::String(s)) => s.clone(),

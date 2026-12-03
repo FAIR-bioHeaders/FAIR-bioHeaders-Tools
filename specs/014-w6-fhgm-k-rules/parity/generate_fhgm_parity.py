@@ -78,6 +78,9 @@ RUNNER_PATH = CONFORMANCE / "run_conformance.py"
 MATRIX_PATH = CONFORMANCE / "base_matrix.json"
 assert sha256(RUNNER_PATH.read_bytes()) == PIN["runnerSha256"]
 assert sha256(MATRIX_PATH.read_bytes()) == PIN["matrixSha256"]
+# K3 normalises with the reference's unicodedata, whose version depends on the
+# interpreter; the engine follows current Unicode data. The manifest records the
+# version (reference.unicodedata) so the pinned differences can be read against it.
 RUNNER = load_module("fhgm_twin_authority", RUNNER_PATH)
 MATRIX = {v["id"]: v for v in json.loads(MATRIX_PATH.read_bytes())["vectors"]}
 T = load_module("fhgm_toolkit_tests", REFERENCE / "tests/fhgm_test.py")
@@ -1085,6 +1088,69 @@ for name, line in [
         f"frame-bom-value-{name}",
         restamp(VALID.replace(lines[checksum_at], lines[checksum_at] + line.encode())),
     )
+
+# Part 2: characters assigned after the reference's Unicode 15.1 whose
+# canonical decomposition the engine's normalisation data (Unicode 18.0)
+# knows, so the two NFC forms differ for them.
+for name, composed, decomposed in [
+    ("105c9", "\U000105c9", "\U000105d2\u0307"),
+    ("11383", "\U00011383", "\U00011382\U000113c9"),
+    ("16d68", "\U00016d68", "\U00016d67\U00016d67"),
+]:
+    mutation(
+        f"k3-unicode-after-15-1-{name}",
+        with_records(
+            [
+                record(modelId=composed, modelVersion="1"),
+                record(modelId=decomposed, modelVersion="2"),
+            ]
+        ),
+    )
+
+# Review round (#275): canonical combining-class reordering inside NFC
+# (U+1AD0's class), and a lone surrogate in featureId, which PyYAML decodes.
+mutation(
+    "k3-ccc-reorder",
+    with_records(
+        [
+            record(modelId="a\u1ad0\u0323", modelVersion="1"),
+            record(modelId="\u1ea1\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+for name, mark in [("0897", "\u0897"), ("10ecb", "\U00010ecb")]:
+    mutation(
+        f"k3-ccc-reorder-{name}",
+        with_records(
+            [
+                record(modelId=f"a{mark}\u0323", modelVersion="1"),
+                record(modelId=f"\u1ea1{mark}", modelVersion="2"),
+            ]
+        ),
+    )
+mutation(
+    "k3-ccc-reorder-distinct",
+    with_records(
+        [
+            record(modelId="a\u0323\u1ad0", modelVersion="1"),
+            record(modelId="a\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+mutation(
+    "k3-ccc-reorder-collides",
+    with_records(
+        [
+            record(modelId="a\u0323\u0301", modelVersion="1"),
+            record(modelId="a\u0301\u0323", modelVersion="2"),
+        ]
+    ),
+)
+SURROGATE = carrier(header([record(featureId="surrogate-placeholder")]))
+mutation(
+    "k4-lone-surrogate",
+    restamp(SURROGATE.replace(b"surrogate-placeholder", b'"t\\ud800"', 1)),
+)
 
 # --- the lane itself ---------------------------------------------------------
 
