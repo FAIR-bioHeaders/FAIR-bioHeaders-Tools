@@ -38,6 +38,7 @@ import json
 import os
 import subprocess
 import sys
+import unicodedata
 import warnings
 from pathlib import Path
 
@@ -78,6 +79,9 @@ RUNNER_PATH = CONFORMANCE / "run_conformance.py"
 MATRIX_PATH = CONFORMANCE / "base_matrix.json"
 assert sha256(RUNNER_PATH.read_bytes()) == PIN["runnerSha256"]
 assert sha256(MATRIX_PATH.read_bytes()) == PIN["matrixSha256"]
+# K3 normalises with the reference's unicodedata; the engine's
+# unicode-normalization crate is pinned to the same Unicode version.
+assert unicodedata.unidata_version == "15.1.0", unicodedata.unidata_version
 RUNNER = load_module("fhgm_twin_authority", RUNNER_PATH)
 MATRIX = {v["id"]: v for v in json.loads(MATRIX_PATH.read_bytes())["vectors"]}
 T = load_module("fhgm_toolkit_tests", REFERENCE / "tests/fhgm_test.py")
@@ -1103,6 +1107,41 @@ for name, composed, decomposed in [
             ]
         ),
     )
+
+# Review round (#275): canonical combining-class reordering inside NFC
+# (U+1AD0's class), and a lone surrogate in featureId, which PyYAML decodes.
+mutation(
+    "k3-ccc-reorder",
+    with_records(
+        [
+            record(modelId="a\u1ad0\u0323", modelVersion="1"),
+            record(modelId="\u1ea1\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+mutation(
+    "k3-ccc-reorder-distinct",
+    with_records(
+        [
+            record(modelId="a\u0323\u1ad0", modelVersion="1"),
+            record(modelId="a\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+mutation(
+    "k3-ccc-reorder-collides",
+    with_records(
+        [
+            record(modelId="a\u0323\u0301", modelVersion="1"),
+            record(modelId="a\u0301\u0323", modelVersion="2"),
+        ]
+    ),
+)
+SURROGATE = carrier(header([record(featureId="surrogate-placeholder")]))
+mutation(
+    "k4-lone-surrogate",
+    restamp(SURROGATE.replace(b"surrogate-placeholder", b'"t\\ud800"', 1)),
+)
 
 # --- the lane itself ---------------------------------------------------------
 

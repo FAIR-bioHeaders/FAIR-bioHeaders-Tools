@@ -27,7 +27,12 @@ Answered from the tasking, the reference and the W6 status note, without asking 
 
 ### Session 2026-12-03 (part 2: K3–K5)
 
-- Q: Where does NFC come from? → A: From `unicode-normalization` (0.1.26, with `tinyvec`). Adam approved it as a routine dependency, and it passes cargo deny at MSRV 1.85. Its data is Unicode 18.0, and the reference's `unicodedata` is 15.1. NFC is stable for characters both versions assign. A composed character assigned after 15.1 and its canonical decomposition are one model ID here (a K3 reject) and two in the reference. Three such pairs are in the manifest, pinned by name (`NewerUnicode`).
+- Q: Where does NFC come from? → A: From `unicode-normalization` pinned to `=0.1.23`, with `tinyvec`. Adam approved it as a routine dependency, and it passes cargo deny at MSRV 1.85.
+  - **Why 0.1.23:** it carries Unicode 15.1.0, the version of the reference's Python 3.13 `unicodedata`. Over every code point, its NFC, NFD and canonical combining classes equal Python's.
+  - **Why not newer (review of #275):** 0.1.26 carries Unicode 18.0. Composition differs for 20 code points and combining class for 80 more, so K3 verdicts would differ.
+  - **The tie:** the crate version is tied to the reference's `unicodedata` version. The manifest records `unicodedata` 15.1.0, and the generator asserts it. A reference on a newer Python means moving both together.
+  - **Test:** `k3_combining_class_reordering_matches_the_reference` checks a canonical-reordering collision, a pair kept apart by a class that is 0 in 15.1, and three post-15.1 composition pairs against the reference.
+- Q: A lone surrogate in `featureId`? → A: PyYAML decodes `"t\ud800"`, and the reference rejects under K4 ("not encodable as UTF-8"). The W0 reader refuses the escape while reading the header (B1), so this is pinned by name with the other W0 reader items on #214.
 - Q: How is K4's inventory read? → A: As the reference's `RowIndex`:
   - **Lines:** physical lines over the whole carrier (`[^\r\n]+`), ending at `##FASTA`.
   - **Skipped:** blank and `#` lines.
@@ -69,5 +74,5 @@ A caller that has opted in to FHGM gets the reference's layered report for a car
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,663 entries, with 1,088 exact, 501 unported, 10 inexact and 64 divergences.
+- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,671 entries, with 1,090 exact, 511 unported, 10 inexact and 60 divergences.
 - **SC-002**: CI green. Independent review by a different model before Adam merges (Claude Sonnet 5.5: approve with fixes; all six findings fixed).

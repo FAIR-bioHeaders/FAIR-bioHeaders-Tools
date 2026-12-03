@@ -28,14 +28,16 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1663;
+const EXPECTED_ENTRIES: usize = 1671;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries the reference carries past K5 (or into a supplied predecessor),
 /// which report `not-run` under K6 here until K6 is ported.
-const EXPECTED_UNPORTED: usize = 501;
+const EXPECTED_UNPORTED: usize = 511;
+/// Entries equal to the reference in every field.
+const EXPECTED_EXACT: usize = 1090;
 /// B1 refusals whose PyYAML message is the engine reader's own text, by
 /// mutation (each under both selections).
 const EXPECTED_INEXACT_YAML: &[&str] = &[
@@ -74,12 +76,11 @@ enum Divergence {
     /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
     /// stripped). Quoted forms match the reference.
     ByteOrderMarkValue,
-    /// K3's NFC over characters assigned after Unicode 15.1 (the reference's
-    /// `unicodedata`): the engine's `unicode-normalization` data is Unicode
-    /// 18.0, so a composed character and its canonical decomposition are one
-    /// model ID here (a K3 reject) and two in the reference. NFC is stable
-    /// for characters both versions assign.
-    NewerUnicode,
+    /// A lone surrogate escape (`"t\\ud800"`) in a record's `featureId`:
+    /// PyYAML decodes it and the reference rejects under K4 ("not encodable
+    /// as UTF-8"); the engine's W0 reader refuses the escape while reading
+    /// the header, under B1 (the W0 reader item on #214, 7367918776).
+    LoneSurrogate,
     /// The reference raises while reading a supplied predecessor (K6, slice C
     /// part 3); the engine does not read predecessors yet and reports the
     /// carrier's ported layers with K6 unported.
@@ -88,29 +89,10 @@ enum Divergence {
 
 /// Entries where the engine differs, by id.
 const DIVERGENCES: &[(&str, Divergence)] = &[
+    ("mutation/k4-lone-surrogate@0.1", Divergence::LoneSurrogate),
     (
-        "mutation/k3-unicode-after-15-1-105c9@0.1",
-        Divergence::NewerUnicode,
-    ),
-    (
-        "mutation/k3-unicode-after-15-1-105c9@draft",
-        Divergence::NewerUnicode,
-    ),
-    (
-        "mutation/k3-unicode-after-15-1-11383@0.1",
-        Divergence::NewerUnicode,
-    ),
-    (
-        "mutation/k3-unicode-after-15-1-11383@draft",
-        Divergence::NewerUnicode,
-    ),
-    (
-        "mutation/k3-unicode-after-15-1-16d68@0.1",
-        Divergence::NewerUnicode,
-    ),
-    (
-        "mutation/k3-unicode-after-15-1-16d68@draft",
-        Divergence::NewerUnicode,
+        "mutation/k4-lone-surrogate@draft",
+        Divergence::LoneSurrogate,
     ),
     (
         "mutation/b1-accession-nel-header@0.1",
@@ -557,16 +539,20 @@ fn check_divergence(
                 ))
             }
         }
-        Divergence::NewerUnicode => {
+        Divergence::LoneSurrogate => {
+            let expected = expand(manifest, entry);
             let reason = got["reason"].as_str().unwrap_or_default();
-            if entry["layers"]["model"] == "pass"
-                && got["rule"] == "K3"
-                && reason.contains("2 spellings equal under NFC normalisation")
+            if expected["rule"] == "K4"
+                && expected["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("is not encodable as UTF-8"))
+                && got["rule"] == "B1"
+                && reason.starts_with("the FHGFF3 header cannot be read: ")
             {
                 Ok(())
             } else {
                 Err(format!(
-                    "{id}: not the pinned Unicode-version divergence: {got}"
+                    "{id}: not the pinned lone-surrogate divergence: {got}"
                 ))
             }
         }
@@ -714,6 +700,30 @@ fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, Stri
             {
                 return differs(format!("K6 evidence {}", got["rules"]["K6"]));
             }
+            // Until part 3 compares it, the reference's own K6 evidence must
+            // agree with its verdict: pass on a pass, the reason on a K6
+            // reject, not-run when a predecessor stopped the run.
+            let k6 = &expected["rules"]["K6"];
+            let snapshots = expected["snapshots"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty());
+            let consistent = match (expected["model"].as_str(), expected["rule"].as_str()) {
+                (Some("pass"), None) => {
+                    k6 == &json!({"status": "pass", "reason": "selected-file revision claims evaluated"})
+                }
+                (Some("reject"), Some("K6")) => {
+                    k6 == &json!({"status": "reject", "reason": expected["reason"]})
+                }
+                _ => {
+                    snapshots
+                        && k6 == &json!({"status": "not-run", "reason": "prerequisite not met"})
+                }
+            };
+            if !consistent {
+                return differs(format!(
+                    "reference K6 evidence {k6} disagrees with its verdict"
+                ));
+            }
             Ok(Outcome::Unported)
         }
         (got, _) => differs(format!(
@@ -769,6 +779,16 @@ fn fhgm_matches_the_reference() {
         "every pinned divergence still diverges"
     );
     assert_eq!(entries.len(), EXPECTED_ENTRIES, "update EXPECTED_ENTRIES");
+    assert_eq!(
+        counts.get("Exact").copied().unwrap_or(0),
+        EXPECTED_EXACT,
+        "{counts:?}"
+    );
+    assert_eq!(
+        EXPECTED_EXACT + EXPECTED_UNPORTED + 2 * EXPECTED_INEXACT_YAML.len() + DIVERGENCES.len(),
+        EXPECTED_ENTRIES,
+        "every entry is accounted for"
+    );
     assert_eq!(
         counts.get("Unported").copied().unwrap_or(0),
         EXPECTED_UNPORTED,
@@ -860,7 +880,7 @@ fn fhgm_guard_fails_on_tampered_expectations() {
         }
         // Rule evidence, label and warnings are compared for every entry,
         // including those whose K6 is not yet ported.
-        for rule in ["K1", "K2", "K3", "K4", "K5"] {
+        for rule in ["K1", "K2", "K3", "K4", "K5", "K6"] {
             let mut tampered = original.clone();
             tampered["layers"]["rules"][rule] = json!({"status": "reject", "reason": "tampered"});
             assert!(check(&engine, &manifest, &tampered).is_err(), "{rule}");
@@ -895,5 +915,48 @@ fn fhgm_guard_fails_on_tampered_expectations() {
     assert_eq!(
         unported, EXPECTED_UNPORTED,
         "every unported entry is tampered"
+    );
+}
+
+/// K3 normalises as the reference's `unicodedata` 15.1.0 does, including
+/// canonical reordering by combining class: `a` + U+0323 + U+0301 and `a` +
+/// U+0301 + U+0323 are one model ID, while U+1AD0 (unassigned in 15.1, so
+/// class 0 there) keeps `a` + U+1AD0 + U+0323 and U+1EA1 + U+1AD0 apart.
+#[test]
+fn k3_combining_class_reordering_matches_the_reference() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let entries = manifest["entries"].as_array().unwrap();
+    let mut seen = 0;
+    for entry in entries {
+        let id = entry["id"].as_str().unwrap();
+        let collides = id.starts_with("mutation/k3-ccc-reorder-collides@");
+        if !id.starts_with("mutation/k3-ccc-reorder")
+            && !id.starts_with("mutation/k3-unicode-after-15-1-")
+        {
+            continue;
+        }
+        assert!(
+            !DIVERGENCES.iter().any(|(d, _)| *d == id),
+            "{id} is not a divergence"
+        );
+        let report = run(&engine, &manifest, entry).unwrap();
+        let reference = expand(&manifest, entry);
+        assert_eq!(
+            layers_of(&report)["rules"]["K3"],
+            reference["rules"]["K3"],
+            "{id}"
+        );
+        assert_eq!(
+            reference["rules"]["K3"]["status"],
+            if collides { "reject" } else { "pass" },
+            "{id}"
+        );
+        assert!(check(&engine, &manifest, entry).is_ok(), "{id}");
+        seen += 1;
+    }
+    assert_eq!(
+        seen, 12,
+        "the reordering and post-15.1 pairs under both selections"
     );
 }

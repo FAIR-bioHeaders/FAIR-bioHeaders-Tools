@@ -33,8 +33,10 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 bytecount = { version = "0.6", default-features = false, features = ["runtime-dispatch-simd"] }
 crc32fast = { version = "1", default-features = false, features = ["std"] }
-# NFC for FHGM K3 model identity (Tools#214, W6 slice C part 2).
-unicode-normalization = { version = "0.1", default-features = false, features = ["std"] }
+# NFC for FHGM K3 model identity (Tools#214, W6 slice C part 2). Pinned exactly:
+# 0.1.23 carries Unicode 15.1.0, the reference's Python 3.13 unicodedata (the
+# FHGM parity manifest records it); change both together, never this alone.
+unicode-normalization = { version = "=0.1.23", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 data-encoding = { version = "2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "extension-module", "abi3-py39"] }

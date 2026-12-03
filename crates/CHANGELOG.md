@@ -18,15 +18,18 @@ are released together from `core-vX.Y.Z` tags; see
 
   A carrier that passes K5 reports the model `not-run` under K6 until part 3,
   so the engine still never reports a model `pass`.
-  - Parity is now 1,663 calls. 1,088 are exact, up from 860. 501 that the
+  - Parity is now 1,671 calls. 1,090 are exact, up from 860. 511 that the
     reference carries to K6 or into a predecessor are equal on every ported
-    layer, down from 729. 10 are PyYAML texts. 64 divergences are pinned:
-    part 1's 58, plus 6 new ones. In those 6, characters assigned after
-    Unicode 15.1 normalise differently, because the engine's data is
-    Unicode 18.0 and the reference's `unicodedata` is 15.1.
-  - New dependency: `unicode-normalization` 0.1.26 ((MIT OR Apache-2.0) AND Unicode-3.0) and
-    its `tinyvec` 1.13.3 (Zlib OR Apache-2.0 OR MIT), for K3's NFC. Notices
-    are regenerated. There is no C ABI or PyO3 change.
+    layer, down from 729. 10 are PyYAML texts. 60 divergences are pinned:
+    part 1's 58, plus a lone-surrogate `featureId` escape, which the W0
+    reader refuses before K4.
+  - New dependency: `unicode-normalization`, pinned to `=0.1.23` (MIT OR
+    Apache-2.0), and its `tinyvec` 1.13.3 (Zlib OR Apache-2.0 OR MIT), for
+    K3's NFC. 0.1.23 carries Unicode 15.1.0, the version of the reference's
+    `unicodedata`. Over every code point, its NFC, NFD and combining classes
+    equal Python 3.13's, so K3 has no Unicode gap. The pin moves only with
+    the reference's Unicode version. Notices are regenerated. There is no C
+    ABI or PyO3 change.
 
 ## 0.4.0
 

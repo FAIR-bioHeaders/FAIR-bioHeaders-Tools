@@ -10,6 +10,7 @@
 - [x] T008 CHANGELOG; fmt, clippy, workspace tests, MSRV 1.85; generator isort, black and ruff.
 - [x] T009 PR #270, CI green; independent review (Claude Sonnet 5.5: approve with fixes).
 - [x] T009a Review round 1: `json_path` final line feed; accession, nested-key and U+FEFF-value divergences pinned; tamper guard over K1/K2 evidence, label and warnings; registry test asserts under CI; spec notes.
-- [x] T010 Part 2: `unicode-normalization` added (deny, MSRV 1.85, notices regenerated); K3, K4 and K5 ported; Unicode-version mutations added and pinned; unported count 729 → 501.
-- [ ] T011 Part 2 PR, CI green; independent review.
+- [x] T010 Part 2: `unicode-normalization` added (deny, MSRV 1.85, notices regenerated); K3, K4 and K5 ported; unported count 729 → 511.
+- [x] T011 Part 2 PR #275, CI green; independent review (Claude Sonnet 5.5).
+- [x] T011a Review round: `unicode-normalization` pinned `=0.1.23` (Unicode 15.1.0, the reference's); NewerUnicode removed; combining-class test; lone-surrogate divergence; K6 evidence guarded; exact count asserted.
 - [ ] T012 Part 3 (K6 history), its own PR.

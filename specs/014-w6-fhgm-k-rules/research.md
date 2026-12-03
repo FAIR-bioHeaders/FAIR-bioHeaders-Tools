@@ -62,8 +62,16 @@ Outcomes:
 
 ## R4b. Part 2 (K3–K5)
 
-- Six new entries (`k3-unicode-after-15-1-*`) pair a character assigned after Unicode 15.1 with its canonical decomposition, as the engine's normalisation data reads it. There are three pairs, under both selections. The reference passes them; the engine rejects under K3. They are pinned as `NewerUnicode`. I found them by probing every code point whose NFD differs under `unicode-normalization` 0.1.26 but not under Python's `unicodedata` 15.1.0. All 20 such code points are unassigned in 15.1.
-- Every other K3, K4 and K5 outcome in the manifest matches exactly. That covers 38 K3 rejects, 86 K4 rejects, 60 K4 `not-run` and 50 K5 rejects. The unported count falls from 729 to 501, and those 501 entries are the ones the reference carries to K6 or into a predecessor.
+- **NFC and the Unicode version.** `unicode-normalization` is pinned to `=0.1.23` (Unicode 15.1.0). I compared its NFC, NFD and `canonical_combining_class` with Python 3.13's `unicodedata` 15.1.0 for every code point, and they agree on all of them.
+  - The first push used 0.1.26 (Unicode 18.0). That version differs in decomposition for 20 code points, which I found, and in combining class for 80 more, which the review of #275 found (e.g. U+05C8, U+0897, U+1ACF–U+1AF0, U+10D69–U+10D6D). The repro was `a` + U+1AD0 + U+0323 against U+1EA1 + U+1AD0: the reference gave `pass`, the engine `reject K3`.
+  - The generator asserts `unicodedata` 15.1.0.
+- **Manifest entries.**
+  - `k3-unicode-after-15-1-*`: three post-15.1 composition pairs. These were the `NewerUnicode` divergences and now agree, carried to K6.
+  - `k3-ccc-reorder`: the review's repro, kept apart.
+  - `k3-ccc-reorder-distinct`.
+  - `k3-ccc-reorder-collides`: U+0323/U+0301 in both orders, one ID, a K3 reject in both.
+  - `k4-lone-surrogate`: a pinned divergence, because the W0 reader refuses the escape before K4.
+- **Results.** Every other K3, K4 and K5 outcome in the manifest matches exactly: 40 K3 rejects, 87 K4 rejects (one more is the pinned lone surrogate), 60 K4 `not-run` and 50 K5 rejects. The unported count falls from 729 to 511, and those entries are the ones the reference carries to K6 or into a predecessor.
 
 ## R5. Not done here
 
