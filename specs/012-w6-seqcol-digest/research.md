@@ -32,6 +32,20 @@ The engine reproduces this with the same Rust primitives (`char::is_whitespace`,
   4. CR-only line ends are not line ends.
 - Choices where the engine is stricter (pinned divergences): FHR framing (R7 byte order mark, R10 late `;~` line) is refused by the strip stage, as everywhere else in the engine; non-UTF-8 bytes inside the FHR header block are not read (the strip stage removes the block unread), where the reference refuses them; NUL padding after the last gzip member is accepted (R1), where gtars fails; gzip errors carry the engine's R1 message.
 
+### Line endings of CR alone
+
+gtars ends lines at LF only; FHR framing (the strip stage) ends them at LF, CRLF and a CR alone. The two disagree only when a CR is not followed by LF:
+
+- **A CR-terminated header line** (a classic Mac file, or a mixed one such as the corpora's `fasta-mixed-endings` and `fasta-cr` vectors): the strip stage removes the header line; gtars reads it, and everything up to the next LF, as a line before the first record and ignores it, so on the whole file it usually finds fewer records. The engine gives the reference's result on the file without its header (the `cr-only-header` class, 23 entries, each checked against the reference's result on that payload).
+- **A lone CR before a `;~` line that ends in LF** (`\r;~x\n>a\nAC\n`): FHR framing sees an empty line and a header line, which it removes; what remains, `\r>a\nAC\n`, is one line `\r>a` and a line `AC` to gtars, so the engine digests 0 records where the reference, reading `\r;~x` as one ignored line, digests 1.
+- **A `;~` after a lone CR inside a record** (`>a\rAC\r;~x\r`): FHR framing sees a late header line and the engine refuses it (R10); gtars reads one header line.
+
+So that none of this is silent, the engine adds the warning `LONE_CR` to `SeqCol::warnings` whenever what follows the header has a CR not followed by LF (refusing such files would refuse FASTA the reference digests). The parity lane checks, for every entry, that the warning is there exactly when the payload has such a CR.
+
+### Error precedence
+
+The strip stage frames the whole input even after the digester has found bytes that are not UTF-8, so a framing error (R1, R7, R10) wins wherever it is, and bytes that are not UTF-8 are reported only for an input whose framing is clean. Without this, which error won depended on how the input was read (the strip stage frames each read before passing its payload on). `error_precedence_and_lone_cr` checks both orders for plain, gzip and BGZF input read whole and in chunks of 1, 2 and 7 bytes; the `seqcol` fuzz target (`fuzz/fuzz_targets/seqcol.rs`) checks that any input read in chunks gives the same collection, warnings or error as read whole.
+
 ## R4. `verify_reference.py`
 
 The spec FHGM `development/examples/s6k/verify_reference.py` pins the D. ananassae archive by sha256 `04ef43ac…`; the NCBI file `GCA_000005115.1_dana_caf1_genomic.fna.gz` used here has exactly that sha256. Its own reader and digest code give `JpZUOWCdrUxBuclH0rbvPszL9b8HpHZj` on that file (13,749 sequences) and `xbRRdgZ5pbSmZ_l1QFtR7nXSQD4CXTbo` on `GCF_001277935.1`, equal to the reference chain. It differs from gtars on edge cases (it strips leading whitespace from sequence lines, uses Python's `str.split`/`str.strip` whitespace, and reads text as ASCII), which is why the ruling pins refget + gtars instead.

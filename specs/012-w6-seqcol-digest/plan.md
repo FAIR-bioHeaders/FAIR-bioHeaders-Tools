@@ -32,4 +32,6 @@ crates/fair-bioheaders-tools/tests/seqcol_parity.rs         # parity, tamper gua
 crates/fair-bioheaders-tools/tests/corpus/seqcol-parity.json  # generated manifest (data)
 specs/012-w6-seqcol-digest/parity/generate_seqcol_parity.py # generator (not run in CI)
 crates/CHANGELOG.md                                         # Unreleased entry
+fuzz/fuzz_targets/seqcol.rs, fuzz/Cargo.toml                # chunked vs whole reads
+.github/workflows/rust.yml                                  # the fuzz matrix gains seqcol
 ```

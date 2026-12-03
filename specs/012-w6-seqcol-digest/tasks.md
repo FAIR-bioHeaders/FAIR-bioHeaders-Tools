@@ -22,4 +22,5 @@
 ## Phase 4: Delivery
 
 - [x] T009 CHANGELOG; fmt, clippy, MSRV 1.85 build.
-- [ ] T010 PR, CI green, report.
+- [x] T010 PR #268, CI green.
+- [x] T011 Review fixes (Claude Sonnet 5.5): divergent entries pinned by index and checked per entry; deterministic gzip headers and regeneration docs; `LONE_CR` warning and framing-first error precedence; `seqcol` fuzz target; regeneration hints in failure messages.

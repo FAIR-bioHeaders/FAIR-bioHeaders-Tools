@@ -33,6 +33,12 @@ use std::path::{Path, PathBuf};
 /// `Error processing FASTA file: ` and the I/O error.
 const REFERENCE_ERROR: &str = "OSError: Error processing FASTA file: ";
 
+/// How to regenerate the manifest, for failure messages.
+const REGENERATE: &str = "if the corpus or the toolkit's FASTA files changed on purpose, regenerate \
+     tests/corpus/seqcol-parity.json with \
+     specs/012-w6-seqcol-digest/parity/generate_seqcol_parity.py (see its docstring) and update \
+     the pinned counts here";
+
 fn resolve(rel: &str) -> Option<PathBuf> {
     let p = match rel.strip_prefix("{REPO}/") {
         Some(r) => Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(r),
@@ -111,10 +117,12 @@ fn input(entry: &serde_json::Value) -> Result<Vec<u8>, String> {
         });
     }
     let rel = entry["file"].as_str().unwrap();
-    let bytes = std::fs::read(resolve(rel).ok_or_else(|| format!("unresolvable {rel}"))?)
+    let bytes = std::fs::read(resolve(rel).ok_or_else(|| format!("unresolvable {rel}: set FH_SPEC_V060 and FH_SPEC_34BBE21A to the pinned corpora; {REGENERATE}"))?)
         .map_err(|e| e.to_string())?;
     if corpus::sha256_hex(&bytes) != entry["sha256"].as_str().unwrap() {
-        return Err(format!("{rel}: input bytes drift from the manifest"));
+        return Err(format!(
+            "{rel}: input bytes drift from the manifest; {REGENERATE}"
+        ));
     }
     Ok(bytes)
 }
@@ -166,7 +174,7 @@ fn observed(engine: &Engine, bytes: &[u8], size: Option<usize>) -> Result<SeqCol
 /// error kind and its code or message.
 fn outcome_key(outcome: &Result<SeqCol, SeqColError>) -> String {
     match outcome {
-        Ok(c) => format!("ok {}", result_json(c, true)),
+        Ok(c) => format!("ok {} {:?}", result_json(c, true), c.warnings),
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
@@ -182,6 +190,21 @@ fn decoded(bytes: &[u8]) -> Vec<u8> {
     // A decoding error ends the data; what decoded before it is kept.
     let _ = std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(bytes), &mut out);
     out
+}
+
+/// Whether a `;~` line follows a record line (lines split at LF, CRLF and
+/// CR, as FHR framing splits them): FORMAT.md R10.
+fn late_header(bytes: &[u8]) -> bool {
+    let data = decoded(bytes);
+    let mut seen_record = false;
+    for line in data.split(|&b| b == b'\n' || b == b'\r') {
+        if line.starts_with(b">") {
+            seen_record = true;
+        } else if seen_record && line.starts_with(b";~") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a `;~` line before the first record ends in CR alone (lines
@@ -228,6 +251,25 @@ fn check(engine: &Engine, entry: &serde_json::Value) -> Result<Option<&'static s
             label(entry)
         ))
     };
+    // The lone-CR warning: exactly when what follows the header has a line
+    // ending of CR alone.
+    if let Ok(collection) = &got {
+        let (payload, _) = engine
+            .strip_bytes(fair_bioheaders_tools::Container::Fasta, &bytes)
+            .map_err(|e| format!("strip: {e:?}"))?;
+        let lone = payload
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'\r' && payload.get(i + 1) != Some(&b'\n'));
+        let warned = collection.warnings == [fair_bioheaders_tools::seqcol::LONE_CR];
+        if lone != warned || (!lone && !collection.warnings.is_empty()) {
+            return Err(format!(
+                "{}: lone CR {lone}, warnings {:?}",
+                label(entry),
+                collection.warnings
+            ));
+        }
+    }
     let expected_error = entry.get("error").and_then(|e| e.as_str());
     let not_utf8 = format!(
         "{REFERENCE_ERROR}{}",
@@ -289,7 +331,9 @@ fn check(engine: &Engine, entry: &serde_json::Value) -> Result<Option<&'static s
         // reference reads the late line as sequence and ignores a first line
         // that starts with the mark.
         (Err(SeqColError::Framing(d)), None)
-            if d.code == "R10.late-header" || d.code == "R7.byte-order-mark" =>
+            if (d.code == "R10.late-header" && late_header(&bytes))
+                || (d.code == "R7.byte-order-mark"
+                    && decoded(&bytes).starts_with(b"\xef\xbb\xbf")) =>
         {
             Ok(Some(d.code))
         }
@@ -327,6 +371,28 @@ const EXPECTED_DIVERGENCES: &[(&str, usize)] = &[
     ("header-not-utf8", 3),
 ];
 
+/// The manifest indices of the divergent entries, by class.
+const DIVERGENT_ENTRIES: &[(&str, &[usize])] = &[
+    (
+        "R10.late-header",
+        &[
+            16, 35, 89, 160, 163, 169, 211, 227, 295, 316, 389, 390, 511, 527, 620, 623, 629, 671,
+            692, 744, 760, 871, 872,
+        ],
+    ),
+    ("R7.byte-order-mark", &[66, 250, 348, 550, 783, 873, 874]),
+    (
+        "cr-only-header",
+        &[
+            101, 111, 260, 375, 431, 442, 472, 563, 793, 916, 917, 962, 984, 985, 999, 1032, 1074,
+            1106, 1107, 1145, 1148, 1151, 1167,
+        ],
+    ),
+    ("gzip-message", &[226, 410, 413, 526, 759, 875, 876, 878]),
+    ("gzip-nul-padding", &[412, 414, 877]),
+    ("header-not-utf8", &[42, 323, 870]),
+];
+
 /// The ruling's parity vectors (FAIR-bioHeaders-Specification#296, comment
 /// 7219639426), kept here as well as in the manifest so that a changed
 /// manifest cannot change them.
@@ -362,18 +428,22 @@ fn seqcol_matches_the_reference() {
     let engine = Engine::new().unwrap();
     let mut failures = Vec::new();
     let mut divergences: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut divergent: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut exact = 0;
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         match check(&engine, entry) {
             Ok(None) => exact += 1,
-            Ok(Some(class)) => *divergences.entry(class).or_default() += 1,
+            Ok(Some(class)) => {
+                *divergences.entry(class).or_default() += 1;
+                divergent.entry(class).or_default().push(index);
+            }
             Err(f) => failures.push(f),
         }
     }
     for f in failures.iter().take(20) {
         eprintln!("{f}\n");
     }
-    eprintln!("exact {exact}, divergences {divergences:?}");
+    eprintln!("exact {exact}, divergences {divergences:?}\n{divergent:?}");
     assert!(
         failures.is_empty(),
         "{} of {} entries differ",
@@ -386,7 +456,16 @@ fn seqcol_matches_the_reference() {
         "the manifest's entry count changed: update EXPECTED_ENTRIES"
     );
     let expected: BTreeMap<&str, usize> = EXPECTED_DIVERGENCES.iter().copied().collect();
-    assert_eq!(divergences, expected, "divergence counts changed");
+    assert_eq!(
+        divergences, expected,
+        "divergence counts changed; {REGENERATE}"
+    );
+    // And which entries diverge, so that two entries swapping classes fail.
+    let pinned: BTreeMap<&str, Vec<usize>> = DIVERGENT_ENTRIES
+        .iter()
+        .map(|&(class, indices)| (class, indices.to_vec()))
+        .collect();
+    assert_eq!(divergent, pinned, "divergent entries changed; {REGENERATE}");
     assert_eq!(exact, EXPECTED_EXACT, "exact-parity count changed");
     // The corpus covers what it claims to cover.
     let with = |predicate: &dyn Fn(&[u8]) -> bool| {
@@ -450,6 +529,7 @@ fn ruling_vectors_from_committed_data() {
                     .map(|v| v.as_u64().unwrap())
                     .collect(),
                 sequences: strings("sequences"),
+                warnings: Vec::new(),
             };
             assert_eq!(collection.names.len(), count);
             assert_eq!(
@@ -602,4 +682,43 @@ fn seqcol_guard_fails_on_tampered_expectations() {
         payloads += 1;
     }
     assert_eq!(payloads, 29, "payload entries");
+}
+
+/// When an input has both a framing error and bytes that are not UTF-8, the
+/// framing error wins wherever it is, however the input is read and whether
+/// or not it is gzip. And the lone-CR cases of research R3.
+#[test]
+fn error_precedence_and_lone_cr() {
+    let engine = Engine::new().unwrap();
+    let kind = |input: &[u8], size: Option<usize>| match observed(&engine, input, size) {
+        Ok(c) => format!("ok {} {:?}", c.names.len(), c.warnings),
+        Err(SeqColError::Data(m)) => format!("data {m}"),
+        Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
+        Err(SeqColError::Engine(e)) => format!("engine {e}"),
+    };
+    let not_utf8 = format!("data {}", fair_bioheaders_tools::seqcol::NOT_UTF8);
+    let lone = format!("{:?}", [fair_bioheaders_tools::seqcol::LONE_CR]);
+    let cases: [(&[u8], String); 5] = [
+        (
+            b">a\nAC\xff\n;~late: 1\nGT\n",
+            "framing R10.late-header".into(),
+        ),
+        (
+            b">a\nAC\n;~late: 1\nGT\xff\n",
+            "framing R10.late-header".into(),
+        ),
+        (b">a\nAC\xff;~x\nGT\n", not_utf8),
+        // A CR-terminated header line after a lone CR: the header is
+        // stripped, and gtars reads `\r>a` as one line before any record.
+        (b"\r;~x\n>a\nAC\n", format!("ok 0 {lone}")),
+        // A `;~` after a lone CR inside a record is a late header line.
+        (b">a\rAC\r;~x\r", "framing R10.late-header".into()),
+    ];
+    for (input, expected) in cases {
+        for data in [input.to_vec(), gzip(input), bgzf(input, 3)] {
+            for size in [None, Some(1), Some(2), Some(7)] {
+                assert_eq!(kind(&data, size), expected, "{input:?} {size:?}");
+            }
+        }
+    }
 }

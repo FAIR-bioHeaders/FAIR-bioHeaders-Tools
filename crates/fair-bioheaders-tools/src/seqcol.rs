@@ -38,7 +38,11 @@
 //! strip stage ([`Engine::strip_reader`]); a header the strip stage refuses
 //! (a late `;~` line, a leading byte order mark, bad gzip) is a
 //! [`SeqColError::Framing`] error, where the reference, which knows no FHR
-//! framing, reads such a line as data. Memory grows with the number of
+//! framing, reads such a line as data. A line ending of CR alone in what
+//! follows the header gives the [`LONE_CR`] warning in [`SeqCol::warnings`]
+//! (see `specs/012-w6-seqcol-digest/research.md` R3). The whole input is
+//! framed even after a data error, so a framing error anywhere wins over
+//! bytes that are not UTF-8. Memory grows with the number of
 //! records and the length of their names, and with the longest run of
 //! whitespace inside a sequence line, never with the sequence.
 
@@ -59,6 +63,9 @@ pub struct SeqCol {
     pub lengths: Vec<u64>,
     /// Refget sequence identifiers, `SQ.` + sha512t24u of the sequence.
     pub sequences: Vec<String>,
+    /// Warnings about the reading, not part of the collection: see
+    /// [`LONE_CR`].
+    pub warnings: Vec<String>,
 }
 
 /// The level-1 digests of the [`SeqCol`] attributes.
@@ -180,6 +187,14 @@ impl From<crate::EngineError> for SeqColError {
     }
 }
 
+/// The warning for a FASTA (after its FHR header) with a line ending of CR
+/// alone. gtars, the reference, ends lines at LF only, so such a CR is not a
+/// line end in the digest (it is trailing whitespace or, inside a line, a
+/// sequence byte), while FHR framing ends the header's lines at it. The
+/// digest is then the reference's for the FASTA without its header, which
+/// may hold different records than a reader that splits lines at CR sees.
+pub const LONE_CR: &str = "line endings of CR alone: the SeqCol reference (gtars) ends lines at LF only, so records split by CR alone are read as one line";
+
 /// The message for input that is not UTF-8: the text of the I/O error
 /// gtars's `read_line` reports.
 pub const NOT_UTF8: &str = "stream did not contain valid UTF-8";
@@ -223,6 +238,9 @@ pub struct SeqColDigester {
     partial_len: usize,
     partial_need: usize,
     failed: bool,
+    /// The last character was CR (a lone CR if the next is not LF).
+    after_cr: bool,
+    lone_cr: bool,
     upper: Vec<u8>,
 }
 
@@ -247,6 +265,8 @@ impl SeqColDigester {
             partial_len: 0,
             partial_need: 0,
             failed: false,
+            after_cr: false,
+            lone_cr: false,
             upper: Vec::new(),
         }
     }
@@ -299,6 +319,10 @@ impl SeqColDigester {
                 continue;
             }
             if self.line == Line::Sequence && !ascii_whitespace(byte) {
+                if self.after_cr {
+                    self.lone_cr = true;
+                    self.after_cr = false;
+                }
                 // The common case: a run of ASCII sequence characters.
                 let run = data
                     .iter()
@@ -336,6 +360,10 @@ impl SeqColDigester {
             return self.fail();
         };
         let whitespace = character.is_whitespace();
+        if self.after_cr && character != '\n' {
+            self.lone_cr = true;
+        }
+        self.after_cr = character == '\r';
         if character == '\n' {
             if self.line == Line::Sequence {
                 // Trailing whitespace is not sequence.
@@ -395,11 +423,16 @@ impl SeqColDigester {
             return Err(NOT_UTF8.to_owned());
         }
         self.end_record();
+        if self.lone_cr || self.after_cr {
+            self.collection.warnings.push(LONE_CR.to_owned());
+        }
         Ok(self.collection)
     }
 }
 
-/// A strip sink feeding the digester.
+/// A strip sink feeding the digester. After a data error it discards what
+/// follows, so the strip stage still frames the whole input and a framing
+/// error anywhere wins, however the input is read.
 struct Sink {
     digester: SeqColDigester,
     error: Option<String>,
@@ -411,9 +444,6 @@ impl Write for Sink {
             if let Err(e) = self.digester.feed(data) {
                 self.error = Some(e);
             }
-        }
-        if self.error.is_some() {
-            return Err(std::io::Error::other("SeqCol failed"));
         }
         Ok(data.len())
     }
@@ -433,11 +463,11 @@ impl Engine {
                 digester: SeqColDigester::new(),
                 error: None,
             };
-            let stripped = self.strip_reader(Container::Fasta, reader, &mut sink);
+            // Framing (and call) errors first, wherever they are; then data.
+            self.strip_reader(Container::Fasta, reader, &mut sink)?;
             if let Some(e) = sink.error.take() {
                 return Err(SeqColError::Data(e));
             }
-            stripped?;
             sink.digester.finish().map_err(SeqColError::Data)
         })
     }
@@ -480,6 +510,30 @@ mod tests {
         assert_eq!(collect(b">a\nAC\xff\n").unwrap_err(), NOT_UTF8);
         assert_eq!(collect(b">a\nAC\xc3").unwrap_err(), NOT_UTF8);
         assert_eq!(collect(b"\xed\xa0\x80\n>a\n").unwrap_err(), NOT_UTF8);
+    }
+
+    #[test]
+    fn lone_cr_is_reported() {
+        assert!(collect(b">a\r\nAC\r\n").unwrap().warnings.is_empty());
+        for data in [
+            &b">a\rAC\r"[..],
+            b"\r>a\nAC\n",
+            b">a\nAC\rGT\n",
+            b">a\nAC\r",
+        ] {
+            let c = collect(data).unwrap();
+            assert_eq!(c.warnings, [LONE_CR], "{data:?}");
+        }
+        // Split across chunks.
+        let mut d = SeqColDigester::new();
+        d.feed(b">a\nAC\r").unwrap();
+        d.feed(b"\nGT\r").unwrap();
+        d.feed(b"T\n").unwrap();
+        assert_eq!(d.finish().unwrap().warnings, [LONE_CR]);
+        let mut d = SeqColDigester::new();
+        d.feed(b">a\nAC\r").unwrap();
+        d.feed(b"\n").unwrap();
+        assert!(d.finish().unwrap().warnings.is_empty());
     }
 
     #[test]

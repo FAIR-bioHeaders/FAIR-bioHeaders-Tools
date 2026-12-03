@@ -52,6 +52,12 @@ The ruling requires any Rust implementation to pass its four parity vectors befo
 - **FR-005**: Memory does not grow with sequence length (records' names and digests only, and the longest whitespace run inside a line).
 - **FR-006**: A parity manifest generated from the reference chain, committed as data, with an exact entry count, every divergence pinned by class and count, and a tamper guard showing that the test notices changed digests, counts, arrays and errors.
 - **FR-007**: No new dependency, no C ABI or PyO3 change, MSRV 1.85.
+- **FR-008**: A line ending of CR alone after the header gives the `LONE_CR` warning; framing errors win over bytes that are not UTF-8 wherever they are (research R3).
+- **FR-009**: The divergent entries are pinned by manifest index as well as by class, and R7/R10 entries are checked against their own bytes (a byte order mark; a `;~` line after a record).
+
+## Regenerating the manifest
+
+The manifest pins the SHA-256 of every FASTA it reads from the specification corpora and from the toolkit's `tests/` and `examples/`. When one of them changes on purpose, `seqcol_parity` fails with "input bytes drift from the manifest" and says how to regenerate: rerun `parity/generate_seqcol_parity.py` (its docstring gives the reference environment, Python 3.12 with refget 0.14.0 and gtars 0.12.0, and how to fetch the NCBI files), then update `EXPECTED_ENTRIES`, `EXPECTED_EXACT`, `EXPECTED_DIVERGENCES` and `DIVERGENT_ENTRIES` in `tests/seqcol_parity.rs` after checking each change.
 
 ## Success Criteria *(mandatory)*
 

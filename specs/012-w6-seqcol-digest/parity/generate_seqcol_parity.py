@@ -11,6 +11,24 @@ those two (the script checks), for example:
     seqcol-ref/bin/python -I generate_seqcol_parity.py TOOLS_CHECKOUT \
         SPEC_34BBE21A SPEC_V060 NCBI_DIR OUTPUT_JSON
 
+Reproducing the committed manifest byte for byte: use Python 3.12 (the
+manifest's `reference.python`), as above. The gzip headers are fixed here,
+but the DEFLATE bytes of the gzip and BGZF inputs come from the Python
+build's zlib and can differ on another build; the reference's results do not
+depend on them, and the Rust lane reads the bytes the manifest holds.
+
+NCBI_DIR holds, for each ruling accession (see `RULING`), the file
+`<assembly>_genomic.fna.gz` and NCBI's checksum list saved as
+`<accession>.md5checksums.txt`, both from
+`https://ftp.ncbi.nlm.nih.gov/genomes/all/<GCA|GCF>/<nnn>/<nnn>/<nnn>/<assembly>/`
+(for example `.../GCF/001/277/935/GCF_001277935.1_ASM127793v1/`); the script
+refuses a file whose md5 is not NCBI's.
+
+When the specification corpora or the toolkit's FASTA files change, the
+Rust lane fails with "input bytes drift from the manifest": rerun this
+script and update the pinned counts and divergent entries in
+`crates/fair-bioheaders-tools/tests/seqcol_parity.rs`.
+
 Each entry is the reference's level-0 digest, its level-1 digests of
 `names`, `lengths` and `sequences`, and the record count, or the exception
 it raises. The named synthetic cases (`handmade`) also carry the three
@@ -174,7 +192,10 @@ def bgzf(data, block=4096):
 
 
 def plain_gzip(data):
-    return gzip.compress(data, mtime=0)
+    """gzip with a fixed header: mtime 0 and OS byte 3 (Unix), which
+    `gzip.compress` writes on Python 3.12 but not on every version."""
+    packed = gzip.compress(data, mtime=0)
+    return packed[:9] + b"\x03" + packed[10:]
 
 
 NAMES = [

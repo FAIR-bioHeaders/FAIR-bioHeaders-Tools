@@ -64,8 +64,10 @@ are released together from `core-vX.Y.Z` tags; see
   entries generated from the reference; 1,118 equal it and 67 are pinned
   divergences where the engine applies FHR framing (R7, R10, CR-terminated
   header lines, the header's bytes unread) or gzip rules (R1). The ruling's
-  four parity vectors reproduce from the NCBI files. No C ABI, PyO3 or
-  dependency change.
+  four parity vectors reproduce from the NCBI files. A line ending of CR
+  alone after the header adds a warning (`SeqCol::warnings`), because gtars
+  ends lines at LF only; a framing error wins over bytes that are not UTF-8
+  wherever it is. No C ABI, PyO3 or dependency change.
 
 ## 0.3.0
 
