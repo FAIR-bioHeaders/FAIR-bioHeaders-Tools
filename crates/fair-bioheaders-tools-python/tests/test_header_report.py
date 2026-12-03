@@ -18,10 +18,9 @@ import os
 import shutil
 from pathlib import Path
 
+import fair_bioheaders_tools as fht
 import pytest
 from conftest import ALLOWED_OMISSION, REPO, missing_corpus_allowed
-
-import fair_bioheaders_tools as fht
 
 CORPUS = REPO / "crates/fair-bioheaders-tools/tests/corpus"
 MANIFEST = json.loads((CORPUS / "gff3-header-report-parity.json").read_text())
