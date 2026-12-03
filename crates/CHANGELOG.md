@@ -7,6 +7,40 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **FHGM model checks, part 1: contracts, B1, K1 and K2 (W6 slice C,
+  Tools#214, inventory row 18; Rust API only).**
+  `Engine::fhgm_check_models(data, predecessors, FhgmOptions)` ports
+  Tools-Python `bioheaders.fhgm.check_models` up to the whole-record contract.
+  - The opt-in and the contract selection are explicit options, because the
+    engine reads no environment. `gate_value_enabled` and
+    `FhgmContract::from_selection` read the values of
+    `BIOHEADERS_EXPERIMENTAL_FHGM` and `BIOHEADERS_FHGM_CONTRACT` as the
+    reference does. A closed gate refuses with the reference's text.
+  - The pinned FHGM bytes (the native 0.1 record contract and the V7 record
+    and transport snapshots) and the toolkit's `modelContracts.FHGM` and
+    `drafts.FHGM` registry rows are bundled apart from `bundle.json`, so the
+    bundle id and header selection are unchanged.
+  - The report keeps the layers apart: released header, file checksum, model
+    with K1–K6 evidence, and the feature layer, which is never run. It has
+    the reference's text, label, disclosure and V7 replay warning.
+  - B1 covers the header read, the cited base schema and the checksum
+    boundary. K1 covers base selection and the transport overlay. K2 checks
+    the whole record, including `format: uri` by RFC 3986 `URI` as the
+    reference's `rfc3987` checks it.
+  - A carrier that passes K2 reports the model `not-run` under K3 until K3–K6
+    are ported, so this engine never reports a model `pass`.
+  - Parity: 1,613 calls generated from Tools-Python `3380f95`, covering the
+    pinned FHGM suite (`d9d131a`, sealed and 1.2 twins), the
+    `tests/fhgm_test.py` carriers and mutations, each under both contract
+    selections. 860 are exact. 723 the reference carries past K2 are equal on
+    every ported layer. 10 PyYAML messages are the engine reader's text. 20
+    divergences are pinned by name: ECMA `\s` (decision 9), a non-string
+    header key, and a predecessor the reference fails to read.
+  - `schema::json_path` now quotes a key that is not an identifier, as
+    `jsonschema`'s `json_path` does (`$['x-fhgm-models']`). No existing
+    parity entry reaches that case.
+  - No C ABI, PyO3 or dependency change.
+
 - **`genomeReference` D-08 check (W6 slice B, Tools#214, inventory row 16;
   Rust API only).** `Engine::genome_reference_result(reference, parents)`
   is Tools-Python's `cli.genome_reference_result` with each parent read as

@@ -268,7 +268,7 @@ fn utf8_error_message(bytes: &[u8], error: std::str::Utf8Error) -> String {
 }
 
 /// `header_text(line, prefix)`: the YAML text of one header line.
-fn header_text(line: &[u8], prefix: &[u8]) -> Result<String, String> {
+pub(crate) fn header_text(line: &[u8], prefix: &[u8]) -> Result<String, String> {
     let mut body = &line[prefix.len()..];
     while let Some((last, rest)) = body.split_last() {
         if *last == b'\n' || *last == b'\r' {
@@ -380,7 +380,7 @@ fn read_header(
 
 /// `SequenceScan.checksum()`: the recomputed checksum or the reference's
 /// `ValueError` text.
-fn scan_checksum(
+pub(crate) fn scan_checksum(
     engine: &Engine,
     scan: &crate::checksum::Scan,
     prefix: &[u8],
