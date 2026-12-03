@@ -31,6 +31,7 @@ Inputs:
 
 import argparse
 import base64
+import copy
 import gzip
 import hashlib
 import importlib.util
@@ -1171,6 +1172,111 @@ mutation(
 mutation("k6-history-repeated", V3, [V1, V2, V1])
 mutation("k6-history-repeated-successor", SKIP, [V2, V1, V2])
 mutation("k6-history-second-bad", V2, [V1, FRAMES["bad-yaml"]])
+
+# Review round (#278): reader and decision-9 differences reached through a
+# predecessor rather than the carrier.
+PC = "C" * 43 + "="
+ANNOTATES = [{"headerType": "FHR", "relationship": "annotates", "checksum": PC}]
+
+
+def annotates_pair(char):
+    """A predecessor whose header and record carry the accession, linked to
+    its carrier only by an FHR annotates checksum, and that carrier."""
+    weird = {"accession": f"SYN{char}X.1", "seqcol_id": "S" * 32}
+    prior = forced(
+        header(
+            [
+                record(
+                    modelVersion="1",
+                    reference={"genomeReference": dict(weird), "annotates": PC},
+                )
+            ],
+            schema=V050,
+            version="1.1",
+            genomeReference=dict(weird),
+            derivedFrom=copy.deepcopy(ANNOTATES),
+        )
+    )
+    metadata = header(
+        [
+            record(
+                modelVersion="2",
+                reference={"annotates": PC},
+                predecessor=pointer(prior),
+            )
+        ],
+        schema=V050,
+        version="1.1",
+        derivedFrom=copy.deepcopy(ANNOTATES),
+    )
+    del metadata["genomeReference"]
+    return forced(metadata), prior
+
+
+for name, char in [("nel", "\x85"), ("fs", "\x1c"), ("us", "\x1f"), ("bom", "\ufeff")]:
+    data, prior = annotates_pair(char)
+    mutation(f"k6-prior-accession-{name}-annotates", data, [prior])
+    weird = dict(GR, accession=f"GCF{char}1")
+    prior = forced(
+        header(
+            [record(modelVersion="1", reference={"genomeReference": dict(weird)})],
+            genomeReference=dict(weird),
+        )
+    )
+    mutation(
+        f"k6-prior-accession-{name}-normal-carrier",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+
+
+def prior_with_line(line):
+    return restamp(
+        V1.replace(
+            V1.splitlines(keepends=True)[checksum_at],
+            V1.splitlines(keepends=True)[checksum_at] + line,
+            1,
+        )
+    )
+
+
+for name, prior in [
+    ("nested-key", forced(header([record(modelVersion="1")], **{"x-y": {1: "a"}}))),
+    ("lone-surrogate", prior_with_line(b'#~x-y: "t\\ud800"\n')),
+    ("bom-value", prior_with_line("#~x-y: \ufeffa\n".encode())),
+]:
+    mutation(
+        f"k6-prior-reader-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+for name, first, second in [
+    ("1ad0", "a\u1ad0\u0323", "\u1ea1\u1ad0"),
+    ("105c9", "\U000105c9", "\U000105d2\u0307"),
+]:
+    prior = carrier(
+        header(
+            [
+                record(modelId=first, modelVersion="1"),
+                record(modelId=second, modelVersion="1"),
+            ]
+        )
+    )
+    mutation(
+        f"k6-prior-unicode-{name}",
+        carrier(
+            header(
+                [
+                    record(
+                        modelId=first,
+                        modelVersion="2",
+                        predecessor=pointer(prior, model=first),
+                    )
+                ]
+            )
+        ),
+        [prior],
+    )
 
 # --- the lane itself ---------------------------------------------------------
 

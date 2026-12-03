@@ -1566,7 +1566,8 @@ fn carrier_models(header: &Value) -> Vec<(String, Value)> {
 
 /// One supplied predecessor through K1–K5, in the reference's order: its
 /// checksum first (`SequenceScan.checksum`, which reads the header and
-/// raises what it meets), then the snapshot.
+/// raises what it meets; a PyYAML error the engine's reader cannot classify
+/// is the base `YAMLError`), then the snapshot.
 fn check_prior(
     engine: &Engine,
     entry: &Json,

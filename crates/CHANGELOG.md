@@ -10,8 +10,10 @@ are released together from `core-vX.Y.Z` tags; see
 - **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
   row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
   supplied predecessor snapshots, in the reference's order:
-  1. each snapshot's checksum, which raises what `SequenceScan.checksum`
-     raises;
+  1. each snapshot's checksum, raising as `SequenceScan.checksum` does.
+     The exception type and text match, except that a PyYAML error the
+     engine's reader words differently is raised as the base `YAMLError`
+     about half the time, not as its subclass;
   2. the snapshot itself through K1–K5. A snapshot that cannot establish
      history leaves the model `not-run`, with its evidence under
      `snapshots`;
@@ -20,16 +22,20 @@ are released together from `core-vX.Y.Z` tags; see
 
   The engine now reports a model `pass` when every rule ran and passed.
   `UNPORTED_REASON` is removed (the crate is unpublished).
-  - Parity: 1,701 calls generated from Tools-Python `3380f95`, all compared
+  - Parity: 1,727 calls generated from Tools-Python `3380f95`, all compared
     in full:
     - 1,617 are exact in every layer, pointer, history count and
       per-snapshot evidence, plus the report text where recorded;
     - 14 are PyYAML texts, now including predecessors' raised PyYAML errors;
-    - 70 divergences are pinned by name.
+    - 96 divergences are pinned by name, each with a strict check of the
+      engine's outcome. 26 of them are new, and are decision-9 and W0
+      reader differences reached through a predecessor.
   - A new test checks that every engine `pass` is a reference `pass` with
-    equal layers. The only exceptions are 6 pinned decision-9 entries: where
-    header and record agree on an accession that ECMA-262 reads as
-    non-space, the engine passes and the reference rejects at B1.
+    equal layers, apart from 12 named exceptions. In all 12, decision 9
+    accepts an accession with U+0085, U+001C or U+001F, carried by the
+    header and record of the carrier (6) or of a predecessor linked by an
+    FHR annotates checksum (6). The reference rejects that file at B1, so it
+    reports `reject` for a carrier and `not-run` for a predecessor.
   - No C ABI, PyO3 or dependency change.
 
 - **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
