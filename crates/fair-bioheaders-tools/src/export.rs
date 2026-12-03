@@ -464,7 +464,6 @@ impl Engine {
     }
 }
 
-
 /// Build a [`Contract`] for `family` from the compiled-in bundle, so callers
 /// (notably the PyO3/Python binding) do not have to assemble schema roots by
 /// hand. The `current` root is the profile's current release; `releases` holds
@@ -511,10 +510,7 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         }
     }
 
-    Contract {
-        current,
-        releases,
-    }
+    Contract { current, releases }
 }
 
 impl Engine {

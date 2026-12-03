@@ -63,9 +63,13 @@ fn to_py_err(e: EngineError) -> PyErr {
 
 fn to_py_err_export(e: fair_bioheaders_tools::ExportError) -> PyErr {
     match e {
-        fair_bioheaders_tools::ExportError::Table(me) => PyValueError::new_err(format!("microdata table: {me}")),
+        fair_bioheaders_tools::ExportError::Table(me) => {
+            PyValueError::new_err(format!("microdata table: {me}"))
+        }
         fair_bioheaders_tools::ExportError::Metadata(ce) => match ce {
-            fair_bioheaders_tools::combine::CombineError::Rejected(d) => PyValueError::new_err(format!("metadata contract: {} {}", d.code, d.message)),
+            fair_bioheaders_tools::combine::CombineError::Rejected(d) => {
+                PyValueError::new_err(format!("metadata contract: {} {}", d.code, d.message))
+            }
             fair_bioheaders_tools::combine::CombineError::Engine(ee) => to_py_err(ee),
         },
     }
@@ -706,7 +710,10 @@ fn export_provenance_to_py<'py>(
     Ok(out)
 }
 
-fn loss_to_py<'py>(py: Python<'py>, l: &fair_bioheaders_tools::export::Loss) -> PyResult<Bound<'py, PyDict>> {
+fn loss_to_py<'py>(
+    py: Python<'py>,
+    l: &fair_bioheaders_tools::export::Loss,
+) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("path", &l.path)?;
     out.set_item("kind", l.kind)?;
@@ -728,7 +735,9 @@ fn record_to_py<'py>(
     // The record value is carried by the document bytes; expose its
     // top-level keys for quick inspection.
     let keys: Vec<&str> = match &r.value {
-        fair_bioheaders_tools::Value::Object(items) => items.iter().map(|(k, _)| k.as_str()).collect(),
+        fair_bioheaders_tools::Value::Object(items) => {
+            items.iter().map(|(k, _)| k.as_str()).collect()
+        }
         _ => Vec::new(),
     };
     out.set_item("value_keys", keys)?;
@@ -1209,13 +1218,23 @@ impl NativeEngine {
     ) -> PyResult<Bound<'py, PyDict>> {
         let fam = export_family(family)?;
         let fmt = export_format(format)?;
-        let result = py.detach(|| self.engine.microdata_export_family(text, fam, fmt, &fair_bioheaders_tools::microdata::Limits::default()));
+        let result = py.detach(|| {
+            self.engine.microdata_export_family(
+                text,
+                fam,
+                fmt,
+                &fair_bioheaders_tools::microdata::Limits::default(),
+            )
+        });
         match result {
             Ok(e) => {
                 let out = PyDict::new(py);
                 out.set_item("status", "exported")?;
                 out.set_item("document", PyBytes::new(py, &e.document))?;
-                out.set_item("document_text", String::from_utf8_lossy(&e.document).to_string())?;
+                out.set_item(
+                    "document_text",
+                    String::from_utf8_lossy(&e.document).to_string(),
+                )?;
                 out.set_item("record", record_to_py(py, &e.record)?)?;
                 let wlist = PyList::empty(py);
                 for w in &e.warnings {
@@ -1252,7 +1271,13 @@ impl NativeEngine {
         let slice = seq.slice();
         let seq_bytes = slice.to_vec();
         let result = py.detach(|| {
-            self.engine.microdata_embed_family(text, fam, &seq_bytes, cont, &fair_bioheaders_tools::microdata::Limits::default())
+            self.engine.microdata_embed_family(
+                text,
+                fam,
+                &seq_bytes,
+                cont,
+                &fair_bioheaders_tools::microdata::Limits::default(),
+            )
         });
         match result {
             Ok(e) => {

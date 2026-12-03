@@ -1179,7 +1179,11 @@ class Engine:
         ``losses`` and ``provenance``.
         """
         if not isinstance(text, str):
-            text = text.decode("utf-8") if isinstance(text, (bytes, bytearray)) else str(text)
+            text = (
+                text.decode("utf-8")
+                if isinstance(text, (bytes, bytearray))
+                else str(text)
+            )
         return self._native.microdata_export(text, family, format)
 
     def microdata_embed(
@@ -1193,7 +1197,11 @@ class Engine:
         ``sequence_sha256``.
         """
         if not isinstance(text, str):
-            text = text.decode("utf-8") if isinstance(text, (bytes, bytearray)) else str(text)
+            text = (
+                text.decode("utf-8")
+                if isinstance(text, (bytes, bytearray))
+                else str(text)
+            )
         return self._native.microdata_embed(text, family, sequence, container)
 
     def _run(self, operation: str, source, container: str) -> Report:
