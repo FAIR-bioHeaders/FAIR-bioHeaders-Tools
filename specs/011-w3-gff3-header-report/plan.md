@@ -4,7 +4,7 @@
 
 ## Summary
 
-PR a ports Tools-Python `bioheaders.gff3.header_report` to the engine as `Engine::gff3_header_report`, engine-only. Field-level parity is checked against a reference-generated manifest of 2371 entries. Exports (PR b, ABI 0.4), Tools-Python routing (PR c) and a gff3-validator issue (d) are proposed on #214 and wait for agreement.
+PR a ports Tools-Python `bioheaders.gff3.header_report` to the engine as `Engine::gff3_header_report`, engine-only. Field-level parity is checked against a reference-generated manifest of 2385 entries. Exports (PR b, ABI 0.4), Tools-Python routing (PR c) and a gff3-validator issue (d) are proposed on #214 and wait for agreement.
 
 ## Technical Context
 

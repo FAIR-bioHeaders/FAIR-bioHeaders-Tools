@@ -9,7 +9,7 @@
 ## R2. Python `jsonschema` order and messages
 
 **Decision**: The Rust validator (`jsonschema` 0.63, the engine's, with ECMA patterns and asserted formats) decides which errors exist. `Schemas::python_errors` then puts them in the reference's order. That order is a stable sort by `absolute_path` over `iter_errors`, which walks the schema depth-first in key order. To reproduce it, a parallel depth-first walk of the schema over the instance numbers each (instance location, keyword location) pair the first time it is reached. Keyword locations are absolute, as the Rust validator reports them: `$ref` continues at its target, and `then`/`else` are numbered at `if`, where Python's `if` yields their errors. `propertyNames` errors are unwrapped to the inner error at the object's path, as Python yields them. Messages are `validation_message`: the R15 extension texts, the genome-link texts, the FHR `const` text, the "quote the value" hint, and otherwise `jsonschema` 4.26's per-keyword wording. Instances are shown with Python `repr` of the reader's values (`int`, `float` via `py_float_repr`, `True`, `None`). `_is_link_error` classifies.
-**Result**: All 544 schema failures in the manifest are exact, including the multi-error ones (seven errors across paths, nested `derivedFrom` errors, required lists, `if`/`then` `const`).
+**Result**: All 557 schema failures in the manifest are exact, including the multi-error ones (seven errors across paths, nested `derivedFrom` errors, required lists, `if`/`then` `const`).
 **Alternatives**: A second validator written for Python order. It would duplicate validity decisions the engine already makes.
 
 ## R3. YAML messages
@@ -23,7 +23,7 @@
 
 ## R5. Genome reading (`_parent`)
 
-**Decision**: The genome is framed by `scan_sequence` with the container from its name (`container_for_name`). The rest follows `_parent` exactly: a missing header, an unreadable header (`ValueError` kinds) and checksum-line failures become the "reason"; framing or gzip failures and PyYAML errors raise, as they do in the reference. The header type comes from `selection.parse` or the legacy `/fhr.json` rule. `genome_reference_result` for one parent compares the recorded `seqcol_id` (a string) and the accession (`(accessionID or {}).get("name")`, with Python truthiness and `AttributeError` for a truthy non-object) using Python `==`.
+**Decision**: The genome is framed by `scan_sequence` with the container from its name (`container_for_name`). The rest follows `_parent` exactly: a missing header, an unreadable header (`ValueError` kinds) and checksum-line failures become the "reason"; framing or gzip failures and PyYAML errors raise, as they do in the reference. The header type comes from `selection.parse` or the legacy `/fhr.json` rule. `genome_reference_result` for one parent compares the recorded `seqcol_id` (a string) and the accession (`(accessionID or {}).get("name")`, with Python truthiness and `AttributeError` for a truthy non-object) using Python `==` on the decoded values: YAML integers are `int`, YAML decimals are binary64 `float` (so `9007199254740993.0` is `9007199254740992.0`), `int` with `int` is exact, `float` with `float` is binary64, and `int` with `float` is exact as CPython compares them (after the Codex re-review of #264). The engine's exact-number value model is unchanged; only this comparison and Python `repr` (which keeps `-0.0`) follow the decoded types. `nan` and `inf` cannot reach it: R13 refuses them earlier.
 
 ## R6. Limits and divergences
 

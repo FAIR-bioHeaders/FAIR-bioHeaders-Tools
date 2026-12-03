@@ -573,7 +573,7 @@ pub(crate) fn py_value_repr(value: &Value) -> String {
                 .to_bigint()
                 .map(|b| b.to_string())
                 .unwrap_or_else(|| n.lexeme().to_owned()),
-            _ => crate::serialize::py_float_repr(n.as_f64().0),
+            _ => crate::serialize::py_float_repr(py_float(n)),
         },
         Value::String(s) => crate::yaml::py_repr(s),
         Value::Array(items) => format!(
@@ -592,6 +592,17 @@ pub(crate) fn py_value_repr(value: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// The binary64 `float` PyYAML decodes a YAML decimal to, keeping the sign
+/// of a negative zero (`-0.0`), which the exact value model drops.
+pub(crate) fn py_float(n: &crate::value::Number) -> f64 {
+    let f = n.as_f64().0;
+    if f == 0.0 && n.lexeme().trim_start().starts_with('-') {
+        -0.0
+    } else {
+        f
     }
 }
 

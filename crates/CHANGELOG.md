@@ -15,7 +15,7 @@ are released together from `core-vX.Y.Z` tags; see
   Python `jsonschema` order and wording, then R4), the genome link, the
   directive warnings, and the HDR-009 genome match, including the one-genome
   `genomeReference` (D-08) comparison. Every field matches the reference
-  over a 2371-entry manifest generated from Tools-Python `3380f95`, the two
+  over a 2385-entry manifest generated from Tools-Python `3380f95`, the two
   pinned corpora and gff3-validator `dbd98ea`
   (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
   is the engine reader's, and the report lists such checks in `inexact`.
@@ -33,6 +33,10 @@ are released together from `core-vX.Y.Z` tags; see
   conformance vector changes. Still pinned as divergences: U+FEFF inside a
   value, lone-surrogate escapes, and unindented flow continuation lines,
   which PyYAML reads and the reader refuses.
+- The header report's HDR-009 accession comparison follows Python's decoded
+  numbers: YAML decimals compare as binary64 floats, and integers with
+  floats compare exactly, as CPython does. So `9007199254740993.0` does not
+  match `9007199254740993`. Python `repr` keeps `-0.0`.
 - FHGFF3 directive warnings compare a non-string
   `genomeReference.accession`/`assemblyName` as the reference does: never
   equal, shown as Python's `str()`.

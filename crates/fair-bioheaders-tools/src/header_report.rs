@@ -395,22 +395,49 @@ fn py_str(value: Option<&Value>) -> String {
     }
 }
 
-/// Python `==` between metadata values (`1 == 1.0`, `True == 1`).
-fn py_eq(a: &Value, b: &Value) -> bool {
-    fn numeric(v: &Value) -> Option<f64> {
-        match v {
-            Value::Bool(b) => Some(f64::from(u8::from(*b))),
-            Value::Number(n) => Some(n.as_f64().0),
-            _ => None,
+/// A metadata number as Python holds it after decoding: an `int` (YAML
+/// integers, and booleans as 0/1) or a binary64 `float` (YAML decimals,
+/// rounded as PyYAML's `float()` rounds them). The engine's value model
+/// keeps exact decimals; equality here must follow the decoded types.
+enum PyNumber {
+    Int(num_bigint::BigInt),
+    Float(f64),
+}
+
+fn py_number(value: &Value) -> Option<PyNumber> {
+    match value {
+        Value::Bool(b) => Some(PyNumber::Int(num_bigint::BigInt::from(u8::from(*b)))),
+        Value::Number(n) if n.kind() == crate::value::NumberKind::Int => {
+            n.to_bigint().map(PyNumber::Int)
+        }
+        Value::Number(n) => Some(PyNumber::Float(crate::schema::py_float(n))),
+        _ => None,
+    }
+}
+
+/// Python's numeric `==`: `int` with `int` exactly, `float` with `float`
+/// as binary64 (`nan` unequal, `-0.0 == 0.0`), and `int` with `float`
+/// exactly (the float must be integral and equal the integer's value, with
+/// no rounding of the integer).
+fn py_number_eq(a: &PyNumber, b: &PyNumber) -> bool {
+    match (a, b) {
+        (PyNumber::Int(x), PyNumber::Int(y)) => x == y,
+        (PyNumber::Float(x), PyNumber::Float(y)) => x == y,
+        (PyNumber::Int(i), PyNumber::Float(f)) | (PyNumber::Float(f), PyNumber::Int(i)) => {
+            f.is_finite()
+                && f.fract() == 0.0
+                && num_traits::FromPrimitive::from_f64(*f)
+                    .is_some_and(|g: num_bigint::BigInt| &g == i)
         }
     }
+}
+
+/// Python `==` between metadata values (`1 == 1.0`, `True == 1`), with
+/// numbers compared as Python compares the decoded `int`/`float` values.
+fn py_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::String(x), Value::String(y)) => x == y,
-        (Value::Number(x), Value::Number(y)) => match (x.to_bigint(), y.to_bigint()) {
-            (Some(p), Some(q)) if x.is_integral() && y.is_integral() => p == q,
-            _ => x.as_f64().0 == y.as_f64().0,
-        },
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
         }
@@ -422,8 +449,8 @@ fn py_eq(a: &Value, b: &Value) -> bool {
                         .is_some_and(|(_, w)| py_eq(v, w))
                 })
         }
-        _ => match (numeric(a), numeric(b)) {
-            (Some(x), Some(y)) => x == y,
+        _ => match (py_number(a), py_number(b)) {
+            (Some(x), Some(y)) => py_number_eq(&x, &y),
             _ => false,
         },
     }
@@ -865,6 +892,43 @@ mod tests {
         assert_eq!(container_for_name("a.fa/."), Some(Container::Fasta));
         assert_eq!(container_for_name("a/./b.gff3//"), Some(Container::Gff3));
         assert_eq!(container_for_name(".."), None);
+    }
+
+    #[test]
+    fn numbers_compare_as_python_decodes_them() {
+        let v = |t: &str| {
+            crate::yaml::load(
+                &format!("a: {t}"),
+                crate::yaml::YamlLimits {
+                    nodes: 10,
+                    depth: 8,
+                    scalar_bytes: 1000,
+                },
+            )
+            .unwrap()
+            .value
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .clone()
+        };
+        let eq = |x: &str, y: &str| py_eq(&v(x), &v(y));
+        // 9007199254740993.0 decodes to 9007199254740992.0.
+        assert!(!eq("9007199254740993", "9007199254740993.0"));
+        assert!(eq("9007199254740992", "9007199254740993.0"));
+        assert!(eq("9007199254740993.0", "9007199254740992.0"));
+        assert!(eq("10000000000000000", "1.0e+16"));
+        assert!(!eq("10000000000000001", "1.0e+16"));
+        assert!(eq("0", "-0.0"));
+        assert!(eq("1", "1.0"));
+        assert!(eq("true", "1"));
+        assert!(eq("true", "1.0"));
+        assert!(!eq("true", "2"));
+        assert!(eq("9223372036854775808", "9.223372036854775808e+18"));
+        assert!(!eq("9223372036854775809", "9.223372036854775809e+18"));
+        assert!(!eq("1", "'1'"));
+        assert_eq!(crate::schema::py_value_repr(&v("-0.0")), "-0.0");
+        assert_eq!(crate::schema::py_value_repr(&v("0.0")), "0.0");
     }
 
     #[test]
