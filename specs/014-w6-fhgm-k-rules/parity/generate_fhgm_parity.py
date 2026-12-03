@@ -1041,6 +1041,51 @@ mutation(
     ),
 )
 
+# Review round 1 (#270): white space the ECMA and Python `\\s` sets disagree
+# on, in the base schema's accession pattern (B1) and the record's (K2).
+for name, char in [("nel", "\x85"), ("fs", "\x1c"), ("us", "\x1f"), ("bom", "\ufeff")]:
+    weird = dict(GR, accession=f"GCF{char}1")
+    mutation(
+        f"b1-accession-{name}-header", forced(header([record()], genomeReference=weird))
+    )
+    mutation(
+        f"b1-accession-{name}-both",
+        forced(
+            header(
+                [record(reference={"genomeReference": dict(weird)})],
+                genomeReference=dict(weird),
+            )
+        ),
+    )
+    mutation(
+        f"k2-accession-{name}-record",
+        with_records([record(reference={"genomeReference": weird})]),
+    )
+
+# Non-string keys below the top level, which PyYAML reads.
+NESTED = {
+    "extension": header([record()], **{"x-y": {1: "a"}}),
+    "extension-deep": header([record()], **{"x-y": {"a": [{2: "b"}]}}),
+    "record": header([{**record(), 3: "a"}]),
+    "record-genome": header([record(reference={"genomeReference": {**GR, 4: "a"}})]),
+    "taxon": header([record()], taxon={"name": "Tribolium castaneum", 5: "a"}),
+}
+for name, metadata in NESTED.items():
+    mutation(f"frame-nested-key-{name}", forced(metadata))
+
+# U+FEFF inside header values (#214 comment 7358197481).
+for name, line in [
+    ("plain", "#~x-y: \ufeffa\n"),
+    ("plain-alone", "#~x-y: \ufeff\n"),
+    ("single-quoted", "#~x-y: '\ufeffa'\n"),
+    ("double-quoted", '#~x-y: "\ufeffa"\n'),
+    ("escaped", '#~x-y: "\\ufeffa"\n'),
+]:
+    mutation(
+        f"frame-bom-value-{name}",
+        restamp(VALID.replace(lines[checksum_at], lines[checksum_at] + line.encode())),
+    )
+
 # --- the lane itself ---------------------------------------------------------
 
 for enabled in (None, "0", "", "1", "true", "YES", " on ", "enabled", "2"):

@@ -28,14 +28,14 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1613;
+const EXPECTED_ENTRIES: usize = 1657;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries the reference carries past K2 (or into a supplied predecessor),
 /// which report `not-run` under K3 here until K3–K6 are ported.
-const EXPECTED_UNPORTED: usize = 723;
+const EXPECTED_UNPORTED: usize = 729;
 /// B1 refusals whose PyYAML message is the engine reader's own text, by
 /// mutation (each under both selections).
 const EXPECTED_INEXACT_YAML: &[&str] = &[
@@ -50,14 +50,30 @@ const EXPECTED_INEXACT_YAML: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Divergence {
     /// Decision 9 (specification#296): `pattern` is ECMA-262, whose `\s`
-    /// has U+FEFF and not U+001C–U+001F; Python's has the reverse. The
+    /// has U+FEFF and not U+001C–U+001F or U+0085; Python's has the reverse. The
     /// record is rejected under K2 either way, by `^\S` in one and by the
     /// `not` pattern in the other, so only the K2 message differs.
     EcmaWhitespace,
-    /// A header with a non-string key: PyYAML reads it and the reference
+    /// A header with a non-string top-level key: PyYAML reads it and the reference
     /// then fails outside its report (`TypeError` in a pattern match); the
     /// engine's reader refuses it, as every released command does, under B1.
     NonStringKey,
+    /// Decision 9 again, in an accession's `^\\S+$` (the base schema's
+    /// `genomeReference`, checked at B1, and the record's, at K2), where it
+    /// changes the verdict: U+0085 and U+001C–U+001F are white space to
+    /// Python and not to ECMA-262, so the reference rejects and the engine
+    /// passes that rule; U+FEFF is the reverse.
+    EcmaWhitespaceAccession,
+    /// A non-string key below the top level: PyYAML reads it, and the
+    /// reference judges the value (an `x-` value passes; inside a record it is
+    /// a K2 `additionalProperties` reject). The engine's reader (W0) refuses a
+    /// non-string key at any depth, under B1. Raised on #214 for a decision.
+    NestedNonStringKey,
+    /// A plain scalar with U+FEFF in a header value: PyYAML reads it; the
+    /// engine's reader refuses it (B1), per the U+FEFF ruling on #214
+    /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
+    /// stripped). Quoted forms match the reference.
+    ByteOrderMarkValue,
     /// The reference raises while reading a supplied predecessor (K6, slice C
     /// part 3); the engine does not read predecessors yet and reports the
     /// carrier's ported layers with K3–K6 unported.
@@ -66,6 +82,158 @@ enum Divergence {
 
 /// Entries where the engine differs, by id.
 const DIVERGENCES: &[(&str, Divergence)] = &[
+    (
+        "mutation/b1-accession-nel-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-nel-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-nel-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-nel-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-fs-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-fs-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-fs-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-us-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-us-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-us-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-header@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-header@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-both@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/b1-accession-bom-both@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-bom-record@0.1",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/k2-accession-bom-record@draft",
+        Divergence::EcmaWhitespaceAccession,
+    ),
+    (
+        "mutation/frame-nested-key-extension@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension-deep@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-extension-deep@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record-genome@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-record-genome@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-taxon@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-nested-key-taxon@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/frame-bom-value-plain@0.1",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain@draft",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain-alone@0.1",
+        Divergence::ByteOrderMarkValue,
+    ),
+    (
+        "mutation/frame-bom-value-plain-alone@draft",
+        Divergence::ByteOrderMarkValue,
+    ),
     ("mutation/frame-int-key@0.1", Divergence::NonStringKey),
     ("mutation/frame-int-key@draft", Divergence::NonStringKey),
     (
@@ -316,6 +484,46 @@ fn check_divergence(
             } else {
                 Err(format!(
                     "{id}: not the pinned non-string-key divergence: {got}"
+                ))
+            }
+        }
+        Divergence::EcmaWhitespaceAccession => {
+            let expected = expand(manifest, entry);
+            let by_accession = |r: &Json| {
+                r.as_str().is_some_and(|r| {
+                    r.contains("genomeReference.accession: ")
+                        && r.contains("does not match '^\\\\S+$'")
+                })
+            };
+            if by_accession(&expected["reason"]) != by_accession(&got["reason"]) {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned accession divergence: {got}"))
+            }
+        }
+        Divergence::NestedNonStringKey => {
+            let reason = "the FHGFF3 header cannot be read: Metadata object keys must be strings";
+            if entry.get("raises").is_none()
+                && got["model"] == "reject"
+                && got["rule"] == "B1"
+                && got["reason"] == reason
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned nested-key divergence: {got}"))
+            }
+        }
+        Divergence::ByteOrderMarkValue => {
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if entry["layers"]["model"] == "pass"
+                && got["rule"] == "B1"
+                && reason.starts_with("the FHGFF3 header cannot be read: ")
+                && reason.contains("byte order mark")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned byte-order-mark divergence: {got}"
                 ))
             }
         }
@@ -572,7 +780,18 @@ fn fhgm_guard_fails_on_tampered_expectations() {
     let engine = Engine::new().unwrap();
     let entries = manifest["entries"].as_array().unwrap();
     let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    // The same manifest with one selection's label changed.
+    let relabelled = |selection: &str| {
+        let mut other = manifest.clone();
+        other["selections"][selection]["label"] = "FHGM tampered".into();
+        other
+    };
+    let relabelled = [
+        ("native", relabelled("native")),
+        ("draft", relabelled("draft")),
+    ];
     let mut checked = 0;
+    let mut unported = 0;
     for original in entries
         .iter()
         .filter(|e| !divergences.contains_key(e["id"].as_str().unwrap()))
@@ -599,6 +818,28 @@ fn fhgm_guard_fails_on_tampered_expectations() {
             tampered["layers"][key] = value;
             assert!(check(&engine, &manifest, &tampered).is_err(), "{key}");
         }
+        // Rule evidence, label and warnings are compared for every entry,
+        // including those whose K3-K6 are not yet ported.
+        for rule in ["K1", "K2"] {
+            let mut tampered = original.clone();
+            tampered["layers"]["rules"][rule] = json!({"status": "reject", "reason": "tampered"});
+            assert!(check(&engine, &manifest, &tampered).is_err(), "{rule}");
+        }
+        let selection = original["selection"].as_str().unwrap();
+        let (_, other) = relabelled.iter().find(|(s, _)| *s == selection).unwrap();
+        assert!(check(&engine, other, original).is_err(), "label");
+        let mut tampered = original.clone();
+        match original.get("warnings") {
+            Some(_) => tampered.as_object_mut().unwrap().remove("warnings"),
+            None => tampered
+                .as_object_mut()
+                .unwrap()
+                .insert("warnings".into(), json!([{"message": "tampered"}])),
+        };
+        assert!(check(&engine, &manifest, &tampered).is_err(), "warnings");
+        if outcome == Outcome::Unported {
+            unported += 1;
+        }
         if outcome == Outcome::Exact {
             let mut tampered = original.clone();
             let reason = original["layers"]["reason"].as_str().unwrap_or_default();
@@ -611,4 +852,8 @@ fn fhgm_guard_fails_on_tampered_expectations() {
         checked += 1;
     }
     assert!(checked >= 1000, "mutation sample too small: {checked}");
+    assert_eq!(
+        unported, EXPECTED_UNPORTED,
+        "every unported entry is tampered"
+    );
 }

@@ -77,12 +77,19 @@ fn native_row_is_the_published_contract() {
 
 /// The rows are the in-repository toolkit's (`bioheaders/schemas/bundled.json`)
 /// and the bytes are its `bioheaders/schemas` files, when the repository is
-/// present (it is in CI; a packaged crate has only its own copy).
+/// present (a packaged crate has only its own copy). Under CI it must be.
 #[test]
 fn rows_and_bytes_are_the_toolkit_bundle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let bundled = root.join("bioheaders/schemas/bundled.json");
     let Ok(text) = std::fs::read_to_string(&bundled) else {
+        // Outside the repository (a packaged crate) there is nothing to
+        // compare; in CI the repository is always there.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "{} is missing under CI",
+            bundled.display()
+        );
         return;
     };
     let toolkit: Json = serde_json::from_str(&text).unwrap();

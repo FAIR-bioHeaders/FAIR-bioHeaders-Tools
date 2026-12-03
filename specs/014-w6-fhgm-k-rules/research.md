@@ -34,22 +34,30 @@ A refusal still reports the base the citation selects and the declared record co
 | --- | --- | --- |
 | `suite` | 368 | The 92 vectors of the pinned suite, sealed and as the runner's digest-checked 1.2 twin, with their context predecessors, under both selections. |
 | `toolkit` | 136 | The `tests/fhgm_test.py` carriers, built with its helpers. |
-| `mutation` | 1,074 | Citations by version, model arrays, base failures, every record field, 64 URIs in 3 positions, identity, inventory, references, history, framing, YAML and checksum. |
+| `mutation` | 1,118 | Citations by version, model arrays, base failures, every record field, 64 URIs in 3 positions, identity, inventory, references, history, framing, YAML and checksum. |
 | `lane` | 35 | Gate values by selection, and the selection values. |
 
 What is constant for a selection is stored once under `selections`: the contract row, disclosure, label, feature reason and replay warning. For entries outside `toolkit` and `lane`, report text is omitted after the generator asserts that it is `render(layers)`, a copy of `FHGMReport.lines`.
 
 Outcomes:
 
-- 407 `pass`;
-- B1 126, K1 106, K2 620, K3 38, K4 86, K5 46 and K6 76 rejects;
+- 423 `pass`;
+- B1 140, K1 106, K2 630, K3 38, K4 86, K5 50 and K6 76 rejects;
 - not-run: K4 60, K3 6, K1 2, B1 2, and 4 with no rule;
 - 34 raised: 20 `FHGMLaneError`, 10 `ValueError`, 2 `UnicodeDecodeError` and 2 `TypeError`.
 
-## R4. Divergences (pinned by name)
+## R4. Divergences (pinned by name and shape)
 
-- **ECMA `\s`** (16 entries, decision 9). For a field starting with U+001C or U+FEFF, `^\S` and the `not` pattern swap roles. Both reject under K2, and only the message differs.
-- **A non-string header key** (2 entries). PyYAML reads `1: a`, and the reference then raises `TypeError` in its pattern matching, outside the report. The engine's reader refuses it as every released command does, giving B1 "cannot be read".
+- **ECMA `\s` in K2 text fields** (16 entries, decision 9). For a field starting with U+001C or U+FEFF, `^\S` and the `not` pattern swap roles. Both reject under K2, and only the message differs.
+- **ECMA `\s` in an accession** (24 entries, decision 9; review round 1). `^\S+$` decides the verdict:
+  - At B1 through the base schema's `genomeReference.accession` (and the header layer), and at K2 in the record's.
+  - U+0085 and U+001C–U+001F: the reference rejects and the engine passes that rule.
+  - U+FEFF: the reverse.
+- **Non-string keys** (12 entries).
+  - **At the top level (2).** PyYAML reads `1: a`, and the reference raises `TypeError` in its pattern matching, outside the report. The engine's reader refuses it as every released command does, giving B1 "cannot be read".
+  - **Below it (10; review round 1).** The reference reads the key as data: an `x-` value passes, a record or `genomeReference` gives a K2 `additionalProperties` reject, and a base object gives B1. The engine's reader refuses it at any depth.
+  - This is W0 reader behaviour, raised on #214 as a decision.
+- **A plain-scalar U+FEFF in a header value** (4 entries; review round 1). PyYAML reads it. The engine refuses it under the U+FEFF ruling (#214 comment 7358197481). Quoted and escaped forms match the reference.
 - **A predecessor the reference cannot read** (2 entries, part 3). The reference raises `ValueError` from the predecessor's checksum. The engine does not read predecessors yet.
 
 ## R5. Not done here

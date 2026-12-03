@@ -523,12 +523,10 @@ pub(crate) fn json_path(path: &[PySeg]) -> String {
     let mut out = String::from("$");
     for seg in path {
         match seg {
-            // `_JSON_PATH_COMPATIBLE_PROPERTY_PATTERN`, `^[a-zA-Z][a-zA-Z0-9_]*$`;
-            // any other key is quoted, with `\\` and `'` escaped.
-            PySeg::Key(k)
-                if k.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-            {
+            // `_JSON_PATH_COMPATIBLE_PROPERTY_PATTERN`, `^[a-zA-Z][a-zA-Z0-9_]*$`
+            // by `re.match`, whose `$` also matches before one final line
+            // feed; any other key is quoted, with `\\` and `'` escaped.
+            PySeg::Key(k) if json_path_identifier(k) => {
                 out.push('.');
                 out.push_str(k);
             }
@@ -545,6 +543,13 @@ pub(crate) fn json_path(path: &[PySeg]) -> String {
         }
     }
     out
+}
+
+/// Whether `jsonschema`'s `json_path` writes `key` unquoted.
+fn json_path_identifier(key: &str) -> bool {
+    let key = key.strip_suffix('\n').unwrap_or(key);
+    key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Python's sort of `absolute_path` lists.
@@ -1375,6 +1380,21 @@ mod tests {
         assert!(!is_full_date("2023-02-29"));
         assert!(!is_full_date("2023-13-01"));
         assert!(!is_full_date("2023-1-01"));
+    }
+
+    #[test]
+    fn json_path_quotes_as_jsonschema_does() {
+        let key = |k: &str| PySeg::Key(k.to_owned());
+        assert_eq!(
+            json_path(&[key("a"), PySeg::Index(0), key("b_1")]),
+            "$.a[0].b_1"
+        );
+        assert_eq!(json_path(&[key("x-fhgm-models")]), "$['x-fhgm-models']");
+        assert_eq!(json_path(&[key("it's\\")]), "$['it\\'s\\\\']");
+        // `re.match`'s `$` admits one final line feed.
+        assert_eq!(json_path(&[key("a\n")]), "$.a\n");
+        assert_eq!(json_path(&[key("a\n\n")]), "$['a\n\n']");
+        assert_eq!(json_path(&[key("\n")]), "$['\n']");
     }
 
     #[test]
