@@ -27,11 +27,12 @@ Answered from the tasking, the reference and the W6 status note, without asking 
 
 ### Session 2026-12-03 (part 2: K3–K5)
 
-- Q: Where does NFC come from? → A: From `unicode-normalization` pinned to `=0.1.23`, with `tinyvec`. Adam approved it as a routine dependency, and it passes cargo deny at MSRV 1.85.
-  - **Why 0.1.23:** it carries Unicode 15.1.0, the version of the reference's Python 3.13 `unicodedata`. Over every code point, its NFC, NFD and canonical combining classes equal Python's.
-  - **Why not newer (review of #275):** 0.1.26 carries Unicode 18.0. Composition differs for 20 code points and combining class for 80 more, so K3 verdicts would differ.
-  - **The tie:** the crate version is tied to the reference's `unicodedata` version. The manifest records `unicodedata` 15.1.0, and the generator asserts it. A reference on a newer Python means moving both together.
-  - **Test:** `k3_combining_class_reordering_matches_the_reference` checks a canonical-reordering collision, a pair kept apart by a class that is 0 in 15.1, and three post-15.1 composition pairs against the reference.
+- Q: Where does NFC come from? → A: From `unicode-normalization`, with `tinyvec`, as a normal caret requirement (0.1.26, Unicode 18.0). Adam approved it as a routine dependency, and it passes cargo deny at MSRV 1.85.
+- Q: Should NFC match the reference's Unicode version? → A: No. **K3 follows current Unicode data**, by Adam's decision on #275.
+  - **Why:** K3 only flags ambiguous hand-written model IDs, and nothing generated depends on NFC. The Python reference's version is its interpreter's (Unicode 13–16 across Python 3.10–3.14). Rust is becoming the reference, and there are essentially no users to keep compatible.
+  - **The consequence:** the engine differs from a reference on older `unicodedata` for code points whose NFD mapping or canonical combining class changed. Against 15.1, which this manifest records as `reference.unicodedata`, that is 20 NFD and 80 combining-class code points. K3 can therefore reject a pair the reference keeps apart.
+  - **The pins:** the manifest pins three decomposition pairs and three combining-class reorderings (U+1AD0, U+0897, U+10ECB) as `NewerUnicode`. Each pin names both spellings and requires exactly the K3 rejection.
+  - **The test:** `k3_combining_class_reordering` checks that reordering agrees where both versions know the marks.
 - Q: A lone surrogate in `featureId`? → A: PyYAML decodes `"t\ud800"`, and the reference rejects under K4 ("not encodable as UTF-8"). The W0 reader refuses the escape while reading the header (B1), so this is pinned by name with the other W0 reader items on #214.
 - Q: How is K4's inventory read? → A: As the reference's `RowIndex`:
   - **Lines:** physical lines over the whole carrier (`[^\r\n]+`), ending at `##FASTA`.
@@ -74,5 +75,5 @@ A caller that has opted in to FHGM gets the reference's layered report for a car
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,671 entries, with 1,090 exact, 511 unported, 10 inexact and 60 divergences.
+- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,675 entries, with 1,090 exact, 503 unported, 10 inexact and 72 divergences.
 - **SC-002**: CI green. Independent review by a different model before Adam merges (Claude Sonnet 5.5: approve with fixes; all six findings fixed).

@@ -18,18 +18,23 @@ are released together from `core-vX.Y.Z` tags; see
 
   A carrier that passes K5 reports the model `not-run` under K6 until part 3,
   so the engine still never reports a model `pass`.
-  - Parity is now 1,671 calls. 1,090 are exact, up from 860. 511 that the
+  - Parity is now 1,675 calls. 1,090 are exact, up from 860. 503 that the
     reference carries to K6 or into a predecessor are equal on every ported
-    layer, down from 729. 10 are PyYAML texts. 60 divergences are pinned:
-    part 1's 58, plus a lone-surrogate `featureId` escape, which the W0
-    reader refuses before K4.
-  - New dependency: `unicode-normalization`, pinned to `=0.1.23` (MIT OR
-    Apache-2.0), and its `tinyvec` 1.13.3 (Zlib OR Apache-2.0 OR MIT), for
-    K3's NFC. 0.1.23 carries Unicode 15.1.0, the version of the reference's
-    `unicodedata`. Over every code point, its NFC, NFD and combining classes
-    equal Python 3.13's, so K3 has no Unicode gap. The pin moves only with
-    the reference's Unicode version. Notices are regenerated. There is no C
-    ABI or PyO3 change.
+    layer, down from 729. 10 are PyYAML texts. 72 divergences are pinned:
+    part 1's 58, plus 2 lone-surrogate `featureId` escapes, which the W0
+    reader refuses before K4, plus 12 `NewerUnicode` entries.
+  - New dependency: `unicode-normalization` 0.1.26 (`(MIT OR Apache-2.0) AND
+    Unicode-3.0`), a caret requirement, and its `tinyvec` 1.13.3 (`Zlib OR
+    Apache-2.0 OR MIT`), for K3's NFC. Notices are regenerated. There is no
+    C ABI or PyO3 change.
+  - K3 deliberately follows current Unicode data, which is 18.0 here (Adam's
+    decision on #275). A Python reference uses its interpreter's
+    `unicodedata`: 15.1.0 for this manifest, and Unicode 13–16 across Python
+    3.10–3.14. The two differ on code points whose decomposition (20) or
+    canonical combining class (80) is newer than 15.1, so K3 can reject a
+    pair of IDs that the reference keeps apart. The `NewerUnicode` entries
+    are 3 decomposition pairs and 3 combining-class reorderings (U+1AD0,
+    U+0897, U+10ECB), each under both selections.
 
 ## 0.4.0
 

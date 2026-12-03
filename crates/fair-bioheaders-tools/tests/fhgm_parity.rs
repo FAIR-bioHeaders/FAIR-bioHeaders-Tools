@@ -28,14 +28,14 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1671;
+const EXPECTED_ENTRIES: usize = 1675;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries the reference carries past K5 (or into a supplied predecessor),
 /// which report `not-run` under K6 here until K6 is ported.
-const EXPECTED_UNPORTED: usize = 511;
+const EXPECTED_UNPORTED: usize = 503;
 /// Entries equal to the reference in every field.
 const EXPECTED_EXACT: usize = 1090;
 /// B1 refusals whose PyYAML message is the engine reader's own text, by
@@ -81,6 +81,14 @@ enum Divergence {
     /// as UTF-8"); the engine's W0 reader refuses the escape while reading
     /// the header, under B1 (the W0 reader item on #214, 7367918776).
     LoneSurrogate,
+    /// K3 follows current Unicode data (`unicode-normalization`, Unicode
+    /// 18.0; Adam's decision on #275), while the reference's `unicodedata`
+    /// is its interpreter's (15.1.0 for this manifest). For a code point
+    /// whose decomposition or canonical combining class is newer than that,
+    /// the two spellings are one model ID here (a K3 reject) and two in the
+    /// reference (a model `pass`). The pin names both spellings, and the
+    /// engine must give exactly that K3 rejection with K1–K2 passed.
+    NewerUnicode(&'static str, &'static str),
     /// The reference raises while reading a supplied predecessor (K6, slice C
     /// part 3); the engine does not read predecessors yet and reports the
     /// carrier's ported layers with K6 unported.
@@ -89,6 +97,54 @@ enum Divergence {
 
 /// Entries where the engine differs, by id.
 const DIVERGENCES: &[(&str, Divergence)] = &[
+    (
+        "mutation/k3-unicode-after-15-1-105c9@0.1",
+        Divergence::NewerUnicode("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-105c9@draft",
+        Divergence::NewerUnicode("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-11383@0.1",
+        Divergence::NewerUnicode("\u{11383}", "\u{11382}\u{113c9}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-11383@draft",
+        Divergence::NewerUnicode("\u{11383}", "\u{11382}\u{113c9}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-16d68@0.1",
+        Divergence::NewerUnicode("\u{16d68}", "\u{16d67}\u{16d67}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-16d68@draft",
+        Divergence::NewerUnicode("\u{16d68}", "\u{16d67}\u{16d67}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder@0.1",
+        Divergence::NewerUnicode("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder@draft",
+        Divergence::NewerUnicode("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-0897@0.1",
+        Divergence::NewerUnicode("a\u{897}\u{323}", "\u{1ea1}\u{897}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-0897@draft",
+        Divergence::NewerUnicode("a\u{897}\u{323}", "\u{1ea1}\u{897}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-10ecb@0.1",
+        Divergence::NewerUnicode("a\u{10ecb}\u{323}", "\u{1ea1}\u{10ecb}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-10ecb@draft",
+        Divergence::NewerUnicode("a\u{10ecb}\u{323}", "\u{1ea1}\u{10ecb}"),
+    ),
     ("mutation/k4-lone-surrogate@0.1", Divergence::LoneSurrogate),
     (
         "mutation/k4-lone-surrogate@draft",
@@ -539,6 +595,33 @@ fn check_divergence(
                 ))
             }
         }
+        Divergence::NewerUnicode(first, second) => {
+            let expected = expand(manifest, entry);
+            let spelling = std::cmp::min(first, second);
+            let reason = format!(
+                "Ambiguous model ID {}: 2 records share it in one snapshot (2 spellings equal under NFC normalisation)",
+                fair_bioheaders_tools::yaml::py_repr(spelling)
+            );
+            let mut want = expected.clone();
+            want["model"] = "reject".into();
+            want["rule"] = "K3".into();
+            want["reason"] = reason.clone().into();
+            want["rules"]["K3"] = json!({"status": "reject", "reason": reason});
+            for n in 4..=6 {
+                want["rules"][format!("K{n}")] =
+                    json!({"status": "not-run", "reason": "prerequisite not met"});
+            }
+            want["pointers"] = json!([]);
+            want["history"] = 0.into();
+            want["snapshots"] = json!([]);
+            if expected["model"] == "pass" && got == want {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned Unicode divergence:\n  engine {got}\n  wanted {want}"
+                ))
+            }
+        }
         Divergence::LoneSurrogate => {
             let expected = expand(manifest, entry);
             let reason = got["reason"].as_str().unwrap_or_default();
@@ -918,45 +1001,44 @@ fn fhgm_guard_fails_on_tampered_expectations() {
     );
 }
 
-/// K3 normalises as the reference's `unicodedata` 15.1.0 does, including
-/// canonical reordering by combining class: `a` + U+0323 + U+0301 and `a` +
-/// U+0301 + U+0323 are one model ID, while U+1AD0 (unassigned in 15.1, so
-/// class 0 there) keeps `a` + U+1AD0 + U+0323 and U+1EA1 + U+1AD0 apart.
+/// K3's canonical reordering by combining class agrees with the reference
+/// for marks both Unicode versions know (U+0323/U+0301 in either order are
+/// one model ID; `a`+U+0323+U+1AD0 and `a`+U+1AD0 stay apart), and every
+/// pair whose verdict depends on newer Unicode data is a pinned divergence.
 #[test]
-fn k3_combining_class_reordering_matches_the_reference() {
+fn k3_combining_class_reordering() {
     let manifest = manifest();
     let engine = Engine::new().unwrap();
-    let entries = manifest["entries"].as_array().unwrap();
-    let mut seen = 0;
-    for entry in entries {
+    let mut matched = 0;
+    let mut pinned = 0;
+    for entry in manifest["entries"].as_array().unwrap() {
         let id = entry["id"].as_str().unwrap();
-        let collides = id.starts_with("mutation/k3-ccc-reorder-collides@");
         if !id.starts_with("mutation/k3-ccc-reorder")
             && !id.starts_with("mutation/k3-unicode-after-15-1-")
         {
             continue;
         }
-        assert!(
-            !DIVERGENCES.iter().any(|(d, _)| *d == id),
-            "{id} is not a divergence"
-        );
-        let report = run(&engine, &manifest, entry).unwrap();
-        let reference = expand(&manifest, entry);
-        assert_eq!(
-            layers_of(&report)["rules"]["K3"],
-            reference["rules"]["K3"],
-            "{id}"
-        );
-        assert_eq!(
-            reference["rules"]["K3"]["status"],
-            if collides { "reject" } else { "pass" },
-            "{id}"
-        );
-        assert!(check(&engine, &manifest, entry).is_ok(), "{id}");
-        seen += 1;
+        match DIVERGENCES.iter().find(|(d, _)| *d == id) {
+            Some((_, kind)) => {
+                check_divergence(&engine, &manifest, entry, *kind).unwrap();
+                pinned += 1;
+            }
+            None => {
+                let report = run(&engine, &manifest, entry).unwrap();
+                let reference = expand(&manifest, entry);
+                assert_eq!(
+                    layers_of(&report)["rules"]["K3"],
+                    reference["rules"]["K3"],
+                    "{id}"
+                );
+                assert!(check(&engine, &manifest, entry).is_ok(), "{id}");
+                matched += 1;
+            }
+        }
     }
     assert_eq!(
-        seen, 12,
-        "the reordering and post-15.1 pairs under both selections"
+        (matched, pinned),
+        (4, 12),
+        "reordering pairs under both selections"
     );
 }

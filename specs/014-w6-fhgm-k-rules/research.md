@@ -62,16 +62,19 @@ Outcomes:
 
 ## R4b. Part 2 (K3–K5)
 
-- **NFC and the Unicode version.** `unicode-normalization` is pinned to `=0.1.23` (Unicode 15.1.0). I compared its NFC, NFD and `canonical_combining_class` with Python 3.13's `unicodedata` 15.1.0 for every code point, and they agree on all of them.
-  - The first push used 0.1.26 (Unicode 18.0). That version differs in decomposition for 20 code points, which I found, and in combining class for 80 more, which the review of #275 found (e.g. U+05C8, U+0897, U+1ACF–U+1AF0, U+10D69–U+10D6D). The repro was `a` + U+1AD0 + U+0323 against U+1EA1 + U+1AD0: the reference gave `pass`, the engine `reject K3`.
-  - The generator asserts `unicodedata` 15.1.0.
+- **NFC and the Unicode version.** `unicode-normalization` 0.1.26 carries Unicode 18.0, and K3 follows it deliberately (Adam's decision on #275). The reference's `unicodedata` is its interpreter's: 15.1.0 here, recorded in the manifest. Compared over all code points:
+  - **Decompositions:** 20 differ. All are unassigned in 15.1, and I found them with a code-point probe.
+  - **Combining classes:** 80 more differ, as the review found (e.g. U+05C8, U+0897, U+1ACF–U+1AF0, U+10D69–U+10D6D, U+10ECB).
+
+  For those code points, K3 can make two spellings one ID where the reference keeps them apart. A brief detour pinned the crate to `=0.1.23` (Unicode 15.1.0), which removed all 100 differences. It was reverted at Adam's direction, and the notices and lock are byte-identical to the first push.
 - **Manifest entries.**
-  - `k3-unicode-after-15-1-*`: three post-15.1 composition pairs. These were the `NewerUnicode` divergences and now agree, carried to K6.
-  - `k3-ccc-reorder`: the review's repro, kept apart.
-  - `k3-ccc-reorder-distinct`.
-  - `k3-ccc-reorder-collides`: U+0323/U+0301 in both orders, one ID, a K3 reject in both.
-  - `k4-lone-surrogate`: a pinned divergence, because the W0 reader refuses the escape before K4.
-- **Results.** Every other K3, K4 and K5 outcome in the manifest matches exactly: 40 K3 rejects, 87 K4 rejects (one more is the pinned lone surrogate), 60 K4 `not-run` and 50 K5 rejects. The unported count falls from 729 to 511, and those entries are the ones the reference carries to K6 or into a predecessor.
+  - **`k3-unicode-after-15-1-*`:** three decomposition pairs.
+  - **`k3-ccc-reorder`, `-0897` and `-10ecb`:** `a`+mark+U+0323 against U+1EA1+mark, for U+1AD0, U+0897 and U+10ECB.
+
+  Both sets are pinned as `NewerUnicode(first, second)`, so 12 entries over the two selections. The check requires the reference's model `pass` and exactly the engine's K3 rejection, naming the first spelling, with every other layer equal.
+  - **`k3-ccc-reorder-distinct`** and **`k3-ccc-reorder-collides`** (U+0323/U+0301 in either order) agree with the reference.
+  - **`k4-lone-surrogate`** is a pinned divergence, because the W0 reader refuses the escape before K4.
+- **Results.** Every other K3, K4 and K5 outcome matches exactly: 38 K3 rejects, 87 K4 rejects, 60 K4 `not-run` and 50 K5 rejects, plus the collision pair. The unported count falls from 729 to 503.
 
 ## R5. Not done here
 

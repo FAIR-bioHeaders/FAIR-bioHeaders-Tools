@@ -38,7 +38,6 @@ import json
 import os
 import subprocess
 import sys
-import unicodedata
 import warnings
 from pathlib import Path
 
@@ -79,9 +78,9 @@ RUNNER_PATH = CONFORMANCE / "run_conformance.py"
 MATRIX_PATH = CONFORMANCE / "base_matrix.json"
 assert sha256(RUNNER_PATH.read_bytes()) == PIN["runnerSha256"]
 assert sha256(MATRIX_PATH.read_bytes()) == PIN["matrixSha256"]
-# K3 normalises with the reference's unicodedata; the engine's
-# unicode-normalization crate is pinned to the same Unicode version.
-assert unicodedata.unidata_version == "15.1.0", unicodedata.unidata_version
+# K3 normalises with the reference's unicodedata, whose version depends on the
+# interpreter; the engine follows current Unicode data. The manifest records the
+# version (reference.unicodedata) so the pinned differences can be read against it.
 RUNNER = load_module("fhgm_twin_authority", RUNNER_PATH)
 MATRIX = {v["id"]: v for v in json.loads(MATRIX_PATH.read_bytes())["vectors"]}
 T = load_module("fhgm_toolkit_tests", REFERENCE / "tests/fhgm_test.py")
@@ -1119,6 +1118,16 @@ mutation(
         ]
     ),
 )
+for name, mark in [("0897", "\u0897"), ("10ecb", "\U00010ecb")]:
+    mutation(
+        f"k3-ccc-reorder-{name}",
+        with_records(
+            [
+                record(modelId=f"a{mark}\u0323", modelVersion="1"),
+                record(modelId=f"\u1ea1{mark}", modelVersion="2"),
+            ]
+        ),
+    )
 mutation(
     "k3-ccc-reorder-distinct",
     with_records(

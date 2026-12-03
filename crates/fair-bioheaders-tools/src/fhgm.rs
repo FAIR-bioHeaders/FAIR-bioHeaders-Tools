@@ -1183,9 +1183,10 @@ fn py_str(value: Option<&Value>) -> String {
 }
 
 /// K3 (deviation D4): one NFC-normalised `modelId` per snapshot. Groups are
-/// visited in first-occurrence order, as the reference's dict is. NFC is
-/// `unicode-normalization` pinned to Unicode 15.1.0, the reference's
-/// `unicodedata` version, so composition and canonical ordering agree.
+/// visited in first-occurrence order, as the reference's dict is. NFC
+/// follows current Unicode data (`unicode-normalization`), deliberately: a
+/// reference on older `unicodedata` may keep apart a pair that newer
+/// decompositions or combining classes make one ID.
 fn check_unique_ids(models: &[Value]) -> Result<(), Stop> {
     use unicode_normalization::UnicodeNormalization;
     let mut seen: Vec<(String, Vec<String>)> = Vec::new();
