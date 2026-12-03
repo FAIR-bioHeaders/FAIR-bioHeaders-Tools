@@ -176,12 +176,8 @@ impl Decoder {
                     if input[0] == 0 {
                         self.state = State::Padding;
                     } else {
-                        if input[0] != MAGIC[0] {
-                            return Err(PushError::Gzip(error(
-                                Code::R1GzipTrailing,
-                                "non-gzip data after final member",
-                            )));
-                        }
+                        // A new member, or garbage: zlib decides once it has
+                        // two bytes (one alone is a truncated member).
                         self.state = State::Header(Vec::new());
                     }
                 }
@@ -208,7 +204,7 @@ impl Decoder {
             }
             State::Header(buffer) if buffer.len() >= 2 && buffer[..2] != MAGIC => Err(error(
                 Code::R1GzipTrailing,
-                "non-gzip data after final member",
+                "incorrect header check (not a gzip member)",
             )),
             _ => Err(error(Code::R1GzipTruncated, "truncated gzip member")),
         }
@@ -227,22 +223,24 @@ pub enum PushError<E> {
 /// The header length when `buffer` holds a complete valid header, `None` if
 /// more bytes are needed.
 fn parse_header(buffer: &[u8]) -> Result<Option<usize>, GzipError> {
-    if !buffer.is_empty() && buffer[0] != MAGIC[0] || buffer.len() >= 2 && buffer[1] != MAGIC[1] {
+    // zlib reads the header two bytes at a time: the magic, then the method
+    // and flags together, so a shorter header is a truncated member.
+    if buffer.len() >= 2 && buffer[..2] != MAGIC {
         return Err(error(
             Code::R1GzipTrailing,
             "incorrect header check (not a gzip member)",
         ));
     }
-    if buffer.len() >= 3 && buffer[2] != 8 {
+    if buffer.len() >= 4 && buffer[2] != 8 {
         return Err(error(Code::R1GzipHeader, "unknown compression method"));
+    }
+    if buffer.len() >= 4 && buffer[3] & 0xe0 != 0 {
+        return Err(error(Code::R1GzipHeader, "unknown header flags set"));
     }
     if buffer.len() < 10 {
         return Ok(None);
     }
     let flags = buffer[3];
-    if flags & 0xe0 != 0 {
-        return Err(error(Code::R1GzipHeader, "unknown header flags set"));
-    }
     let _ = FTEXT;
     let mut position = 10;
     if flags & FEXTRA != 0 {

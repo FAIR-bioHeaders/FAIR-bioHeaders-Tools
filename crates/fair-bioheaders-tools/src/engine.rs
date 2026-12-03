@@ -23,6 +23,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The piece size in-memory inputs are fed in: framing then never holds a
+/// whole multi-gigabyte input as one line buffer.
+const FEED_CHUNK: usize = 64 << 10;
+
 /// The C ABI version this engine implements.
 pub const ABI_VERSION: (u32, u32) = (0, 3);
 
@@ -489,6 +493,41 @@ impl Engine {
         self.inner.selector.record_header_type(record)
     }
 
+    /// The selector (bundle, profile and lanes) this engine reads with.
+    pub(crate) fn selector(&self) -> &Selector {
+        &self.inner.selector
+    }
+
+    /// The compiled bundled schemas.
+    pub(crate) fn schemas(&self) -> &Schemas {
+        &self.inner.schemas
+    }
+
+    /// The YAML limits this engine loads headers with.
+    pub(crate) fn yaml_limits(&self) -> YamlLimits {
+        self.inner.limits.yaml()
+    }
+
+    /// Decode (gzip/BGZF by magic) and frame `input` as the sequence
+    /// `container`, to its end: the scan (header lines, directives and
+    /// checksum state), or the first decoding, framing or limit failure.
+    pub(crate) fn scan_sequence(
+        &self,
+        container: Container,
+        input: &[u8],
+    ) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
+        if container.kind().is_none() {
+            return Err(EngineError::InvalidArgument {
+                message: format!("{} is not a sequence container", container.as_str()),
+            });
+        }
+        let mut stream = self.stream(Operation::Verify, container);
+        for chunk in input.chunks(FEED_CHUNK) {
+            stream.feed_all(chunk)?;
+        }
+        stream.finish_scan()
+    }
+
     /// Whether this engine's profile carries FHT in FASTA (R17).
     pub(crate) fn fht_available(&self) -> bool {
         self.inner.selector.shared_fht_available()
@@ -545,7 +584,11 @@ impl Engine {
         input: &[u8],
     ) -> Result<Report, EngineError> {
         let mut stream = self.stream(op, container);
-        stream.feed_all(input)?;
+        for chunk in input.chunks(FEED_CHUNK) {
+            if stream.feed(chunk)? == Progress::Complete && op == Operation::Validate {
+                break;
+            }
+        }
         stream.finish()
     }
 
@@ -936,6 +979,40 @@ impl Verifier {
             self.fail(d);
         }
         Ok(())
+    }
+
+    /// End of input for [`Engine::scan_sequence`]: the raw scan instead of a
+    /// report.
+    fn finish_scan(mut self) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
+        if matches!(self.state, StreamState::Poisoned) {
+            return Err(EngineError::State {
+                message: "the stream failed internally and cannot be used".into(),
+            });
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.check_cancel()?;
+            if self.failure.is_none() {
+                self.transport_push(None)?;
+            }
+            if let Some(failure) = self.failure.take() {
+                return Ok(Err(failure));
+            }
+            match std::mem::replace(&mut self.body, Body::Undecided(Vec::new())) {
+                Body::Sequence { mut scan, .. } => {
+                    scan.finish();
+                    Ok(Ok(scan))
+                }
+                _ => Err(EngineError::Internal {
+                    message: "a sequence stream ended without a framed body".into(),
+                }),
+            }
+        }));
+        match result {
+            Ok(r) => r,
+            Err(payload) => Err(EngineError::Internal {
+                message: panic_message(&payload),
+            }),
+        }
     }
 
     /// End of input: evaluate and return the report.
