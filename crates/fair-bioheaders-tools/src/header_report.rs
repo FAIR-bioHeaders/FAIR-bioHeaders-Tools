@@ -124,6 +124,12 @@ pub struct HeaderReport {
     /// failure (zlib's wording is not reproduced), `"schema"` for an error
     /// kind the bundled contracts do not use. Empty in every other case.
     pub inexact: Vec<&'static str>,
+    /// Where the reference raises instead of returning this report: the
+    /// Python exception type and text. Only a truthy non-iterable
+    /// `derivedFrom` (`1`, `1.5`, `true`) in an FHGFF3 header does this (the
+    /// reference's `_link_form` or `cross_check` iterates it); the engine's
+    /// report is kept, deliberately, and marked here so a caller can tell.
+    pub reference_raises: Option<(String, String)>,
 }
 
 /// A genome to compare the genome link with (`header_report`'s `genome`).
@@ -285,9 +291,36 @@ enum ReadFailure {
     Value(String),
     /// A PyYAML error: `str(error)` when `exact`, else the engine reader's
     /// text.
-    Yaml { message: String, exact: bool },
+    Yaml {
+        message: String,
+        exact: bool,
+        python_type: &'static str,
+    },
     /// An engine limit.
     Limit(Box<Diagnostic>),
+}
+
+/// The PyYAML exception class the reference raises for an engine YAML
+/// failure, where the engine's failure identifies it; `YAMLError` (the base
+/// class) where it does not. Many stay generic: scanner errors (tabs,
+/// unclosed quotes, `a: b: c`) and the parser, composer and constructor
+/// errors the engine words differently. The class is reported only for a
+/// genome header (`HeaderReportError::Raised`); a target-header YAML error
+/// is the report's `yaml` check.
+fn pyyaml_class(code: Code, message: &str) -> &'static str {
+    match code {
+        Code::R8DuplicateKey | Code::R8MergeKey => "ConstructorError",
+        Code::R8AnchorAlias | Code::R12Tag | Code::R12NonPortable => "ComposerError",
+        Code::R12Directive => "ParserError",
+        // The reader's own constants, so a wording change cannot silently
+        // unclassify them.
+        Code::YamlSyntax
+            if message == yaml::DOCUMENT_END_MESSAGE || message == yaml::EMPTY_KEY_MESSAGE =>
+        {
+            "ParserError"
+        }
+        _ => "YAMLError",
+    }
 }
 
 /// `fhr()._input_header_lines(lines, prefix)`: the metadata record.
@@ -309,6 +342,7 @@ fn read_header(
                 u32::from(c)
             ),
             exact: true,
+            python_type: "ReaderError",
         });
     }
     let loaded = match yaml::load(&text, engine.yaml_limits()) {
@@ -324,6 +358,7 @@ fn read_header(
                 return Err(ReadFailure::Value(e.message));
             }
             return Err(ReadFailure::Yaml {
+                python_type: pyyaml_class(e.code, &e.message),
                 message: e.message,
                 exact: false,
             });
@@ -542,10 +577,12 @@ fn read_parent(engine: &Engine, genome: &GenomeInput<'_>) -> Result<Parent, Head
     let record = match read_header(engine, &scan.header, prefix) {
         Ok(record) => record,
         Err(ReadFailure::Value(message)) => return Ok(failed(message)),
-        // PyYAML's error class (ScannerError, ParserError, ConstructorError,
-        // ...) is not distinguished: every one is a YAMLError.
-        Err(ReadFailure::Yaml { message, exact }) => {
-            return Err(raised("YAMLError", message, exact));
+        Err(ReadFailure::Yaml {
+            message,
+            exact,
+            python_type,
+        }) => {
+            return Err(raised(python_type, message, exact));
         }
         Err(ReadFailure::Limit(d)) => return Err(HeaderReportError::Limit(d)),
     };
@@ -670,6 +707,53 @@ fn genome_match(
     ))
 }
 
+/// Whether the reference raises `TypeError` for this record: a truthy
+/// non-iterable `derivedFrom` (a non-zero number or `true`) in an FHGFF3
+/// header, once `_link_form` (a passing genome link) or `cross_check` (no
+/// `genomeReference.accession`) iterates `metadata.get("derivedFrom") or []`.
+fn reference_type_error(
+    record: &Value,
+    header_type: &str,
+    link_passes: bool,
+) -> Option<(String, String)> {
+    if header_type != "FHGFF3" {
+        return None;
+    }
+    let type_name = match record.get("derivedFrom")? {
+        Value::Bool(true) => "bool",
+        Value::Number(n) if n.kind() == crate::value::NumberKind::Int => {
+            if n.to_bigint()
+                .is_some_and(|b| b == num_bigint::BigInt::from(0))
+            {
+                return None;
+            }
+            "int"
+        }
+        Value::Number(n) => {
+            if crate::schema::py_float(n) == 0.0 {
+                return None;
+            }
+            "float"
+        }
+        _ => return None,
+    };
+    let accession_missing = match record.get("genomeReference") {
+        Some(Value::Object(_)) => matches!(
+            record
+                .get("genomeReference")
+                .and_then(|r| r.get("accession")),
+            None | Some(Value::Null)
+        ),
+        _ => true,
+    };
+    (link_passes || accession_missing).then(|| {
+        (
+            "TypeError".to_owned(),
+            format!("'{type_name}' object is not iterable"),
+        )
+    })
+}
+
 /// `_link_form(metadata)`.
 fn link_form(metadata: &Value) -> &'static str {
     let checksum = matches!(metadata.get("derivedFrom"), Some(Value::Array(items)) if items.iter().any(|item| {
@@ -724,6 +808,7 @@ impl Engine {
             genome_detail: String::new(),
             warnings: Vec::new(),
             inexact: Vec::new(),
+            reference_raises: None,
         };
         let scan = match self.scan_sequence(Container::Gff3, target)? {
             Ok(scan) => scan,
@@ -761,7 +846,7 @@ impl Engine {
             Err(failure) => {
                 let message = match failure {
                     ReadFailure::Value(message) => message,
-                    ReadFailure::Yaml { message, exact } => {
+                    ReadFailure::Yaml { message, exact, .. } => {
                         if !exact {
                             report.inexact.push("yaml");
                         }
@@ -808,6 +893,7 @@ impl Engine {
                 report.schema = Check::fail(message);
                 report.genome_link = Check::skipped("the schema version is unsupported");
                 report.warnings = directive_warnings(&record);
+                report.reference_raises = reference_type_error(&record, &header_type, false);
                 return Ok(report);
             }
         };
@@ -859,6 +945,12 @@ impl Engine {
             Check::pass(format!("genome link by {}", link_form(&record)))
         };
         report.warnings = directive_warnings(&record);
+        report.reference_raises =
+            reference_type_error(&record, &header_type, report.genome_link.ok == Some(true));
+        if report.reference_raises.is_some() {
+            // The reference never reaches the genome.
+            return Ok(report);
+        }
         if let Some(genome) = genome {
             if report.genome_link.ok == Some(true) {
                 let (status, detail) = genome_match(self, &record, &genome)?;
@@ -929,6 +1021,30 @@ mod tests {
         assert!(!eq("1", "'1'"));
         assert_eq!(crate::schema::py_value_repr(&v("-0.0")), "-0.0");
         assert_eq!(crate::schema::py_value_repr(&v("0.0")), "0.0");
+    }
+
+    #[test]
+    fn pyyaml_classes_follow_the_reader() {
+        let limits = crate::yaml::YamlLimits {
+            nodes: 100,
+            depth: 16,
+            scalar_bytes: 1000,
+        };
+        for (text, class) in [
+            ("a: 1\na: 2", "ConstructorError"),
+            ("<<: {a: 1}", "ConstructorError"),
+            ("a: &x 1", "ComposerError"),
+            ("a: !!str 1", "ComposerError"),
+            ("a: yes", "ComposerError"),
+            ("--- \na: 1", "ParserError"),
+            ("...\na: 1", "ParserError"),
+            (": a", "ParserError"),
+            ("a: b: c", "YAMLError"),
+            ("a: 'x", "YAMLError"),
+        ] {
+            let e = crate::yaml::load(text, limits).unwrap_err();
+            assert_eq!(pyyaml_class(e.code, &e.message), class, "{text:?}: {e:?}");
+        }
     }
 
     #[test]

@@ -2,14 +2,44 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.3: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.3 adds the writers
-(combine, convert, vitalStats; below); every 0.2 symbol is unchanged. 0.2 added the strip
+ABI version 0.4: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.4 adds the GFF3 header
+report (below); every 0.3 symbol is unchanged. 0.3 added the writers
+(combine, convert, vitalStats); every 0.2 symbol is unchanged. 0.2 added the strip
 export (`fh_engine_strip_bytes`, `fh_engine_strip_file`, `fh_strip_*`) and the
 parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## GFF3 header report (ABI 0.4)
+
+`fh_engine_gff3_header_report` returns what Tools-Python
+`bioheaders.gff3.header_report(path, genome)` returns for gff3-validator's
+HDR-004..010, as an `fh_header_report`. Its status is one of these:
+
+- `FH_HEADER_REPORT_OK`. The report holds `present`, `header_type`, five
+  checks (`FH_HR_PLACEMENT`, `FH_HR_YAML`, `FH_HR_CHECKSUM`, `FH_HR_SCHEMA`,
+  `FH_HR_GENOME_LINK`), the HDR-009 genome match with its detail, and the
+  directive warnings. Each check has `ok` (`FH_HR_OK_TRUE`, `FH_HR_OK_FALSE`
+  or `FH_HR_OK_NONE` for "not checked"), the reference's message, and an
+  `inexact` flag for a message that is the engine's text, as a PyYAML syntax
+  error's is.
+- `FH_HEADER_REPORT_RAISED`. The reference raises for an unreadable genome;
+  the result gives the Python exception type and text.
+
+  An OK report can still carry `fh_header_report_reference_raises`. That
+  marks an input the reference raises on (`TypeError` for a truthy
+  non-iterable `derivedFrom`) while the engine reports, deliberately. A
+  caller that has to behave as the reference checks it.
+- `FH_HEADER_REPORT_LIMIT`. An engine limit was reached; the result carries
+  one diagnostic.
+
+The target is bytes plus a UTF-8 label, which stands in for the path in
+messages. The genome is optional: a label, a container and bytes. The
+container is `FH_C_UNSUPPORTED` for a name the reference does not read;
+`fh_container_for_name` gives the reference's suffix rule. The engine reads
+no files here.
 
 ## Writers (ABI 0.3)
 

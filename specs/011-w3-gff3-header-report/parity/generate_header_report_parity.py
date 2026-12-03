@@ -705,6 +705,34 @@ def mutations():
     text("gzip-two-faults", bytes(two_faults))
     for name, value in [("int", 1), ("float", 1.5), ("negative", -1), ("true", True)]:
         edit(f"derivedfrom-{name}", lambda m, v=value: m.update(derivedFrom=v))
+    # Where the reference's TypeError starts and stops (review of #267).
+    edit("derivedfrom-zero", lambda m: m.update(derivedFrom=0))
+    edit("derivedfrom-false", lambda m: m.update(derivedFrom=False))
+    edit("derivedfrom-string", lambda m: m.update(derivedFrom="abc"))
+    edit(
+        "derivedfrom-int-fhr-schema",
+        lambda m: m.update(
+            derivedFrom=1, schema="https://w3id.org/fair-bioheaders/fhr/v0.4.0"
+        ),
+    )
+    edit(
+        "derivedfrom-int-with-accession",
+        lambda m: m.update(derivedFrom=1, genomeReference=dict(reference)),
+    )
+    edit(
+        "derivedfrom-int-unsupported",
+        lambda m: m.update(
+            derivedFrom=1, schema="https://w3id.org/fair-bioheaders/fhgff3/v0.0.0"
+        ),
+    )
+    edit(
+        "derivedfrom-int-unsupported-with-accession",
+        lambda m: m.update(
+            derivedFrom=1,
+            genomeReference=dict(reference),
+            schema="https://w3id.org/fair-bioheaders/fhgff3/v0.0.0",
+        ),
+    )
     for name, value in [
         ("int", 40),
         ("false", False),

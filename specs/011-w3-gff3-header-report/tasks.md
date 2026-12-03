@@ -20,11 +20,12 @@
 
 ## Phase 3: Proposal (before PR b)
 
-- [ ] T009 Post the exposure proposal on #214 (research R7): PyO3 shape, ABI 0.4 through the three-PR procedure, the fallback rules for routing, and the reader-divergence decision (U+FEFF).
+- [x] T009 Post the exposure proposal on #214 (research R7): PyO3 shape, ABI 0.4 through the three-PR procedure, the fallback rules for routing, and the reader-divergence decision (U+FEFF).
 
 ## Phase 4: Only if agreed
 
-- [ ] T010 PR b (Tools): exports, `TOOLKIT_ABI_TRANSITION: '0.4'`.
+- [x] T010 PR b (Tools): C ABI 0.4 (`fh_engine_gff3_header_report`, `fh_header_report_*`, `fh_container_for_name`) and PyO3 (`Engine.gff3_header_report`, `HeaderReportResult`, `container_for_name`); `header_report_abi.rs` and `test_header_report.py` over the manifest; `TOOLKIT_ABI_TRANSITION: '0.4'`.
+- [x] T010a PR b review fixes (Sonnet 5.5 via Adam): `reference_raises` marker (Rust, C, PyO3); undecodable/bytes/PathLike labels; every entry by path; key-order and JSON-type checks; precise PyYAML classes; C limit diagnostics projected in full; 2392 entries.
 - [ ] T011 PR c (Tools-Python): `REQUIRED_ABI` 0.4, pin, `header_report` routing with traced fallbacks, both-backend tests.
 - [ ] T012 Tools follow-up: `TOOLKIT_COMMIT`, marker cleared.
 - [ ] T013 (d) gff3-validator consumer issue: the `fair-bioheaders >=0.7,<0.9` pin excludes the current toolkit (0.14), plus the optional engine path. Its dependency doesn't change without the issue.
