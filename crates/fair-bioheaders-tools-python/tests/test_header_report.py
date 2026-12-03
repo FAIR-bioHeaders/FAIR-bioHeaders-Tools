@@ -48,7 +48,7 @@ RAISE_DIVERGENCES = {
     "mutation/derivedfrom-true",
 }
 EXPECTED = {
-    "entries": 2371,
+    "entries": 2385,
     "inexact": 22,
     "limits": 1,
     "divergences": 9,
