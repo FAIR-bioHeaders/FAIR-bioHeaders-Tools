@@ -1086,6 +1086,24 @@ for name, line in [
         restamp(VALID.replace(lines[checksum_at], lines[checksum_at] + line.encode())),
     )
 
+# Part 2: characters assigned after the reference's Unicode 15.1 whose
+# canonical decomposition the engine's normalisation data (Unicode 18.0)
+# knows, so the two NFC forms differ for them.
+for name, composed, decomposed in [
+    ("105c9", "\U000105c9", "\U000105d2\u0307"),
+    ("11383", "\U00011383", "\U00011382\U000113c9"),
+    ("16d68", "\U00016d68", "\U00016d67\U00016d67"),
+]:
+    mutation(
+        f"k3-unicode-after-15-1-{name}",
+        with_records(
+            [
+                record(modelId=composed, modelVersion="1"),
+                record(modelId=decomposed, modelVersion="2"),
+            ]
+        ),
+    )
+
 # --- the lane itself ---------------------------------------------------------
 
 for enabled in (None, "0", "", "1", "true", "YES", " on ", "enabled", "2"):

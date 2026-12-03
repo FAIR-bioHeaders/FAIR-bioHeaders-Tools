@@ -1,6 +1,6 @@
 # Feature Specification: W6 slice C — FHGM model checks (engine)
 
-**Feature Branch**: `p14-w6c-fhgm` (part 1)
+**Feature Branch**: `p14-w6c-fhgm` (part 1, #270), `p14-w6c-fhgm-k3k5` (part 2)
 
 **Created**: 2026-12-03
 
@@ -24,6 +24,20 @@ Answered from the tasking, the reference and the W6 status note, without asking 
 - Q: What about non-string YAML keys and U+FEFF in header values? → A: The engine keeps its W0 reader. That reader refuses a non-string key at any depth, under B1 ("Metadata object keys must be strings"; at the top level, "FHR metadata must be an object with string keys"). PyYAML reads such keys. The reference then raises `TypeError` for a top-level key, and judges a nested one as data: an `x-` value passes, and inside a record or `genomeReference` it is a K2 `additionalProperties` reject. Whether to align nested keys with PyYAML is raised on #214 as a decision for David. A plain-scalar U+FEFF in a header value is refused (B1), per the U+FEFF ruling (#214 comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never stripped). Quoted forms match the reference.
 - Q: Is there an analogue of `BIOHEADERS_FHGM_MAX_BYTES`? → A: No. The reference bounds the bytes its CLI retains with that variable, and a malformed value raises `FHGMLaneError` when the gate opens. The engine reads no environment and is handed the bytes, so the bound belongs to a caller, and that refusal has no engine analogue. Engine header limits apply as everywhere (`FhgmError::Limit`).
 - Q: What input does the engine take? → A: The carrier's exact bytes, as the reference library receives them. Gzip bytes have no readable header here, as in the reference, and the CLI decompresses before calling the library.
+
+### Session 2026-12-03 (part 2: K3–K5)
+
+- Q: Where does NFC come from? → A: From `unicode-normalization` (0.1.26, with `tinyvec`). Adam approved it as a routine dependency, and it passes cargo deny at MSRV 1.85. Its data is Unicode 18.0, and the reference's `unicodedata` is 15.1. NFC is stable for characters both versions assign. A composed character assigned after 15.1 and its canonical decomposition are one model ID here (a K3 reject) and two in the reference. Three such pairs are in the manifest, pinned by name (`NewerUnicode`).
+- Q: How is K4's inventory read? → A: As the reference's `RowIndex`:
+  - **Lines:** physical lines over the whole carrier (`[^\r\n]+`), ending at `##FASTA`.
+  - **Skipped:** blank and `#` lines.
+  - **Rows:** nine tab-separated columns.
+  - **`ID`:** one per row, with no comma. It is strictly percent-decoded (a truncated or malformed escape refuses), and the decoded bytes must be strict UTF-8.
+  - **`Parent`:** a bare or empty `Parent` still makes the row a non-root.
+
+  An untrustworthy inventory leaves K4 `not-run` with the reference's reason. The record's `featureId` is compared byte-for-byte as UTF-8.
+- Q: K5? → A: As the reference's `assembly_keys`/`reference_keys`. Values are compared as Python `str()` forms, so a shared key that differs contradicts, and no shared key is incomparable.
+- Q: What remains? → A: K6 and predecessor history (part 3). A carrier that passes K5 reports `not-run` under K6.
 
 ### Limits of this slice's evidence
 
@@ -55,5 +69,5 @@ A caller that has opted in to FHGM gets the reference's layered report for a car
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001**: All 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections), and 58 pinned divergences.
+- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,663 entries, with 1,088 exact, 501 unported, 10 inexact and 64 divergences.
 - **SC-002**: CI green. Independent review by a different model before Adam merges (Claude Sonnet 5.5: approve with fixes; all six findings fixed).

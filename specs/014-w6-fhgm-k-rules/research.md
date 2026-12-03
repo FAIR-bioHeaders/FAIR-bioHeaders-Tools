@@ -60,8 +60,13 @@ Outcomes:
 - **A plain-scalar U+FEFF in a header value** (4 entries; review round 1). PyYAML reads it. The engine refuses it under the U+FEFF ruling (#214 comment 7358197481). Quoted and escaped forms match the reference.
 - **A predecessor the reference cannot read** (2 entries, part 3). The reference raises `ValueError` from the predecessor's checksum. The engine does not read predecessors yet.
 
+## R4b. Part 2 (K3–K5)
+
+- Six new entries (`k3-unicode-after-15-1-*`) pair a character assigned after Unicode 15.1 with its canonical decomposition, as the engine's normalisation data reads it. There are three pairs, under both selections. The reference passes them; the engine rejects under K3. They are pinned as `NewerUnicode`. I found them by probing every code point whose NFD differs under `unicode-normalization` 0.1.26 but not under Python's `unicodedata` 15.1.0. All 20 such code points are unassigned in 15.1.
+- Every other K3, K4 and K5 outcome in the manifest matches exactly. That covers 38 K3 rejects, 86 K4 rejects, 60 K4 `not-run` and 50 K5 rejects. The unported count falls from 729 to 501, and those 501 entries are the ones the reference carries to K6 or into a predecessor.
+
 ## R5. Not done here
 
-- K3 (NFC identity needs a normalisation table; a dependency decision for part 2), K4 (inventory, strict percent-decoding), K5 (reference keys): part 2.
+- K3, K4 and K5: done in part 2.
 - K6 and predecessor snapshots, per-snapshot evidence and pointer lines: part 3. The manifest already holds their entries.
 - Exports. ABI/PyO3 exposure and Tools-Python routing are agreed on #214 after W3's ABI 0.4 settles.

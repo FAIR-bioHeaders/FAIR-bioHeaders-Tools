@@ -7,6 +7,27 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
+  inventory row 18; Rust API only).** `Engine::fhgm_check_models` now runs:
+  - K3, NFC model identity, with the reference's ambiguity text;
+  - K4, which resolves each `featureId` to exactly one local root `gene` or
+    `SO:0000704` row. Row IDs are strictly percent-decoded as UTF-8, and an
+    untrustworthy inventory (wrong column count, malformed escapes, disguised
+    or duplicate IDs) leaves K4 `not-run`, never a rejection;
+  - K5, the record reference against the file genome link.
+
+  A carrier that passes K5 reports the model `not-run` under K6 until part 3,
+  so the engine still never reports a model `pass`.
+  - Parity is now 1,663 calls. 1,088 are exact, up from 860. 501 that the
+    reference carries to K6 or into a predecessor are equal on every ported
+    layer, down from 729. 10 are PyYAML texts. 64 divergences are pinned:
+    part 1's 58, plus 6 new ones. In those 6, characters assigned after
+    Unicode 15.1 normalise differently, because the engine's data is
+    Unicode 18.0 and the reference's `unicodedata` is 15.1.
+  - New dependency: `unicode-normalization` 0.1.26 ((MIT OR Apache-2.0) AND Unicode-3.0) and
+    its `tinyvec` 1.13.3 (Zlib OR Apache-2.0 OR MIT), for K3's NFC. Notices
+    are regenerated. There is no C ABI or PyO3 change.
+
 ## 0.4.0
 
 Fourth engine release (Project 14 W3 and W6, Tools#214). It brings the GFF3

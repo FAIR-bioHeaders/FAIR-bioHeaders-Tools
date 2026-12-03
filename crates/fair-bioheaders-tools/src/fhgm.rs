@@ -25,11 +25,13 @@
 //! with per-rule evidence, and the GFF3 feature layer, which is never run
 //! here. A layer that did not run is `not-run`, never a pass.
 //!
-//! **Scope of this slice (PR 1 of 3).** The B1 boundary (header read, cited
-//! base schema, checksum), K1 (base selection and transport overlay) and K2
-//! (the whole-record contract) are ported. K3–K6 are not yet: a carrier that
-//! passes K2 reports the model layer `not-run` under K3 with
-//! [`UNPORTED_REASON`], so this engine never reports a model `pass`.
+//! **Scope so far (parts 1 and 2 of 3).** The B1 boundary (header read,
+//! cited base schema, checksum), K1 (base selection and transport overlay),
+//! K2 (the whole-record contract), K3 (NFC model identity), K4 (the feature
+//! row a record targets, over a strictly percent-decoded inventory) and K5
+//! (the record reference against the file genome link) are ported. K6 is not
+//! yet: a carrier that passes K5 reports the model layer `not-run` under K6
+//! with [`UNPORTED_REASON`], so this engine never reports a model `pass`.
 
 use crate::engine::{Engine, EngineError, LimitKind, guard};
 use crate::framing::{Framer, Kind, Part};
@@ -52,9 +54,9 @@ pub const CONTRACT_ENV: &str = "BIOHEADERS_FHGM_CONTRACT";
 pub const MODELS: &str = "x-fhgm-models";
 /// The owning development repository, named in the historical replay warning.
 pub const REPOSITORY: &str = "FAIR-bioHeaders/FHGM-Specification";
-/// The reason the model layer is `not-run` once K1 and K2 pass, until K3–K6
-/// are ported (Tools#214, W6 slice C parts 2 and 3).
-pub const UNPORTED_REASON: &str = "K3-K6 are not yet ported to the engine (Tools#214, W6 slice C); \
+/// The reason the model layer is `not-run` once K1–K5 pass, until K6 and
+/// predecessor history are ported (Tools#214, W6 slice C part 3).
+pub const UNPORTED_REASON: &str = "K6 is not yet ported to the engine (Tools#214, W6 slice C); \
 no FHGM model verdict is claimed";
 
 const FEATURE_REASON: &str = "not run here: GFF3 syntax and biology belong to gff3-validator";
@@ -374,6 +376,8 @@ struct Refusal {
     rule: &'static str,
     message: String,
     exact: bool,
+    /// `InventoryUnavailable`: K4 could not run, which is never a rejection.
+    inventory: bool,
 }
 
 impl Refusal {
@@ -382,6 +386,7 @@ impl Refusal {
             rule,
             message,
             exact: true,
+            inventory: false,
         }
     }
 }
@@ -926,6 +931,7 @@ fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<Value, Stop> {
             rule: "B1",
             message: format!("the FHGFF3 header cannot be read: {message}"),
             exact,
+            inventory: false,
         })
     };
     if let Some((position, c)) = yaml::pyyaml_unprintable(&text) {
@@ -1085,10 +1091,11 @@ fn file_checksum(
     ))
 }
 
-/// K1 and K2 over one snapshot (the ported part of `check_snapshot`).
+/// K1–K5 over one snapshot (`check_snapshot`).
 fn check_snapshot(
     engine: &Engine,
     entry: &Json,
+    data: &[u8],
     header: &Value,
     transport: (&Validator, &Json),
     contract: (&Validator, &Json),
@@ -1104,6 +1111,7 @@ fn check_snapshot(
                 row.get("ref").map(text_of).unwrap_or_default()
             ),
             exact,
+            inventory: false,
         }));
     }
     if let Some((path, message, exact)) = first_error(transport.0, transport.1, header) {
@@ -1113,6 +1121,7 @@ fn check_snapshot(
                 "the carrier does not satisfy the FHGM transport overlay: {path}: {message}"
             ),
             exact,
+            inventory: false,
         }));
     }
     rules.insert("K1".into(), RuleEvidence::pass("transport evaluated"));
@@ -1139,6 +1148,7 @@ fn check_snapshot(
                     "model record {position} is invalid under draft contract v0.1: {path}: {message}"
                 ),
                 exact,
+                inventory: false,
             }));
         }
     }
@@ -1146,6 +1156,331 @@ fn check_snapshot(
         "K2".into(),
         RuleEvidence::pass("all record shapes evaluated"),
     );
+    check_unique_ids(models)?;
+    rules.insert(
+        "K3".into(),
+        RuleEvidence::pass("all model identities evaluated"),
+    );
+    let inventory = RowIndex::new(data)?;
+    let file_keys = assembly_keys(header);
+    for model in models {
+        check_target(model, &inventory)?;
+    }
+    rules.insert(
+        "K4".into(),
+        RuleEvidence::pass("complete inventory evaluated"),
+    );
+    for model in models {
+        check_reference(model, &file_keys)?;
+    }
+    rules.insert("K5".into(), RuleEvidence::pass("all references compared"));
+    Ok(())
+}
+
+/// `str(value)` of a decoded record or header value.
+fn py_str(value: Option<&Value>) -> String {
+    crate::header_report::py_str(value)
+}
+
+/// K3 (deviation D4): one NFC-normalised `modelId` per snapshot. Groups are
+/// visited in first-occurrence order, as the reference's dict is.
+fn check_unique_ids(models: &[Value]) -> Result<(), Stop> {
+    use unicode_normalization::UnicodeNormalization;
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    for model in models {
+        let id = py_str(model.get("modelId"));
+        let key: String = id.nfc().collect();
+        match seen.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, ids)) => ids.push(id),
+            None => seen.push((key, vec![id])),
+        }
+    }
+    for (_, ids) in seen {
+        if ids.len() > 1 {
+            let mut spellings = ids.clone();
+            spellings.sort();
+            spellings.dedup();
+            let detail = if spellings.len() > 1 {
+                format!(
+                    " ({} spellings equal under NFC normalisation)",
+                    spellings.len()
+                )
+            } else {
+                String::new()
+            };
+            return Err(Stop::Refused(Refusal::new(
+                "K3",
+                format!(
+                    "Ambiguous model ID {}: {} records share it in one snapshot{detail}",
+                    yaml::py_repr(&spellings[0]),
+                    ids.len()
+                ),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn unavailable(message: String) -> Stop {
+    Stop::Refused(Refusal {
+        rule: "K4",
+        message,
+        exact: true,
+        inventory: true,
+    })
+}
+
+/// `bytes.decode("utf-8", "backslashreplace")`.
+fn backslash_replace(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.push_str(text);
+                return out;
+            }
+            Err(e) => {
+                let (valid, after) = rest.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(valid).expect("valid prefix"));
+                let bad = e.error_len().unwrap_or(after.len());
+                for b in &after[..bad] {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+                rest = &after[bad..];
+            }
+        }
+    }
+}
+
+/// `decode_row_id`: one raw `ID` value, percent-decoded over bytes and
+/// checked as strict UTF-8; never a replacement character.
+fn decode_row_id(value: &[u8]) -> Result<Vec<u8>, Stop> {
+    let shown_value = || yaml::py_repr(&backslash_replace(value));
+    // `%([0-9A-Fa-f]?)$`: a final `%` or `%` and one hex digit.
+    let truncated = value.ends_with(b"%")
+        || (value.len() >= 2
+            && value[value.len() - 2] == b'%'
+            && value[value.len() - 1].is_ascii_hexdigit());
+    if truncated {
+        return Err(unavailable(format!(
+            "a feature row declares a truncated percent escape in ID: {}",
+            shown_value()
+        )));
+    }
+    let hex = |b: Option<&u8>| b.is_some_and(u8::is_ascii_hexdigit);
+    let malformed = value
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == b'%' && !(hex(value.get(i + 1)) && hex(value.get(i + 2))));
+    if malformed {
+        return Err(unavailable(format!(
+            "a feature row declares a malformed percent escape in ID: {}",
+            shown_value()
+        )));
+    }
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut i = 0;
+    while i < value.len() {
+        if value[i] == b'%' {
+            let text = std::str::from_utf8(&value[i + 1..i + 3]).expect("hex digits");
+            decoded.push(u8::from_str_radix(text, 16).expect("hex digits"));
+            i += 3;
+        } else {
+            decoded.push(value[i]);
+            i += 1;
+        }
+    }
+    if let Err(e) = std::str::from_utf8(&decoded) {
+        return Err(unavailable(format!(
+            "a feature row ID percent-decodes to bytes that are not valid UTF-8 ({}): refusing to substitute a \
+             replacement character into a model identity",
+            crate::header_report::utf8_error_message(&decoded, e)
+        )));
+    }
+    Ok(decoded)
+}
+
+/// `RowIndex`: every `ID` the feature rows declare, with its type and root
+/// status. Malformed rows and identity attributes make it unavailable.
+struct RowIndex {
+    rows: std::collections::HashMap<Vec<u8>, Vec<(Vec<u8>, bool)>>,
+}
+
+/// Python `bytes.strip()` white space.
+fn py_byte_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+fn py_byte_strip(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&b| !py_byte_space(b))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|&b| !py_byte_space(b))
+        .map_or(start, |e| e + 1);
+    &bytes[start..end]
+}
+
+impl RowIndex {
+    fn new(data: &[u8]) -> Result<RowIndex, Stop> {
+        let mut rows: std::collections::HashMap<Vec<u8>, Vec<(Vec<u8>, bool)>> =
+            std::collections::HashMap::new();
+        // Physical lines, `[^\r\n]+`: CR, LF and CRLF alike, empty lines gone.
+        for line in data
+            .split(|&b| b == b'\r' || b == b'\n')
+            .filter(|l| !l.is_empty())
+        {
+            if line == b"##FASTA" {
+                break;
+            }
+            if py_byte_strip(line).is_empty() || line.starts_with(b"#") {
+                continue;
+            }
+            let columns: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
+            if columns.len() != 9 {
+                return Err(unavailable(
+                    "expected nine columns in each GFF3 feature row".into(),
+                ));
+            }
+            let mut declared: Vec<Vec<u8>> = Vec::new();
+            let mut has_parent = false;
+            for attribute in columns[8].split(|&b| b == b';') {
+                let (key, value, separator) = match attribute.iter().position(|&b| b == b'=') {
+                    Some(at) => (&attribute[..at], &attribute[at + 1..], true),
+                    None => (attribute, &attribute[attribute.len()..], false),
+                };
+                let stripped = py_byte_strip(key);
+                if key != stripped && (stripped == b"ID" || stripped == b"Parent") {
+                    return Err(unavailable(
+                        "untrustworthy feature inventory: whitespace in ID/Parent tag".into(),
+                    ));
+                }
+                if key == b"ID" {
+                    if !separator
+                        || value.is_empty()
+                        || !declared.is_empty()
+                        || value.contains(&b',')
+                    {
+                        return Err(unavailable(
+                            "untrustworthy feature inventory: malformed or duplicate ID attribute"
+                                .into(),
+                        ));
+                    }
+                    declared.push(decode_row_id(value)?);
+                } else if key == b"Parent" {
+                    // A bare or empty Parent is present and cannot establish a root.
+                    has_parent = true;
+                }
+            }
+            for identifier in declared {
+                rows.entry(identifier)
+                    .or_default()
+                    .push((columns[2].to_vec(), has_parent));
+            }
+        }
+        Ok(RowIndex { rows })
+    }
+}
+
+/// K4: `featureId` resolves to exactly one local root gene row.
+fn check_target(model: &Value, rows: &RowIndex) -> Result<(), Stop> {
+    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
+    let feature_id = py_str(model.get("featureId"));
+    let found = rows
+        .rows
+        .get(feature_id.as_bytes())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let shown_feature = yaml::py_repr(&feature_id);
+    match found {
+        [(kind, has_parent)] if kind == b"gene" || kind == b"SO:0000704" => {
+            if *has_parent {
+                Err(Stop::Refused(Refusal::new(
+                    "K4",
+                    format!(
+                        "Model {model_id} must target one local gene row: {shown_feature} has a Parent \
+                         attribute, so it is not a root gene row"
+                    ),
+                )))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err(Stop::Refused(Refusal::new(
+            "K4",
+            format!("Model {model_id} must target one local gene row: {shown_feature}"),
+        ))),
+    }
+}
+
+type LinkKeys = BTreeMap<&'static str, String>;
+
+/// `assembly_keys`: the file's genome link as comparable keys.
+fn assembly_keys(header: &Value) -> LinkKeys {
+    let mut keys = LinkKeys::new();
+    if let Some(reference @ Value::Object(_)) = header.get("genomeReference") {
+        keys.insert("accession", py_str(reference.get("accession")));
+        keys.insert("seqcol_id", py_str(reference.get("seqcol_id")));
+    }
+    // `header.get("derivedFrom") or []`: only a list's object items count
+    // (iterating an object yields its keys, which are never objects).
+    if let Some(Value::Array(parents)) = header.get("derivedFrom") {
+        for parent in parents {
+            if matches!(parent, Value::Object(_))
+                && parent.get("headerType").and_then(Value::as_str) == Some("FHR")
+                && parent.get("relationship").and_then(Value::as_str) == Some("annotates")
+            {
+                keys.insert("fhr_checksum", py_str(parent.get("checksum")));
+            }
+        }
+    }
+    keys
+}
+
+/// `reference_keys`: one record's own reference as comparable keys.
+fn reference_keys(model: &Value) -> LinkKeys {
+    let mut keys = LinkKeys::new();
+    let Some(reference @ Value::Object(_)) = model.get("reference") else {
+        return keys;
+    };
+    if let Some(genome @ Value::Object(_)) = reference.get("genomeReference") {
+        keys.insert("accession", py_str(genome.get("accession")));
+        keys.insert("seqcol_id", py_str(genome.get("seqcol_id")));
+    }
+    if let Some(annotates) = reference.get("annotates") {
+        keys.insert("fhr_checksum", py_str(Some(annotates)));
+    }
+    keys
+}
+
+fn links_conflict(left: &LinkKeys, right: &LinkKeys) -> bool {
+    left.iter()
+        .any(|(k, v)| right.get(k).is_some_and(|w| w != v))
+}
+
+fn links_match(left: &LinkKeys, right: &LinkKeys) -> bool {
+    left.keys().any(|k| right.contains_key(k)) && !links_conflict(left, right)
+}
+
+/// K5: comparable with, and never contradicting, the file genome link.
+fn check_reference(model: &Value, file_keys: &LinkKeys) -> Result<(), Stop> {
+    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
+    let keys = reference_keys(model);
+    if links_conflict(&keys, file_keys) {
+        return Err(Stop::Refused(Refusal::new(
+            "K5",
+            format!("Model {model_id} carries a reference that contradicts the file genome link"),
+        )));
+    }
+    if !links_match(&keys, file_keys) {
+        return Err(Stop::Refused(Refusal::new(
+            "K5",
+            format!("Model {model_id} has no reference form comparable with the file genome link"),
+        )));
+    }
     Ok(())
 }
 
@@ -1251,9 +1586,32 @@ impl Engine {
             report.refused("B1", reason);
             return Ok(report);
         }
-        match check_snapshot(self, entry, &header, transport, contract, &mut report.rules) {
+        match check_snapshot(
+            self,
+            entry,
+            data,
+            &header,
+            transport,
+            contract,
+            &mut report.rules,
+        ) {
             Ok(()) => {}
             Err(Stop::Error(e)) => return Err(e),
+            Err(Stop::Refused(refusal)) if refusal.inventory => {
+                // Missing evidence never earns a rejection: K4 did not run.
+                report.model = Verdict::NotRun;
+                report.rule = Some(refusal.rule.to_owned());
+                report.rules.insert(
+                    refusal.rule.into(),
+                    RuleEvidence {
+                        status: Verdict::NotRun,
+                        reason: refusal.message.clone(),
+                    },
+                );
+                report.reason = Some(refusal.message);
+                self.fhgm_name_base(&mut report, entry, &header);
+                return Ok(report);
+            }
             Err(Stop::Refused(refusal)) => {
                 refuse(&mut report, refusal);
                 // Even a rejection names the release that judged it.
@@ -1272,7 +1630,7 @@ impl Engine {
                 return Ok(report);
             }
         }
-        // K1 and K2 passed. K3-K6 are not ported yet: no model verdict.
+        // K1-K5 passed. K6 is not ported yet: no model verdict.
         let row = base_for(entry, header.get("schema")).map_err(|_| EngineError::Internal {
             message: "a base selected under K1 is no longer selectable".into(),
         })?;
@@ -1287,9 +1645,26 @@ impl Engine {
             _ => None,
         };
         report.model = Verdict::NotRun;
-        report.rule = Some("K3".into());
+        report.rule = Some("K6".into());
         report.reason = Some(UNPORTED_REASON.into());
         Ok(report)
+    }
+
+    /// The base the citation selects and the declared record count, which
+    /// the reference reports even when the model layer did not pass.
+    fn fhgm_name_base(&self, report: &mut FhgmReport, entry: &Json, header: &Value) {
+        if let Ok(row) = base_for(entry, header.get("schema")) {
+            report.base = Some(format!(
+                "{}@{}",
+                row.get("repository").map(text_of).unwrap_or_default(),
+                row.get("ref").map(text_of).unwrap_or_default()
+            ));
+            report.base_sha256 = Some(row.get("sha256").map(text_of).unwrap_or_default());
+        }
+        report.records = match header.get(MODELS) {
+            Some(Value::Array(models)) => Some(models.len()),
+            _ => None,
+        };
     }
 }
 
