@@ -1,0 +1,281 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `genomeReference` parity (spec 007 D-08; Tools#214, W6 slice B,
+//! inventory row 16): Tools-Python
+//! `cli.genome_reference_result(reference, [(path,) + cli._parent(path)
+//! ...])`, what `verify-links` prints as `genomeReference <accession>:
+//! <status> (<detail>)`, captured as DATA in
+//! `corpus/genome-reference-parity.json` by
+//! `specs/013-w6-genome-reference/parity/generate_genome_reference_parity.py`.
+//!
+//! Every entry's status, detail text and matched parents must equal the
+//! reference's, or the engine must raise what the reference raises: the
+//! same exception type (any PyYAML class for `YAMLError`) and, when the
+//! engine says its text is exact, the same text. The few PyYAML messages
+//! that are the engine reader's own are counted and pinned.
+
+mod corpus;
+
+use data_encoding::BASE64;
+use fair_bioheaders_tools::header_report::container_for_name;
+use fair_bioheaders_tools::{
+    Engine, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReportError, Value,
+};
+use std::path::{Path, PathBuf};
+
+fn resolve(rel: &str) -> Option<PathBuf> {
+    let (dir, rest) = rel.strip_prefix("{CORP}/")?.split_once('/')?;
+    let env = match dir {
+        "spec-34bbe21a" => "FH_SPEC_34BBE21A",
+        "spec-v060" => "FH_SPEC_V060",
+        _ => return None,
+    };
+    let p = PathBuf::from(std::env::var_os(env)?).join(rest);
+    p.exists().then_some(p)
+}
+
+fn manifest() -> serde_json::Value {
+    serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/genome-reference-parity.json"),
+        )
+        .expect("committed genomeReference parity manifest"),
+    )
+    .unwrap()
+}
+
+/// The PyYAML exception classes the reference can raise for a header.
+const YAML_ERRORS: [&str; 5] = [
+    "YAMLError",
+    "ScannerError",
+    "ParserError",
+    "ComposerError",
+    "ConstructorError",
+];
+
+/// The bytes of each parent of `entry`, by label.
+fn parent_bytes(
+    manifest: &serde_json::Value,
+    entry: &serde_json::Value,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    for label in entry["parents"].as_array().unwrap() {
+        let label = label.as_str().unwrap();
+        let bytes = if let Some(corpus) = entry.get("corpus").and_then(|c| c.get(label)) {
+            let rel = corpus["file"].as_str().unwrap();
+            let bytes = std::fs::read(resolve(rel).ok_or_else(|| format!("unresolvable {rel}"))?)
+                .map_err(|e| e.to_string())?;
+            if corpus::sha256_hex(&bytes) != corpus["sha256"].as_str().unwrap() {
+                return Err(format!("{rel}: input bytes drift from the manifest"));
+            }
+            bytes
+        } else {
+            // A repeated parent is the same pool file under `again/...`.
+            let base = label.rsplit('/').next().unwrap();
+            let b64 = manifest["genomes"][base]
+                .as_str()
+                .ok_or_else(|| format!("no pool genome {base}"))?;
+            BASE64.decode(b64.as_bytes()).map_err(|e| e.to_string())?
+        };
+        out.push((label.to_owned(), bytes));
+    }
+    Ok(out)
+}
+
+fn status_text(status: GenomeMatch) -> &'static str {
+    status.as_str()
+}
+
+/// Compare one entry: `Ok(true)` exact, `Ok(false)` a YAML error whose text
+/// is the engine reader's own (the type matches).
+fn check(
+    engine: &Engine,
+    manifest: &serde_json::Value,
+    entry: &serde_json::Value,
+) -> Result<bool, String> {
+    let reference_json = &manifest["references"][entry["reference"].as_u64().unwrap() as usize];
+    // The engine's JSON reader keeps `40.0` a float, as Python's does.
+    let reference = fair_bioheaders_tools::json::load(
+        &reference_json.to_string(),
+        fair_bioheaders_tools::yaml::YamlLimits {
+            nodes: 1000,
+            depth: 64,
+            scalar_bytes: 1 << 20,
+        },
+    )
+    .map_err(|e| format!("reference: {e:?}"))?
+    .value
+    .unwrap_or(Value::Null);
+    let parents = parent_bytes(manifest, entry)?;
+    let inputs: Vec<GenomeInput<'_>> = parents
+        .iter()
+        .map(|(label, bytes)| GenomeInput {
+            label,
+            container: container_for_name(label),
+            bytes,
+        })
+        .collect();
+    let labels: Vec<&str> = parents.iter().map(|(l, _)| l.as_str()).collect();
+    let got = engine.genome_reference_result(&reference, &inputs);
+    let differs = |got: String| Err(format!("{entry}\n  engine: {got}"));
+    match (&got, entry.get("raises")) {
+        (
+            Ok(GenomeReferenceResult {
+                status,
+                detail,
+                matched,
+            }),
+            None,
+        ) => {
+            let matched: Vec<&str> = matched.iter().map(|&i| labels[i]).collect();
+            let expected_matched: Vec<&str> = entry["matched"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m.as_str().unwrap())
+                .collect();
+            if status_text(*status) != entry["status"].as_str().unwrap()
+                || detail != entry["detail"].as_str().unwrap()
+                || matched != expected_matched
+            {
+                return differs(format!("{status:?} {detail:?} {matched:?}"));
+            }
+            Ok(true)
+        }
+        (
+            Err(HeaderReportError::Raised {
+                python_type,
+                message,
+                message_exact,
+            }),
+            Some(raises),
+        ) => {
+            let ref_type = raises["type"].as_str().unwrap();
+            let type_ok = if python_type == "YAMLError" {
+                YAML_ERRORS.contains(&ref_type)
+            } else {
+                python_type == ref_type
+            };
+            if !type_ok {
+                return differs(format!("raises {python_type}: {message}"));
+            }
+            if *message_exact {
+                if message != raises["message"].as_str().unwrap() {
+                    return differs(format!("raises {python_type}: {message}"));
+                }
+                return Ok(true);
+            }
+            if python_type != "YAMLError" {
+                return differs(format!("inexact {python_type}: {message}"));
+            }
+            Ok(false)
+        }
+        _ => differs(format!("{got:?}")),
+    }
+}
+
+/// The manifest's entry count; a regenerated manifest must update it.
+const EXPECTED_ENTRIES: usize = 998;
+/// PyYAML errors whose message is the engine reader's text (type equal).
+const EXPECTED_INEXACT_YAML: usize = 59;
+
+#[test]
+fn genome_reference_matches_the_reference() {
+    if corpus::locate(&corpus::C_SOURCE).is_none() || corpus::locate(&corpus::C_FROZEN).is_none() {
+        return;
+    }
+    let manifest = manifest();
+    let entries = manifest["entries"].as_array().unwrap();
+    assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
+    let engine = Engine::new().unwrap();
+    let mut failures = Vec::new();
+    let mut inexact = 0;
+    for entry in entries {
+        match check(&engine, &manifest, entry) {
+            Ok(true) => {}
+            Ok(false) => inexact += 1,
+            Err(f) => failures.push(f),
+        }
+    }
+    for f in failures.iter().take(20) {
+        eprintln!("{f}\n");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} entries differ",
+        failures.len(),
+        entries.len()
+    );
+    assert_eq!(entries.len(), EXPECTED_ENTRIES, "update EXPECTED_ENTRIES");
+    assert_eq!(inexact, EXPECTED_INEXACT_YAML, "inexact YAML messages");
+    // Every outcome is represented.
+    let count = |status: &str| {
+        entries
+            .iter()
+            .filter(|e| e.get("status").and_then(|s| s.as_str()) == Some(status))
+            .count()
+    };
+    assert!(count("matched") >= 50, "too few matched");
+    assert!(count("not matched") >= 100, "too few not matched");
+    assert!(count("not checked") >= 100, "too few not checked");
+    let multi_matched = entries
+        .iter()
+        .filter(|e| e["matched"].as_array().is_some_and(|m| m.len() >= 2))
+        .count();
+    assert!(multi_matched >= 5, "too few calls matching several genomes");
+}
+
+#[test]
+fn genome_reference_guard_fails_on_tampered_expectations() {
+    if corpus::locate(&corpus::C_SOURCE).is_none() || corpus::locate(&corpus::C_FROZEN).is_none() {
+        return;
+    }
+    let engine = Engine::new().unwrap();
+    let manifest = manifest();
+    let entries = manifest["entries"].as_array().unwrap();
+    let mut checked = 0;
+    for original in entries.iter().filter(|e| e.get("status").is_some()) {
+        assert_eq!(check(&engine, &manifest, original), Ok(true));
+        let mut tampered = original.clone();
+        tampered["detail"] = format!("{}.", original["detail"].as_str().unwrap()).into();
+        assert!(check(&engine, &manifest, &tampered).is_err());
+        let mut tampered = original.clone();
+        let other = if original["status"] == "matched" {
+            "not matched"
+        } else {
+            "matched"
+        };
+        tampered["status"] = other.into();
+        assert!(check(&engine, &manifest, &tampered).is_err());
+        let mut tampered = original.clone();
+        let mut matched = original["matched"].as_array().unwrap().clone();
+        if matched.pop().is_none() {
+            matched.push("extra.fa".into());
+        }
+        tampered["matched"] = matched.into();
+        assert!(check(&engine, &manifest, &tampered).is_err());
+        let mut raising = original.clone();
+        raising.as_object_mut().unwrap().remove("status");
+        raising["raises"] = serde_json::json!({"type": "ValueError", "message": "x"});
+        assert!(check(&engine, &manifest, &raising).is_err());
+        checked += 1;
+    }
+    assert!(checked >= 500, "mutation sample too small: {checked}");
+    let mut raised = 0;
+    for original in entries
+        .iter()
+        .filter(|e| e.get("raises").is_some_and(|r| r["type"] != "ScannerError"))
+    {
+        let mut tampered = original.clone();
+        let message = original["raises"]["message"].as_str().unwrap();
+        tampered["raises"]["message"] = format!("{message}.").into();
+        assert!(check(&engine, &manifest, &tampered).is_err());
+        let mut tampered = original.clone();
+        tampered["raises"]["type"] = "KeyError".into();
+        assert!(check(&engine, &manifest, &tampered).is_err());
+        raised += 1;
+    }
+    assert!(raised >= 200, "raise mutation sample too small: {raised}");
+}
