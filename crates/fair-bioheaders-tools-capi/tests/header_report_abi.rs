@@ -141,6 +141,9 @@ fn rust_projection(result: &Result<HeaderReport, HeaderReportError>) -> String {
             for w in &r.warnings {
                 writeln!(out, "warning={w}").unwrap();
             }
+            if let Some((kind, message)) = &r.reference_raises {
+                writeln!(out, "reference_raises={kind}|{message}").unwrap();
+            }
         }
         Err(HeaderReportError::Raised {
             python_type,
@@ -155,7 +158,25 @@ fn rust_projection(result: &Result<HeaderReport, HeaderReportError>) -> String {
             .unwrap();
         }
         Err(HeaderReportError::Limit(d)) => {
-            writeln!(out, "status=2\ndiag={}|{}", d.code, d.message).unwrap();
+            let opt = |v: Option<u64>| v.map_or(-1, |x| x as i64);
+            writeln!(
+                out,
+                "status=2\ndiag={}|{}|{}|{}|{}|{}|{}|{}|{}",
+                d.code,
+                d.rule.unwrap_or("-"),
+                d.message,
+                d.location.json_pointer.as_deref().unwrap_or("-"),
+                if d.severity == fair_bioheaders_tools::Severity::Error {
+                    0
+                } else {
+                    1
+                },
+                d.layer.index(),
+                opt(d.location.header_line),
+                opt(d.location.byte_offset),
+                opt(d.location.byte_len)
+            )
+            .unwrap();
         }
         Err(HeaderReportError::Engine(e)) => writeln!(out, "engine-error={e:?}").unwrap(),
     }
@@ -203,6 +224,23 @@ unsafe fn c_projection(r: *const fh_header_report) -> String {
                     ),
                     FH_E_RANGE
                 );
+                match fh_header_report_reference_raises(r, FH_HR_RAISED_TYPE, &mut p, &mut n) {
+                    FH_OK => {
+                        let kind = text_of(p, n);
+                        assert_eq!(
+                            fh_header_report_reference_raises(
+                                r,
+                                FH_HR_RAISED_MESSAGE,
+                                &mut p,
+                                &mut n
+                            ),
+                            FH_OK
+                        );
+                        writeln!(out, "reference_raises={kind}|{}", text_of(p, n)).unwrap();
+                    }
+                    FH_E_RANGE => {}
+                    rc => panic!("reference_raises rc {rc}"),
+                }
                 assert_eq!(
                     fh_header_report_raised(r, 0, &mut p, &mut n, ptr::null_mut()),
                     FH_E_RANGE
@@ -231,16 +269,32 @@ unsafe fn c_projection(r: *const fh_header_report) -> String {
                 assert_eq!(fh_header_report_present(r, &mut v), FH_E_RANGE);
             }
             FH_HEADER_REPORT_LIMIT => {
-                assert_eq!(
-                    fh_header_report_diag_text(r, FH_DIAG_CODE, &mut p, &mut n),
-                    FH_OK
-                );
-                let code = text_of(p, n);
-                assert_eq!(
-                    fh_header_report_diag_text(r, FH_DIAG_MESSAGE, &mut p, &mut n),
-                    FH_OK
-                );
-                writeln!(out, "diag={code}|{}", text_of(p, n)).unwrap();
+                let mut texts = Vec::new();
+                for field in [
+                    FH_DIAG_CODE,
+                    FH_DIAG_RULE,
+                    FH_DIAG_MESSAGE,
+                    FH_DIAG_JSON_POINTER,
+                ] {
+                    texts.push(match fh_header_report_diag_text(r, field, &mut p, &mut n) {
+                        FH_OK if !p.is_null() => text_of(p, n),
+                        FH_OK | FH_E_RANGE => "-".to_owned(),
+                        rc => panic!("diag_text rc {rc}"),
+                    });
+                }
+                let mut ints = Vec::new();
+                for field in [
+                    FH_DIAG_SEVERITY,
+                    FH_DIAG_LAYER,
+                    FH_DIAG_LINE,
+                    FH_DIAG_BYTE_OFFSET,
+                    FH_DIAG_BYTE_LEN,
+                ] {
+                    let mut v = 0i64;
+                    assert_eq!(fh_header_report_diag_int(r, field, &mut v), FH_OK);
+                    ints.push(v.to_string());
+                }
+                writeln!(out, "diag={}|{}", texts.join("|"), ints.join("|")).unwrap();
             }
             other => panic!("status {other}"),
         }

@@ -458,8 +458,15 @@ fn header_report_to_py<'py>(
     out.set_item("inexact", PyList::empty(py))?;
     out.set_item("raised", py.None())?;
     out.set_item("diagnostic", py.None())?;
+    out.set_item("reference_raises", py.None())?;
     match result {
         Ok(r) => {
+            if let Some((kind, message)) = &r.reference_raises {
+                let raised = PyDict::new(py);
+                raised.set_item("type", kind)?;
+                raised.set_item("message", message)?;
+                out.set_item("reference_raises", raised)?;
+            }
             let report = PyDict::new(py);
             report.set_item("present", r.present)?;
             report.set_item("header_type", r.header_type.as_deref())?;

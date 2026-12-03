@@ -39,20 +39,28 @@ READER_DIVERGENCES = {
     "mutation/yaml-lone-surrogate",
     "mutation/yaml-flow-unindented",
 }
-# The reference raises TypeError; the engine reports (deliberate).
-RAISE_DIVERGENCES = {
-    "mutation/derivedfrom-int",
-    "mutation/derivedfrom-float",
-    "mutation/derivedfrom-negative",
-    "mutation/derivedfrom-true",
-}
 EXPECTED = {
-    "entries": 2385,
+    "entries": 2392,
     "inexact": 22,
     "limits": 1,
     "divergences": 9,
-    "raise_divergences": 4,
+    # The reference raises TypeError, the engine reports and says so
+    # (``reference_raises``): a truthy non-iterable derivedFrom.
+    "reference_raises": 5,
 }
+# Tools-Python header_report's key order.
+REFERENCE_KEYS = [
+    "present",
+    "header_type",
+    "placement",
+    "yaml",
+    "checksum",
+    "schema",
+    "genome_link",
+    "genome_match",
+    "genome_detail",
+    "warnings",
+]
 
 
 def _target(entry):
@@ -75,11 +83,10 @@ def _compare(label, result, entry, tally):
     if result.status == "limit":
         tally["limits"] += 1
         return
-    if entry["target"] in RAISE_DIVERGENCES:
-        assert result.status == "report", label
-        assert entry["raises"]["type"] == "TypeError", label
-        assert result.report["schema"]["ok"] is False, label
-        tally["raise_divergences"] += 1
+    if result.reference_raises is not None:
+        assert result.status == "report" and not result.exact, label
+        assert result.reference_raises == entry["raises"], label
+        tally["reference_raises"] += 1
         return
     if entry["target"] in READER_DIVERGENCES:
         assert result.status == "report" and result.report["yaml"]["ok"] is False, label
@@ -89,6 +96,7 @@ def _compare(label, result, entry, tally):
     if "raises" in entry:
         assert result.status == "raised", label
         expected = entry["raises"]
+        assert not result.exact, label
         if result.raised["type"] == "YAMLError":
             assert expected["type"] in PYYAML, label
         else:
@@ -98,6 +106,13 @@ def _compare(label, result, entry, tally):
         return
     assert result.status == "report", label
     reference = entry["report"]
+    assert list(result.report) == REFERENCE_KEYS, label
+    if not result.inexact:
+        assert result.exact, label
+        # Types too: JSON tells True from 1 and None from "".
+        assert json.dumps(result.report, sort_keys=True) == json.dumps(
+            reference, sort_keys=True
+        ), label
     for field in reference:
         if field in result.inexact:
             assert result.report[field]["ok"] is False, label
@@ -112,7 +127,7 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
     entries = MANIFEST["entries"]
     assert len(entries) == MANIFEST["count"] == EXPECTED["entries"]
     label = MANIFEST["reference"]["target_label"]
-    tally = {"limits": 0, "inexact": 0, "divergences": 0, "raise_divergences": 0}
+    tally = {"limits": 0, "inexact": 0, "divergences": 0, "reference_raises": 0}
     paths = 0
     for index, entry in enumerate(entries):
         target = _target(entry)
@@ -122,29 +137,62 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
             genome = (name, base64.b64decode(MANIFEST["genomes"][name]))
         result = engine.gff3_header_report(target, genome, label=label)
         _compare(f"{entry['target']} + {name}", result, entry, tally)
-        if index % 9 == 0:
-            # The path forms: the target and the genome read from files whose
-            # paths are the labels the reference was given.
-            work = tmp_path / str(index)
-            work.mkdir()
-            (work / label).write_bytes(target)
-            cwd = os.getcwd()
-            os.chdir(work)
-            try:
-                if name is not None:
-                    Path(name).parent.mkdir(parents=True, exist_ok=True)
-                    Path(name).write_bytes(genome[1])
-                by_path = engine.gff3_header_report(label, name)
-            finally:
-                os.chdir(cwd)
-                shutil.rmtree(work)
-            assert by_path == result, entry["target"]
-            paths += 1
+        # The path form, for every entry: the target and the genome read from
+        # files whose paths are the labels the reference was given.
+        work = tmp_path / str(index)
+        work.mkdir()
+        (work / label).write_bytes(target)
+        cwd = os.getcwd()
+        os.chdir(work)
+        try:
+            if name is not None:
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_bytes(genome[1])
+            by_path = engine.gff3_header_report(label, name)
+        finally:
+            os.chdir(cwd)
+            shutil.rmtree(work)
+        assert by_path == result, entry["target"]
+        paths += 1
     assert tally["inexact"] == EXPECTED["inexact"]
     assert tally["limits"] == EXPECTED["limits"]
     assert tally["divergences"] == EXPECTED["divergences"]
-    assert tally["raise_divergences"] == EXPECTED["raise_divergences"]
-    assert paths >= 200
+    assert tally["reference_raises"] == EXPECTED["reference_raises"]
+    assert paths == len(entries)
+
+
+def test_undecodable_paths_and_labels(engine, tmp_path):
+    """Path bytes that are not UTF-8 (surrogate-escaped str, bytes, PathLike)
+    are labels as the reference prints them, and are opened as given."""
+    valid = next(
+        _target(e)
+        for e in MANIFEST["entries"]
+        if e.get("embedded")
+        and "genome" not in e
+        and e.get("report", {}).get("genome_link", {}).get("ok") is True
+    )
+    broken = b"\x1f\x8b"  # a truncated gzip member: the label is in the message
+    name = os.fsdecode(b"\xff\xfe.gff3")
+    target = tmp_path / name
+    target.write_bytes(broken)
+    expected = f"Invalid gzip input {target}: truncated gzip member"
+    for source in (str(target), target):
+        result = engine.gff3_header_report(source)
+        assert result.report["placement"]["message"] == expected
+    for given in (str(target), target, os.fsencode(str(target))):
+        result = engine.gff3_header_report(broken, label=given)
+        assert result.report["placement"]["message"] == expected
+    # A genome path with undecodable bytes: read, and named in the detail.
+    genome_name = os.fsdecode(b"g\xff.fa")
+    genome = tmp_path / genome_name
+    genome.write_bytes(b">s\nACGT\n")
+    result = engine.gff3_header_report(valid, str(genome))
+    assert result.report["genome_match"] == "not checked"
+    assert result.report["genome_detail"].startswith(str(genome))
+    result = engine.gff3_header_report(valid, (genome_name, b">s\nACGT\n"))
+    assert result.report["genome_detail"].startswith(genome_name)
+    assert fht.container_for_name("a\udcff.fa") == "fasta"
+    assert fht.container_for_name(os.fsencode("a\udcff.gff3")) == "gff3"
 
 
 def test_container_for_name():

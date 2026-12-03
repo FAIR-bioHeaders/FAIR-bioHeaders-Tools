@@ -3236,6 +3236,7 @@ pub struct fh_header_report {
     warnings: Vec<Bytes>,
     raised: Option<[Bytes; 2]>,
     raised_exact: bool,
+    reference_raises: Option<[Bytes; 2]>,
     diagnostic: Option<Diag>,
 }
 
@@ -3254,6 +3255,7 @@ fn header_report_result(
         warnings: Vec::new(),
         raised: None,
         raised_exact: false,
+        reference_raises: None,
         diagnostic: None,
     };
     match result {
@@ -3287,6 +3289,10 @@ fn header_report_result(
             };
             out.genome_detail = Bytes::of(&r.genome_detail);
             out.warnings = r.warnings.iter().map(|w| Bytes::of(w)).collect();
+            out.reference_raises = r
+                .reference_raises
+                .as_ref()
+                .map(|(kind, message)| [Bytes::of(kind), Bytes::of(message)]);
         }
         Err(HeaderReportError::Raised {
             python_type,
@@ -3574,6 +3580,38 @@ pub unsafe extern "C" fn fh_header_report_raised(
             }
             text.out(p, n);
         }
+        FH_OK
+    })
+}
+
+/// Where the reference raises instead of returning this report
+/// (FH_HR_RAISED_TYPE: the Python exception type; FH_HR_RAISED_MESSAGE: its
+/// text): a deliberate divergence the engine reports rather than repeats
+/// (a truthy non-iterable `derivedFrom`, `TypeError`). FH_E_RANGE when the
+/// reference returns this report too, or unless FH_HEADER_REPORT_OK. A
+/// caller that must behave as the reference checks this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_header_report_reference_raises(
+    r: *const fh_header_report,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let result = match report_of(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(raised) = result.reference_raises.as_ref() else {
+            return FH_E_RANGE;
+        };
+        let Some(text) = usize::try_from(field).ok().and_then(|i| raised.get(i)) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        unsafe { text.out(p, n) };
         FH_OK
     })
 }

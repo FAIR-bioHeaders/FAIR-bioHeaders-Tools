@@ -16,9 +16,23 @@ are released together from `core-vX.Y.Z` tags; see
   - In Python, `Engine.gff3_header_report(source, genome=None, *,
     label=None)` returns `HeaderReportResult`, whose `report` is Tools-Python
     `header_report`'s dict, and `container_for_name` is exported.
-  - Every manifest entry agrees through C (`header_report_abi.rs`) and
-    through the installed wheel (`test_header_report.py`), from buffers and
-    from paths.
+  - A deliberate divergence is marked, not hidden. Where the reference
+    raises `TypeError` (a truthy non-iterable `derivedFrom`) and the engine
+    reports, the report carries `reference_raises` (Rust field,
+    `fh_header_report_reference_raises`, `HeaderReportResult.reference_raises`),
+    and Python's `exact` is false. The lane checks the type and text for the
+    5 such manifest entries and absence everywhere else.
+  - A raised genome YAML error names PyYAML's class (`ReaderError`,
+    `ParserError`, `ComposerError`, `ConstructorError`) where the engine's
+    failure identifies it, and otherwise `YAMLError`.
+  - Python labels and paths may be `str` with surrogate escapes, `bytes` or
+    `PathLike`, as the reference handles them. A genome path costs a second
+    scan of the target (the first decides whether the genome is read), and a
+    path source is read whole into memory.
+  - Every one of the 2392 manifest entries agrees through C
+    (`header_report_abi.rs`, buffers only; C has no path form) and through
+    the installed wheel (`test_header_report.py`, from buffers and from files
+    for every entry, with key order and JSON types compared).
   - Development ABIs match exactly, so this follows the three-PR sequence.
     `TOOLKIT_ABI_TRANSITION` is `'0.4'` until Tools-Python requires 0.4, and
     no `core-v*` release can be tagged meanwhile (release/ENGINE-RELEASE.md,
@@ -32,7 +46,7 @@ are released together from `core-vX.Y.Z` tags; see
   Python `jsonschema` order and wording, then R4), the genome link, the
   directive warnings, and the HDR-009 genome match, including the one-genome
   `genomeReference` (D-08) comparison. Every field matches the reference
-  over a 2385-entry manifest generated from Tools-Python `3380f95`, the two
+  over a 2392-entry manifest generated from Tools-Python `3380f95`, the two
   pinned corpora and gff3-validator `dbd98ea`
   (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
   is the engine reader's, and the report lists such checks in `inexact`.

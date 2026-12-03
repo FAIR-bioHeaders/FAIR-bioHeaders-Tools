@@ -1243,6 +1243,19 @@ fh_rc fh_header_report_raised(const fh_header_report *r,
                               int32_t *exact);
 
 /*
+ Where the reference raises instead of returning this report
+ (FH_HR_RAISED_TYPE: the Python exception type; FH_HR_RAISED_MESSAGE: its
+ text): a deliberate divergence the engine reports rather than repeats
+ (a truthy non-iterable `derivedFrom`, `TypeError`). FH_E_RANGE when the
+ reference returns this report too, or unless FH_HEADER_REPORT_OK. A
+ caller that must behave as the reference checks this.
+ */
+fh_rc fh_header_report_reference_raises(const fh_header_report *r,
+                                        int32_t field,
+                                        const uint8_t **p,
+                                        size_t *n);
+
+/*
  The limit diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER);
  FH_E_RANGE unless FH_HEADER_REPORT_LIMIT or absent.
  */

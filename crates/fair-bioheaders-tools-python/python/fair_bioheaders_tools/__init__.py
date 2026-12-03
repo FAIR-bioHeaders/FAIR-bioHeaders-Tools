@@ -76,11 +76,41 @@ StateError = _native.StateError
 ProfileError = _native.ProfileError
 
 
+def _label_text(value) -> str:
+    """The text the reference prints for a path: ``str``/``PathLike`` as
+    given (surrogate escapes kept), ``bytes`` decoded with ``os.fsdecode``."""
+    value = os.fspath(value)
+    return os.fsdecode(value) if isinstance(value, bytes) else value
+
+
+def _engine_text(text: str) -> str:
+    """``text`` as UTF-8 the engine can hold; undecodable path bytes
+    (surrogate escapes) become U+FFFD, which only matters for a suffix,
+    and a suffix in FORMATS is ASCII."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def container_for_name(name) -> Optional[str]:
     """The container the reference (Tools-Python ``_parent``) reads a genome
     path as: ``"fasta"``, ``"gfa"`` or ``"gff3"`` from the name's suffix
-    after one ``.gz``/``.bgz``, or None ("unsupported file type")."""
-    return _native.container_for_name(os.fspath(name))
+    after one ``.gz``/``.bgz``, or None ("unsupported file type"). ``name``
+    is a ``str``, ``bytes`` or ``PathLike`` path, undecodable bytes
+    included."""
+    return _native.container_for_name(_engine_text(_label_text(name)))
+
+
+def _relabel(value, tokens):
+    """``value`` (a report part) with each placeholder token replaced by the
+    label it stands for."""
+    if isinstance(value, str):
+        for token, label in tokens.items():
+            value = value.replace(token, label)
+        return value
+    if isinstance(value, dict):
+        return {key: _relabel(item, tokens) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_relabel(item, tokens) for item in value]
+    return value
 
 
 class IncompatibleEngineError(EngineError, ImportError):
@@ -439,7 +469,10 @@ class VitalStatsResult:
 
 @dataclass(frozen=True)
 class HeaderReportResult:
-    """The result of :meth:`Engine.gff3_header_report`. ``status`` is
+    """The result of :meth:`Engine.gff3_header_report`. ``reference_raises``
+    is ``{"type", "message"}`` where the engine reports on an input the
+    reference raises on (a truthy non-iterable ``derivedFrom``: ``TypeError``),
+    a deliberate divergence. ``status`` is
     ``"report"`` (``report`` is Tools-Python ``bioheaders.gff3.header_report``'s
     dict, field for field), ``"raised"`` (the reference raises: ``raised`` is
     ``{"type", "message", "exact"}``, ``type`` ``"YAMLError"`` for any PyYAML
@@ -452,12 +485,18 @@ class HeaderReportResult:
     inexact: Tuple[str, ...]
     raised: Optional[Dict[str, Any]]
     diagnostic: Optional[Diagnostic]
+    reference_raises: Optional[Dict[str, str]] = None
 
     @property
     def exact(self) -> bool:
         """Whether this is the reference's result in full: a report whose
-        every message is the reference's text."""
-        return self.status == "report" and not self.inexact
+        every message is the reference's text, for an input the reference
+        reports on too (``reference_raises`` is None)."""
+        return (
+            self.status == "report"
+            and not self.inexact
+            and self.reference_raises is None
+        )
 
     @classmethod
     def _from_native(cls, raw: Dict[str, Any]) -> "HeaderReportResult":
@@ -468,6 +507,7 @@ class HeaderReportResult:
             inexact=tuple(raw["inexact"]),
             raised=raw["raised"],
             diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+            reference_raises=raw["reference_raises"],
         )
 
 
@@ -1037,53 +1077,77 @@ class Engine:
     ) -> HeaderReportResult:
         """The FHGFF3 header report of a GFF3 file, as Tools-Python
         ``bioheaders.gff3.header_report(path, genome)`` returns it
-        (HDR-004..010 for gff3-validator). ``source`` is a path or a buffer;
-        ``label`` is the name the reference would print for it (default: the
-        path as given, or ``"<buffer>"``). ``genome`` is None, a path (read
-        only when the genome link passes, as in the reference; its container
-        comes from its name, :func:`container_for_name`) or ``(label,
-        buffer)``. A path that cannot be opened raises ``OSError``, as the
-        reference does."""
+        (HDR-004..010 for gff3-validator).
+
+        ``source`` is a path (``str`` or ``PathLike``, read whole into
+        memory) or a buffer. ``label`` is the name the reference would print
+        for it (default: the path as given, or ``"<buffer>"``); ``str``,
+        ``bytes`` and ``PathLike`` are accepted, undecodable bytes included.
+        ``genome`` is None, a path or ``(label, buffer)``. A genome path is
+        read only when the reference would read it (a readable name and a
+        passing genome link); that costs a second scan of ``source``, the
+        first deciding whether the genome is needed. A path that cannot be
+        opened raises ``OSError``, as the reference does."""
+        tokens = {}
+
+        def engine_label(text):
+            # A label the engine cannot hold as UTF-8 (surrogate-escaped
+            # path bytes) goes in as a placeholder, put back afterwards.
+            try:
+                text.encode("utf-8")
+                return text
+            except UnicodeEncodeError:
+                token = f"\x00fh-label-{len(tokens)}\x00"
+                tokens[token] = text
+                return token
+
         if isinstance(source, (str, os.PathLike)):
             if label is None:
-                label = os.fspath(source)
+                label = source
             with open(source, "rb") as stream:
                 source = stream.read()
         elif label is None:
             label = "<buffer>"
+        native_label = engine_label(_label_text(label))
         if isinstance(source, mmap.mmap):
             source = memoryview(source)
         data = _buffer(source, "source")
+
+        def run(native_genome=None):
+            raw = self._native.gff3_header_report(native_label, data, native_genome)
+            if tokens:
+                raw = _relabel(raw, tokens)
+            return HeaderReportResult._from_native(raw)
+
         native_genome = None
         if genome is not None:
             if isinstance(genome, tuple):
                 glabel, gdata = genome
-                glabel = os.fspath(glabel)
+                path = None
             else:
-                glabel = os.fspath(genome)
-                gdata = None
-            container = _native.container_for_name(glabel)
+                glabel, gdata, path = genome, None, genome
+            gtext = _label_text(glabel)
+            container = container_for_name(gtext)
             if gdata is None:
                 gdata = b""
                 if container is not None:
                     # The reference opens the genome only for a readable name
-                    # and a passing link; the engine reads it in that case, so
-                    # an unreadable genome path only matters then. Read it
-                    # first only if the target's link would need it.
-                    probe = HeaderReportResult._from_native(
-                        self._native.gff3_header_report(label, data)
-                    )
-                    if probe.status == "report" and probe.report["genome_link"]["ok"]:
-                        with open(glabel, "rb") as stream:
+                    # and a passing link, so a missing genome path only
+                    # matters then: decide first, then read it.
+                    probe = run()
+                    if (
+                        probe.status == "report"
+                        and probe.reference_raises is None
+                        and probe.report["genome_link"]["ok"]
+                    ):
+                        with open(path, "rb") as stream:
                             gdata = stream.read()
                     else:
                         return probe
             elif isinstance(gdata, mmap.mmap):
                 gdata = memoryview(gdata)
-            native_genome = (glabel, container, _buffer(gdata, "genome"))
-        return HeaderReportResult._from_native(
-            self._native.gff3_header_report(label, data, native_genome)
-        )
+            native_genome = (engine_label(gtext), container, _buffer(gdata, "genome"))
+        return run(native_genome)
 
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):

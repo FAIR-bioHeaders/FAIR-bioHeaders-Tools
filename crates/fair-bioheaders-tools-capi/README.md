@@ -27,6 +27,11 @@ HDR-004..010, as an `fh_header_report`. Its status is one of these:
   error's is.
 - `FH_HEADER_REPORT_RAISED`. The reference raises for an unreadable genome;
   the result gives the Python exception type and text.
+
+  An OK report can still carry `fh_header_report_reference_raises`. That
+  marks an input the reference raises on (`TypeError` for a truthy
+  non-iterable `derivedFrom`) while the engine reports, deliberately. A
+  caller that has to behave as the reference checks it.
 - `FH_HEADER_REPORT_LIMIT`. An engine limit was reached; the result carries
   one diagnostic.
 

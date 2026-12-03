@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2385;
+const EXPECTED_ENTRIES: usize = 2392;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
@@ -59,14 +59,10 @@ const KNOWN_READER_DIVERGENCES: [&str; 3] = [
 /// Where the reference raises and the engine reports, deliberately: a
 /// truthy non-iterable `derivedFrom` (1, 1.5, -1, true) makes the
 /// reference's `_link_form`/`cross_check` iterate it and raise `TypeError`
-/// (so gff3-validator crashes); the engine returns the report, whose schema
-/// check already says `derivedFrom` is not an array.
-const KNOWN_RAISE_DIVERGENCES: [&str; 4] = [
-    "mutation/derivedfrom-int",
-    "mutation/derivedfrom-float",
-    "mutation/derivedfrom-negative",
-    "mutation/derivedfrom-true",
-];
+/// (so gff3-validator crashes). The engine returns the report and marks it
+/// with `reference_raises`, which must equal the reference's exception
+/// (type and text) for exactly these entries, and be absent everywhere else.
+const EXPECTED_REFERENCE_RAISES: usize = 5;
 const EXPECTED_READER_DIVERGENCES: usize = 9;
 
 /// Entries where the engine reaches one of its limits and the reference,
@@ -76,10 +72,9 @@ const EXPECTED_LIMITS: usize = 1;
 /// The limited entries, by target: a 200-deep flow sequence (engine depth
 /// limit 64; the reference's recursion limit is deeper).
 const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
-const EXPECTED_RAISE_DIVERGENCES: usize = 4;
 /// (reports equal field by field, raises equal, of which reports with a
 /// genome match, with a failing schema check, with directive warnings).
-const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2216, 155, 1556, 557, 186);
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2222, 155, 1556, 563, 186);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",
@@ -286,14 +281,21 @@ fn check_entry(
     };
     let target_label = manifest["reference"]["target_label"].as_str().unwrap();
     let result = engine.gff3_header_report(target_label, &target, genome);
-    if KNOWN_RAISE_DIVERGENCES.contains(&entry["target"].as_str().unwrap_or_default()) {
-        return match (&result, entry["raises"]["type"].as_str()) {
-            (Ok(r), Some("TypeError")) if r.schema.ok == Some(false) => {
-                tally.raise_divergences += 1;
-                Ok(())
+    if let Ok(r) = &result {
+        if let Some((kind, message)) = &r.reference_raises {
+            if entry["raises"]["type"].as_str() != Some(kind.as_str())
+                || entry["raises"]["message"].as_str() != Some(message.as_str())
+            {
+                return Err(format!(
+                    "{label}: reference_raises {kind}: {message} but the reference gives {}",
+                    entry
+                        .get("raises")
+                        .map_or("a report".to_owned(), |r| r.to_string())
+                ));
             }
-            _ => Err(format!("{label}: the recorded raise divergence changed")),
-        };
+            tally.raise_divergences += 1;
+            return Ok(());
+        }
     }
     if KNOWN_READER_DIVERGENCES.contains(&entry["target"].as_str().unwrap_or_default()) {
         match (&result, &entry["report"]["yaml"]["ok"]) {
@@ -438,8 +440,8 @@ fn header_report_matches_the_reference_field_by_field() {
         "the limited entries changed"
     );
     assert_eq!(
-        tally.raise_divergences, EXPECTED_RAISE_DIVERGENCES,
-        "the known raise divergences changed: update the list and the count"
+        tally.raise_divergences, EXPECTED_REFERENCE_RAISES,
+        "the entries marked reference_raises changed: update EXPECTED_REFERENCE_RAISES"
     );
     // Exact totals: an entry cannot silently move between outcomes.
     assert_eq!(
