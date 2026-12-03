@@ -7,66 +7,50 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **FHGM model checks, part 1: contracts, B1, K1 and K2 (W6 slice C,
-  Tools#214, inventory row 18; Rust API only).**
-  `Engine::fhgm_check_models(data, predecessors, FhgmOptions)` ports
-  Tools-Python `bioheaders.fhgm.check_models` up to the whole-record contract.
-  - The opt-in and the contract selection are explicit options, because the
-    engine reads no environment. `gate_value_enabled` and
-    `FhgmContract::from_selection` read the values of
-    `BIOHEADERS_EXPERIMENTAL_FHGM` and `BIOHEADERS_FHGM_CONTRACT` as the
-    reference does. A closed gate refuses with the reference's text.
-  - The pinned FHGM bytes (the native 0.1 record contract and the V7 record
-    and transport snapshots) and the toolkit's `modelContracts.FHGM` and
-    `drafts.FHGM` registry rows are bundled apart from `bundle.json`, so the
-    bundle id and header selection are unchanged. The bundles crate exports
-    them as `FHGM_REGISTRY`, `FHGM_FILES` and `fhgm_file(name)`.
-  - The report keeps the layers apart: released header, file checksum, model
-    with K1–K6 evidence, and the feature layer, which is never run. It has
-    the reference's text, label, disclosure and V7 replay warning.
-  - B1 covers the header read, the cited base schema and the checksum
-    boundary. K1 covers base selection and the transport overlay. K2 checks
-    the whole record, including `format: uri` by RFC 3986 `URI` as the
-    reference's `rfc3987` checks it.
-  - A carrier that passes K2 reports the model `not-run` under K3 until K3–K6
-    are ported, so this engine never reports a model `pass`.
-  - Parity: 1,657 calls generated from Tools-Python `3380f95`, covering the
-    pinned FHGM suite (`d9d131a`, sealed and 1.2 twins), the
-    `tests/fhgm_test.py` carriers and mutations, each under both contract
-    selections. 860 are exact. 729 the reference carries past K2 are equal on
-    every ported layer. 10 PyYAML messages are the engine reader's text. 58
-    divergences are pinned by name and shape:
-    - ECMA `\s` (decision 9): in K2 text fields only the message differs, but
-      in an accession's `^\S+$` (B1 and K2) the verdict changes. U+0085 and
-      U+001C–U+001F are rejected by the reference and not by the engine, and
-      U+FEFF the reverse.
-    - Non-string header keys: the engine's reader refuses them at any depth.
-    - A plain-scalar U+FEFF in a header value: the engine refuses it, per the
-      #214 U+FEFF ruling.
-    - A predecessor the reference fails to read.
-  - `schema::json_path` now quotes a key that is not an identifier, as
-    `jsonschema`'s `json_path` does (`$['x-fhgm-models']`; one final line
-    feed is admitted, as `re.match`'s `$` does). No existing parity entry
-    reaches that case.
-  - No C ABI, PyO3 or dependency change.
-- **CI: the ABI 0.4 change completed the three-PR sequence.** #267 set
-  `TOOLKIT_ABI_TRANSITION: '0.4'`. It is now cleared, and the toolkit jobs
-  run Tools-Python at `4ea935d`: main after its #28, with `REQUIRED_ABI`
-  0.4 and `gff3.header_report` routed through the engine in engine mode.
-  The engine-mode toolkit suite runs again, and `preflight` allows a
-  `core-v*` release again (release/ENGINE-RELEASE.md, "Changing the ABI").
+## 0.4.0
 
-- **`genomeReference` D-08 check (W6 slice B, Tools#214, inventory row 16;
-  Rust API only).** `Engine::genome_reference_result(reference, parents)`
-  is Tools-Python's `cli.genome_reference_result` with each parent read as
-  `cli._parent` reads it: the `verify-links` comparison of an annotation's
-  `genomeReference` with supplied FHR genomes' recorded `seqcol_id` and
-  accession (spec 007 D-08; no SeqCol digest is computed). It returns the
-  status, the reference's detail text and the matching parents, or the
-  reference's exception. The W3 header report's genome match now uses the
-  same code. Parity: 998 calls generated from Tools-Python `3380f95`, all
-  equal (59 PyYAML messages are the engine reader's text, pinned). No C ABI,
-  PyO3 or dependency change; `verify_parent_links` is unchanged.
+Fourth engine release (Project 14 W3 and W6, Tools#214). It brings the GFF3
+header report (Tools-Python `gff3.header_report`) to the engine, the C ABI
+and Python, and adds three ports to the Rust API only: SeqCol level-0
+digests of a FASTA, the `genomeReference` D-08 check, and the first part of
+the FHGM model checks (contracts, B1, K1 and K2). The C ABI is now version
+**0.4**, which is additive over 0.3: every 0.3 symbol is unchanged.
+Development ABIs match exactly, so a toolkit has to move to ABI
+0.4 at the same time (see "Upgrading" below).
+
+The W0 YAML reader now refuses three inputs that PyYAML refuses (control
+characters, a leading document end, a block-context empty key), so `verify`
+and `validate` results change for headers containing them; see "W0 reader,
+closer to PyYAML". No conformance vector changes. The gzip decoder also
+follows zlib's member-header length and its "incorrect header check"
+message for bytes after a member. Each new port's parity
+lane pins its deliberate divergences from the reference by name and count,
+and the entries below list them: the reader's (U+FEFF inside a header,
+lone-surrogate escapes, unindented flow continuation lines, non-string keys),
+ECMA-262 `\s` in schema patterns (decision 9), FHR framing and gzip rules in
+SeqCol, and the header report's `reference_raises`. The wheels are still
+`cp39-abi3` with `requires-python >=3.9`.
+
+- **GFF3 header report (Project 14 W3, Tools#214, inventory row 19).**
+  `Engine::gff3_header_report(label, bytes, genome)` is the
+  engine's port of Tools-Python `bioheaders.gff3.header_report`, which
+  gff3-validator's `headers` extra maps to HDR-004..010. It covers
+  placement, YAML, checksum, selection and schema (the first five errors in
+  Python `jsonschema` order and wording, then R4), the genome link, the
+  directive warnings, and the HDR-009 genome match, including the one-genome
+  `genomeReference` (D-08) comparison. Parity: a 2392-entry manifest
+  generated from Tools-Python `3380f95`, the two pinned corpora and
+  gff3-validator `dbd98ea` (`tests/header_report_parity.rs`; specs/011).
+  2222 reports equal the reference's field by field and 155 raises equal its
+  exception. A PyYAML syntax error's text is the engine reader's, and the
+  report lists such checks in `inexact` (20, plus 2 gzip/deflate
+  placement messages). The other 15 entries are pinned divergences: 9 where
+  the W0 reader refuses what PyYAML reads (a U+FEFF inside the header, a
+  lone-surrogate escape, unindented flow continuation lines), 5 marked
+  `reference_raises` (see the ABI 0.4 entry) and 1 at the engine's YAML
+  depth limit. Where the reference raises (an unreadable genome), the call
+  returns `HeaderReportError::Raised` with the Python exception type. The C
+  ABI and Python exports are the next entry.
 - **C ABI 0.4 and PyO3: the GFF3 header report (Project 14 W3, Tools#214).**
   This is additive: every 0.3 symbol is unchanged.
   - `fh_engine_gff3_header_report` returns an `fh_header_report` (status
@@ -92,30 +76,19 @@ are released together from `core-vX.Y.Z` tags; see
     `PathLike`, as the reference handles them. A genome path costs a second
     scan of the target (the first decides whether the genome is read), and a
     path source is read whole into memory.
-  - Every one of the 2392 manifest entries agrees through C
-    (`header_report_abi.rs`, buffers only; C has no path form) and through
-    the installed wheel (`test_header_report.py`, from buffers and from files
-    for every entry, with key order and JSON types compared).
-  - Development ABIs match exactly, so this follows the three-PR sequence.
-    `TOOLKIT_ABI_TRANSITION` is `'0.4'` until Tools-Python requires 0.4, and
-    no `core-v*` release can be tagged meanwhile (release/ENGINE-RELEASE.md,
-    "Changing the ABI").
-
-- **GFF3 header report (Project 14 W3, Tools#214, inventory row 19; Rust
-  API only).** `Engine::gff3_header_report(label, bytes, genome)` is the
-  engine's port of Tools-Python `bioheaders.gff3.header_report`, which
-  gff3-validator's `headers` extra maps to HDR-004..010. It covers
-  placement, YAML, checksum, selection and schema (the first five errors in
-  Python `jsonschema` order and wording, then R4), the genome link, the
-  directive warnings, and the HDR-009 genome match, including the one-genome
-  `genomeReference` (D-08) comparison. Every field matches the reference
-  over a 2392-entry manifest generated from Tools-Python `3380f95`, the two
-  pinned corpora and gff3-validator `dbd98ea`
-  (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
-  is the engine reader's, and the report lists such checks in `inexact`.
-  Where the reference raises (an unreadable genome), the call returns
-  `HeaderReportError::Raised` with the Python exception type. No ABI or
-  PyO3 change.
+  - For every one of the 2392 manifest entries, the C export gives the Rust
+    API's result field by field (`header_report_abi.rs`, buffers only; C has
+    no path form), and the installed wheel (`test_header_report.py`, from
+    buffers and from files for every entry, with key order and JSON types
+    compared) matches the reference with the Rust lane's pinned counts.
+  - `fh_abi_minor()` returns 4 and `ABI_VERSION` is `"0.4"`.
+- **CI: the ABI 0.4 change followed the three-PR sequence.** #267 set
+  `TOOLKIT_ABI_TRANSITION: '0.4'` in `engine-python.yml`; #272 cleared it,
+  and the toolkit jobs run Tools-Python at `4ea935d` (main after its #28:
+  `REQUIRED_ABI` 0.4, with `gff3.header_report` routed through the engine in
+  engine mode), so the engine-mode toolkit suite runs again and `preflight`
+  allows a `core-v*` release (release/ENGINE-RELEASE.md, "Changing the
+  ABI").
 - **W0 reader, closer to PyYAML** (review of #264). It now refuses what PyYAML refuses:
   - the characters PyYAML's reader refuses (U+0001–0008, 000B, 000C,
     000E–001F, 007F, 0080–009F except 0085, U+FFFE/FFFF), with PyYAML's
@@ -162,6 +135,97 @@ are released together from `core-vX.Y.Z` tags; see
   alone after the header adds a warning (`SeqCol::warnings`), because gtars
   ends lines at LF only; a framing error wins over bytes that are not UTF-8
   wherever it is. No C ABI, PyO3 or dependency change.
+- **`genomeReference` D-08 check (W6 slice B, Tools#214, inventory row 16;
+  Rust API only).** `Engine::genome_reference_result(reference, parents)`
+  is Tools-Python's `cli.genome_reference_result` with each parent read as
+  `cli._parent` reads it: the `verify-links` comparison of an annotation's
+  `genomeReference` with supplied FHR genomes' recorded `seqcol_id` and
+  accession (spec 007 D-08; no SeqCol digest is computed). It returns the
+  status, the reference's detail text and the matching parents, or the
+  reference's exception. The W3 header report's genome match now uses the
+  same code. Parity: 998 calls generated from Tools-Python `3380f95`, all
+  equal (59 PyYAML messages are the engine reader's text, pinned). No C ABI,
+  PyO3 or dependency change; `verify_parent_links` is unchanged.
+- **FHGM model checks, part 1: contracts, B1, K1 and K2 (W6 slice C,
+  Tools#214, inventory row 18; Rust API only).**
+  `Engine::fhgm_check_models(data, predecessors, FhgmOptions)` ports
+  Tools-Python `bioheaders.fhgm.check_models` up to the whole-record contract.
+  - The opt-in and the contract selection are explicit options, because the
+    engine reads no environment. `gate_value_enabled` and
+    `FhgmContract::from_selection` read the values of
+    `BIOHEADERS_EXPERIMENTAL_FHGM` and `BIOHEADERS_FHGM_CONTRACT` as the
+    reference does. A closed gate refuses with the reference's text.
+  - The pinned FHGM bytes (the native 0.1 record contract and the V7 record
+    and transport snapshots) and the toolkit's `modelContracts.FHGM` and
+    `drafts.FHGM` registry rows are bundled apart from `bundle.json`, so the
+    bundle id and header selection are unchanged. The bundles crate exports
+    them as `FHGM_REGISTRY`, `FHGM_FILES` and `fhgm_file(name)`.
+  - The report keeps the layers apart: released header, file checksum, model
+    with K1–K6 evidence, and the feature layer, which is never run. It has
+    the reference's text, label, disclosure and V7 replay warning.
+  - B1 covers the header read, the cited base schema and the checksum
+    boundary. K1 covers base selection and the transport overlay. K2 checks
+    the whole record, including `format: uri` by RFC 3986 `URI` as the
+    reference's `rfc3987` checks it.
+  - A carrier that passes K2 reports the model `not-run` under K3 until K3–K6
+    are ported, so this engine never reports a model `pass`.
+  - Parity: 1,657 calls generated from Tools-Python `3380f95`, covering the
+    pinned FHGM suite (`d9d131a`, sealed and 1.2 twins), the
+    `tests/fhgm_test.py` carriers and mutations, each under both contract
+    selections. 860 are exact. 729 the reference carries past K2 are equal on
+    every ported layer. 10 PyYAML messages are the engine reader's text. 58
+    divergences are pinned by name and shape:
+    - ECMA `\s` (decision 9): in K2 text fields only the message differs, but
+      in an accession's `^\S+$` (B1 and K2) the verdict changes. U+0085 and
+      U+001C–U+001F are rejected by the reference and not by the engine, and
+      U+FEFF the reverse.
+    - Non-string header keys: the engine's reader refuses them at any depth.
+    - A plain-scalar U+FEFF in a header value: the engine refuses it, per the
+      #214 U+FEFF ruling.
+    - A predecessor the reference fails to read.
+  - `schema::json_path` now quotes a key that is not an identifier, as
+    `jsonschema`'s `json_path` does (`$['x-fhgm-models']`; one final line
+    feed is admitted, as `re.match`'s `$` does). No existing parity entry
+    reaches that case.
+  - No C ABI, PyO3 or dependency change.
+- **Python 3.9.** Unchanged from 0.3.0: the engine distribution keeps
+  `requires-python >=3.9` and `cp39-abi3` wheels (PyO3 `abi3-py39`), and
+  `engine-wheels.yml` still tests Python 3.9 and 3.10 on the five native
+  hosts and Python 3.9 on AlmaLinux 8 at the glibc floor. Raising the engine
+  floor to 3.10 remains an open maintainer decision; it is not part of this
+  release.
+- **Wheel builds: the pinned toolchain, installed explicitly (#263, #265).**
+  `release/build-wheel.sh` installs the `rust-toolchain.toml` channel
+  (minimal profile, without clippy or rustfmt) before pip can start a rustup
+  proxy, then sets `RUSTUP_TOOLCHAIN` and `RUSTUP_AUTO_INSTALL=0`. pip's
+  timed `rustc --version` call used to start rustup's auto-install and kill
+  it part-way, which failed aarch64 container builds at random with a
+  `cargo-clippy` conflict (including in the core-v0.3.0 release run). The
+  script now refuses to build with any rustc other than the pinned one, with
+  or without rustup.
+- **Dependencies and notices.** `Cargo.lock` moves `pin-project-lite` from
+  0.2.18, which was yanked, to 0.2.19 (#262); the notices follow. Otherwise
+  `THIRD-PARTY-LICENSES.yaml` changes only in the workspace crates'
+  versions, and `THIRD-PARTY-LICENSES-SUPPLEMENT.json` and the CPython
+  licence are unchanged.
+- **Alpine runtime-container candidate (#259, #262; Tools#210 container
+  slice).** `crates/fair-bioheaders-tools-capi/container/` builds a
+  `libfhcore` Alpine image candidate, and `container-alpine.yml` runs a Rust
+  acceptance harness against the installed artifacts on linux/amd64. Its
+  `PROVENANCE` takes the engine version and ABI from the compiled library,
+  and its notices bundle (`container/notices/THIRD-PARTY-LICENSES.yaml`,
+  `cargo-bundle-licenses` 5.0.0 with the engine's supplement) is regenerated
+  and compared in CI. Nothing is pushed or published; the release does not
+  ship the image.
+- **Release tooling.** `engine_release.py`, `release.yml` and the runbook
+  are unchanged since 0.3.0; the only release-path change is
+  `build-wheel.sh` (above). The scheduled fuzz job gains a `seqcol` target.
+- **Upgrading: the toolkit pin moves together with the engine.** A toolkit
+  that pins `REQUIRED_ABI = "0.3"` refuses this engine in
+  `BIOHEADERS_ENGINE=rust` mode. Tools-Python main already requires ABI 0.4
+  (its #28, `4ea935d`) with `.github/engine-pin.json` on Tools `main`
+  `f2e67d2`; after this release it moves that pin to the `core-v0.4.0` tag
+  commit, with version 0.4.0.
 
 ## 0.3.0
 
