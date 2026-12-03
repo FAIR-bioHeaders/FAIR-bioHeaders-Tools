@@ -1170,6 +1170,32 @@ class Engine:
             native_genome = (engine_label(gtext), container, _buffer(gdata, "genome"))
         return run(native_genome)
 
+    def microdata_export(self, text, *, family: str = "FHR", format: str = "yaml"):
+        """Export one article-table record as a metadata DOCUMENT (YAML or
+        JSON), metadata-only by construction: no checksum is computed or
+        invented. ``family`` is ``"FHR"``, ``"FHP"`` or ``"FHGFF3"`` (FHT is
+        not yet supported and is refused). Returns a dict with ``status``,
+        ``document`` (bytes), ``document_text``, ``record``, ``warnings``,
+        ``losses`` and ``provenance``.
+        """
+        if not isinstance(text, str):
+            text = text.decode("utf-8") if isinstance(text, (bytes, bytearray)) else str(text)
+        return self._native.microdata_export(text, family, format)
+
+    def microdata_embed(
+        self, text, sequence, *, family: str = "FHR", container: str = "fasta"
+    ):
+        """Emit a file-bound FH* artifact from an article table, computing
+        the checksum over the EXACT supplied ``sequence`` bytes. ``sequence``
+        is bytes or a C-contiguous buffer. Returns a dict with ``status``,
+        ``combined`` (output bytes, checksum, header_type, warnings),
+        ``record``, ``warnings``, ``losses``, ``provenance`` and
+        ``sequence_sha256``.
+        """
+        if not isinstance(text, str):
+            text = text.decode("utf-8") if isinstance(text, (bytes, bytearray)) else str(text)
+        return self._native.microdata_embed(text, family, sequence, container)
+
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):
             raw = self._native.verify_bytes(
