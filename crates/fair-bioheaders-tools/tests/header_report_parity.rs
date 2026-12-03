@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2371;
+const EXPECTED_ENTRIES: usize = 2385;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
@@ -79,7 +79,7 @@ const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
 const EXPECTED_RAISE_DIVERGENCES: usize = 4;
 /// (reports equal field by field, raises equal, of which reports with a
 /// genome match, with a failing schema check, with directive warnings).
-const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2202, 155, 1542, 544, 186);
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2216, 155, 1556, 557, 186);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",

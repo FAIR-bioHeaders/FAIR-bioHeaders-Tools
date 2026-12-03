@@ -846,6 +846,57 @@ def stamp_fasta(data):
     return data.replace(line, line.replace(value, computed.encode()), 1)
 
 
+NUMERIC_PAIRS = [
+    # (name, target genomeReference.accession, genome accessionID.name), as
+    # YAML literals. PyYAML decodes decimals to binary64 and Python compares
+    # int with float exactly (review of #264, Codex P2).
+    ("decimal-2p53p1-vs-int-2p53p1", "9007199254740993.0", "9007199254740993"),
+    ("decimal-2p53p1-vs-int-2p53", "9007199254740993.0", "9007199254740992"),
+    ("int-2p53p1-vs-int-2p53p1", "9007199254740993", "9007199254740993"),
+    ("int-2p53m1-vs-decimal-2p53m1", "9007199254740991", "9007199254740991.0"),
+    ("decimal-2p53-vs-decimal-2p53p1", "9007199254740992.0", "9007199254740993.0"),
+    ("exp-1e16-vs-int", "1.0e+16", "10000000000000000"),
+    ("exp-1e16-vs-int-plus-1", "1.0e+16", "10000000000000001"),
+    ("negative-zero-vs-zero", "-0.0", "0"),
+    ("float-beyond-2p63-vs-int", "9.3e+18", "9300000000000000000"),
+    ("int-2p64p1-vs-float-2p64", "18446744073709551617", "1.8446744073709552e+19"),
+    ("int-2p64-vs-float-2p64", "18446744073709551616", "1.8446744073709552e+19"),
+    ("one-vs-true", "1", "true"),
+    ("one-point-oh-vs-true", "1.0", "true"),
+    ("string-control", "'9007199254740993'", "'9007199254740993'"),
+]
+
+
+def numeric_pairs():
+    """(name, target bytes, genome label, genome bytes) for NUMERIC_PAIRS."""
+    valid = gff3v_case("fhgff3-header-valid")
+    lead, header, rest = split(valid)
+    meta = header_dict(header)
+    meta.pop("derivedFrom")
+    seqcol = "aVzHaGFlUDUNF2IEmNdzS_A8lCY0LFeE"
+    meta["genomeReference"] = {"accession": "ACCX", "seqcol_id": seqcol}
+    target_base = build(lead, meta, rest)
+    fhr_genome = (GFF3V / "conformance/genomes/genome.fhr.fa").read_bytes()
+    lines = fhr_genome.splitlines(keepends=True)
+    head = [line for line in lines if line.startswith(b";~")]
+    body = b"".join(line for line in lines if not line.startswith(b";~"))
+    gmeta = yaml.safe_load("\n".join(line[2:].decode().rstrip("\n") for line in head))
+    gmeta.update(seqcol_id=seqcol, accessionID={"name": "NAMEX"}, checksum=PLACEHOLDER)
+    data = fhr()
+    data.__dict__.update(gmeta)
+    genome_base = data.output_fasta().encode() + body
+    out = []
+    for name, accession, genome_name in NUMERIC_PAIRS:
+        target = stamp(
+            target_base.replace(b"accession: ACCX", b"accession: " + accession.encode())
+        )
+        genome = stamp_fasta(
+            genome_base.replace(b"name: NAMEX", b"name: " + genome_name.encode())
+        )
+        out.append((name, target, f"numeric/{name}.fhr.fa", genome))
+    return out
+
+
 def main():
     entries = []
     files = {}  # Embedded inputs, once each, by SHA-256.
@@ -925,6 +976,9 @@ def main():
             if signatures[signature] <= 3 or genome[0] in core:
                 add(target["target"], data, target.get("embedded", False), genome)
                 paired += 1
+    for name, target_data, label, genome_data_ in numeric_pairs():
+        add(f"numeric/{name}", target_data, True, (label, genome_data_))
+        genome_set.append((label, genome_data_))
     # One target whose link fails, with a genome: the genome is never read.
     for target in targets:
         if target.get("report") and target["report"]["genome_link"]["ok"] is False:
