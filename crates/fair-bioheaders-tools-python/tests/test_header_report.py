@@ -162,8 +162,9 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
 
 
 def test_undecodable_paths_and_labels(engine, tmp_path):
-    """Path bytes that are not UTF-8 (surrogate-escaped str, bytes, PathLike)
-    are labels as the reference prints them, and are opened as given."""
+    """Path text that is not UTF-8 (surrogate-escaped str, bytes, PathLike)
+    is a label as the reference prints it, and is opened as given where the
+    filesystem allows such a name (not on macOS or Windows)."""
     valid = next(
         _target(e)
         for e in MANIFEST["entries"]
@@ -172,27 +173,35 @@ def test_undecodable_paths_and_labels(engine, tmp_path):
         and e.get("report", {}).get("genome_link", {}).get("ok") is True
     )
     broken = b"\x1f\x8b"  # a truncated gzip member: the label is in the message
-    name = os.fsdecode(b"\xff\xfe.gff3")
+    name = "\udcff\udcfe.gff3"
+    expected = f"Invalid gzip input {name}: truncated gzip member"
+    for given in (name, Path(name)):
+        result = engine.gff3_header_report(broken, label=given)
+        assert result.report["placement"]["message"] == expected
+    if os.name == "posix":
+        result = engine.gff3_header_report(broken, label=os.fsencode(name))
+        assert result.report["placement"]["message"] == expected
+    genome_name = "g\udcff.fa"
+    result = engine.gff3_header_report(valid, (genome_name, b">s\nACGT\n"))
+    assert result.report["genome_detail"].startswith(genome_name)
+    assert fht.container_for_name("a\udcff.fa") == "fasta"
+    if os.name == "posix":
+        assert fht.container_for_name(os.fsencode("a\udcff.gff3")) == "gff3"
+    # The same through files, where the filesystem takes the names.
     target = tmp_path / name
-    target.write_bytes(broken)
+    genome = tmp_path / genome_name
+    try:
+        target.write_bytes(broken)
+        genome.write_bytes(b">s\nACGT\n")
+    except (OSError, UnicodeError):
+        return  # macOS (APFS) and Windows refuse undecodable names
     expected = f"Invalid gzip input {target}: truncated gzip member"
     for source in (str(target), target):
         result = engine.gff3_header_report(source)
         assert result.report["placement"]["message"] == expected
-    for given in (str(target), target, os.fsencode(str(target))):
-        result = engine.gff3_header_report(broken, label=given)
-        assert result.report["placement"]["message"] == expected
-    # A genome path with undecodable bytes: read, and named in the detail.
-    genome_name = os.fsdecode(b"g\xff.fa")
-    genome = tmp_path / genome_name
-    genome.write_bytes(b">s\nACGT\n")
     result = engine.gff3_header_report(valid, str(genome))
     assert result.report["genome_match"] == "not checked"
     assert result.report["genome_detail"].startswith(str(genome))
-    result = engine.gff3_header_report(valid, (genome_name, b">s\nACGT\n"))
-    assert result.report["genome_detail"].startswith(genome_name)
-    assert fht.container_for_name("a\udcff.fa") == "fasta"
-    assert fht.container_for_name(os.fsencode("a\udcff.gff3")) == "gff3"
 
 
 def test_container_for_name():
