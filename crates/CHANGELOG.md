@@ -85,6 +85,23 @@ are released together from `core-vX.Y.Z` tags; see
   new member. It used to say "non-gzip data after final member", which now
   means only bytes after padding. The code (`R1.gzip-trailing-data`) is
   unchanged.
+- **SeqCol digests of a FASTA (W6 slice A, Tools#214, inventory row 17;
+  Rust API only).** `Engine::seqcol_reader` and `Engine::seqcol_bytes`
+  return the GA4GH sequence collection arrays `names`, `lengths` and
+  `sequences` (`SeqCol`), with `level1()` and the level-0 `digest()`, as
+  the reference chain of the 2026-11-27 ruling computes them
+  (FAIR-bioHeaders-Specification#296: refget 0.14.0 + gtars 0.12.0,
+  sha512t24u, canonical JSON, level 0 over `names` and `sequences`). The
+  input is streamed through the strip stage, so gzip/BGZF and FHR-headed
+  files work, and records are read exactly as gtars reads them
+  (`specs/012-w6-seqcol-digest/research.md`). Parity: 1,185 manifest
+  entries generated from the reference; 1,118 equal it and 67 are pinned
+  divergences where the engine applies FHR framing (R7, R10, CR-terminated
+  header lines, the header's bytes unread) or gzip rules (R1). The ruling's
+  four parity vectors reproduce from the NCBI files. A line ending of CR
+  alone after the header adds a warning (`SeqCol::warnings`), because gtars
+  ends lines at LF only; a framing error wins over bytes that are not UTF-8
+  wherever it is. No C ABI, PyO3 or dependency change.
 
 ## 0.3.0
 

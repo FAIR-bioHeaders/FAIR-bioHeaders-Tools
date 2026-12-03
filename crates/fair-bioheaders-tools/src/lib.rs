@@ -20,6 +20,8 @@
 //! documents and [`Engine::microdata_embed`] emits a file-bound FH* artifact
 //! only over supplied sequence bytes ([`export`]); no new emitter, and no
 //! checksum is ever invented.
+//! W6 adds GA4GH sequence collection digests of a FASTA
+//! ([`Engine::seqcol_reader`], [`seqcol`]), engine-only.
 //!
 //! The engine does no network access, reads no environment variables and
 //! starts no threads.
@@ -44,6 +46,7 @@ mod pyrepr_table;
 pub mod report;
 pub mod schema;
 pub mod selection;
+pub mod seqcol;
 pub mod serialize;
 pub mod strip;
 pub mod value;
@@ -72,6 +75,7 @@ pub use report::{
     ChecksumResult, Diagnostic, Layer, LayerResult, LayerStatus, Location, NotRunReason, Outcome,
     Provenance, Report, Selection, Severity,
 };
+pub use seqcol::{SeqCol, SeqColDigester, SeqColError, SeqColLevel1};
 pub use strip::{StripError, StripSummary};
 pub use value::{Number, NumberKind, Value};
 pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};

@@ -44,3 +44,9 @@ name = "writers"
 path = "fuzz_targets/writers.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "seqcol"
+path = "fuzz_targets/seqcol.rs"
+test = false
+doc = false
