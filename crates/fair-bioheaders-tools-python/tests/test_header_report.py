@@ -204,6 +204,28 @@ def test_undecodable_paths_and_labels(engine, tmp_path):
     assert result.report["genome_detail"].startswith(str(genome))
 
 
+def test_placeholder_never_matches_a_real_label(engine):
+    # An undecodable label goes through the engine as a placeholder; a
+    # different, decodable label that looks like one must stay as given.
+    valid = next(
+        _target(e)
+        for e in MANIFEST["entries"]
+        if e.get("embedded")
+        and "genome" not in e
+        and e.get("report", {}).get("genome_link", {}).get("ok") is True
+        and "derivedFrom"
+        in base64.b64decode(MANIFEST["files"][e["target_sha256"]]).decode(
+            "utf-8", "replace"
+        )
+    )
+    for lookalike in ("\x00fh-label-0\x00.txt", "\x00fh-label-0\x00.fa"):
+        result = engine.gff3_header_report(
+            valid, (lookalike, b">c\nACGT\n"), label="a\udcffb"
+        )
+        assert result.report["genome_detail"].startswith(lookalike), result.report
+        assert "a\udcffb" not in result.report["genome_detail"]
+
+
 def test_container_for_name():
     assert fht.container_for_name("genome.fa") == "fasta"
     assert fht.container_for_name(Path("g/genome.FASTA.gz")) == "fasta"

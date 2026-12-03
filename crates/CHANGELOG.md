@@ -24,7 +24,10 @@ are released together from `core-vX.Y.Z` tags; see
     5 such manifest entries and absence everywhere else.
   - A raised genome YAML error names PyYAML's class (`ReaderError`,
     `ParserError`, `ComposerError`, `ConstructorError`) where the engine's
-    failure identifies it, and otherwise `YAMLError`.
+    failure identifies it, and otherwise `YAMLError`. Many stay generic,
+    such as scanner errors and the parser, composer and constructor errors the
+    engine words differently. The class appears only for a genome header; a
+    target-header YAML error is the report's `yaml` check.
   - Python labels and paths may be `str` with surrogate escapes, `bytes` or
     `PathLike`, as the reference handles them. A genome path costs a second
     scan of the target (the first decides whether the genome is read), and a

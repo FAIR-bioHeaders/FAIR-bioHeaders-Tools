@@ -24,6 +24,7 @@ import io
 import mmap
 import operator
 import os
+import secrets
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -1089,15 +1090,24 @@ class Engine:
         first deciding whether the genome is needed. A path that cannot be
         opened raises ``OSError``, as the reference does."""
         tokens = {}
+        given = []  # every label text, so no placeholder can occur in one
+        inputs = []  # the input bytes in hand, likewise
 
         def engine_label(text):
             # A label the engine cannot hold as UTF-8 (surrogate-escaped
-            # path bytes) goes in as a placeholder, put back afterwards.
+            # path bytes) goes in as a placeholder, put back afterwards. The
+            # placeholder carries a random nonce and is checked against every
+            # label and the input, so no real text can be taken for it.
             try:
                 text.encode("utf-8")
                 return text
             except UnicodeEncodeError:
-                token = f"\x00fh-label-{len(tokens)}\x00"
+                while True:
+                    token = f"\x00fh-label-{secrets.token_hex(16)}\x00"
+                    if not any(token in label for label in given) and not any(
+                        token.encode() in blob for blob in inputs
+                    ):
+                        break
                 tokens[token] = text
                 return token
 
@@ -1108,10 +1118,21 @@ class Engine:
                 source = stream.read()
         elif label is None:
             label = "<buffer>"
-        native_label = engine_label(_label_text(label))
         if isinstance(source, mmap.mmap):
             source = memoryview(source)
         data = _buffer(source, "source")
+        label_text = _label_text(label)
+        genome_text = None
+        if genome is not None:
+            genome_text = _label_text(
+                genome[0] if isinstance(genome, tuple) else genome
+            )
+            given.append(genome_text)
+        given.append(label_text)
+        inputs.append(data)
+        if isinstance(genome, tuple) and isinstance(genome[1], (bytes, bytearray)):
+            inputs.append(bytes(genome[1]))
+        native_label = engine_label(label_text)
 
         def run(native_genome=None):
             raw = self._native.gff3_header_report(native_label, data, native_genome)
@@ -1122,11 +1143,11 @@ class Engine:
         native_genome = None
         if genome is not None:
             if isinstance(genome, tuple):
-                glabel, gdata = genome
+                _, gdata = genome
                 path = None
             else:
-                glabel, gdata, path = genome, None, genome
-            gtext = _label_text(glabel)
+                gdata, path = None, genome
+            gtext = genome_text
             container = container_for_name(gtext)
             if gdata is None:
                 gdata = b""

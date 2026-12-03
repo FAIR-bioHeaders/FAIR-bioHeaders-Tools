@@ -302,16 +302,20 @@ enum ReadFailure {
 
 /// The PyYAML exception class the reference raises for an engine YAML
 /// failure, where the engine's failure identifies it; `YAMLError` (the base
-/// class) where it does not (a scanner or parser error the engine words
-/// differently).
+/// class) where it does not. Many stay generic: scanner errors (tabs,
+/// unclosed quotes, `a: b: c`) and the parser, composer and constructor
+/// errors the engine words differently. The class is reported only for a
+/// genome header (`HeaderReportError::Raised`); a target-header YAML error
+/// is the report's `yaml` check.
 fn pyyaml_class(code: Code, message: &str) -> &'static str {
     match code {
         Code::R8DuplicateKey | Code::R8MergeKey => "ConstructorError",
         Code::R8AnchorAlias | Code::R12Tag | Code::R12NonPortable => "ComposerError",
         Code::R12Directive => "ParserError",
+        // The reader's own constants, so a wording change cannot silently
+        // unclassify them.
         Code::YamlSyntax
-            if message == "expected the node content, but found '<document end>'"
-                || message == "expected <block end>, but found ':'" =>
+            if message == yaml::DOCUMENT_END_MESSAGE || message == yaml::EMPTY_KEY_MESSAGE =>
         {
             "ParserError"
         }
@@ -1017,6 +1021,30 @@ mod tests {
         assert!(!eq("1", "'1'"));
         assert_eq!(crate::schema::py_value_repr(&v("-0.0")), "-0.0");
         assert_eq!(crate::schema::py_value_repr(&v("0.0")), "0.0");
+    }
+
+    #[test]
+    fn pyyaml_classes_follow_the_reader() {
+        let limits = crate::yaml::YamlLimits {
+            nodes: 100,
+            depth: 16,
+            scalar_bytes: 1000,
+        };
+        for (text, class) in [
+            ("a: 1\na: 2", "ConstructorError"),
+            ("<<: {a: 1}", "ConstructorError"),
+            ("a: &x 1", "ComposerError"),
+            ("a: !!str 1", "ComposerError"),
+            ("a: yes", "ComposerError"),
+            ("--- \na: 1", "ParserError"),
+            ("...\na: 1", "ParserError"),
+            (": a", "ParserError"),
+            ("a: b: c", "YAMLError"),
+            ("a: 'x", "YAMLError"),
+        ] {
+            let e = crate::yaml::load(text, limits).unwrap_err();
+            assert_eq!(pyyaml_class(e.code, &e.message), class, "{text:?}: {e:?}");
+        }
     }
 
     #[test]
