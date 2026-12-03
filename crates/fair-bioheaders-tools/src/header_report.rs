@@ -771,7 +771,14 @@ impl Engine {
     /// `seqcol_id` (and `accessionID.name`, when recorded) is compared with
     /// it; no SeqCol digest is computed. Parents are read in order, and the
     /// first one the reference cannot read raises, as the reference does
-    /// before comparing anything.
+    /// before comparing anything. A parent over an engine limit gives
+    /// [`HeaderReportError::Limit`], where the reference has no limit (as in
+    /// [`Engine::gff3_header_report`]).
+    ///
+    /// This is the comparison only: printing `genomeReference <accession>:
+    /// <status> (<detail>)`, counting `matched` as used parents and folding
+    /// the status into an exit code are the caller's, and no caller is part
+    /// of this API.
     ///
     /// Never panics across FFI: a contained panic is
     /// [`EngineError::Internal`].

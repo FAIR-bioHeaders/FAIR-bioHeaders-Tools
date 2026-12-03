@@ -13,7 +13,8 @@ Each entry is one reference call
 `cli.genome_reference_result(reference, [(path,) + cli._parent(path) for
 path in parents])`, which is what `bioheaders verify-links` prints as
 `genomeReference <accession>: <status> (<detail>)`: the status, the detail
-and the matched paths, or the exception (type and `str`). Every parent is
+and the matched paths, or the exception (type and `str`, and for a PyYAML
+error its full class as `yaml_class`). Every parent is
 written to its label in a scratch directory that is the working directory,
 so every path in a message is the label the engine is given.
 
@@ -169,7 +170,13 @@ def call(reference, parents):
             rows = [(label,) + cli._parent(label) for label, _ in parents]
             status, detail, matched = cli.genome_reference_result(reference, rows)
         except Exception as error:  # noqa: BLE001 - the reference's error is the datum
-            return {"raises": {"type": type(error).__name__, "message": str(error)}}
+            raises = {"type": type(error).__name__, "message": str(error)}
+            if isinstance(error, yaml.YAMLError):
+                # The exact PyYAML class, which the Rust lane pins by count.
+                raises["yaml_class"] = (
+                    f"{type(error).__module__}.{type(error).__qualname__}"
+                )
+            return {"raises": raises}
     return {"status": status, "detail": detail, "matched": list(matched)}
 
 

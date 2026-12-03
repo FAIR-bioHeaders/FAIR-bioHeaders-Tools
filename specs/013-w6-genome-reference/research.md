@@ -16,9 +16,10 @@ Tools-Python `3380f95`, `bioheaders/cli.py`:
 
 ## R3. The manifest
 
-A pool of 25 parents (embedded), 14 `genomeReference` values, every reference with no parent and with each parent alone, 400 seeded combinations of two to four parents (repeats under a second label), and every FASTA of both corpora's `conformance/valid` as a parent alone and beside a matching genome: 998 calls. Outcomes: 63 matched, 329 not matched, 287 not checked, 196 `AttributeError`, 64 `ValueError`, 59 PyYAML `ScannerError` (whose text is the engine reader's, as in W3).
+A pool of 25 parents (embedded), 14 `genomeReference` values, every reference with no parent and with each parent alone, 400 seeded combinations of two to four parents (repeats under a second label), and every FASTA of both corpora's `conformance/valid` as a parent alone and beside a matching genome: 998 calls. Outcomes: 63 matched, 329 not matched, 287 not checked, 196 `AttributeError`, 64 `ValueError`, 59 PyYAML `ScannerError` (whose text is the engine reader's, as in W3; the generator records each one's full class, `yaml.scanner.ScannerError`, and the lane pins the count per class).
 
 ## R4. Not done here
 
 - No SeqCol digest is computed (spec 007 D-08). Comparing a genome's computed digest (slice A) with `genomeReference.seqcol_id` would be a specification change; it can be proposed separately.
+- No caller. The `verify-links` caller (printing the line, using `matched`, folding the status into the exit code) is a follow-up with its own parity lane against `_links_report`; it must also cover `genomeReference` values that only YAML headers produce, which this lane's JSON-fed references do not.
 - No export. Tools-Python's engine routing of `verify-links` keeps D-08 on the Python path until an ABI/PyO3 export is agreed on #214 (after W3's ABI 0.4).

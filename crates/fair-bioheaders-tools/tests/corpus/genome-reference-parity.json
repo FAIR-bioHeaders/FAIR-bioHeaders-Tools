@@ -232,7 +232,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 0
   },
@@ -468,7 +469,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 1
   },
@@ -712,7 +714,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 2
   },
@@ -954,7 +957,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 3
   },
@@ -1190,7 +1194,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 4
   },
@@ -1434,7 +1439,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -1678,7 +1684,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 6
   },
@@ -1920,7 +1927,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 7
   },
@@ -2162,7 +2170,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 8
   },
@@ -2398,7 +2407,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -2645,7 +2655,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 10
   },
@@ -2893,7 +2904,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 11
   },
@@ -3141,7 +3153,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 12
   },
@@ -3389,7 +3402,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 13
   },
@@ -3504,7 +3518,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 1
   },
@@ -3517,7 +3532,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -3646,7 +3662,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -3657,7 +3674,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 7
   },
@@ -3853,7 +3871,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -3951,7 +3970,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -4138,7 +4158,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 8
   },
@@ -4262,7 +4283,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 4
   },
@@ -4296,7 +4318,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 6
   },
@@ -4331,7 +4354,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 12
   },
@@ -4700,7 +4724,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 11
   },
@@ -4782,7 +4807,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 10
   },
@@ -4863,7 +4889,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -4945,7 +4972,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 10
   },
@@ -5276,7 +5304,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 10
   },
@@ -5366,7 +5395,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 12
   },
@@ -5597,7 +5627,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 2
   },
@@ -5723,7 +5754,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -5736,7 +5768,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -5779,7 +5812,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 7
   },
@@ -5804,7 +5838,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 13
   },
@@ -5829,7 +5864,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 0
   },
@@ -5970,7 +6006,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 4
   },
@@ -6091,7 +6128,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -6243,7 +6281,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 6
   },
@@ -6268,7 +6307,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -6441,7 +6481,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -6548,7 +6589,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -6613,7 +6655,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 12
   },
@@ -6685,7 +6728,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -6696,7 +6740,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 9
   },
@@ -6730,7 +6775,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 7
   },
@@ -6786,7 +6832,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 7
   },
@@ -6822,7 +6869,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 8
   },
@@ -6846,7 +6894,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 6
   },
@@ -7070,7 +7119,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 1
   },
@@ -7155,7 +7205,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 5
   },
@@ -7469,7 +7520,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 8
   },
@@ -7503,7 +7555,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 6
   },
@@ -7561,7 +7614,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 3
   },
@@ -7619,7 +7673,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 8
   },
@@ -7668,7 +7723,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 0
   },
@@ -7706,7 +7762,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 3
   },
@@ -7841,7 +7898,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 10
   },
@@ -7889,7 +7947,8 @@
    ],
    "raises": {
     "message": "mapping values are not allowed here\n  in \"<unicode string>\", line 1, column 5:\n    a: b: c\n        ^",
-    "type": "ScannerError"
+    "type": "ScannerError",
+    "yaml_class": "yaml.scanner.ScannerError"
    },
    "reference": 4
   },

@@ -46,15 +46,6 @@ fn manifest() -> serde_json::Value {
     .unwrap()
 }
 
-/// The PyYAML exception classes the reference can raise for a header.
-const YAML_ERRORS: [&str; 5] = [
-    "YAMLError",
-    "ScannerError",
-    "ParserError",
-    "ComposerError",
-    "ConstructorError",
-];
-
 /// The bytes of each parent of `entry`, by label.
 fn parent_bytes(
     manifest: &serde_json::Value,
@@ -88,8 +79,8 @@ fn status_text(status: GenomeMatch) -> &'static str {
     status.as_str()
 }
 
-/// Compare one entry: `Ok(true)` exact, `Ok(false)` a YAML error whose text
-/// is the engine reader's own (the type matches).
+/// Compare one entry: `Ok(true)` exact, `Ok(false)` a PyYAML error whose
+/// text is the engine reader's own (the reference's class is a PyYAML class).
 fn check(
     engine: &Engine,
     manifest: &serde_json::Value,
@@ -153,8 +144,12 @@ fn check(
             Some(raises),
         ) => {
             let ref_type = raises["type"].as_str().unwrap();
+            // A PyYAML error: the generator records its full class, which
+            // must name the same exception type.
             let type_ok = if python_type == "YAMLError" {
-                YAML_ERRORS.contains(&ref_type)
+                raises["yaml_class"]
+                    .as_str()
+                    .is_some_and(|c| c.starts_with("yaml.") && c.ends_with(&format!(".{ref_type}")))
             } else {
                 python_type == ref_type
             };
@@ -178,8 +173,9 @@ fn check(
 
 /// The manifest's entry count; a regenerated manifest must update it.
 const EXPECTED_ENTRIES: usize = 998;
-/// PyYAML errors whose message is the engine reader's text (type equal).
-const EXPECTED_INEXACT_YAML: usize = 59;
+/// PyYAML errors whose message is the engine reader's text, by the
+/// reference's exact PyYAML class (the manifest's `yaml_class`).
+const EXPECTED_INEXACT_YAML: &[(&str, usize)] = &[("yaml.scanner.ScannerError", 59)];
 
 #[test]
 fn genome_reference_matches_the_reference() {
@@ -191,11 +187,14 @@ fn genome_reference_matches_the_reference() {
     assert_eq!(entries.len() as u64, manifest["count"].as_u64().unwrap());
     let engine = Engine::new().unwrap();
     let mut failures = Vec::new();
-    let mut inexact = 0;
+    let mut inexact: std::collections::BTreeMap<String, usize> = Default::default();
     for entry in entries {
         match check(&engine, &manifest, entry) {
             Ok(true) => {}
-            Ok(false) => inexact += 1,
+            Ok(false) => {
+                let class = entry["raises"]["yaml_class"].as_str().unwrap_or_default();
+                *inexact.entry(class.to_owned()).or_default() += 1;
+            }
             Err(f) => failures.push(f),
         }
     }
@@ -209,7 +208,11 @@ fn genome_reference_matches_the_reference() {
         entries.len()
     );
     assert_eq!(entries.len(), EXPECTED_ENTRIES, "update EXPECTED_ENTRIES");
-    assert_eq!(inexact, EXPECTED_INEXACT_YAML, "inexact YAML messages");
+    let expected: std::collections::BTreeMap<String, usize> = EXPECTED_INEXACT_YAML
+        .iter()
+        .map(|&(class, count)| (class.to_owned(), count))
+        .collect();
+    assert_eq!(inexact, expected, "inexact PyYAML messages by class");
     // Every outcome is represented.
     let count = |status: &str| {
         entries
@@ -278,4 +281,25 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
         raised += 1;
     }
     assert!(raised >= 200, "raise mutation sample too small: {raised}");
+    // An inexact PyYAML entry is accepted only with a PyYAML class of the
+    // same type recorded.
+    let mut yaml = 0;
+    for original in entries
+        .iter()
+        .filter(|e| e["raises"].get("yaml_class").is_some())
+    {
+        for class in ["yaml.parser.ParserError", "builtins.ValueError"] {
+            let mut tampered = original.clone();
+            tampered["raises"]["yaml_class"] = class.into();
+            assert!(check(&engine, &manifest, &tampered).is_err(), "{class}");
+        }
+        let mut removed = original.clone();
+        removed["raises"]
+            .as_object_mut()
+            .unwrap()
+            .remove("yaml_class");
+        assert!(check(&engine, &manifest, &removed).is_err());
+        yaml += 1;
+    }
+    assert_eq!(yaml, 59, "PyYAML entries");
 }
