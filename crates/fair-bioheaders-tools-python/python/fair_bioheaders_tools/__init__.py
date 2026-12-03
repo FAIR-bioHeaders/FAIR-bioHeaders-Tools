@@ -1032,7 +1032,9 @@ class Engine:
             self._native.vital_stats_bytes(_buffer(source, "source"))
         )
 
-    def gff3_header_report(self, source, genome=None, *, label=None) -> HeaderReportResult:
+    def gff3_header_report(
+        self, source, genome=None, *, label=None
+    ) -> HeaderReportResult:
         """The FHGFF3 header report of a GFF3 file, as Tools-Python
         ``bioheaders.gff3.header_report(path, genome)`` returns it
         (HDR-004..010 for gff3-validator). ``source`` is a path or a buffer;
