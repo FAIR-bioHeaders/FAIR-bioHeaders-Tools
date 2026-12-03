@@ -18,6 +18,39 @@ are released together from `core-vX.Y.Z` tags; see
   same code. Parity: 998 calls generated from Tools-Python `3380f95`, all
   equal (59 PyYAML messages are the engine reader's text, pinned). No C ABI,
   PyO3 or dependency change; `verify_parent_links` is unchanged.
+- **C ABI 0.4 and PyO3: the GFF3 header report (Project 14 W3, Tools#214).**
+  This is additive: every 0.3 symbol is unchanged.
+  - `fh_engine_gff3_header_report` returns an `fh_header_report` (status
+    report, raised or limit), read through the `fh_header_report_*`
+    accessors. `fh_container_for_name` gives the reference's genome-name
+    rule.
+  - In Python, `Engine.gff3_header_report(source, genome=None, *,
+    label=None)` returns `HeaderReportResult`, whose `report` is Tools-Python
+    `header_report`'s dict, and `container_for_name` is exported.
+  - A deliberate divergence is marked, not hidden. Where the reference
+    raises `TypeError` (a truthy non-iterable `derivedFrom`) and the engine
+    reports, the report carries `reference_raises` (Rust field,
+    `fh_header_report_reference_raises`, `HeaderReportResult.reference_raises`),
+    and Python's `exact` is false. The lane checks the type and text for the
+    5 such manifest entries and absence everywhere else.
+  - A raised genome YAML error names PyYAML's class (`ReaderError`,
+    `ParserError`, `ComposerError`, `ConstructorError`) where the engine's
+    failure identifies it, and otherwise `YAMLError`. Many stay generic,
+    such as scanner errors and the parser, composer and constructor errors the
+    engine words differently. The class appears only for a genome header; a
+    target-header YAML error is the report's `yaml` check.
+  - Python labels and paths may be `str` with surrogate escapes, `bytes` or
+    `PathLike`, as the reference handles them. A genome path costs a second
+    scan of the target (the first decides whether the genome is read), and a
+    path source is read whole into memory.
+  - Every one of the 2392 manifest entries agrees through C
+    (`header_report_abi.rs`, buffers only; C has no path form) and through
+    the installed wheel (`test_header_report.py`, from buffers and from files
+    for every entry, with key order and JSON types compared).
+  - Development ABIs match exactly, so this follows the three-PR sequence.
+    `TOOLKIT_ABI_TRANSITION` is `'0.4'` until Tools-Python requires 0.4, and
+    no `core-v*` release can be tagged meanwhile (release/ENGINE-RELEASE.md,
+    "Changing the ABI").
 
 - **GFF3 header report (Project 14 W3, Tools#214, inventory row 19; Rust
   API only).** `Engine::gff3_header_report(label, bytes, genome)` is the
@@ -27,7 +60,7 @@ are released together from `core-vX.Y.Z` tags; see
   Python `jsonschema` order and wording, then R4), the genome link, the
   directive warnings, and the HDR-009 genome match, including the one-genome
   `genomeReference` (D-08) comparison. Every field matches the reference
-  over a 2385-entry manifest generated from Tools-Python `3380f95`, the two
+  over a 2392-entry manifest generated from Tools-Python `3380f95`, the two
   pinned corpora and gff3-validator `dbd98ea`
   (`tests/header_report_parity.rs`; specs/011). A PyYAML syntax error's text
   is the engine reader's, and the report lists such checks in `inexact`.
@@ -63,6 +96,23 @@ are released together from `core-vX.Y.Z` tags; see
   new member. It used to say "non-gzip data after final member", which now
   means only bytes after padding. The code (`R1.gzip-trailing-data`) is
   unchanged.
+- **SeqCol digests of a FASTA (W6 slice A, Tools#214, inventory row 17;
+  Rust API only).** `Engine::seqcol_reader` and `Engine::seqcol_bytes`
+  return the GA4GH sequence collection arrays `names`, `lengths` and
+  `sequences` (`SeqCol`), with `level1()` and the level-0 `digest()`, as
+  the reference chain of the 2026-11-27 ruling computes them
+  (FAIR-bioHeaders-Specification#296: refget 0.14.0 + gtars 0.12.0,
+  sha512t24u, canonical JSON, level 0 over `names` and `sequences`). The
+  input is streamed through the strip stage, so gzip/BGZF and FHR-headed
+  files work, and records are read exactly as gtars reads them
+  (`specs/012-w6-seqcol-digest/research.md`). Parity: 1,185 manifest
+  entries generated from the reference; 1,118 equal it and 67 are pinned
+  divergences where the engine applies FHR framing (R7, R10, CR-terminated
+  header lines, the header's bytes unread) or gzip rules (R1). The ruling's
+  four parity vectors reproduce from the NCBI files. A line ending of CR
+  alone after the header adds a warning (`SeqCol::warnings`), because gtars
+  ends lines at LF only; a framing error wins over bytes that are not UTF-8
+  wherever it is. No C ABI, PyO3 or dependency change.
 
 ## 0.3.0
 

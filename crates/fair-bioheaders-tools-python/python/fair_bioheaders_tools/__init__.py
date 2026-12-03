@@ -11,7 +11,8 @@ metadata files, framing-only header removal (:meth:`Engine.strip`),
 ``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`),
 and the writers: combine and checksum stamping (:meth:`Engine.combine`),
 conversion between the JSON, YAML and header forms (:meth:`Engine.convert`)
-and FASTA ``vitalStats`` (:meth:`Engine.vital_stats`).
+and FASTA ``vitalStats`` (:meth:`Engine.vital_stats`), and the FHGFF3
+header report of a GFF3 file (:meth:`Engine.gff3_header_report`).
 JSON-LD, microdata and model checks are outside this engine and are reported
 as not run.
 
@@ -23,6 +24,7 @@ import io
 import mmap
 import operator
 import os
+import secrets
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -42,6 +44,7 @@ __all__ = [
     "Diagnostic",
     "Engine",
     "EngineError",
+    "HeaderReportResult",
     "IncompatibleEngineError",
     "InternalError",
     "LayerResult",
@@ -56,6 +59,7 @@ __all__ = [
     "StripResult",
     "VitalStatsResult",
     "__version__",
+    "container_for_name",
 ]
 
 try:
@@ -71,6 +75,43 @@ InternalError = _native.InternalError
 CancelledError = _native.CancelledError
 StateError = _native.StateError
 ProfileError = _native.ProfileError
+
+
+def _label_text(value) -> str:
+    """The text the reference prints for a path: ``str``/``PathLike`` as
+    given (surrogate escapes kept), ``bytes`` decoded with ``os.fsdecode``."""
+    value = os.fspath(value)
+    return os.fsdecode(value) if isinstance(value, bytes) else value
+
+
+def _engine_text(text: str) -> str:
+    """``text`` as UTF-8 the engine can hold; undecodable path bytes
+    (surrogate escapes) become U+FFFD, which only matters for a suffix,
+    and a suffix in FORMATS is ASCII."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def container_for_name(name) -> Optional[str]:
+    """The container the reference (Tools-Python ``_parent``) reads a genome
+    path as: ``"fasta"``, ``"gfa"`` or ``"gff3"`` from the name's suffix
+    after one ``.gz``/``.bgz``, or None ("unsupported file type"). ``name``
+    is a ``str``, ``bytes`` or ``PathLike`` path, undecodable bytes
+    included."""
+    return _native.container_for_name(_engine_text(_label_text(name)))
+
+
+def _relabel(value, tokens):
+    """``value`` (a report part) with each placeholder token replaced by the
+    label it stands for."""
+    if isinstance(value, str):
+        for token, label in tokens.items():
+            value = value.replace(token, label)
+        return value
+    if isinstance(value, dict):
+        return {key: _relabel(item, tokens) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_relabel(item, tokens) for item in value]
+    return value
 
 
 class IncompatibleEngineError(EngineError, ImportError):
@@ -424,6 +465,50 @@ class VitalStatsResult:
             warnings=tuple(raw["warnings"]),
             message=raw["message"],
             diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class HeaderReportResult:
+    """The result of :meth:`Engine.gff3_header_report`. ``reference_raises``
+    is ``{"type", "message"}`` where the engine reports on an input the
+    reference raises on (a truthy non-iterable ``derivedFrom``: ``TypeError``),
+    a deliberate divergence. ``status`` is
+    ``"report"`` (``report`` is Tools-Python ``bioheaders.gff3.header_report``'s
+    dict, field for field), ``"raised"`` (the reference raises: ``raised`` is
+    ``{"type", "message", "exact"}``, ``type`` ``"YAMLError"`` for any PyYAML
+    class) or ``"limit"`` (an engine limit; ``diagnostic``). ``inexact``
+    names the checks whose message is the engine's text, not the
+    reference's (a PyYAML syntax error, a deflate-data failure)."""
+
+    status: str
+    report: Optional[Dict[str, Any]]
+    inexact: Tuple[str, ...]
+    raised: Optional[Dict[str, Any]]
+    diagnostic: Optional[Diagnostic]
+    reference_raises: Optional[Dict[str, str]] = None
+
+    @property
+    def exact(self) -> bool:
+        """Whether this is the reference's result in full: a report whose
+        every message is the reference's text, for an input the reference
+        reports on too (``reference_raises`` is None)."""
+        return (
+            self.status == "report"
+            and not self.inexact
+            and self.reference_raises is None
+        )
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "HeaderReportResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            report=raw["report"],
+            inexact=tuple(raw["inexact"]),
+            raised=raw["raised"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+            reference_raises=raw["reference_raises"],
         )
 
 
@@ -987,6 +1072,103 @@ class Engine:
         return VitalStatsResult._from_native(
             self._native.vital_stats_bytes(_buffer(source, "source"))
         )
+
+    def gff3_header_report(
+        self, source, genome=None, *, label=None
+    ) -> HeaderReportResult:
+        """The FHGFF3 header report of a GFF3 file, as Tools-Python
+        ``bioheaders.gff3.header_report(path, genome)`` returns it
+        (HDR-004..010 for gff3-validator).
+
+        ``source`` is a path (``str`` or ``PathLike``, read whole into
+        memory) or a buffer. ``label`` is the name the reference would print
+        for it (default: the path as given, or ``"<buffer>"``); ``str``,
+        ``bytes`` and ``PathLike`` are accepted, undecodable bytes included.
+        ``genome`` is None, a path or ``(label, buffer)``. A genome path is
+        read only when the reference would read it (a readable name and a
+        passing genome link); that costs a second scan of ``source``, the
+        first deciding whether the genome is needed. A path that cannot be
+        opened raises ``OSError``, as the reference does."""
+        tokens = {}
+        given = []  # every label text, so no placeholder can occur in one
+        inputs = []  # the input bytes in hand, likewise
+
+        def engine_label(text):
+            # A label the engine cannot hold as UTF-8 (surrogate-escaped
+            # path bytes) goes in as a placeholder, put back afterwards. The
+            # placeholder carries a random nonce and is checked against every
+            # label and the input, so no real text can be taken for it.
+            try:
+                text.encode("utf-8")
+                return text
+            except UnicodeEncodeError:
+                while True:
+                    token = f"\x00fh-label-{secrets.token_hex(16)}\x00"
+                    if not any(token in label for label in given) and not any(
+                        token.encode() in blob for blob in inputs
+                    ):
+                        break
+                tokens[token] = text
+                return token
+
+        if isinstance(source, (str, os.PathLike)):
+            if label is None:
+                label = source
+            with open(source, "rb") as stream:
+                source = stream.read()
+        elif label is None:
+            label = "<buffer>"
+        if isinstance(source, mmap.mmap):
+            source = memoryview(source)
+        data = _buffer(source, "source")
+        label_text = _label_text(label)
+        genome_text = None
+        if genome is not None:
+            genome_text = _label_text(
+                genome[0] if isinstance(genome, tuple) else genome
+            )
+            given.append(genome_text)
+        given.append(label_text)
+        inputs.append(data)
+        if isinstance(genome, tuple) and isinstance(genome[1], (bytes, bytearray)):
+            inputs.append(bytes(genome[1]))
+        native_label = engine_label(label_text)
+
+        def run(native_genome=None):
+            raw = self._native.gff3_header_report(native_label, data, native_genome)
+            if tokens:
+                raw = _relabel(raw, tokens)
+            return HeaderReportResult._from_native(raw)
+
+        native_genome = None
+        if genome is not None:
+            if isinstance(genome, tuple):
+                _, gdata = genome
+                path = None
+            else:
+                gdata, path = None, genome
+            gtext = genome_text
+            container = container_for_name(gtext)
+            if gdata is None:
+                gdata = b""
+                if container is not None:
+                    # The reference opens the genome only for a readable name
+                    # and a passing link, so a missing genome path only
+                    # matters then: decide first, then read it.
+                    probe = run()
+                    if (
+                        probe.status == "report"
+                        and probe.reference_raises is None
+                        and probe.report["genome_link"]["ok"]
+                    ):
+                        with open(path, "rb") as stream:
+                            gdata = stream.read()
+                    else:
+                        return probe
+            elif isinstance(gdata, mmap.mmap):
+                gdata = memoryview(gdata)
+            native_genome = (engine_label(gtext), container, _buffer(gdata, "genome"))
+        return run(native_genome)
 
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):

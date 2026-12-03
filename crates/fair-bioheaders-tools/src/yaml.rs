@@ -408,6 +408,13 @@ fn starts_with_document_end(text: &str) -> Option<u64> {
     None
 }
 
+/// PyYAML's problem text for a document end where a node should start
+/// (a `ParserError`); `header_report` classifies on this constant.
+pub(crate) const DOCUMENT_END_MESSAGE: &str =
+    "expected the node content, but found '<document end>'";
+/// PyYAML's problem text for a block-context empty key (a `ParserError`).
+pub(crate) const EMPTY_KEY_MESSAGE: &str = "expected <block end>, but found ':'";
+
 pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     let _ = Builder::json_pointer_child;
     // PyYAML's reader refuses these before it scans anything.
@@ -422,11 +429,7 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
         ));
     }
     if let Some(line) = starts_with_document_end(text) {
-        return Err(fail(
-            Code::YamlSyntax,
-            "expected the node content, but found '<document end>'",
-            Some(line),
-        ));
+        return Err(fail(Code::YamlSyntax, DOCUMENT_END_MESSAGE, Some(line)));
     }
     let mut builder = Builder {
         stack: Vec::new(),
@@ -601,11 +604,7 @@ fn step(
             {
                 // `: a` at the start of a line: PyYAML's block parser has no
                 // implicit empty key.
-                return Err(fail(
-                    Code::YamlSyntax,
-                    "expected <block end>, but found ':'",
-                    line,
-                ));
+                return Err(fail(Code::YamlSyntax, EMPTY_KEY_MESSAGE, line));
             }
             if builder.expecting_key() {
                 if let Some(Frame::Map {

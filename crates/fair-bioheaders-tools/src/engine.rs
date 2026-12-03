@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const FEED_CHUNK: usize = 64 << 10;
 
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 3);
+pub const ABI_VERSION: (u32, u32) = (0, 4);
 
 /// Which checks to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

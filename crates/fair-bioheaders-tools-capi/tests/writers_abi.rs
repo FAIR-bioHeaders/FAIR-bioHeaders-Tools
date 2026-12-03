@@ -761,7 +761,7 @@ const SEQ: &[u8] = b">s\nACGT\n";
 
 #[test]
 fn version_is_0_3() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 3));
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 4));
 }
 
 #[test]
