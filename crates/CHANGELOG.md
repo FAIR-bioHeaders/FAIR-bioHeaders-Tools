@@ -49,6 +49,12 @@ are released together from `core-vX.Y.Z` tags; see
     feed is admitted, as `re.match`'s `$` does). No existing parity entry
     reaches that case.
   - No C ABI, PyO3 or dependency change.
+- **CI: the ABI 0.4 change completed the three-PR sequence.** #267 set
+  `TOOLKIT_ABI_TRANSITION: '0.4'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `4ea935d`: main after its #28, with `REQUIRED_ABI`
+  0.4 and `gff3.header_report` routed through the engine in engine mode.
+  The engine-mode toolkit suite runs again, and `preflight` allows a
+  `core-v*` release again (release/ENGINE-RELEASE.md, "Changing the ABI").
 
 - **`genomeReference` D-08 check (W6 slice B, Tools#214, inventory row 16;
   Rust API only).** `Engine::genome_reference_result(reference, parents)`
