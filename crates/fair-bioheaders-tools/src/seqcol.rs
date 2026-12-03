@@ -112,7 +112,9 @@ impl SeqColLevel1 {
     /// strings, so distinct field values now always hash distinct bytes.
     pub fn digest(&self) -> String {
         // Keys sorted; each value canonical.
-        let mut object = Vec::with_capacity(26 + self.names.len() + self.sequences.len());
+        // Fixed overhead: `{"names":` 9 + two quoted-value quote pairs 4 +
+        // `,\"sequences\":` 13 + closing brace 1 = 27 bytes.
+        let mut object = Vec::with_capacity(27 + self.names.len() + self.sequences.len());
         object.extend_from_slice(b"{\"names\":");
         canonical_json_string(&self.names, &mut object);
         object.extend_from_slice(b",\"sequences\":");
