@@ -59,8 +59,8 @@ log) and exits non-zero on the first failed gate.
 | G4 | `verify` on a `pearson_fasta` dataset consumes **that dataset's id** — a silent pearson→fasta conversion would consume a NEW dataset id with stripped bytes, which is exactly what the round-3 hazard measured — and the original's bytes still digest to the headed SHA-256; report `PASSED` with `Checksum verified.` |
 | G5 | tampered headed file: `on_failure=report` → **job state ok** while the report says **`Result: FAILED`** (completed job ≠ integrity pass); `on_failure=fail` → job errors |
 | G6/G6b | `strip` of the headed dataset is **byte-identical to the original plain FASTA** and its output is typed `fasta` |
-| G7 | the shipped `author-roundtrip.gxwf.yml` workflow definition imports on this server |
-| G8/G9 | (optional) the same journey at learner scale with the deposited R6 file: sniffed as plain `fasta`, combine → verify PASSED → strip recovers the **exact learner bytes** |
+| G7 | the shipped workflow imports, and the exported native workflow preserves metadata/strict-verification state and generated-metadata connections |
+| G8 identity / G8 / G9 | (optional) the exact recorded deposited SHA-256 is required before upload; the same journey at learner scale with the deposited R6 file: sniffed as plain `fasta`, combine → verify PASSED → strip recovers the **exact learner bytes** |
 
 Committed receipts: `receipt-20261204.json` (first full execution, at the
 original `3a7d127de04` pin) and `receipt-20261204-devtip.json` (re-executed
@@ -95,10 +95,11 @@ evidence, not an assumption.
 
 The optional `--learner` leg reuses the already-published SGD S288C R64.1.1
 dataset ([10.5281/zenodo.24612254](https://doi.org/10.5281/zenodo.24612254));
-it performs no upload anywhere and creates no new publication. Verify the
-local copy against the deposited SHA-256 before running (the round-1/round-2
-evidence in the federation tracker records the same file and its
-12,361,395-byte headed variant digests).
+it uploads only to the disposable local Galaxy and creates no new publication.
+The driver requires SHA-256 `dbf065ffc3f5bbaa7554ef53c6861399eecc597fe058df5f81ba557944e3f86b`
+before uploading. A wrong file fails the identity gate. The 12,361,395-byte
+fixture identity is recorded in the earlier receipt; that historical receipt
+does not demonstrate the newly added identity check.
 
 ## Boundaries
 
@@ -110,3 +111,13 @@ evidence in the federation tracker records the same file and its
 
 [galaxyproject/galaxy#24967]: https://github.com/galaxyproject/galaxy/pull/24967
 [Tools #239]: https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/pull/240
+
+## Review-fix validation
+
+Run `python -m unittest discover -s galaxy/roundtrip -p test_roundtrip.py -v`
+with the Planemo environment. These controls cover isolated process-group cleanup,
+real history summary records, actual format-2 conversion/state/connections,
+missing workflow refusal and pre-upload learner identity. Historical receipts
+above predate these repairs and retain their original measured scope; current
+CI regenerates the strengthened synthetic receipt. With the learner option,
+the new identity gate adds one gate to the previous eleven.

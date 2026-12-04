@@ -54,6 +54,9 @@ jobs:
           git -C "$RUNNER_TEMP/galaxy-27" sparse-checkout set --no-cone '/*' '!/client' '/client/src/utils/navigation/'
           git -C "$RUNNER_TEMP/galaxy-27" checkout 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
           test -r "$RUNNER_TEMP/galaxy-27/lib/galaxy/navigation/navigation.yml"
+      - name: Run focused round-trip regression controls
+        run: |
+          "$RUNNER_TEMP/fh-rt/bin/python" -m unittest discover -s galaxy/roundtrip -p test_roundtrip.py -v
       - name: Execute the round trip (all byte and failure gates)
         run: |
           RT_VENV="$RUNNER_TEMP/fh-rt" GX_ROOT="$RUNNER_TEMP/galaxy-27" \

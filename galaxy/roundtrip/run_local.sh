@@ -36,20 +36,25 @@ export PATH="$RT_VENV/bin:$PATH"
 mkdir -p "$RT_OUT"
 LOG="$RT_OUT/planemo-serve.log"
 
-"$RT_VENV/bin/planemo" serve --port "$RT_PORT" --galaxy_root "$GX_ROOT" \
+# Start a private session so teardown cannot target another Planemo run.
+"$RT_VENV/bin/python" -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+  "$RT_VENV/bin/planemo" serve --port "$RT_PORT" --galaxy_root "$GX_ROOT" \
   --no_dependency_resolution "$TOOLS_REPO/galaxy/tools/fair_bioheaders" >"$LOG" 2>&1 &
 PLANEMO=$!
 cleanup() {
-  # gravity/planemo reparent several helpers; match every Galaxy-side binary
-  # (never the runner's own command line) so nothing leaks past teardown.
-  pkill -9 -f "$HOME/.planemo/gx_venv.*bin/gunicorn" 2>/dev/null || true
-  pkill -9 -f "$HOME/.planemo/gx_venv.*bin/celery" 2>/dev/null || true
-  pkill -9 -f "$HOME/.planemo/gx_venv.*bin/galaxy" 2>/dev/null || true
-  pkill -9 -f "gx-it-proxy" 2>/dev/null || true
-  kill -TERM "$PLANEMO" 2>/dev/null || true
+  # Only signal this invocation's private process group, including reparented
+  # children that remain in the session. Never match host-wide command names.
+  kill -TERM -- "-$PLANEMO" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    kill -0 -- "-$PLANEMO" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL -- "-$PLANEMO" 2>/dev/null || true
   wait "$PLANEMO" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 CFG=""
 for _ in $(seq 1 240); do

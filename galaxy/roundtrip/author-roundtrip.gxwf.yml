@@ -33,7 +33,7 @@ steps:
   generate_metadata:
     tool_id: fair_bioheaders_metadata
     label: Draft FHR metadata (author form)
-    tool_inputs:
+    state:
       genome: Round-trip synthetic genome
       taxon_name: Homo sapiens
       taxon_id: 9606
@@ -51,8 +51,8 @@ steps:
     in:
       metadata:
         # Format-2 connection syntax: "source" is one string, "<step id>/
-        # <output>" (step ids are order indices of this steps map).
-        source: "0/output"
+        # <output>" (step ids include the three workflow inputs first).
+        source: "3/output"
       input:
         source: plain_sequence
   combine_fixture:
@@ -66,7 +66,7 @@ steps:
   verify_headed:
     tool_id: fair_bioheaders_verify
     label: Verify the headed dataset (report mode)
-    tool_inputs:
+    state:
       on_failure: report
     in:
       input:
@@ -74,15 +74,15 @@ steps:
   verify_combined:
     tool_id: fair_bioheaders_verify
     label: Verify the combined output
-    tool_inputs:
+    state:
       on_failure: fail
     in:
       input:
-        source: "2/output"
+        source: "4/output"
   strip_headed:
     tool_id: fair_bioheaders_strip
     label: Recover the original payload
-    tool_inputs:
+    state:
       metadata_format: none
     in:
       input:

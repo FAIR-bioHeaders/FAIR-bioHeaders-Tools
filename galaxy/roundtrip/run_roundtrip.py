@@ -56,6 +56,7 @@ GOLDEN_HEADED = TEST_DATA / "example.fhr.fasta"
 PLAIN = TEST_DATA / "genome.fasta"
 FIXTURE_YAML = TEST_DATA / "example.fhr.yaml"
 TAMPERED = TEST_DATA / "checksum-mismatch.fhr.fasta"
+LEARNER_SHA256 = "dbf065ffc3f5bbaa7554ef53c6861399eecc597fe058df5f81ba557944e3f86b"
 
 
 def sha(b: bytes) -> str:
@@ -91,9 +92,8 @@ class Trip:
 
     def contents(self):
         c = self.gi.histories.show_history(self.history, contents=True) or []
-        # history contents include JOB records alongside datasets; gates talk
-        # about DATASETS only.
-        return [d for d in c if d.get("model_class") == "HistoryDatasetAssociation"]
+        # History summary records use history_content_type, not model_class.
+        return [d for d in c if d.get("history_content_type") == "dataset"]
 
     def run(self, label, tool_id, params, expect="ok"):
         before = {d["id"] for d in self.contents()}
@@ -156,6 +156,69 @@ class Trip:
         )
         self._flush()
         return did, d["file_ext"]
+
+
+def check_learner(t, path):
+    data = path.read_bytes()
+    t.gate(
+        "G8_learner_identity",
+        sha(data) == LEARNER_SHA256,
+        expected_sha256=LEARNER_SHA256,
+        actual_sha256=sha(data),
+        source="doi:10.5281/zenodo.24612254",
+    )
+    return data
+
+
+def workflow_contract(native):
+    """Check imported tool state and the generated-metadata journey wiring."""
+    steps = list(native["steps"].values())
+    by_label = {step.get("label"): step for step in steps}
+    generated = by_label["Draft FHR metadata (author form)"]
+    combined = by_label["Embed header + checksum (generated metadata)"]
+    verified = by_label["Verify the combined output"]
+    state = generated["tool_state"]
+    if isinstance(state, str):
+        state = json.loads(state)
+    if state.get("genome") != "Round-trip synthetic genome":
+        raise ValueError("generated metadata state lost")
+    state = verified["tool_state"]
+    if isinstance(state, str):
+        state = json.loads(state)
+    if state.get("on_failure") != "fail":
+        raise ValueError("strict verification state lost")
+    for step, name, source in (
+        (combined, "metadata", generated),
+        (verified, "input", combined),
+    ):
+        links = step["input_connections"][name]
+        if isinstance(links, dict):
+            links = [links]
+        if (
+            len(links) != 1
+            or str(links[0]["id"]) != str(source["id"])
+            or links[0]["output_name"] != "output"
+        ):
+            raise ValueError("workflow connection does not follow generated metadata")
+
+
+def import_workflow(t, wf_path):
+    try:
+        import yaml
+
+        wf_obj = yaml.safe_load(wf_path.read_text())
+        wfid = t.gi.workflows.import_workflow_dict(wf_obj)["id"]
+        native = t.gi.workflows.export_workflow_dict(wfid)
+        workflow_contract(native)
+        t.receipt["identity"]["workflow_import_id"] = wfid
+        t.gate(
+            "G7_gxwf_imports",
+            True,
+            workflow_id=wfid,
+            imported_state_and_wiring_verified=True,
+        )
+    except Exception as e:  # noqa: BLE001 - honest gate failure
+        t.gate("G7_gxwf_imports", False, error=str(e)[:300])
 
 
 def main():
@@ -310,7 +373,8 @@ def main():
         consumed == [headed_id]
         and sha(arrived) == golden_sha  # the stored headed bytes are intact
         and "Result: PASSED" in report
-        and "Checksum verified." in report,
+        and "Checksum verified." in report
+        and {d["id"] for d in created} == {o["id"] for o in ver_r["outputs"]},
         consumed_input_datasets=consumed,
         original_dataset=headed_id,
         arrived_bytes_sha256=sha(arrived),
@@ -379,7 +443,7 @@ def main():
 
     # Optional learner-scale leg (reuse of the deposited SGD R6 fixture).
     if a.learner:
-        lbytes = a.learner.read_bytes()
+        lbytes = check_learner(t, a.learner)
         lsha = sha(lbytes)
         lid, lext = t.upload(a.learner, "learner R6 plain")
         t.gate(
@@ -420,19 +484,7 @@ def main():
 
     # G7 — the shipped workflow definition imports on this server.
     wf_path = HERE / "author-roundtrip.gxwf.yml"
-    if wf_path.exists():
-        try:
-            import yaml
-
-            wf_obj = yaml.safe_load(wf_path.read_text())
-            # import_workflow_dict takes the workflow description itself as the
-            # POST body (class/name at the TOP level); wrapping under
-            # "workflow" breaks format detection (measured 400 on Galaxy 27).
-            wfid = t.gi.workflows.import_workflow_dict(wf_obj)["id"]
-            t.receipt["identity"]["workflow_import_id"] = wfid
-            t.gate("G7_gxwf_imports", True, workflow_id=wfid)
-        except Exception as e:  # noqa: BLE001 - honest gate failure
-            t.gate("G7_gxwf_imports", False, error=str(e)[:300])
+    import_workflow(t, wf_path)
 
     t.receipt["identity"]["history_id"] = t.history
     t.receipt["identity"]["url"] = a.url
