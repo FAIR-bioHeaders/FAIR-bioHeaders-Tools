@@ -11,7 +11,7 @@
 #             --no_dependency_resolution; the executed version is measured
 #             into the receipt from the report's "Checked with:" line)
 #   GX_ROOT   Galaxy source checkout at commit
-#             3a7d127de0472c26d07bd1ec5e6a35b5b9533b66 (merged #24967)
+#             9447878dec976bc4b8e60d9c1c8b2ba3a940603b (merged #24967)
 #   RT_PORT   local port (default 19312)
 #   RT_OUT    output directory for the receipt (default ./roundtrip-out)
 set -euo pipefail
@@ -24,7 +24,7 @@ RT_VENV="$(cd "$RT_VENV" && pwd)"
 GX_ROOT="${GX_ROOT:-$WS/worktrees/galaxy-27-pin}"
 RT_PORT="${RT_PORT:-19312}"
 RT_OUT="${RT_OUT:-$PWD/roundtrip-out}"
-GX_PIN=3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+GX_PIN=9447878dec976bc4b8e60d9c1c8b2ba3a940603b
 
 # The served Galaxy and its jobs inherit THIS environment (--no_dependency_
 # resolution): the toolkit CLI and any tool-side interpreter must be on PATH

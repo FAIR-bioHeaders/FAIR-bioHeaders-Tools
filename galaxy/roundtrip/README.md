@@ -31,9 +31,9 @@ uv pip install --python /tmp/fh-rt/bin/python planemo==0.75.47 bioblend 'fair-bi
 
 # 2. Galaxy source at the pinned dev commit that merged #24967 (pearson_fasta)
 git clone --filter=blob:none --sparse https://github.com/galaxyproject/galaxy.git /tmp/galaxy-27
-git -C /tmp/galaxy-27 fetch --depth 1 origin 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+git -C /tmp/galaxy-27 fetch --depth 1 origin 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
 git -C /tmp/galaxy-27 sparse-checkout set --no-cone '/*' '!/client' '/client/src/utils/navigation/'
-git -C /tmp/galaxy-27 checkout 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+git -C /tmp/galaxy-27 checkout 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
 
 # 3. execute the round trip (serves Galaxy, runs every gate, tears down)
 RT_VENV=/tmp/fh-rt GX_ROOT=/tmp/galaxy-27 bash galaxy/roundtrip/run_local.sh
@@ -70,7 +70,7 @@ evidence, not an assumption.
 
 | Input | Pin | Recorded where |
 | --- | --- | --- |
-| Galaxy | commit `3a7d127de0472c26d07bd1ec5e6a35b5b9533b66` (dev, merged #24967; same commit as the wrappers' CI native lane) | `run_local.sh` verifies it before serving |
+| Galaxy | commit `9447878dec976bc4b8e60d9c1c8b2ba3a940603b` (dev, merged #24967; same commit as the wrappers' CI native lane) | `run_local.sh` verifies it before serving |
 | wrappers | this repository's `galaxy/tools/fair_bioheaders` at the run's checkout | receipt `tools` (id + version `0.13.1+galaxy1`) |
 | toolkit executed | the `bioheaders` CLI on PATH under `--no_dependency_resolution` — this setup uses the released **PyPI fair-bioheaders 0.14.0** wheel; the report's `Checked with:` line measures what actually ran | receipt `identity.toolkit_report_line` |
 | toolkit declared | wrapper requirement `fair-bioheaders==0.13.1` (Bioconda) — the wrapper pin is unchanged by this demo; see boundary note below | wrapper macros |
@@ -81,7 +81,7 @@ evidence, not an assumption.
 | Layer | Status at delivery (2026-12-04) |
 | --- | --- |
 | local execution | this directory: full round trip executed (see the committed receipt and CI artifact) |
-| Galaxy source | #24967 merged into dev on 2026-11-24 (`3a7d127de04`); `pearson_fasta` registers from Galaxy 27-dev builds — **not** on `release_26.1` (its CI leg filters the four native tests because the datatype errors at upload there, per `galaxy-tools.yml`) |
+| Galaxy source | #24967 merged into dev on 2026-11-24 (`3a7d127de04`); test inputs now pin a strictly newer dev commit `9447878dec97` (2026-12-04) because PyPI **removed** mercurial 7.2.2–7.2.4 and the old pin's `requirements.txt` (`mercurial==7.2.4`) became uninstallable on fresh runners — verified identically fatal in both `planemo serve` and the pre-existing `planemo test` leg on 2026-12-04; the upstream security bump to 7.2.6 (`galaxyproject/galaxy` commit `bcff0da1fc`) is in this pin's ancestry and the pearson converter/registration is byte-checked there. The committed local receipt `receipt-20261204.json` was executed at `3a7d127de04` before the removal took effect; CI regenerates the receipt at the current pin on every run. `pearson_fasta` registers from Galaxy 27-dev builds — **not** on `release_26.1` (its CI leg filters the four native tests because the datatype errors at upload there, per `galaxy-tools.yml`) |
 | this repository's wrappers | #239 merged: header-aware inputs include `pearson_fasta`; 26.1 keeps the 60-test baseline unchanged |
 | tools-iuc canonical | separate propagation (the 26.1-vs-27 CI split must travel with the wrapper files); not part of this demo |
 | Tool Shed / servers | All five `fair_bioheaders_*` repositories exist on the **main Galaxy Tool Shed** under owner `iuc` (name queries answered 2026-12-04; remote URL tools-iuc/main) — but the API returned null change-set fields at probe time, so **whether the pearson-aware source is the published/uploaded revision is unverified**, and no installation anywhere is implied. usegalaxy.eu measured **2026-12-04**: `/api/version` = `26.1.3.dev0` → the native datatype is absent there (27+ only); its deployed wrappers were last read at `+galaxy0` (2026-11-29). Re-probe before any deployment claim. |

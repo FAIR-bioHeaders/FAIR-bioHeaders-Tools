@@ -50,9 +50,9 @@ jobs:
         run: |
           git clone --filter=blob:none --sparse \
             https://github.com/galaxyproject/galaxy.git "$RUNNER_TEMP/galaxy-27"
-          git -C "$RUNNER_TEMP/galaxy-27" fetch --depth 1 origin 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+          git -C "$RUNNER_TEMP/galaxy-27" fetch --depth 1 origin 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
           git -C "$RUNNER_TEMP/galaxy-27" sparse-checkout set --no-cone '/*' '!/client' '/client/src/utils/navigation/'
-          git -C "$RUNNER_TEMP/galaxy-27" checkout 3a7d127de0472c26d07bd1ec5e6a35b5b9533b66
+          git -C "$RUNNER_TEMP/galaxy-27" checkout 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
           test -r "$RUNNER_TEMP/galaxy-27/lib/galaxy/navigation/navigation.yml"
       - name: Execute the round trip (all byte and failure gates)
         run: |
