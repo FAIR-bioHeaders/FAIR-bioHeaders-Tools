@@ -7,6 +7,46 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Parents and genomes read by path: C ABI 0.6 (Tools#214; specs/016-streaming-parent-paths).**
+  The change is additive: every 0.5 symbol, constant and behaviour is unchanged,
+  except that a Python `str` target or parent data is now a path where it was a
+  `TypeError`. A path is opened during the call and read to its end in 1 MiB
+  chunks (fed 64 KiB at a time), never held whole. The result is the one the same
+  bytes give as a buffer. A file that cannot be opened or read fails the call:
+  `EngineError::Io` naming the path, `FH_E_IO` in C, `OSError` in Python.
+  - **Rust.** `InputSource::{Bytes, Path}`, `ParentSource` and `GenomeSource`,
+    with `Engine::verify_parent_links_sources` and
+    `Engine::genome_reference_result_sources`. The buffer methods are unchanged
+    and delegate to them. A genome whose name the reference does not read is
+    never opened.
+  - **C.** `fh_parent_set_add_file` adds a file slot, which every call reading
+    the set opens. `fh_engine_verify_parent_links_file` reads the target from a
+    file. `fh_engine_verify_parent_links` and
+    `fh_engine_genome_reference_result` read file slots. `fhcore.h` is
+    regenerated, and the C smoke test covers both functions.
+  - **Python.** `Engine.verify_parent_links` takes a `str` or `os.PathLike`
+    target or parent data as a path; a directory is `ValueError`.
+    `Engine.genome_reference_result` passes its genome paths to the engine,
+    after opening each one as before so that an unopenable path raises
+    Python's own `OSError`. A call with a label that is not UTF-8 still reads
+    its paths whole, since its placeholder labels are checked against the bytes.
+  - **Parity.** Path and buffer calls are compared over every input:
+    - Rust (`genome_reference_parity.rs`): every D-08 manifest entry, and every
+      pooled file as a parent against a target read by path;
+    - a 5 MiB file, plain, gzip and multi-member gzip, and empty files;
+    - missing files and directories as the target, a parent and a genome;
+    - C (`parentlink_abi.rs`, `w6_abi.rs`): the same pool alone and mixed with
+      buffer slots, every D-08 entry as file slots, the argument checks and
+      `FH_E_IO`;
+    - Python: the pool by `str` and `Path`, mixed, and every D-08 entry.
+  - **Memory.** In `test_large_parent_is_streamed`, a 160 MiB parent read by
+    path adds 1 MiB to a fresh interpreter's peak RSS (33 MiB against 32 MiB).
+    The test bounds it at 32 MiB. The same parent as a buffer adds at least
+    half its size.
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.6'` until Tools-Python
+    requires ABI 0.6 (release/ENGINE-RELEASE.md, "Changing the ABI"). No
+    `core-v*` release can be tagged meanwhile.
+
 - **CI: the ABI 0.5 change completed the three-PR sequence.** #279 set
   `TOOLKIT_ABI_TRANSITION: '0.5'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `598d3a9`: main after its #30, with `REQUIRED_ABI`
