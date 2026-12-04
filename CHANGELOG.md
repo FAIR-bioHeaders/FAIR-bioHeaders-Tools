@@ -1,6 +1,33 @@
 # Changelog
 
 ## Unreleased
+### Galaxy author FH\* round trip on native `pearson_fasta` (2026-12-04, Specification #305 / G15-2B)
+
+- `galaxy/roundtrip/`: executable end-to-end author journey on the merged
+  native datatype (galaxyproject/galaxy#24967, dev commit `3a7d127de04`) —
+  metadata tool → combine → verify → strip — with fail-closed byte gates
+  measured in one disposable local run: native auto-sniff of headed FASTA to
+  `pearson_fasta`; generated metadata behaves as the honest pre-combine
+  intermediate (FAILED: `'checksum' is a required property`) and then
+  **combines and verifies** (`Checksum verified.`); `combine` reproduces the
+  golden headed bytes; **verify consumes the ORIGINAL `pearson_fasta` dataset
+  id** with the original headed digest — the round-3 silent
+  pearson→fasta-conversion hazard is proven absent; the tampered fixture
+  completes as **job ok with a `Result: FAILED` report** (and errors under
+  `on_failure=fail`); `strip` recovers the exact original plain bytes; the
+  shipped `author-roundtrip.gxwf.yml` imports. `--learner` re-runs the circle
+  at scale with the deposited SGD R6 fixture (SHA-256
+  `dbf065ff…f86b`, 12,361,395 bytes; no new publication).
+- Measured identities (receipt `galaxy/roundtrip/receipt-20261204.json`):
+  Galaxy 27.0.dev0; wrappers `0.13.1+galaxy1`; executed CLI
+  `fair-bioheaders 0.14.0` (released PyPI wheel, measured from the report's
+  `Checked with:` line). Availability stays layered: local execution ≠ tools-iuc
+  canonical revision ≠ Tool Shed upload state ≠ server installation (EU
+  measured `26.1.3.dev0`, datatype absent) — see the README ledger.
+- CI: `.github/workflows/galaxy-roundtrip.yml` re-executes the whole trip on
+  ubuntu with the pinned Galaxy commit and uploads the regenerated receipt.
+  No wrapper, pin, image, Tool Shed or deployment change; no upstream contact.
+
 
 - The retained Python toolkit (`fair-bioheaders` / `fhr`) now requires Python
   3.10 or later; Python 3.9 reached end of life in October 2025. Its in-repo
