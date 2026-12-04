@@ -353,21 +353,26 @@ def test_paths_read_as_buffers(engine, tmp_path):
     target_path.write_bytes(target)
     for container in ("auto", "fasta"):
         for label, data in POOL.items():
-            want = _summary(engine.verify_parent_links(target, [(label, data, container)]))
+            want = _summary(
+                engine.verify_parent_links(target, [(label, data, container)])
+            )
             for given in (paths[label], str(paths[label])):
-                got = engine.verify_parent_links(target_path, [(label, given, container)])
+                got = engine.verify_parent_links(
+                    target_path, [(label, given, container)]
+                )
                 assert _summary(got) == want, (label, type(given))
         everything = [(label, data, container) for label, data in POOL.items()]
         mixed = [
             (label, paths[label] if k % 2 else data, container)
             for k, (label, data, _) in enumerate(everything)
         ]
-        want = _summary(engine.verify_parent_links(target, everything, require_all=True))
+        want = _summary(
+            engine.verify_parent_links(target, everything, require_all=True)
+        )
         got = engine.verify_parent_links(str(target_path), mixed, require_all=True)
         assert _summary(got) == want
         assert [p.reference for p in got.parents] == [
-            p.reference
-            for p in engine.verify_parent_links(target, everything).parents
+            p.reference for p in engine.verify_parent_links(target, everything).parents
         ]
 
 

@@ -1597,7 +1597,11 @@ class Engine:
             # A placeholder label must be checked against every genome's
             # bytes (_placeholders), so this call reads its paths whole.
             entries = [
-                (text, container, _read_whole(data) if isinstance(data, _GenomePath) else data)
+                (
+                    text,
+                    container,
+                    _read_whole(data) if isinstance(data, _GenomePath) else data,
+                )
                 for text, container, data in entries
             ]
         engine_label, tokens = _placeholders(
