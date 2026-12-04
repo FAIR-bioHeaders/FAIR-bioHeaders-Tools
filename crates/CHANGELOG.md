@@ -7,6 +7,15 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the ABI 0.5 change completed the three-PR sequence.** #279 set
+  `TOOLKIT_ABI_TRANSITION: '0.5'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `598d3a9`: main after its #30, with `REQUIRED_ABI`
+  0.5, its engine pin at Tools main `167c040` (#280), and `verify-links`
+  parent rows, D-08 and `fhgm.check_models` routed through the engine in
+  engine mode. The engine-mode toolkit suite runs again, and `preflight`
+  allows a `core-v*` release again (release/ENGINE-RELEASE.md, "Changing
+  the ABI").
+
 - **W6 follow-up: review of Tools-Python #30 (C ABI 0.5, still in transition).**
   Everything below is additive to ABI 0.5 except one Rust-API detail: `ParentRow`
   gains a public field. C and Python see only new symbols, constants and fields.
@@ -150,7 +159,7 @@ are released together from `core-vX.Y.Z` tags; see
     - `repr` above U+00FF.
 
     The new divergences are pinned (`EcmaLineTerminator`, `MarkedRaise`). The digests are committed in `tests/corpus/w6-abi-projection.json`, and `test_w6.py` checks the Python projections against them.
-  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.5'` until Tools-Python requires ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI").
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` was `'0.5'` until Tools-Python required ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI"); cleared above.
 
 - **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
   row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
