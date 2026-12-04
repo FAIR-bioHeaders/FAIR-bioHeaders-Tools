@@ -176,6 +176,18 @@ pub struct ParentRow {
     /// can present parent validity without hashing again (Info-2). It never
     /// feeds [`ParentLinkReport::status`].
     pub report: Report,
+    /// How the reference reader (Tools-Python `cli._parent`) reads the same
+    /// bytes, from the same scan: its checksum, header type and metadata, or
+    /// why it computes no checksum, or what it raises. The reference types a
+    /// file by its name; this view types it by the container it was read as
+    /// (for [`Container::Auto`], the sniffed one), so a caller that must
+    /// behave as the reference passes the container its name gives
+    /// ([`crate::header_report::container_for_name`]). It can differ from
+    /// `disposition`: the reference refuses some headers this engine reads
+    /// (a NaN or infinity, a non-string key, an integer over Python's
+    /// 4,300-digit limit, a line with U+0085, U+2028 or U+2029, invalid
+    /// UTF-8), and never feeds [`ParentLinkReport::status`].
+    pub reference: crate::header_report::ReferenceParent,
 }
 
 /// The aggregate verdict. `NotRun` is never `Pass`: an unchecked link must
@@ -458,8 +470,19 @@ impl Engine {
 
         // Recompute every parent once; all verdicts read these values.
         let mut computed: Vec<ComputedParent> = Vec::with_capacity(parents.len());
+        let mut references = Vec::with_capacity(parents.len());
         for parent in parents {
-            let report = self.verify_bytes(Operation::Verify, parent.container, parent.bytes)?;
+            let (report, kept) = self.verify_bytes_keeping_scan(parent.container, parent.bytes)?;
+            references.push(match &kept {
+                None => crate::header_report::unsupported_parent(),
+                Some((kind, scan)) => crate::header_report::reference_parent(
+                    self,
+                    parent.label,
+                    *kind,
+                    scan.as_deref(),
+                ),
+            });
+            drop(kept);
             let digest = report.checksum.as_ref().and_then(|c| c.computed.clone());
             // The reference types a parent exactly when its `schema` parses as
             // a FAIR-bioHeaders schema URL (`_parent`: `selection.parse`), even
@@ -598,6 +621,7 @@ impl Engine {
 
         // Parent rows, in call order.
         let mut parent_rows: Vec<ParentRow> = Vec::with_capacity(computed.len());
+        let mut references = references.into_iter();
         for (i, p) in computed.into_iter().enumerate() {
             let disposition = match &p.digest {
                 None => {
@@ -649,6 +673,7 @@ impl Engine {
                 label: parents[i].label.to_owned(),
                 disposition,
                 report: p.report,
+                reference: references.next().expect("one view per parent"),
             });
         }
 

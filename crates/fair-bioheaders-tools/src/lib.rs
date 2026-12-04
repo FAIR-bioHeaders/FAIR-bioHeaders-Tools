@@ -53,6 +53,7 @@ pub mod strip;
 pub mod value;
 pub mod vitalstats;
 pub mod yaml;
+mod yaml_flow;
 
 pub use combine::{CombineError, CombineSummary, Combined};
 pub use convert::Converted;
@@ -63,10 +64,11 @@ pub use engine::{
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use fhgm::{
     ChecksumVerdict as FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
-    Verdict as FhgmVerdict,
+    Verdict as FhgmVerdict, fhgm_bundle_json,
 };
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
+    ReferenceParent,
 };
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{

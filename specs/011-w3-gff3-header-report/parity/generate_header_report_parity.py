@@ -689,6 +689,68 @@ def mutations():
     with_header(
         "yaml-null-key", gheader[:annotation] + [b"#~~: a\n"] + gheader[annotation:]
     )
+    # Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and
+    # PyYAML refuses or reads otherwise, key-error order, duplicate keys
+    # compared as Python dict keys, Python's integer limit and a header
+    # number Python reads as another value.
+    for name, lines in [
+        ("yaml-flow-long-key", [b"#~x-review: {" + b"a" * 1025 + b": 1}\n"]),
+        ("yaml-flow-key-1024", [b"#~x-review: {" + b"a" * 1024 + b": 1}\n"]),
+        ("yaml-flow-literal", [b"#~x-review: [1, |.5]\n"]),
+        ("yaml-flow-folded-value", [b"#~x-review: {a: >b}\n"]),
+        ("yaml-flow-question", [b"#~x-review: [1, 2? ]\n"]),
+        ("yaml-flow-question-adjacent", [b"#~x-review: [?x]\n"]),
+        ("yaml-flow-empty-key", [b"#~x-review: {: b}\n"]),
+        ("yaml-flow-empty-key-sequence", [b"#~x-review: [1, : 2.5]\n"]),
+        ("yaml-flow-multiline-key", [b"#~x-review: [1, {a\n", b"#~: b}]\n"]),
+        ("yaml-flow-error-before-tag", [b"#~x-review: [15, {a: :!x b}]\n"]),
+        ("yaml-block-empty-key-entry", [b"#~x-review:\n", b"#~- : a\n"]),
+        ("yaml-block-empty-key-entry-bare", [b"#~x-review:\n", b"#~- :\n"]),
+        ("yaml-block-empty-key-nested-entry", [b"#~x-review:\n", b"#~- - : a\n"]),
+        (
+            "yaml-block-empty-key-explicit-value",
+            [b"#~x-review:\n", b"#~  ? a\n", b"#~  : : b\n"],
+        ),
+        (
+            "yaml-block-empty-key-indentless",
+            [b"#~x-review: \n", b"#~  k:\n", b"#~  - : a\n"],
+        ),
+        (
+            "yaml-block-explicit-key-paired",
+            [b"#~x-review:\n", b"#~  ? a\n", b"#~  : b\n"],
+        ),
+        ("yaml-nested-key-then-root-key", [b"#~x-review: {1: 2}\n", b"#~1: w\n"]),
+        (
+            "yaml-duplicate-float-keys",
+            [b"#~x-review: {0.99999999999999999999: 1, 1: 2}\n"],
+        ),
+        ("yaml-duplicate-nan-keys", [b"#~x-review: {.nan: 1, .nan: 2}\n"]),
+        (
+            "yaml-duplicate-rounded-keys",
+            [b"#~x-review: {9007199254740993.0: 1, 9007199254740992.0: 2}\n"],
+        ),
+        (
+            "yaml-distinct-int-float-keys",
+            [b"#~x-review: {9007199254740993: 1, 9007199254740992.0: 2}\n"],
+        ),
+        ("yaml-int-decimal-4301", [b"#~x-review: " + b"9" * 4301 + b"\n"]),
+        ("yaml-int-hex-3572", [b"#~x-review: 0x" + b"f" * 3572 + b"\n"]),
+        ("yaml-int-hex-3571", [b"#~x-review: 0x" + b"f" * 3571 + b"\n"]),
+        (
+            "number-complete-single-excess",
+            [
+                b"#~completeness:\n",
+                b"#~  lineageDataset: insecta_odb10\n",
+                b"#~  total: 1\n",
+                b"#~  completeSingle: 0.99999999999999999999\n",
+                b"#~  completeDuplicated: 0\n",
+                b"#~  fragmented: 0\n",
+                b"#~  missing: 0\n",
+            ],
+        ),
+    ]:
+        with_header(name, gheader[:annotation] + lines + gheader[annotation:])
+    with_header("yaml-root-list-nested-key", [b"#~- {1: 2}\n"])
     packed = gzip.compress(good, mtime=0)
     text("gzip-trailing-one-byte", packed + b"X")
     text("gzip-trailing-two-bytes", packed + b"XY")

@@ -111,7 +111,7 @@ plain; gzip/BGZF input is decoded.
 - `"raised"`: the reference raises for this input.
 - `"limit"`: an engine limit was reached.
 
-`inexact` lists the checks whose message is the engine's text, such as a PyYAML syntax error. `reference_raises` marks an input the reference raises on (`TypeError` for a truthy non-iterable `derivedFrom`) while the engine reports. `exact` is true only when the whole result is the reference's. Labels and paths may be `str` (surrogate escapes included), `bytes` or `PathLike`. A path source is read whole into memory. A genome path costs a second scan of the target, because the first decides whether to read the genome. A genome path is read only when the genome link passes, as in the reference, and its container comes from its name (`container_for_name`).
+`inexact` lists the checks the engine cannot give as the reference does: a message that is the engine's text, such as a PyYAML syntax error's, or a `schema` verdict judged on a header number Python reads as another value (`python-number`), where `ok` itself can differ. A caller that must behave as the reference falls back for any inexact check. `reference_raises` marks an input the reference raises on (`TypeError` for a truthy non-iterable `derivedFrom`) while the engine reports. `exact` is true only when the whole result is the reference's. Labels and paths may be `str` (surrogate escapes included), `bytes` or `PathLike`. A path source is read whole into memory. A genome path costs a second scan of the target, because the first decides whether to read the genome. A genome path is read only when the genome link passes, as in the reference, and its container comes from its name (`container_for_name`).
 
 `Engine.seqcol(source)` (ABI 0.5) returns a `SeqColResult`: the GA4GH SeqCol level-0 digest, the level-1 digests (`level1`), and the `names`, `lengths` and `sequences` arrays, as refget 0.14.0 and gtars 0.12.0 compute them. The FASTA's FHR header is skipped, and gzip and BGZF are decoded. `status` is one of:
 
@@ -129,11 +129,15 @@ plain; gzip/BGZF input is decoded.
 `Engine.fhgm_check_models(data, predecessors=(), *, enabled=False, contract="native")` (ABI 0.5) returns an `FhgmResult`:
 
 - `report` holds Tools-Python `FHGMReport`'s attributes, plus `warnings` and `lines`. Otherwise the status is `"lane"`, `"raised"` or `"limit"`.
-- `inexact` and `divergences` (`"ecma-whitespace"`, `"ecma-line-terminator"`, `"unicode"`, `"unicode-repr"`) mark results that may not be the reference's. A `"raised"` result carries the marks touched before the raise.
+- `inexact` and `divergences` (`"ecma-whitespace"`, `"ecma-line-terminator"`, `"unicode"`, `"python-number"`, `"unicode-repr"`) mark results that may not be the reference's. `"python-number"` is a number Python's `float` reads as another value (`0.99999999999999999999`, `1.0e-400`, `1.0e+400`, `-0.0`), a `.inf` or `.nan`, or an integer over Python's 4,300-digit limit. A `"raised"` result carries the marks touched before the raise.
 - `exact` is true only for a report with no `inexact` field and no `effective_divergences`. `effective_divergences` drops `"unicode-repr"` when this interpreter's `unicodedata.unidata_version` is `PY_UNICODE_VERSION`, the Unicode version of the engine's `repr` table.
 - `enabled` must be a `bool`.
 - The lane gate and the contract are arguments, because the engine reads no environment.
 - All inputs are held in memory.
+
+`fhgm_bundle(contract="native")` (ABI 0.5) returns this engine's copy of an FHGM lane: `{"contract", "entry", "sha256"}`, the bundled registry entry verbatim and the SHA-256 of the bytes this build carries for every file the entry names. A caller with its own copy compares them before it trusts the engine's FHGM verdicts.
+
+Each `ParentRow` of `Engine.verify_parent_links` has a `reference` (ABI 0.5), a `ParentReference`: how the reference reader (Tools-Python `cli._parent`) reads the same bytes, from the same scan. Its `status` is `"read"` (`checksum`, `header_type`, `metadata`), `"unread"` (`reason`), `"raised"` (`type`, `message`) or `"limit"` (`diagnostic`); `exact` says whether an unread reason or a raised message is the reference's text. When `exact` is false the status itself can differ, not just the text (the reference may read, or give another reason, where the view raises), so a caller that must behave as the reference falls back for any inexact view. It can refuse a parent the engine reads: a NaN or infinity, a non-string key, an integer over Python's 4,300-digit limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. Pass each parent with the container its name gives (`container_for_name`), as the reference types files by name.
 
 ## Installation
 

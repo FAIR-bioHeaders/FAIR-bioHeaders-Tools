@@ -1525,3 +1525,47 @@ fn fhgm_arguments_and_handles() {
 fn abi_is_0_5() {
     assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 5));
 }
+
+/// `fh_fhgm_bundle` (ABI 0.5) is the Rust API's text for each contract: the
+/// bundled registry entry verbatim, and the SHA-256 of the bytes this build
+/// carries for every file it names, which are the digests the rows record.
+#[test]
+fn fhgm_bundle_is_the_engine_copy() {
+    let registry: Json = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fair-bioheaders-tools-bundles/data/fhgm/registry.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for (contract, c, key) in [
+        (FhgmContract::Native, FH_FHGM_NATIVE, "modelContracts"),
+        (FhgmContract::Draft, FH_FHGM_DRAFT, "drafts"),
+    ] {
+        let (mut p, mut n) = (ptr::null(), 0usize);
+        assert_eq!(unsafe { fh_fhgm_bundle(c, &mut p, &mut n) }, FH_OK);
+        let text = std::str::from_utf8(unsafe { std::slice::from_raw_parts(p, n) }).unwrap();
+        assert_eq!(unsafe { *p.add(n) }, 0, "NUL-terminated");
+        assert_eq!(text, fair_bioheaders_tools::fhgm_bundle_json(contract));
+        let bundle: Json = serde_json::from_str(text).unwrap();
+        let entry = &registry[key]["FHGM"];
+        assert_eq!(bundle["entry"], *entry);
+        let mut rows: Vec<&Json> = entry["files"].as_object().unwrap().values().collect();
+        rows.extend(entry["bases"].as_array().unwrap());
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let file = row["file"].as_str().unwrap();
+            assert_eq!(bundle["sha256"][file], row["sha256"], "{file}");
+        }
+    }
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    assert_eq!(
+        unsafe { fh_fhgm_bundle(2, &mut p, &mut n) },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { fh_fhgm_bundle(FH_FHGM_NATIVE, ptr::null_mut(), &mut n) },
+        FH_E_NULL_ARG
+    );
+}

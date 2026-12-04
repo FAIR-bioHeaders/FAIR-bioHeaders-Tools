@@ -58,6 +58,7 @@ __all__ = [
     "LayerResult",
     "ParentClaim",
     "ParentLinkReport",
+    "ParentReference",
     "ParentRow",
     "ProfileError",
     "Report",
@@ -69,6 +70,7 @@ __all__ = [
     "VitalStatsResult",
     "__version__",
     "container_for_name",
+    "fhgm_bundle",
 ]
 
 try:
@@ -101,6 +103,19 @@ def _engine_text(text: str) -> str:
     (surrogate escapes) become U+FFFD, which only matters for a suffix,
     and a suffix in FORMATS is ASCII."""
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def fhgm_bundle(contract: str = "native") -> Dict[str, Any]:
+    """This engine's copy of an FHGM lane (``contract`` ``"native"`` or
+    ``"draft"``): ``{"contract", "entry", "sha256"}``, the bundled registry
+    entry verbatim and the SHA-256 of the bytes this build carries for every
+    file it names (None for one it does not carry). A caller with its own
+    copy compares them before trusting the engine's verdicts: any difference
+    (a changed or extra base row, a changed transport overlay) means the
+    engine may judge otherwise."""
+    if not isinstance(contract, str):
+        raise TypeError("contract must be 'native' or 'draft'")
+    return json.loads(_native.fhgm_bundle(contract))
 
 
 def container_for_name(name) -> Optional[str]:
@@ -294,17 +309,60 @@ class ParentClaim:
 
 
 @dataclass(frozen=True)
+class ParentReference:
+    """How the reference reader (Tools-Python ``cli._parent``) reads one
+    parent, from the same scan as the row's own report (ABI 0.5).
+
+    ``status`` is ``"read"`` (``checksum``, ``header_type`` and ``metadata``:
+    the reference's ``(checksum, header type, None, metadata)``),
+    ``"unread"`` (``reason``: its ``(None, None, reason, None)``),
+    ``"raised"`` (it raises: ``type`` and ``message``) or ``"limit"`` (an
+    engine limit: ``diagnostic``). ``exact`` says whether an unread reason
+    or a raised message is the reference's text exactly. When it is false
+    the status itself can differ too (the reference may read, or give
+    another reason, where this view raises), so a caller that must behave
+    as the reference falls back for any inexact view. The reference
+    types a file by its name; this view types it by the container the
+    parent was given, so pass the one :func:`container_for_name` gives."""
+
+    status: str
+    checksum: Optional[str]
+    header_type: Optional[str]
+    metadata: Any
+    reason: Optional[str]
+    type: Optional[str]
+    message: Optional[str]
+    exact: Optional[bool]
+    diagnostic: Optional[Diagnostic]
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "ParentReference":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            **{
+                **raw,
+                "diagnostic": (
+                    Diagnostic(**diagnostic) if diagnostic is not None else None
+                ),
+            }
+        )
+
+
+@dataclass(frozen=True)
 class ParentRow:
     """One supplied parent, in call order. ``disposition`` is
     ``recorded-match``, ``not-recorded``, ``unchecked`` (``code`` and
     ``message`` say why) or ``compared-no-match``. ``report`` is the parent's
-    own verify report, which never changes the link ``status``."""
+    own verify report, which never changes the link ``status``.
+    ``reference`` is how the reference reader reads the same bytes (ABI
+    0.5): it can refuse a parent this engine reads."""
 
     label: str
     disposition: str
     code: Optional[str]
     message: Optional[str]
     report: Report
+    reference: ParentReference
 
 
 @dataclass(frozen=True)
@@ -338,7 +396,13 @@ class ParentLinkReport:
                 for c in raw["claims"]
             ),
             parents=tuple(
-                ParentRow(**{**p, "report": Report._from_native(p["report"])})
+                ParentRow(
+                    **{
+                        **p,
+                        "report": Report._from_native(p["report"]),
+                        "reference": ParentReference._from_native(p["reference"]),
+                    }
+                )
                 for p in raw["parents"]
             ),
             target=Report._from_native(raw["target"]),
@@ -490,8 +554,12 @@ class HeaderReportResult:
     dict, field for field), ``"raised"`` (the reference raises: ``raised`` is
     ``{"type", "message", "exact"}``, ``type`` ``"YAMLError"`` for any PyYAML
     class) or ``"limit"`` (an engine limit; ``diagnostic``). ``inexact``
-    names the checks whose message is the engine's text, not the
-    reference's (a PyYAML syntax error, a deflate-data failure)."""
+    names the checks the engine cannot give as the reference does: a
+    message that is the engine's text (a PyYAML syntax error, a
+    deflate-data failure), or a ``schema`` verdict judged on a header
+    number Python reads as another value (``python-number``), where ``ok``
+    itself can differ. A caller that must behave as the reference falls
+    back for any inexact check."""
 
     status: str
     report: Optional[Dict[str, Any]]
@@ -614,7 +682,9 @@ class FhgmResult:
     texts) and ``lines`` (its ``lines()``). ``inexact`` names fields whose
     text is the engine's own. ``divergences`` names the pinned divergences
     the run touched, where the reference's verdict or text may differ:
-    ``"ecma-whitespace"``, ``"ecma-line-terminator"``, ``"unicode"`` and
+    ``"ecma-whitespace"``, ``"ecma-line-terminator"``, ``"unicode"``,
+    ``"python-number"`` (a number Python's ``float`` reads as another value,
+    a NaN or infinity, or an integer over Python's 4,300-digit limit) and
     ``"unicode-repr"``. For a ``"raised"`` result they are the ones touched
     before the raise, and the reference may then report instead.
     ``"unicode-repr"`` (a message's ``repr`` judged a character above

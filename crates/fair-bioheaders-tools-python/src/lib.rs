@@ -13,8 +13,8 @@ use fair_bioheaders_tools::{
     FhgmContract, FhgmError, FhgmOptions, FhgmReport, GenomeInput, GenomeMatch,
     GenomeReferenceResult, HeaderReport, HeaderReportError, Layer, LimitKind, NotCheckedReason,
     NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport,
-    Report, SeqCol, SeqColError, StripError, StripSummary, Value, Verifier, VitalStats,
-    VitalStatsError,
+    ReferenceParent, Report, SeqCol, SeqColError, StripError, StripSummary, Value, Verifier,
+    VitalStats, VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -158,7 +158,7 @@ fn value_to_py<'py>(
             NumberKind::Decimal => {
                 // The correctly rounded nearest double of the exact value,
                 // which is what PyYAML and json produce from the same text.
-                let (f, _) = n.as_f64();
+                let f = n.to_f64();
                 f.into_pyobject(py)?.into_any()
             }
         },
@@ -733,6 +733,63 @@ fn fhgm_to_py<'py>(
     Ok(out)
 }
 
+/// The reference reader's view of a parent: `status` (`read`, `unread`,
+/// `raised` or `limit`) and its fields, each None where it does not apply.
+fn reference_to_py<'py>(
+    py: Python<'py>,
+    view: &ReferenceParent,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for key in [
+        "checksum",
+        "header_type",
+        "metadata",
+        "reason",
+        "type",
+        "message",
+        "exact",
+        "diagnostic",
+    ] {
+        out.set_item(key, py.None())?;
+    }
+    match view {
+        ReferenceParent::Read {
+            checksum,
+            header_type,
+            metadata,
+        } => {
+            out.set_item("status", "read")?;
+            out.set_item("checksum", checksum)?;
+            out.set_item("header_type", header_type.as_deref())?;
+            out.set_item("metadata", value_to_py(py, metadata, exact_decimals)?)?;
+        }
+        ReferenceParent::Unread {
+            reason,
+            reason_exact,
+        } => {
+            out.set_item("status", "unread")?;
+            out.set_item("reason", reason)?;
+            out.set_item("exact", *reason_exact)?;
+        }
+        ReferenceParent::Raised {
+            python_type,
+            message,
+            message_exact,
+        } => {
+            out.set_item("status", "raised")?;
+            out.set_item("type", python_type)?;
+            out.set_item("message", message)?;
+            out.set_item("exact", *message_exact)?;
+        }
+        ReferenceParent::Limit(d) => {
+            out.set_item("status", "limit")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, d)?)?;
+        }
+    }
+    Ok(out)
+}
+
 fn parentlinks_to_py<'py>(
     py: Python<'py>,
     report: &ParentLinkReport,
@@ -786,6 +843,10 @@ fn parentlinks_to_py<'py>(
         item.set_item("code", code)?;
         item.set_item("message", message)?;
         item.set_item("report", report_to_py(py, &row.report, exact_decimals)?)?;
+        item.set_item(
+            "reference",
+            reference_to_py(py, &row.reference, exact_decimals)?,
+        )?;
         parents.append(item)?;
     }
     out.set_item("parents", parents)?;
@@ -1591,6 +1652,23 @@ fn container_for_name(name: &str) -> Option<&'static str> {
     }
 }
 
+/// This engine's copy of an FHGM lane as JSON text (`contract` `native` or
+/// `draft`): the bundled registry entry and the SHA-256 of every file it
+/// names, as this build carries them.
+#[pyfunction]
+fn fhgm_bundle(contract: &str) -> PyResult<&'static str> {
+    let contract = match contract {
+        "native" => FhgmContract::Native,
+        "draft" => FhgmContract::Draft,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown FHGM contract {other:?} (use 'native' or 'draft')"
+            )));
+        }
+    };
+    Ok(fair_bioheaders_tools::fhgm_bundle_json(contract))
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ENGINE_VERSION", Engine::version())?;
@@ -1603,6 +1681,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FAULT_INJECTION", cfg!(feature = "fault-injection"))?;
     m.add_class::<NativeEngine>()?;
     m.add_function(wrap_pyfunction!(container_for_name, m)?)?;
+    m.add_function(wrap_pyfunction!(fhgm_bundle, m)?)?;
     m.add_class::<NativeStream>()?;
     let py = m.py();
     m.add("EngineError", py.get_type::<EngineErrorBase>())?;

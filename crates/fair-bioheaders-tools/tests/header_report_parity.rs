@@ -29,16 +29,25 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2392;
+const EXPECTED_ENTRIES: usize = 2428;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
-const EXPECTED_INEXACT_YAML: usize = 20;
+const EXPECTED_INEXACT_YAML: usize = 36;
 /// Deflate-data failures, and a framing failure in gzip input that also has
 /// a gzip fault (the reference may report either first), by count.
 const EXPECTED_INEXACT_PLACEMENT: usize = 2;
-/// Schema errors of a kind the bundled contracts do not use, by count.
-const EXPECTED_INEXACT_SCHEMA: usize = 0;
+/// Schema errors of a kind the bundled contracts do not use, and headers
+/// with a number Python reads as another value (`python-number`), by count.
+const EXPECTED_INEXACT_SCHEMA: usize = 6;
+/// Of those, the entries (by label) where the schema verdict itself differs:
+/// the reference judges Python's float, the engine the exact number, and
+/// the report says so (`inexact` holds `"schema"`).
+const SCHEMA_VERDICT_TARGETS: [&str; 3] = [
+    "mutation/number-complete-single-excess",
+    "mutation/number-complete-single-excess + genome.fhr.fa",
+    "mutation/number-complete-single-excess + seqcol-match.fhr.fa",
+];
 
 /// W0 reader divergences from PyYAML, by target: the engine refuses a byte
 /// order mark (U+FEFF) inside the header's YAML ("a byte order mark must not
@@ -49,11 +58,15 @@ const EXPECTED_INEXACT_SCHEMA: usize = 0;
 /// Also refused by the engine and read by PyYAML: a lone-surrogate escape
 /// (`"\ud800"`; Rust strings cannot hold one) and a flow sequence whose
 /// continuation lines are not indented (PyYAML ignores indentation inside
-/// flow collections; the reader does not).
-const KNOWN_READER_DIVERGENCES: [&str; 3] = [
+/// flow collections; the reader does not), and a flow collection PyYAML
+/// reads as other values than YAML 1.2 (`[?x]`, a mapping to PyYAML), which
+/// the reader refuses rather than read differently. Each is marked inexact
+/// (`yaml`), so a caller falls back.
+const KNOWN_READER_DIVERGENCES: [&str; 4] = [
     "mutation/bom-in-header",
     "mutation/yaml-lone-surrogate",
     "mutation/yaml-flow-unindented",
+    "mutation/yaml-flow-question-adjacent",
 ];
 
 /// Where the reference raises and the engine reports, deliberately: a
@@ -63,7 +76,7 @@ const KNOWN_READER_DIVERGENCES: [&str; 3] = [
 /// with `reference_raises`, which must equal the reference's exception
 /// (type and text) for exactly these entries, and be absent everywhere else.
 const EXPECTED_REFERENCE_RAISES: usize = 5;
-const EXPECTED_READER_DIVERGENCES: usize = 9;
+const EXPECTED_READER_DIVERGENCES: usize = 12;
 
 /// Entries where the engine reaches one of its limits and the reference,
 /// which has none, returns a report. A change means a limit or an input
@@ -74,7 +87,7 @@ const EXPECTED_LIMITS: usize = 1;
 const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
 /// (reports equal field by field, raises equal, of which reports with a
 /// genome match, with a failing schema check, with directive warnings).
-const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2222, 155, 1556, 563, 186);
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2255, 155, 1564, 575, 186);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",
@@ -171,6 +184,7 @@ struct Tally {
     raise_divergences: usize,
     limit_targets: Vec<String>,
     limits: usize,
+    schema_verdicts: Vec<String>,
     genome_compared: usize,
     schema_failures: usize,
     warnings: usize,
@@ -197,7 +211,14 @@ fn compare(
         ("schema", &engine.schema),
     ] {
         if engine.inexact.contains(&field) {
-            // The engine's text: only the outcome is compared.
+            // The engine's text: only the outcome is compared, except for a
+            // `python-number` schema verdict, which may differ.
+            if field == "schema" && check.ok.map(Json::Bool) != Some(reference[field]["ok"].clone())
+            {
+                tally.schema_verdicts.push(label.to_owned());
+                tally.inexact.push(field);
+                continue;
+            }
             if check.ok != Some(false) || reference[field]["ok"] != Json::Bool(false) {
                 return Err(format!(
                     "{label}: {field} outcome differs ({:?})",
@@ -413,6 +434,10 @@ fn header_report_matches_the_reference_field_by_field() {
             + tally.reader_divergences
             + tally.raise_divergences,
         entries.len()
+    );
+    assert_eq!(
+        tally.schema_verdicts, SCHEMA_VERDICT_TARGETS,
+        "update SCHEMA_VERDICT_TARGETS"
     );
     let count = |field: &str| tally.inexact.iter().filter(|f| **f == field).count();
     assert_eq!(

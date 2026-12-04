@@ -151,6 +151,10 @@ fn the_w6_list_accessors_are_declared() {
         "fh_fhgm_divergence_count",
         "fh_fhgm_divergence_at",
         "fh_py_unicode_version",
+        "fh_fhgm_bundle",
+        "fh_parentlinks_parent_reference",
+        "fh_parentlinks_parent_reference_text",
+        "fh_parentlinks_parent_reference_exact",
     ] {
         assert!(declared.contains(name), "{name} missing from fhcore.h");
     }

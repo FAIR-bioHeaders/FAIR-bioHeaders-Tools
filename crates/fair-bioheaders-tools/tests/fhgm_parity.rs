@@ -26,13 +26,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1751;
+const EXPECTED_ENTRIES: usize = 1921;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries equal to the reference in every field.
-const EXPECTED_EXACT: usize = 1625;
+const EXPECTED_EXACT: usize = 1715;
 /// PyYAML messages that are the engine reader's own text (a B1 refusal of
 /// the carrier, or a predecessor's raised PyYAML error), by mutation (each
 /// under both selections).
@@ -44,6 +44,24 @@ const EXPECTED_INEXACT_YAML: &[&str] = &[
     "mutation/frame-two-checksum-lines",
     "mutation/k6-history-bad-yaml",
     "mutation/k6-history-second-bad",
+    // Review of #280: flow forms PyYAML refuses, and duplicate keys equal
+    // as Python dict keys.
+    "mutation/yaml-flow-long-key",
+    "mutation/yaml-flow-literal",
+    "mutation/yaml-flow-folded-value",
+    "mutation/yaml-flow-question",
+    "mutation/yaml-flow-empty-key",
+    "mutation/yaml-flow-empty-key-sequence",
+    "mutation/yaml-block-empty-key-entry",
+    "mutation/yaml-block-empty-key-entry-bare",
+    "mutation/yaml-block-empty-key-nested-entry",
+    "mutation/yaml-block-empty-key-explicit-value",
+    "mutation/yaml-block-empty-key-indentless",
+    "mutation/yaml-flow-multiline-key",
+    "mutation/yaml-flow-error-before-tag",
+    "mutation/yaml-duplicate-float-keys",
+    "mutation/yaml-duplicate-nan-keys",
+    "mutation/yaml-duplicate-rounded-keys",
 ];
 
 /// How a pinned entry differs from the reference.
@@ -76,6 +94,10 @@ enum Divergence {
     /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
     /// stripped). Quoted forms match the reference.
     ByteOrderMarkValue,
+    /// A flow collection PyYAML reads as other values than YAML 1.2 does
+    /// (`[?x]` is `[{x: null}]` to PyYAML, `["?x"]` to YAML 1.2): the
+    /// engine's reader refuses it under B1 rather than read it differently.
+    FlowValue,
     /// A lone surrogate escape (`"t\\ud800"`) in a record's `featureId`:
     /// PyYAML decodes it and the reference rejects under K4 ("not encodable
     /// as UTF-8"); the engine's W0 reader refuses the escape while reading
@@ -124,6 +146,14 @@ enum Divergence {
     /// the engine accepts the accession and raises reading the predecessor.
     /// The raise carries the `ecma-whitespace` mark.
     MarkedRaise,
+    /// A number the reference reads as Python `int` and `float` (review of
+    /// Tools-Python #30): a decimal whose binary64 value is another number
+    /// (`0.99999999999999999999` is `1.0`, an integer; `1.0e-400` is `0.0`;
+    /// `1.0e+400` is `inf`), a `.inf` or `.nan` (printed `None` here, `inf`
+    /// or `nan` there), or a decimal integer over Python's 4,300-digit limit
+    /// (the reference cannot read the header). The engine keeps the exact
+    /// value; the run carries the `python-number` mark.
+    PythonNumber,
 }
 
 /// Entries where the engine differs, by id.
@@ -443,6 +473,32 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
     ),
     ("mutation/frame-int-key@0.1", Divergence::NonStringKey),
     ("mutation/frame-int-key@draft", Divergence::NonStringKey),
+    // Review of #280: a nested non-string key before a top-level one is
+    // still the top-level divergence (the reference checks the root first).
+    (
+        "mutation/yaml-nested-key-then-root-key@0.1",
+        Divergence::NonStringKey,
+    ),
+    (
+        "mutation/yaml-nested-key-then-root-key@draft",
+        Divergence::NonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@0.1",
+        Divergence::FlowValue,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@draft",
+        Divergence::FlowValue,
+    ),
     ("mutation/k2-featureId-bom@0.1", Divergence::EcmaWhitespace),
     (
         "mutation/k2-featureId-bom@draft",
@@ -549,6 +605,150 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
     (
         "mutation/carrier-nel-then-unreadable@draft",
         Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/number-int-decimal-4301@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301-total@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301-total@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301-total@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301-total@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision-up@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision-up@draft",
+        Divergence::PythonNumber,
+    ),
+    ("mutation/number-single-inf@0.1", Divergence::PythonNumber),
+    ("mutation/number-single-inf@draft", Divergence::PythonNumber),
+    ("mutation/number-single-nan@0.1", Divergence::PythonNumber),
+    ("mutation/number-single-nan@draft", Divergence::PythonNumber),
+    (
+        "mutation/number-single-negative-inf@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-inf@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow-max@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow-max@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-subnormal-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-subnormal-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision-up@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision-up@draft",
+        Divergence::PythonNumber,
+    ),
+    ("mutation/number-total-inf@0.1", Divergence::PythonNumber),
+    ("mutation/number-total-inf@draft", Divergence::PythonNumber),
+    ("mutation/number-total-nan@0.1", Divergence::PythonNumber),
+    ("mutation/number-total-nan@draft", Divergence::PythonNumber),
+    (
+        "mutation/number-total-negative-inf@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-negative-inf@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow-max@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow-max@draft",
+        Divergence::PythonNumber,
     ),
 ];
 
@@ -728,6 +928,21 @@ fn check_divergence(
             ))
         };
     }
+    if kind == Divergence::PythonNumber {
+        let result = run(engine, manifest, entry);
+        let marks: &[&str] = match &result {
+            Ok(report) => &report.divergences,
+            Err(FhgmError::Raised { divergences, .. }) => divergences,
+            Err(_) => &[],
+        };
+        return if marks.contains(&"python-number") {
+            Ok(())
+        } else {
+            Err(format!(
+                "{id}: not the pinned number divergence: {result:?}"
+            ))
+        };
+    }
     if kind == Divergence::MarkedRaise {
         let raised = run(engine, manifest, entry);
         let expected = expand(manifest, entry);
@@ -769,7 +984,7 @@ fn check_divergence(
                 ))
             }
         }
-        Divergence::MarkedRaise => unreachable!("handled above"),
+        Divergence::MarkedRaise | Divergence::PythonNumber => unreachable!("handled above"),
         Divergence::EcmaWhitespace => {
             let expected = expand(manifest, entry);
             let mut same = got.clone();
@@ -885,6 +1100,19 @@ fn check_divergence(
                 Ok(())
             } else {
                 Err(format!("{id}: not the pinned nested-key divergence: {got}"))
+            }
+        }
+        Divergence::FlowValue => {
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if entry.get("raises").is_none()
+                && got["rule"] == "B1"
+                && reason.starts_with(
+                    "the FHGFF3 header cannot be read: PyYAML reads this flow collection",
+                )
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned flow-value divergence: {got}"))
             }
         }
         Divergence::ByteOrderMarkValue => {
@@ -1420,7 +1648,9 @@ fn k3_combining_class_reordering() {
 /// Every engine model `pass` the reference does not also give, by name:
 /// decision 9 (ECMA-262 `\\s`) accepting an accession with U+0085, U+001C
 /// or U+001F, carried by header and record of the carrier or of a predecessor
-/// linked by an FHR annotates checksum.
+/// linked by an FHR annotates checksum; and an integer field holding a decimal
+/// whose binary64 rounding overflows (the reference's `inf` is not an
+/// integer; the exact value is), marked `python-number`.
 const ALLOWED_EXTRA_PASSES: &[&str] = &[
     "mutation/b1-accession-nel-both@0.1",
     "mutation/b1-accession-nel-both@draft",
@@ -1434,6 +1664,14 @@ const ALLOWED_EXTRA_PASSES: &[&str] = &[
     "mutation/k6-prior-accession-fs-annotates@draft",
     "mutation/k6-prior-accession-us-annotates@0.1",
     "mutation/k6-prior-accession-us-annotates@draft",
+    "mutation/number-single-overflow-max@0.1",
+    "mutation/number-single-overflow-max@draft",
+    "mutation/number-single-overflow@0.1",
+    "mutation/number-single-overflow@draft",
+    "mutation/number-total-overflow-max@0.1",
+    "mutation/number-total-overflow-max@draft",
+    "mutation/number-total-overflow@0.1",
+    "mutation/number-total-overflow@draft",
 ];
 
 /// A model `pass` from the engine is a reference `pass` too, with every
@@ -1480,15 +1718,19 @@ fn engine_passes_only_where_the_reference_passes() {
 ///   U+0085;
 /// - `ecma-line-terminator`: any with U+000D, U+2028 or U+2029;
 /// - `unicode-repr`: any message whose `repr` judged a character above
-///   U+00FF.
+///   U+00FF;
+/// - `python-number`: any header number Python's `float` reads as another
+///   value, any `.inf` or `.nan`, and any integer over Python's 4,300-digit
+///   limit, wherever it is (`x-number: 1.0e-400` changes nothing the
+///   reference reports).
 ///
 /// A caller falls back for these and gets the same result from the
 /// reference.
-const EXPECTED_CONSERVATIVE_MARKS: usize = 142;
+const EXPECTED_CONSERVATIVE_MARKS: usize = 196;
 /// Of those, the entries marked by something other than `unicode-repr`: what
 /// a caller whose Python's Unicode version is the engine's table's
 /// (`PY_UNICODE_VERSION`) falls back for.
-const EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE: usize = 64;
+const EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE: usize = 118;
 
 /// Every pinned divergence is marked, so a caller that must behave as the
 /// reference can fall back: by `divergences` (on a report or a raise), by

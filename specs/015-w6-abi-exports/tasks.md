@@ -25,6 +25,25 @@
   7. SeqCol `OSError` subclasses; D-08 reference limits as a status.
   8. Docs, and real BGZF in the parity tests.
 
+- [x] T008b W6 follow-up from the independent review of Tools-Python #30 (Claude Fable 5.2), still within ABI 0.5:
+  1. A `python-number` mark, with 128 FHGM manifest entries (42 pinned `PythonNumber`).
+  2. Python's integer limit in the FHR reader (D-08, the GFF3 header report), with 26 D-08 entries and the recorded `_parent` reads.
+  3. `ParentRow::reference` in C (`fh_parentlinks_parent_reference*`) and Python (`ParentRow.reference`).
+  4. `fhgm_bundle_json` / `fh_fhgm_bundle` / `fhgm_bundle`.
+- [x] T008c Independent review of #280 (Claude Fable 5.2, 7 findings), all fixed:
+  1. The YAML reader re-reads flow collections with a port of PyYAML's flow scanner and parser (`yaml_flow.rs`), so it refuses what PyYAML refuses: long simple keys, `|`/`>` entries, `?` in an entry, empty keys. It also refuses flow values PyYAML reads differently. Cases go in the D-08, FHGM and header-report manifests. A flow differential against PyYAML (about 57,000 mutations) shows 0 mismatches.
+  2. The GFF3 header report marks `schema` inexact on `python-number`. `verify` and `validate` were checked end to end.
+  3. Key errors follow the reference's order: root keys before nested ones.
+  4. Duplicate non-string keys are compared as Python dict keys.
+  5. An integer over Python's limit on `verify`, `verify-links` or `validate`: Tools-Python #30 falls back to the Python path. The engine's general reader keeps exact integers of any length, as `test_api.py` requires.
+  6. Docs: an inexact reference view can differ in status.
+  7. Tools-Python #30 detects features (`fhgm_bundle`, `ParentRow.reference`) as well as pinning the commit.
+- [x] T008d Second independent review of #280 (Claude Fable 5.2, 4 findings), all fixed:
+  1. The duplicate-key check uses a hash set of Python dict-key forms, built once per key with the cheap `Number::to_f64`. It was quadratic. A timing-bounded unit test covers 5,000 float keys and 20,000 string keys.
+  2. An empty block key after `- `, `? ` or `: ` is PyYAML's ParserError. Block cases are in all three manifests, and a block-context differential against PyYAML (about 34,000 mutations) shows 0 mismatches.
+  3. Docs: a header-report `inexact` check can differ in verdict.
+  4. A flow collection the check did not follow is refused inexactly.
+
 ## Phase 3: PR 2, Tools-Python (US4)
 
 - [ ] T009 `REQUIRED_ABI` 0.5 and `engine-pin.json` at PR 1's merge.

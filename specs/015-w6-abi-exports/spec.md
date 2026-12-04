@@ -52,8 +52,10 @@ Under `BIOHEADERS_ENGINE=rust`:
 - `verify-links` with a target recording a `genomeReference` uses the engine.
 - `fhgm.check_models` uses the engine, still behind `BIOHEADERS_EXPERIMENTAL_FHGM`.
 
-The output is identical in both modes. Any result that isn't the reference's
-in full takes the Python path, traced.
+Each run prints what the Python path prints. Where the engine cannot prove
+its result is the reference's in full (a marked divergence, an inexact text,
+a bundle that differs from the toolkit's, a parent the reference reader
+refuses or raises on), the Python path runs instead, traced.
 
 ### Edge cases
 
@@ -62,7 +64,13 @@ in full takes the Python path, traced.
 - A non-regular file or FIFO as a genome.
 - A generator of predecessors, or a `str` carrier.
 - A closed gate, an unknown contract.
-- Bundle drift between the toolkit and the engine.
+- Bundle drift between the toolkit and the engine (a changed or extra base
+  row, a changed transport overlay): `fhgm_bundle` exposes the engine's copy.
+- Numbers Python reads differently (excess precision, underflow, overflow,
+  `.inf`/`.nan`, integers over Python's 4,300-digit limit).
+- A parent the reference reader refuses but the engine digests (a NaN, a
+  non-string key, an over-limit integer, U+0085/U+2028/U+2029, invalid
+  UTF-8): `ParentRow::reference`.
 - A file over the limit.
 
 ## Requirements
@@ -74,7 +82,7 @@ in full takes the Python path, traced.
   - Python accepts any C-contiguous buffer.
   - Paths may be `str`, `bytes` or `PathLike`. Labels keep surrogate escapes through placeholders.
   - C labels are UTF-8, and C paths are bytes.
-- **FR-005**: FHGM divergence marker: `FhgmReport::divergences` (`ecma-whitespace`, `unicode`).
+- **FR-005**: FHGM divergence marker: `FhgmReport::divergences` (`ecma-whitespace`, `ecma-line-terminator`, `unicode`, `python-number`, `unicode-repr`).
 - **FR-006**: Memory is documented. SeqCol streams. D-08 and FHGM hold their inputs whole, and the toolkit bounds them (`LINKS_BUFFER_LIMIT`, `MAX_LANE_BYTES`).
 - **FR-007**: Toolkit fallbacks are traced, with Python error-text replay through the Python path, and Python stays the default.
 

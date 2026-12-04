@@ -1326,6 +1326,109 @@ for name, char in [("1fae8", "\U0001fae8"), ("1cc00", "\U0001cc00")]:
         ),
     )
 
+# Review of Tools-Python #30: numbers Python's `float` reads as another value,
+# non-finite floats and integers over Python's 4,300-digit limit, in the base
+# schema's integer fields (B1) and in an unconstrained key. The reference reads
+# YAML numbers as Python `int` and `float`; the engine keeps exact values.
+COMPLETENESS = (
+    "#~completeness:\n#~  lineageDataset: insecta_odb10\n#~  total: {total}\n"
+    "#~  completeSingle: {single}\n#~  completeDuplicated: 0\n#~  fragmented: 0\n"
+    "#~  missing: 0\n"
+)
+
+
+def with_lines(text):
+    """VALID with ``text`` (header lines) after its checksum line, restamped
+    where the reference can compute the checksum (it cannot read an integer
+    over its limit, so that header keeps its stale checksum)."""
+    data = VALID.replace(lines[checksum_at], lines[checksum_at] + text.encode())
+    try:
+        return restamp(data)
+    except Exception:  # noqa: BLE001 - an unreadable header keeps its checksum
+        return data
+
+
+NUMBERS = {
+    "excess-precision": "0.99999999999999999999",
+    "excess-precision-up": "1.00000000000000000001",
+    "underflow": "1.0e-400",
+    "negative-underflow": "-1.0e-400",
+    "subnormal-underflow": "2.0e-324",
+    "overflow": "1.0e+400",
+    "overflow-max": "1.7976931348623159e+308",
+    "past-2-53": "9007199254740993.0",
+    "negative-zero": "-0.0",
+    "inf": ".inf",
+    "negative-inf": "-.inf",
+    "nan": ".nan",
+    # Unmarked controls: Python's `repr` of the float is the exact value.
+    "one-tenth": "0.1",
+    "integral-exponent": "1.0e+2",
+    "max-finite": "1.7976931348623157e+308",
+    "smallest-subnormal": "5.0e-324",
+    "big-exact-int": "9" * 30,
+}
+for name, number in NUMBERS.items():
+    mutation(
+        f"number-total-{name}", with_lines(COMPLETENESS.format(total=number, single=1))
+    )
+    mutation(
+        f"number-single-{name}", with_lines(COMPLETENESS.format(total=5, single=number))
+    )
+    mutation(f"number-free-{name}", with_lines(f"#~x-number: {number}\n"))
+for name, number in {
+    "decimal-4300": "9" * 4300,
+    "decimal-4301": "9" * 4301,
+    "negative-decimal-4301": "-" + "9" * 4301,
+    "hex-3571": "0x" + "f" * 3571,
+    "hex-3572": "0x" + "f" * 3572,
+}.items():
+    mutation(f"number-int-{name}", with_lines(f"#~x-number: {number}\n"))
+    mutation(
+        f"number-int-{name}-total",
+        with_lines(COMPLETENESS.format(total=number, single=1)),
+    )
+# A predecessor with such a number.
+for name, number in [
+    ("inf", ".inf"),
+    ("hex-3572", "0x" + "f" * 3572),
+    ("underflow", "1.0e-400"),
+]:
+    prior = with_lines(f"#~x-number: {number}\n")
+    mutation(
+        f"number-prior-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+
+# Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and PyYAML
+# refuses or reads otherwise, key-error order and duplicate keys compared as
+# Python dict keys.
+for name, text in {
+    "flow-long-key": "#~x-review: {" + "a" * 1025 + ": 1}\n",
+    "flow-key-1024": "#~x-review: {" + "a" * 1024 + ": 1}\n",
+    "flow-literal": "#~x-review: [1, |.5]\n",
+    "flow-folded-value": "#~x-review: {a: >b}\n",
+    "flow-question": "#~x-review: [1, 2? ]\n",
+    "flow-question-adjacent": "#~x-review: [?x]\n",
+    "flow-empty-key": "#~x-review: {: b}\n",
+    "flow-empty-key-sequence": "#~x-review: [1, : 2.5]\n",
+    "flow-multiline-key": "#~x-review: [1, {a\n#~: b}]\n",
+    "flow-error-before-tag": "#~x-review: [15, {a: :!x b}]\n",
+    "block-empty-key-entry": "#~x-review:\n#~- : a\n",
+    "block-empty-key-entry-bare": "#~x-review:\n#~- :\n",
+    "block-empty-key-nested-entry": "#~x-review:\n#~- - : a\n",
+    "block-empty-key-explicit-value": "#~x-review:\n#~  ? a\n#~  : : b\n",
+    "block-empty-key-indentless": "#~x-review: \n#~  k:\n#~  - : a\n",
+    "block-explicit-key-paired": "#~x-review:\n#~  ? a\n#~  : b\n",
+    "nested-key-then-root-key": "#~x-review: {1: 2}\n#~1: w\n",
+    "duplicate-float-keys": "#~x-review: {0.99999999999999999999: 1, 1: 2}\n",
+    "duplicate-nan-keys": "#~x-review: {.nan: 1, .nan: 2}\n",
+    "duplicate-rounded-keys": "#~x-review: {9007199254740993.0: 1, 9007199254740992.0: 2}\n",
+    "distinct-int-float-keys": "#~x-review: {9007199254740993: 1, 9007199254740992.0: 2}\n",
+}.items():
+    mutation(f"yaml-{name}", with_lines(text))
+
 # --- the lane itself ---------------------------------------------------------
 
 for enabled in (None, "0", "", "1", "true", "YES", " on ", "enabled", "2"):
