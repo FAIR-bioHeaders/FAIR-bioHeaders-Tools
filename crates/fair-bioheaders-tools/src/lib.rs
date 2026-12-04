@@ -53,6 +53,7 @@ pub mod strip;
 pub mod value;
 pub mod vitalstats;
 pub mod yaml;
+mod yaml_flow;
 
 pub use combine::{CombineError, CombineSummary, Combined};
 pub use convert::Converted;

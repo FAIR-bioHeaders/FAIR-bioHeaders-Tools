@@ -70,6 +70,38 @@ are released together from `core-vX.Y.Z` tags; see
     and the SHA-256 of the bytes this build carries for every file the entry
     names. A caller compares this with its own copy (base rows, `schemaUrls`,
     digests, the transport overlay) before it trusts the engine's FHGM verdicts.
+  - **Review of #280: the YAML reader follows PyYAML in flow context.** The reader
+    now refuses more inputs; nothing it used to refuse is read.
+    - **Flow collections** are scanned and parsed again with a port of PyYAML's
+      flow scanner and parser (`yaml_flow.rs`). The engine refuses what PyYAML
+      refuses:
+      - a simple key over 1,024 characters;
+      - `|` or `>` starting a flow entry;
+      - `?` inside a flow entry (`[1, 2? ]`);
+      - an empty flow key (`{: b}`, `[1, : 2.5]`).
+
+      Each is a YAML error, raised inexactly as every PyYAML syntax error is, so a
+      caller falls back. A flow collection that both read, but as different
+      values (`[?x]` is a mapping in PyYAML), is refused the same way.
+    - **Key errors in the reference's order.** A non-string key at the root, or
+      a root that is not a mapping, is the reference's "FHR metadata must be an
+      object with string keys", even after a nested one. A nested key alone is
+      "Metadata object keys must be strings".
+    - **Duplicate keys as Python dict keys.** Non-string keys are compared as
+      PyYAML's dict compares them: a float as binary64, every `.nan` equal, and
+      an integer equal to a float of the same value.
+    - **Integer limit on the older routes.** The general reader (`verify`,
+      `validate`, a `verify-links` target) keeps exact integers of any length,
+      as its API promises. Tools-Python #30 falls back to its Python path for a
+      record holding an integer over Python's 4,300-digit limit.
+    - **`python-number` in the GFF3 header report.** A header number that Python
+      reads as another value now marks the report's `schema` check inexact. The
+      FHGM route already marked it, and `verify` and `validate` agree.
+    - An inexact reference view (`exact` false) can differ in status, not just in
+      text. The docs now say so, and say that a caller falls back for any
+      inexact view.
+    - The D-08, FHGM and header-report manifests gain these cases (1,050, 1,909
+      and 2,420 entries).
 
 - **W6 exports: C ABI 0.5 and PyO3 for SeqCol, genomeReference D-08 and FHGM
   (Tools#214; specs/015-w6-abi-exports).** The change is additive: every 0.4 symbol, constant and behaviour is unchanged.

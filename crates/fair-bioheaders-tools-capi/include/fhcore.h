@@ -1149,7 +1149,10 @@ fh_rc fh_parentlinks_parent_reference_text(const fh_parentlinks *r,
 /*
  Whether parent `j`'s reference view text (an UNREAD reason or a RAISED
  message) is exactly the reference's (1) or the engine's own (0); ABI
- 0.5. FH_E_RANGE for a READ or LIMIT view.
+ 0.5. When it is 0 the status itself may differ too (the reference can
+ read, or report another reason, where the view raises), so a caller
+ that must behave as the reference falls back for any inexact view.
+ FH_E_RANGE for a READ or LIMIT view.
  */
 fh_rc fh_parentlinks_parent_reference_exact(const fh_parentlinks *r, size_t j, int32_t *exact);
 

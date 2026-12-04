@@ -1344,7 +1344,7 @@ def with_lines(text):
     data = VALID.replace(lines[checksum_at], lines[checksum_at] + text.encode())
     try:
         return restamp(data)
-    except ValueError:
+    except Exception:  # noqa: BLE001 - an unreadable header keeps its checksum
         return data
 
 
@@ -1400,6 +1400,28 @@ for name, number in [
         carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
         [prior],
     )
+
+# Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and PyYAML
+# refuses or reads otherwise, key-error order and duplicate keys compared as
+# Python dict keys.
+for name, text in {
+    "flow-long-key": "#~x-review: {" + "a" * 1025 + ": 1}\n",
+    "flow-key-1024": "#~x-review: {" + "a" * 1024 + ": 1}\n",
+    "flow-literal": "#~x-review: [1, |.5]\n",
+    "flow-folded-value": "#~x-review: {a: >b}\n",
+    "flow-question": "#~x-review: [1, 2? ]\n",
+    "flow-question-adjacent": "#~x-review: [?x]\n",
+    "flow-empty-key": "#~x-review: {: b}\n",
+    "flow-empty-key-sequence": "#~x-review: [1, : 2.5]\n",
+    "flow-multiline-key": "#~x-review: [1, {a\n#~: b}]\n",
+    "flow-error-before-tag": "#~x-review: [15, {a: :!x b}]\n",
+    "nested-key-then-root-key": "#~x-review: {1: 2}\n#~1: w\n",
+    "duplicate-float-keys": "#~x-review: {0.99999999999999999999: 1, 1: 2}\n",
+    "duplicate-nan-keys": "#~x-review: {.nan: 1, .nan: 2}\n",
+    "duplicate-rounded-keys": "#~x-review: {9007199254740993.0: 1, 9007199254740992.0: 2}\n",
+    "distinct-int-float-keys": "#~x-review: {9007199254740993: 1, 9007199254740992.0: 2}\n",
+}.items():
+    mutation(f"yaml-{name}", with_lines(text))
 
 # --- the lane itself ---------------------------------------------------------
 

@@ -318,7 +318,10 @@ class ParentReference:
     ``"unread"`` (``reason``: its ``(None, None, reason, None)``),
     ``"raised"`` (it raises: ``type`` and ``message``) or ``"limit"`` (an
     engine limit: ``diagnostic``). ``exact`` says whether an unread reason
-    or a raised message is the reference's text exactly. The reference
+    or a raised message is the reference's text exactly. When it is false
+    the status itself can differ too (the reference may read, or give
+    another reason, where this view raises), so a caller that must behave
+    as the reference falls back for any inexact view. The reference
     types a file by its name; this view types it by the container the
     parent was given, so pass the one :func:`container_for_name` gives."""
 

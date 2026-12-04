@@ -122,7 +122,9 @@ pub struct HeaderReport {
     /// `"yaml"` for a PyYAML syntax error (PyYAML's context and marks are not
     /// reproduced), `"placement"` for a deflate-data or gzip header-field
     /// failure (zlib's wording is not reproduced), `"schema"` for an error
-    /// kind the bundled contracts do not use. Empty in every other case.
+    /// kind the bundled contracts do not use, or for a header number Python
+    /// reads as another value (`python-number`: then the verdict itself, not
+    /// only its text, may differ). Empty in every other case.
     pub inexact: Vec<&'static str>,
     /// Where the reference raises instead of returning this report: the
     /// Python exception type and text. Only a truthy non-iterable
@@ -376,19 +378,8 @@ fn read_header(
     };
     // PyYAML's `int()` of a decimal literal over Python's limit on integer
     // string conversion raises while the document is constructed.
-    if let Some(value) = &loaded.value {
-        let mut digits = Vec::new();
-        long_integer_literals(value, &mut digits);
-        if let Some(&first) = digits.first() {
-            return Err(ReadFailure::Value {
-                message: format!(
-                    "Exceeds the limit ({PY_INT_MAX_STR_DIGITS} digits) for integer string conversion: \
-                     value has {first} digits; use sys.set_int_max_str_digits() to increase the limit"
-                ),
-                // Construction order decides which one the reference names.
-                exact: digits.iter().all(|&d| d == first),
-            });
-        }
+    if let Some((message, exact)) = loaded.value.as_ref().and_then(int_literal_limit) {
+        return Err(ReadFailure::Value { message, exact });
     }
     let Some(record @ Value::Object(_)) = loaded.value else {
         return Err(ReadFailure::Value {
@@ -405,16 +396,41 @@ fn read_header(
     }
     // `json.dumps` then prints every integer: one over the limit (a long
     // `0x` literal) raises.
-    if has_long_integer_value(&record) {
+    if let Some(message) = int_value_limit(&record) {
         return Err(ReadFailure::Value {
-            message: format!(
-                "Exceeds the limit ({PY_INT_MAX_STR_DIGITS} digits) for integer string conversion; use \
-                 sys.set_int_max_str_digits() to increase the limit"
-            ),
+            message,
             exact: true,
         });
     }
     Ok(record)
+}
+
+/// The reference's error for a decimal integer literal Python's `int()`
+/// cannot read (PyYAML raises it while constructing the document), and
+/// whether that text is exact: with literals of several lengths,
+/// construction order decides which one it names.
+fn int_literal_limit(value: &Value) -> Option<(String, bool)> {
+    let mut digits = Vec::new();
+    long_integer_literals(value, &mut digits);
+    let first = *digits.first()?;
+    Some((
+        format!(
+            "Exceeds the limit ({PY_INT_MAX_STR_DIGITS} digits) for integer string conversion: \
+             value has {first} digits; use sys.set_int_max_str_digits() to increase the limit"
+        ),
+        digits.iter().all(|&d| d == first),
+    ))
+}
+
+/// The reference's error for an integer `json.dumps` cannot print (a long
+/// `0x` literal), raised after the R13 check.
+fn int_value_limit(value: &Value) -> Option<String> {
+    has_long_integer_value(value).then(|| {
+        format!(
+            "Exceeds the limit ({PY_INT_MAX_STR_DIGITS} digits) for integer string conversion; use \
+             sys.set_int_max_str_digits() to increase the limit"
+        )
+    })
 }
 
 /// The digit counts of the decimal integer literals Python's `int()` cannot
@@ -1164,6 +1180,12 @@ impl Engine {
             }
         };
         report.yaml = Check::pass("");
+        if record.has_python_number_difference() {
+            // The reference judges (and prints) Python's float or int, not
+            // this exact number (`python-number`, as in FHGM): the schema
+            // verdict and its text may differ.
+            report.inexact.push("schema");
+        }
         let header_type = self.record_header_type(&record);
         report.header_type = Some(header_type.clone());
         report.checksum = match scan_checksum(self, &scan, prefix, &record) {
@@ -1215,7 +1237,7 @@ impl Engine {
             });
         }
         let (links, other): (Vec<_>, Vec<_>) = errors.into_iter().partition(|e| e.link);
-        if other.iter().take(5).any(|e| !e.exact) {
+        if other.iter().take(5).any(|e| !e.exact) && !report.inexact.contains(&"schema") {
             report.inexact.push("schema");
         }
         report.schema = if other.is_empty() {

@@ -583,6 +583,9 @@ def test_fhgm_bundle():
         fht.fhgm_bundle(None)
 
 
+ENGINE_REFUSES = {"flow-question-adjacent.fhr.fa"}
+
+
 def test_parent_reference_views(engine):
     """Each parent row carries the reference reader's view of the same bytes
     (ABI 0.5): every pooled file of the D-08 manifest reads as
@@ -598,6 +601,11 @@ def test_parent_reference_views(engine):
         report = engine.verify_parent_links(target, [(label, pool[label], container)])
         view = report.parents[0].reference
         assert isinstance(view, fht.ParentReference)
+        if label in ENGINE_REFUSES:
+            # PyYAML reads this flow collection as other values; the engine
+            # refuses it inexactly, so a caller falls back.
+            assert view.status == "raised" and not view.exact, label
+            continue
         if "raises" in expected:
             assert view.status == "raised", label
             if view.exact:

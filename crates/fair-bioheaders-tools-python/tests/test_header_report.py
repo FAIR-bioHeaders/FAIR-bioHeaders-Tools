@@ -38,15 +38,23 @@ READER_DIVERGENCES = {
     "mutation/bom-in-header",
     "mutation/yaml-lone-surrogate",
     "mutation/yaml-flow-unindented",
+    # PyYAML reads `[1, ?2.5]` as a sequence holding a mapping; the engine
+    # refuses a flow collection PyYAML reads as other values.
+    "mutation/yaml-flow-question-adjacent",
 }
+# Headers with a number Python reads as another value (``python-number``):
+# the reference judges Python's float, the engine the exact number, so the
+# schema verdict itself may differ and the report marks ``schema`` inexact.
+SCHEMA_VERDICT_TARGETS = {"mutation/number-complete-single-excess"}
 EXPECTED = {
-    "entries": 2392,
-    "inexact": 22,
+    "entries": 2420,
+    "inexact": 39,
     "limits": 1,
-    "divergences": 9,
+    "divergences": 12,
     # The reference raises TypeError, the engine reports and says so
     # (``reference_raises``): a truthy non-iterable derivedFrom.
     "reference_raises": 5,
+    "schema_verdicts": 3,
 }
 # Tools-Python header_report's key order.
 REFERENCE_KEYS = [
@@ -116,7 +124,10 @@ def _compare(label, result, entry, tally):
     for field in reference:
         if field in result.inexact:
             assert result.report[field]["ok"] is False, label
-            assert reference[field]["ok"] is False, label
+            if field == "schema" and entry["target"] in SCHEMA_VERDICT_TARGETS:
+                tally["schema_verdicts"] += 1
+            else:
+                assert reference[field]["ok"] is False, label
             tally["inexact"] += 1
         else:
             assert result.report[field] == reference[field], (label, field)
@@ -127,7 +138,13 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
     entries = MANIFEST["entries"]
     assert len(entries) == MANIFEST["count"] == EXPECTED["entries"]
     label = MANIFEST["reference"]["target_label"]
-    tally = {"limits": 0, "inexact": 0, "divergences": 0, "reference_raises": 0}
+    tally = {
+        "limits": 0,
+        "inexact": 0,
+        "divergences": 0,
+        "reference_raises": 0,
+        "schema_verdicts": 0,
+    }
     paths = 0
     for index, entry in enumerate(entries):
         target = _target(entry)
@@ -158,6 +175,7 @@ def test_header_report_matches_the_manifest(engine, tmp_path):
     assert tally["limits"] == EXPECTED["limits"]
     assert tally["divergences"] == EXPECTED["divergences"]
     assert tally["reference_raises"] == EXPECTED["reference_raises"]
+    assert tally["schema_verdicts"] == EXPECTED["schema_verdicts"]
     assert paths == len(entries)
 
 

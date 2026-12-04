@@ -26,13 +26,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1879;
+const EXPECTED_ENTRIES: usize = 1909;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries equal to the reference in every field.
-const EXPECTED_EXACT: usize = 1711;
+const EXPECTED_EXACT: usize = 1713;
 /// PyYAML messages that are the engine reader's own text (a B1 refusal of
 /// the carrier, or a predecessor's raised PyYAML error), by mutation (each
 /// under both selections).
@@ -44,6 +44,19 @@ const EXPECTED_INEXACT_YAML: &[&str] = &[
     "mutation/frame-two-checksum-lines",
     "mutation/k6-history-bad-yaml",
     "mutation/k6-history-second-bad",
+    // Review of #280: flow forms PyYAML refuses, and duplicate keys equal
+    // as Python dict keys.
+    "mutation/yaml-flow-long-key",
+    "mutation/yaml-flow-literal",
+    "mutation/yaml-flow-folded-value",
+    "mutation/yaml-flow-question",
+    "mutation/yaml-flow-empty-key",
+    "mutation/yaml-flow-empty-key-sequence",
+    "mutation/yaml-flow-multiline-key",
+    "mutation/yaml-flow-error-before-tag",
+    "mutation/yaml-duplicate-float-keys",
+    "mutation/yaml-duplicate-nan-keys",
+    "mutation/yaml-duplicate-rounded-keys",
 ];
 
 /// How a pinned entry differs from the reference.
@@ -76,6 +89,10 @@ enum Divergence {
     /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
     /// stripped). Quoted forms match the reference.
     ByteOrderMarkValue,
+    /// A flow collection PyYAML reads as other values than YAML 1.2 does
+    /// (`[?x]` is `[{x: null}]` to PyYAML, `["?x"]` to YAML 1.2): the
+    /// engine's reader refuses it under B1 rather than read it differently.
+    FlowValue,
     /// A lone surrogate escape (`"t\\ud800"`) in a record's `featureId`:
     /// PyYAML decodes it and the reference rejects under K4 ("not encodable
     /// as UTF-8"); the engine's W0 reader refuses the escape while reading
@@ -451,6 +468,32 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
     ),
     ("mutation/frame-int-key@0.1", Divergence::NonStringKey),
     ("mutation/frame-int-key@draft", Divergence::NonStringKey),
+    // Review of #280: a nested non-string key before a top-level one is
+    // still the top-level divergence (the reference checks the root first).
+    (
+        "mutation/yaml-nested-key-then-root-key@0.1",
+        Divergence::NonStringKey,
+    ),
+    (
+        "mutation/yaml-nested-key-then-root-key@draft",
+        Divergence::NonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@0.1",
+        Divergence::FlowValue,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@draft",
+        Divergence::FlowValue,
+    ),
     ("mutation/k2-featureId-bom@0.1", Divergence::EcmaWhitespace),
     (
         "mutation/k2-featureId-bom@draft",
@@ -1052,6 +1095,19 @@ fn check_divergence(
                 Ok(())
             } else {
                 Err(format!("{id}: not the pinned nested-key divergence: {got}"))
+            }
+        }
+        Divergence::FlowValue => {
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if entry.get("raises").is_none()
+                && got["rule"] == "B1"
+                && reason.starts_with(
+                    "the FHGFF3 header cannot be read: PyYAML reads this flow collection",
+                )
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned flow-value divergence: {got}"))
             }
         }
         Divergence::ByteOrderMarkValue => {

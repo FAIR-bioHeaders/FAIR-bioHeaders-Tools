@@ -73,7 +73,7 @@ A reader limit in the `genomeReference` document is `FH_OK` with `FH_GENOME_REFE
 - `FH_PARENT_REFERENCE_RAISED`: fields 3 and 4, the Python type and the message;
 - `FH_PARENT_REFERENCE_LIMIT`: fields 4 and 5, the message and the code.
 
-Read the fields with `fh_parentlinks_parent_reference_text`. `fh_parentlinks_parent_reference_exact` says whether a reason or message is the reference's own text.
+Read the fields with `fh_parentlinks_parent_reference_text`. `fh_parentlinks_parent_reference_exact` says whether a reason or message is the reference's own text. When it is 0, the status itself can differ, not just the text: the reference may read the parent, or report another reason, where the view raises. A caller that must behave as the reference falls back for any inexact view.
 
 The view can refuse a parent that the engine digests. This happens for a NaN or infinity, a non-string key, an integer over Python's limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. The reference types a file by its name and the view by the container it was given, so pass the container the name gives.
 

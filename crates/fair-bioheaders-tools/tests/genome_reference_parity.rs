@@ -163,9 +163,27 @@ fn check(
                 }
                 return Ok(true);
             }
-            if python_type != "YAMLError" {
+            // A PyYAML error of the class the reference raised (the engine
+            // names `YAMLError` or the class), with the engine's text.
+            if !raises["yaml_class"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("yaml.") && c.ends_with(&format!(".{ref_type}")))
+            {
                 return differs(format!("inexact {python_type}: {message}"));
             }
+            Ok(false)
+        }
+        // A genome PyYAML reads as other values than YAML 1.2 does: the
+        // engine's reader refuses it with an inexact error (so a caller
+        // falls back), by pinned label.
+        (
+            Err(HeaderReportError::Raised {
+                python_type,
+                message_exact: false,
+                ..
+            }),
+            None,
+        ) if python_type == "YAMLError" && labels.iter().any(|l| ENGINE_REFUSES.contains(l)) => {
             Ok(false)
         }
         _ => differs(format!("{got:?}")),
@@ -173,10 +191,19 @@ fn check(
 }
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1024;
+const EXPECTED_ENTRIES: usize = 1050;
 /// PyYAML errors whose message is the engine reader's text, by the
 /// reference's exact PyYAML class (the manifest's `yaml_class`).
-const EXPECTED_INEXACT_YAML: &[(&str, usize)] = &[("yaml.scanner.ScannerError", 59)];
+const EXPECTED_INEXACT_YAML: &[(&str, usize)] = &[
+    ("engine-refuses", 2),
+    ("yaml.constructor.ConstructorError", 4),
+    ("yaml.parser.ParserError", 10),
+    ("yaml.scanner.ScannerError", 63),
+];
+/// Genomes PyYAML reads as other values than YAML 1.2 (`[?x]`), which the
+/// engine's reader refuses with an inexact error; counted under
+/// `engine-refuses` in [`EXPECTED_INEXACT_YAML`].
+const ENGINE_REFUSES: &[&str] = &["flow-question-adjacent.fhr.fa"];
 
 #[test]
 fn genome_reference_matches_the_reference() {
@@ -193,7 +220,9 @@ fn genome_reference_matches_the_reference() {
         match check(&engine, &manifest, entry) {
             Ok(true) => {}
             Ok(false) => {
-                let class = entry["raises"]["yaml_class"].as_str().unwrap_or_default();
+                let class = entry["raises"]["yaml_class"]
+                    .as_str()
+                    .unwrap_or("engine-refuses");
                 *inexact.entry(class.to_owned()).or_default() += 1;
             }
             Err(f) => failures.push(f),
@@ -240,7 +269,14 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
     let manifest = manifest();
     let entries = manifest["entries"].as_array().unwrap();
     let mut checked = 0;
-    for original in entries.iter().filter(|e| e.get("status").is_some()) {
+    for original in entries.iter().filter(|e| {
+        e.get("status").is_some()
+            && !e["parents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| ENGINE_REFUSES.contains(&p.as_str().unwrap()))
+    }) {
         assert_eq!(check(&engine, &manifest, original), Ok(true));
         let mut tampered = original.clone();
         tampered["detail"] = format!("{}.", original["detail"].as_str().unwrap()).into();
@@ -268,10 +304,10 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
     }
     assert!(checked >= 500, "mutation sample too small: {checked}");
     let mut raised = 0;
-    for original in entries
-        .iter()
-        .filter(|e| e.get("raises").is_some_and(|r| r["type"] != "ScannerError"))
-    {
+    for original in entries.iter().filter(|e| {
+        e.get("raises")
+            .is_some_and(|r| r.get("yaml_class").is_none())
+    }) {
         let mut tampered = original.clone();
         let message = original["raises"]["message"].as_str().unwrap();
         tampered["raises"]["message"] = format!("{message}.").into();
@@ -289,7 +325,13 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
         .iter()
         .filter(|e| e["raises"].get("yaml_class").is_some())
     {
-        for class in ["yaml.parser.ParserError", "builtins.ValueError"] {
+        let own = original["raises"]["yaml_class"].as_str().unwrap();
+        let other = if own.ends_with(".ParserError") {
+            "yaml.scanner.ScannerError"
+        } else {
+            "yaml.parser.ParserError"
+        };
+        for class in [other, "builtins.ValueError"] {
             let mut tampered = original.clone();
             tampered["raises"]["yaml_class"] = class.into();
             assert!(check(&engine, &manifest, &tampered).is_err(), "{class}");
@@ -302,7 +344,7 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
         assert!(check(&engine, &manifest, &removed).is_err());
         yaml += 1;
     }
-    assert_eq!(yaml, 59, "PyYAML entries");
+    assert_eq!(yaml, 77, "PyYAML entries");
 }
 
 /// Whether an engine value (as exact JSON) is the reference's Python value
@@ -420,6 +462,15 @@ fn parent_rows_read_as_the_reference() {
                         }));
                 type_ok && (!message_exact || raises["message"].as_str() == Some(message.as_str()))
             }
+            // Read by PyYAML as other values than YAML 1.2: refused, inexact.
+            (
+                ReferenceParent::Raised {
+                    message_exact: false,
+                    ..
+                },
+                Some(_),
+                None,
+            ) => ENGINE_REFUSES.contains(&label.as_str()),
             _ => false,
         };
         if !ok {

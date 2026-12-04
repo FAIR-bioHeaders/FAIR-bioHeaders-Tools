@@ -166,8 +166,31 @@ def refused(match):
         ("line-separator.fhr.fa", "x-junk: a\u2028b"),
         ("next-line.fhr.fa", "x-junk: a\x85b"),
         ("invalid-utf8.fhr.fa", None),
+        # Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and
+        # PyYAML refuses or reads otherwise, key-error order, duplicate keys
+        # equal as Python dict keys.
+        ("flow-long-key.fhr.fa", "x-junk: {" + "a" * 1025 + ": 1}"),
+        ("flow-key-1024.fhr.fa", "x-junk: {" + "a" * 1024 + ": 1}"),
+        ("flow-literal.fhr.fa", "x-junk: [1, |.5]"),
+        ("flow-folded-value.fhr.fa", "x-junk: {a: >b}"),
+        ("flow-question.fhr.fa", "x-junk: [1, 2? ]"),
+        ("flow-question-adjacent.fhr.fa", "x-junk: [?x]"),
+        ("flow-empty-key.fhr.fa", "x-junk: {: b}"),
+        ("flow-empty-key-sequence.fhr.fa", "x-junk: [1, : 2.5]"),
+        ("flow-multiline-key.fhr.fa", "x-junk: [1, {a\n: b}]"),
+        ("nested-key-then-root-key.fhr.fa", "x-junk: {1: 2}\n1: w"),
+        ("duplicate-float-keys.fhr.fa", "x-junk: {0.99999999999999999999: 1, 1: 2}"),
+        ("duplicate-nan-keys.fhr.fa", "x-junk: {.nan: 1, .nan: 2}"),
+        (
+            "distinct-int-float-keys.fhr.fa",
+            "x-junk: {9007199254740993: 1, 9007199254740992.0: 2}",
+        ),
     ]:
-        extra = b";~x-junk: \xff\n" if line is None else (";~" + line + "\n").encode()
+        extra = (
+            b";~x-junk: \xff\n"
+            if line is None
+            else (";~" + line.replace("\n", "\n;~") + "\n").encode()
+        )
         out.append((label, extra + match))
     return out
 
