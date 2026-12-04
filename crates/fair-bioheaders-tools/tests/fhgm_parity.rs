@@ -26,13 +26,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1727;
+const EXPECTED_ENTRIES: usize = 1751;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries equal to the reference in every field.
-const EXPECTED_EXACT: usize = 1617;
+const EXPECTED_EXACT: usize = 1625;
 /// PyYAML messages that are the engine reader's own text (a B1 refusal of
 /// the carrier, or a predecessor's raised PyYAML error), by mutation (each
 /// under both selections).
@@ -110,6 +110,20 @@ enum Divergence {
     /// `not-run` under K3 (the snapshot's evidence) where the reference
     /// passes.
     NewerUnicodePredecessor(&'static str, &'static str),
+    /// Decision 9 for `.` (review of #279): ECMA-262's `.` excludes U+000D,
+    /// U+2028 and U+2029, while Python's excludes only U+000A. The FHGFF3
+    /// `identifier` pattern `^[A-Za-z0-9._-]+:.+$` over `ncbi:a<char>b`
+    /// rejects here and passes in the reference. In the carrier, that is a B1
+    /// rejection of the header and the model. In a predecessor, the model is
+    /// `not-run` under B1, where the reference resolves the pointer and
+    /// passes.
+    EcmaLineTerminator { predecessor: bool },
+    /// A raise after a divergence was touched (review of #279): a U+0085
+    /// accession in the carrier or an earlier predecessor, then an unreadable
+    /// predecessor. The reference stops at B1 over the accession and reports;
+    /// the engine accepts the accession and raises reading the predecessor.
+    /// The raise carries the `ecma-whitespace` mark.
+    MarkedRaise,
 }
 
 /// Entries where the engine differs, by id.
@@ -472,6 +486,70 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
         "mutation/k2-reuseConditions-fs@draft",
         Divergence::EcmaWhitespace,
     ),
+    (
+        "mutation/identifier-dot-cr@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-cr@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ls@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ls@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ps@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ps@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-cr@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-cr@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ls@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ls@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ps@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ps@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-nel-then-unreadable@0.1",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/k6-prior-nel-then-unreadable@draft",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/carrier-nel-then-unreadable@0.1",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/carrier-nel-then-unreadable@draft",
+        Divergence::MarkedRaise,
+    ),
 ];
 
 fn manifest() -> Json {
@@ -640,7 +718,7 @@ fn check_divergence(
         // The engine raises where the reference reports a pass.
         let raised = run(engine, manifest, entry);
         return if entry["layers"]["model"] == "pass"
-            && matches!(&raised, Err(FhgmError::Raised { python_type, message: m, message_exact: false })
+            && matches!(&raised, Err(FhgmError::Raised { python_type, message: m, message_exact: false, .. })
                 if python_type == "YAMLError" && m == message)
         {
             Ok(())
@@ -650,9 +728,48 @@ fn check_divergence(
             ))
         };
     }
+    if kind == Divergence::MarkedRaise {
+        let raised = run(engine, manifest, entry);
+        let expected = expand(manifest, entry);
+        return if entry.get("raises").is_none()
+            && expected["rule"] == "B1"
+            && matches!(&raised, Err(FhgmError::Raised { divergences, message_exact: false, .. })
+                if divergences.contains(&"ecma-whitespace"))
+        {
+            Ok(())
+        } else {
+            Err(format!("{id}: not the pinned marked raise: {raised:?}"))
+        };
+    }
     let report = run(engine, manifest, entry).map_err(|e| format!("{id}: engine error {e:?}"))?;
     let got = layers_of(&report);
     match kind {
+        Divergence::EcmaLineTerminator { predecessor } => {
+            let expected = expand(manifest, entry);
+            let by_dot = got["reason"].as_str().is_some_and(|r| {
+                r.contains("$.identifier[0]: ")
+                    && r.contains("does not match '^[A-Za-z0-9._-]+:.+$'")
+            });
+            let (model, header) = if predecessor {
+                ("not-run", "pass")
+            } else {
+                ("reject", "reject")
+            };
+            if expected["model"] == "pass"
+                && got["model"] == model
+                && got["header"] == header
+                && got["rule"] == "B1"
+                && by_dot
+                && report.divergences.contains(&"ecma-line-terminator")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned line-terminator divergence: {got}"
+                ))
+            }
+        }
+        Divergence::MarkedRaise => unreachable!("handled above"),
         Divergence::EcmaWhitespace => {
             let expected = expand(manifest, entry);
             let mut same = got.clone();
@@ -971,6 +1088,7 @@ fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, Stri
                     python_type,
                     message,
                     message_exact,
+                    ..
                 } => (python_type.as_str(), message.as_str(), *message_exact),
                 other => return differs(format!("engine error {other:?}")),
             };
@@ -1353,4 +1471,79 @@ fn engine_passes_only_where_the_reference_passes() {
     extra.sort_unstable();
     assert_eq!(extra, allowed, "engine passes the reference does not give");
     assert!(passes >= 400, "model passes {passes}");
+}
+
+/// Exact entries whose run the divergence detectors mark anyway. The marks
+/// are conservative:
+/// - `unicode`: any non-ASCII `modelId` that is not fixed by NFC and NFD;
+/// - `ecma-whitespace`: any header string with U+FEFF, U+001C-U+001F or
+///   U+0085;
+/// - `ecma-line-terminator`: any with U+000D, U+2028 or U+2029;
+/// - `unicode-repr`: any message whose `repr` judged a character above
+///   U+00FF.
+///
+/// A caller falls back for these and gets the same result from the
+/// reference.
+const EXPECTED_CONSERVATIVE_MARKS: usize = 142;
+/// Of those, the entries marked by something other than `unicode-repr`: what
+/// a caller whose Python's Unicode version is the engine's table's
+/// (`PY_UNICODE_VERSION`) falls back for.
+const EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE: usize = 64;
+
+/// Every pinned divergence is marked, so a caller that must behave as the
+/// reference can fall back: by `divergences` (on a report or a raise), by
+/// `inexact`, or by a raise whose text is not the reference's. Unmarked
+/// exact entries are the rest. This proves the marks cover every pinned
+/// divergence in the manifest, not that no unpinned one exists: the
+/// manifest's breadth (and Tools-Python's differential tests) carry that.
+#[test]
+fn every_pinned_divergence_is_marked() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    let mut unmarked = Vec::new();
+    let mut conservative = Vec::new();
+    let mut same_unicode = 0;
+    for entry in manifest["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        let result = run(&engine, &manifest, entry);
+        let marked = match &result {
+            Ok(report) => !report.divergences.is_empty() || !report.inexact.is_empty(),
+            Err(FhgmError::Raised {
+                message_exact,
+                divergences,
+                ..
+            }) => !message_exact || !divergences.is_empty(),
+            Err(_) => false,
+        };
+        if divergences.contains_key(id) {
+            if !marked {
+                unmarked.push(format!("{id}: {result:?}"));
+            }
+        } else {
+            let marks: &[&str] = match &result {
+                Ok(report) => &report.divergences,
+                Err(FhgmError::Raised { divergences, .. }) => divergences,
+                Err(_) => &[],
+            };
+            if !marks.is_empty() {
+                conservative.push(id.to_owned());
+            }
+            if marks.iter().any(|m| *m != "unicode-repr") {
+                same_unicode += 1;
+            }
+        }
+    }
+    assert!(
+        unmarked.is_empty(),
+        "{} pinned divergences are unmarked:\n{}",
+        unmarked.len(),
+        unmarked.join("\n")
+    );
+    assert_eq!(
+        conservative.len(),
+        EXPECTED_CONSERVATIVE_MARKS,
+        "exact entries marked by the conservative detectors: {conservative:?}"
+    );
+    assert_eq!(same_unicode, EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE);
 }

@@ -1278,6 +1278,54 @@ for name, first, second in [
         [prior],
     )
 
+# Review round (#279): differences the engine's divergence marks must cover.
+# ECMA-262's `.` excludes U+000D, U+2028 and U+2029; Python's only U+000A, so
+# the FHGFF3 identifier pattern `^[A-Za-z0-9._-]+:.+$` decides otherwise.
+for name, char in [("cr", "\r"), ("ls", "\u2028"), ("ps", "\u2029")]:
+    mutation(
+        f"identifier-dot-{name}",
+        forced(header([record()], identifier=[f"ncbi:a{char}b"])),
+    )
+    prior = forced(header([record(modelVersion="1")], identifier=[f"ncbi:a{char}b"]))
+    mutation(
+        f"k6-prior-identifier-dot-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+# A raise after a divergence was touched: the reference reports instead.
+UNREADABLE = b"##gff-version 3\n"
+data, prior = annotates_pair("\x85")
+mutation("k6-prior-nel-then-unreadable", data, [prior, UNREADABLE])
+NEL_GR = dict(GR, accession="SYN\x85X.1")
+mutation(
+    "carrier-nel-then-unreadable",
+    forced(
+        header(
+            [record(reference={"genomeReference": dict(NEL_GR)})],
+            genomeReference=dict(NEL_GR),
+        )
+    ),
+    [UNREADABLE],
+)
+# A `repr` that judges printability above U+00FF (Unicode-version dependent):
+# U+1FAE8 (Unicode 15.0) and U+1CC00 (Unicode 16.0, unassigned in 15.1).
+for name, char in [("1fae8", "\U0001fae8"), ("1cc00", "\U0001cc00")]:
+    mutation(
+        f"repr-identifier-{name}",
+        forced(header([record()], identifier=[f"bad {char}"])),
+    )
+    mutation(
+        f"repr-duplicate-id-{name}",
+        carrier(
+            header(
+                [
+                    record(modelId=f"m{char}"),
+                    record(modelId=f"m{char}", featureId="toy-b"),
+                ]
+            )
+        ),
+    )
+
 # --- the lane itself ---------------------------------------------------------
 
 for enabled in (None, "0", "", "1", "true", "YES", " on ", "enabled", "2"):

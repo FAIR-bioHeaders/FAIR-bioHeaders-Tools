@@ -52,7 +52,7 @@ const FHR: &[u8] = b"schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschema
 
 #[test]
 fn versions_and_capabilities() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 4));
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 5));
     let (mut p, mut n) = (ptr::null(), 0);
     assert_eq!(unsafe { fh_engine_version(&mut p, &mut n) }, FH_OK);
     assert_eq!(bytes_of(p, n), Engine::version().as_bytes());

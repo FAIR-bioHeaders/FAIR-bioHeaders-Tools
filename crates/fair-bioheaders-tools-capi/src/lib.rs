@@ -24,10 +24,12 @@
 use fair_bioheaders_tools::header_report::container_for_name;
 use fair_bioheaders_tools::{
     ClaimVerdict, CombineError, Combined, Container, Diagnostic, Engine, EngineBuilder,
-    EngineError, GenomeInput, GenomeMatch, HeaderReport, HeaderReportError, Layer, LayerStatus,
-    LimitKind, NotCheckedReason, Number, NumberKind, Operation, Outcome, ParentDisposition,
-    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, Report, Severity,
-    StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
+    EngineError, FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
+    FhgmVerdict, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
+    Layer, LayerStatus, LimitKind, NotCheckedReason, Number, NumberKind, Operation, Outcome,
+    ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, Report,
+    SeqCol, SeqColError, Severity, StripError, StripSummary, Value, Verifier, VitalStats,
+    VitalStatsError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -178,6 +180,9 @@ const TAG_PARENT_LINKS: u64 = 0x6668_706c_696e_6b73;
 const TAG_WRITTEN: u64 = 0x6668_7772_6974_7465;
 const TAG_STATS: u64 = 0x6668_7374_6174_7321;
 const TAG_HEADER_REPORT: u64 = 0x6668_6864_7272_7074;
+const TAG_SEQCOL: u64 = 0x6668_7365_7163_6f6c;
+const TAG_GENOME_REFERENCE: u64 = 0x6668_6765_6e72_6566;
+const TAG_FHGM: u64 = 0x6668_6667_6d72_7074;
 const TAG_DEAD: u64 = 0xdead_dead_dead_dead;
 
 /// Owned bytes with a trailing NUL that is not part of the length.
@@ -1802,9 +1807,11 @@ struct ParentSlot {
     len: usize,
 }
 
-/// Parents under construction for one `fh_engine_verify_parent_links`
-/// call (ABI 0.2). Labels are copied; data stays borrowed from the caller
-/// until that call returns. Like `fh_options`, a set is not thread-safe:
+/// Parents (or genomes) under construction for an
+/// `fh_engine_verify_parent_links` call (ABI 0.2) or an
+/// `fh_engine_genome_reference_result` call (ABI 0.5). Labels are copied;
+/// data stays borrowed from the caller until the last call that reads the
+/// set returns. Like `fh_options`, a set is not thread-safe:
 /// do not add to it from two threads, or while a call reads it.
 pub struct fh_parent_set {
     tag: u64,
@@ -1860,9 +1867,10 @@ pub unsafe extern "C" fn fh_parent_set_new(out: *mut *mut fh_parent_set) -> fh_r
 
 /// Add a parent. `label` (UTF-8, copied) is display text; the parent's
 /// identity is its 0-based index (written to `index_out` when not NULL).
-/// `data` is BORROWED until `fh_engine_verify_parent_links` returns. The
+/// `data` is BORROWED until the last `fh_engine_verify_parent_links` or
+/// `fh_engine_genome_reference_result` call reading the set returns. The
 /// label-length and parent-count limits are the engine's and are checked by
-/// that call; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
+/// those calls; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_parent_set_add(
     s: *mut fh_parent_set,
@@ -3677,6 +3685,1371 @@ pub unsafe extern "C" fn fh_header_report_diag_int(
 pub unsafe extern "C" fn fh_header_report_free(r: *mut fh_header_report) {
     let _ = plain(|| {
         if !r.is_null() && unsafe { (*r).tag } == TAG_HEADER_REPORT {
+            unsafe { (*r).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(r) });
+        }
+        FH_OK
+    });
+}
+
+// ---------------------------------------------------------------- W6 (ABI 0.5)
+
+/// Write `v` through `out` (checked non-NULL by the caller).
+fn diag_text_of(d: Option<&Diag>, field: i32, p: *mut *const u8, n: *mut usize) -> fh_rc {
+    if p.is_null() || n.is_null() {
+        return FH_E_NULL_ARG;
+    }
+    let Some(d) = d else {
+        return FH_E_RANGE;
+    };
+    match d.text(field) {
+        Ok(b) => unsafe { out_opt(b, p, n) },
+        Err(rc) => rc,
+    }
+}
+
+fn diag_int_of(d: Option<&Diag>, field: i32, v: *mut i64) -> fh_rc {
+    if v.is_null() {
+        return FH_E_NULL_ARG;
+    }
+    let Some(d) = d else {
+        return FH_E_RANGE;
+    };
+    match d.int(field) {
+        Ok(value) => {
+            unsafe { *v = value };
+            FH_OK
+        }
+        Err(rc) => rc,
+    }
+}
+
+/// The engine handle of a call, or its error.
+unsafe fn engine_of<'a>(e: *const fh_engine) -> Result<&'a fh_engine, (fh_rc, String)> {
+    unsafe { handle(e, TAG_ENGINE, |x| x.tag) }
+        .map_err(|rc| (rc, "invalid engine handle".to_owned()))
+}
+
+/// `*out = NULL`, or FH_E_NULL_ARG when `out` is NULL.
+unsafe fn clear_out<T>(out: *mut *mut T) -> Result<(), (fh_rc, String)> {
+    if out.is_null() {
+        return Err((FH_E_NULL_ARG, "out is NULL".into()));
+    }
+    unsafe { *out = ptr::null_mut() };
+    Ok(())
+}
+
+// ------------------------------------------------ SeqCol
+
+/// SeqCol status (ABI 0.5): the collection was computed.
+pub const FH_SEQCOL_COMPUTED: i32 = 0;
+/// The strip stage refused the FASTA's framing or gzip stream: one
+/// diagnostic (the reference, which knows no FHR framing, reads such input
+/// as data).
+pub const FH_SEQCOL_REJECTED: i32 = 1;
+/// The FASTA is not UTF-8: `fh_seqcol_message` is the reference's text.
+pub const FH_SEQCOL_NOT_UTF8: i32 = 2;
+/// SeqCol attributes (ABI 0.5), for `fh_seqcol_level1`.
+pub const FH_SEQCOL_NAMES: i32 = 0;
+pub const FH_SEQCOL_LENGTHS: i32 = 1;
+pub const FH_SEQCOL_SEQUENCES: i32 = 2;
+
+/// A SeqCol result (ABI 0.5; `Engine::seqcol_reader`).
+pub struct fh_seqcol {
+    tag: u64,
+    status: i32,
+    digest: Option<Bytes>,
+    level1: Option<[Bytes; 3]>,
+    names: Vec<Bytes>,
+    lengths: Vec<u64>,
+    sequences: Vec<Bytes>,
+    warnings: Vec<Bytes>,
+    message: Option<Bytes>,
+    diagnostic: Option<Diag>,
+}
+
+fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_rc, String)> {
+    let mut out = fh_seqcol {
+        tag: TAG_SEQCOL,
+        status: FH_SEQCOL_COMPUTED,
+        digest: None,
+        level1: None,
+        names: Vec::new(),
+        lengths: Vec::new(),
+        sequences: Vec::new(),
+        warnings: Vec::new(),
+        message: None,
+        diagnostic: None,
+    };
+    match result {
+        Ok(collection) => {
+            let level1 = collection.level1();
+            out.digest = Some(Bytes::of(&level1.digest()));
+            out.level1 = Some([
+                Bytes::of(&level1.names),
+                Bytes::of(&level1.lengths),
+                Bytes::of(&level1.sequences),
+            ]);
+            out.names = collection.names.iter().map(|s| Bytes::of(s)).collect();
+            out.lengths = collection.lengths;
+            out.sequences = collection.sequences.iter().map(|s| Bytes::of(s)).collect();
+            out.warnings = collection.warnings.iter().map(|s| Bytes::of(s)).collect();
+        }
+        Err(SeqColError::Framing(d)) => {
+            out.status = FH_SEQCOL_REJECTED;
+            out.diagnostic = Some(project_diag(&d));
+        }
+        Err(SeqColError::Data(message)) => {
+            out.status = FH_SEQCOL_NOT_UTF8;
+            out.message = Some(Bytes::of(&message));
+        }
+        Err(SeqColError::Engine(e)) => return Err(engine_failure(e)),
+    }
+    Ok(out)
+}
+
+/// The GA4GH SeqCol digests of a FASTA in memory (ABI 0.5;
+/// `Engine::seqcol_bytes`): its FHR header skipped, gzip/BGZF decoded, the
+/// records read as the reference (refget 0.14.0 / gtars 0.12.0) reads them.
+/// A framing rejection (FH_SEQCOL_REJECTED) and input that is not UTF-8
+/// (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
+/// length and sequence digest: memory grows with the number of records and
+/// the length of their names, never with the sequence.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_seqcol_bytes(
+    e: *const fh_engine,
+    data: *const u8,
+    n: usize,
+    out: *mut *mut fh_seqcol,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = engine_of(e)?;
+            let input = bytes_in(data, n)
+                .ok_or((FH_E_NULL_ARG, "data is NULL with nonzero length".to_owned()))?;
+            let result = seqcol_result(engine.engine.seqcol_bytes(input))?;
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+/// The SeqCol digests of a FASTA file, streamed (ABI 0.5; path as OS bytes;
+/// `Engine::seqcol_reader`). Verdicts as `fh_engine_seqcol_bytes`; a file
+/// that cannot be opened is FH_E_IO. Any readable file works, a FIFO
+/// included (it is read once).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_seqcol_file(
+    e: *const fh_engine,
+    path: *const u8,
+    n: usize,
+    out: *mut *mut fh_seqcol,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = engine_of(e)?;
+            let path = path_arg(path, n, "path")?;
+            let file = std::fs::File::open(&path)
+                .map_err(|e| (FH_E_IO, format!("{}: {e}", path.display())))?;
+            let result = seqcol_result(engine.engine.seqcol_reader(file))?;
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+fn seqcol_of<'a>(r: *const fh_seqcol) -> Result<&'a fh_seqcol, fh_rc> {
+    unsafe { handle(r, TAG_SEQCOL, |x| x.tag) }
+}
+
+/// The SeqCol status (FH_SEQCOL_COMPUTED, _REJECTED, _NOT_UTF8; -1 bad handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_status(r: *const fh_seqcol) -> i32 {
+    plain(|| seqcol_of(r).map_or(-1, |x| x.status))
+}
+
+/// The level-0 (top-level) digest (borrowed); FH_E_RANGE unless computed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_digest(
+    r: *const fh_seqcol,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => unsafe { out_opt(x.digest.as_ref(), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// A level-1 digest (FH_SEQCOL_NAMES, _LENGTHS, _SEQUENCES; borrowed);
+/// FH_E_RANGE unless computed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_level1(
+    r: *const fh_seqcol,
+    attribute: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match seqcol_of(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(level1) = x.level1.as_ref() else {
+            return FH_E_RANGE;
+        };
+        match usize::try_from(attribute).ok().and_then(|i| level1.get(i)) {
+            Some(b) => unsafe { out_opt(Some(b), p, n) },
+            None => FH_E_INVALID_ARGUMENT,
+        }
+    })
+}
+
+/// Number of records (0 unless computed, or for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_count(r: *const fh_seqcol) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        seqcol_of(r).map_or(0, |x| x.names.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// Record `i`'s name (borrowed; UTF-8, possibly empty or repeated).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_name_at(
+    r: *const fh_seqcol,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => unsafe { out_opt(x.names.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Record `i`'s length in bytes of sequence; FH_E_RANGE past the end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_length_at(r: *const fh_seqcol, i: usize, v: *mut u64) -> fh_rc {
+    plain(|| {
+        let x = match seqcol_of(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        match x.lengths.get(i) {
+            Some(length) => {
+                unsafe { *v = *length };
+                FH_OK
+            }
+            None => FH_E_RANGE,
+        }
+    })
+}
+
+/// Record `i`'s refget sequence identifier (`SQ.` + sha512t24u; borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_sequence_at(
+    r: *const fh_seqcol,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => unsafe { out_opt(x.sequences.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of warnings about the reading (the lone-CR notice; 0 otherwise).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_warning_count(r: *const fh_seqcol) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        seqcol_of(r).map_or(0, |x| x.warnings.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One warning (borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_warning_at(
+    r: *const fh_seqcol,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => unsafe { out_opt(x.warnings.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// The reference's message (borrowed); FH_E_RANGE unless FH_SEQCOL_NOT_UTF8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_message(
+    r: *const fh_seqcol,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => unsafe { out_opt(x.message.as_ref(), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// The framing diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER);
+/// FH_E_RANGE unless FH_SEQCOL_REJECTED or absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_diag_text(
+    r: *const fh_seqcol,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => diag_text_of(x.diagnostic.as_ref(), field, p, n),
+        Err(rc) => rc,
+    })
+}
+
+/// The framing diagnostic's integer fields (FH_DIAG_SEVERITY..; -1 absent);
+/// FH_E_RANGE unless FH_SEQCOL_REJECTED.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_diag_int(r: *const fh_seqcol, field: i32, v: *mut i64) -> fh_rc {
+    plain(|| match seqcol_of(r) {
+        Ok(x) => diag_int_of(x.diagnostic.as_ref(), field, v),
+        Err(rc) => rc,
+    })
+}
+
+/// Release a SeqCol result (NULL is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_free(r: *mut fh_seqcol) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_SEQCOL {
+            unsafe { (*r).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(r) });
+        }
+        FH_OK
+    });
+}
+
+// ------------------------------------------------ genomeReference D-08
+
+/// genomeReference status (ABI 0.5): a comparison.
+pub const FH_GENOME_REFERENCE_OK: i32 = 0;
+/// The reference raises reading a genome: see `fh_genome_reference_raised`.
+pub const FH_GENOME_REFERENCE_RAISED: i32 = 1;
+/// An engine limit was reached reading a genome (the reference has none):
+/// one diagnostic.
+pub const FH_GENOME_REFERENCE_LIMIT: i32 = 2;
+
+/// A genomeReference comparison (ABI 0.5; `Engine::genome_reference_result`).
+pub struct fh_genome_reference {
+    tag: u64,
+    status: i32,
+    genome_match: i32,
+    detail: Bytes,
+    matched: Vec<usize>,
+    raised: Option<[Bytes; 2]>,
+    raised_exact: bool,
+    diagnostic: Option<Diag>,
+}
+
+fn genome_reference_out(
+    result: Result<GenomeReferenceResult, HeaderReportError>,
+) -> Result<fh_genome_reference, (fh_rc, String)> {
+    let mut out = fh_genome_reference {
+        tag: TAG_GENOME_REFERENCE,
+        status: FH_GENOME_REFERENCE_OK,
+        genome_match: FH_HR_MATCH_NONE,
+        detail: Bytes::of(""),
+        matched: Vec::new(),
+        raised: None,
+        raised_exact: false,
+        diagnostic: None,
+    };
+    match result {
+        Ok(r) => {
+            out.genome_match = match r.status {
+                GenomeMatch::Matched => FH_HR_MATCH_MATCHED,
+                GenomeMatch::NotMatched => FH_HR_MATCH_NOT_MATCHED,
+                GenomeMatch::NotChecked => FH_HR_MATCH_NOT_CHECKED,
+            };
+            out.detail = Bytes::of(&r.detail);
+            out.matched = r.matched;
+        }
+        Err(HeaderReportError::Raised {
+            python_type,
+            message,
+            message_exact,
+        }) => {
+            out.status = FH_GENOME_REFERENCE_RAISED;
+            out.raised = Some([Bytes::of(&python_type), Bytes::of(&message)]);
+            out.raised_exact = message_exact;
+        }
+        Err(HeaderReportError::Limit(d)) => {
+            out.status = FH_GENOME_REFERENCE_LIMIT;
+            out.diagnostic = Some(project_diag(&d));
+        }
+        Err(HeaderReportError::Engine(e)) => return Err(engine_failure(e)),
+    }
+    Ok(out)
+}
+
+/// The `genomeReference` check of `verify-links` (spec 007 D-08; ABI 0.5;
+/// `Engine::genome_reference_result`), as Tools-Python
+/// `cli.genome_reference_result(reference, parents)` decides it for genome
+/// files read as `cli._parent(path)` reads them. No SeqCol digest is
+/// computed: each supplied FHR genome's recorded `seqcol_id` (and
+/// `accessionID.name`) is compared with the reference.
+///
+/// `ref_c` is FH_C_METADATA_JSON or FH_C_METADATA_YAML and `ref` a document
+/// whose root is the `genomeReference` value (`Engine::read_document_value`:
+/// UTF-8, the engine's reader and limits; unreadable is
+/// FH_E_INVALID_ARGUMENT, and a reader limit reached is FH_OK with
+/// FH_GENOME_REFERENCE_LIMIT, as a genome's is). `genomes` (NULL for none) holds each genome's
+/// label (the path as the reference is given it; it appears in the detail)
+/// and bytes, in order; its container is FH_C_AUTO for the reference's rule
+/// (from the label's name: `fh_container_for_name`, possibly "unsupported
+/// file type", which is never read) or FH_C_FASTA, FH_C_FHP_FASTA,
+/// FH_C_GFA, FH_C_GFF3; a metadata container is FH_E_INVALID_ARGUMENT. A
+/// comparison, a reference raise (FH_GENOME_REFERENCE_RAISED) and an engine
+/// limit (FH_GENOME_REFERENCE_LIMIT) are FH_OK. Every genome is held in
+/// memory by the caller for the call; the result owns copies of what it
+/// exposes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_genome_reference_result(
+    e: *const fh_engine,
+    ref_c: i32,
+    reference: *const u8,
+    ref_n: usize,
+    genomes: *const fh_parent_set,
+    out: *mut *mut fh_genome_reference,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = engine_of(e)?;
+            let ref_container = match container(ref_c) {
+                Some(c @ (Container::MetadataJson | Container::MetadataYaml)) => c,
+                _ => {
+                    return Err((
+                        FH_E_INVALID_ARGUMENT,
+                        "ref_c must be FH_C_METADATA_JSON or FH_C_METADATA_YAML".to_owned(),
+                    ));
+                }
+            };
+            let document = bytes_in(reference, ref_n).ok_or((
+                FH_E_NULL_ARG,
+                "reference is NULL with nonzero length".to_owned(),
+            ))?;
+            let value = match engine.engine.read_document_value(ref_container, document) {
+                Ok(value) => value,
+                Err(HeaderReportError::Engine(e)) => return Err(engine_failure(e)),
+                Err(limit) => {
+                    // A reader limit is the comparison's FH_GENOME_REFERENCE_LIMIT.
+                    *out = Box::into_raw(Box::new(genome_reference_out(Err(limit))?));
+                    return Ok(());
+                }
+            };
+            let slots: &[ParentSlot] = if genomes.is_null() {
+                &[]
+            } else {
+                &handle(genomes, TAG_PARENT_SET, |x| x.tag)
+                    .map_err(|rc| (rc, "invalid parent set handle".to_owned()))?
+                    .parents
+            };
+            let inputs = slots
+                .iter()
+                .map(|slot| {
+                    let container = match slot.container {
+                        Container::Auto => container_for_name(&slot.label),
+                        c @ (Container::Fasta
+                        | Container::FhpFasta
+                        | Container::Gfa
+                        | Container::Gff3) => Some(c),
+                        _ => {
+                            return Err((
+                                FH_E_INVALID_ARGUMENT,
+                                "a genome's container must be FH_C_AUTO, FH_C_FASTA, \
+                                 FH_C_FHP_FASTA, FH_C_GFA or FH_C_GFF3"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    Ok(GenomeInput {
+                        label: &slot.label,
+                        container,
+                        // Checked non-NULL for nonzero lengths when added.
+                        bytes: bytes_in(slot.data, slot.len).unwrap_or(&[]),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let result =
+                genome_reference_out(engine.engine.genome_reference_result(&value, &inputs))?;
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+fn genome_reference_of<'a>(
+    r: *const fh_genome_reference,
+) -> Result<&'a fh_genome_reference, fh_rc> {
+    unsafe { handle(r, TAG_GENOME_REFERENCE, |x| x.tag) }
+}
+
+fn genome_reference_ok<'a>(
+    r: *const fh_genome_reference,
+) -> Result<&'a fh_genome_reference, fh_rc> {
+    let x = genome_reference_of(r)?;
+    if x.status != FH_GENOME_REFERENCE_OK {
+        return Err(FH_E_RANGE);
+    }
+    Ok(x)
+}
+
+/// The status (FH_GENOME_REFERENCE_OK, _RAISED, _LIMIT; -1 bad handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_status(r: *const fh_genome_reference) -> i32 {
+    plain(|| genome_reference_of(r).map_or(-1, |x| x.status))
+}
+
+/// The verdict (FH_HR_MATCH_MATCHED, _NOT_MATCHED, _NOT_CHECKED) and the
+/// reference's detail text (borrowed). FH_E_RANGE unless
+/// FH_GENOME_REFERENCE_OK.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_match(
+    r: *const fh_genome_reference,
+    status: *mut i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        if status.is_null() || p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        match genome_reference_ok(r) {
+            Ok(x) => {
+                unsafe {
+                    *status = x.genome_match;
+                    x.detail.out(p, n);
+                }
+                FH_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// Number of matching genomes (0 unless FH_GENOME_REFERENCE_OK).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_matched_count(r: *const fh_genome_reference) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        genome_reference_ok(r).map_or(0, |x| x.matched.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// The `i`th matching genome's 0-based index in `genomes`, in call order
+/// (the reference's matched paths, which `verify-links` counts as used).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_matched_at(
+    r: *const fh_genome_reference,
+    i: usize,
+    index: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        if index.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        match genome_reference_ok(r) {
+            Ok(x) => match x.matched.get(i) {
+                Some(v) => {
+                    unsafe { *index = *v };
+                    FH_OK
+                }
+                None => FH_E_RANGE,
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// What the reference raises (FH_HR_RAISED_TYPE: the Python exception type,
+/// `YAMLError` for any PyYAML class; FH_HR_RAISED_MESSAGE: its text) and
+/// whether the text is exactly the reference's (`exact`, 1 or 0; may be
+/// NULL). FH_E_RANGE unless FH_GENOME_REFERENCE_RAISED.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_raised(
+    r: *const fh_genome_reference,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+    exact: *mut i32,
+) -> fh_rc {
+    plain(|| {
+        let x = match genome_reference_of(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(raised) = x.raised.as_ref() else {
+            return FH_E_RANGE;
+        };
+        let Some(text) = usize::try_from(field).ok().and_then(|i| raised.get(i)) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        unsafe {
+            if !exact.is_null() {
+                *exact = i32::from(x.raised_exact);
+            }
+            text.out(p, n);
+        }
+        FH_OK
+    })
+}
+
+/// The limit diagnostic's text fields; FH_E_RANGE unless
+/// FH_GENOME_REFERENCE_LIMIT or absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_diag_text(
+    r: *const fh_genome_reference,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match genome_reference_of(r) {
+        Ok(x) => diag_text_of(x.diagnostic.as_ref(), field, p, n),
+        Err(rc) => rc,
+    })
+}
+
+/// The limit diagnostic's integer fields (-1 absent); FH_E_RANGE unless
+/// FH_GENOME_REFERENCE_LIMIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_diag_int(
+    r: *const fh_genome_reference,
+    field: i32,
+    v: *mut i64,
+) -> fh_rc {
+    plain(|| match genome_reference_of(r) {
+        Ok(x) => diag_int_of(x.diagnostic.as_ref(), field, v),
+        Err(rc) => rc,
+    })
+}
+
+/// Release a genomeReference result (NULL is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_genome_reference_free(r: *mut fh_genome_reference) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_GENOME_REFERENCE {
+            unsafe { (*r).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(r) });
+        }
+        FH_OK
+    });
+}
+
+// ------------------------------------------------ FHGM model checks
+
+/// FHGM flag (ABI 0.5): open the lane (the reference's
+/// `BIOHEADERS_EXPERIMENTAL_FHGM`). Without it the lane refuses
+/// (FH_FHGM_LANE).
+pub const FH_FHGM_ENABLED: u32 = 1;
+/// FHGM contracts (ABI 0.5): the published native contract 0.1, or the
+/// historical owning V7 snapshot (the reference's
+/// `BIOHEADERS_FHGM_CONTRACT=draft`).
+pub const FH_FHGM_NATIVE: i32 = 0;
+pub const FH_FHGM_DRAFT: i32 = 1;
+/// FHGM status (ABI 0.5): a layered report.
+pub const FH_FHGM_REPORT: i32 = 0;
+/// The lane cannot report at all (`FHGMLaneError`: closed gate, pinned
+/// bytes drifted): `fh_fhgm_message`.
+pub const FH_FHGM_LANE: i32 = 1;
+/// The reference raises reading the carrier or a predecessor
+/// (`ValueError`, `UnicodeDecodeError` or a PyYAML class):
+/// `fh_fhgm_raised`.
+pub const FH_FHGM_RAISED: i32 = 2;
+/// An engine limit was reached (the reference has none): one diagnostic.
+pub const FH_FHGM_LIMIT: i32 = 3;
+/// Layer and rule verdicts (ABI 0.5): `pass`, `reject`, `not-run`.
+pub const FH_FHGM_PASS: i32 = 0;
+pub const FH_FHGM_REJECT: i32 = 1;
+pub const FH_FHGM_NOT_RUN: i32 = 2;
+/// Checksum verdicts (ABI 0.5): `verify`, `stale`, `not-run`.
+pub const FH_FHGM_VERIFY: i32 = 0;
+pub const FH_FHGM_STALE: i32 = 1;
+pub const FH_FHGM_CHECKSUM_NOT_RUN: i32 = 2;
+/// Layers for `fh_fhgm_layer` (ABI 0.5): the model verdict, the released
+/// FHGFF3 header, the GFF3 feature layer (always not run) and the file
+/// checksum (FH_FHGM_VERIFY..).
+pub const FH_FHGM_MODEL: i32 = 0;
+pub const FH_FHGM_HEADER: i32 = 1;
+pub const FH_FHGM_FEATURE: i32 = 2;
+pub const FH_FHGM_CHECKSUM: i32 = 3;
+/// Text fields for `fh_fhgm_text` (ABI 0.5). LABEL, CONTRACT (the selected
+/// contract's identity, compact JSON, keys in the reference's order),
+/// FEATURE_REASON and TEXT (the report block, `lines()` joined by LF) are
+/// always present; RULE, REASON, BASE, BASE_SHA256 and DISCLOSURE may be
+/// absent (FH_E_RANGE).
+pub const FH_FHGM_LABEL: i32 = 0;
+pub const FH_FHGM_CONTRACT: i32 = 1;
+pub const FH_FHGM_FEATURE_REASON: i32 = 2;
+pub const FH_FHGM_RULE: i32 = 3;
+pub const FH_FHGM_REASON: i32 = 4;
+pub const FH_FHGM_BASE: i32 = 5;
+pub const FH_FHGM_BASE_SHA256: i32 = 6;
+pub const FH_FHGM_DISCLOSURE: i32 = 7;
+pub const FH_FHGM_TEXT: i32 = 8;
+/// Pointer fields for `fh_fhgm_pointer` (ABI 0.5).
+pub const FH_FHGM_POINTER_MODEL_ID: i32 = 0;
+pub const FH_FHGM_POINTER_VERDICT: i32 = 1;
+pub const FH_FHGM_POINTER_DETAIL: i32 = 2;
+/// For `fh_fhgm_rule_*`: the carrier's own rules rather than supplied
+/// snapshot 0, 1, ... (ABI 0.5).
+pub const FH_FHGM_CARRIER: i64 = -1;
+
+/// One rule's evidence, projected.
+struct FhgmRule {
+    name: Bytes,
+    status: i32,
+    reason: Bytes,
+}
+
+/// One supplied snapshot, projected.
+struct FhgmSnapshot {
+    subject: Bytes,
+    rules: Vec<FhgmRule>,
+}
+
+/// An FHGM run (ABI 0.5; `Engine::fhgm_check_models`).
+pub struct fh_fhgm {
+    tag: u64,
+    status: i32,
+    layers: [i32; 4],
+    texts: [Option<Bytes>; 9],
+    records: Option<u64>,
+    history: u64,
+    rules: Vec<FhgmRule>,
+    snapshots: Vec<FhgmSnapshot>,
+    pointers: Vec<[Bytes; 3]>,
+    warnings: Vec<Bytes>,
+    inexact: Vec<Bytes>,
+    divergences: Vec<Bytes>,
+    message: Option<Bytes>,
+    raised: Option<[Bytes; 2]>,
+    raised_exact: bool,
+    diagnostic: Option<Diag>,
+}
+
+fn fhgm_verdict(v: FhgmVerdict) -> i32 {
+    match v {
+        FhgmVerdict::Pass => FH_FHGM_PASS,
+        FhgmVerdict::Reject => FH_FHGM_REJECT,
+        FhgmVerdict::NotRun => FH_FHGM_NOT_RUN,
+    }
+}
+
+fn fhgm_rules(
+    rules: &std::collections::BTreeMap<String, fair_bioheaders_tools::fhgm::RuleEvidence>,
+) -> Vec<FhgmRule> {
+    rules
+        .iter()
+        .map(|(name, evidence)| FhgmRule {
+            name: Bytes::of(name),
+            status: fhgm_verdict(evidence.status),
+            reason: Bytes::of(&evidence.reason),
+        })
+        .collect()
+}
+
+fn fhgm_out(result: Result<FhgmReport, FhgmError>) -> Result<fh_fhgm, (fh_rc, String)> {
+    let mut out = fh_fhgm {
+        tag: TAG_FHGM,
+        status: FH_FHGM_REPORT,
+        layers: [
+            FH_FHGM_NOT_RUN,
+            FH_FHGM_NOT_RUN,
+            FH_FHGM_NOT_RUN,
+            FH_FHGM_CHECKSUM_NOT_RUN,
+        ],
+        texts: Default::default(),
+        records: None,
+        history: 0,
+        rules: Vec::new(),
+        snapshots: Vec::new(),
+        pointers: Vec::new(),
+        warnings: Vec::new(),
+        inexact: Vec::new(),
+        divergences: Vec::new(),
+        message: None,
+        raised: None,
+        raised_exact: false,
+        diagnostic: None,
+    };
+    match result {
+        Ok(r) => {
+            out.layers = [
+                fhgm_verdict(r.model),
+                fhgm_verdict(r.header),
+                fhgm_verdict(r.feature),
+                match r.checksum {
+                    FhgmChecksumVerdict::Verify => FH_FHGM_VERIFY,
+                    FhgmChecksumVerdict::Stale => FH_FHGM_STALE,
+                    FhgmChecksumVerdict::NotRun => FH_FHGM_CHECKSUM_NOT_RUN,
+                },
+            ];
+            let opt = |s: &Option<String>| s.as_deref().map(Bytes::of);
+            out.texts = [
+                Some(Bytes::of(&r.label)),
+                Some(Bytes::of(&r.contract.to_string())),
+                Some(Bytes::of(&r.feature_reason)),
+                opt(&r.rule),
+                opt(&r.reason),
+                opt(&r.base),
+                opt(&r.base_sha256),
+                opt(&r.disclosure),
+                Some(Bytes::of(&r.text())),
+            ];
+            out.records = r.records.map(|n| n as u64);
+            out.history = r.history as u64;
+            out.rules = fhgm_rules(&r.rules);
+            out.snapshots = r
+                .snapshots
+                .iter()
+                .map(|s| FhgmSnapshot {
+                    subject: Bytes::of(&s.subject),
+                    rules: fhgm_rules(&s.rules),
+                })
+                .collect();
+            out.pointers = r
+                .pointers
+                .iter()
+                .map(|p| {
+                    [
+                        Bytes::of(&p.model_id),
+                        Bytes::of(&p.verdict),
+                        Bytes::of(&p.detail),
+                    ]
+                })
+                .collect();
+            out.warnings = r.warnings.iter().map(|w| Bytes::of(w)).collect();
+            out.inexact = r.inexact.iter().map(|w| Bytes::of(w)).collect();
+            out.divergences = r.divergences.iter().map(|w| Bytes::of(w)).collect();
+        }
+        Err(FhgmError::Lane(message)) => {
+            out.status = FH_FHGM_LANE;
+            out.message = Some(Bytes::of(&message));
+        }
+        Err(FhgmError::Raised {
+            python_type,
+            message,
+            message_exact,
+            divergences,
+        }) => {
+            out.status = FH_FHGM_RAISED;
+            out.raised = Some([Bytes::of(&python_type), Bytes::of(&message)]);
+            out.raised_exact = message_exact;
+            out.divergences = divergences.iter().map(|d| Bytes::of(d)).collect();
+        }
+        Err(FhgmError::Limit(d)) => {
+            out.status = FH_FHGM_LIMIT;
+            out.diagnostic = Some(project_diag(&d));
+        }
+        Err(FhgmError::Engine(e)) => return Err(engine_failure(e)),
+    }
+    Ok(out)
+}
+
+/// Run the selected FHGM model checks over one carrier's exact bytes (ABI
+/// 0.5; `Engine::fhgm_check_models`), as Tools-Python
+/// `bioheaders.fhgm.check_models(data, predecessors)` does with the lane
+/// opened by FH_FHGM_ENABLED in `flags` and `contract` FH_FHGM_NATIVE or
+/// FH_FHGM_DRAFT. `data` is the carrier as the reference's library receives
+/// it (already decompressed). `pred` and `pred_n` are `pred_count` prior
+/// snapshots (both may be NULL when `pred_count` is 0), the only history a
+/// K6 pointer may resolve against. Every input is borrowed for the call and
+/// held in memory by the caller; the engine also indexes the carrier's and
+/// each predecessor's feature rows (K4).
+///
+/// A report (with model-rule rejections inside it), a lane refusal
+/// (FH_FHGM_LANE), a reference raise (FH_FHGM_RAISED) and an engine limit
+/// (FH_FHGM_LIMIT) are FH_OK. A caller that must behave as the reference
+/// trusts a report only when `fh_fhgm_inexact_count` and
+/// `fh_fhgm_divergence_count` are both 0, and a raise only when its text is
+/// exact and `fh_fhgm_divergence_count` is 0. The one exception is
+/// `unicode-repr`, which a caller may ignore when its Python's
+/// `unicodedata.unidata_version` equals `fh_py_unicode_version`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_fhgm_check_models(
+    e: *const fh_engine,
+    data: *const u8,
+    n: usize,
+    pred: *const *const u8,
+    pred_n: *const usize,
+    pred_count: usize,
+    contract: i32,
+    flags: u32,
+    out: *mut *mut fh_fhgm,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = engine_of(e)?;
+            let input = bytes_in(data, n)
+                .ok_or((FH_E_NULL_ARG, "data is NULL with nonzero length".to_owned()))?;
+            if flags & !FH_FHGM_ENABLED != 0 {
+                return Err((FH_E_INVALID_ARGUMENT, format!("unknown flags {flags:#x}")));
+            }
+            let contract = match contract {
+                FH_FHGM_NATIVE => FhgmContract::Native,
+                FH_FHGM_DRAFT => FhgmContract::Draft,
+                _ => {
+                    return Err((
+                        FH_E_INVALID_ARGUMENT,
+                        "contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT".to_owned(),
+                    ));
+                }
+            };
+            let mut prior: Vec<&[u8]> = Vec::with_capacity(pred_count.min(1 << 16));
+            if pred_count > 0 {
+                if pred.is_null() || pred_n.is_null() {
+                    return Err((
+                        FH_E_NULL_ARG,
+                        "pred or pred_n is NULL with a nonzero pred_count".to_owned(),
+                    ));
+                }
+                let pointers = std::slice::from_raw_parts(pred, pred_count);
+                let lengths = std::slice::from_raw_parts(pred_n, pred_count);
+                for (i, (&p, &len)) in pointers.iter().zip(lengths).enumerate() {
+                    prior.push(bytes_in(p, len).ok_or((
+                        FH_E_NULL_ARG,
+                        format!("predecessor {i} is NULL with nonzero length"),
+                    ))?);
+                }
+            }
+            let options = FhgmOptions {
+                enabled: flags & FH_FHGM_ENABLED != 0,
+                contract,
+            };
+            let result = fhgm_out(engine.engine.fhgm_check_models(input, &prior, options))?;
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+fn fhgm_of<'a>(r: *const fh_fhgm) -> Result<&'a fh_fhgm, fh_rc> {
+    unsafe { handle(r, TAG_FHGM, |x| x.tag) }
+}
+
+fn fhgm_report<'a>(r: *const fh_fhgm) -> Result<&'a fh_fhgm, fh_rc> {
+    let x = fhgm_of(r)?;
+    if x.status != FH_FHGM_REPORT {
+        return Err(FH_E_RANGE);
+    }
+    Ok(x)
+}
+
+/// The status (FH_FHGM_REPORT, _LANE, _RAISED, _LIMIT; -1 bad handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_status(r: *const fh_fhgm) -> i32 {
+    plain(|| fhgm_of(r).map_or(-1, |x| x.status))
+}
+
+/// A layer verdict (FH_FHGM_MODEL, _HEADER, _FEATURE: FH_FHGM_PASS..;
+/// FH_FHGM_CHECKSUM: FH_FHGM_VERIFY..). FH_E_RANGE unless FH_FHGM_REPORT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_layer(r: *const fh_fhgm, layer: i32, v: *mut i32) -> fh_rc {
+    plain(|| {
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let x = match fhgm_report(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        match usize::try_from(layer).ok().and_then(|i| x.layers.get(i)) {
+            Some(value) => {
+                unsafe { *v = *value };
+                FH_OK
+            }
+            None => FH_E_INVALID_ARGUMENT,
+        }
+    })
+}
+
+/// A text field (FH_FHGM_LABEL..FH_FHGM_TEXT; borrowed). FH_E_RANGE when
+/// absent or unless FH_FHGM_REPORT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_text(
+    r: *const fh_fhgm,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match fhgm_report(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        match usize::try_from(field).ok().and_then(|i| x.texts.get(i)) {
+            Some(text) => unsafe { out_opt(text.as_ref(), p, n) },
+            None => FH_E_INVALID_ARGUMENT,
+        }
+    })
+}
+
+/// The number of declared records; FH_E_RANGE when the array was not read
+/// or unless FH_FHGM_REPORT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_records(r: *const fh_fhgm, v: *mut u64) -> fh_rc {
+    plain(|| {
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        match fhgm_report(r) {
+            Ok(x) => match x.records {
+                Some(records) => {
+                    unsafe { *v = records };
+                    FH_OK
+                }
+                None => FH_E_RANGE,
+            },
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// The number of predecessor snapshots that established history.
+/// FH_E_RANGE unless FH_FHGM_REPORT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_history(r: *const fh_fhgm, v: *mut u64) -> fh_rc {
+    plain(|| {
+        if v.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        match fhgm_report(r) {
+            Ok(x) => {
+                unsafe { *v = x.history };
+                FH_OK
+            }
+            Err(rc) => rc,
+        }
+    })
+}
+
+/// Number of supplied predecessor snapshots with evidence (0 unless
+/// FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_snapshot_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.snapshots.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// Snapshot `s`'s subject (borrowed; `supplied predecessor`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_snapshot_subject(
+    r: *const fh_fhgm,
+    s: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_report(r) {
+        Ok(x) => unsafe { out_opt(x.snapshots.get(s).map(|s| &s.subject), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+fn fhgm_rules_of(x: &fh_fhgm, snapshot: i64) -> Option<&[FhgmRule]> {
+    if snapshot == FH_FHGM_CARRIER {
+        return Some(&x.rules);
+    }
+    let s = usize::try_from(snapshot).ok()?;
+    x.snapshots.get(s).map(|s| s.rules.as_slice())
+}
+
+/// Number of rules with evidence (K1..K6, in that order) for the carrier
+/// (`snapshot` FH_FHGM_CARRIER) or supplied snapshot `snapshot` (0 when out
+/// of range or unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_rule_count(r: *const fh_fhgm, snapshot: i64) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r)
+            .ok()
+            .and_then(|x| fhgm_rules_of(x, snapshot))
+            .map_or(0, <[FhgmRule]>::len)
+    }))
+    .unwrap_or(0)
+}
+
+/// Rule `i` of the carrier or a snapshot: its name (`K1`..), its status
+/// (FH_FHGM_PASS..) and its reason (both texts borrowed; `name`/`name_n`
+/// may be NULL to skip the name). FH_E_RANGE when out of range or unless
+/// FH_FHGM_REPORT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_rule_at(
+    r: *const fh_fhgm,
+    snapshot: i64,
+    i: usize,
+    name: *mut *const u8,
+    name_n: *mut usize,
+    status: *mut i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        if status.is_null() || p.is_null() || n.is_null() || name.is_null() != name_n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let x = match fhgm_report(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(rule) = fhgm_rules_of(x, snapshot).and_then(|rules| rules.get(i)) else {
+            return FH_E_RANGE;
+        };
+        unsafe {
+            if !name.is_null() {
+                rule.name.out(name, name_n);
+            }
+            *status = rule.status;
+            rule.reason.out(p, n);
+        }
+        FH_OK
+    })
+}
+
+/// Number of revision pointer verdicts (K6; 0 unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_pointer_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.pointers.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// A pointer field (FH_FHGM_POINTER_MODEL_ID, _VERDICT `resolvable` or
+/// `unresolvable`, _DETAIL; borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_pointer(
+    r: *const fh_fhgm,
+    i: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match fhgm_report(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(pointer) = x.pointers.get(i) else {
+            return FH_E_RANGE;
+        };
+        match usize::try_from(field).ok().and_then(|f| pointer.get(f)) {
+            Some(text) => unsafe { out_opt(Some(text), p, n) },
+            None => FH_E_INVALID_ARGUMENT,
+        }
+    })
+}
+
+// Written out, not generated by a macro: cbindgen does not expand macros,
+// and every export must have its prototype in fhcore.h.
+
+/// Number of warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (0 unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_warning_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.warnings.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One of the warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_warning_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_report(r) {
+        Ok(x) => unsafe { out_opt(x.warnings.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of fields whose text is the engine's own, not the reference's (`reason`) (0 unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_inexact_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.inexact.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One of the fields whose text is the engine's own, not the reference's (`reason`) (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_inexact_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_report(r) {
+        Ok(x) => unsafe { out_opt(x.inexact.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of pinned divergences the run touched (`ecma-whitespace`,
+/// `ecma-line-terminator`, `unicode`, `unicode-repr`), where the reference's
+/// result may differ: for FH_FHGM_REPORT, and for FH_FHGM_RAISED (touched
+/// before the raise; the reference may then report instead). 0 otherwise.
+/// A caller that must behave as the reference trusts a result only when
+/// this is 0, except that `unicode-repr` may be ignored by a caller whose
+/// Python's `unicodedata.unidata_version` is `fh_py_unicode_version`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_divergence_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_of(r).map_or(0, |x| x.divergences.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One of the pinned divergences (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_divergence_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_of(r) {
+        Ok(x) => unsafe { out_opt(x.divergences.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// The Unicode version of the engine's Python `repr` printability table
+/// (CPython 3.13's `unicodedata.unidata_version`, "15.1.0"; static,
+/// NUL-terminated). See `fh_fhgm_divergence_count` for `unicode-repr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_py_unicode_version(p: *mut *const u8, n: *mut usize) -> fh_rc {
+    static PY_UNICODE: OnceLock<Bytes> = OnceLock::new();
+    plain(|| {
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        unsafe {
+            PY_UNICODE
+                .get_or_init(|| Bytes::of(fair_bioheaders_tools::yaml::PY_UNICODE_VERSION))
+                .out(p, n)
+        };
+        FH_OK
+    })
+}
+
+/// The lane refusal's text (the reference's `FHGMLaneError`; borrowed);
+/// FH_E_RANGE unless FH_FHGM_LANE.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_message(
+    r: *const fh_fhgm,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_of(r) {
+        Ok(x) => unsafe { out_opt(x.message.as_ref(), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// What the reference raises (FH_HR_RAISED_TYPE, FH_HR_RAISED_MESSAGE) and
+/// whether the text is exactly the reference's (`exact`; may be NULL).
+/// FH_E_RANGE unless FH_FHGM_RAISED.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_raised(
+    r: *const fh_fhgm,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+    exact: *mut i32,
+) -> fh_rc {
+    plain(|| {
+        let x = match fhgm_of(r) {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(raised) = x.raised.as_ref() else {
+            return FH_E_RANGE;
+        };
+        let Some(text) = usize::try_from(field).ok().and_then(|i| raised.get(i)) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        unsafe {
+            if !exact.is_null() {
+                *exact = i32::from(x.raised_exact);
+            }
+            text.out(p, n);
+        }
+        FH_OK
+    })
+}
+
+/// The limit diagnostic's text fields; FH_E_RANGE unless FH_FHGM_LIMIT or
+/// absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_diag_text(
+    r: *const fh_fhgm,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_of(r) {
+        Ok(x) => diag_text_of(x.diagnostic.as_ref(), field, p, n),
+        Err(rc) => rc,
+    })
+}
+
+/// The limit diagnostic's integer fields (-1 absent); FH_E_RANGE unless
+/// FH_FHGM_LIMIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_diag_int(r: *const fh_fhgm, field: i32, v: *mut i64) -> fh_rc {
+    plain(|| match fhgm_of(r) {
+        Ok(x) => diag_int_of(x.diagnostic.as_ref(), field, v),
+        Err(rc) => rc,
+    })
+}
+
+/// Release an FHGM result (NULL is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_free(r: *mut fh_fhgm) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_FHGM {
             unsafe { (*r).tag = TAG_DEAD };
             drop(unsafe { Box::from_raw(r) });
         }
