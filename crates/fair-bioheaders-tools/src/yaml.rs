@@ -781,6 +781,10 @@ fn step(
                 // An outermost flow collection: YAML 1.2 accepts forms in it
                 // that PyYAML refuses or reads as other values.
                 match crate::yaml_flow::pyyaml_flow(scan.chars(), at) {
+                    Ok(read) if !read.checked => {
+                        // Too deep to follow: the depth limit decides.
+                        scan.flow_until = read.end;
+                    }
                     Ok(read) => {
                         // After an anchor, alias or tag this load refuses,
                         // nothing more is read.
@@ -1565,6 +1569,17 @@ mod tests {
         assert_eq!(err(&deep), Code::LimitYamlDepth);
         let ok_depth = format!("{}1{}", "[".repeat(63), "]".repeat(63));
         assert!(load(&ok_depth, LIMITS).is_ok());
+        // The PyYAML flow check stops following nesting past its own bound,
+        // so very deep input is the YAML parser's error (its own recursion
+        // limit) rather than a stack overflow.
+        let deepest = format!("a: {}{}", "[".repeat(100_000), "]".repeat(100_000));
+        assert!(load(&deepest, LIMITS).is_err());
+        let roomy = YamlLimits {
+            depth: 2_000,
+            ..LIMITS
+        };
+        let checked = format!("a: {}1{}", "[".repeat(250), "]".repeat(250));
+        assert!(load(&checked, roomy).is_ok());
         let small = YamlLimits { nodes: 3, ..LIMITS };
         assert_eq!(
             load("a: 1\nb: 2", small).unwrap_err().code,

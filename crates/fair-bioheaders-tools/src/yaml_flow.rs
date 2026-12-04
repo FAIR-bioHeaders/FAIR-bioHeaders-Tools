@@ -110,6 +110,8 @@ struct Scanner<'a> {
     allow_simple_key: bool,
     possible: HashMap<usize, SimpleKey>,
     tokens: Vec<Token>,
+    /// The scan stopped past [`MAX_FLOW_DEPTH`].
+    deep: bool,
 }
 
 /// PyYAML raises in the collection (at or before this char index), or
@@ -123,7 +125,16 @@ enum Halt {
     Refused(Refused),
     /// It reached the anchor, alias or tag the scan stopped at.
     Property,
+    /// It nested deeper than [`MAX_FLOW_DEPTH`].
+    Deep,
 }
+
+/// How deep this check follows nested flow collections. The parser recurses;
+/// past this depth the collection is left unchecked (`FlowRead::checked`).
+/// The YAML 1.2 scanner refuses more than 255 flow levels ("recursion limit
+/// exceeded") and the engine's depth limit is lower by default, as PyYAML's
+/// composer, which recurses too, fails with a `RecursionError`.
+const MAX_FLOW_DEPTH: usize = 256;
 
 impl From<Refused> for Halt {
     fn from(refused: Refused) -> Halt {
@@ -133,6 +144,9 @@ impl From<Refused> for Halt {
 
 /// PyYAML's reading of a flow collection.
 pub(crate) struct FlowRead {
+    /// Whether the collection was checked: false past [`MAX_FLOW_DEPTH`],
+    /// where `events` is empty and `stopped` false.
+    pub(crate) checked: bool,
     /// PyYAML's events, up to an anchor, alias or tag where `stopped`.
     pub(crate) events: Vec<FlowEvent>,
     /// The char index just past the collection's close (or the stop).
@@ -257,6 +271,10 @@ impl Scanner<'_> {
             '%' if self.column == 0 => return self.refuse(),
             '-' | '.' if self.column == 0 && self.document_separator() => return self.refuse(),
             '[' | '{' => {
+                if self.flow_level >= MAX_FLOW_DEPTH {
+                    self.deep = true;
+                    return Ok(false);
+                }
                 self.save_key();
                 self.flow_level += 1;
                 self.allow_simple_key = true;
@@ -520,6 +538,7 @@ struct Parser<'a> {
     /// Where the scan ended, past the error a parser refusal names.
     end: usize,
     events: Vec<FlowEvent>,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -547,16 +566,26 @@ impl Parser<'_> {
             Some(Token::SequenceStart) => {
                 self.events.push(FlowEvent::SequenceStart);
                 self.at += 1;
-                self.collection(Token::SequenceEnd)
+                self.nested(Token::SequenceEnd)
             }
             Some(Token::MappingStart) => {
                 self.events.push(FlowEvent::MappingStart);
                 self.at += 1;
-                self.collection(Token::MappingEnd)
+                self.nested(Token::MappingEnd)
             }
             Some(Token::Property) => Err(Halt::Property),
             _ => self.refuse(),
         }
+    }
+
+    fn nested(&mut self, end: Token) -> Result<(), Halt> {
+        if self.depth >= MAX_FLOW_DEPTH {
+            return Err(Halt::Deep);
+        }
+        self.depth += 1;
+        let result = self.collection(end);
+        self.depth -= 1;
+        result
     }
 
     /// `parse_flow_sequence_entry` (with its single-pair mappings) or
@@ -632,23 +661,36 @@ pub(crate) fn pyyaml_flow(chars: &[char], start: usize) -> Result<FlowRead, Refu
         allow_simple_key: true,
         possible: HashMap::new(),
         tokens: Vec::new(),
+        deep: false,
     };
     while scanner.fetch()? {}
+    let unchecked = FlowRead {
+        checked: false,
+        events: Vec::new(),
+        end: scanner.index,
+        stopped: false,
+    };
+    if scanner.deep {
+        return Ok(unchecked);
+    }
     let mut parser = Parser {
         tokens: &scanner.tokens,
         at: 0,
         end: scanner.index,
         events: Vec::new(),
+        depth: 0,
     };
     let stopped = match parser.node() {
         Ok(()) => false,
         Err(Halt::Property) => true,
         Err(Halt::Refused(refused)) => return Err(refused),
+        Err(Halt::Deep) => return Ok(unchecked),
     };
     if !stopped && parser.at != scanner.tokens.len() {
         return Err(Refused(scanner.index));
     }
     Ok(FlowRead {
+        checked: true,
         events: parser.events,
         end: scanner.index,
         stopped,
