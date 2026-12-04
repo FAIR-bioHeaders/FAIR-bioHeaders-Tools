@@ -68,7 +68,9 @@ class Trip:
         # Planemo's single-user master key is not a real user; histories and
         # jobs run as a disposable local user created through the admin key.
         name = f"roundtrip-{int(time.time())}"
-        user = admin.users.create_local_user(name, f"{name}@example.org", "roundtrip-" + name)
+        user = admin.users.create_local_user(
+            name, f"{name}@example.org", "roundtrip-" + name
+        )
         ukey = admin.users.create_user_apikey(user["id"])
         self.gi = GalaxyInstance(url, key=ukey)
         self.admin = admin  # job-level forensics (job_stderr/command) need admin
@@ -77,7 +79,9 @@ class Trip:
         self.history = self.gi.histories.create_history("FH* native round trip")["id"]
 
     def _flush(self):
-        (self.out / "roundtrip-receipt.json").write_text(json.dumps(self.receipt, indent=1) + "\n")
+        (self.out / "roundtrip-receipt.json").write_text(
+            json.dumps(self.receipt, indent=1) + "\n"
+        )
 
     def gate(self, name, ok, **evidence):
         self.receipt["gates"][name] = {"pass": bool(ok), **evidence}
@@ -107,10 +111,20 @@ class Trip:
             for pname, ilist in (details.get("inputs") or {}).items()
         }
         new = [d for d in self.contents() if d["id"] not in before]
-        ext_of = lambda d: d.get("file_ext") or d.get("extension")
-        step = {"label": label, "job_id": job_id, "state": state,
-                "consumed_inputs": inputs, "before_ids": sorted(before),
-                "created_datasets": [{"id": d["id"], "ext": ext_of(d), "name": d.get("name")} for d in new]}
+
+        def ext_of(d):
+            return d.get("file_ext") or d.get("extension")
+
+        step = {
+            "label": label,
+            "job_id": job_id,
+            "state": state,
+            "consumed_inputs": inputs,
+            "before_ids": sorted(before),
+            "created_datasets": [
+                {"id": d["id"], "ext": ext_of(d), "name": d.get("name")} for d in new
+            ],
+        }
         self.receipt["steps"].append(step)
         self._flush()
         if state != expect:
@@ -119,7 +133,8 @@ class Trip:
                 f"\n{label}: state={state} expected={expect}\n"
                 f"--- tool_stderr ---\n{(details.get('job_stderr') or details.get('stderr') or '')[-2500:]}\n"
                 f"--- command ---\n{(details.get('job_command_line') or '')[:1200]}\n"
-                f"--- stdout tail ---\n{(details.get('job_stdout') or '')[-800:]}\n")
+                f"--- stdout tail ---\n{(details.get('job_stdout') or '')[-800:]}\n"
+            )
             self._flush()
             raise SystemExit(f"{label}: job state {state}, expected {expect}")
         return r, step
@@ -127,14 +142,18 @@ class Trip:
     def upload(self, path: Path, label):
         # file_type=auto proves the SNIFFER assigns pearson_fasta (gate G1);
         # to_posix_lines=False preserves exact bytes.
-        r = self.gi.tools.upload_file(str(path), self.history, file_type="auto", to_posix_lines=False)
+        r = self.gi.tools.upload_file(
+            str(path), self.history, file_type="auto", to_posix_lines=False
+        )
         did = r["outputs"][0]["id"]
         for _ in range(300):
             d = self.gi.datasets.show_dataset(did)
             if d["state"] in ("ok", "error"):
                 break
             time.sleep(2)
-        self.receipt["steps"].append({"label": f"upload {label}", "dataset": {"id": did, "ext": d["file_ext"]}})
+        self.receipt["steps"].append(
+            {"label": f"upload {label}", "dataset": {"id": did, "ext": d["file_ext"]}}
+        )
         self._flush()
         return did, d["file_ext"]
 
@@ -143,7 +162,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
     ap.add_argument("--key", required=True)
-    ap.add_argument("--learner", type=Path, help="optional learner-scale plain FASTA (reuse of the deposited R6 fixture)")
+    ap.add_argument(
+        "--learner",
+        type=Path,
+        help="optional learner-scale plain FASTA (reuse of the deposited R6 fixture)",
+    )
     ap.add_argument("--outdir", type=Path, default=Path.cwd() / "roundtrip-out")
     a = ap.parse_args()
     a.outdir.mkdir(parents=True, exist_ok=True)
@@ -151,12 +174,19 @@ def main():
 
     ident = t.gi.config.get_version()
     t.receipt["identity"]["galaxy_version"] = ident
-    for tool_id in ("fair_bioheaders_metadata", "fair_bioheaders_combine",
-                    "fair_bioheaders_verify", "fair_bioheaders_strip"):
+    for tool_id in (
+        "fair_bioheaders_metadata",
+        "fair_bioheaders_combine",
+        "fair_bioheaders_verify",
+        "fair_bioheaders_strip",
+    ):
         try:
             tool = t.gi.tools.show_tool(tool_id)
-            t.receipt["tools"][tool_id] = {"version": tool.get("version"), "name": tool.get("name"),
-                                           "id": tool.get("id")}
+            t.receipt["tools"][tool_id] = {
+                "version": tool.get("version"),
+                "name": tool.get("name"),
+                "id": tool.get("id"),
+            }
         except Exception as e:  # noqa: BLE001 - honest ledger gap
             t.receipt["tools"][tool_id] = {"error": str(e)[:160]}
     t._flush()
@@ -167,9 +197,13 @@ def main():
 
     # G1 — native sniff of the headed fixture (upload does not force the extension).
     headed_id, headed_ext = t.upload(GOLDEN_HEADED, "golden headed")
-    t.gate("G1_sniff_pearson_fasta", headed_ext == "pearson_fasta",
-           extension=headed_ext, dataset=headed_id,
-           note="auto-detected on the native #24967 datatype; bytes preserved (checked in G4)")
+    t.gate(
+        "G1_sniff_pearson_fasta",
+        headed_ext == "pearson_fasta",
+        extension=headed_ext,
+        dataset=headed_id,
+        note="auto-detected on the native #24967 datatype; bytes preserved (checked in G4)",
+    )
     plain_id, plain_ext = t.upload(PLAIN, "plain genome")
     t.receipt["identity"]["plain_extension"] = plain_ext
 
@@ -177,47 +211,86 @@ def main():
     # checksum combine computes. Its honest gate is the exact schema message,
     # and the real correctness gate is G3b: combine accepts it and the
     # resulting header verifies with "Checksum verified."
-    meta_r, _ = t.run("metadata generate", "fair_bioheaders_metadata", {
-        "genome": "Round-trip synthetic genome", "taxon_name": "Homo sapiens", "taxon_id": 9606,
-        "assembly_version": "0.0.1", "metadata_authors": [{"name": "Adam Wright"}],
-        "assembly_authors": [{"name": "David Molik"}], "date_created": "2026-01-02",
-        "masking": "not-masked", "output_format": "yaml",
-    })
+    meta_r, _ = t.run(
+        "metadata generate",
+        "fair_bioheaders_metadata",
+        {
+            "genome": "Round-trip synthetic genome",
+            "taxon_name": "Homo sapiens",
+            "taxon_id": 9606,
+            "assembly_version": "0.0.1",
+            "metadata_authors": [{"name": "Adam Wright"}],
+            "assembly_authors": [{"name": "David Molik"}],
+            "date_created": "2026-01-02",
+            "masking": "not-masked",
+            "output_format": "yaml",
+        },
+    )
     meta_id = meta_r["outputs"][0]["id"]
-    vmeta, _ = t.run("verify generated metadata (pre-combine)", "fair_bioheaders_verify",
-                     {"input": {"src": "hda", "id": meta_id}, "on_failure": "report"})
+    vmeta, _ = t.run(
+        "verify generated metadata (pre-combine)",
+        "fair_bioheaders_verify",
+        {"input": {"src": "hda", "id": meta_id}, "on_failure": "report"},
+    )
     meta_report = t.gi.datasets.download_dataset(vmeta["outputs"][0]["id"]).decode()
-    t.gate("G2_generated_yaml_incomplete_until_combine",
-           "Result: FAILED" in meta_report and "'checksum' is a required property" in meta_report,
-           report_head=meta_report[:220],
-           note="expected intermediate state: the metadata tool drafts fields; combine computes the checksum")
-    gen_comb, _ = t.run("combine generated metadata", "fair_bioheaders_combine", {
-        "metadata": {"src": "hda", "id": meta_id}, "input": {"src": "hda", "id": plain_id},
-        "compressed": False})
+    t.gate(
+        "G2_generated_yaml_incomplete_until_combine",
+        "Result: FAILED" in meta_report
+        and "'checksum' is a required property" in meta_report,
+        report_head=meta_report[:220],
+        note="expected intermediate state: the metadata tool drafts fields; combine computes the checksum",
+    )
+    gen_comb, _ = t.run(
+        "combine generated metadata",
+        "fair_bioheaders_combine",
+        {
+            "metadata": {"src": "hda", "id": meta_id},
+            "input": {"src": "hda", "id": plain_id},
+            "compressed": False,
+        },
+    )
     gen_id = gen_comb["outputs"][0]["id"]
-    gver, _ = t.run("verify combined (generated metadata)", "fair_bioheaders_verify",
-                    {"input": {"src": "hda", "id": gen_id}, "on_failure": "fail"})
+    gver, _ = t.run(
+        "verify combined (generated metadata)",
+        "fair_bioheaders_verify",
+        {"input": {"src": "hda", "id": gen_id}, "on_failure": "fail"},
+    )
     gen_report = t.gi.datasets.download_dataset(gver["outputs"][0]["id"]).decode()
-    t.gate("G3b_generated_metadata_combines_and_verifies",
-           "Result: PASSED" in gen_report and "Checksum verified." in gen_report,
-           report_head=gen_report[:220])
+    t.gate(
+        "G3b_generated_metadata_combines_and_verifies",
+        "Result: PASSED" in gen_report and "Checksum verified." in gen_report,
+        report_head=gen_report[:220],
+    )
 
     # G3 — combine through Galaxy reproduces the golden headed bytes exactly.
     fixture_yaml_id, _ = t.upload(FIXTURE_YAML, "fixture yaml")
-    comb_r, comb_step = t.run("combine fixture", "fair_bioheaders_combine", {
-        "metadata": {"src": "hda", "id": fixture_yaml_id},
-        "input": {"src": "hda", "id": plain_id}, "compressed": False,
-    })
+    comb_r, comb_step = t.run(
+        "combine fixture",
+        "fair_bioheaders_combine",
+        {
+            "metadata": {"src": "hda", "id": fixture_yaml_id},
+            "input": {"src": "hda", "id": plain_id},
+            "compressed": False,
+        },
+    )
     comb_id = comb_r["outputs"][0]["id"]
     comb_bytes = t.gi.datasets.download_dataset(comb_id)
     comb_ext = t.gi.datasets.show_dataset(comb_id)["file_ext"]
-    t.gate("G3_combine_golden_bytes", sha(comb_bytes) == golden_sha,
-           combined_sha256=sha(comb_bytes), golden_sha256=golden_sha, combined_extension=comb_ext)
+    t.gate(
+        "G3_combine_golden_bytes",
+        sha(comb_bytes) == golden_sha,
+        combined_sha256=sha(comb_bytes),
+        golden_sha256=golden_sha,
+        combined_extension=comb_ext,
+    )
 
     # G4 — the hazard fix: verify on a pearson_fasta dataset consumes the
     # ORIGINAL dataset and bytes; no hidden converter copy is produced.
-    ver_r, ver_step = t.run("verify native pearson_fasta", "fair_bioheaders_verify",
-                            {"input": {"src": "hda", "id": headed_id}, "on_failure": "fail"})
+    ver_r, ver_step = t.run(
+        "verify native pearson_fasta",
+        "fair_bioheaders_verify",
+        {"input": {"src": "hda", "id": headed_id}, "on_failure": "fail"},
+    )
     report_id = ver_r["outputs"][0]["id"]
     # dataset registration in history contents can lag the job completion by a
     # poll; settle before diffing (gate stays strict afterwards).
@@ -232,72 +305,125 @@ def main():
     created = [d for d in now if d["id"] not in set(ver_step["before_ids"])]
     m = re.search(r"^Checked with: (.+)$", report, re.M)
     t.receipt["identity"]["toolkit_report_line"] = m and m.group(1)
-    t.gate("G4_no_silent_conversion",
-           consumed == [headed_id]
-           and sha(arrived) == golden_sha      # the stored headed bytes are intact
-           and "Result: PASSED" in report and "Checksum verified." in report,
-           consumed_input_datasets=consumed, original_dataset=headed_id,
-           arrived_bytes_sha256=sha(arrived), headed_sha256=golden_sha,
-           datasets_created_note=("an implicit pearson->fasta conversion would consume a NEW "
-                                  "dataset id and show its digested bytes; the job consumed the "
-                                  "original upload id and the original headed digest"),
-           datasets_present=[d["id"] for d in created],
-           report_head=report[:300])
+    t.gate(
+        "G4_no_silent_conversion",
+        consumed == [headed_id]
+        and sha(arrived) == golden_sha  # the stored headed bytes are intact
+        and "Result: PASSED" in report
+        and "Checksum verified." in report,
+        consumed_input_datasets=consumed,
+        original_dataset=headed_id,
+        arrived_bytes_sha256=sha(arrived),
+        headed_sha256=golden_sha,
+        datasets_created_note=(
+            "an implicit pearson->fasta conversion would consume a NEW "
+            "dataset id and show its digested bytes; the job consumed the "
+            "original upload id and the original headed digest"
+        ),
+        datasets_present=[d["id"] for d in created],
+        report_head=report[:300],
+    )
 
     # G5 — a completed report job may still report FAILED (tampered bytes),
     # and the same input with on_failure=fail errors the job.
     tam_id, tam_ext = t.upload(TAMPERED, "tampered headed")
-    bad_r, bad_step = t.run("verify tampered, report mode", "fair_bioheaders_verify",
-                            {"input": {"src": "hda", "id": tam_id}, "on_failure": "report"}, expect="ok")
+    bad_r, bad_step = t.run(
+        "verify tampered, report mode",
+        "fair_bioheaders_verify",
+        {"input": {"src": "hda", "id": tam_id}, "on_failure": "report"},
+        expect="ok",
+    )
     bad_report = t.gi.datasets.download_dataset(bad_r["outputs"][0]["id"]).decode()
-    t.run("verify tampered, fail mode", "fair_bioheaders_verify",
-          {"input": {"src": "hda", "id": tam_id}, "on_failure": "fail"}, expect="error")
-    t.gate("G5_tamper_report_vs_job",
-           tam_ext == "pearson_fasta" and bad_step["state"] == "ok"
-           and "Result: FAILED" in bad_report and "Checksum verification failed" in bad_report
-           and sha(t.gi.datasets.download_dataset(tam_id)) == tampered_sha,
-           tamper_dataset_extension=tam_ext, job_state=bad_step["state"],
-           tamper_report_head=bad_report[:300], tampered_sha256=tampered_sha)
+    t.run(
+        "verify tampered, fail mode",
+        "fair_bioheaders_verify",
+        {"input": {"src": "hda", "id": tam_id}, "on_failure": "fail"},
+        expect="error",
+    )
+    t.gate(
+        "G5_tamper_report_vs_job",
+        tam_ext == "pearson_fasta"
+        and bad_step["state"] == "ok"
+        and "Result: FAILED" in bad_report
+        and "Checksum verification failed" in bad_report
+        and sha(t.gi.datasets.download_dataset(tam_id)) == tampered_sha,
+        tamper_dataset_extension=tam_ext,
+        job_state=bad_step["state"],
+        tamper_report_head=bad_report[:300],
+        tampered_sha256=tampered_sha,
+    )
 
     # G6 — the circle closes: strip of the NATIVE pearson_fasta dataset
     # recovers the exact original plain bytes.
-    strip_r, strip_step = t.run("strip native pearson_fasta", "fair_bioheaders_strip",
-                                {"input": {"src": "hda", "id": headed_id}, "metadata_format": "none"},
-                                expect="ok")
+    strip_r, strip_step = t.run(
+        "strip native pearson_fasta",
+        "fair_bioheaders_strip",
+        {"input": {"src": "hda", "id": headed_id}, "metadata_format": "none"},
+        expect="ok",
+    )
     stripped_id = strip_r["outputs"][0]["id"]
     recovered = t.gi.datasets.download_dataset(stripped_id)
     rec_ext = t.gi.datasets.show_dataset(stripped_id)["file_ext"]
-    gates = {"G6_strip_recovers_original": sha(recovered) == plain_sha,
-             "G6_output_extension_fasta": rec_ext == "fasta"}
+    gates = {
+        "G6_strip_recovers_original": sha(recovered) == plain_sha,
+        "G6_output_extension_fasta": rec_ext == "fasta",
+    }
     for g, ok in gates.items():
-        t.gate(g, ok, recovered_sha256=sha(recovered), plain_sha256=plain_sha, output_extension=rec_ext)
+        t.gate(
+            g,
+            ok,
+            recovered_sha256=sha(recovered),
+            plain_sha256=plain_sha,
+            output_extension=rec_ext,
+        )
 
     # Optional learner-scale leg (reuse of the deposited SGD R6 fixture).
     if a.learner:
         lbytes = a.learner.read_bytes()
         lsha = sha(lbytes)
         lid, lext = t.upload(a.learner, "learner R6 plain")
-        t.gate("G8_learner_sniff_plain", lext == "fasta", extension=lext, learner_sha256=lsha)
-        lc_r, _ = t.run("combine learner", "fair_bioheaders_combine",
-                        {"metadata": {"src": "hda", "id": meta_id}, "input": {"src": "hda", "id": lid},
-                         "compressed": False})
+        t.gate(
+            "G8_learner_sniff_plain",
+            lext == "fasta",
+            extension=lext,
+            learner_sha256=lsha,
+        )
+        lc_r, _ = t.run(
+            "combine learner",
+            "fair_bioheaders_combine",
+            {
+                "metadata": {"src": "hda", "id": meta_id},
+                "input": {"src": "hda", "id": lid},
+                "compressed": False,
+            },
+        )
         lc_id = lc_r["outputs"][0]["id"]
-        lv, _ = t.run("verify learner headed", "fair_bioheaders_verify",
-                      {"input": {"src": "hda", "id": lc_id}, "on_failure": "fail"})
+        lv, _ = t.run(
+            "verify learner headed",
+            "fair_bioheaders_verify",
+            {"input": {"src": "hda", "id": lc_id}, "on_failure": "fail"},
+        )
         lv_rep = t.gi.datasets.download_dataset(lv["outputs"][0]["id"]).decode()
-        ls_r, _ = t.run("strip learner", "fair_bioheaders_strip",
-                        {"input": {"src": "hda", "id": lc_id}, "metadata_format": "none"})
+        ls_r, _ = t.run(
+            "strip learner",
+            "fair_bioheaders_strip",
+            {"input": {"src": "hda", "id": lc_id}, "metadata_format": "none"},
+        )
         ls_bytes = t.gi.datasets.download_dataset(ls_r["outputs"][0]["id"])
-        t.gate("G9_learner_round_trip",
-               "Result: PASSED" in lv_rep and sha(ls_bytes) == lsha,
-               learner_bytes=lbytes and len(lbytes), learner_sha256=lsha,
-               recovered_sha256=sha(ls_bytes))
+        t.gate(
+            "G9_learner_round_trip",
+            "Result: PASSED" in lv_rep and sha(ls_bytes) == lsha,
+            learner_bytes=lbytes and len(lbytes),
+            learner_sha256=lsha,
+            recovered_sha256=sha(ls_bytes),
+        )
 
     # G7 — the shipped workflow definition imports on this server.
     wf_path = HERE / "author-roundtrip.gxwf.yml"
     if wf_path.exists():
         try:
             import yaml
+
             wf_obj = yaml.safe_load(wf_path.read_text())
             # import_workflow_dict takes the workflow description itself as the
             # POST body (class/name at the TOP level); wrapping under
