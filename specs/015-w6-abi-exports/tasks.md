@@ -38,6 +38,11 @@
   5. An integer over Python's limit on `verify`, `verify-links` or `validate`: Tools-Python #30 falls back to the Python path. The engine's general reader keeps exact integers of any length, as `test_api.py` requires.
   6. Docs: an inexact reference view can differ in status.
   7. Tools-Python #30 detects features (`fhgm_bundle`, `ParentRow.reference`) as well as pinning the commit.
+- [x] T008d Second independent review of #280 (Claude Fable 5.2, 4 findings), all fixed:
+  1. The duplicate-key check uses a hash set of Python dict-key forms, built once per key with the cheap `Number::to_f64`. It was quadratic. A timing-bounded unit test covers 5,000 float keys and 20,000 string keys.
+  2. An empty block key after `- `, `? ` or `: ` is PyYAML's ParserError. Block cases are in all three manifests, and a block-context differential against PyYAML (about 34,000 mutations) shows 0 mismatches.
+  3. Docs: a header-report `inexact` check can differ in verdict.
+  4. A flow collection the check did not follow is refused inexactly.
 
 ## Phase 3: PR 2, Tools-Python (US4)
 

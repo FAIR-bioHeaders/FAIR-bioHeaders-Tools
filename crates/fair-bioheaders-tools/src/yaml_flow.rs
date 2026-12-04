@@ -130,9 +130,9 @@ enum Halt {
 }
 
 /// How deep this check follows nested flow collections. The parser recurses;
-/// past this depth the collection is left unchecked (`FlowRead::checked`).
-/// The YAML 1.2 scanner refuses more than 255 flow levels ("recursion limit
-/// exceeded") and the engine's depth limit is lower by default, as PyYAML's
+/// past this depth the collection is left unchecked (`FlowRead::checked`),
+/// which the reader refuses (inexactly). The YAML 1.2 scanner refuses more
+/// than 255 flow levels anyway ("recursion limit exceeded"), and PyYAML's
 /// composer, which recurses too, fails with a `RecursionError`.
 const MAX_FLOW_DEPTH: usize = 256;
 

@@ -3632,9 +3632,12 @@ pub unsafe extern "C" fn fh_header_report_header_type(
 }
 
 /// One check (FH_HR_PLACEMENT..FH_HR_GENOME_LINK): its `ok` (FH_HR_OK_*),
-/// its message (borrowed) and whether the message is the engine's text
-/// rather than the reference's (`inexact`, 1 or 0). FH_E_RANGE unless
-/// FH_HEADER_REPORT_OK.
+/// its message (borrowed) and whether the engine cannot give the check as
+/// the reference does (`inexact`, 1 or 0): a message that is the engine's
+/// text, or an FH_HR_SCHEMA verdict judged on a header number Python reads
+/// as another value (`python-number`), where `ok` itself can differ. A
+/// caller that must behave as the reference falls back for any inexact
+/// check. FH_E_RANGE unless FH_HEADER_REPORT_OK.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_header_report_check(
     r: *const fh_header_report,

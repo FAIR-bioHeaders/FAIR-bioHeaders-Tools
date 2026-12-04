@@ -194,17 +194,24 @@ impl Number {
         self.to_bigint().and_then(|v| v.to_i64())
     }
 
-    /// The nearest binary64 and whether it is exactly the value.
-    pub fn as_f64(&self) -> (f64, bool) {
-        let text = self.scientific();
-        let mut value: f64 = text.parse().unwrap_or(f64::NAN);
-        if self.kind == NumberKind::Decimal
-            && self.mantissa.is_zero()
-            && self.lexeme.starts_with('-')
+    /// The nearest binary64, as Python's `float` reads the literal: a decimal
+    /// `-0.0` keeps its sign. Cheap (one parse); [`Number::as_f64`] also
+    /// says whether it is exact, which costs far more.
+    pub fn to_f64(&self) -> f64 {
+        let value: f64 = self.scientific().parse().unwrap_or(f64::NAN);
+        if value == 0.0
+            && self.kind == NumberKind::Decimal
+            && self.lexeme.trim_start().starts_with('-')
         {
-            // `-0.0` keeps its sign, as Python's `float` does.
-            value = -0.0;
+            return -0.0;
         }
+        value
+    }
+
+    /// The nearest binary64 ([`Number::to_f64`]) and whether it is exactly
+    /// the value.
+    pub fn as_f64(&self) -> (f64, bool) {
+        let value = self.to_f64();
         if !value.is_finite() {
             return (value, false);
         }

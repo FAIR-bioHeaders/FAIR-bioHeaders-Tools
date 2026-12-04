@@ -88,8 +88,11 @@ HDR-004..010, as an `fh_header_report`. Its status is one of these:
   `FH_HR_GENOME_LINK`), the HDR-009 genome match with its detail, and the
   directive warnings. Each check has `ok` (`FH_HR_OK_TRUE`, `FH_HR_OK_FALSE`
   or `FH_HR_OK_NONE` for "not checked"), the reference's message, and an
-  `inexact` flag for a message that is the engine's text, as a PyYAML syntax
-  error's is.
+  `inexact` flag for a check the engine cannot give as the reference does:
+  a message that is the engine's text, as a PyYAML syntax error's is, or a
+  `FH_HR_SCHEMA` verdict judged on a header number Python reads as another
+  value (`python-number`), where `ok` itself can differ. A caller that must
+  behave as the reference falls back for any inexact check.
 - `FH_HEADER_REPORT_RAISED`. The reference raises for an unreadable genome;
   the result gives the Python exception type and text.
 

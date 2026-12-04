@@ -191,13 +191,13 @@ fn check(
 }
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1050;
+const EXPECTED_ENTRIES: usize = 1062;
 /// PyYAML errors whose message is the engine reader's text, by the
 /// reference's exact PyYAML class (the manifest's `yaml_class`).
 const EXPECTED_INEXACT_YAML: &[(&str, usize)] = &[
     ("engine-refuses", 2),
     ("yaml.constructor.ConstructorError", 4),
-    ("yaml.parser.ParserError", 10),
+    ("yaml.parser.ParserError", 20),
     ("yaml.scanner.ScannerError", 63),
 ];
 /// Genomes PyYAML reads as other values than YAML 1.2 (`[?x]`), which the
@@ -344,7 +344,7 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
         assert!(check(&engine, &manifest, &removed).is_err());
         yaml += 1;
     }
-    assert_eq!(yaml, 77, "PyYAML entries");
+    assert_eq!(yaml, 87, "PyYAML entries");
 }
 
 /// Whether an engine value (as exact JSON) is the reference's Python value

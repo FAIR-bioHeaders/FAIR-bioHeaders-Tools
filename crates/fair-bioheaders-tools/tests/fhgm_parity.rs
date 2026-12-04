@@ -26,13 +26,13 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1909;
+const EXPECTED_ENTRIES: usize = 1921;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
 /// Entries equal to the reference in every field.
-const EXPECTED_EXACT: usize = 1713;
+const EXPECTED_EXACT: usize = 1715;
 /// PyYAML messages that are the engine reader's own text (a B1 refusal of
 /// the carrier, or a predecessor's raised PyYAML error), by mutation (each
 /// under both selections).
@@ -52,6 +52,11 @@ const EXPECTED_INEXACT_YAML: &[&str] = &[
     "mutation/yaml-flow-question",
     "mutation/yaml-flow-empty-key",
     "mutation/yaml-flow-empty-key-sequence",
+    "mutation/yaml-block-empty-key-entry",
+    "mutation/yaml-block-empty-key-entry-bare",
+    "mutation/yaml-block-empty-key-nested-entry",
+    "mutation/yaml-block-empty-key-explicit-value",
+    "mutation/yaml-block-empty-key-indentless",
     "mutation/yaml-flow-multiline-key",
     "mutation/yaml-flow-error-before-tag",
     "mutation/yaml-duplicate-float-keys",

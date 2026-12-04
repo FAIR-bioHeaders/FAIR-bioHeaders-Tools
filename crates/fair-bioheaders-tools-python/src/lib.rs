@@ -158,7 +158,7 @@ fn value_to_py<'py>(
             NumberKind::Decimal => {
                 // The correctly rounded nearest double of the exact value,
                 // which is what PyYAML and json produce from the same text.
-                let (f, _) = n.as_f64();
+                let f = n.to_f64();
                 f.into_pyobject(py)?.into_any()
             }
         },

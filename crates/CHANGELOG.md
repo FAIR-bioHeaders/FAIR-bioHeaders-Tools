@@ -103,8 +103,24 @@ are released together from `core-vX.Y.Z` tags; see
     - An inexact reference view (`exact` false) can differ in status, not just in
       text. The docs now say so, and say that a caller falls back for any
       inexact view.
-    - The D-08, FHGM and header-report manifests gain these cases (1,050, 1,909
-      and 2,420 entries).
+    - The D-08, FHGM and header-report manifests gain these cases (1,062, 1,921
+      and 2,428 entries, with the second review's block cases).
+  - **Second review of #280.**
+    - **Duplicate keys in linear time.** Each mapping keeps its keys in a hash
+      set, in a form whose equality is Python's dict-key equality (an integral
+      float as its integer, other floats by bits, one NaN). This replaces a
+      quadratic scan that converted both keys on every comparison (200 float
+      keys took 16 s). `Number::to_f64` is the cheap conversion. The exact
+      check in `as_f64` now runs only where its flag is used.
+    - **Empty block keys after an indicator.** In `- : a`, `- - : a` and
+      `? a` / `: : b`, a `:` follows a block indicator and has no key. PyYAML
+      refuses these with "expected <block end>, but found ':'", and so does
+      the engine now. It no longer reads them as a non-string key.
+    - **Unchecked flow collections are refused.** A flow collection nested
+      deeper than the PyYAML check follows (256 levels) is refused inexactly
+      rather than read unchecked.
+    - **Docs.** A header-report `inexact` check can differ in verdict
+      (`schema` on a python-number), not only in its message.
 
 - **W6 exports: C ABI 0.5 and PyO3 for SeqCol, genomeReference D-08 and FHGM
   (Tools#214; specs/015-w6-abi-exports).** The change is additive: every 0.4 symbol, constant and behaviour is unchanged.

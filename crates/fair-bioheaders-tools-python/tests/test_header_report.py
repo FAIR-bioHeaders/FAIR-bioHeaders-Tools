@@ -47,8 +47,8 @@ READER_DIVERGENCES = {
 # schema verdict itself may differ and the report marks ``schema`` inexact.
 SCHEMA_VERDICT_TARGETS = {"mutation/number-complete-single-excess"}
 EXPECTED = {
-    "entries": 2420,
-    "inexact": 39,
+    "entries": 2428,
+    "inexact": 44,
     "limits": 1,
     "divergences": 12,
     # The reference raises TypeError, the engine reports and says so

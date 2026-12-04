@@ -554,8 +554,12 @@ class HeaderReportResult:
     dict, field for field), ``"raised"`` (the reference raises: ``raised`` is
     ``{"type", "message", "exact"}``, ``type`` ``"YAMLError"`` for any PyYAML
     class) or ``"limit"`` (an engine limit; ``diagnostic``). ``inexact``
-    names the checks whose message is the engine's text, not the
-    reference's (a PyYAML syntax error, a deflate-data failure)."""
+    names the checks the engine cannot give as the reference does: a
+    message that is the engine's text (a PyYAML syntax error, a
+    deflate-data failure), or a ``schema`` verdict judged on a header
+    number Python reads as another value (``python-number``), where ``ok``
+    itself can differ. A caller that must behave as the reference falls
+    back for any inexact check."""
 
     status: str
     report: Optional[Dict[str, Any]]

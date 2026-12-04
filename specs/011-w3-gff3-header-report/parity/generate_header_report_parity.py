@@ -704,6 +704,21 @@ def mutations():
         ("yaml-flow-empty-key-sequence", [b"#~x-review: [1, : 2.5]\n"]),
         ("yaml-flow-multiline-key", [b"#~x-review: [1, {a\n", b"#~: b}]\n"]),
         ("yaml-flow-error-before-tag", [b"#~x-review: [15, {a: :!x b}]\n"]),
+        ("yaml-block-empty-key-entry", [b"#~x-review:\n", b"#~- : a\n"]),
+        ("yaml-block-empty-key-entry-bare", [b"#~x-review:\n", b"#~- :\n"]),
+        ("yaml-block-empty-key-nested-entry", [b"#~x-review:\n", b"#~- - : a\n"]),
+        (
+            "yaml-block-empty-key-explicit-value",
+            [b"#~x-review:\n", b"#~  ? a\n", b"#~  : : b\n"],
+        ),
+        (
+            "yaml-block-empty-key-indentless",
+            [b"#~x-review: \n", b"#~  k:\n", b"#~  - : a\n"],
+        ),
+        (
+            "yaml-block-explicit-key-paired",
+            [b"#~x-review:\n", b"#~  ? a\n", b"#~  : b\n"],
+        ),
         ("yaml-nested-key-then-root-key", [b"#~x-review: {1: 2}\n", b"#~1: w\n"]),
         (
             "yaml-duplicate-float-keys",

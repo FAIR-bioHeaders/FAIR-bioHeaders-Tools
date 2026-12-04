@@ -178,6 +178,13 @@ def refused(match):
         ("flow-empty-key.fhr.fa", "x-junk: {: b}"),
         ("flow-empty-key-sequence.fhr.fa", "x-junk: [1, : 2.5]"),
         ("flow-multiline-key.fhr.fa", "x-junk: [1, {a\n: b}]"),
+        # Second review: a `:` after a block indicator has no key.
+        ("block-empty-key-entry.fhr.fa", "x-junk:\n- : a"),
+        ("block-empty-key-entry-bare.fhr.fa", "x-junk:\n- :"),
+        ("block-empty-key-nested-entry.fhr.fa", "x-junk:\n- - : a"),
+        ("block-empty-key-explicit-value.fhr.fa", "x-junk:\n  ? a\n  : : b"),
+        ("block-empty-key-indentless.fhr.fa", "x-junk: \n  k:\n  - : a"),
+        ("block-explicit-key-paired.fhr.fa", "x-junk:\n  ? a\n  : b"),
         ("nested-key-then-root-key.fhr.fa", "x-junk: {1: 2}\n1: w"),
         ("duplicate-float-keys.fhr.fa", "x-junk: {0.99999999999999999999: 1, 1: 2}"),
         ("duplicate-nan-keys.fhr.fa", "x-junk: {.nan: 1, .nan: 2}"),
