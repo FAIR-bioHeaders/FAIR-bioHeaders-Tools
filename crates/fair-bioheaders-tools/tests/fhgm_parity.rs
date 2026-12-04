@@ -9,17 +9,15 @@
 //! `specs/014-w6-fhgm-k-rules/parity/generate_fhgm_parity.py`. Every input
 //! is embedded (gzip, base64), so this lane needs no checkout.
 //!
-//! This slice ports the B1 boundary, K1 and K2. An entry the reference ends
-//! there (or where it raises) must match exactly: every layer, the rule, the
-//! reason text, the base, the record count and the rule evidence. An entry
-//! the reference carries past K2 must report the same header, checksum,
-//! base, record count and K1/K2 evidence, and a `not-run` model under K3
-//! with `UNPORTED_REASON`; those entries are counted and pinned until K3–K6
-//! are ported. PyYAML messages that are the engine reader's own and the
-//! named divergences are pinned too.
+//! Every rule is ported (B1, K1–K6 and predecessor history). Every entry
+//! must match exactly: every layer, the rule, the reason text, the base, the
+//! record count, the rule evidence, the pointers, the history count and the
+//! per-snapshot evidence (and the report text where recorded), or raise what
+//! the reference raises. PyYAML messages that are the engine reader's own
+//! and the named divergences are pinned.
 
 use data_encoding::BASE64;
-use fair_bioheaders_tools::fhgm::{UNPORTED_REASON, gate_value_enabled};
+use fair_bioheaders_tools::fhgm::gate_value_enabled;
 use fair_bioheaders_tools::{Engine, FhgmContract, FhgmError, FhgmOptions, FhgmReport};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -28,22 +26,42 @@ use std::io::Read;
 use std::path::Path;
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 1657;
+const EXPECTED_ENTRIES: usize = 1921;
 /// The reference commit the manifest was generated from.
 const REFERENCE_COMMIT: &str = "3380f95a3c5cb8b71d2f704c6833b7cd1fe333fb";
 /// The FHGM suite revision (the reference's `drafts.FHGM.suite.revision`).
 const SUITE_COMMIT: &str = "d9d131a02b042023f4784d842a874232fc891069";
-/// Entries the reference carries past K2 (or into a supplied predecessor),
-/// which report `not-run` under K3 here until K3–K6 are ported.
-const EXPECTED_UNPORTED: usize = 729;
-/// B1 refusals whose PyYAML message is the engine reader's own text, by
-/// mutation (each under both selections).
+/// Entries equal to the reference in every field.
+const EXPECTED_EXACT: usize = 1715;
+/// PyYAML messages that are the engine reader's own text (a B1 refusal of
+/// the carrier, or a predecessor's raised PyYAML error), by mutation (each
+/// under both selections).
 const EXPECTED_INEXACT_YAML: &[&str] = &[
     "mutation/frame-anchor",
     "mutation/frame-bad-yaml",
     "mutation/frame-duplicate-key",
     "mutation/frame-tab-yaml",
     "mutation/frame-two-checksum-lines",
+    "mutation/k6-history-bad-yaml",
+    "mutation/k6-history-second-bad",
+    // Review of #280: flow forms PyYAML refuses, and duplicate keys equal
+    // as Python dict keys.
+    "mutation/yaml-flow-long-key",
+    "mutation/yaml-flow-literal",
+    "mutation/yaml-flow-folded-value",
+    "mutation/yaml-flow-question",
+    "mutation/yaml-flow-empty-key",
+    "mutation/yaml-flow-empty-key-sequence",
+    "mutation/yaml-block-empty-key-entry",
+    "mutation/yaml-block-empty-key-entry-bare",
+    "mutation/yaml-block-empty-key-nested-entry",
+    "mutation/yaml-block-empty-key-explicit-value",
+    "mutation/yaml-block-empty-key-indentless",
+    "mutation/yaml-flow-multiline-key",
+    "mutation/yaml-flow-error-before-tag",
+    "mutation/yaml-duplicate-float-keys",
+    "mutation/yaml-duplicate-nan-keys",
+    "mutation/yaml-duplicate-rounded-keys",
 ];
 
 /// How a pinned entry differs from the reference.
@@ -62,7 +80,9 @@ enum Divergence {
     /// `genomeReference`, checked at B1, and the record's, at K2), where it
     /// changes the verdict: U+0085 and U+001C–U+001F are white space to
     /// Python and not to ECMA-262, so the reference rejects and the engine
-    /// passes that rule; U+FEFF is the reverse.
+    /// passes that rule; U+FEFF is the reverse. With K6 ported, an accession
+    /// both header and record carry is a model `pass` here where the
+    /// reference rejects at B1; the check pins that exactly.
     EcmaWhitespaceAccession,
     /// A non-string key below the top level: PyYAML reads it, and the
     /// reference judges the value (an `x-` value passes; inside a record it is
@@ -74,14 +94,231 @@ enum Divergence {
     /// (comment 7358197481: YAML 1.2 behaviour, quoted forms allowed, never
     /// stripped). Quoted forms match the reference.
     ByteOrderMarkValue,
-    /// The reference raises while reading a supplied predecessor (K6, slice C
-    /// part 3); the engine does not read predecessors yet and reports the
-    /// carrier's ported layers with K3–K6 unported.
-    PredecessorRaises,
+    /// A flow collection PyYAML reads as other values than YAML 1.2 does
+    /// (`[?x]` is `[{x: null}]` to PyYAML, `["?x"]` to YAML 1.2): the
+    /// engine's reader refuses it under B1 rather than read it differently.
+    FlowValue,
+    /// A lone surrogate escape (`"t\\ud800"`) in a record's `featureId`:
+    /// PyYAML decodes it and the reference rejects under K4 ("not encodable
+    /// as UTF-8"); the engine's W0 reader refuses the escape while reading
+    /// the header, under B1 (the W0 reader item on #214, 7367918776).
+    LoneSurrogate,
+    /// K3 follows current Unicode data (`unicode-normalization`, Unicode
+    /// 18.0; Adam's decision on #275), while the reference's `unicodedata`
+    /// is its interpreter's (15.1.0 for this manifest). For a code point
+    /// whose decomposition or canonical combining class is newer than that,
+    /// the two spellings are one model ID here (a K3 reject) and two in the
+    /// reference (a model `pass`). The pin names both spellings, and the
+    /// engine must give exactly that K3 rejection with K1–K2 passed.
+    NewerUnicode(&'static str, &'static str),
+    /// Decision 9 through a predecessor whose header and record carry an
+    /// accession with U+0085, U+001C or U+001F: the reference rejects that
+    /// snapshot at B1 (model `not-run` under B1); the engine accepts it, so
+    /// the pointer is judged. Linked to the carrier by an FHR annotates
+    /// checksum (`pass`), the pointer resolves and the model passes; beside a
+    /// carrier with a normal accession, K6 finds no matching assembly link.
+    EcmaWhitespacePredecessor { pass: bool },
+    /// Decision 9 the other way through a predecessor: a U+FEFF accession,
+    /// which the reference accepts (a model `pass`, or a K6 rejection
+    /// beside a normal carrier) and the engine rejects at B1, leaving the
+    /// model `not-run` under B1 with no history.
+    ByteOrderMarkAccessionPredecessor,
+    /// A W0 reader item in a predecessor (#214 7367918776 and 7358197481):
+    /// PyYAML reads it and the reference passes; the engine's reader raises
+    /// a YAML error, with this text, while reading the predecessor.
+    PredecessorReader(&'static str),
+    /// [`Divergence::NewerUnicode`] in a predecessor: its two models are one
+    /// ID under current Unicode data, so the engine leaves the model
+    /// `not-run` under K3 (the snapshot's evidence) where the reference
+    /// passes.
+    NewerUnicodePredecessor(&'static str, &'static str),
+    /// Decision 9 for `.` (review of #279): ECMA-262's `.` excludes U+000D,
+    /// U+2028 and U+2029, while Python's excludes only U+000A. The FHGFF3
+    /// `identifier` pattern `^[A-Za-z0-9._-]+:.+$` over `ncbi:a<char>b`
+    /// rejects here and passes in the reference. In the carrier, that is a B1
+    /// rejection of the header and the model. In a predecessor, the model is
+    /// `not-run` under B1, where the reference resolves the pointer and
+    /// passes.
+    EcmaLineTerminator { predecessor: bool },
+    /// A raise after a divergence was touched (review of #279): a U+0085
+    /// accession in the carrier or an earlier predecessor, then an unreadable
+    /// predecessor. The reference stops at B1 over the accession and reports;
+    /// the engine accepts the accession and raises reading the predecessor.
+    /// The raise carries the `ecma-whitespace` mark.
+    MarkedRaise,
+    /// A number the reference reads as Python `int` and `float` (review of
+    /// Tools-Python #30): a decimal whose binary64 value is another number
+    /// (`0.99999999999999999999` is `1.0`, an integer; `1.0e-400` is `0.0`;
+    /// `1.0e+400` is `inf`), a `.inf` or `.nan` (printed `None` here, `inf`
+    /// or `nan` there), or a decimal integer over Python's 4,300-digit limit
+    /// (the reference cannot read the header). The engine keeps the exact
+    /// value; the run carries the `python-number` mark.
+    PythonNumber,
 }
 
 /// Entries where the engine differs, by id.
 const DIVERGENCES: &[(&str, Divergence)] = &[
+    (
+        "mutation/k6-prior-accession-nel-annotates@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-nel-normal-carrier@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-nel-annotates@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-nel-normal-carrier@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-fs-annotates@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-fs-normal-carrier@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-fs-annotates@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-fs-normal-carrier@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-us-annotates@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-us-normal-carrier@0.1",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-us-annotates@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: true },
+    ),
+    (
+        "mutation/k6-prior-accession-us-normal-carrier@draft",
+        Divergence::EcmaWhitespacePredecessor { pass: false },
+    ),
+    (
+        "mutation/k6-prior-accession-bom-annotates@0.1",
+        Divergence::ByteOrderMarkAccessionPredecessor,
+    ),
+    (
+        "mutation/k6-prior-accession-bom-normal-carrier@0.1",
+        Divergence::ByteOrderMarkAccessionPredecessor,
+    ),
+    (
+        "mutation/k6-prior-reader-nested-key@0.1",
+        Divergence::PredecessorReader("Metadata object keys must be strings"),
+    ),
+    (
+        "mutation/k6-prior-reader-lone-surrogate@0.1",
+        Divergence::PredecessorReader(
+            "while parsing a quoted scalar, found invalid Unicode character escape code",
+        ),
+    ),
+    (
+        "mutation/k6-prior-reader-bom-value@0.1",
+        Divergence::PredecessorReader("a byte order mark must not appear inside a document"),
+    ),
+    (
+        "mutation/k6-prior-unicode-1ad0@0.1",
+        Divergence::NewerUnicodePredecessor("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k6-prior-unicode-105c9@0.1",
+        Divergence::NewerUnicodePredecessor("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k6-prior-accession-bom-annotates@draft",
+        Divergence::ByteOrderMarkAccessionPredecessor,
+    ),
+    (
+        "mutation/k6-prior-accession-bom-normal-carrier@draft",
+        Divergence::ByteOrderMarkAccessionPredecessor,
+    ),
+    (
+        "mutation/k6-prior-reader-nested-key@draft",
+        Divergence::PredecessorReader("Metadata object keys must be strings"),
+    ),
+    (
+        "mutation/k6-prior-reader-lone-surrogate@draft",
+        Divergence::PredecessorReader(
+            "while parsing a quoted scalar, found invalid Unicode character escape code",
+        ),
+    ),
+    (
+        "mutation/k6-prior-reader-bom-value@draft",
+        Divergence::PredecessorReader("a byte order mark must not appear inside a document"),
+    ),
+    (
+        "mutation/k6-prior-unicode-1ad0@draft",
+        Divergence::NewerUnicodePredecessor("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k6-prior-unicode-105c9@draft",
+        Divergence::NewerUnicodePredecessor("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-105c9@0.1",
+        Divergence::NewerUnicode("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-105c9@draft",
+        Divergence::NewerUnicode("\u{105c9}", "\u{105d2}\u{307}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-11383@0.1",
+        Divergence::NewerUnicode("\u{11383}", "\u{11382}\u{113c9}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-11383@draft",
+        Divergence::NewerUnicode("\u{11383}", "\u{11382}\u{113c9}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-16d68@0.1",
+        Divergence::NewerUnicode("\u{16d68}", "\u{16d67}\u{16d67}"),
+    ),
+    (
+        "mutation/k3-unicode-after-15-1-16d68@draft",
+        Divergence::NewerUnicode("\u{16d68}", "\u{16d67}\u{16d67}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder@0.1",
+        Divergence::NewerUnicode("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder@draft",
+        Divergence::NewerUnicode("a\u{1ad0}\u{323}", "\u{1ea1}\u{1ad0}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-0897@0.1",
+        Divergence::NewerUnicode("a\u{897}\u{323}", "\u{1ea1}\u{897}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-0897@draft",
+        Divergence::NewerUnicode("a\u{897}\u{323}", "\u{1ea1}\u{897}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-10ecb@0.1",
+        Divergence::NewerUnicode("a\u{10ecb}\u{323}", "\u{1ea1}\u{10ecb}"),
+    ),
+    (
+        "mutation/k3-ccc-reorder-10ecb@draft",
+        Divergence::NewerUnicode("a\u{10ecb}\u{323}", "\u{1ea1}\u{10ecb}"),
+    ),
+    ("mutation/k4-lone-surrogate@0.1", Divergence::LoneSurrogate),
+    (
+        "mutation/k4-lone-surrogate@draft",
+        Divergence::LoneSurrogate,
+    ),
     (
         "mutation/b1-accession-nel-header@0.1",
         Divergence::EcmaWhitespaceAccession,
@@ -236,13 +473,31 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
     ),
     ("mutation/frame-int-key@0.1", Divergence::NonStringKey),
     ("mutation/frame-int-key@draft", Divergence::NonStringKey),
+    // Review of #280: a nested non-string key before a top-level one is
+    // still the top-level divergence (the reference checks the root first).
     (
-        "mutation/k6-history-not-a-carrier@0.1",
-        Divergence::PredecessorRaises,
+        "mutation/yaml-nested-key-then-root-key@0.1",
+        Divergence::NonStringKey,
     ),
     (
-        "mutation/k6-history-not-a-carrier@draft",
-        Divergence::PredecessorRaises,
+        "mutation/yaml-nested-key-then-root-key@draft",
+        Divergence::NonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@0.1",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-distinct-int-float-keys@draft",
+        Divergence::NestedNonStringKey,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@0.1",
+        Divergence::FlowValue,
+    ),
+    (
+        "mutation/yaml-flow-question-adjacent@draft",
+        Divergence::FlowValue,
     ),
     ("mutation/k2-featureId-bom@0.1", Divergence::EcmaWhitespace),
     (
@@ -287,6 +542,214 @@ const DIVERGENCES: &[(&str, Divergence)] = &[
         "mutation/k2-reuseConditions-fs@draft",
         Divergence::EcmaWhitespace,
     ),
+    (
+        "mutation/identifier-dot-cr@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-cr@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ls@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ls@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ps@0.1",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/identifier-dot-ps@draft",
+        Divergence::EcmaLineTerminator { predecessor: false },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-cr@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-cr@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ls@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ls@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ps@0.1",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-identifier-dot-ps@draft",
+        Divergence::EcmaLineTerminator { predecessor: true },
+    ),
+    (
+        "mutation/k6-prior-nel-then-unreadable@0.1",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/k6-prior-nel-then-unreadable@draft",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/carrier-nel-then-unreadable@0.1",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/carrier-nel-then-unreadable@draft",
+        Divergence::MarkedRaise,
+    ),
+    (
+        "mutation/number-int-decimal-4301@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301-total@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-decimal-4301-total@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301-total@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-int-negative-decimal-4301-total@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision-up@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-excess-precision-up@draft",
+        Divergence::PythonNumber,
+    ),
+    ("mutation/number-single-inf@0.1", Divergence::PythonNumber),
+    ("mutation/number-single-inf@draft", Divergence::PythonNumber),
+    ("mutation/number-single-nan@0.1", Divergence::PythonNumber),
+    ("mutation/number-single-nan@draft", Divergence::PythonNumber),
+    (
+        "mutation/number-single-negative-inf@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-inf@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-negative-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow-max@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-overflow-max@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-subnormal-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-subnormal-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-underflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-single-underflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision-up@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-excess-precision-up@draft",
+        Divergence::PythonNumber,
+    ),
+    ("mutation/number-total-inf@0.1", Divergence::PythonNumber),
+    ("mutation/number-total-inf@draft", Divergence::PythonNumber),
+    ("mutation/number-total-nan@0.1", Divergence::PythonNumber),
+    ("mutation/number-total-nan@draft", Divergence::PythonNumber),
+    (
+        "mutation/number-total-negative-inf@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-negative-inf@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow@draft",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow-max@0.1",
+        Divergence::PythonNumber,
+    ),
+    (
+        "mutation/number-total-overflow-max@draft",
+        Divergence::PythonNumber,
+    ),
 ];
 
 fn manifest() -> Json {
@@ -297,6 +760,24 @@ fn manifest() -> Json {
         .expect("committed FHGM parity manifest"),
     )
     .unwrap()
+}
+
+/// The top-level keys where two reports differ, for failure messages.
+fn diff_keys(got: &Json, want: &Json) -> String {
+    let mut keys: Vec<&String> = want.as_object().unwrap().keys().collect();
+    keys.extend(got.as_object().unwrap().keys());
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|k| got.get(k.as_str()) != want.get(k.as_str()))
+        .map(|k| {
+            format!(
+                "\n  {k}: engine {:?} wanted {:?}",
+                got.get(k.as_str()),
+                want.get(k.as_str())
+            )
+        })
+        .collect()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -400,23 +881,8 @@ fn layers_of(report: &FhgmReport) -> Json {
 enum Outcome {
     /// Equal to the reference.
     Exact,
-    /// Equal on every ported layer; K3–K6 not yet ported.
-    Unported,
     /// Equal but for a PyYAML message that is the engine reader's own.
     InexactYaml,
-}
-
-fn reference_terminal(layers: &Json) -> bool {
-    let rule = layers["rule"].as_str();
-    let snapshots = layers["snapshots"]
-        .as_array()
-        .is_some_and(|s| !s.is_empty());
-    !snapshots
-        && match layers["model"].as_str() {
-            Some("reject") => matches!(rule, Some("B1" | "K1" | "K2")),
-            Some("not-run") => rule.is_none(),
-            _ => false,
-        }
 }
 
 fn run(engine: &Engine, manifest: &Json, entry: &Json) -> Result<FhgmReport, FhgmError> {
@@ -448,9 +914,77 @@ fn check_divergence(
     kind: Divergence,
 ) -> Result<(), String> {
     let id = entry["id"].as_str().unwrap();
+    if let Divergence::PredecessorReader(message) = kind {
+        // The engine raises where the reference reports a pass.
+        let raised = run(engine, manifest, entry);
+        return if entry["layers"]["model"] == "pass"
+            && matches!(&raised, Err(FhgmError::Raised { python_type, message: m, message_exact: false, .. })
+                if python_type == "YAMLError" && m == message)
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "{id}: not the pinned predecessor reader divergence: {raised:?}"
+            ))
+        };
+    }
+    if kind == Divergence::PythonNumber {
+        let result = run(engine, manifest, entry);
+        let marks: &[&str] = match &result {
+            Ok(report) => &report.divergences,
+            Err(FhgmError::Raised { divergences, .. }) => divergences,
+            Err(_) => &[],
+        };
+        return if marks.contains(&"python-number") {
+            Ok(())
+        } else {
+            Err(format!(
+                "{id}: not the pinned number divergence: {result:?}"
+            ))
+        };
+    }
+    if kind == Divergence::MarkedRaise {
+        let raised = run(engine, manifest, entry);
+        let expected = expand(manifest, entry);
+        return if entry.get("raises").is_none()
+            && expected["rule"] == "B1"
+            && matches!(&raised, Err(FhgmError::Raised { divergences, message_exact: false, .. })
+                if divergences.contains(&"ecma-whitespace"))
+        {
+            Ok(())
+        } else {
+            Err(format!("{id}: not the pinned marked raise: {raised:?}"))
+        };
+    }
     let report = run(engine, manifest, entry).map_err(|e| format!("{id}: engine error {e:?}"))?;
     let got = layers_of(&report);
     match kind {
+        Divergence::EcmaLineTerminator { predecessor } => {
+            let expected = expand(manifest, entry);
+            let by_dot = got["reason"].as_str().is_some_and(|r| {
+                r.contains("$.identifier[0]: ")
+                    && r.contains("does not match '^[A-Za-z0-9._-]+:.+$'")
+            });
+            let (model, header) = if predecessor {
+                ("not-run", "pass")
+            } else {
+                ("reject", "reject")
+            };
+            if expected["model"] == "pass"
+                && got["model"] == model
+                && got["header"] == header
+                && got["rule"] == "B1"
+                && by_dot
+                && report.divergences.contains(&"ecma-line-terminator")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned line-terminator divergence: {got}"
+                ))
+            }
+        }
+        Divergence::MarkedRaise | Divergence::PythonNumber => unreachable!("handled above"),
         Divergence::EcmaWhitespace => {
             let expected = expand(manifest, entry);
             let mut same = got.clone();
@@ -495,7 +1029,62 @@ fn check_divergence(
                         && r.contains("does not match '^\\\\S+$'")
                 })
             };
-            if by_accession(&expected["reason"]) != by_accession(&got["reason"]) {
+            // Where ECMA-262 reads the accession as non-space, the engine's
+            // verdict is fixed too: a K5 contradiction when only one side
+            // carries it, and a model pass (every rule passed, no history)
+            // when header and record agree on it.
+            let all_pass = (1..=6).all(|n| got["rules"][format!("K{n}")]["status"] == "pass");
+            let engine_ok = if by_accession(&got["reason"]) {
+                // U+FEFF: the engine's whole outcome is a pattern reject,
+                // at B1 when the header carries it, else at K2.
+                let at_b1 = !id.contains("-record@");
+                let reason = if at_b1 {
+                    format!(
+                        "the carrier does not satisfy the released FHGFF3 base it cites (v0.6.0): \
+                         $.genomeReference.accession: {} does not match '^\\\\S+$'",
+                        fair_bioheaders_tools::yaml::py_repr("GCF\u{feff}1")
+                    )
+                } else {
+                    format!(
+                        "model record 0 is invalid under draft contract v0.1: \
+                         $.reference.genomeReference.accession: {} does not match '^\\\\S+$'",
+                        fair_bioheaders_tools::yaml::py_repr("GCF\u{feff}1")
+                    )
+                };
+                let mut want = expected.clone();
+                want["model"] = "reject".into();
+                want["rule"] = if at_b1 { "B1" } else { "K2" }.into();
+                want["reason"] = reason.clone().into();
+                want["header"] = if at_b1 { "reject" } else { "pass" }.into();
+                for n in 1..=6 {
+                    want["rules"][format!("K{n}")] =
+                        json!({"status": "not-run", "reason": "prerequisite not met"});
+                }
+                if !at_b1 {
+                    want["rules"]["K1"] =
+                        json!({"status": "pass", "reason": "transport evaluated"});
+                    want["rules"]["K2"] = json!({"status": "reject", "reason": reason});
+                }
+                want["pointers"] = json!([]);
+                want["history"] = 0.into();
+                id.contains("-bom-") && !by_accession(&expected["reason"]) && got == want
+            } else if id.contains("-both@") {
+                by_accession(&expected["reason"])
+                    && got["model"] == "pass"
+                    && got["header"] == "pass"
+                    && got["checksum"] == "verify"
+                    && all_pass
+                    && got["pointers"] == json!([])
+                    && got["history"] == 0
+            } else {
+                by_accession(&expected["reason"])
+                    && got["model"] == "reject"
+                    && got["rule"] == "K5"
+                    && got["reason"].as_str().is_some_and(|r| {
+                        r.ends_with("carries a reference that contradicts the file genome link")
+                    })
+            };
+            if engine_ok {
                 Ok(())
             } else {
                 Err(format!("{id}: not the pinned accession divergence: {got}"))
@@ -513,6 +1102,19 @@ fn check_divergence(
                 Err(format!("{id}: not the pinned nested-key divergence: {got}"))
             }
         }
+        Divergence::FlowValue => {
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if entry.get("raises").is_none()
+                && got["rule"] == "B1"
+                && reason.starts_with(
+                    "the FHGFF3 header cannot be read: PyYAML reads this flow collection",
+                )
+            {
+                Ok(())
+            } else {
+                Err(format!("{id}: not the pinned flow-value divergence: {got}"))
+            }
+        }
         Divergence::ByteOrderMarkValue => {
             let reason = got["reason"].as_str().unwrap_or_default();
             if entry["layers"]["model"] == "pass"
@@ -527,16 +1129,176 @@ fn check_divergence(
                 ))
             }
         }
-        Divergence::PredecessorRaises => {
-            if entry.get("raises").is_some()
+        Divergence::NewerUnicode(first, second) => {
+            let expected = expand(manifest, entry);
+            let spelling = std::cmp::min(first, second);
+            let reason = format!(
+                "Ambiguous model ID {}: 2 records share it in one snapshot (2 spellings equal under NFC normalisation)",
+                fair_bioheaders_tools::yaml::py_repr(spelling)
+            );
+            let mut want = expected.clone();
+            want["model"] = "reject".into();
+            want["rule"] = "K3".into();
+            want["reason"] = reason.clone().into();
+            want["rules"]["K3"] = json!({"status": "reject", "reason": reason});
+            for n in 4..=6 {
+                want["rules"][format!("K{n}")] =
+                    json!({"status": "not-run", "reason": "prerequisite not met"});
+            }
+            want["pointers"] = json!([]);
+            want["history"] = 0.into();
+            want["snapshots"] = json!([]);
+            if expected["model"] == "pass" && got == want {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned Unicode divergence:{}",
+                    diff_keys(&got, &want)
+                ))
+            }
+        }
+        Divergence::EcmaWhitespacePredecessor { pass } => {
+            let expected = expand(manifest, entry);
+            let reference_ok = expected["model"] == "not-run"
+                && expected["rule"] == "B1"
+                && expected["reason"].as_str().is_some_and(|r| {
+                    r.contains("$.genomeReference.accession: ")
+                        && r.contains("does not match '^\\\\S+$'")
+                });
+            let mut want = expected.clone();
+            let carrier_pass = (1..=5).all(|n| got["rules"][format!("K{n}")]["status"] == "pass");
+            let snapshot_pass = got["snapshots"].as_array().is_some_and(|s| {
+                s.len() == 1 && (1..=5).all(|n| s[0]["rules"][format!("K{n}")]["status"] == "pass")
+            });
+            want["history"] = 1.into();
+            want["snapshots"] = got["snapshots"].clone();
+            if pass {
+                want["model"] = "pass".into();
+                want["rule"] = Json::Null;
+                want["reason"] = Json::Null;
+                want["rules"]["K6"] =
+                    json!({"status": "pass", "reason": "selected-file revision claims evaluated"});
+                let pointer = &got["pointers"][0];
+                want["pointers"] = got["pointers"].clone();
+                let resolved = got["pointers"].as_array().is_some_and(|p| p.len() == 1)
+                    && pointer["modelId"] == "model-a"
+                    && pointer["verdict"] == "resolvable"
+                    && pointer["detail"]
+                        .as_str()
+                        .is_some_and(|d| d.ends_with("... version '1'"));
+                if reference_ok && carrier_pass && snapshot_pass && resolved && got == want {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{id}: not the pinned predecessor pass:{}",
+                        diff_keys(&got, &want)
+                    ))
+                }
+            } else {
+                let detail = "no matching assembly link with the predecessor snapshot";
+                let reason = format!("Model 'model-a' predecessor is unresolvable: {detail}");
+                want["model"] = "reject".into();
+                want["rule"] = "K6".into();
+                want["reason"] = reason.clone().into();
+                want["rules"]["K6"] = json!({"status": "reject", "reason": reason});
+                want["pointers"] =
+                    json!([{"modelId": "model-a", "verdict": "unresolvable", "detail": detail}]);
+                if reference_ok && carrier_pass && snapshot_pass && got == want {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{id}: not the pinned predecessor K6 reject:{}",
+                        diff_keys(&got, &want)
+                    ))
+                }
+            }
+        }
+        Divergence::ByteOrderMarkAccessionPredecessor => {
+            let expected = expand(manifest, entry);
+            let reference_ok = expected["model"] == "pass"
+                || (expected["model"] == "reject" && expected["rule"] == "K6");
+            let reason = got["reason"].as_str().unwrap_or_default();
+            let snapshot_not_run = got["snapshots"].as_array().is_some_and(|s| {
+                s.len() == 1
+                    && (1..=6).all(|n| {
+                        s[0]["rules"][format!("K{n}")]
+                            == json!({"status": "not-run", "reason": "prerequisite not met"})
+                    })
+            });
+            let carrier_pass = (1..=5)
+                .all(|n| got["rules"][format!("K{n}")] == expected["rules"][format!("K{n}")]);
+            if reference_ok
                 && got["model"] == "not-run"
-                && got["reason"] == UNPORTED_REASON
-                && got["checksum"] == "verify"
+                && got["rule"] == "B1"
+                && reason
+                    .starts_with("the carrier does not satisfy the released FHGFF3 base it cites (")
+                && reason.ends_with(&format!(
+                    "$.genomeReference.accession: {} does not match '^\\\\S+$'",
+                    fair_bioheaders_tools::yaml::py_repr(if id.contains("annotates") {
+                        "SYN\u{feff}X.1"
+                    } else {
+                        "GCF\u{feff}1"
+                    })
+                ))
+                && carrier_pass
+                && snapshot_not_run
+                && got["history"] == 0
+                && got["pointers"] == json!([])
+                && ["header", "checksum", "base", "base_sha256", "records"]
+                    .iter()
+                    .all(|k| got[*k] == expected[*k])
             {
                 Ok(())
             } else {
                 Err(format!(
-                    "{id}: not the pinned predecessor divergence: {got}"
+                    "{id}: not the pinned U+FEFF predecessor divergence: {got}"
+                ))
+            }
+        }
+        Divergence::PredecessorReader(_) => unreachable!("handled above"),
+        Divergence::NewerUnicodePredecessor(first, second) => {
+            let expected = expand(manifest, entry);
+            let reason = format!(
+                "Ambiguous model ID {}: 2 records share it in one snapshot (2 spellings equal under NFC normalisation)",
+                fair_bioheaders_tools::yaml::py_repr(std::cmp::min(first, second))
+            );
+            let snapshot = &got["snapshots"][0]["rules"];
+            let snapshot_ok = got["snapshots"].as_array().is_some_and(|s| s.len() == 1)
+                && snapshot["K1"]["status"] == "pass"
+                && snapshot["K2"]["status"] == "pass"
+                && snapshot["K3"] == json!({"status": "reject", "reason": reason});
+            let carrier_pass = (1..=5)
+                .all(|n| got["rules"][format!("K{n}")] == expected["rules"][format!("K{n}")]);
+            if expected["model"] == "pass"
+                && got["model"] == "not-run"
+                && got["rule"] == "K3"
+                && got["reason"] == reason
+                && snapshot_ok
+                && carrier_pass
+                && got["history"] == 0
+                && got["pointers"] == json!([])
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned predecessor Unicode divergence: {got}"
+                ))
+            }
+        }
+        Divergence::LoneSurrogate => {
+            let expected = expand(manifest, entry);
+            let reason = got["reason"].as_str().unwrap_or_default();
+            if expected["rule"] == "K4"
+                && expected["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("is not encodable as UTF-8"))
+                && got["rule"] == "B1"
+                && reason.starts_with("the FHGFF3 header cannot be read: ")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{id}: not the pinned lone-surrogate divergence: {got}"
                 ))
             }
         }
@@ -554,15 +1316,25 @@ fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, Stri
                     python_type,
                     message,
                     message_exact,
+                    ..
                 } => (python_type.as_str(), message.as_str(), *message_exact),
                 other => return differs(format!("engine error {other:?}")),
             };
-            if python_type != raises["type"] || (exact && message != raises["message"]) {
+            // A PyYAML error: the generator records its full class, which
+            // must name the same exception, or `YAMLError` for any of them.
+            let yaml_class = raises["yaml_class"].as_str();
+            let type_ok = python_type == raises["type"]
+                || (python_type == "YAMLError"
+                    && yaml_class.is_some_and(|c| c.starts_with("yaml.")));
+            if !type_ok || (exact && message != raises["message"]) {
                 return differs(format!(
                     "raises {python_type}: {message}\n  reference {raises}"
                 ));
             }
             if !exact {
+                if yaml_class.is_some() {
+                    return Ok(Outcome::InexactYaml);
+                }
                 return differs(format!("inexact {python_type}: {message}"));
             }
             Ok(Outcome::Exact)
@@ -587,7 +1359,8 @@ fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, Stri
             if report.label != selection["label"] {
                 return differs(format!("label {}", report.label));
             }
-            if reference_terminal(&expected) {
+            {
+                // Every rule is ported: the whole report is compared.
                 if report.inexact.contains(&"reason") {
                     let prefix = "the FHGFF3 header cannot be read: ";
                     let mut same = got.clone();
@@ -626,55 +1399,8 @@ fn check(engine: &Engine, manifest: &Json, entry: &Json) -> Result<Outcome, Stri
                         ));
                     }
                 }
-                return Ok(Outcome::Exact);
+                Ok(Outcome::Exact)
             }
-            // The reference continued past K2 (or into a predecessor).
-            for key in [
-                "header",
-                "checksum",
-                "base",
-                "base_sha256",
-                "records",
-                "contract",
-                "disclosure",
-                "feature",
-                "feature_reason",
-            ] {
-                if got[key] != expected[key] {
-                    return differs(format!(
-                        "{key}: engine {} reference {}",
-                        got[key], expected[key]
-                    ));
-                }
-            }
-            for rule in ["K1", "K2"] {
-                if got["rules"][rule] != expected["rules"][rule] {
-                    return differs(format!(
-                        "{rule}: engine {} reference {}",
-                        got["rules"][rule], expected["rules"][rule]
-                    ));
-                }
-            }
-            let unported = json!({
-                "model": "not-run", "rule": "K3", "reason": UNPORTED_REASON,
-                "history": 0, "pointers": [], "snapshots": [],
-            });
-            for (key, value) in unported.as_object().unwrap() {
-                if &got[key] != value {
-                    return differs(format!(
-                        "{key}: engine {} (expected the unported state)",
-                        got[key]
-                    ));
-                }
-            }
-            for n in 3..=6 {
-                if got["rules"][format!("K{n}")]
-                    != json!({"status": "not-run", "reason": "prerequisite not met"})
-                {
-                    return differs(format!("K{n} evidence {}", got["rules"][format!("K{n}")]));
-                }
-            }
-            Ok(Outcome::Unported)
         }
         (got, _) => differs(format!(
             "engine {got:?}\n  reference {}",
@@ -730,9 +1456,14 @@ fn fhgm_matches_the_reference() {
     );
     assert_eq!(entries.len(), EXPECTED_ENTRIES, "update EXPECTED_ENTRIES");
     assert_eq!(
-        counts.get("Unported").copied().unwrap_or(0),
-        EXPECTED_UNPORTED,
+        counts.get("Exact").copied().unwrap_or(0),
+        EXPECTED_EXACT,
         "{counts:?}"
+    );
+    assert_eq!(
+        EXPECTED_EXACT + 2 * EXPECTED_INEXACT_YAML.len() + DIVERGENCES.len(),
+        EXPECTED_ENTRIES,
+        "every entry is accounted for"
     );
     assert_eq!(
         counts.get("InexactYaml").copied().unwrap_or(0),
@@ -791,19 +1522,23 @@ fn fhgm_guard_fails_on_tampered_expectations() {
         ("draft", relabelled("draft")),
     ];
     let mut checked = 0;
-    let mut unported = 0;
     for original in entries
         .iter()
         .filter(|e| !divergences.contains_key(e["id"].as_str().unwrap()))
     {
         let outcome = check(&engine, &manifest, original).unwrap();
         if let Some(raises) = original.get("raises") {
-            let mut tampered = original.clone();
-            tampered["raises"]["message"] =
-                format!("{}.", raises["message"].as_str().unwrap()).into();
-            assert!(check(&engine, &manifest, &tampered).is_err());
+            if outcome == Outcome::Exact {
+                let mut tampered = original.clone();
+                tampered["raises"]["message"] =
+                    format!("{}.", raises["message"].as_str().unwrap()).into();
+                assert!(check(&engine, &manifest, &tampered).is_err());
+            }
             let mut tampered = original.clone();
             tampered["raises"]["type"] = "KeyError".into();
+            if tampered["raises"].get("yaml_class").is_some() {
+                tampered["raises"]["yaml_class"] = "builtins.KeyError".into();
+            }
             assert!(check(&engine, &manifest, &tampered).is_err());
             checked += 1;
             continue;
@@ -819,8 +1554,8 @@ fn fhgm_guard_fails_on_tampered_expectations() {
             assert!(check(&engine, &manifest, &tampered).is_err(), "{key}");
         }
         // Rule evidence, label and warnings are compared for every entry,
-        // including those whose K3-K6 are not yet ported.
-        for rule in ["K1", "K2"] {
+        // whatever the outcome.
+        for rule in ["K1", "K2", "K3", "K4", "K5", "K6"] {
             let mut tampered = original.clone();
             tampered["layers"]["rules"][rule] = json!({"status": "reject", "reason": "tampered"});
             assert!(check(&engine, &manifest, &tampered).is_err(), "{rule}");
@@ -837,23 +1572,220 @@ fn fhgm_guard_fails_on_tampered_expectations() {
                 .insert("warnings".into(), json!([{"message": "tampered"}])),
         };
         assert!(check(&engine, &manifest, &tampered).is_err(), "warnings");
-        if outcome == Outcome::Unported {
-            unported += 1;
-        }
         if outcome == Outcome::Exact {
             let mut tampered = original.clone();
             let reason = original["layers"]["reason"].as_str().unwrap_or_default();
             tampered["layers"]["reason"] = format!("{reason}.").into();
             assert!(check(&engine, &manifest, &tampered).is_err());
             let mut tampered = original.clone();
-            tampered["layers"]["model"] = "pass".into();
+            let flipped = if original["layers"]["model"] == "pass" {
+                "reject"
+            } else {
+                "pass"
+            };
+            tampered["layers"]["model"] = flipped.into();
             assert!(check(&engine, &manifest, &tampered).is_err());
+            for (key, value) in [
+                ("history", json!(99)),
+                (
+                    "pointers",
+                    json!([{"modelId": "x", "verdict": "resolvable", "detail": "x"}]),
+                ),
+                ("snapshots", json!([{"subject": "tampered", "rules": {}}])),
+            ] {
+                let mut tampered = original.clone();
+                tampered["layers"][key] = value;
+                assert!(check(&engine, &manifest, &tampered).is_err(), "{key}");
+            }
         }
         checked += 1;
     }
     assert!(checked >= 1000, "mutation sample too small: {checked}");
+}
+
+/// K3's canonical reordering by combining class agrees with the reference
+/// for marks both Unicode versions know (U+0323/U+0301 in either order are
+/// one model ID; `a`+U+0323+U+1AD0 and `a`+U+1AD0 stay apart), and every
+/// pair whose verdict depends on newer Unicode data is a pinned divergence.
+#[test]
+fn k3_combining_class_reordering() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let mut matched = 0;
+    let mut pinned = 0;
+    for entry in manifest["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        if !id.starts_with("mutation/k3-ccc-reorder")
+            && !id.starts_with("mutation/k3-unicode-after-15-1-")
+        {
+            continue;
+        }
+        match DIVERGENCES.iter().find(|(d, _)| *d == id) {
+            Some((_, kind)) => {
+                check_divergence(&engine, &manifest, entry, *kind).unwrap();
+                pinned += 1;
+            }
+            None => {
+                let report = run(&engine, &manifest, entry).unwrap();
+                let reference = expand(&manifest, entry);
+                assert_eq!(
+                    layers_of(&report)["rules"]["K3"],
+                    reference["rules"]["K3"],
+                    "{id}"
+                );
+                assert!(check(&engine, &manifest, entry).is_ok(), "{id}");
+                matched += 1;
+            }
+        }
+    }
     assert_eq!(
-        unported, EXPECTED_UNPORTED,
-        "every unported entry is tampered"
+        (matched, pinned),
+        (4, 12),
+        "reordering pairs under both selections"
     );
+}
+
+/// Every engine model `pass` the reference does not also give, by name:
+/// decision 9 (ECMA-262 `\\s`) accepting an accession with U+0085, U+001C
+/// or U+001F, carried by header and record of the carrier or of a predecessor
+/// linked by an FHR annotates checksum; and an integer field holding a decimal
+/// whose binary64 rounding overflows (the reference's `inf` is not an
+/// integer; the exact value is), marked `python-number`.
+const ALLOWED_EXTRA_PASSES: &[&str] = &[
+    "mutation/b1-accession-nel-both@0.1",
+    "mutation/b1-accession-nel-both@draft",
+    "mutation/b1-accession-fs-both@0.1",
+    "mutation/b1-accession-fs-both@draft",
+    "mutation/b1-accession-us-both@0.1",
+    "mutation/b1-accession-us-both@draft",
+    "mutation/k6-prior-accession-nel-annotates@0.1",
+    "mutation/k6-prior-accession-nel-annotates@draft",
+    "mutation/k6-prior-accession-fs-annotates@0.1",
+    "mutation/k6-prior-accession-fs-annotates@draft",
+    "mutation/k6-prior-accession-us-annotates@0.1",
+    "mutation/k6-prior-accession-us-annotates@draft",
+    "mutation/number-single-overflow-max@0.1",
+    "mutation/number-single-overflow-max@draft",
+    "mutation/number-single-overflow@0.1",
+    "mutation/number-single-overflow@draft",
+    "mutation/number-total-overflow-max@0.1",
+    "mutation/number-total-overflow-max@draft",
+    "mutation/number-total-overflow@0.1",
+    "mutation/number-total-overflow@draft",
+];
+
+/// A model `pass` from the engine is a reference `pass` too, with every
+/// layer equal, except the named [`ALLOWED_EXTRA_PASSES`], each of which is
+/// a pinned divergence whose exact outcome its check fixes.
+#[test]
+fn engine_passes_only_where_the_reference_passes() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let mut passes = 0;
+    let mut extra = Vec::new();
+    for entry in manifest["entries"].as_array().unwrap() {
+        let Ok(report) = run(&engine, &manifest, entry) else {
+            continue;
+        };
+        if !report.ok() {
+            continue;
+        }
+        passes += 1;
+        let id = entry["id"].as_str().unwrap();
+        let reference_pass = entry.get("layers").is_some_and(|l| l["model"] == "pass");
+        if reference_pass {
+            assert!(check(&engine, &manifest, entry).is_ok(), "{id}");
+        } else {
+            let (_, kind) = DIVERGENCES
+                .iter()
+                .find(|(d, _)| *d == id)
+                .unwrap_or_else(|| panic!("{id}: engine pass where the reference does not"));
+            check_divergence(&engine, &manifest, entry, *kind).unwrap();
+            extra.push(id);
+        }
+    }
+    let mut allowed = ALLOWED_EXTRA_PASSES.to_vec();
+    allowed.sort_unstable();
+    extra.sort_unstable();
+    assert_eq!(extra, allowed, "engine passes the reference does not give");
+    assert!(passes >= 400, "model passes {passes}");
+}
+
+/// Exact entries whose run the divergence detectors mark anyway. The marks
+/// are conservative:
+/// - `unicode`: any non-ASCII `modelId` that is not fixed by NFC and NFD;
+/// - `ecma-whitespace`: any header string with U+FEFF, U+001C-U+001F or
+///   U+0085;
+/// - `ecma-line-terminator`: any with U+000D, U+2028 or U+2029;
+/// - `unicode-repr`: any message whose `repr` judged a character above
+///   U+00FF;
+/// - `python-number`: any header number Python's `float` reads as another
+///   value, any `.inf` or `.nan`, and any integer over Python's 4,300-digit
+///   limit, wherever it is (`x-number: 1.0e-400` changes nothing the
+///   reference reports).
+///
+/// A caller falls back for these and gets the same result from the
+/// reference.
+const EXPECTED_CONSERVATIVE_MARKS: usize = 196;
+/// Of those, the entries marked by something other than `unicode-repr`: what
+/// a caller whose Python's Unicode version is the engine's table's
+/// (`PY_UNICODE_VERSION`) falls back for.
+const EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE: usize = 118;
+
+/// Every pinned divergence is marked, so a caller that must behave as the
+/// reference can fall back: by `divergences` (on a report or a raise), by
+/// `inexact`, or by a raise whose text is not the reference's. Unmarked
+/// exact entries are the rest. This proves the marks cover every pinned
+/// divergence in the manifest, not that no unpinned one exists: the
+/// manifest's breadth (and Tools-Python's differential tests) carry that.
+#[test]
+fn every_pinned_divergence_is_marked() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    let mut unmarked = Vec::new();
+    let mut conservative = Vec::new();
+    let mut same_unicode = 0;
+    for entry in manifest["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        let result = run(&engine, &manifest, entry);
+        let marked = match &result {
+            Ok(report) => !report.divergences.is_empty() || !report.inexact.is_empty(),
+            Err(FhgmError::Raised {
+                message_exact,
+                divergences,
+                ..
+            }) => !message_exact || !divergences.is_empty(),
+            Err(_) => false,
+        };
+        if divergences.contains_key(id) {
+            if !marked {
+                unmarked.push(format!("{id}: {result:?}"));
+            }
+        } else {
+            let marks: &[&str] = match &result {
+                Ok(report) => &report.divergences,
+                Err(FhgmError::Raised { divergences, .. }) => divergences,
+                Err(_) => &[],
+            };
+            if !marks.is_empty() {
+                conservative.push(id.to_owned());
+            }
+            if marks.iter().any(|m| *m != "unicode-repr") {
+                same_unicode += 1;
+            }
+        }
+    }
+    assert!(
+        unmarked.is_empty(),
+        "{} pinned divergences are unmarked:\n{}",
+        unmarked.len(),
+        unmarked.join("\n")
+    );
+    assert_eq!(
+        conservative.len(),
+        EXPECTED_CONSERVATIVE_MARKS,
+        "exact entries marked by the conservative detectors: {conservative:?}"
+    );
+    assert_eq!(same_unicode, EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE);
 }

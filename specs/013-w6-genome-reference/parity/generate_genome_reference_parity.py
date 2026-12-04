@@ -18,6 +18,10 @@ error its full class as `yaml_class`). Every parent is
 written to its label in a scratch directory that is the working directory,
 so every path in a message is the label the engine is given.
 
+It also records `reads`: each pooled file as `cli._parent(path)` reads it,
+which `verify-links` lists and the engine's parent rows (`ParentRow::reference`)
+report.
+
 Inputs:
 
 * `genomes`: a fixed pool of parents (embedded as base64): FHR genomes with
@@ -142,6 +146,62 @@ def genomes():
     return out
 
 
+def refused(match):
+    """Review of Tools-Python #30: genomes whose header the reference's reader
+    refuses (`_parent` gives a reason, so the genome is not compared) and the
+    engine's reader accepts, and the controls beside them: (label, bytes),
+    each `match` (a matching genome) with one more header line."""
+    out = []
+    for label, line in [
+        ("int-4300.fhr.fa", "x-junk: " + "9" * 4300),
+        ("int-4301.fhr.fa", "x-junk: " + "9" * 4301),
+        ("int-negative-4301.fhr.fa", "x-junk: -" + "9" * 4301),
+        ("hex-3571.fhr.fa", "x-junk: 0x" + "f" * 3571),
+        ("hex-3572.fhr.fa", "x-junk: 0x" + "f" * 3572),
+        ("inf.fhr.fa", "x-junk: .inf"),
+        ("nan.fhr.fa", "x-junk: .nan"),
+        ("overflow.fhr.fa", "x-junk: 1.0e+400"),
+        ("underflow.fhr.fa", "x-junk: 1.0e-400"),
+        ("nested-int-key.fhr.fa", "x-junk: {1: x}"),
+        ("line-separator.fhr.fa", "x-junk: a\u2028b"),
+        ("next-line.fhr.fa", "x-junk: a\x85b"),
+        ("invalid-utf8.fhr.fa", None),
+        # Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and
+        # PyYAML refuses or reads otherwise, key-error order, duplicate keys
+        # equal as Python dict keys.
+        ("flow-long-key.fhr.fa", "x-junk: {" + "a" * 1025 + ": 1}"),
+        ("flow-key-1024.fhr.fa", "x-junk: {" + "a" * 1024 + ": 1}"),
+        ("flow-literal.fhr.fa", "x-junk: [1, |.5]"),
+        ("flow-folded-value.fhr.fa", "x-junk: {a: >b}"),
+        ("flow-question.fhr.fa", "x-junk: [1, 2? ]"),
+        ("flow-question-adjacent.fhr.fa", "x-junk: [?x]"),
+        ("flow-empty-key.fhr.fa", "x-junk: {: b}"),
+        ("flow-empty-key-sequence.fhr.fa", "x-junk: [1, : 2.5]"),
+        ("flow-multiline-key.fhr.fa", "x-junk: [1, {a\n: b}]"),
+        # Second review: a `:` after a block indicator has no key.
+        ("block-empty-key-entry.fhr.fa", "x-junk:\n- : a"),
+        ("block-empty-key-entry-bare.fhr.fa", "x-junk:\n- :"),
+        ("block-empty-key-nested-entry.fhr.fa", "x-junk:\n- - : a"),
+        ("block-empty-key-explicit-value.fhr.fa", "x-junk:\n  ? a\n  : : b"),
+        ("block-empty-key-indentless.fhr.fa", "x-junk: \n  k:\n  - : a"),
+        ("block-explicit-key-paired.fhr.fa", "x-junk:\n  ? a\n  : b"),
+        ("nested-key-then-root-key.fhr.fa", "x-junk: {1: 2}\n1: w"),
+        ("duplicate-float-keys.fhr.fa", "x-junk: {0.99999999999999999999: 1, 1: 2}"),
+        ("duplicate-nan-keys.fhr.fa", "x-junk: {.nan: 1, .nan: 2}"),
+        (
+            "distinct-int-float-keys.fhr.fa",
+            "x-junk: {9007199254740993: 1, 9007199254740992.0: 2}",
+        ),
+    ]:
+        extra = (
+            b";~x-junk: \xff\n"
+            if line is None
+            else (";~" + line.replace("\n", "\n;~") + "\n").encode()
+        )
+        out.append((label, extra + match))
+    return out
+
+
 REFERENCES = [
     {"accession": ACCESSION, "seqcol_id": SEQCOL},
     {"accession": ACCESSION, "seqcol_id": OTHER},
@@ -180,6 +240,23 @@ def call(reference, parents):
     return {"status": status, "detail": detail, "matched": list(matched)}
 
 
+def read(label, data):
+    """`cli._parent(label)` for one file: the reference's `(checksum, header
+    type, reason, metadata)` as a list, or the exception it raises."""
+    with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+        Path(label).write_bytes(data)
+        try:
+            computed, found, reason, metadata = cli._parent(label)
+        except Exception as error:  # noqa: BLE001 - the reference's error is the datum
+            raises = {"type": type(error).__name__, "message": str(error)}
+            if isinstance(error, yaml.YAMLError):
+                raises["yaml_class"] = (
+                    f"{type(error).__module__}.{type(error).__qualname__}"
+                )
+            return {"raises": raises}
+    return {"parent": [computed, found, reason, metadata]}
+
+
 def main():
     pool = genomes()
     by_label = dict(pool)
@@ -189,6 +266,19 @@ def main():
         for label, data in pool:
             entry = {"reference": index, "parents": [label]}
             entries.append({**entry, **call(reference, [(label, data)])})
+    extra = refused(by_label["match.fhr.fa"])
+    for label, data in extra:
+        for parents in (
+            [(label, data)],
+            [(label, data), ("match.fhr.fa", by_label["match.fhr.fa"])],
+        ):
+            entries.append(
+                {
+                    "reference": 0,
+                    "parents": [label for label, _ in parents],
+                    **call(REFERENCES[0], parents),
+                }
+            )
     rng = random.Random(20261203)
     labels = [label for label, _ in pool]
     for _ in range(400):
@@ -252,8 +342,12 @@ def main():
             },
         },
         "genomes": {
-            label: base64.b64encode(data).decode("ascii") for label, data in pool
+            label: base64.b64encode(data).decode("ascii")
+            for label, data in pool + extra
         },
+        # Each pooled file as the reference reads it (`_parent`), which
+        # `verify-links` lists and the engine's parent rows report.
+        "reads": {label: read(label, data) for label, data in pool + extra},
         "references": REFERENCES,
         "count": len(entries),
         "entries": entries,

@@ -206,10 +206,40 @@ fn portable_plain_tag(value: &str) -> Option<Tag> {
     Some(tag)
 }
 
+/// The Unicode version of [`py_repr`]'s printability table: CPython
+/// 3.13's `unicodedata.unidata_version`. A Python on another version may
+/// escape a character above U+00FF that this table prints, or the reverse.
+pub const PY_UNICODE_VERSION: &str = "15.1.0";
+
+thread_local! {
+    /// Whether [`py_printable`] has judged a character above U+00FF on this
+    /// thread since [`take_unicode_printability_use`] last reset it.
+    static UNICODE_PRINTABILITY_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a `repr` on this thread has depended on printability above
+/// U+00FF (whose answer can change with the Unicode version) since the last
+/// call; resets the record.
+pub(crate) fn take_unicode_printability_use() -> bool {
+    UNICODE_PRINTABILITY_USED.with(|used| used.replace(false))
+}
+
 /// Python's `str.isprintable` for one character: false for general
 /// categories Cc, Cf, Cs, Co, Cn, Zl, Zp and Zs other than the space
 /// (Unicode 15.1, Python 3.13's tables; see `pyrepr_table`).
 pub(crate) fn py_printable(c: char) -> bool {
+    let code = c as u32;
+    if (0x20..0x7f).contains(&code) {
+        return true;
+    }
+    if code > 0xff {
+        UNICODE_PRINTABILITY_USED.with(|used| used.set(true));
+    }
+    table_printable(c)
+}
+
+/// [`py_printable`] without recording the use: the table's answer.
+pub(crate) fn table_printable(c: char) -> bool {
     let code = c as u32;
     if (0x20..0x7f).contains(&code) {
         return true;
@@ -263,31 +293,58 @@ enum Scalar {
     Null,
     Bool(bool),
     Number(Number),
-    NonFinite,
+    /// `inf`, `-inf` or `nan`.
+    NonFinite(f64),
     Str(String),
 }
 
-impl Scalar {
-    /// Python equality between constructed keys (1 == 1.0 == True).
-    fn py_eq(&self, other: &Scalar) -> bool {
-        match (self.numeric(), other.numeric()) {
-            (Some(a), Some(b)) => return a == b,
-            (Some(_), None) | (None, Some(_)) => return false,
-            _ => {}
-        }
-        match (self, other) {
-            (Scalar::Null, Scalar::Null) => true,
-            (Scalar::Str(a), Scalar::Str(b)) => a == b,
-            _ => false,
+/// A constructed key in a form whose equality and hash are Python's dict-key
+/// equality: `int` exactly, with `bool` and every integral finite `float`
+/// as their integer (`1 == 1.0 == True`, `0.99999999999999999999` is `1.0`),
+/// every other `float` by its bits (with `0.0 == -0.0` already integral),
+/// and one NaN, as PyYAML's `.nan` is one shared object.
+#[derive(PartialEq, Eq, Hash)]
+enum PyKey {
+    Int(num_bigint::BigInt),
+    Float(u64),
+    Nan,
+    Null,
+    Str(String),
+}
+
+impl PyKey {
+    fn float(f: f64) -> PyKey {
+        use num_traits::FromPrimitive;
+        if f.is_nan() {
+            PyKey::Nan
+        } else if f.is_finite() && f.fract() == 0.0 {
+            // Python's `hash(1.0) == hash(1)`, and they are equal.
+            PyKey::Int(num_bigint::BigInt::from_f64(f).unwrap_or_default())
+        } else {
+            PyKey::Float(f.to_bits())
         }
     }
+}
 
-    fn numeric(&self) -> Option<String> {
-        match self {
-            Scalar::Bool(b) => Some(if *b { "1".into() } else { "0".into() }),
-            Scalar::Number(n) => Some(n.canonical()),
-            _ => None,
-        }
+impl Scalar {
+    /// The key as Python constructs it; None for an integer Python cannot
+    /// construct (an over-limit decimal literal raises first).
+    fn py_key(&self) -> Option<PyKey> {
+        Some(match self {
+            Scalar::Null => PyKey::Null,
+            Scalar::Bool(b) => PyKey::Int(num_bigint::BigInt::from(u8::from(*b))),
+            Scalar::Number(n) => match n.kind() {
+                crate::value::NumberKind::Int => {
+                    if n.py_int_literal_over_limit().is_some() {
+                        return None;
+                    }
+                    PyKey::Int(n.to_bigint()?)
+                }
+                crate::value::NumberKind::Decimal => PyKey::float(n.to_f64()),
+            },
+            Scalar::NonFinite(f) => PyKey::float(*f),
+            Scalar::Str(s) => PyKey::Str(s.clone()),
+        })
     }
 
     fn py_repr(&self) -> String {
@@ -295,8 +352,11 @@ impl Scalar {
             Scalar::Null => "None".into(),
             Scalar::Bool(true) => "True".into(),
             Scalar::Bool(false) => "False".into(),
-            Scalar::Number(n) => n.canonical(),
-            Scalar::NonFinite => "nan".into(),
+            Scalar::Number(n) => match n.kind() {
+                crate::value::NumberKind::Decimal => crate::serialize::py_float_repr(n.to_f64()),
+                crate::value::NumberKind::Int => n.canonical(),
+            },
+            Scalar::NonFinite(f) => crate::serialize::py_float_repr(*f),
             Scalar::Str(s) => py_repr(s),
         }
     }
@@ -309,7 +369,8 @@ enum Frame {
     },
     Map {
         items: Vec<(String, Value)>,
-        keys: Vec<Scalar>,
+        /// The keys so far, as Python's dict compares them.
+        keys: std::collections::HashSet<PyKey>,
         pending: Option<Key>,
         path: String,
     },
@@ -328,7 +389,10 @@ struct Builder {
     starts: Vec<(usize, usize, bool)>,
     root: Option<Value>,
     non_finite: Option<(String, String)>,
-    non_string_key: Option<(bool, u64)>,
+    /// The line of the first non-string key of the root mapping, and of
+    /// the first one nested deeper.
+    root_key: Option<u64>,
+    nested_key: Option<u64>,
 }
 
 impl Builder {
@@ -412,6 +476,15 @@ fn starts_with_document_end(text: &str) -> Option<u64> {
 /// (a `ParserError`); `header_report` classifies on this constant.
 pub(crate) const DOCUMENT_END_MESSAGE: &str =
     "expected the node content, but found '<document end>'";
+/// The problem text for a flow collection PyYAML refuses (a `ScannerError`
+/// or `ParserError` whose text this reader does not reproduce).
+pub(crate) const FLOW_MESSAGE: &str =
+    "PyYAML refuses this flow collection (FAIR-bioHeaders-Specification docs/FORMAT.md R8)";
+/// The problem text for a flow collection PyYAML reads as other values than
+/// YAML 1.2 does (`[?x]`): the reference's reading is not
+/// reproduced.
+pub(crate) const FLOW_VALUE_MESSAGE: &str = "PyYAML reads this flow collection as other values than YAML 1.2 does; \
+     write it in block style or quote its scalars";
 /// PyYAML's problem text for a block-context empty key (a `ParserError`).
 pub(crate) const EMPTY_KEY_MESSAGE: &str = "expected <block end>, but found ':'";
 
@@ -436,7 +509,8 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
         starts: Vec::new(),
         root: None,
         non_finite: None,
-        non_string_key: None,
+        root_key: None,
+        nested_key: None,
     };
     let mut nodes: u64 = 0;
     let mut documents = 0u32;
@@ -496,13 +570,25 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     if let Some(error) = scan.tab_error(usize::MAX) {
         return Err(error);
     }
-    if let Some((top, line)) = builder.non_string_key {
-        let message = if top {
-            "FHR metadata must be an object with string keys"
-        } else {
-            "Metadata object keys must be strings"
-        };
-        return Err(fail(Code::InputNotObject, message, Some(line)));
+    // The reference checks that the root is a mapping with string keys,
+    // then walks the values for nested keys (`fhr._input`, `_json_value`).
+    let root_map = matches!(builder.root, Some(Value::Object(_)));
+    if let Some(line) = builder
+        .root_key
+        .or(builder.nested_key.filter(|_| !root_map))
+    {
+        return Err(fail(
+            Code::InputNotObject,
+            "FHR metadata must be an object with string keys",
+            Some(line),
+        ));
+    }
+    if let Some(line) = builder.nested_key {
+        return Err(fail(
+            Code::InputNotObject,
+            "Metadata object keys must be strings",
+            Some(line),
+        ));
     }
     Ok(Loaded {
         value: builder.root,
@@ -589,6 +675,10 @@ fn step(
                     line,
                 ));
             }
+            scan.flow_event(
+                crate::yaml_flow::FlowEvent::Scalar(value.to_owned(), style == ScalarStyle::Plain),
+                line,
+            )?;
             if value.len() as u64 > limits.scalar_bytes {
                 return Err(fail(
                     Code::LimitScalarBytes,
@@ -614,21 +704,24 @@ fn step(
                     ..
                 }) = builder.stack.last_mut()
                 {
-                    if keys.iter().any(|k| k.py_eq(&scalar)) {
-                        return Err(fail(
-                            Code::R8DuplicateKey,
-                            format!("found duplicate key {}", scalar.py_repr()),
-                            line,
-                        ));
+                    if let Some(key) = scalar.py_key() {
+                        if !keys.insert(key) {
+                            return Err(fail(
+                                Code::R8DuplicateKey,
+                                format!("found duplicate key {}", scalar.py_repr()),
+                                line,
+                            ));
+                        }
                     }
-                    keys.push(scalar.clone());
                     *pending = Some(match scalar {
                         Scalar::Str(s) => Key::Str(s),
                         _ => {
-                            if builder.non_string_key.is_none() {
-                                builder.non_string_key =
-                                    Some((path.is_empty(), span.start.line() as u64));
-                            }
+                            let first = if path.is_empty() {
+                                &mut builder.root_key
+                            } else {
+                                &mut builder.nested_key
+                            };
+                            first.get_or_insert(span.start.line() as u64);
                             Key::Other
                         }
                     });
@@ -647,7 +740,7 @@ fn step(
                         }
                         Value::Number(n)
                     }
-                    Scalar::NonFinite => {
+                    Scalar::NonFinite(_) => {
                         if builder.non_finite.is_none() {
                             builder.non_finite = Some((path.clone(), value.to_string()));
                         }
@@ -676,6 +769,45 @@ fn step(
                     line,
                 ));
             }
+            let at = span.start.index();
+            // A block collection's span is empty; a flow collection's is its
+            // `[` or `{`.
+            if scan.flow_events.is_none()
+                && at >= scan.flow_until
+                && span.end.index() > at
+                && matches!(scan.chars().get(at), Some('[' | '{'))
+            {
+                // An outermost flow collection: YAML 1.2 accepts forms in it
+                // that PyYAML refuses or reads as other values.
+                match crate::yaml_flow::pyyaml_flow(scan.chars(), at) {
+                    Ok(read) if !read.checked => {
+                        // Too deep to follow (past the YAML 1.2 scanner's
+                        // own 255 levels): refused inexactly, so no reader
+                        // upgrade can make it a silent exact read.
+                        return Err(fail(Code::YamlSyntax, FLOW_MESSAGE, line));
+                    }
+                    Ok(read) => {
+                        // After an anchor, alias or tag this load refuses,
+                        // nothing more is read.
+                        scan.flow_until = if read.stopped { usize::MAX } else { read.end };
+                        scan.flow_events = Some((read, 0));
+                    }
+                    Err(crate::yaml_flow::Refused(limit)) => {
+                        // A tab PyYAML refuses before that point is its error.
+                        return Err(scan
+                            .tab_error(limit)
+                            .unwrap_or_else(|| fail(Code::YamlSyntax, FLOW_MESSAGE, line)));
+                    }
+                }
+            }
+            scan.flow_event(
+                if is_map {
+                    crate::yaml_flow::FlowEvent::MappingStart
+                } else {
+                    crate::yaml_flow::FlowEvent::SequenceStart
+                },
+                line,
+            )?;
             if builder.expecting_key() {
                 // A collection used as a key: PyYAML refuses unhashable keys.
                 return Err(fail(Code::YamlSyntax, "found unhashable key", line));
@@ -688,7 +820,7 @@ fn step(
             builder.stack.push(if is_map {
                 Frame::Map {
                     items: Vec::new(),
-                    keys: Vec::new(),
+                    keys: std::collections::HashSet::new(),
                     pending: None,
                     path,
                 }
@@ -700,6 +832,7 @@ fn step(
             });
         }
         Event::SequenceEnd | Event::MappingEnd => {
+            scan.flow_event(crate::yaml_flow::FlowEvent::End, line)?;
             builder.starts.pop();
             let frame = builder.stack.pop().expect("balanced events");
             let value = match frame {
@@ -745,8 +878,14 @@ fn resolve(value: &str, style: ScalarStyle, line: Option<u64>) -> Result<Scalar,
         })?),
         Tag::Float => {
             let lower = value.to_ascii_lowercase();
-            if lower.ends_with("inf") || lower.ends_with("nan") {
-                Scalar::NonFinite
+            if lower.ends_with("nan") {
+                Scalar::NonFinite(f64::NAN)
+            } else if lower.ends_with("inf") {
+                Scalar::NonFinite(if lower.starts_with('-') {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                })
             } else {
                 Scalar::Number(Number::parse_decimal(value).map_err(|_| {
                     fail(
@@ -823,13 +962,26 @@ fn is_break(c: char) -> bool {
 struct PyScan<'a> {
     text: &'a str,
     has_tab: bool,
+    /// The char index just past the outermost flow collection checked
+    /// against PyYAML's reading.
+    flow_until: usize,
+    /// PyYAML's reading of the flow collection being read, and how many of
+    /// its events `saphyr-parser`'s events have matched.
+    flow_events: Option<(crate::yaml_flow::FlowRead, usize)>,
     chars: Option<Vec<char>>,
     regions: Vec<Region>,
 }
 
 impl<'a> PyScan<'a> {
-    /// Whether the empty key at char index `at` is a `:` that only spaces
-    /// precede on its line (a block-context empty key).
+    /// Whether the empty key at char index `at` is a `:` with no key before
+    /// it in the block context: on its line, only spaces and block
+    /// indicators (`- `, `? `, `: `) precede it. PyYAML's scanner then emits
+    /// a VALUE with no KEY, which starts a block mapping its parser refuses
+    /// ("expected <block end>, but found ':'"). A `:` after a key's own `:`
+    /// (`a: : b`) is instead the scanner's "mapping values are not allowed
+    /// here", so text before the indicators means no. The one `:` PyYAML
+    /// pairs with a `?` is at the `?`'s column on a later line, where no key
+    /// is expected.
     fn empty_block_key(&mut self, at: usize) -> bool {
         let text = self.text;
         let chars = self.chars.get_or_insert_with(|| text.chars().collect());
@@ -837,10 +989,16 @@ impl<'a> PyScan<'a> {
             return false;
         }
         let mut i = at;
+        let mut indicator = at;
         while i > 0 {
             match chars[i - 1] {
                 ' ' => i -= 1,
                 '\n' | '\r' => return true,
+                // An indicator is followed by a space.
+                '-' | '?' | ':' if i < indicator => {
+                    i -= 1;
+                    indicator = i;
+                }
                 _ => return false,
             }
         }
@@ -851,9 +1009,34 @@ impl<'a> PyScan<'a> {
         PyScan {
             text,
             has_tab: text.contains('\t'),
+            flow_until: 0,
+            flow_events: None,
             chars: None,
             regions: Vec::new(),
         }
+    }
+
+    /// Match one of `saphyr-parser`'s events with PyYAML's for the flow
+    /// collection being read; refuse the collection where they differ.
+    fn flow_event(
+        &mut self,
+        event: crate::yaml_flow::FlowEvent,
+        line: Option<u64>,
+    ) -> Result<(), LoadError> {
+        let Some((read, matched)) = &mut self.flow_events else {
+            return Ok(());
+        };
+        // Past PyYAML's events where it stopped at an anchor, alias or tag,
+        // an event reaching this point carries none: PyYAML refuses, this
+        // load would not.
+        if !read.events.get(*matched).is_some_and(|e| e.same(&event)) {
+            return Err(fail(Code::YamlSyntax, FLOW_VALUE_MESSAGE, line));
+        }
+        *matched += 1;
+        if *matched == read.events.len() && !read.stopped {
+            self.flow_events = None;
+        }
+        Ok(())
     }
 
     fn chars(&mut self) -> &[char] {
@@ -1400,6 +1583,23 @@ mod tests {
         assert_eq!(err(&deep), Code::LimitYamlDepth);
         let ok_depth = format!("{}1{}", "[".repeat(63), "]".repeat(63));
         assert!(load(&ok_depth, LIMITS).is_ok());
+        // The PyYAML flow check stops following nesting past its own bound
+        // and refuses what it did not check (inexactly), rather than
+        // overflowing the stack or reading it unchecked.
+        let roomy = YamlLimits {
+            depth: 2_000,
+            ..LIMITS
+        };
+        let deepest = format!("a: {}{}", "[".repeat(100_000), "]".repeat(100_000));
+        for limits in [LIMITS, roomy] {
+            let e = load(&deepest, limits).unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (Code::YamlSyntax, FLOW_MESSAGE)
+            );
+        }
+        let checked = format!("a: {}1{}", "[".repeat(250), "]".repeat(250));
+        assert!(load(&checked, roomy).is_ok());
         let small = YamlLimits { nodes: 3, ..LIMITS };
         assert_eq!(
             load("a: 1\nb: 2", small).unwrap_err().code,
@@ -1528,6 +1728,104 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_compare_as_python_dict_keys() {
+        // Each checked against the reference's loader (PyYAML 6.0).
+        for duplicate in [
+            "x: {0.99999999999999999999: 1, 1: 2}",
+            "x: {.nan: 1, .nan: 2}",
+            "x: {9007199254740993.0: 1, 9007199254740992.0: 2}",
+            "x: {1.0e+400: 1, 2.0e+400: 2}",
+            "x: {.inf: 1, 1.0e+400: 2}",
+            "x: {0.0: 1, -0.0: 2}",
+            "x: {true: 1, 1: 2}",
+            "x: {1: 1, 1.0: 2}",
+            "x: {0x10: 1, 16: 2}",
+        ] {
+            assert_eq!(err(duplicate), Code::R8DuplicateKey, "{duplicate:?}");
+        }
+        for distinct in [
+            "x: {9007199254740993: 1, 9007199254740992.0: 2}",
+            "x: {.inf: 1, -.inf: 2}",
+            "x: {0.1: 1, 0.2: 2}",
+        ] {
+            assert_eq!(err(distinct), Code::InputNotObject, "{distinct:?}");
+        }
+    }
+
+    /// Review of #280 (second round): the duplicate check is one hash lookup
+    /// per key, not a comparison with every earlier key.
+    #[test]
+    fn duplicate_key_check_is_linear() {
+        let roomy = YamlLimits {
+            nodes: 1_000_000,
+            depth: 16,
+            scalar_bytes: 1 << 20,
+        };
+        let floats: String = (0..5_000).map(|i| format!("  {i}.5: 1\n")).collect();
+        let strings: String = (0..20_000).map(|i| format!("  k{i}: 1\n")).collect();
+        for (text, code) in [
+            (format!("x:\n{floats}"), Code::InputNotObject),
+            (format!("x:\n{strings}"), Code::InputNotObject),
+            (format!("x:\n{floats}  4999.5: 2\n"), Code::R8DuplicateKey),
+        ] {
+            let started = std::time::Instant::now();
+            let result = load(&text, roomy);
+            let elapsed = started.elapsed();
+            match result {
+                Ok(_) => assert_eq!(code, Code::InputNotObject, "loaded"),
+                Err(e) => assert_eq!(e.code, code),
+            }
+            // About 10 ms in a release build; quadratic took minutes.
+            assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn key_errors_follow_the_reference_order() {
+        let message = |text: &str| {
+            load(
+                text,
+                YamlLimits {
+                    nodes: 100,
+                    depth: 16,
+                    scalar_bytes: 1000,
+                },
+            )
+            .unwrap_err()
+            .message
+        };
+        assert_eq!(
+            message("x: {1: 2}\n1: w"),
+            "FHR metadata must be an object with string keys"
+        );
+        assert_eq!(
+            message("- {1: 2}"),
+            "FHR metadata must be an object with string keys"
+        );
+        assert_eq!(
+            message("x: {1: 2}\nz: w"),
+            "Metadata object keys must be strings"
+        );
+    }
+
+    #[test]
+    fn flow_collections_pyyaml_reads() {
+        for text in [
+            "x:\n- []",
+            "x:\n- {}",
+            "x: [[], {}]",
+            "x: {a: [], b: {}}",
+            "x: [a, [b, {c: d}]]",
+        ] {
+            assert!(
+                load(text, LIMITS).is_ok(),
+                "{text:?}: {:?}",
+                load(text, LIMITS).err()
+            );
+        }
+    }
+
+    #[test]
     fn pyyaml_reader_refusals() {
         for c in [
             '\u{1}', '\u{b}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9f}', '\u{fffe}', '\u{ffff}',
@@ -1558,9 +1856,32 @@ mod tests {
         }
         assert!(load("a: b\n...\n", LIMITS).is_ok());
         assert!(load("....: b", LIMITS).is_ok());
-        for text in [": a", "a: 1\n: b"] {
+        // Review of #280 (second round): a `:` after a block indicator has
+        // no key either. Each checked against PyYAML 6.
+        for text in [
+            ": a",
+            "a: 1\n: b",
+            "x:\n- : a",
+            "x:\n- :",
+            "x:\n- - : a",
+            "x:\n  ? a\n  : : b",
+            "x: \n  k:\n  - : a",
+        ] {
             let e = load(text, LIMITS).unwrap_err();
             assert_eq!(e.message, "expected <block end>, but found ':'", "{text:?}");
+        }
+        // A `:` at its `?`'s column is that key's value, and `- ` before a
+        // key is an ordinary sequence entry.
+        for text in ["x:\n  ? a\n  : b", "x:\n- a: b", "x:\n- ? a\n  : b"] {
+            assert!(load(text, LIMITS).is_ok(), "{text:?}");
+        }
+        for text in ["a: : b", "a:\n  b: : c"] {
+            let e = load(text, LIMITS).unwrap_err();
+            assert_ne!(e.message, EMPTY_KEY_MESSAGE, "{text:?}");
+        }
+        // `? : a` makes a mapping key, refused (inexactly) as unhashable.
+        for text in ["x:\n  ? : a", "x:\n- ? : a"] {
+            assert!(load(text, LIMITS).is_err(), "{text:?}");
         }
         assert_eq!(
             load("~: a", LIMITS).unwrap_err().message,

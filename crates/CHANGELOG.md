@@ -7,6 +7,224 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **W6 follow-up: review of Tools-Python #30 (C ABI 0.5, still in transition).**
+  Everything below is additive to ABI 0.5 except one Rust-API detail: `ParentRow`
+  gains a public field. C and Python see only new symbols, constants and fields.
+  - **`python-number` mark (FHGM).** A header number that Python reads differently
+    from the engine's exact value now marks the run `python-number`. This covers:
+    - a decimal whose `float` is another value: `0.99999999999999999999` reads as
+      `1.0`, an integer; `1.0e-400` reads as `0.0`; `1.0e+400` reads as `inf`;
+      `-0.0` and `9007199254740993.0` change too;
+    - a `.inf` or `.nan`, which the engine prints `None` and the reference `inf`;
+    - an integer over Python's 4,300-digit limit, which the reference cannot read
+      (a decimal literal) or print (a long `0x` literal).
+
+    A decimal whose Python `repr` is its exact value, such as `0.1`, is not marked;
+    type tests, integer bounds, equality and printed text all agree there
+    (`Number::differs_in_python`). The mark goes on a report or a raise, as
+    `unicode-repr` does.
+
+    The FHGM manifest gains 128 calls (64 mutations under both selections): every
+    case above in the base schema's integer fields, in a free key and in a
+    predecessor, with unmarked controls. The 42 that differ are pinned
+    (`PythonNumber`). Eight are engine passes the reference rejects: an integer
+    field holding a decimal that overflows binary64. These are listed in
+    `ALLOWED_EXTRA_PASSES`. There are now 196 conservative marks (118 leaving out
+    `unicode-repr`).
+  - **The reference reader's limits (D-08, the GFF3 header report).** The engine
+    now reads an FHR header as Tools-Python's `_input_header_lines` does where
+    Python's integer limit applies:
+    - a decimal integer literal over 4,300 digits is the reference's `ValueError`
+      (`… value has N digits …`), raised while the YAML is built;
+    - a longer value (`0x` plus 3,572 `f`s) is the `ValueError` `json.dumps`
+      raises.
+
+    Where construction order decides the text (two such literals of different
+    lengths, or one beside a non-string key), the reason is marked inexact. A D-08
+    genome holding one is therefore no longer `matched`. It is not a genome, as in
+    the reference; an inexact reason raises inexactly, so a caller falls back.
+
+    The D-08 manifest gains 26 calls over 13 refused or control genomes, and
+    records `reads`, each pooled file as `cli._parent` reads it.
+  - **`ParentRow::reference` (parent links).** Each parent row now carries the
+    reference reader's view of the same bytes, read from the same scan with no
+    second read. The view is one of:
+    - `Read` (checksum, header type, metadata);
+    - `Unread` (reason, and whether it is exact);
+    - `Raised`;
+    - `Limit`.
+
+    The view can refuse a parent that the engine digests: a NaN or infinity, a
+    non-string key, an over-limit integer, a U+0085/U+2028/U+2029 line or invalid
+    UTF-8. Before this, `verify-links` callers saw "not a recorded parent" where
+    the reference says "not checked (<reason>)".
+    - C: `fh_parentlinks_parent_reference` (`FH_PARENT_REFERENCE_READ`,
+      `_UNREAD`, `_RAISED`, `_LIMIT`), `fh_parentlinks_parent_reference_text`
+      (fields 0–6, metadata as JSON) and `fh_parentlinks_parent_reference_exact`.
+    - Python: `ParentRow.reference`, a `ParentReference`.
+    - Parity: `genome_reference_parity.rs` checks that every pooled file's row
+      view equals the recorded `_parent` reading, and `parentlink_abi.rs` checks
+      that C equals Rust.
+  - **`fhgm_bundle_json` / `fh_fhgm_bundle` / `fair_bioheaders_tools.fhgm_bundle`.**
+    These return the engine's copy of an FHGM lane: the registry entry verbatim,
+    and the SHA-256 of the bytes this build carries for every file the entry
+    names. A caller compares this with its own copy (base rows, `schemaUrls`,
+    digests, the transport overlay) before it trusts the engine's FHGM verdicts.
+  - **Review of #280: the YAML reader follows PyYAML in flow context.** The reader
+    now refuses more inputs; nothing it used to refuse is read.
+    - **Flow collections** are scanned and parsed again with a port of PyYAML's
+      flow scanner and parser (`yaml_flow.rs`). The engine refuses what PyYAML
+      refuses:
+      - a simple key over 1,024 characters;
+      - `|` or `>` starting a flow entry;
+      - `?` inside a flow entry (`[1, 2? ]`);
+      - an empty flow key (`{: b}`, `[1, : 2.5]`).
+
+      Each is a YAML error, raised inexactly as every PyYAML syntax error is, so a
+      caller falls back. A flow collection that both read, but as different
+      values (`[?x]` is a mapping in PyYAML), is refused the same way.
+    - **Key errors in the reference's order.** A non-string key at the root, or
+      a root that is not a mapping, is the reference's "FHR metadata must be an
+      object with string keys", even after a nested one. A nested key alone is
+      "Metadata object keys must be strings".
+    - **Duplicate keys as Python dict keys.** Non-string keys are compared as
+      PyYAML's dict compares them: a float as binary64, every `.nan` equal, and
+      an integer equal to a float of the same value.
+    - **Integer limit on the older routes.** The general reader (`verify`,
+      `validate`, a `verify-links` target) keeps exact integers of any length,
+      as its API promises. Tools-Python #30 falls back to its Python path for a
+      record holding an integer over Python's 4,300-digit limit.
+    - **`python-number` in the GFF3 header report.** A header number that Python
+      reads as another value now marks the report's `schema` check inexact. The
+      FHGM route already marked it, and `verify` and `validate` agree.
+    - **`-0.0` keeps its sign.** A decimal `-0.0` converts to Python's `-0.0`
+      (`Number::as_f64`), as PyYAML and `json` read it. Before, it was `0.0`, so
+      a schema message naming it differed from the reference's.
+    - An inexact reference view (`exact` false) can differ in status, not just in
+      text. The docs now say so, and say that a caller falls back for any
+      inexact view.
+    - The D-08, FHGM and header-report manifests gain these cases (1,062, 1,921
+      and 2,428 entries, with the second review's block cases).
+  - **Second review of #280.**
+    - **Duplicate keys in linear time.** Each mapping keeps its keys in a hash
+      set, in a form whose equality is Python's dict-key equality (an integral
+      float as its integer, other floats by bits, one NaN). This replaces a
+      quadratic scan that converted both keys on every comparison (200 float
+      keys took 16 s). `Number::to_f64` is the cheap conversion. The exact
+      check in `as_f64` now runs only where its flag is used.
+    - **Empty block keys after an indicator.** In `- : a`, `- - : a` and
+      `? a` / `: : b`, a `:` follows a block indicator and has no key. PyYAML
+      refuses these with "expected <block end>, but found ':'", and so does
+      the engine now. It no longer reads them as a non-string key.
+    - **Unchecked flow collections are refused.** A flow collection nested
+      deeper than the PyYAML check follows (256 levels) is refused inexactly
+      rather than read unchecked.
+    - **Docs.** A header-report `inexact` check can differ in verdict
+      (`schema` on a python-number), not only in its message.
+
+- **W6 exports: C ABI 0.5 and PyO3 for SeqCol, genomeReference D-08 and FHGM
+  (Tools#214; specs/015-w6-abi-exports).** The change is additive: every 0.4 symbol, constant and behaviour is unchanged.
+  - **C.** There are three new handle families:
+    - `fh_engine_seqcol_bytes`/`_file` with `fh_seqcol_*`;
+    - `fh_engine_genome_reference_result` with `fh_genome_reference_*`. The reference value is a JSON or YAML document, and the genomes go in an `fh_parent_set`, where `FH_C_AUTO` takes the container from the label's name;
+    - `fh_engine_fhgm_check_models` with `fh_fhgm_*`. This takes the gate as `FH_FHGM_ENABLED` and the contract as `FH_FHGM_NATIVE` or `FH_FHGM_DRAFT`.
+
+    `fhcore.h` is regenerated. `fh_py_unicode_version` gives the Unicode version of the engine's Python `repr` table.
+
+    `tests/header_exports.rs` checks two things:
+    - every exported `fh_*` symbol (`nm`) has a prototype;
+    - no `macro_rules!` exports a symbol, since cbindgen cannot see one.
+  - **Python.** There are three new methods: `Engine.seqcol`, `Engine.genome_reference_result` and `Engine.fhgm_check_models`, returning `SeqColResult`, `GenomeReferenceResult` and `FhgmResult`.
+  - **Rust.** There are two additions:
+    - `FhgmReport::divergences` marks a run that touched a pinned divergence `inexact` doesn't already mark:
+      - `ecma-whitespace`: decision 9's `\s`;
+      - `ecma-line-terminator`: decision 9's `.`, over U+000D, U+2028 and U+2029;
+      - `unicode`: K3 on the crate's Unicode data;
+      - `unicode-repr`: a message `repr` that depends on the interpreter's Unicode version (`yaml::PY_UNICODE_VERSION`, 15.1.0).
+    - `FhgmError::Raised` carries the marks touched before a raise. Its text is then marked inexact, because the reference may report instead.
+    - The marks are conservative. Every pinned FHGM divergence is marked, and so are 142 exact calls. Leaving out `unicode-repr`, 64 exact calls are marked; that is what a caller on Unicode 15.1 falls back for.
+    - `Engine::read_document_value` reads one JSON or YAML document as a `Value`. A reader limit is `HeaderReportError::Limit`, so a reference document's limit is the D-08 `limit` status (C and Python), as a genome's is.
+  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests (1,185 SeqCol with real BGZF, 998 D-08 and 1,746 FHGM calls) through Rust and C, field by field, and compares them. The FHGM manifest gains 24 entries from the independent review of this change:
+    - `.` over a line terminator, in the carrier and in a predecessor;
+    - a raise after a U+0085 accession;
+    - `repr` above U+00FF.
+
+    The new divergences are pinned (`EcmaLineTerminator`, `MarkedRaise`). The digests are committed in `tests/corpus/w6-abi-projection.json`, and `test_w6.py` checks the Python projections against them.
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.5'` until Tools-Python requires ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI").
+
+- **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
+  row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
+  supplied predecessor snapshots, in the reference's order:
+  1. each snapshot's checksum, raising as `SequenceScan.checksum` does.
+     The exception type and text match, except that a PyYAML error the
+     engine's reader words differently is raised as the base `YAMLError`
+     about half the time, not as its subclass;
+  2. the snapshot itself through K1–K5. A snapshot that cannot establish
+     history leaves the model `not-run`, with its evidence under
+     `snapshots`;
+  3. each revision pointer against that history only (deviations D2 and D3,
+     version reuse, assembly and record links).
+
+  The engine now reports a model `pass` when every rule ran and passed.
+  `UNPORTED_REASON` is removed (the crate is unpublished).
+  - Parity: 1,727 calls generated from Tools-Python `3380f95`, all compared
+    in full:
+    - 1,617 are exact in every layer, pointer, history count and
+      per-snapshot evidence, plus the report text where recorded;
+    - 14 are PyYAML texts, now including predecessors' raised PyYAML errors;
+    - 96 divergences are pinned by name, each with a strict check of the
+      engine's outcome. 26 of them are new, and are decision-9 and W0
+      reader differences reached through a predecessor.
+  - A new test checks that every engine `pass` is a reference `pass` with
+    equal layers, apart from 12 named exceptions. In all 12, decision 9
+    accepts an accession with U+0085, U+001C or U+001F, carried by the
+    header and record of the carrier (6) or of a predecessor linked by an
+    FHR annotates checksum (6). The reference rejects that file at B1, so it
+    reports `reject` for a carrier and `not-run` for a predecessor.
+  - No C ABI, PyO3 or dependency change.
+
+- **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
+  inventory row 18; Rust API only).** `Engine::fhgm_check_models` now runs:
+  - K3, NFC model identity, with the reference's ambiguity text;
+  - K4, which resolves each `featureId` to exactly one local root `gene` or
+    `SO:0000704` row. Row IDs are strictly percent-decoded as UTF-8, and an
+    untrustworthy inventory (wrong column count, malformed escapes, disguised
+    or duplicate IDs) leaves K4 `not-run`, never a rejection;
+  - K5, the record reference against the file genome link.
+
+  A carrier that passes K5 reports the model `not-run` under K6 until part 3,
+  so the engine still never reports a model `pass`.
+  - Parity is now 1,675 calls. 1,090 are exact, up from 860. 503 that the
+    reference carries to K6 or into a predecessor are equal on every ported
+    layer, down from 729. 10 are PyYAML texts. 72 divergences are pinned:
+    part 1's 58, plus 2 lone-surrogate `featureId` escapes, which the W0
+    reader refuses before K4, plus 12 `NewerUnicode` entries.
+  - New dependency: `unicode-normalization` 0.1.26 (`(MIT OR Apache-2.0) AND
+    Unicode-3.0`), a caret requirement, and its `tinyvec` 1.13.3 (`Zlib OR
+    Apache-2.0 OR MIT`), for K3's NFC. Notices are regenerated. There is no
+    C ABI or PyO3 change.
+  - K3 deliberately follows current Unicode data, which is 18.0 here (Adam's
+    decision on #275). A Python reference uses its interpreter's
+    `unicodedata`: 15.1.0 for this manifest, and Unicode 13–16 across Python
+    3.10–3.14. The two differ on code points whose decomposition (20) or
+    canonical combining class (80) is newer than 15.1, so K3 can reject a
+    pair of IDs that the reference keeps apart. The `NewerUnicode` entries
+    are 3 decomposition pairs and 3 combining-class reorderings (U+1AD0,
+    U+0897, U+10ECB), each under both selections.
+
+### SeqCol level-1 serialization aliasing fix (Tools #274)
+
+`SeqColLevel1::digest` now emits its two public field values as canonical
+JSON string literals instead of raw interpolation. For the 32-character
+base64url digests the engine computes the hashed bytes are unchanged
+(verified: full parity corpus 1,185 entries and both ruling-vector tests
+byte-identical); for malformed caller-supplied strings the serialization
+is injective, closing the #274 reproducer where two different field pairs
+shared one digest. Engine 0.4.0 was published with the pre-fix behaviour
+and stays immutable; this lands in current source for a reviewed follow-up
+release decision — no retag, no historical receipt changes.
+Refs #274.
+
 ## 0.4.0
 
 Fourth engine release (Project 14 W3 and W6, Tools#214). It brings the GFF3

@@ -31,6 +31,7 @@ Inputs:
 
 import argparse
 import base64
+import copy
 import gzip
 import hashlib
 import importlib.util
@@ -78,6 +79,9 @@ RUNNER_PATH = CONFORMANCE / "run_conformance.py"
 MATRIX_PATH = CONFORMANCE / "base_matrix.json"
 assert sha256(RUNNER_PATH.read_bytes()) == PIN["runnerSha256"]
 assert sha256(MATRIX_PATH.read_bytes()) == PIN["matrixSha256"]
+# K3 normalises with the reference's unicodedata, whose version depends on the
+# interpreter; the engine follows current Unicode data. The manifest records the
+# version (reference.unicodedata) so the pinned differences can be read against it.
 RUNNER = load_module("fhgm_twin_authority", RUNNER_PATH)
 MATRIX = {v["id"]: v for v in json.loads(MATRIX_PATH.read_bytes())["vectors"]}
 T = load_module("fhgm_toolkit_tests", REFERENCE / "tests/fhgm_test.py")
@@ -1085,6 +1089,345 @@ for name, line in [
         f"frame-bom-value-{name}",
         restamp(VALID.replace(lines[checksum_at], lines[checksum_at] + line.encode())),
     )
+
+# Part 2: characters assigned after the reference's Unicode 15.1 whose
+# canonical decomposition the engine's normalisation data (Unicode 18.0)
+# knows, so the two NFC forms differ for them.
+for name, composed, decomposed in [
+    ("105c9", "\U000105c9", "\U000105d2\u0307"),
+    ("11383", "\U00011383", "\U00011382\U000113c9"),
+    ("16d68", "\U00016d68", "\U00016d67\U00016d67"),
+]:
+    mutation(
+        f"k3-unicode-after-15-1-{name}",
+        with_records(
+            [
+                record(modelId=composed, modelVersion="1"),
+                record(modelId=decomposed, modelVersion="2"),
+            ]
+        ),
+    )
+
+# Review round (#275): canonical combining-class reordering inside NFC
+# (U+1AD0's class), and a lone surrogate in featureId, which PyYAML decodes.
+mutation(
+    "k3-ccc-reorder",
+    with_records(
+        [
+            record(modelId="a\u1ad0\u0323", modelVersion="1"),
+            record(modelId="\u1ea1\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+for name, mark in [("0897", "\u0897"), ("10ecb", "\U00010ecb")]:
+    mutation(
+        f"k3-ccc-reorder-{name}",
+        with_records(
+            [
+                record(modelId=f"a{mark}\u0323", modelVersion="1"),
+                record(modelId=f"\u1ea1{mark}", modelVersion="2"),
+            ]
+        ),
+    )
+mutation(
+    "k3-ccc-reorder-distinct",
+    with_records(
+        [
+            record(modelId="a\u0323\u1ad0", modelVersion="1"),
+            record(modelId="a\u1ad0", modelVersion="2"),
+        ]
+    ),
+)
+mutation(
+    "k3-ccc-reorder-collides",
+    with_records(
+        [
+            record(modelId="a\u0323\u0301", modelVersion="1"),
+            record(modelId="a\u0301\u0323", modelVersion="2"),
+        ]
+    ),
+)
+SURROGATE = carrier(header([record(featureId="surrogate-placeholder")]))
+mutation(
+    "k4-lone-surrogate",
+    restamp(SURROGATE.replace(b"surrogate-placeholder", b'"t\\ud800"', 1)),
+)
+
+# Part 3: predecessors that cannot establish history, read in the
+# reference's order (the checksum first, then the snapshot).
+mutation("k6-history-bad-yaml", V2, [FRAMES["bad-yaml"]])
+mutation("k6-history-bom", V2, [FRAMES["bom"]])
+mutation("k6-history-non-utf8", V2, [FRAMES["non-utf8"]])
+mutation("k6-history-no-checksum-line", V2, [FRAMES["no-checksum-line"]])
+mutation("k6-history-two-checksum-lines", V2, [FRAMES["two-checksum-lines"]])
+mutation("k6-history-list-header", V2, [FRAMES["list-header"]])
+mutation("k6-history-empty", V2, [b""])
+mutation("k6-history-gzip", V2, [gzip.compress(V1, mtime=0)])
+mutation("k6-history-k2", V2, [carrier(header([record(modelVersion=1)]))])
+mutation(
+    "k6-history-raw-main",
+    V2,
+    [carrier(header([record(modelVersion="1")], schema=RAW_MAIN, version="1.1"))],
+)
+mutation("k6-history-repeated", V3, [V1, V2, V1])
+mutation("k6-history-repeated-successor", SKIP, [V2, V1, V2])
+mutation("k6-history-second-bad", V2, [V1, FRAMES["bad-yaml"]])
+
+# Review round (#278): reader and decision-9 differences reached through a
+# predecessor rather than the carrier.
+PC = "C" * 43 + "="
+ANNOTATES = [{"headerType": "FHR", "relationship": "annotates", "checksum": PC}]
+
+
+def annotates_pair(char):
+    """A predecessor whose header and record carry the accession, linked to
+    its carrier only by an FHR annotates checksum, and that carrier."""
+    weird = {"accession": f"SYN{char}X.1", "seqcol_id": "S" * 32}
+    prior = forced(
+        header(
+            [
+                record(
+                    modelVersion="1",
+                    reference={"genomeReference": dict(weird), "annotates": PC},
+                )
+            ],
+            schema=V050,
+            version="1.1",
+            genomeReference=dict(weird),
+            derivedFrom=copy.deepcopy(ANNOTATES),
+        )
+    )
+    metadata = header(
+        [
+            record(
+                modelVersion="2",
+                reference={"annotates": PC},
+                predecessor=pointer(prior),
+            )
+        ],
+        schema=V050,
+        version="1.1",
+        derivedFrom=copy.deepcopy(ANNOTATES),
+    )
+    del metadata["genomeReference"]
+    return forced(metadata), prior
+
+
+for name, char in [("nel", "\x85"), ("fs", "\x1c"), ("us", "\x1f"), ("bom", "\ufeff")]:
+    data, prior = annotates_pair(char)
+    mutation(f"k6-prior-accession-{name}-annotates", data, [prior])
+    weird = dict(GR, accession=f"GCF{char}1")
+    prior = forced(
+        header(
+            [record(modelVersion="1", reference={"genomeReference": dict(weird)})],
+            genomeReference=dict(weird),
+        )
+    )
+    mutation(
+        f"k6-prior-accession-{name}-normal-carrier",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+
+
+def prior_with_line(line):
+    return restamp(
+        V1.replace(
+            V1.splitlines(keepends=True)[checksum_at],
+            V1.splitlines(keepends=True)[checksum_at] + line,
+            1,
+        )
+    )
+
+
+for name, prior in [
+    ("nested-key", forced(header([record(modelVersion="1")], **{"x-y": {1: "a"}}))),
+    ("lone-surrogate", prior_with_line(b'#~x-y: "t\\ud800"\n')),
+    ("bom-value", prior_with_line("#~x-y: \ufeffa\n".encode())),
+]:
+    mutation(
+        f"k6-prior-reader-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+for name, first, second in [
+    ("1ad0", "a\u1ad0\u0323", "\u1ea1\u1ad0"),
+    ("105c9", "\U000105c9", "\U000105d2\u0307"),
+]:
+    prior = carrier(
+        header(
+            [
+                record(modelId=first, modelVersion="1"),
+                record(modelId=second, modelVersion="1"),
+            ]
+        )
+    )
+    mutation(
+        f"k6-prior-unicode-{name}",
+        carrier(
+            header(
+                [
+                    record(
+                        modelId=first,
+                        modelVersion="2",
+                        predecessor=pointer(prior, model=first),
+                    )
+                ]
+            )
+        ),
+        [prior],
+    )
+
+# Review round (#279): differences the engine's divergence marks must cover.
+# ECMA-262's `.` excludes U+000D, U+2028 and U+2029; Python's only U+000A, so
+# the FHGFF3 identifier pattern `^[A-Za-z0-9._-]+:.+$` decides otherwise.
+for name, char in [("cr", "\r"), ("ls", "\u2028"), ("ps", "\u2029")]:
+    mutation(
+        f"identifier-dot-{name}",
+        forced(header([record()], identifier=[f"ncbi:a{char}b"])),
+    )
+    prior = forced(header([record(modelVersion="1")], identifier=[f"ncbi:a{char}b"]))
+    mutation(
+        f"k6-prior-identifier-dot-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+# A raise after a divergence was touched: the reference reports instead.
+UNREADABLE = b"##gff-version 3\n"
+data, prior = annotates_pair("\x85")
+mutation("k6-prior-nel-then-unreadable", data, [prior, UNREADABLE])
+NEL_GR = dict(GR, accession="SYN\x85X.1")
+mutation(
+    "carrier-nel-then-unreadable",
+    forced(
+        header(
+            [record(reference={"genomeReference": dict(NEL_GR)})],
+            genomeReference=dict(NEL_GR),
+        )
+    ),
+    [UNREADABLE],
+)
+# A `repr` that judges printability above U+00FF (Unicode-version dependent):
+# U+1FAE8 (Unicode 15.0) and U+1CC00 (Unicode 16.0, unassigned in 15.1).
+for name, char in [("1fae8", "\U0001fae8"), ("1cc00", "\U0001cc00")]:
+    mutation(
+        f"repr-identifier-{name}",
+        forced(header([record()], identifier=[f"bad {char}"])),
+    )
+    mutation(
+        f"repr-duplicate-id-{name}",
+        carrier(
+            header(
+                [
+                    record(modelId=f"m{char}"),
+                    record(modelId=f"m{char}", featureId="toy-b"),
+                ]
+            )
+        ),
+    )
+
+# Review of Tools-Python #30: numbers Python's `float` reads as another value,
+# non-finite floats and integers over Python's 4,300-digit limit, in the base
+# schema's integer fields (B1) and in an unconstrained key. The reference reads
+# YAML numbers as Python `int` and `float`; the engine keeps exact values.
+COMPLETENESS = (
+    "#~completeness:\n#~  lineageDataset: insecta_odb10\n#~  total: {total}\n"
+    "#~  completeSingle: {single}\n#~  completeDuplicated: 0\n#~  fragmented: 0\n"
+    "#~  missing: 0\n"
+)
+
+
+def with_lines(text):
+    """VALID with ``text`` (header lines) after its checksum line, restamped
+    where the reference can compute the checksum (it cannot read an integer
+    over its limit, so that header keeps its stale checksum)."""
+    data = VALID.replace(lines[checksum_at], lines[checksum_at] + text.encode())
+    try:
+        return restamp(data)
+    except Exception:  # noqa: BLE001 - an unreadable header keeps its checksum
+        return data
+
+
+NUMBERS = {
+    "excess-precision": "0.99999999999999999999",
+    "excess-precision-up": "1.00000000000000000001",
+    "underflow": "1.0e-400",
+    "negative-underflow": "-1.0e-400",
+    "subnormal-underflow": "2.0e-324",
+    "overflow": "1.0e+400",
+    "overflow-max": "1.7976931348623159e+308",
+    "past-2-53": "9007199254740993.0",
+    "negative-zero": "-0.0",
+    "inf": ".inf",
+    "negative-inf": "-.inf",
+    "nan": ".nan",
+    # Unmarked controls: Python's `repr` of the float is the exact value.
+    "one-tenth": "0.1",
+    "integral-exponent": "1.0e+2",
+    "max-finite": "1.7976931348623157e+308",
+    "smallest-subnormal": "5.0e-324",
+    "big-exact-int": "9" * 30,
+}
+for name, number in NUMBERS.items():
+    mutation(
+        f"number-total-{name}", with_lines(COMPLETENESS.format(total=number, single=1))
+    )
+    mutation(
+        f"number-single-{name}", with_lines(COMPLETENESS.format(total=5, single=number))
+    )
+    mutation(f"number-free-{name}", with_lines(f"#~x-number: {number}\n"))
+for name, number in {
+    "decimal-4300": "9" * 4300,
+    "decimal-4301": "9" * 4301,
+    "negative-decimal-4301": "-" + "9" * 4301,
+    "hex-3571": "0x" + "f" * 3571,
+    "hex-3572": "0x" + "f" * 3572,
+}.items():
+    mutation(f"number-int-{name}", with_lines(f"#~x-number: {number}\n"))
+    mutation(
+        f"number-int-{name}-total",
+        with_lines(COMPLETENESS.format(total=number, single=1)),
+    )
+# A predecessor with such a number.
+for name, number in [
+    ("inf", ".inf"),
+    ("hex-3572", "0x" + "f" * 3572),
+    ("underflow", "1.0e-400"),
+]:
+    prior = with_lines(f"#~x-number: {number}\n")
+    mutation(
+        f"number-prior-{name}",
+        carrier(header([record(modelVersion="2", predecessor=pointer(prior))])),
+        [prior],
+    )
+
+# Review of FAIR-bioHeaders-Tools#280: flow forms YAML 1.2 reads and PyYAML
+# refuses or reads otherwise, key-error order and duplicate keys compared as
+# Python dict keys.
+for name, text in {
+    "flow-long-key": "#~x-review: {" + "a" * 1025 + ": 1}\n",
+    "flow-key-1024": "#~x-review: {" + "a" * 1024 + ": 1}\n",
+    "flow-literal": "#~x-review: [1, |.5]\n",
+    "flow-folded-value": "#~x-review: {a: >b}\n",
+    "flow-question": "#~x-review: [1, 2? ]\n",
+    "flow-question-adjacent": "#~x-review: [?x]\n",
+    "flow-empty-key": "#~x-review: {: b}\n",
+    "flow-empty-key-sequence": "#~x-review: [1, : 2.5]\n",
+    "flow-multiline-key": "#~x-review: [1, {a\n#~: b}]\n",
+    "flow-error-before-tag": "#~x-review: [15, {a: :!x b}]\n",
+    "block-empty-key-entry": "#~x-review:\n#~- : a\n",
+    "block-empty-key-entry-bare": "#~x-review:\n#~- :\n",
+    "block-empty-key-nested-entry": "#~x-review:\n#~- - : a\n",
+    "block-empty-key-explicit-value": "#~x-review:\n#~  ? a\n#~  : : b\n",
+    "block-empty-key-indentless": "#~x-review: \n#~  k:\n#~  - : a\n",
+    "block-explicit-key-paired": "#~x-review:\n#~  ? a\n#~  : b\n",
+    "nested-key-then-root-key": "#~x-review: {1: 2}\n#~1: w\n",
+    "duplicate-float-keys": "#~x-review: {0.99999999999999999999: 1, 1: 2}\n",
+    "duplicate-nan-keys": "#~x-review: {.nan: 1, .nan: 2}\n",
+    "duplicate-rounded-keys": "#~x-review: {9007199254740993.0: 1, 9007199254740992.0: 2}\n",
+    "distinct-int-float-keys": "#~x-review: {9007199254740993: 1, 9007199254740992.0: 2}\n",
+}.items():
+    mutation(f"yaml-{name}", with_lines(text))
 
 # --- the lane itself ---------------------------------------------------------
 

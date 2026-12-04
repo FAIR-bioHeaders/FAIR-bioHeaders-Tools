@@ -9,7 +9,7 @@
 
 use fair_bioheaders_tools::{
     ClaimVerdict, Container, Engine, Layer, NotCheckedReason, ParentDisposition, ParentInput,
-    ParentLinkOptions, ParentLinkReport, Report,
+    ParentLinkOptions, ParentLinkReport, ReferenceParent, Report,
 };
 use fhcore::*;
 use serde_json::{Value as Json, json};
@@ -1033,5 +1033,197 @@ fn parent_index_is_absent_on_ordinary_results() {
     );
     assert_eq!(v, -1);
     unsafe { fh_result_free(r) };
+    unsafe { fh_engine_free(e) };
+}
+
+// ------------------------------------------------------------ reference views
+
+/// The reference reader's view of each parent (ABI 0.5) through the C ABI
+/// equals the Rust API's, field for field: a genome it reads, headers it
+/// refuses (a NaN, an integer over Python's limit, a nested non-string key,
+/// U+2028, invalid UTF-8), one it raises on (YAML, gzip), an order-dependent
+/// reason, and a container it does not read as a sequence.
+#[test]
+fn reference_views_equal_the_rust_api() {
+    let genome = b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\n;~schemaVersion: '2.1'\n\
+                   ;~genome: g\n;~seqcol_id: SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS\n\
+                   ;~checksum: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n>chr1\nACGT\n"
+        .to_vec();
+    let with = |line: &[u8]| [b";~".as_slice(), line, b"\n", &genome].concat();
+    let big = format!("x-junk: {}", "9".repeat(4301));
+    let twice = format!("x-junk: [{}, {}]", "9".repeat(4301), "9".repeat(4302));
+    let parents: Vec<(&str, Container, i32, Vec<u8>)> = vec![
+        ("read.fa", Container::Fasta, FH_C_FASTA, genome.clone()),
+        (
+            "inf.fa",
+            Container::Fasta,
+            FH_C_FASTA,
+            with(b"x-junk: .inf"),
+        ),
+        ("big.fa", Container::Fasta, FH_C_FASTA, with(big.as_bytes())),
+        (
+            "twice.fa",
+            Container::Fasta,
+            FH_C_FASTA,
+            with(twice.as_bytes()),
+        ),
+        (
+            "key.fa",
+            Container::Fasta,
+            FH_C_FASTA,
+            with(b"x-junk: {1: x}"),
+        ),
+        (
+            "ls.fa",
+            Container::Fasta,
+            FH_C_FASTA,
+            with("x-junk: a\u{2028}b".as_bytes()),
+        ),
+        (
+            "utf8.fa",
+            Container::Fasta,
+            FH_C_FASTA,
+            with(b"x-junk: \xff"),
+        ),
+        ("yaml.fa", Container::Fasta, FH_C_FASTA, with(b"a: b: c")),
+        (
+            "gzip.fa.gz",
+            Container::Fasta,
+            FH_C_FASTA,
+            b"\x1f\x8b\x08\x00garbage".to_vec(),
+        ),
+        (
+            "meta.yaml",
+            Container::MetadataYaml,
+            FH_C_METADATA_YAML,
+            genome.clone(),
+        ),
+    ];
+    let engine = Engine::new().unwrap();
+    let inputs: Vec<ParentInput<'_>> = parents
+        .iter()
+        .map(|(label, container, _, bytes)| ParentInput {
+            label,
+            container: *container,
+            bytes,
+        })
+        .collect();
+    let rust = engine
+        .verify_parent_links(&genome, &inputs, &ParentLinkOptions::default())
+        .unwrap();
+    let e = engine_with(ptr::null());
+    let s = new_set();
+    for (label, _, c, bytes) in &parents {
+        assert_eq!(add(s, label.as_bytes(), *c, bytes).0, FH_OK);
+    }
+    let (rc, r, msg) = verify(e, &genome, s, 0);
+    assert_eq!(rc, FH_OK, "{msg}");
+    let mut statuses = Vec::new();
+    for (j, row) in rust.parents.iter().enumerate() {
+        let mut status = -1;
+        assert_eq!(
+            unsafe { fh_parentlinks_parent_reference(r, j, &mut status) },
+            FH_OK
+        );
+        let text = |field: i32| {
+            text_out(|p, n| unsafe { fh_parentlinks_parent_reference_text(r, j, field, p, n) })
+        };
+        let exact = {
+            let mut x = -1;
+            match unsafe { fh_parentlinks_parent_reference_exact(r, j, &mut x) } {
+                FH_OK => Some(x == 1),
+                FH_E_RANGE => None,
+                rc => panic!("exact rc {rc}"),
+            }
+        };
+        let c_view = json!({
+            "status": status,
+            "texts": (0..7).map(text).collect::<Vec<_>>(),
+            "exact": exact,
+        });
+        let rust_view = match &row.reference {
+            ReferenceParent::Read {
+                checksum,
+                header_type,
+                metadata,
+            } => json!({
+                "status": FH_PARENT_REFERENCE_READ,
+                "texts": [checksum, header_type, null, null, null, null,
+                          serde_json::to_string(&metadata.to_json()).unwrap()],
+                "exact": null,
+            }),
+            ReferenceParent::Unread {
+                reason,
+                reason_exact,
+            } => json!({
+                "status": FH_PARENT_REFERENCE_UNREAD,
+                "texts": [null, null, reason, null, null, null, null],
+                "exact": reason_exact,
+            }),
+            ReferenceParent::Raised {
+                python_type,
+                message,
+                message_exact,
+            } => json!({
+                "status": FH_PARENT_REFERENCE_RAISED,
+                "texts": [null, null, null, python_type, message, null, null],
+                "exact": message_exact,
+            }),
+            ReferenceParent::Limit(d) => json!({
+                "status": FH_PARENT_REFERENCE_LIMIT,
+                "texts": [null, null, null, null, d.message, d.code, null],
+                "exact": null,
+            }),
+        };
+        assert_eq!(c_view, rust_view, "{}", row.label);
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        [0, 1, 1, 1, 1, 1, 1, 2, 2, 1],
+        "read, refused (5), raised (2), unsupported"
+    );
+    let unread = |j: usize| match &rust.parents[j].reference {
+        ReferenceParent::Unread {
+            reason,
+            reason_exact,
+        } => (reason.clone(), *reason_exact),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        unread(1).0,
+        "FHR: x-junk is not a finite number (FORMAT.md R13)"
+    );
+    assert!(unread(2).0.contains("value has 4301 digits") && unread(2).1);
+    assert!(
+        !unread(3).1,
+        "two over-limit integers: construction order decides"
+    );
+    assert_eq!(unread(9).0, "unsupported file type");
+    // Arguments.
+    let mut status = 0;
+    assert_eq!(
+        unsafe { fh_parentlinks_parent_reference(r, 99, &mut status) },
+        FH_E_RANGE
+    );
+    assert_eq!(
+        unsafe { fh_parentlinks_parent_reference(r, 0, ptr::null_mut()) },
+        FH_E_NULL_ARG
+    );
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    assert_eq!(
+        unsafe { fh_parentlinks_parent_reference_text(r, 0, 7, &mut p, &mut n) },
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { fh_parentlinks_parent_reference_exact(r, 0, ptr::null_mut()) },
+        FH_E_NULL_ARG
+    );
+    assert_eq!(
+        unsafe { fh_parentlinks_parent_reference(ptr::null(), 0, &mut status) },
+        FH_E_NULL_ARG
+    );
+    unsafe { fh_parentlinks_free(r) };
+    unsafe { fh_parent_set_free(s) };
     unsafe { fh_engine_free(e) };
 }

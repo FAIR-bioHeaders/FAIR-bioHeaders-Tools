@@ -2,15 +2,80 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.4: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.4 adds the GFF3 header
-report (below); every 0.3 symbol is unchanged. 0.3 added the writers
+ABI version 0.5: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.5 adds SeqCol digests,
+the `genomeReference` D-08 comparison and the FHGM model checks (below);
+every 0.4 symbol is unchanged. 0.4 added the GFF3 header report; every 0.3
+symbol is unchanged. 0.3 added the writers
 (combine, convert, vitalStats); every 0.2 symbol is unchanged. 0.2 added the strip
 export (`fh_engine_strip_bytes`, `fh_engine_strip_file`, `fh_strip_*`) and the
 parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## W6: SeqCol, genomeReference and FHGM (ABI 0.5)
+
+These follow 0.4's conventions. A verdict, a reference raise or an engine limit is `FH_OK` with a status. Call failures are return codes.
+
+**SeqCol.** `fh_engine_seqcol_bytes` and `fh_engine_seqcol_file` compute a FASTA's GA4GH sequence collection, as refget 0.14.0 and gtars 0.12.0 compute it. The FHR header is skipped, gzip and BGZF are decoded, and the file form streams. The result is an `fh_seqcol`, whose status is one of:
+
+- `FH_SEQCOL_COMPUTED`. The result holds:
+  - the level-0 digest;
+  - the level-1 digests (`FH_SEQCOL_NAMES`, `_LENGTHS`, `_SEQUENCES`);
+  - each record's name, length and `SQ.` sequence identifier;
+  - the lone-CR warning.
+- `FH_SEQCOL_REJECTED`. The FHR framing was refused, with one diagnostic.
+- `FH_SEQCOL_NOT_UTF8`. The result carries the reference's message.
+
+Memory grows with the number of records and the length of their names, never with the sequence. Only computed level-1 digests are exposed.
+
+**genomeReference (D-08).** `fh_engine_genome_reference_result` compares a `genomeReference` value with supplied FHR genomes' recorded `seqcol_id` and `accessionID.name`, as Tools-Python `cli.genome_reference_result` does in `verify-links`. It computes no digest.
+
+- **The reference value.** This is a JSON or YAML document whose root is the value, read with the engine's reader and limits (`FH_C_METADATA_JSON` or `FH_C_METADATA_YAML`).
+- **The genomes.** These go in an `fh_parent_set`. Each entry's container is `FH_C_AUTO` (from the label's name, as the reference reads a path, possibly "unsupported file type") or an explicit sequence container.
+- **The result.** An `fh_genome_reference` gives `FH_HR_MATCH_MATCHED`, `_NOT_MATCHED` or `_NOT_CHECKED`, with the reference's detail text and the indices of the matching genomes. Otherwise its status is `FH_GENOME_REFERENCE_RAISED` (a genome the reference cannot read) or `FH_GENOME_REFERENCE_LIMIT`.
+
+**FHGM.** `fh_engine_fhgm_check_models` runs the selected FHGM model checks over a carrier's exact bytes, given the predecessor snapshots as arrays of pointers and lengths. The flag `FH_FHGM_ENABLED` opens the lane (the reference's `BIOHEADERS_EXPERIMENTAL_FHGM`). The contract is `FH_FHGM_NATIVE` (published 0.1) or `FH_FHGM_DRAFT` (the historical V7 replay). The engine reads no environment.
+
+An `fh_fhgm` result has one of these statuses:
+
+- `FH_FHGM_REPORT`. Every `FhgmReport` field is available:
+  - `fh_fhgm_layer`: the model, header, feature and checksum verdicts;
+  - `fh_fhgm_text`: the label, the contract identity as JSON, the rule, reason, base, disclosure and the report block;
+  - records and history;
+  - K1–K6 evidence for the carrier (`FH_FHGM_CARRIER`) and for each supplied snapshot;
+  - pointers, warnings, `inexact` and `divergences`.
+- `FH_FHGM_LANE`. The reference's `FHGMLaneError` text, for example for a closed gate.
+- `FH_FHGM_RAISED`. The reference raises reading the carrier or a predecessor.
+- `FH_FHGM_LIMIT`. An engine limit was reached.
+
+A caller that has to behave as the reference trusts a report only when `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` are both 0. It trusts a raise only when its text is exact and `fh_fhgm_divergence_count` is 0. A raise that follows a divergence carries that mark, because the reference may report instead.
+
+`divergences` names the pinned divergences the run touched:
+
+- `ecma-whitespace`: decision 9's `\s`. A header string or key has U+FEFF, U+001C–U+001F or U+0085.
+- `ecma-line-terminator`: decision 9's `.`. A header string or key has U+000D, U+2028 or U+2029, which ECMA-262's `.` excludes and Python's matches.
+- `unicode`: a `modelId` that K3's Unicode data (the crate's, Unicode 18.0) may normalise differently from an older `unicodedata`.
+- `python-number`: a header number Python reads as another value. This is a decimal whose `float` is a different number (`0.99999999999999999999`, `1.0e-400`, `1.0e+400`, `-0.0`), a `.inf` or `.nan`, or an integer over Python's 4,300-digit limit.
+- `unicode-repr`: a message whose Python `repr` judged the printability of a character above U+00FF. That answer follows the interpreter's Unicode version. A caller whose Python has `unicodedata.unidata_version` equal to `fh_py_unicode_version` ("15.1.0") may ignore this mark.
+
+The marks are conservative. Every input is held in memory by the caller for the duration of the call.
+
+A reader limit in the `genomeReference` document is `FH_OK` with `FH_GENOME_REFERENCE_LIMIT`, as a genome's is.
+
+`fh_fhgm_bundle(contract, &p, &n)` gives the engine's copy of an FHGM lane as static JSON text: `{"contract", "entry", "sha256"}`. This is the bundled registry entry verbatim, plus the SHA-256 of the bytes this build carries for every file the entry names. A caller with its own copy compares the parsed values before it trusts the engine's FHGM verdicts. Any difference, such as a changed or extra base row or a changed transport overlay, means the engine may judge otherwise.
+
+**The reference reader's view of a parent.** Each parent row of `fh_engine_verify_parent_links` carries the view of Tools-Python's `cli._parent`, read from the same scan. `fh_parentlinks_parent_reference` gives one of:
+
+- `FH_PARENT_REFERENCE_READ`: fields 0 (the checksum), 1 (the header type) and 6 (the metadata as JSON);
+- `FH_PARENT_REFERENCE_UNREAD`: field 2, the reason;
+- `FH_PARENT_REFERENCE_RAISED`: fields 3 and 4, the Python type and the message;
+- `FH_PARENT_REFERENCE_LIMIT`: fields 4 and 5, the message and the code.
+
+Read the fields with `fh_parentlinks_parent_reference_text`. `fh_parentlinks_parent_reference_exact` says whether a reason or message is the reference's own text. When it is 0, the status itself can differ, not just the text: the reference may read the parent, or report another reason, where the view raises. A caller that must behave as the reference falls back for any inexact view.
+
+The view can refuse a parent that the engine digests. This happens for a NaN or infinity, a non-string key, an integer over Python's limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. The reference types a file by its name and the view by the container it was given, so pass the container the name gives.
 
 ## GFF3 header report (ABI 0.4)
 
@@ -23,8 +88,11 @@ HDR-004..010, as an `fh_header_report`. Its status is one of these:
   `FH_HR_GENOME_LINK`), the HDR-009 genome match with its detail, and the
   directive warnings. Each check has `ok` (`FH_HR_OK_TRUE`, `FH_HR_OK_FALSE`
   or `FH_HR_OK_NONE` for "not checked"), the reference's message, and an
-  `inexact` flag for a message that is the engine's text, as a PyYAML syntax
-  error's is.
+  `inexact` flag for a check the engine cannot give as the reference does:
+  a message that is the engine's text, as a PyYAML syntax error's is, or a
+  `FH_HR_SCHEMA` verdict judged on a header number Python reads as another
+  value (`python-number`), where `ok` itself can differ. A caller that must
+  behave as the reference falls back for any inexact check.
 - `FH_HEADER_REPORT_RAISED`. The reference raises for an unreadable genome;
   the result gives the Python exception type and text.
 

@@ -43,6 +43,12 @@ int main(void) {
     if (fh_parentlinks_parent_label(links, 0, &p, &n) != FH_OK || n != 4) return 26;
     const fh_result *target = NULL;
     if (fh_parentlinks_target(links, &target) != FH_OK || fh_result_outcome(target) < 0) return 27;
+    /* ABI 0.5: the reference reader's view of the parent (no header: unread). */
+    int32_t view = -1, exact = -1;
+    if (fh_parentlinks_parent_reference(links, 0, &view) != FH_OK || view != FH_PARENT_REFERENCE_UNREAD) return 57;
+    if (fh_parentlinks_parent_reference_text(links, 0, 2, &p, &n) != FH_OK || n == 0) return 58;
+    if (fh_parentlinks_parent_reference_text(links, 0, 0, &p, &n) != FH_E_RANGE) return 59;
+    if (fh_parentlinks_parent_reference_exact(links, 0, &exact) != FH_OK || exact != 1) return 60;
     fh_parentlinks_free(links);
     fh_parentlinks_free(NULL);
     /* ABI 0.3: convert, combine and vitalStats. */
@@ -65,6 +71,45 @@ int main(void) {
     if (fh_stats_value(stats, FH_STATS_GC_HUNDREDTHS, &value) != FH_OK || value != 5000) return 37;
     fh_stats_free(stats);
     fh_stats_free(NULL);
+    /* ABI 0.5: SeqCol, genomeReference D-08 and FHGM model checks. */
+    fh_seqcol *seqcol = NULL;
+    if (fh_engine_seqcol_bytes(engine, (const uint8_t *)fasta, strlen(fasta), &seqcol, &err) != FH_OK) return 38;
+    if (fh_seqcol_status(seqcol) != FH_SEQCOL_COMPUTED || fh_seqcol_count(seqcol) != 1) return 39;
+    if (fh_seqcol_digest(seqcol, &p, &n) != FH_OK || n != 32 || p[n] != 0) return 40;
+    if (fh_seqcol_length_at(seqcol, 0, &value) != FH_OK || value != 4) return 41;
+    fh_seqcol_free(seqcol);
+    fh_seqcol_free(NULL);
+    const char *reference = "{\"accession\": \"GCF_1\"}";
+    fh_genome_reference *genome = NULL;
+    if (fh_engine_genome_reference_result(engine, FH_C_METADATA_JSON, (const uint8_t *)reference, strlen(reference), NULL, &genome, &err) != FH_OK) return 42;
+    int32_t match = -1;
+    if (fh_genome_reference_match(genome, &match, &p, &n) != FH_OK || match != FH_HR_MATCH_NOT_CHECKED) return 43;
+    if (fh_genome_reference_matched_count(genome) != 0) return 44;
+    fh_genome_reference_free(genome);
+    fh_genome_reference_free(NULL);
+    const char *gff3 = "##gff-version 3\n";
+    fh_fhgm *fhgm = NULL;
+    if (fh_engine_fhgm_check_models(engine, (const uint8_t *)gff3, strlen(gff3), NULL, NULL, 0, FH_FHGM_NATIVE, 0, &fhgm, &err) != FH_OK) return 45;
+    if (fh_fhgm_status(fhgm) != FH_FHGM_LANE || fh_fhgm_message(fhgm, &p, &n) != FH_OK) return 46;
+    fh_fhgm_free(fhgm);
+    if (fh_engine_fhgm_check_models(engine, (const uint8_t *)gff3, strlen(gff3), NULL, NULL, 0, FH_FHGM_NATIVE, FH_FHGM_ENABLED, &fhgm, &err) != FH_OK) return 47;
+    int32_t layer = -1;
+    if (fh_fhgm_status(fhgm) != FH_FHGM_REPORT || fh_fhgm_layer(fhgm, FH_FHGM_FEATURE, &layer) != FH_OK || layer != FH_FHGM_NOT_RUN) return 48;
+    if (fh_fhgm_rule_count(fhgm, FH_FHGM_CARRIER) != 6 || fh_fhgm_text(fhgm, FH_FHGM_TEXT, &p, &n) != FH_OK) return 49;
+    /* The list accessors: counts, and FH_E_RANGE past each count. */
+    size_t warnings = fh_fhgm_warning_count(fhgm);
+    size_t inexact = fh_fhgm_inexact_count(fhgm);
+    size_t divergences = fh_fhgm_divergence_count(fhgm);
+    if (warnings != 0 || inexact != 0 || divergences != 0) return 50;
+    if (fh_fhgm_warning_at(fhgm, warnings, &p, &n) != FH_E_RANGE) return 51;
+    if (fh_fhgm_inexact_at(fhgm, inexact, &p, &n) != FH_E_RANGE) return 52;
+    if (fh_fhgm_divergence_at(fhgm, divergences, &p, &n) != FH_E_RANGE) return 53;
+    if (fh_py_unicode_version(&p, &n) != FH_OK || n != 6 || memcmp(p, "15.1.0", 7) != 0) return 54;
+    /* The engine's copy of the FHGM lane: JSON text, NUL-terminated. */
+    if (fh_fhgm_bundle(FH_FHGM_NATIVE, &p, &n) != FH_OK || n < 2 || p[0] != '{' || p[n] != 0) return 55;
+    if (fh_fhgm_bundle(FH_FHGM_DRAFT + 1, &p, &n) != FH_E_INVALID_ARGUMENT) return 56;
+    fh_fhgm_free(fhgm);
+    fh_fhgm_free(NULL);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

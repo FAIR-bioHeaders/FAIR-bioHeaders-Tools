@@ -173,11 +173,7 @@ fn decimal_as_f64(number: &crate::value::Number) -> Option<f64> {
     if number.overflows_binary64() {
         return None;
     }
-    let (value, _) = number.as_f64();
-    if value == 0.0 && number.lexeme().trim_start().starts_with('-') {
-        return Some(-0.0);
-    }
-    Some(value)
+    Some(number.to_f64())
 }
 
 /// The Python text of a number as the reference holds it: `str(int)` or
