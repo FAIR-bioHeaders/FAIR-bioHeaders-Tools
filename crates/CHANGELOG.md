@@ -175,7 +175,7 @@ wheels are still `cp39-abi3` with `requires-python >=3.9`.
     - `FhgmError::Raised` carries the marks touched before a raise. Its text is then marked inexact, because the reference may report instead.
     - The marks are conservative. Every pinned FHGM divergence is marked, and so are 142 exact calls. Leaving out `unicode-repr`, 64 exact calls are marked; that is what a caller on Unicode 15.1 falls back for.
     - `Engine::read_document_value` reads one JSON or YAML document as a `Value`. A reader limit is `HeaderReportError::Limit`, so a reference document's limit is the D-08 `limit` status (C and Python), as a genome's is.
-  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests through Rust and C (1,185 SeqCol with real BGZF, 998 D-08 and 1,746 FHGM calls when this was merged; 1,185, 1,062 and 1,921 at this release, with the follow-ups below), field by field, and compares them. The FHGM manifest gains 24 entries from the independent review of this change:
+  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests through Rust and C (1,185 SeqCol with real BGZF, 998 D-08 and 1,746 FHGM calls when this was merged; 1,185, 1,062 and 1,921 at this release, with the follow-ups above), field by field, and compares them. The FHGM manifest gains 24 entries from the independent review of this change:
     - `.` over a line terminator, in the carrier and in a predecessor;
     - a raise after a U+0085 accession;
     - `repr` above U+00FF.
