@@ -1010,9 +1010,8 @@ fn record_to_py<'py>(
     py: Python<'py>,
     r: &fair_bioheaders_tools::microdata::Record<'_>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    // Return the selected contract id and contract reference; the full
-    // record value is serialised by the engine's own serializers, so we
-    // expose the metadata value as a JSON string for Python consumers.
+    // Return the selected contract id, contract reference and metadata keys;
+    // the full record value is carried by the engine's document bytes.
     let out = PyDict::new(py);
     out.set_item("family", r.family.name())?;
     out.set_item("contract", &r.contract)?;
