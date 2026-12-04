@@ -840,7 +840,7 @@ fn genome_reference_file_slots_that_cannot_be_read() {
     let missing = dir.join("missing.fhr.fa");
     for (label, path, want) in [
         ("missing.fhr.fa", &missing, FH_E_IO),
-        ("dir.fhr.fa", &dir, FH_E_IO),
+        ("dir.fhr.fa", &dir, FH_E_INVALID_ARGUMENT),
         ("missing.txt", &missing, FH_OK),
     ] {
         let path = path.to_str().unwrap();
@@ -875,7 +875,7 @@ fn genome_reference_file_slots_that_cannot_be_read() {
                 fh_genome_reference_free(r);
             } else {
                 assert!(r.is_null());
-                assert_eq!(fh_error_code(err), FH_E_IO);
+                assert_eq!(fh_error_code(err), want);
                 let (mut p, mut n) = (ptr::null(), 0);
                 fh_error_message(err, &mut p, &mut n);
                 assert!(text_of(p, n).contains(path), "{label}");

@@ -56,7 +56,24 @@ create_exception!(
 
 fn to_py_err(e: EngineError) -> PyErr {
     match e {
-        EngineError::Io { message } => PyOSError::new_err(message),
+        // OSError(errno, strerror[, filename]) is the errno's subclass
+        // (FileNotFoundError, IsADirectoryError, ...), as Python's open()
+        // raises it.
+        EngineError::Io {
+            os_error: Some(code),
+            path,
+            ..
+        } => {
+            let strerror = std::io::Error::from_raw_os_error(code)
+                .to_string()
+                .trim_end_matches(&format!(" (os error {code})"))
+                .to_owned();
+            match path {
+                Some(path) => PyOSError::new_err((code, strerror, path.into_os_string())),
+                None => PyOSError::new_err((code, strerror)),
+            }
+        }
+        EngineError::Io { message, .. } => PyOSError::new_err(message),
         EngineError::Cancelled => CancelledError::new_err("cancelled"),
         EngineError::InvalidArgument { message } => PyValueError::new_err(message),
         EngineError::IncompatibleProfile { message } => ProfileError::new_err(message),
@@ -423,7 +440,11 @@ impl<'py> Input<'py> {
             return Ok(Input::Borrowed(b.clone()));
         }
         if data.cast::<PyString>().is_ok() {
-            return Ok(Input::Path(data.extract()?));
+            let path: std::path::PathBuf = data.extract()?;
+            if path.to_string_lossy().contains('\0') {
+                return Err(PyValueError::new_err("embedded null byte in path"));
+            }
+            return Ok(Input::Path(path));
         }
         Ok(Input::Owned(data.extract::<Vec<u8>>()?))
     }
@@ -1177,7 +1198,8 @@ impl NativeEngine {
                             ),
                         }));
                     }
-                    let reader = std::fs::File::open(&source)?;
+                    let reader = std::fs::File::open(&source)
+                        .map_err(|e| EngineError::io_at(&source, &e))?;
                     let mut sink = Vec::new();
                     let summary = self.engine.strip_reader(c, reader, &mut sink)?;
                     Ok((Some(sink), summary))
@@ -1439,11 +1461,8 @@ impl NativeEngine {
         path: std::path::PathBuf,
     ) -> PyResult<Bound<'py, PyDict>> {
         let result = py.detach(|| {
-            let file = std::fs::File::open(&path).map_err(|e| {
-                VitalStatsError::Engine(EngineError::Io {
-                    message: format!("{}: {e}", path.display()),
-                })
-            })?;
+            let file = std::fs::File::open(&path)
+                .map_err(|e| VitalStatsError::Engine(EngineError::io_at(&path, &e)))?;
             self.engine.vital_stats_reader(file)
         });
         stats_to_py(py, result)

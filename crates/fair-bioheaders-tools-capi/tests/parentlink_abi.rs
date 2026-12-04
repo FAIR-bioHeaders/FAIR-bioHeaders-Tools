@@ -1266,7 +1266,8 @@ fn verify_file(
     s: *const fh_parent_set,
     flags: u32,
 ) -> (fh_rc, *mut fh_parentlinks, String) {
-    let mut r = ptr::null_mut();
+    // A stale handle: every return, success or failure, overwrites it.
+    let mut r: *mut fh_parentlinks = ptr::dangling_mut();
     let mut err = ptr::null_mut();
     let rc = unsafe {
         fh_engine_verify_parent_links_file(
@@ -1496,20 +1497,34 @@ fn file_arguments_and_io_errors() {
     assert_eq!(rc, FH_OK);
     unsafe { fh_parentlinks_free(r) };
     // I/O: a missing file and a directory, as the target and as a slot.
-    for bad in [&missing, &dir] {
+    // I/O: a missing file is FH_E_IO; a directory, a FIFO (never opened, so
+    // no writer is needed) or a device is FH_E_INVALID_ARGUMENT, unread.
+    let mut cases: Vec<(PathBuf, fh_rc)> = vec![
+        (missing.clone(), FH_E_IO),
+        (dir.clone(), FH_E_INVALID_ARGUMENT),
+    ];
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("fifo.fa");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo");
+        cases.push((fifo, FH_E_INVALID_ARGUMENT));
+        cases.push((PathBuf::from("/dev/null"), FH_E_INVALID_ARGUMENT));
+    }
+    for (bad, want) in &cases {
         let bad_b = path_bytes(bad);
         let (rc, _, text) = verify_file(e, FH_C_AUTO, &bad_b, s, 0);
-        assert_eq!(rc, FH_E_IO, "target {bad:?}");
+        assert_eq!(rc, *want, "target {bad:?}");
         assert!(text.contains(&bad.display().to_string()), "{text}");
         let t = new_set();
         add(t, b"buffer", FH_C_AUTO, b">x\nA\n");
         assert_eq!(add_file(t, b"bad", FH_C_AUTO, &bad_b), (FH_OK, 1));
         let (rc, r, text) = verify(e, b">x\nA\n", t, 0);
-        assert_eq!(rc, FH_E_IO, "slot {bad:?}");
+        assert_eq!(rc, *want, "slot {bad:?}");
         assert!(r.is_null());
         assert!(text.contains(&bad.display().to_string()), "{text}");
         let (rc, _, _) = verify_file(e, FH_C_AUTO, &good_b, t, 0);
-        assert_eq!(rc, FH_E_IO, "slot {bad:?} with a file target");
+        assert_eq!(rc, *want, "slot {bad:?} with a file target");
         unsafe { fh_parent_set_free(t) };
     }
     // A file slot is read at call time: it may be written after the add.
@@ -1528,4 +1543,52 @@ fn file_arguments_and_io_errors() {
     unsafe { fh_parent_set_free(s) };
     unsafe { fh_engine_free(e) };
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ABI 0.5's argument order is kept by both verify functions: `out` is
+/// cleared first, then the engine, the container, the target (buffer or
+/// path) and the flags are checked, so a stale `*out` never survives a
+/// failure and a bad container wins over a bad target.
+#[test]
+fn verify_arguments_keep_the_0_5_order_and_clear_out() {
+    let e = engine_with(ptr::null());
+    let s = new_set();
+    let call = |e: *const fh_engine, c: i32, target: *const u8, n: usize, file: bool| {
+        let mut r: *mut fh_parentlinks = ptr::dangling_mut();
+        let rc = unsafe {
+            if file {
+                fh_engine_verify_parent_links_file(e, c, target, n, s, 0, &mut r, ptr::null_mut())
+            } else {
+                fh_engine_verify_parent_links(e, c, target, n, s, 0, &mut r, ptr::null_mut())
+            }
+        };
+        assert!(r.is_null(), "stale out after rc {rc}");
+        rc
+    };
+    for file in [false, true] {
+        // A NULL target or path with a nonzero length.
+        assert_eq!(call(e, FH_C_AUTO, ptr::null(), 4, file), FH_E_NULL_ARG);
+        // The container is checked before the target.
+        assert_eq!(call(e, 99, ptr::null(), 4, file), FH_E_INVALID_ARGUMENT);
+        // The engine before the container.
+        assert_eq!(call(ptr::null(), 99, ptr::null(), 4, file), FH_E_NULL_ARG);
+    }
+    // An empty path, or one with a NUL.
+    assert_eq!(
+        call(e, FH_C_AUTO, b"".as_ptr(), 0, true),
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        call(e, FH_C_AUTO, b"a\0b".as_ptr(), 3, true),
+        FH_E_INVALID_ARGUMENT
+    );
+    // An empty buffer target is valid.
+    let mut r = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_verify_parent_links(e, FH_C_AUTO, ptr::null(), 0, s, 0, &mut r, ptr::null_mut())
+    };
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_parentlinks_free(r) };
+    unsafe { fh_parent_set_free(s) };
+    unsafe { fh_engine_free(e) };
 }

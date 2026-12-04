@@ -34,7 +34,7 @@
 //! genome path (`_parent`: the name's suffix, after one `.gz`/`.bgz`).
 
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, InputSource, guard};
+use crate::engine::{Engine, EngineError, InputSource, guard, open_source};
 use crate::report::Diagnostic;
 use crate::schema;
 use crate::selection::Choice;
@@ -785,10 +785,14 @@ pub(crate) fn reference_parent(
 fn read_parent(engine: &Engine, genome: &GenomeSource<'_>) -> Result<Parent, HeaderReportError> {
     let view = match genome.container.filter(|c| c.kind().is_some()) {
         None => unsupported_parent(),
-        Some(container) => match engine.scan_sequence_source(container, genome.source)? {
-            Ok(scan) => reference_parent(engine, genome.label, container.kind(), Ok(&scan)),
-            Err(d) => reference_parent(engine, genome.label, container.kind(), Err(&d)),
-        },
+        // Opened in order, as the reference opens them: a genome that raises
+        // comes before a later one that cannot be opened.
+        Some(container) => {
+            match engine.scan_sequence_source(container, open_source(genome.source)?.0)? {
+                Ok(scan) => reference_parent(engine, genome.label, container.kind(), Ok(&scan)),
+                Err(d) => reference_parent(engine, genome.label, container.kind(), Err(&d)),
+            }
+        }
     };
     parent_of(view)
 }
@@ -1100,9 +1104,12 @@ impl Engine {
 
     /// [`Engine::genome_reference_result`] with each genome read from a
     /// buffer or a file (ABI 0.6), in chunks, never held whole. The result is
-    /// the one the same bytes give as buffers. A file that cannot be opened
-    /// or read fails the call (`HeaderReportError::Engine` holding
-    /// [`EngineError::Io`]).
+    /// the one the same bytes give as buffers. Genomes are opened in order,
+    /// as the reference opens them, and only those whose container is read.
+    /// A path that is not a regular file fails the call
+    /// (`HeaderReportError::Engine` holding [`EngineError::InvalidArgument`]),
+    /// unread, and one that cannot be opened or read fails it with
+    /// [`EngineError::Io`], unless a genome before it already raises.
     pub fn genome_reference_result_sources(
         &self,
         reference: &Value,

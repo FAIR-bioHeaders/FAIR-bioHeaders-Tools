@@ -402,6 +402,33 @@ def test_path_errors(engine, tmp_path):
     assert as_bytes != _summary(engine.verify_parent_links(good))
 
 
+#: Runs the measured child from a small process, so the child's peak RSS
+#: does not start from the test runner's: Linux keeps ``ru_maxrss`` across
+#: fork and exec (``VmHWM``, used where it exists, is reset by exec).
+LAUNCHER = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
+
+#: Prints the process's peak RSS in bytes after one parent-link call.
+MEASURED = """
+import sys
+import fair_bioheaders_tools as fht
+engine = fht.Engine()
+mode, target, parent = sys.argv[1:]
+if mode != "none":
+    data = parent if mode == "path" else open(parent, "rb").read()
+    report = engine.verify_parent_links(target, [("p", data)])
+    assert report.parents[0].label == "p"
+    del data
+try:
+    with open("/proc/self/status") as status:
+        line = next(l for l in status if l.startswith("VmHWM:"))
+    print(int(line.split()[1]) * 1024)
+except OSError:
+    import resource
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    print(rss if sys.platform == "darwin" else rss * 1024)
+"""
+
+
 def test_large_parent_is_streamed(engine, tmp_path):
     """A parent read by path is never held whole: a 160 MiB parent adds
     under 32 MiB to the peak RSS of a fresh interpreter, while the same call
@@ -411,30 +438,20 @@ def test_large_parent_is_streamed(engine, tmp_path):
         return  # no resource module; the session forbids skips
     parent = tmp_path / "parent.fa"
     line = b"ACGTTGCAAC" * 6 + b"\n"
+    block = line * (1 << 14)  # 61 * 16384 bytes, just under 1 MiB
     with open(parent, "wb") as stream:
         stream.write(b">big\n")
-        block = line * (1 << 14)  # about 1 MiB
-        for _ in range(160):
+        for _ in range(168):
             stream.write(block)
+    size = parent.stat().st_size
+    assert size >= 160 << 20, size
     target = tmp_path / "target.fa"
     target.write_bytes(POOL["match.fhr.fa"])
-    size = parent.stat().st_size
-    program = """
-import resource, sys
-import fair_bioheaders_tools as fht
-engine = fht.Engine()
-mode, target, parent = sys.argv[1:]
-if mode != "none":
-    data = parent if mode == "path" else open(parent, "rb").read()
-    report = engine.verify_parent_links(target, [("p", data)])
-    assert report.parents[0].label == "p"
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(rss if sys.platform == "darwin" else rss * 1024)
-"""
 
     def peak(mode):
         out = subprocess.run(
-            [sys.executable, "-c", program, mode, str(target), str(parent)],
+            [sys.executable, "-c", LAUNCHER]
+            + [sys.executable, "-c", MEASURED, mode, str(target), str(parent)],
             check=True,
             capture_output=True,
             text=True,
@@ -444,6 +461,35 @@ print(rss if sys.platform == "darwin" else rss * 1024)
     base = peak("none")
     by_path = peak("path") - base
     by_buffer = peak("buffer") - base
-    sizes = f"{size >> 20} MiB parent: path +{by_path >> 20} MiB, buffer +{by_buffer >> 20} MiB"
+    sizes = (
+        f"{size >> 20} MiB parent over {base >> 20} MiB: "
+        f"path +{by_path >> 20} MiB, buffer +{by_buffer >> 20} MiB"
+    )
+    print(sizes)
     assert by_buffer >= size // 2, sizes
     assert by_path < 32 << 20, sizes
+
+
+def test_non_regular_paths_are_refused(engine, tmp_path):
+    """A path must name a regular file: a FIFO (with no writer: the call
+    must not block) or a device is ``ValueError``, unread; a NUL in a path is
+    ``ValueError``; a missing file is the errno's ``OSError`` subclass with
+    its ``filename``."""
+    good = tmp_path / "good.fa"
+    good.write_bytes(POOL["match.fhr.fa"])
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo.fa"
+        os.mkfifo(fifo)
+        for args in [(fifo, []), (good, [("p", fifo)])]:
+            with pytest.raises(ValueError, match="not a regular file"):
+                engine.verify_parent_links(*args)
+    if os.path.exists("/dev/null"):
+        with pytest.raises(ValueError, match="not a regular file"):
+            engine.verify_parent_links(good, [("p", "/dev/null")])
+    for given in ("a\0b.fa", Path("a\0b.fa")):
+        with pytest.raises(ValueError, match="null"):
+            engine.verify_parent_links(good, [("p", given)])
+    missing = tmp_path / "missing.fa"
+    with pytest.raises(FileNotFoundError) as caught:
+        engine.verify_parent_links(good, [("p", good), ("q", missing)])
+    assert caught.value.errno == 2 and caught.value.filename == str(missing)

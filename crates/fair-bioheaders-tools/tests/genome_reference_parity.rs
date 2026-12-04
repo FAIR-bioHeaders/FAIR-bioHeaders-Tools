@@ -626,8 +626,19 @@ fn genome_paths_read_as_buffers() {
         "{} of {compared} differ",
         failures.len()
     );
-    // The pool entries alone (no corpus) are most of the manifest.
-    assert!(compared >= 900, "only {compared} entries compared");
+    // Every entry is compared when the spec corpora are present; without
+    // them (FH_ALLOW_MISSING_CORPUS), at least every entry of pool genomes.
+    let entries = manifest["entries"].as_array().unwrap();
+    let pool_only = entries.iter().filter(|e| e.get("corpus").is_none()).count();
+    assert!(pool_only >= 800, "{pool_only} pool-only entries");
+    if corpus::locate(&corpus::C_SOURCE).is_some() && corpus::locate(&corpus::C_FROZEN).is_some() {
+        assert_eq!(compared, entries.len(), "every entry compared");
+    } else {
+        assert!(
+            compared >= pool_only,
+            "{compared} of {pool_only} pool entries compared"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -806,9 +817,11 @@ fn large_and_compressed_paths_read_as_buffers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A path that cannot be read (missing, a directory) fails the whole call
-/// with `EngineError::Io` naming it, wherever it is in the call; buffers and
-/// readable paths can be mixed freely.
+/// A path that cannot be opened fails the whole call with `EngineError::Io`
+/// carrying the path and the OS error, wherever it is in the call; a path
+/// that is not a regular file (a directory, a FIFO, a device) is
+/// `EngineError::InvalidArgument` and is never opened, so a FIFO with no
+/// writer cannot block the call. Buffers and readable paths mix freely.
 #[test]
 fn unreadable_paths_are_io_errors() {
     let manifest = manifest();
@@ -827,18 +840,57 @@ fn unreadable_paths_are_io_errors() {
     let missing = dir.join("missing.fhr.fa");
     let directory = dir.join("dir.fhr.fa");
     std::fs::create_dir(&directory).unwrap();
+    let mut refused: Vec<PathBuf> = vec![directory.clone()];
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("fifo.fhr.fa");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if made.is_ok_and(|s| s.success()) {
+            refused.push(fifo);
+        }
+        refused.push(PathBuf::from("/dev/null"));
+        if Path::new("/dev/full").exists() {
+            refused.push(PathBuf::from("/dev/full"));
+        }
+    }
+    #[cfg(unix)]
+    assert!(refused.len() >= 3, "a FIFO and a device are checked");
     let reference = reference_value(&manifest, &manifest["entries"][0]).unwrap();
     let opts = ParentLinkOptions::default();
-    let is_io = |e: &EngineError, path: &Path| match e {
-        EngineError::Io { message } => message.starts_with(&path.display().to_string()),
+    let is_io = |e: &EngineError, bad: &Path| match e {
+        EngineError::Io {
+            message,
+            os_error,
+            path,
+        } => {
+            message.starts_with(&bad.display().to_string())
+                && os_error.is_some()
+                && path.as_deref() == Some(bad)
+        }
         _ => false,
     };
-    for bad in [&missing, &directory] {
+    let is_refused = |e: &EngineError, bad: &Path| match e {
+        EngineError::InvalidArgument { message } => {
+            *message == format!("{}: not a regular file", bad.display())
+        }
+        _ => false,
+    };
+    let cases: Vec<(&Path, bool)> = std::iter::once((missing.as_path(), true))
+        .chain(refused.iter().map(|p| (p.as_path(), false)))
+        .collect();
+    for (bad, io) in cases {
+        let expected = |e: &EngineError| {
+            if io {
+                is_io(e, bad)
+            } else {
+                is_refused(e, bad)
+            }
+        };
         // As the target.
         let err = engine
             .verify_parent_links_sources(InputSource::Path(bad), &[], &opts)
             .unwrap_err();
-        assert!(is_io(&err, bad), "target {bad:?}: {err:?}");
+        assert!(expected(&err), "target {bad:?}: {err:?}");
         // As a parent after a buffer and a readable path.
         let parents = [
             ParentSource {
@@ -860,8 +912,8 @@ fn unreadable_paths_are_io_errors() {
         let err = engine
             .verify_parent_links_sources(InputSource::Bytes(&genome), &parents, &opts)
             .unwrap_err();
-        assert!(is_io(&err, bad), "parent {bad:?}: {err:?}");
-        // As a D-08 genome.
+        assert!(expected(&err), "parent {bad:?}: {err:?}");
+        // As a D-08 genome after a readable one.
         let genomes = [
             GenomeSource {
                 label: "a.fhr.fa",
@@ -875,7 +927,7 @@ fn unreadable_paths_are_io_errors() {
             },
         ];
         match engine.genome_reference_result_sources(&reference, &genomes) {
-            Err(HeaderReportError::Engine(e)) => assert!(is_io(&e, bad), "D-08 {bad:?}: {e:?}"),
+            Err(HeaderReportError::Engine(e)) => assert!(expected(&e), "D-08 {bad:?}: {e:?}"),
             other => panic!("D-08 {bad:?}: {other:?}"),
         }
         // A genome the reference does not read is never opened.
@@ -890,6 +942,26 @@ fn unreadable_paths_are_io_errors() {
                 .is_ok()
         );
     }
+    // D-08 opens genomes in order: a genome that raises comes before a later
+    // one that cannot be opened, as in the reference.
+    let raising = dir.join("raising.fhr.fa");
+    std::fs::write(&raising, b">s\nA\n;~late: 1\n").unwrap();
+    let genomes = [
+        GenomeSource {
+            label: "r.fhr.fa",
+            container: container_for_name("x.fhr.fa"),
+            source: InputSource::Path(&raising),
+        },
+        GenomeSource {
+            label: "m.fhr.fa",
+            container: container_for_name("x.fhr.fa"),
+            source: InputSource::Path(&missing),
+        },
+    ];
+    assert!(matches!(
+        engine.genome_reference_result_sources(&reference, &genomes),
+        Err(HeaderReportError::Raised { .. })
+    ));
     // The mixed call without the bad path succeeds and equals buffers.
     let mixed = [
         ParentSource {

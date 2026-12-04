@@ -79,10 +79,16 @@ for claim in links.claims:
 The target and each parent's data are a buffer or, from ABI 0.6, a path
 (`str` or `os.PathLike`). The engine reads a path during the call in 1 MiB
 chunks, never holding it whole, and the report is the one the same bytes give
-as a buffer. A directory raises `ValueError`. A file that cannot be opened or
-read raises `OSError` naming it, and there is no report. `bytes` is always
-data, never a path. `Engine.genome_reference_result` reads its genome paths
-the same way.
+as a buffer. Every path is opened before any is read. A path must name a
+regular file: a directory, FIFO, device or socket raises `ValueError` and is
+never read, so a call cannot block on a pipe or read a device forever (read
+such an input yourself and pass the bytes). A file that cannot be opened or
+read raises `OSError` with its `errno` and `filename` (`FileNotFoundError`,
+`PermissionError`, ...), and there is no report. `bytes` is always data, never
+a path: `os.fsencode(path)` passed as data is verified as content.
+`Engine.genome_reference_result` opens each genome path once itself; a
+regular file is then read by the engine in chunks, and anything else is read
+whole from that open, as before.
 
 `status` is `pass`, `fail` or `not-run`; `not-run` never means verified, and
 a match confirms file identity only. Each parent row carries the parent's own

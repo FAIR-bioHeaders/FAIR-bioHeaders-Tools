@@ -9,40 +9,79 @@ are released together from `core-vX.Y.Z` tags; see
 
 - **Parents and genomes read by path: C ABI 0.6 (Tools#214; specs/016-streaming-parent-paths).**
   The change is additive: every 0.5 symbol, constant and behaviour is unchanged,
-  except that a Python `str` target or parent data is now a path where it was a
-  `TypeError`. A path is opened during the call and read to its end in 1 MiB
-  chunks (fed 64 KiB at a time), never held whole. The result is the one the same
-  bytes give as a buffer. A file that cannot be opened or read fails the call:
-  `EngineError::Io` naming the path, `FH_E_IO` in C, `OSError` in Python.
-  - **Rust.** `InputSource::{Bytes, Path}`, `ParentSource` and `GenomeSource`,
-    with `Engine::verify_parent_links_sources` and
-    `Engine::genome_reference_result_sources`. The buffer methods are unchanged
-    and delegate to them. A genome whose name the reference does not read is
-    never opened.
-  - **C.** `fh_parent_set_add_file` adds a file slot, which every call reading
-    the set opens. `fh_engine_verify_parent_links_file` reads the target from a
-    file. `fh_engine_verify_parent_links` and
-    `fh_engine_genome_reference_result` read file slots. `fhcore.h` is
-    regenerated, and the C smoke test covers both functions.
-  - **Python.** `Engine.verify_parent_links` takes a `str` or `os.PathLike`
-    target or parent data as a path; a directory is `ValueError`.
-    `Engine.genome_reference_result` passes its genome paths to the engine,
-    after opening each one as before so that an unopenable path raises
-    Python's own `OSError`. A call with a label that is not UTF-8 still reads
-    its paths whole, since its placeholder labels are checked against the bytes.
+  with two exceptions. A Python `str` target or parent data is now a path where
+  it was a `TypeError`. The Rust `EngineError::Io` gains two fields. A path is
+  read to its end in 1 MiB chunks (fed 64 KiB at a time), never held whole, and
+  the result is the one the same bytes give as a buffer. Reading stops early
+  once the stream has failed, because later bytes cannot change the result.
+  - **Regular files only.** A path must name a regular file. A directory, FIFO,
+    device or socket is refused without being opened: `EngineError::InvalidArgument`,
+    `FH_E_INVALID_ARGUMENT` in C, `ValueError` in Python. A call therefore cannot
+    block on a pipe with no writer or read a device such as `/dev/full` forever.
+    A file is checked to be regular before it is opened and again once open (on
+    Unix, the same device and inode).
+  - **I/O failures.** A file that cannot be opened or read fails the call with
+    `EngineError::Io` (`FH_E_IO` in C, `OSError` in Python). There is no partial
+    result.
+  - **Rust.**
+    - `InputSource::{Bytes, Path}`, `ParentSource` and `GenomeSource`, with
+      `Engine::verify_parent_links_sources` and
+      `Engine::genome_reference_result_sources`. The buffer methods are
+      unchanged and delegate to them.
+    - Parent links open and close every file before reading any, so an
+      unreadable last parent fails the call at once. Each file is then read in
+      turn, checked to be the file first opened. Files are not held open
+      meanwhile, because a call may name up to 4,096 parents.
+    - D-08 opens its genomes in order, as the reference does: a genome that
+      raises comes before a later one that cannot be opened, and a genome whose
+      name the reference does not read is never opened.
+    - `EngineError::Io` gains `os_error` (the OS error number) and `path` (the
+      file concerned), with the constructors `EngineError::io` and
+      `EngineError::io_at`. Strip, combine and vitalStats now name the file in
+      their open errors too.
+  - **C.**
+    - `fh_parent_set_add_file` adds a file slot, which every call reading the
+      set opens. `fh_engine_verify_parent_links_file` reads the target from a
+      file. `fh_engine_verify_parent_links` and
+      `fh_engine_genome_reference_result` read file slots.
+    - Both verify functions check their arguments in 0.5's order (`out`, the
+      engine, the container, then the target or path), so `*out` is NULL after
+      every failure.
+    - `fhcore.h` is regenerated, and the C smoke test covers both new functions.
+  - **Python.**
+    - `Engine.verify_parent_links` takes a `str` or `os.PathLike` target or
+      parent data as a path. `bytes` is always data, never a path. A path with
+      a NUL is `ValueError`.
+    - An I/O failure is now `OSError(errno, strerror, filename)`, the errno's
+      subclass (`FileNotFoundError`, `PermissionError`, ...), as `open()` raises
+      it. This also applies to `strip`, `combine` and `vital_stats`, which
+      raised a bare `OSError(message)` before.
+    - `Engine.genome_reference_result` opens each genome path once itself, so
+      an unopenable path raises Python's own `OSError` as before. A regular file
+      is then read by the engine by path; anything else (a FIFO, a device) is
+      read whole from that one open. A FIFO genome therefore works as it did in
+      0.5.
+    - A call with a label that is not UTF-8 still reads its paths whole, since
+      its placeholder labels are checked against the bytes.
   - **Parity.** Path and buffer calls are compared over every input:
-    - Rust (`genome_reference_parity.rs`): every D-08 manifest entry, and every
+    - Rust (`genome_reference_parity.rs`): every D-08 manifest entry (all of
+      them with the spec corpora, at least the pool entries without), and every
       pooled file as a parent against a target read by path;
     - a 5 MiB file, plain, gzip and multi-member gzip, and empty files;
-    - missing files and directories as the target, a parent and a genome;
+    - a missing file, a directory, a FIFO with no writer, `/dev/null` and
+      `/dev/full` as the target, a parent and a genome, and D-08's order;
     - C (`parentlink_abi.rs`, `w6_abi.rs`): the same pool alone and mixed with
-      buffer slots, every D-08 entry as file slots, the argument checks and
-      `FH_E_IO`;
-    - Python: the pool by `str` and `Path`, mixed, and every D-08 entry.
-  - **Memory.** In `test_large_parent_is_streamed`, a 160 MiB parent read by
-    path adds 1 MiB to a fresh interpreter's peak RSS (33 MiB against 32 MiB).
-    The test bounds it at 32 MiB. The same parent as a buffer adds at least
-    half its size.
+      buffer slots, every D-08 entry as file slots, the argument order with a
+      stale `*out`, the regular-file rule and `FH_E_IO`;
+    - Python: the pool by `str` and `Path`, mixed; every D-08 entry; a FIFO
+      genome beside a 32 MiB buffer genome; the errors and their `errno` and
+      `filename`.
+  - **Memory.** `test_large_parent_is_streamed` measures a fresh interpreter's
+    peak RSS (`VmHWM`, read from `/proc/self/status` where it exists),
+    launched from a small process so the test runner's own memory does not
+    count. A 160 MiB parent read by path adds 1 MiB to a 31 MiB baseline, even
+    when the runner holds 300 MiB. The test bounds the increase at 32 MiB. The
+    same parent as a buffer adds at least half its size (measured: 160 MiB).
   - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.6'` until Tools-Python
     requires ABI 0.6 (release/ENGINE-RELEASE.md, "Changing the ABI"). No
     `core-v*` release can be tagged meanwhile.

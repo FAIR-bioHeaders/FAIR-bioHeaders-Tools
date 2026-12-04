@@ -341,6 +341,29 @@ def test_genome_reference_labels_and_arguments(engine, tmp_path):
                 plain.match,
                 plain.matched,
             )
+    # A FIFO genome is opened once and read whole from that open (only
+    # regular files go to the engine by path), with a buffer genome beside
+    # it: the writer is never cut off and the result is the buffer one.
+    if hasattr(os, "mkfifo"):
+        import threading
+
+        fifo = tmp_path / "fifo.fa"
+        os.mkfifo(fifo)
+        big = b">big\n" + b"ACGT" * (8 << 20) + b"\n"
+
+        def write():
+            with open(fifo, "wb") as stream:
+                stream.write(GENOME)
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        got = engine.genome_reference_result(reference, [("big.fa", big), fifo])
+        writer.join(timeout=60)
+        assert not writer.is_alive()
+        want = engine.genome_reference_result(
+            reference, [("big.fa", big), (str(fifo), GENOME)]
+        )
+        assert got == want and got.match == "matched"
     # A directory with a readable name raises as open() does.
     directory = tmp_path / "dir.fa"
     directory.mkdir()

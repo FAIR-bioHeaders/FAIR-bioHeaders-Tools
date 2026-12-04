@@ -85,6 +85,7 @@ path, and the output is unchanged in both modes.
 - **FR-003**: C `fh_parent_set_add_file` and `fh_engine_verify_parent_links_file`. `fh_engine_verify_parent_links` and `fh_engine_genome_reference_result` read file slots. An I/O failure is `FH_E_IO`.
 - **FR-004**: Python `Engine.verify_parent_links` takes a `str` or `os.PathLike` target, or parent data, as a path. A directory is `ValueError`, and an I/O failure is `OSError`.
 - **FR-005**: The parity tests compare a path call with the buffer call over every parent-link and D-08 parity input, in Rust, C and Python.
+- **FR-005a** (review of #283): a path must name a regular file; a directory, FIFO, device or socket is refused unread (`InvalidArgument`, `FH_E_INVALID_ARGUMENT`, `ValueError`), so no call can block on a pipe or read a device forever. Parent links open every file before reading any; D-08 opens genomes in order, as the reference does. The C verify functions keep 0.5's argument order and clear `*out` on every failure. `EngineError::Io` carries the OS error and the path, and Python raises `OSError(errno, strerror, filename)`. Python's `genome_reference_result` opens each genome once and passes only regular files by path.
 - **FR-006**: Memory: a path is read in 1 MiB chunks and never held whole. A test bounds peak RSS for a large parent.
 - **FR-007** (Tools-Python): `REQUIRED_ABI` 0.6; engine-mode `verify-links` passes paths; the `verify-links` `size-limit` fallback and `LINKS_BUFFER_LIMIT` go; traced fallbacks are otherwise unchanged.
 

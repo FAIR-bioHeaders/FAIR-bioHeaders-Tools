@@ -1987,8 +1987,13 @@ pub unsafe extern "C" fn fh_parent_set_add(
 /// each `fh_engine_verify_parent_links`, `fh_engine_verify_parent_links_file`
 /// or `fh_engine_genome_reference_result` call reading the set opens it and
 /// reads it to its end in chunks, never holding it whole, and the result is
-/// the one its bytes give through `fh_parent_set_add`. A file that cannot be
-/// opened or read fails that call with FH_E_IO.
+/// the one its bytes give through `fh_parent_set_add`. The path must name a
+/// regular file: anything else (a directory, FIFO, device or socket) fails
+/// that call with FH_E_INVALID_ARGUMENT without being read, so a call never
+/// blocks on a pipe or reads a device forever. A file that cannot be opened
+/// or read fails it with FH_E_IO. `fh_engine_verify_parent_links` and
+/// `fh_engine_verify_parent_links_file` open every file of the call before
+/// reading any.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_parent_set_add_file(
     s: *mut fh_parent_set,
@@ -2228,7 +2233,8 @@ fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
 /// no result. The result owns everything it exposes: the set and every
 /// input buffer may be released as soon as this returns. File slots
 /// (`fh_parent_set_add_file`, ABI 0.6) are read during the call; one that
-/// cannot be opened or read is FH_E_IO and no result.
+/// is not a regular file is FH_E_INVALID_ARGUMENT, and one that cannot be
+/// opened or read FH_E_IO, with no result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_verify_parent_links(
     e: *const fh_engine,
@@ -2242,11 +2248,14 @@ pub unsafe extern "C" fn fh_engine_verify_parent_links(
 ) -> fh_rc {
     unsafe {
         guarded(err, || {
-            let target = bytes_in(target, target_n).ok_or((
-                FH_E_NULL_ARG,
-                "target is NULL with nonzero length".to_owned(),
-            ))?;
-            parent_links(e, target_c, InputSource::Bytes(target), parents, flags, out)
+            parent_links(
+                e,
+                target_c,
+                RawTarget::Bytes(target, target_n),
+                parents,
+                flags,
+                out,
+            )
         })
     }
 }
@@ -2255,8 +2264,11 @@ pub unsafe extern "C" fn fh_engine_verify_parent_links(
 /// 0.6): `path` is OS bytes on Unix, UTF-8 elsewhere (empty, containing NUL
 /// or not UTF-8 off Unix is FH_E_INVALID_ARGUMENT). The target is read to its
 /// end in chunks, never held whole, and the result is the one its bytes give
-/// as a buffer. A target or file slot that cannot be opened or read is
-/// FH_E_IO and no result.
+/// as a buffer. The target, like a file slot, must be a regular file
+/// (otherwise FH_E_INVALID_ARGUMENT, unread). A target or file slot that
+/// cannot be opened or read is FH_E_IO and no result. Arguments are checked
+/// in `fh_engine_verify_parent_links`'s order: `out`, the engine, the
+/// container, then the path.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_verify_parent_links_file(
     e: *const fh_engine,
@@ -2270,10 +2282,24 @@ pub unsafe extern "C" fn fh_engine_verify_parent_links_file(
 ) -> fh_rc {
     unsafe {
         guarded(err, || {
-            let path = path_arg(path, path_n, "path")?;
-            parent_links(e, target_c, InputSource::Path(&path), parents, flags, out)
+            parent_links(
+                e,
+                target_c,
+                RawTarget::Path(path, path_n),
+                parents,
+                flags,
+                out,
+            )
         })
     }
+}
+
+/// The target argument of `fh_engine_verify_parent_links` (a buffer) or
+/// `fh_engine_verify_parent_links_file` (a path), checked in ABI 0.5's
+/// order: after `out`, the engine and the container.
+enum RawTarget {
+    Bytes(*const u8, usize),
+    Path(*const u8, usize),
 }
 
 /// The body of `fh_engine_verify_parent_links` and
@@ -2281,7 +2307,7 @@ pub unsafe extern "C" fn fh_engine_verify_parent_links_file(
 unsafe fn parent_links(
     e: *const fh_engine,
     target_c: i32,
-    target: InputSource<'_>,
+    target: RawTarget,
     parents: *const fh_parent_set,
     flags: u32,
     out: *mut *mut fh_parentlinks,
@@ -2295,6 +2321,17 @@ unsafe fn parent_links(
             .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
         let target_container = container(target_c)
             .ok_or((FH_E_INVALID_ARGUMENT, "unknown target container".to_owned()))?;
+        let target_path;
+        let target = match target {
+            RawTarget::Bytes(p, n) => InputSource::Bytes(bytes_in(p, n).ok_or((
+                FH_E_NULL_ARG,
+                "target is NULL with nonzero length".to_owned(),
+            ))?),
+            RawTarget::Path(p, n) => {
+                target_path = path_arg(p, n, "path")?;
+                InputSource::Path(&target_path)
+            }
+        };
         if flags & !FH_PL_REQUIRE_ALL != 0 {
             return Err((FH_E_INVALID_ARGUMENT, format!("unknown flags {flags:#x}")));
         }
@@ -4397,8 +4434,10 @@ fn genome_reference_out(
 /// comparison, a reference raise (FH_GENOME_REFERENCE_RAISED) and an engine
 /// limit (FH_GENOME_REFERENCE_LIMIT) are FH_OK. A buffer genome is held in
 /// memory by the caller for the call; a file slot (`fh_parent_set_add_file`,
-/// ABI 0.6) is read in chunks during the call, and one that cannot be opened
-/// or read is FH_E_IO. The result owns copies of what it exposes.
+/// ABI 0.6) is read in chunks during the call, in order: one that is not a
+/// regular file is FH_E_INVALID_ARGUMENT, and one that cannot be opened or
+/// read FH_E_IO, unless a genome before it already makes the reference
+/// raise. The result owns copies of what it exposes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_genome_reference_result(
     e: *const fh_engine,

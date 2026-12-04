@@ -41,7 +41,9 @@
 
 use crate::Container;
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, InputSource, LimitKind, guard};
+use crate::engine::{
+    Engine, EngineError, InputSource, LimitKind, check_sources, guard, reopen_source,
+};
 use crate::report::{Diagnostic, Outcome, Report, Severity};
 use crate::value::Value;
 
@@ -459,9 +461,12 @@ impl Engine {
     /// [`Engine::verify_parent_links`] with the target and each parent read
     /// from a buffer or a file (ABI 0.6). A file is read in chunks, through
     /// the same stream as a buffer, so the report is the one its bytes give
-    /// as a buffer; no file is held whole. Each file is opened when the call
-    /// reads it (the target first, then the parents in order); failing to
-    /// open or read one is [`EngineError::Io`], and no report.
+    /// as a buffer; no file is held whole. Every file is opened and closed
+    /// before any is read, then read in turn (the target first, then the
+    /// parents in order), each checked to be the file first opened. A path
+    /// that is not a regular file is [`EngineError::InvalidArgument`],
+    /// unread; failing to open or read one is [`EngineError::Io`]. Either
+    /// way there is no report.
     pub fn verify_parent_links_sources(
         &self,
         target: InputSource<'_>,
@@ -505,16 +510,19 @@ impl Engine {
         opts: &ParentLinkOptions,
     ) -> Result<ParentLinkReport, EngineError> {
         self.check_parent_limits(parents)?;
-        let target_report = self.verify_source(opts.target_container, target)?;
+        // Every path is opened (and refused) before any is read.
+        let ids = check_sources(std::iter::once(target).chain(parents.iter().map(|p| p.source)))?;
+        let target_report =
+            self.verify_source(opts.target_container, reopen_source(target, ids[0])?)?;
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let mut diagnostic_parents: Vec<Option<usize>> = Vec::new();
 
         // Recompute every parent once; all verdicts read these values.
         let mut computed: Vec<ComputedParent> = Vec::with_capacity(parents.len());
         let mut references = Vec::with_capacity(parents.len());
-        for parent in parents {
-            let (report, kept) =
-                self.verify_source_keeping_scan(parent.container, parent.source)?;
+        for (parent, id) in parents.iter().zip(&ids[1..]) {
+            let (report, kept) = self
+                .verify_source_keeping_scan(parent.container, reopen_source(parent.source, *id)?)?;
             references.push(match &kept {
                 None => crate::header_report::unsupported_parent(),
                 Some((kind, scan)) => crate::header_report::reference_parent(

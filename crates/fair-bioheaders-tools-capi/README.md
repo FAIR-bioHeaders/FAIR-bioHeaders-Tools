@@ -30,9 +30,15 @@ set may mix buffer and file slots.
 &out, &err)` reads the target from a file in the same way.
 
 The result is the one the same bytes give as buffers, field for field.
-A file that cannot be opened or read (a missing file, a directory, a read
-error) fails the call with `FH_E_IO`, and the error message names the path.
-There is no partial result. Memory for a file slot or target does not grow
+A path must name a regular file. A directory, FIFO, device or socket fails
+the call with `FH_E_INVALID_ARGUMENT` and is never read, so a call cannot
+block on a pipe with no writer or read a device forever; read such an input
+yourself and add the bytes. A file that cannot be opened or read (a missing
+file, a permission or read error) fails the call with `FH_E_IO`, and the
+error message names the path. The parent-link calls open every file before
+reading any, so an unreadable last parent fails the call at once; the D-08
+call reads its genomes in order, as the reference does. There is no partial
+result. Memory for a file slot or target does not grow
 with the file.
 
 ## W6: SeqCol, genomeReference and FHGM (ABI 0.5)

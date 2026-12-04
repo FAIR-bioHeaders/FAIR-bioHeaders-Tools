@@ -1027,8 +1027,13 @@ fh_rc fh_parent_set_add(fh_parent_set *s,
  each `fh_engine_verify_parent_links`, `fh_engine_verify_parent_links_file`
  or `fh_engine_genome_reference_result` call reading the set opens it and
  reads it to its end in chunks, never holding it whole, and the result is
- the one its bytes give through `fh_parent_set_add`. A file that cannot be
- opened or read fails that call with FH_E_IO.
+ the one its bytes give through `fh_parent_set_add`. The path must name a
+ regular file: anything else (a directory, FIFO, device or socket) fails
+ that call with FH_E_INVALID_ARGUMENT without being read, so a call never
+ blocks on a pipe or reads a device forever. A file that cannot be opened
+ or read fails it with FH_E_IO. `fh_engine_verify_parent_links` and
+ `fh_engine_verify_parent_links_file` open every file of the call before
+ reading any.
  */
 fh_rc fh_parent_set_add_file(fh_parent_set *s,
                              const uint8_t *label,
@@ -1051,7 +1056,8 @@ void fh_parent_set_free(fh_parent_set *s);
  no result. The result owns everything it exposes: the set and every
  input buffer may be released as soon as this returns. File slots
  (`fh_parent_set_add_file`, ABI 0.6) are read during the call; one that
- cannot be opened or read is FH_E_IO and no result.
+ is not a regular file is FH_E_INVALID_ARGUMENT, and one that cannot be
+ opened or read FH_E_IO, with no result.
  */
 fh_rc fh_engine_verify_parent_links(const fh_engine *e,
                                     int32_t target_c,
@@ -1067,8 +1073,11 @@ fh_rc fh_engine_verify_parent_links(const fh_engine *e,
  0.6): `path` is OS bytes on Unix, UTF-8 elsewhere (empty, containing NUL
  or not UTF-8 off Unix is FH_E_INVALID_ARGUMENT). The target is read to its
  end in chunks, never held whole, and the result is the one its bytes give
- as a buffer. A target or file slot that cannot be opened or read is
- FH_E_IO and no result.
+ as a buffer. The target, like a file slot, must be a regular file
+ (otherwise FH_E_INVALID_ARGUMENT, unread). A target or file slot that
+ cannot be opened or read is FH_E_IO and no result. Arguments are checked
+ in `fh_engine_verify_parent_links`'s order: `out`, the engine, the
+ container, then the path.
  */
 fh_rc fh_engine_verify_parent_links_file(const fh_engine *e,
                                          int32_t target_c,
@@ -1663,8 +1672,10 @@ void fh_seqcol_free(fh_seqcol *r);
  comparison, a reference raise (FH_GENOME_REFERENCE_RAISED) and an engine
  limit (FH_GENOME_REFERENCE_LIMIT) are FH_OK. A buffer genome is held in
  memory by the caller for the call; a file slot (`fh_parent_set_add_file`,
- ABI 0.6) is read in chunks during the call, and one that cannot be opened
- or read is FH_E_IO. The result owns copies of what it exposes.
+ ABI 0.6) is read in chunks during the call, in order: one that is not a
+ regular file is FH_E_INVALID_ARGUMENT, and one that cannot be opened or
+ read FH_E_IO, unless a genome before it already makes the reference
+ raise. The result owns copies of what it exposes.
  */
 fh_rc fh_engine_genome_reference_result(const fh_engine *e,
                                         int32_t ref_c,

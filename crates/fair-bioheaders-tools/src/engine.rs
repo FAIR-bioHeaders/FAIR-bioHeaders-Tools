@@ -42,9 +42,12 @@ pub const ABI_VERSION: (u32, u32) = (0, 6);
 pub enum InputSource<'a> {
     /// In-memory bytes, possibly gzip/BGZF compressed.
     Bytes(&'a [u8]),
-    /// A file, opened once per call and read to its end (whatever it is: a
-    /// FIFO is consumed). Opening or reading it fails the call with
-    /// [`EngineError::Io`] naming the path.
+    /// A regular file, opened once per call and read to its end. Opening or
+    /// reading it fails the call with [`EngineError::Io`] naming the path.
+    /// Anything else (a directory, a FIFO, a device, a socket) is
+    /// [`EngineError::InvalidArgument`] and is never opened, so a call never
+    /// blocks on a pipe with no writer or reads a device forever; a caller
+    /// with such an input reads it itself and passes the bytes.
     Path(&'a Path),
 }
 
@@ -60,36 +63,112 @@ impl<'a> From<&'a Path> for InputSource<'a> {
     }
 }
 
-fn path_error(path: &Path, error: &std::io::Error) -> EngineError {
-    EngineError::Io {
-        message: format!("{}: {error}", path.display()),
+/// An [`InputSource`] ready to read: a buffer, or a regular file opened.
+pub(crate) enum OpenSource<'a> {
+    Bytes(&'a [u8]),
+    File(std::fs::File, &'a Path),
+}
+
+/// A file's identity (device and inode on Unix), so a file opened again
+/// later in a call can be checked to be the one first opened.
+pub(crate) type FileId = Option<(u64, u64)>;
+
+/// Open `source`: a path must name a regular file. It is checked before it
+/// is opened (a FIFO or device is never opened, so `open` cannot block on
+/// one) and again on the opened file.
+pub(crate) fn open_source(
+    source: InputSource<'_>,
+) -> Result<(OpenSource<'_>, FileId), EngineError> {
+    let path = match source {
+        InputSource::Bytes(bytes) => return Ok((OpenSource::Bytes(bytes), None)),
+        InputSource::Path(path) => path,
+    };
+    let not_regular = || EngineError::InvalidArgument {
+        message: format!("{}: not a regular file", path.display()),
+    };
+    let before = std::fs::metadata(path).map_err(|e| EngineError::io_at(path, &e))?;
+    if !before.is_file() {
+        return Err(not_regular());
     }
+    let file = std::fs::File::open(path).map_err(|e| EngineError::io_at(path, &e))?;
+    let after = file.metadata().map_err(|e| EngineError::io_at(path, &e))?;
+    if !after.is_file() || file_id(&before) != file_id(&after) {
+        return Err(not_regular());
+    }
+    Ok((OpenSource::File(file, path), file_id(&after)))
+}
+
+#[cfg(unix)]
+fn file_id(metadata: &std::fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> FileId {
+    None
+}
+
+/// Open and close every path of a call before any is read, so a missing,
+/// unreadable or non-regular file fails the call at once, not after the
+/// sources before it have been read. Returns each source's identity for
+/// [`reopen_source`]. Files are not held open meanwhile: a call may name
+/// thousands.
+pub(crate) fn check_sources<'a>(
+    sources: impl IntoIterator<Item = InputSource<'a>>,
+) -> Result<Vec<FileId>, EngineError> {
+    sources
+        .into_iter()
+        .map(|source| open_source(source).map(|(_, id)| id))
+        .collect()
+}
+
+/// Open `source` again for reading; a path must still name the file
+/// [`check_sources`] opened.
+pub(crate) fn reopen_source(
+    source: InputSource<'_>,
+    id: FileId,
+) -> Result<OpenSource<'_>, EngineError> {
+    let (open, now) = open_source(source)?;
+    if now != id {
+        if let InputSource::Path(path) = source {
+            return Err(EngineError::InvalidArgument {
+                message: format!("{}: replaced during the call", path.display()),
+            });
+        }
+    }
+    Ok(open)
 }
 
 /// Call `each` with `source`'s bytes in pieces of at most [`FEED_CHUNK`],
-/// in order: a buffer's slices, or a file read [`READ_CHUNK`] at a time.
+/// in order: a buffer's slices, or the file read [`READ_CHUNK`] at a time.
+/// `each` returns whether it wants more; reading stops when it does not (a
+/// stream that has failed ignores later bytes, so they are not read).
 pub(crate) fn for_each_chunk(
-    source: InputSource<'_>,
-    mut each: impl FnMut(&[u8]) -> Result<(), EngineError>,
+    source: OpenSource<'_>,
+    mut each: impl FnMut(&[u8]) -> Result<bool, EngineError>,
 ) -> Result<(), EngineError> {
     match source {
-        InputSource::Bytes(bytes) => {
+        OpenSource::Bytes(bytes) => {
             for chunk in bytes.chunks(FEED_CHUNK) {
-                each(chunk)?;
+                if !each(chunk)? {
+                    break;
+                }
             }
         }
-        InputSource::Path(path) => {
-            let mut file = std::fs::File::open(path).map_err(|e| path_error(path, &e))?;
+        OpenSource::File(mut file, path) => {
             let mut buffer = vec![0u8; READ_CHUNK];
             loop {
                 let n = match file.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(path_error(path, &e)),
+                    Err(e) => return Err(EngineError::io_at(path, &e)),
                 };
                 for chunk in buffer[..n].chunks(FEED_CHUNK) {
-                    each(chunk)?;
+                    if !each(chunk)? {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -227,8 +306,12 @@ impl LimitKind {
 pub enum EngineError {
     /// Reading the input failed.
     Io {
-        /// Description.
+        /// Description (naming the path, when there is one).
         message: String,
+        /// The OS error number, when the OS reported one.
+        os_error: Option<i32>,
+        /// The file concerned, when there is one.
+        path: Option<std::path::PathBuf>,
     },
     /// The stream was cancelled.
     Cancelled,
@@ -254,10 +337,30 @@ pub enum EngineError {
     },
 }
 
+impl EngineError {
+    /// An I/O failure with no path.
+    pub fn io(error: &std::io::Error) -> EngineError {
+        EngineError::Io {
+            message: error.to_string(),
+            os_error: error.raw_os_error(),
+            path: None,
+        }
+    }
+
+    /// An I/O failure on `path`, named in the message.
+    pub fn io_at(path: &Path, error: &std::io::Error) -> EngineError {
+        EngineError::Io {
+            message: format!("{}: {error}", path.display()),
+            os_error: error.raw_os_error(),
+            path: Some(path.to_owned()),
+        }
+    }
+}
+
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EngineError::Io { message } => write!(f, "I/O error: {message}"),
+            EngineError::Io { message, .. } => write!(f, "I/O error: {message}"),
             EngineError::Cancelled => f.write_str("cancelled"),
             EngineError::InvalidArgument { message } => write!(f, "invalid argument: {message}"),
             EngineError::IncompatibleProfile { message } => {
@@ -630,14 +733,14 @@ impl Engine {
         container: Container,
         input: &[u8],
     ) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
-        self.scan_sequence_source(container, InputSource::Bytes(input))
+        self.scan_sequence_source(container, OpenSource::Bytes(input))
     }
 
-    /// [`Engine::scan_sequence`] of a buffer or a file.
+    /// [`Engine::scan_sequence`] of a buffer or an opened file.
     pub(crate) fn scan_sequence_source(
         &self,
         container: Container,
-        input: InputSource<'_>,
+        input: OpenSource<'_>,
     ) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
         if container.kind().is_none() {
             return Err(EngineError::InvalidArgument {
@@ -645,7 +748,7 @@ impl Engine {
             });
         }
         let mut stream = self.stream(Operation::Verify, container);
-        for_each_chunk(input, |chunk| stream.feed_all(chunk))?;
+        for_each_chunk(input, |chunk| Ok(stream.feed(chunk)? == Progress::NeedMore))?;
         stream.finish_scan()
     }
 
@@ -719,10 +822,11 @@ impl Engine {
     pub(crate) fn verify_source_keeping_scan(
         &self,
         container: Container,
-        input: InputSource<'_>,
+        input: OpenSource<'_>,
     ) -> Result<(Report, Option<KeptScan>), EngineError> {
         let mut stream = self.stream(Operation::Verify, container);
-        for_each_chunk(input, |chunk| stream.feed(chunk).map(|_| ()))?;
+        // A Verify stream is Complete only once it has failed.
+        for_each_chunk(input, |chunk| Ok(stream.feed(chunk)? == Progress::NeedMore))?;
         stream.finish_keeping_scan()
     }
 
@@ -730,10 +834,10 @@ impl Engine {
     pub(crate) fn verify_source(
         &self,
         container: Container,
-        input: InputSource<'_>,
+        input: OpenSource<'_>,
     ) -> Result<Report, EngineError> {
         let mut stream = self.stream(Operation::Verify, container);
-        for_each_chunk(input, |chunk| stream.feed(chunk).map(|_| ()))?;
+        for_each_chunk(input, |chunk| Ok(stream.feed(chunk)? == Progress::NeedMore))?;
         stream.finish()
     }
 
@@ -753,11 +857,7 @@ impl Engine {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    return Err(EngineError::Io {
-                        message: e.to_string(),
-                    });
-                }
+                Err(e) => return Err(EngineError::io(&e)),
             };
             if stream.feed(&buffer[..n])? == Progress::Complete && op == Operation::Validate {
                 break;
@@ -773,9 +873,7 @@ impl Engine {
         container: Container,
         path: &Path,
     ) -> Result<Report, EngineError> {
-        let file = std::fs::File::open(path).map_err(|e| EngineError::Io {
-            message: format!("{}: {e}", path.display()),
-        })?;
+        let file = std::fs::File::open(path).map_err(|e| EngineError::io_at(path, &e))?;
         self.verify_reader(op, container, file)
     }
 
@@ -900,10 +998,6 @@ impl Verifier {
                 })
             }
         }
-    }
-
-    fn feed_all(&mut self, chunk: &[u8]) -> Result<(), EngineError> {
-        self.feed(chunk).map(|_| ())
     }
 
     fn check_cancel(&self) -> Result<(), EngineError> {
