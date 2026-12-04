@@ -1554,12 +1554,11 @@ impl NativeEngine {
         let cont = sequence_container(container)?;
         let seq = Buffer::of(sequence)?;
         let slice = seq.slice();
-        let seq_bytes = slice.to_vec();
         let result = py.detach(|| {
             self.engine.microdata_embed_family(
                 text,
                 fam,
-                &seq_bytes,
+                slice,
                 cont,
                 &fair_bioheaders_tools::microdata::Limits::default(),
             )
