@@ -234,6 +234,34 @@ fn strip_to_py<'py>(
 /// A Python binary file object as `std::io::Read`. The interpreter stays
 /// attached (each call needs it); a Python exception is kept and re-raised
 /// unchanged after the engine returns.
+/// A file whose first read error is kept, so that it can be raised as the
+/// `OSError` subclass Python's `read()` would raise, with the path.
+struct FileReader<'a> {
+    file: std::fs::File,
+    failure: &'a std::sync::Mutex<Option<std::io::Error>>,
+}
+
+impl std::io::Read for FileReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match std::io::Read::read(&mut self.file, buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let kept = match e.raw_os_error() {
+                        Some(code) => std::io::Error::from_raw_os_error(code),
+                        None => std::io::Error::new(e.kind(), e.to_string()),
+                    };
+                    if let Ok(mut slot) = self.failure.lock() {
+                        slot.get_or_insert(kept);
+                    }
+                    return Err(e);
+                }
+                ok => return ok,
+            }
+        }
+    }
+}
+
 struct PyReader<'a, 'py> {
     obj: &'a Bound<'py, PyAny>,
     error: &'a std::cell::RefCell<Option<PyErr>>,
@@ -687,12 +715,14 @@ fn fhgm_to_py<'py>(
             python_type,
             message,
             message_exact,
+            divergences,
         }) => {
             out.set_item("status", "raised")?;
             out.set_item(
                 "raised",
                 raised_to_py(py, &python_type, &message, message_exact)?,
             )?;
+            out.set_item("divergences", divergences.to_vec())?;
         }
         Err(FhgmError::Limit(d)) => {
             out.set_item("status", "limit")?;
@@ -1331,9 +1361,10 @@ impl NativeEngine {
         py: Python<'py>,
         path: std::path::PathBuf,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let file = std::fs::File::open(&path).map_err(|e| match e.raw_os_error() {
-            // OSError(errno, strerror, filename) is the subclass for errno
-            // (FileNotFoundError, ...), as Python's open() raises.
+        // OSError(errno, strerror, filename) is the subclass for errno
+        // (FileNotFoundError, IsADirectoryError, ...), as Python's open()
+        // and read() raise, for the open and for any read error.
+        let os_error = |e: &std::io::Error| match e.raw_os_error() {
             Some(code) => PyOSError::new_err((
                 code,
                 e.to_string()
@@ -1341,9 +1372,18 @@ impl NativeEngine {
                     .to_owned(),
                 path.clone().into_os_string(),
             )),
-            None => PyErr::from(e),
-        })?;
-        let result = py.detach(|| self.engine.seqcol_reader(file));
+            None => PyOSError::new_err(e.to_string()),
+        };
+        let file = std::fs::File::open(&path).map_err(|e| os_error(&e))?;
+        let failure = std::sync::Mutex::new(None);
+        let reader = FileReader {
+            file,
+            failure: &failure,
+        };
+        let result = py.detach(|| self.engine.seqcol_reader(reader));
+        if let Some(e) = failure.into_inner().ok().flatten() {
+            return Err(os_error(&e));
+        }
         seqcol_to_py(py, result)
     }
 
@@ -1381,10 +1421,15 @@ impl NativeEngine {
             Ok(text) => text.into_bytes(),
             Err(_) => Buffer::of(reference)?.slice().to_vec(),
         };
-        let value = self
+        let value = match self
             .engine
             .read_document_value(Container::MetadataJson, &document)
-            .map_err(to_py_err)?;
+        {
+            Ok(value) => value,
+            Err(HeaderReportError::Engine(e)) => return Err(to_py_err(e)),
+            // A reader limit is the comparison's "limit" status, as a genome's.
+            Err(limit) => return genome_reference_to_py(py, Err(limit)),
+        };
         let buffers = genomes
             .iter()
             .map(|(_, _, b)| Buffer::of(b))
@@ -1551,6 +1596,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ENGINE_VERSION", Engine::version())?;
     let (major, minor) = fair_bioheaders_tools::ABI_VERSION;
     m.add("ABI_VERSION", format!("{major}.{minor}"))?;
+    m.add(
+        "PY_UNICODE_VERSION",
+        fair_bioheaders_tools::yaml::PY_UNICODE_VERSION,
+    )?;
     m.add("FAULT_INJECTION", cfg!(feature = "fault-injection"))?;
     m.add_class::<NativeEngine>()?;
     m.add_function(wrap_pyfunction!(container_for_name, m)?)?;

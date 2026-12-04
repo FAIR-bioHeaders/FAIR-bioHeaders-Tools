@@ -206,10 +206,40 @@ fn portable_plain_tag(value: &str) -> Option<Tag> {
     Some(tag)
 }
 
+/// The Unicode version of [`py_repr`]'s printability table: CPython
+/// 3.13's `unicodedata.unidata_version`. A Python on another version may
+/// escape a character above U+00FF that this table prints, or the reverse.
+pub const PY_UNICODE_VERSION: &str = "15.1.0";
+
+thread_local! {
+    /// Whether [`py_printable`] has judged a character above U+00FF on this
+    /// thread since [`take_unicode_printability_use`] last reset it.
+    static UNICODE_PRINTABILITY_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a `repr` on this thread has depended on printability above
+/// U+00FF (whose answer can change with the Unicode version) since the last
+/// call; resets the record.
+pub(crate) fn take_unicode_printability_use() -> bool {
+    UNICODE_PRINTABILITY_USED.with(|used| used.replace(false))
+}
+
 /// Python's `str.isprintable` for one character: false for general
 /// categories Cc, Cf, Cs, Co, Cn, Zl, Zp and Zs other than the space
 /// (Unicode 15.1, Python 3.13's tables; see `pyrepr_table`).
 pub(crate) fn py_printable(c: char) -> bool {
+    let code = c as u32;
+    if (0x20..0x7f).contains(&code) {
+        return true;
+    }
+    if code > 0xff {
+        UNICODE_PRINTABILITY_USED.with(|used| used.set(true));
+    }
+    table_printable(c)
+}
+
+/// [`py_printable`] without recording the use: the table's answer.
+pub(crate) fn table_printable(c: char) -> bool {
     let code = c as u32;
     if (0x20..0x7f).contains(&code) {
         return true;

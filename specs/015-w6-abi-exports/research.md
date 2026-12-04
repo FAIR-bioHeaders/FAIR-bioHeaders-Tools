@@ -22,7 +22,16 @@ The pinned divergences (`tests/fhgm_parity.rs`) fall into three classes:
 
 - **W0 reader items** (non-string keys at any depth, U+FEFF in a plain scalar, a lone surrogate). These are already marked: by `inexact = ["reason"]` for the carrier (B1, reader text), and by a raise with `message_exact = false` for a predecessor.
 - **Decision 9** (ECMA-262 `\s`). Every string scalar and key of each header read (the carrier and each predecessor) is scanned for U+FEFF, U+001C–U+001F and U+0085, and a hit gives `ecma-whitespace`. This is conservative, since it marks runs where the pattern would decide the same way.
-- **K3 Unicode.** Data is only ever added to the Unicode character database, and decompositions and combining classes of assigned characters never change. So a `modelId` that is fixed by NFC and NFD and has no non-zero combining class normalises identically under any Unicode version from 13 up. Otherwise the run gives `unicode`. Starter pairs that compose (such as U+11382 U+113C9) aren't fixed by NFC, so they are caught.
+- **K3 Unicode.** Data is only ever added to the Unicode character database, and decompositions and combining classes of assigned characters never change. So a `modelId` that is fixed by NFC and NFD and has no non-zero combining class normalises identically under any Unicode version from 13 up. Otherwise the run gives `unicode`. Starter pairs that compose (such as U+11382 U+113C9) aren't fixed by NFC, so they are caught. The claim holds up to the crate's Unicode version (18.0). No Python has newer data yet.
+
+Review of #279 (Claude Fable 5.2) added two classes and one rule:
+
+- **Decision 9 for `.`.** ECMA-262's `.` excludes U+000D, U+2028 and U+2029, and Python's excludes only U+000A. The FHGFF3 `identifier` pattern `^[A-Za-z0-9._-]+:.+$` then decides differently. Any header string or key with one of the three gives `ecma-line-terminator`. This is a separate mark from `ecma-whitespace`, because the cause (`.` rather than `\s`) differs and so do the affected patterns.
+- **`repr` printability.** `py_repr`'s table is CPython 3.13's (Unicode 15.1). Tools-Python supports Python 3.10+ (Unicode 13 to 16), and a character above U+00FF may be escaped by one version and printed by another.
+  - The engine records, per call (thread-local), whether any `repr` judged such a character, and if so gives `unicode-repr`.
+  - The Python binding ignores that mark when `unicodedata.unidata_version == PY_UNICODE_VERSION`. That is sound, because the table is that interpreter's own, and precise, because CI's Python 3.13 keeps the engine for such runs.
+  - The alternatives were rejected. Embedding a Unicode-13-to-16 stability table would be large and still wrong for future versions. Marking any non-ASCII header text would drop the engine for every non-English name.
+- **Marks on raises.** A raise after a mark (in the carrier or an earlier predecessor) carries the marks and is inexact, because the reference may stop earlier and report.
 
 ## R4. Toolkit FHGM routing level
 

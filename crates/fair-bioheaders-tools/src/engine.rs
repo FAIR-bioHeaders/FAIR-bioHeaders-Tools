@@ -474,16 +474,22 @@ impl Engine {
     /// value they hand to [`Engine::genome_reference_result`] (the C ABI and
     /// the Python binding pass a `genomeReference` this way). The bytes must
     /// be UTF-8 with no byte order mark. An empty YAML stream is
-    /// [`Value::Null`] (PyYAML's `None`). Anything unreadable, another
-    /// container, or a limit reached is [`EngineError::InvalidArgument`]
-    /// with the reader's message.
+    /// [`Value::Null`] (PyYAML's `None`).
+    ///
+    /// A reader limit reached is [`HeaderReportError::Limit`], so a caller
+    /// reports it as the comparison's own `limit` status, like a genome's.
+    /// Anything unreadable, or another container, is
+    /// [`HeaderReportError::Engine`] with [`EngineError::InvalidArgument`]
+    /// and the reader's message.
     pub fn read_document_value(
         &self,
         container: Container,
         document: &[u8],
-    ) -> Result<Value, EngineError> {
+    ) -> Result<Value, crate::header_report::HeaderReportError> {
+        use crate::header_report::HeaderReportError;
+        let invalid =
+            |message: String| HeaderReportError::Engine(EngineError::InvalidArgument { message });
         guard(|| {
-            let invalid = |message: String| EngineError::InvalidArgument { message };
             let text = std::str::from_utf8(document)
                 .map_err(|_| invalid("the document is not UTF-8".into()))?;
             if text.starts_with('\u{feff}') {
@@ -498,7 +504,13 @@ impl Engine {
                     ));
                 }
             }
-            .map_err(|e| invalid(e.message))?;
+            .map_err(|e| {
+                if crate::diagnostics::entry(e.code).code.starts_with("LIMIT.") {
+                    HeaderReportError::Limit(Box::new(Diagnostic::new(e.code, e.message)))
+                } else {
+                    invalid(e.message)
+                }
+            })?;
             Ok(loaded.value.unwrap_or(Value::Null))
         })
     }

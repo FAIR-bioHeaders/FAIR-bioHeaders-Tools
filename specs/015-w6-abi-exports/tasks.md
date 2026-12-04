@@ -9,18 +9,27 @@
 
 ## Phase 2: PR 1, Tools ABI 0.5 (US1–US3)
 
-- [x] T003 `FhgmReport::divergences`, with its detectors (research R3). `fhgm_parity.rs` checks that every pinned divergence is marked and counts the exact entries the conservative marks also catch (56).
+- [x] T003 `FhgmReport::divergences`, with its detectors (research R3). `fhgm_parity.rs` checks that every pinned divergence is marked and counts the exact entries the conservative marks also catch (142; 64 without `unicode-repr`).
 - [x] T004 `Engine::read_document_value`. `ABI_VERSION` (0, 5).
 - [x] T005 C ABI: `fh_seqcol_*`, `fh_genome_reference_*` and `fh_fhgm_*`. Header regenerated, README.
 - [x] T006 `tests/w6_abi.rs`: Rust and C projections are equal for every entry of the three manifests, plus argument, NULL and handle cases.
 - [x] T007 PyO3 and shim: `Engine.seqcol`, `Engine.genome_reference_result`, `Engine.fhgm_check_models` and their result classes. `tests/test_w6.py` is exhaustive over the manifests.
 - [x] T008 Raise the old ABI assertions to 0.5, set `TOOLKIT_ABI_TRANSITION: '0.5'`, CHANGELOG. Then fmt, clippy, tests, the PR, green CI and a report.
+- [x] T008a Independent review (Claude Fable 5.2, 8 findings), all fixed:
+  1. The FHGM list accessors are written out, so they have prototypes. `header_exports.rs` checks the exports against the header, and `smoke.c` calls them.
+  2. `ecma-line-terminator` mark.
+  3. Raises carry the marks and are inexact.
+  4. `unicode-repr` and `PY_UNICODE_VERSION`.
+  5. 24 manifest entries pinned, and spec.md corrected.
+  6. `enabled` must be a bool.
+  7. SeqCol `OSError` subclasses; D-08 reference limits as a status.
+  8. Docs, and real BGZF in the parity tests.
 
 ## Phase 3: PR 2, Tools-Python (US4)
 
 - [ ] T009 `REQUIRED_ABI` 0.5 and `engine-pin.json` at PR 1's merge.
-- [ ] T010 verify-links D-08 through the engine (drops the `d08` fallback). Fallbacks: `python-raises`, `engine-limit` and `unrepresentable`.
-- [ ] T011 `fhgm.check_models` through the engine. Fallbacks: `argument-type`, `python-raises`, `engine-limit`, `inexact-message`, `divergence` and `bundle-mismatch`.
+- [ ] T010 verify-links D-08 through the engine (drops the `d08` fallback). Fallbacks: `python-raises`, `engine-limit` and `unrepresentable` (any `TypeError`/`ValueError` from the call).
+- [ ] T011 `fhgm.check_models` through the engine. Fallbacks: `argument-type`, `python-raises` (every raise, marked or not), `engine-limit`, `inexact-message`, `divergence` (`FhgmResult.exact`) and `bundle-mismatch`.
 - [ ] T012 Both-backend tests, docs, CHANGELOG. Then the PR, green CI and a report.
 
 ## Phase 4: PR 3, Tools follow-up

@@ -50,7 +50,18 @@ An `fh_fhgm` result has one of these statuses:
 - `FH_FHGM_RAISED`. The reference raises reading the carrier or a predecessor.
 - `FH_FHGM_LIMIT`. An engine limit was reached.
 
-A caller that has to behave as the reference trusts only a report whose `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` are both 0. `divergences` names the pinned divergences the run touched: `ecma-whitespace` (decision 9: U+FEFF, U+001C–U+001F or U+0085 in a header string) and `unicode` (a `modelId` that K3's current Unicode data may normalise differently from an older `unicodedata`). The marks are conservative. Every input is held in memory by the caller for the duration of the call.
+A caller that has to behave as the reference trusts a report only when `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` are both 0. It trusts a raise only when its text is exact and `fh_fhgm_divergence_count` is 0. A raise that follows a divergence carries that mark, because the reference may report instead.
+
+`divergences` names the pinned divergences the run touched:
+
+- `ecma-whitespace`: decision 9's `\s`. A header string or key has U+FEFF, U+001C–U+001F or U+0085.
+- `ecma-line-terminator`: decision 9's `.`. A header string or key has U+000D, U+2028 or U+2029, which ECMA-262's `.` excludes and Python's matches.
+- `unicode`: a `modelId` that K3's Unicode data (the crate's, Unicode 18.0) may normalise differently from an older `unicodedata`.
+- `unicode-repr`: a message whose Python `repr` judged the printability of a character above U+00FF. That answer follows the interpreter's Unicode version. A caller whose Python has `unicodedata.unidata_version` equal to `fh_py_unicode_version` ("15.1.0") may ignore this mark.
+
+The marks are conservative. Every input is held in memory by the caller for the duration of the call.
+
+A reader limit in the `genomeReference` document is `FH_OK` with `FH_GENOME_REFERENCE_LIMIT`, as a genome's is.
 
 ## GFF3 header report (ABI 0.4)
 

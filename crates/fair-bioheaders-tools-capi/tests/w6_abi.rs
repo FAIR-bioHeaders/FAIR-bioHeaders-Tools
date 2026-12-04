@@ -251,6 +251,29 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+/// BGZF, as seqcol_parity.rs writes it: gzip members of `block` input bytes
+/// with the `BC` extra field, then the empty EOF member.
+fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pieces: Vec<&[u8]> = data.chunks(block).collect();
+    pieces.push(b"");
+    for piece in pieces {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(piece).unwrap();
+        let body = encoder.finish().unwrap();
+        let size = 12 + 6 + body.len() + 8;
+        out.extend_from_slice(b"\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00");
+        out.extend_from_slice(&u16::try_from(size - 1).unwrap().to_le_bytes());
+        out.extend_from_slice(&body);
+        let mut crc = flate2::Crc::new();
+        crc.update(piece);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&u32::try_from(piece.len()).unwrap().to_le_bytes());
+    }
+    out
+}
+
 fn seqcol_input(entry: &serde_json::Value) -> Option<Vec<u8>> {
     let b64 = |v: &serde_json::Value| BASE64.decode(v.as_str().unwrap().as_bytes()).unwrap();
     if let Some(data) = entry.get("input_base64") {
@@ -260,10 +283,10 @@ fn seqcol_input(entry: &serde_json::Value) -> Option<Vec<u8>> {
         let mut data = b64(&recipe["head"]);
         data.extend(b64(&recipe["unit"]).repeat(recipe["times"].as_u64().unwrap() as usize));
         data.extend(b64(&recipe["tail"]));
-        // BGZF framing is the engine's gzip reader's business, tested by
-        // the engine; plain gzip covers the decoded path here.
         return Some(match recipe["compression"].as_str() {
-            Some(_) => gzip(&data),
+            Some("gzip") => gzip(&data),
+            Some("bgzf") => bgzf(&data, 65280),
+            Some(other) => panic!("compression {other}"),
             None => data,
         });
     }
@@ -433,6 +456,25 @@ fn seqcol_file_streams_and_arguments_are_checked() {
         assert_eq!(from_file["records"][0][0], "chr1");
         assert_eq!(from_file["records"][0][1], 4);
         fh_seqcol_free(r);
+        // gzip and BGZF (multi-member, 3-byte blocks), as bytes and as a
+        // streamed file, give the plain result.
+        for (name, data) in [("x.fa.gz", gzip(fasta)), ("x.fa.bgz", bgzf(fasta, 3))] {
+            assert_eq!(
+                fh_engine_seqcol_bytes(e, data.as_ptr(), data.len(), &mut r, &mut err),
+                FH_OK
+            );
+            assert_eq!(c_seqcol(r), from_file, "{name} bytes");
+            fh_seqcol_free(r);
+            let compressed = dir.join(name);
+            std::fs::write(&compressed, &data).unwrap();
+            let p = compressed.to_str().unwrap().as_bytes();
+            assert_eq!(
+                fh_engine_seqcol_file(e, p.as_ptr(), p.len(), &mut r, &mut err),
+                FH_OK
+            );
+            assert_eq!(c_seqcol(r), from_file, "{name} file");
+            fh_seqcol_free(r);
+        }
         // A missing file is FH_E_IO with an error.
         let missing = dir.join("missing.fa");
         let missing = missing.to_str().unwrap().as_bytes();
@@ -805,6 +847,36 @@ fn genome_reference_arguments_and_containers() {
             assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{ref_c} {doc:?} {c}");
             assert!(r.is_null());
         }
+        // A reader limit in the reference document is the comparison's
+        // limit status, as a genome's is (review of #279).
+        for (ref_c, doc) in [
+            (
+                FH_C_METADATA_JSON,
+                format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)),
+            ),
+            (FH_C_METADATA_YAML, format!("{}1\n", "- ".repeat(5_000))),
+        ] {
+            let (rc, r) = c_genome_run(
+                e,
+                ref_c,
+                doc.as_bytes(),
+                &[("g.fa".into(), FH_C_AUTO, genome.clone())],
+            );
+            assert_eq!(rc, FH_OK, "{ref_c}");
+            assert_eq!(fh_genome_reference_status(r), FH_GENOME_REFERENCE_LIMIT);
+            let diagnostic = c_diag(
+                r,
+                fh_genome_reference_diag_text,
+                fh_genome_reference_diag_int,
+            );
+            assert!(
+                diagnostic[1]
+                    .as_str()
+                    .is_some_and(|c| c.starts_with("LIMIT.")),
+                "{diagnostic}"
+            );
+            fh_genome_reference_free(r);
+        }
         // NULLs and handles.
         let mut r = ptr::null_mut();
         assert_eq!(
@@ -981,9 +1053,11 @@ fn rust_fhgm(result: &Result<FhgmReport, FhgmError>) -> Json {
             python_type,
             message,
             message_exact,
+            divergences,
         }) => {
             out["status"] = "raised".into();
             out["raised"] = json!([python_type, message, message_exact]);
+            out["divergences"] = json!(divergences);
         }
         Err(FhgmError::Limit(d)) => {
             out["status"] = "limit".into();
@@ -1181,6 +1255,7 @@ fn c_fhgm(r: *const fh_fhgm) -> Json {
                     FH_OK
                 );
                 out["raised"] = json!([kind, text_of(p, n), exact == 1]);
+                out["divergences"] = c_list(r, fh_fhgm_divergence_count, fh_fhgm_divergence_at);
                 assert_eq!(
                     fh_fhgm_raised(r, 2, &mut p, &mut n, ptr::null_mut()),
                     FH_E_INVALID_ARGUMENT
@@ -1246,6 +1321,7 @@ fn fhgm_c_equals_rust_for_every_manifest_entry() {
     let mut compared = 0;
     let mut selection_refused = 0;
     let mut marked = 0;
+    let mut marked_raises = 0;
     let mut digests = Vec::new();
     for entry in entries {
         let data = blob(&m, entry["input"].as_str().unwrap());
@@ -1270,6 +1346,9 @@ fn fhgm_c_equals_rust_for_every_manifest_entry() {
         let rust = engine.fhgm_check_models(&data, &views, FhgmOptions { enabled, contract });
         if matches!(&rust, Ok(r) if !r.divergences.is_empty()) {
             marked += 1;
+        }
+        if matches!(&rust, Err(FhgmError::Raised { divergences, .. }) if !divergences.is_empty()) {
+            marked_raises += 1;
         }
         let want = canonical(&rust_fhgm(&rust));
         digests.push(Some(sha256_hex(want.as_bytes())));
@@ -1299,6 +1378,10 @@ fn fhgm_c_equals_rust_for_every_manifest_entry() {
         "{compared} {selection_refused}"
     );
     assert!(marked > 0, "the divergence marker is projected");
+    assert!(
+        marked_raises > 0,
+        "a raise's divergence marks are projected"
+    );
     golden("fhgm", digests);
     unsafe { fh_engine_free(e) };
 }

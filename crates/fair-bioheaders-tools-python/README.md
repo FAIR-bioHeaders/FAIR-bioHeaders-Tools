@@ -119,17 +119,19 @@ plain; gzip/BGZF input is decoded.
 - `"rejected"`: the FHR framing was refused, with a `diagnostic`;
 - `"not-utf8"`: `message` is the reference's text.
 
-`source` is a buffer, a path (`str` or `PathLike`, streamed without the GIL) or a readable binary file object.
+`source` is a buffer, a path (`str` or `PathLike`, streamed without the GIL) or a readable binary file object. A path that cannot be opened or read raises the `OSError` subclass Python's `open()` and `read()` would, with `errno` and `filename`. For example, a directory raises `IsADirectoryError`.
 
 `Engine.genome_reference_result(reference, genomes)` (ABI 0.5) returns a `GenomeReferenceResult`. This is the `genomeReference` check of `verify-links` (spec 007 D-08): `match`, the reference's `detail` and the `matched` genome indices, or a `"raised"` or `"limit"` status.
 
-- `reference` is the decoded value. It is passed as strict JSON: `str` keys only, with no non-finite floats.
+- `reference` is the decoded value. It is passed as strict JSON: `str` keys only, with no non-finite floats. A value that cannot be passed raises `TypeError` or `ValueError`, such as an integer past Python's digit limit. A reader limit in the value (its depth, size or node count) is the `"limit"` status, as a genome's is.
 - Each genome is a path, read whole and only if its name is one the reference reads, or a `(label, buffer)` pair.
 
 `Engine.fhgm_check_models(data, predecessors=(), *, enabled=False, contract="native")` (ABI 0.5) returns an `FhgmResult`:
 
 - `report` holds Tools-Python `FHGMReport`'s attributes, plus `warnings` and `lines`. Otherwise the status is `"lane"`, `"raised"` or `"limit"`.
-- `inexact` and `divergences` (`"ecma-whitespace"`, `"unicode"`) mark results that may not be the reference's. `exact` is true only when both are empty.
+- `inexact` and `divergences` (`"ecma-whitespace"`, `"ecma-line-terminator"`, `"unicode"`, `"unicode-repr"`) mark results that may not be the reference's. A `"raised"` result carries the marks touched before the raise.
+- `exact` is true only for a report with no `inexact` field and no `effective_divergences`. `effective_divergences` drops `"unicode-repr"` when this interpreter's `unicodedata.unidata_version` is `PY_UNICODE_VERSION`, the Unicode version of the engine's `repr` table.
+- `enabled` must be a `bool`.
 - The lane gate and the contract are arguments, because the engine reads no environment.
 - All inputs are held in memory.
 

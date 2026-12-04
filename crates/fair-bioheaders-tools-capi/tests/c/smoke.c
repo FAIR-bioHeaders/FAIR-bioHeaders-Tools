@@ -90,6 +90,15 @@ int main(void) {
     int32_t layer = -1;
     if (fh_fhgm_status(fhgm) != FH_FHGM_REPORT || fh_fhgm_layer(fhgm, FH_FHGM_FEATURE, &layer) != FH_OK || layer != FH_FHGM_NOT_RUN) return 48;
     if (fh_fhgm_rule_count(fhgm, FH_FHGM_CARRIER) != 6 || fh_fhgm_text(fhgm, FH_FHGM_TEXT, &p, &n) != FH_OK) return 49;
+    /* The list accessors: counts, and FH_E_RANGE past each count. */
+    size_t warnings = fh_fhgm_warning_count(fhgm);
+    size_t inexact = fh_fhgm_inexact_count(fhgm);
+    size_t divergences = fh_fhgm_divergence_count(fhgm);
+    if (warnings != 0 || inexact != 0 || divergences != 0) return 50;
+    if (fh_fhgm_warning_at(fhgm, warnings, &p, &n) != FH_E_RANGE) return 51;
+    if (fh_fhgm_inexact_at(fhgm, inexact, &p, &n) != FH_E_RANGE) return 52;
+    if (fh_fhgm_divergence_at(fhgm, divergences, &p, &n) != FH_E_RANGE) return 53;
+    if (fh_py_unicode_version(&p, &n) != FH_OK || n != 6 || memcmp(p, "15.1.0", 7) != 0) return 54;
     fh_fhgm_free(fhgm);
     fh_fhgm_free(NULL);
     fh_engine_free(engine);

@@ -242,9 +242,11 @@ pub struct FhgmReport {
     pub inexact: Vec<&'static str>,
     /// Pinned divergences this run touched that `inexact` does not already
     /// mark, so that a caller which must behave as the reference falls back
-    /// (`tests/fhgm_parity.rs`): [`DIVERGENCE_ECMA_WHITESPACE`] and
-    /// [`DIVERGENCE_UNICODE`], each at most once, in that order of first
-    /// detection. Conservative: a mark means the verdict *may* differ.
+    /// (`tests/fhgm_parity.rs`): [`DIVERGENCE_ECMA_WHITESPACE`],
+    /// [`DIVERGENCE_ECMA_LINE_TERMINATOR`], [`DIVERGENCE_UNICODE`] and
+    /// [`DIVERGENCE_UNICODE_REPR`], each at most once, in order of first
+    /// detection. Conservative: a mark means the verdict or a message *may*
+    /// differ.
     /// (The W0 reader items are marked already: `inexact` holds `reason`
     /// for the carrier, and a predecessor raises with `message_exact`
     /// false.)
@@ -256,18 +258,45 @@ pub struct FhgmReport {
 /// Python's `\s` class differently (decision 9, specification#296): a
 /// `pattern` over it may decide otherwise than the reference.
 pub const DIVERGENCE_ECMA_WHITESPACE: &str = "ecma-whitespace";
-/// A `modelId` of a header read in this run is not fixed by both NFC and NFD
-/// or has a character with a non-zero canonical combining class: K3 uses
-/// current Unicode data, and a reference on older `unicodedata` may
-/// normalise it differently (Adam's decision on #275). An identifier
-/// without these is normalised identically under every Unicode version,
-/// since decompositions and combining classes of assigned characters never
-/// change.
+/// A header read in this run has a string or key with U+000D, U+2028 or
+/// U+2029. ECMA-262's `.` excludes all three (they are line terminators);
+/// Python's `.` excludes only U+000A. A `pattern` with `.` over such a
+/// string (the FHGFF3 `identifier` pattern `^[A-Za-z0-9._-]+:.+$`) can
+/// reject here where the reference passes.
+pub const DIVERGENCE_ECMA_LINE_TERMINATOR: &str = "ecma-line-terminator";
+/// A `modelId` of a header read in this run is non-ASCII and either is not
+/// fixed by both NFC and NFD, or has a character with a non-zero canonical
+/// combining class.
+///
+/// K3 uses the `unicode-normalization` crate's Unicode data (Unicode 18.0;
+/// Adam's decision on #275). A reference on another `unicodedata` version
+/// may normalise such an identifier differently.
+///
+/// Other identifiers are normalised identically under every Unicode version
+/// up to the crate's. The decompositions and combining classes of assigned
+/// characters never change, and a character assigned after an older
+/// reference's version with a decomposition or a non-zero class is caught
+/// by the crate's data. A Python whose Unicode is newer than the crate's
+/// (none yet) could assign a character the crate does not know, so the
+/// claim holds only up to the crate's version.
 pub const DIVERGENCE_UNICODE: &str = "unicode";
+/// A message of this run (a rejection reason, a pointer's detail, or a
+/// raised exception's text) holds a Python `repr` that judged the
+/// printability of a character above U+00FF. That answer follows the
+/// interpreter's Unicode version: [`crate::yaml::PY_UNICODE_VERSION`]
+/// here. A reference whose `unicodedata.unidata_version` equals it gives
+/// the same text, so such a caller may ignore this mark (the Python
+/// binding's `FhgmResult.exact` does); any other must fall back.
+pub const DIVERGENCE_UNICODE_REPR: &str = "unicode-repr";
 
 /// Whether a character is white space to exactly one of ECMA-262 and Python.
 fn ecma_python_whitespace(c: char) -> bool {
     matches!(c, '\u{feff}' | '\u{1c}'..='\u{1f}' | '\u{85}')
+}
+
+/// Whether `.` excludes a character in ECMA-262 and not in Python.
+fn ecma_only_line_terminator(c: char) -> bool {
+    matches!(c, '\r' | '\u{2028}' | '\u{2029}')
 }
 
 /// Whether K3's identity of `id` could depend on the Unicode version.
@@ -295,6 +324,9 @@ fn mark_divergences(header: &Value, marks: &mut Vec<&'static str>) {
     };
     if any_string(header, &|s: &str| s.chars().any(ecma_python_whitespace)) {
         add(DIVERGENCE_ECMA_WHITESPACE);
+    }
+    if any_string(header, &|s: &str| s.chars().any(ecma_only_line_terminator)) {
+        add(DIVERGENCE_ECMA_LINE_TERMINATOR);
     }
     if let Some(Value::Array(models)) = header.get(MODELS) {
         if models.iter().any(|model| {
@@ -402,6 +434,11 @@ pub enum FhgmError {
         message: String,
         /// Whether `message` is the reference's text.
         message_exact: bool,
+        /// Pinned divergences (as [`FhgmReport::divergences`]) the run had
+        /// touched before it raised. When not empty, the reference may not
+        /// raise at all here (it may report), so `message_exact` is false
+        /// too and a caller that must behave as the reference falls back.
+        divergences: Vec<&'static str>,
     },
     /// An engine limit was reached; the reference has none.
     Limit(Box<Diagnostic>),
@@ -986,6 +1023,7 @@ fn frame(engine: &Engine, data: &[u8]) -> Result<(Vec<Vec<u8>>, crate::checksum:
             python_type: "ValueError".into(),
             message: e.message,
             message_exact: true,
+            divergences: Vec::new(),
         });
     }
     scan.finish();
@@ -1009,6 +1047,7 @@ fn load_header(engine: &Engine, lines: &[Vec<u8>]) -> Result<Value, HeaderFailur
                     python_type: python_type.into(),
                     message,
                     message_exact: true,
+                    divergences: Vec::new(),
                 }));
             }
         }
@@ -1645,6 +1684,7 @@ fn check_prior(
             python_type: "ValueError".into(),
             message,
             message_exact: true,
+            divergences: Vec::new(),
         })
     };
     let (lines, scan) = frame(engine, data)?;
@@ -1665,6 +1705,7 @@ fn check_prior(
                 python_type: class.into(),
                 message,
                 message_exact: exact,
+                divergences: Vec::new(),
             }));
         }
         Err(HeaderFailure::NotObject) => return Err(raise(INCOMPLETE_CHECKSUM_LINE.into())),
@@ -1803,7 +1844,30 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, FhgmError> {
-        guard(|| self.fhgm_check_models_inner(data, predecessors, options))
+        guard(|| {
+            crate::yaml::take_unicode_printability_use();
+            let mut result = self.fhgm_check_models_inner(data, predecessors, options);
+            if crate::yaml::take_unicode_printability_use() {
+                let marks = match &mut result {
+                    Ok(report) => Some(&mut report.divergences),
+                    Err(FhgmError::Raised {
+                        divergences,
+                        message_exact,
+                        ..
+                    }) => {
+                        *message_exact = false;
+                        Some(divergences)
+                    }
+                    Err(_) => None,
+                };
+                if let Some(marks) = marks {
+                    if !marks.contains(&DIVERGENCE_UNICODE_REPR) {
+                        marks.push(DIVERGENCE_UNICODE_REPR);
+                    }
+                }
+            }
+            result
+        })
     }
 
     fn fhgm_check_models_inner(
@@ -1925,7 +1989,22 @@ impl Engine {
         });
         match checked {
             Ok(()) => {}
-            Err(Stop::Error(e)) => return Err(e),
+            Err(Stop::Error(mut e)) => {
+                // A divergence touched before the raise (in the carrier or
+                // an earlier predecessor) means the reference may report here.
+                if let FhgmError::Raised {
+                    divergences,
+                    message_exact,
+                    ..
+                } = &mut e
+                {
+                    if !report.divergences.is_empty() {
+                        divergences.extend(report.divergences.iter().copied());
+                        *message_exact = false;
+                    }
+                }
+                return Err(e);
+            }
             Err(Stop::Refused(refusal)) if refusal.inventory || !report.snapshots.is_empty() => {
                 // Missing evidence, or a supplied snapshot that cannot
                 // establish history, never earns a rejection of the carrier.

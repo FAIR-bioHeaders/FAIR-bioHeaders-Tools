@@ -31,6 +31,7 @@ import os
 import secrets
 import stat
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
@@ -52,6 +53,7 @@ __all__ = [
     "GenomeReferenceResult",
     "HeaderReportResult",
     "IncompatibleEngineError",
+    "PY_UNICODE_VERSION",
     "InternalError",
     "LayerResult",
     "ParentClaim",
@@ -76,6 +78,9 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
 
 ENGINE_VERSION: str = _native.ENGINE_VERSION
 ABI_VERSION: str = _native.ABI_VERSION
+#: The Unicode version of the engine's Python ``repr`` printability table
+#: (CPython 3.13's ``unicodedata.unidata_version``). See :class:`FhgmResult`.
+PY_UNICODE_VERSION: str = _native.PY_UNICODE_VERSION
 
 EngineError = _native.EngineError
 InternalError = _native.InternalError
@@ -607,10 +612,17 @@ class FhgmResult:
     ``records``, ``pointers``, ``history``, ``disclosure``, ``rules``,
     ``snapshots``), plus ``warnings`` (the reference's ``FHGMDraftWarning``
     texts) and ``lines`` (its ``lines()``). ``inexact`` names fields whose
-    text is the engine's own; ``divergences`` names pinned divergences the
-    run touched (``"ecma-whitespace"``, ``"unicode"``), where the reference's
-    verdict may differ. A caller that must behave as the reference trusts
-    only an :attr:`exact` result."""
+    text is the engine's own. ``divergences`` names the pinned divergences
+    the run touched, where the reference's verdict or text may differ:
+    ``"ecma-whitespace"``, ``"ecma-line-terminator"``, ``"unicode"`` and
+    ``"unicode-repr"``. For a ``"raised"`` result they are the ones touched
+    before the raise, and the reference may then report instead.
+    ``"unicode-repr"`` (a message's ``repr`` judged a character above
+    U+00FF) does not count where this interpreter's
+    ``unicodedata.unidata_version`` is :data:`PY_UNICODE_VERSION`. A caller
+    that must behave as the reference trusts only an :attr:`exact` result,
+    or a ``"raised"`` result whose ``raised["exact"]`` is true and whose
+    :attr:`effective_divergences` is empty."""
 
     status: str
     report: Optional[Dict[str, Any]]
@@ -621,10 +633,21 @@ class FhgmResult:
     diagnostic: Optional[Diagnostic]
 
     @property
+    def effective_divergences(self) -> Tuple[str, ...]:
+        """``divergences``, less ``"unicode-repr"`` when this interpreter's
+        Unicode version is the engine's table's."""
+        same = unicodedata.unidata_version == PY_UNICODE_VERSION
+        return tuple(d for d in self.divergences if not (same and d == "unicode-repr"))
+
+    @property
     def exact(self) -> bool:
         """Whether this is the reference's report in full: a report with no
-        engine-own text and no divergence touched."""
-        return self.status == "report" and not self.inexact and not self.divergences
+        engine-own text and no divergence that counts here."""
+        return (
+            self.status == "report"
+            and not self.inexact
+            and not self.effective_divergences
+        )
 
     @classmethod
     def _from_native(cls, raw: Dict[str, Any]) -> "FhgmResult":
@@ -1366,7 +1389,10 @@ class Engine:
         or ``PathLike``, undecodable bytes included; streamed, without the
         GIL) or a readable binary file
         object (streamed, holding the GIL). Memory grows with the number of
-        records and the length of their names, never with the sequence."""
+        records and the length of their names, never with the sequence. A
+        path that cannot be opened or read raises the ``OSError`` subclass
+        ``open()``/``read()`` would (``IsADirectoryError`` for a directory),
+        with ``errno`` and ``filename``."""
         if isinstance(source, (str, os.PathLike)):
             # A bytes path (a PathLike may give one) as text with surrogate
             # escapes, which the binding turns back into the same bytes.
@@ -1395,7 +1421,11 @@ class Engine:
         the path as given and appears in ``detail``, undecodable bytes
         included. Genomes are read in order; a path that cannot be opened
         raises ``OSError``, as the reference does, unless a genome before it
-        already makes the reference raise. Every genome is held in memory."""
+        already makes the reference raise. Every genome is held in memory.
+
+        A ``reference`` that is not strict JSON raises ``TypeError`` or
+        ``ValueError`` before the engine runs; a reader limit in it (depth,
+        size, nodes) is a ``"limit"`` result, as a genome's is."""
         document = _strict_json(reference)
         entries = []  # (label text, container, bytes)
         failure = None
@@ -1455,10 +1485,13 @@ class Engine:
                 item = memoryview(item)
             return _buffer(item, what)
 
+        if not isinstance(enabled, bool):
+            # "0" or 0 must never open the lane by truthiness.
+            raise TypeError(f"enabled must be a bool, not {type(enabled).__name__}")
         carrier = whole(data, "data")
         prior = [whole(item, "predecessor") for item in predecessors]
         return FhgmResult._from_native(
-            self._native.fhgm_check_models(carrier, prior, bool(enabled), contract)
+            self._native.fhgm_check_models(carrier, prior, enabled, contract)
         )
 
     def _run(self, operation: str, source, container: str) -> Report:

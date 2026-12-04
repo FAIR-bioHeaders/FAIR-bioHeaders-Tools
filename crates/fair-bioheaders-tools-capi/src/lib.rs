@@ -1807,9 +1807,11 @@ struct ParentSlot {
     len: usize,
 }
 
-/// Parents under construction for one `fh_engine_verify_parent_links`
-/// call (ABI 0.2). Labels are copied; data stays borrowed from the caller
-/// until that call returns. Like `fh_options`, a set is not thread-safe:
+/// Parents (or genomes) under construction for an
+/// `fh_engine_verify_parent_links` call (ABI 0.2) or an
+/// `fh_engine_genome_reference_result` call (ABI 0.5). Labels are copied;
+/// data stays borrowed from the caller until the last call that reads the
+/// set returns. Like `fh_options`, a set is not thread-safe:
 /// do not add to it from two threads, or while a call reads it.
 pub struct fh_parent_set {
     tag: u64,
@@ -1865,9 +1867,10 @@ pub unsafe extern "C" fn fh_parent_set_new(out: *mut *mut fh_parent_set) -> fh_r
 
 /// Add a parent. `label` (UTF-8, copied) is display text; the parent's
 /// identity is its 0-based index (written to `index_out` when not NULL).
-/// `data` is BORROWED until `fh_engine_verify_parent_links` returns. The
+/// `data` is BORROWED until the last `fh_engine_verify_parent_links` or
+/// `fh_engine_genome_reference_result` call reading the set returns. The
 /// label-length and parent-count limits are the engine's and are checked by
-/// that call; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
+/// those calls; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_parent_set_add(
     s: *mut fh_parent_set,
@@ -4113,7 +4116,8 @@ fn genome_reference_out(
 /// `ref_c` is FH_C_METADATA_JSON or FH_C_METADATA_YAML and `ref` a document
 /// whose root is the `genomeReference` value (`Engine::read_document_value`:
 /// UTF-8, the engine's reader and limits; unreadable is
-/// FH_E_INVALID_ARGUMENT). `genomes` (NULL for none) holds each genome's
+/// FH_E_INVALID_ARGUMENT, and a reader limit reached is FH_OK with
+/// FH_GENOME_REFERENCE_LIMIT, as a genome's is). `genomes` (NULL for none) holds each genome's
 /// label (the path as the reference is given it; it appears in the detail)
 /// and bytes, in order; its container is FH_C_AUTO for the reference's rule
 /// (from the label's name: `fh_container_for_name`, possibly "unsupported
@@ -4150,10 +4154,15 @@ pub unsafe extern "C" fn fh_engine_genome_reference_result(
                 FH_E_NULL_ARG,
                 "reference is NULL with nonzero length".to_owned(),
             ))?;
-            let value = engine
-                .engine
-                .read_document_value(ref_container, document)
-                .map_err(engine_failure)?;
+            let value = match engine.engine.read_document_value(ref_container, document) {
+                Ok(value) => value,
+                Err(HeaderReportError::Engine(e)) => return Err(engine_failure(e)),
+                Err(limit) => {
+                    // A reader limit is the comparison's FH_GENOME_REFERENCE_LIMIT.
+                    *out = Box::into_raw(Box::new(genome_reference_out(Err(limit))?));
+                    return Ok(());
+                }
+            };
             let slots: &[ParentSlot] = if genomes.is_null() {
                 &[]
             } else {
@@ -4550,10 +4559,12 @@ fn fhgm_out(result: Result<FhgmReport, FhgmError>) -> Result<fh_fhgm, (fh_rc, St
             python_type,
             message,
             message_exact,
+            divergences,
         }) => {
             out.status = FH_FHGM_RAISED;
             out.raised = Some([Bytes::of(&python_type), Bytes::of(&message)]);
             out.raised_exact = message_exact;
+            out.divergences = divergences.iter().map(|d| Bytes::of(d)).collect();
         }
         Err(FhgmError::Limit(d)) => {
             out.status = FH_FHGM_LIMIT;
@@ -4578,8 +4589,11 @@ fn fhgm_out(result: Result<FhgmReport, FhgmError>) -> Result<fh_fhgm, (fh_rc, St
 /// A report (with model-rule rejections inside it), a lane refusal
 /// (FH_FHGM_LANE), a reference raise (FH_FHGM_RAISED) and an engine limit
 /// (FH_FHGM_LIMIT) are FH_OK. A caller that must behave as the reference
-/// checks `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` (both 0
-/// for the reference's report in full) and the raised text's exactness.
+/// trusts a report only when `fh_fhgm_inexact_count` and
+/// `fh_fhgm_divergence_count` are both 0, and a raise only when its text is
+/// exact and `fh_fhgm_divergence_count` is 0. The one exception is
+/// `unicode-repr`, which a caller may ignore when its Python's
+/// `unicodedata.unidata_version` equals `fh_py_unicode_version`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_fhgm_check_models(
     e: *const fh_engine,
@@ -4860,52 +4874,102 @@ pub unsafe extern "C" fn fh_fhgm_pointer(
     })
 }
 
-/// Generate the count/at pair for a list of texts on a report.
-macro_rules! fhgm_list {
-    ($count:ident, $at:ident, $field:ident, $doc:literal) => {
-        #[doc = concat!("Number of ", $doc, " (0 unless FH_FHGM_REPORT).")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $count(r: *const fh_fhgm) -> usize {
-            catch_unwind(AssertUnwindSafe(|| {
-                fhgm_report(r).map_or(0, |x| x.$field.len())
-            }))
-            .unwrap_or(0)
-        }
+// Written out, not generated by a macro: cbindgen does not expand macros,
+// and every export must have its prototype in fhcore.h.
 
-        #[doc = concat!("One of the ", $doc, " (borrowed).")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $at(
-            r: *const fh_fhgm,
-            i: usize,
-            p: *mut *const u8,
-            n: *mut usize,
-        ) -> fh_rc {
-            plain(|| match fhgm_report(r) {
-                Ok(x) => unsafe { out_opt(x.$field.get(i), p, n) },
-                Err(rc) => rc,
-            })
-        }
-    };
+/// Number of warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (0 unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_warning_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.warnings.len())
+    }))
+    .unwrap_or(0)
 }
 
-fhgm_list!(
-    fh_fhgm_warning_count,
-    fh_fhgm_warning_at,
-    warnings,
-    "warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance)"
-);
-fhgm_list!(
-    fh_fhgm_inexact_count,
-    fh_fhgm_inexact_at,
-    inexact,
-    "fields whose text is the engine's own, not the reference's (`reason`)"
-);
-fhgm_list!(
-    fh_fhgm_divergence_count,
-    fh_fhgm_divergence_at,
-    divergences,
-    "pinned divergences the run touched (`ecma-whitespace`, `unicode`), where the reference's verdict may differ"
-);
+/// One of the warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_warning_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_report(r) {
+        Ok(x) => unsafe { out_opt(x.warnings.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of fields whose text is the engine's own, not the reference's (`reason`) (0 unless FH_FHGM_REPORT).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_inexact_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_report(r).map_or(0, |x| x.inexact.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One of the fields whose text is the engine's own, not the reference's (`reason`) (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_inexact_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_report(r) {
+        Ok(x) => unsafe { out_opt(x.inexact.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of pinned divergences the run touched (`ecma-whitespace`,
+/// `ecma-line-terminator`, `unicode`, `unicode-repr`), where the reference's
+/// result may differ: for FH_FHGM_REPORT, and for FH_FHGM_RAISED (touched
+/// before the raise; the reference may then report instead). 0 otherwise.
+/// A caller that must behave as the reference trusts a result only when
+/// this is 0, except that `unicode-repr` may be ignored by a caller whose
+/// Python's `unicodedata.unidata_version` is `fh_py_unicode_version`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_divergence_count(r: *const fh_fhgm) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        fhgm_of(r).map_or(0, |x| x.divergences.len())
+    }))
+    .unwrap_or(0)
+}
+
+/// One of the pinned divergences (borrowed); FH_E_RANGE past the count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_divergence_at(
+    r: *const fh_fhgm,
+    i: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match fhgm_of(r) {
+        Ok(x) => unsafe { out_opt(x.divergences.get(i), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// The Unicode version of the engine's Python `repr` printability table
+/// (CPython 3.13's `unicodedata.unidata_version`, "15.1.0"; static,
+/// NUL-terminated). See `fh_fhgm_divergence_count` for `unicode-repr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_py_unicode_version(p: *mut *const u8, n: *mut usize) -> fh_rc {
+    static PY_UNICODE: OnceLock<Bytes> = OnceLock::new();
+    plain(|| {
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        unsafe {
+            PY_UNICODE
+                .get_or_init(|| Bytes::of(fair_bioheaders_tools::yaml::PY_UNICODE_VERSION))
+                .out(p, n)
+        };
+        FH_OK
+    })
+}
 
 /// The lane refusal's text (the reference's `FHGMLaneError`; borrowed);
 /// FH_E_RANGE unless FH_FHGM_LANE.

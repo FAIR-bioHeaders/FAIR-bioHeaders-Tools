@@ -114,6 +114,24 @@ def _seqcol(r):
     }
 
 
+def _bgzf(data, block):
+    """BGZF, as w6_abi.rs writes it: gzip members of ``block`` input bytes
+    with the ``BC`` extra field, then the empty EOF member."""
+    import struct
+    import zlib
+
+    out = b""
+    pieces = [data[i : i + block] for i in range(0, len(data), block)] + [b""]
+    for piece in pieces:
+        compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+        body = compressor.compress(piece) + compressor.flush()
+        size = 12 + 6 + len(body) + 8
+        out += b"\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00"
+        out += struct.pack("<H", size - 1) + body
+        out += struct.pack("<II", zlib.crc32(piece), len(piece))
+    return out
+
+
 def _seqcol_input(entry):
     if "input_base64" in entry:
         return base64.b64decode(entry["input_base64"])
@@ -122,12 +140,13 @@ def _seqcol_input(entry):
         data = base64.b64decode(recipe["head"])
         data += base64.b64decode(recipe["unit"]) * recipe["times"]
         data += base64.b64decode(recipe["tail"])
-        # As w6_abi.rs: plain gzip stands in for any compression.
-        return (
-            gzip.compress(data, compresslevel=1, mtime=0)
-            if recipe.get("compression")
-            else data
-        )
+        compression = recipe.get("compression")
+        if compression == "gzip":
+            return gzip.compress(data, compresslevel=1, mtime=0)
+        if compression == "bgzf":
+            return _bgzf(data, 65280)
+        assert compression is None, compression
+        return data
     return _resolve(entry["file"], entry["sha256"])
 
 
@@ -182,6 +201,18 @@ def test_seqcol_paths_and_arguments(engine, tmp_path):
 
     assert _seqcol(engine.seqcol(BytesPath())) == expected
     assert _seqcol(engine.seqcol(gzip.compress(fasta))) == expected
+    # BGZF with several members, as bytes and as a streamed path.
+    assert _seqcol(engine.seqcol(_bgzf(fasta, 3))) == expected
+    bgz = tmp_path / "x.fa.bgz"
+    bgz.write_bytes(_bgzf(fasta, 3))
+    assert _seqcol(engine.seqcol(bgz)) == expected
+    # A directory, as Python's open() and read() report it.
+    with pytest.raises(OSError) as caught:
+        engine.seqcol(tmp_path)
+    if sys.platform.startswith("linux"):
+        assert isinstance(caught.value, IsADirectoryError)
+        assert caught.value.filename == str(tmp_path)
+        assert caught.value.errno is not None
     with pytest.raises(FileNotFoundError) as caught:
         engine.seqcol(tmp_path / "missing.fa")
     assert caught.value.filename == str(tmp_path / "missing.fa")
@@ -317,6 +348,13 @@ def test_genome_reference_labels_and_arguments(engine, tmp_path):
     ]:
         with pytest.raises(error):
             engine.genome_reference_result(value, [("g.fa", GENOME)])
+    # A reader limit in the value is the comparison's "limit" status, as a
+    # genome's is.
+    deep = []
+    for _ in range(200):  # past the engine's YAML depth limit (64)
+        deep = [deep]
+    limited = engine.genome_reference_result(deep, [("g.fa", GENOME)])
+    assert limited.status == "limit" and limited.diagnostic.code.startswith("LIMIT.")
     # Any root value is accepted; a str has no .get in the reference.
     raised = engine.genome_reference_result("GCF_1", [("g.fa", GENOME)])
     assert raised.status == "raised" and raised.raised["type"] == "AttributeError"
@@ -446,6 +484,47 @@ def test_fhgm_arguments(engine):
         engine.fhgm_check_models(5)
     with pytest.raises(TypeError):
         engine.fhgm_check_models(b"", [5])
+    # The gate is a bool: "0" or 1 never opens the lane by truthiness.
+    for gate in ("0", "1", 1, None):
+        with pytest.raises(TypeError):
+            engine.fhgm_check_models(b"##gff-version 3\n", enabled=gate)
+
+
+def test_fhgm_unicode_repr_mark(engine, monkeypatch):
+    """``unicode-repr`` counts only where this interpreter's Unicode version
+    differs from the engine's table's."""
+    assert fht.PY_UNICODE_VERSION == "15.1.0"
+    manifest = json.loads((CORPUS / "fhgm-parity.json").read_text())
+    entry = next(
+        e
+        for e in manifest["entries"]
+        if e["id"] == "mutation/repr-duplicate-id-1fae8@0.1"
+    )
+    result = engine.fhgm_check_models(
+        _blob(manifest, entry["input"]), enabled=True, contract="native"
+    )
+    assert result.status == "report" and result.divergences == ("unicode-repr",)
+    monkeypatch.setattr(fht.unicodedata, "unidata_version", fht.PY_UNICODE_VERSION)
+    assert result.exact and result.effective_divergences == ()
+    monkeypatch.setattr(fht.unicodedata, "unidata_version", "13.0.0")
+    assert not result.exact and result.effective_divergences == ("unicode-repr",)
+
+
+def test_fhgm_marked_raise(engine):
+    """A raise after a divergence carries its marks (the reference reports)."""
+    manifest = json.loads((CORPUS / "fhgm-parity.json").read_text())
+    entry = next(
+        e
+        for e in manifest["entries"]
+        if e["id"] == "mutation/carrier-nel-then-unreadable@0.1"
+    )
+    result = engine.fhgm_check_models(
+        _blob(manifest, entry["input"]),
+        [_blob(manifest, d) for d in entry["predecessors"]],
+        enabled=True,
+    )
+    assert result.status == "raised" and result.divergences == ("ecma-whitespace",)
+    assert not result.exact
 
 
 def test_abi_is_0_5():

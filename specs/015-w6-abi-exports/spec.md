@@ -39,8 +39,11 @@ exactness don't already mark.
 
 **Acceptance**: every entry of `fhgm-parity.json` gives the same projection
 through Rust, C and Python. Every pinned divergence is marked, either in
-`divergences`, in `inexact`, or as an inexact raise. No exact entry has a
-non-empty `divergences`.
+`divergences` (on a report or a raise), in `inexact`, or as an inexact
+raise. The marks are conservative, so some exact entries are marked too;
+`fhgm_parity.rs` pins their number, both with every mark and with
+`unicode-repr` left out (what a caller on the table's Unicode version falls
+back for).
 
 ### User Story 4: the toolkit uses the engine for D-08 and FHGM (P2)
 

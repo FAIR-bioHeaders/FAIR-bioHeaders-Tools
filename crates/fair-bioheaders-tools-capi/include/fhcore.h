@@ -572,9 +572,11 @@ typedef struct fh_header_report fh_header_report;
 typedef struct fh_options fh_options;
 
 /*
- Parents under construction for one `fh_engine_verify_parent_links`
- call (ABI 0.2). Labels are copied; data stays borrowed from the caller
- until that call returns. Like `fh_options`, a set is not thread-safe:
+ Parents (or genomes) under construction for an
+ `fh_engine_verify_parent_links` call (ABI 0.2) or an
+ `fh_engine_genome_reference_result` call (ABI 0.5). Labels are copied;
+ data stays borrowed from the caller until the last call that reads the
+ set returns. Like `fh_options`, a set is not thread-safe:
  do not add to it from two threads, or while a call reads it.
  */
 typedef struct fh_parent_set fh_parent_set;
@@ -979,9 +981,10 @@ fh_rc fh_parent_set_new(fh_parent_set **out);
 /*
  Add a parent. `label` (UTF-8, copied) is display text; the parent's
  identity is its 0-based index (written to `index_out` when not NULL).
- `data` is BORROWED until `fh_engine_verify_parent_links` returns. The
+ `data` is BORROWED until the last `fh_engine_verify_parent_links` or
+ `fh_engine_genome_reference_result` call reading the set returns. The
  label-length and parent-count limits are the engine's and are checked by
- that call; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
+ those calls; invalid UTF-8 is FH_E_INVALID_ARGUMENT here.
  */
 fh_rc fh_parent_set_add(fh_parent_set *s,
                         const uint8_t *label,
@@ -1548,7 +1551,8 @@ void fh_seqcol_free(fh_seqcol *r);
  `ref_c` is FH_C_METADATA_JSON or FH_C_METADATA_YAML and `ref` a document
  whose root is the `genomeReference` value (`Engine::read_document_value`:
  UTF-8, the engine's reader and limits; unreadable is
- FH_E_INVALID_ARGUMENT). `genomes` (NULL for none) holds each genome's
+ FH_E_INVALID_ARGUMENT, and a reader limit reached is FH_OK with
+ FH_GENOME_REFERENCE_LIMIT, as a genome's is). `genomes` (NULL for none) holds each genome's
  label (the path as the reference is given it; it appears in the detail)
  and bytes, in order; its container is FH_C_AUTO for the reference's rule
  (from the label's name: `fh_container_for_name`, possibly "unsupported
@@ -1640,8 +1644,11 @@ void fh_genome_reference_free(fh_genome_reference *r);
  A report (with model-rule rejections inside it), a lane refusal
  (FH_FHGM_LANE), a reference raise (FH_FHGM_RAISED) and an engine limit
  (FH_FHGM_LIMIT) are FH_OK. A caller that must behave as the reference
- checks `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` (both 0
- for the reference's report in full) and the raised text's exactness.
+ trusts a report only when `fh_fhgm_inexact_count` and
+ `fh_fhgm_divergence_count` are both 0, and a raise only when its text is
+ exact and `fh_fhgm_divergence_count` is 0. The one exception is
+ `unicode-repr`, which a caller may ignore when its Python's
+ `unicodedata.unidata_version` equals `fh_py_unicode_version`.
  */
 fh_rc fh_engine_fhgm_check_models(const fh_engine *e,
                                   const uint8_t *data,
@@ -1726,6 +1733,55 @@ size_t fh_fhgm_pointer_count(const fh_fhgm *r);
  `unresolvable`, _DETAIL; borrowed).
  */
 fh_rc fh_fhgm_pointer(const fh_fhgm *r, size_t i, int32_t field, const uint8_t **p, size_t *n);
+
+/*
+ Number of warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (0 unless FH_FHGM_REPORT).
+ */
+size_t fh_fhgm_warning_count(const fh_fhgm *r);
+
+/*
+ One of the warnings the reference emits (`FHGMDraftWarning`: the historical replay's provenance) (borrowed); FH_E_RANGE past the count.
+ */
+fh_rc fh_fhgm_warning_at(const fh_fhgm *r,
+                         size_t i,
+                         const uint8_t **p,
+                         size_t *n);
+
+/*
+ Number of fields whose text is the engine's own, not the reference's (`reason`) (0 unless FH_FHGM_REPORT).
+ */
+size_t fh_fhgm_inexact_count(const fh_fhgm *r);
+
+/*
+ One of the fields whose text is the engine's own, not the reference's (`reason`) (borrowed); FH_E_RANGE past the count.
+ */
+fh_rc fh_fhgm_inexact_at(const fh_fhgm *r,
+                         size_t i,
+                         const uint8_t **p,
+                         size_t *n);
+
+/*
+ Number of pinned divergences the run touched (`ecma-whitespace`,
+ `ecma-line-terminator`, `unicode`, `unicode-repr`), where the reference's
+ result may differ: for FH_FHGM_REPORT, and for FH_FHGM_RAISED (touched
+ before the raise; the reference may then report instead). 0 otherwise.
+ A caller that must behave as the reference trusts a result only when
+ this is 0, except that `unicode-repr` may be ignored by a caller whose
+ Python's `unicodedata.unidata_version` is `fh_py_unicode_version`.
+ */
+size_t fh_fhgm_divergence_count(const fh_fhgm *r);
+
+/*
+ One of the pinned divergences (borrowed); FH_E_RANGE past the count.
+ */
+fh_rc fh_fhgm_divergence_at(const fh_fhgm *r, size_t i, const uint8_t **p, size_t *n);
+
+/*
+ The Unicode version of the engine's Python `repr` printability table
+ (CPython 3.13's `unicodedata.unidata_version`, "15.1.0"; static,
+ NUL-terminated). See `fh_fhgm_divergence_count` for `unicode-repr`.
+ */
+fh_rc fh_py_unicode_version(const uint8_t **p, size_t *n);
 
 /*
  The lane refusal's text (the reference's `FHGMLaneError`; borrowed);
