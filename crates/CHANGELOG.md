@@ -97,6 +97,9 @@ are released together from `core-vX.Y.Z` tags; see
     - **`python-number` in the GFF3 header report.** A header number that Python
       reads as another value now marks the report's `schema` check inexact. The
       FHGM route already marked it, and `verify` and `validate` agree.
+    - **`-0.0` keeps its sign.** A decimal `-0.0` converts to Python's `-0.0`
+      (`Number::as_f64`), as PyYAML and `json` read it. Before, it was `0.0`, so
+      a schema message naming it differed from the reference's.
     - An inexact reference view (`exact` false) can differ in status, not just in
       text. The docs now say so, and say that a caller falls back for any
       inexact view.

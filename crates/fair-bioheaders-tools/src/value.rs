@@ -197,7 +197,14 @@ impl Number {
     /// The nearest binary64 and whether it is exactly the value.
     pub fn as_f64(&self) -> (f64, bool) {
         let text = self.scientific();
-        let value: f64 = text.parse().unwrap_or(f64::NAN);
+        let mut value: f64 = text.parse().unwrap_or(f64::NAN);
+        if self.kind == NumberKind::Decimal
+            && self.mantissa.is_zero()
+            && self.lexeme.starts_with('-')
+        {
+            // `-0.0` keeps its sign, as Python's `float` does.
+            value = -0.0;
+        }
         if !value.is_finite() {
             return (value, false);
         }
@@ -459,6 +466,23 @@ mod tests {
         assert_eq!(Number::parse_decimal("1.").unwrap().canonical(), "1");
         assert!(Number::parse_decimal("1.0").unwrap().is_integral());
         assert_eq!(Number::parse_decimal("1.0").unwrap().json_text(), "1.0");
+        // Python's `float("-0.0")` keeps the sign (#280 review, `hr.py`).
+        let negative_zero = Number::parse_decimal("-0.0").unwrap().as_f64().0;
+        assert!(negative_zero == 0.0 && negative_zero.is_sign_negative());
+        assert!(
+            Number::parse_decimal("0.0")
+                .unwrap()
+                .as_f64()
+                .0
+                .is_sign_positive()
+        );
+        assert!(
+            Number::parse_int("-0")
+                .unwrap()
+                .as_f64()
+                .0
+                .is_sign_positive()
+        );
     }
 
     #[test]

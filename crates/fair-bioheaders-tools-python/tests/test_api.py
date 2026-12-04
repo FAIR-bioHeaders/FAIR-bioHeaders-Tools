@@ -452,3 +452,18 @@ def test_validate_is_header_only_verify_catches_late_header(transport, tmp_path)
                 assert report.valid, (stop, report.first_error())
             else:
                 assert report.first_error().code == "R10.late-header", stop
+
+
+# Review of #280: a decimal `-0.0` is Python's `-0.0`, sign included, as
+# PyYAML and json read it (its repr is a schema message's text).
+def test_negative_zero_keeps_its_sign():
+    import math
+
+    engine = fht.Engine()
+    for data, container in (
+        (fhr_json('"x-value": -0.0'), "metadata-json"),
+        ((FHR + PLACEHOLDER + "x-value: -0.0\n").encode(), "metadata-yaml"),
+    ):
+        report = engine.validate(data, container=container)
+        got = report.metadata["x-value"]
+        assert isinstance(got, float) and math.copysign(1.0, got) == -1.0
