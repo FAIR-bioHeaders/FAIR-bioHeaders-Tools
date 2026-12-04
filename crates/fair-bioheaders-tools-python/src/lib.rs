@@ -65,6 +65,20 @@ fn to_py_err(e: EngineError) -> PyErr {
     }
 }
 
+fn to_py_err_export(e: fair_bioheaders_tools::ExportError) -> PyErr {
+    match e {
+        fair_bioheaders_tools::ExportError::Table(me) => {
+            PyValueError::new_err(format!("microdata table: {me}"))
+        }
+        fair_bioheaders_tools::ExportError::Metadata(ce) => match ce {
+            fair_bioheaders_tools::combine::CombineError::Rejected(d) => {
+                PyValueError::new_err(format!("metadata contract: {} {}", d.code, d.message))
+            }
+            fair_bioheaders_tools::combine::CombineError::Engine(ee) => to_py_err(ee),
+        },
+    }
+}
+
 fn operation(name: &str) -> PyResult<Operation> {
     match name {
         "validate" => Ok(Operation::Validate),
@@ -123,6 +137,32 @@ fn limit_kind(name: &str) -> PyResult<LimitKind> {
 }
 
 /// Convert the exact value tree into Python objects.
+fn export_family(name: &str) -> PyResult<fair_bioheaders_tools::microdata::Family> {
+    Ok(match name {
+        "FHR" | "fhr" => fair_bioheaders_tools::microdata::Family::Fhr,
+        "FHP" | "fhp" => fair_bioheaders_tools::microdata::Family::Fhp,
+        "FHGFF3" | "fhgff3" => fair_bioheaders_tools::microdata::Family::Fhgff3,
+        "FHT" | "fht" => fair_bioheaders_tools::microdata::Family::Fht,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown family {other:?} (supported: FHR, FHP, FHGFF3; FHT is not yet supported)"
+            )));
+        }
+    })
+}
+
+fn export_format(name: &str) -> PyResult<fair_bioheaders_tools::ExportFormat> {
+    Ok(match name {
+        "yaml" | "yml" | "metadata-yaml" => fair_bioheaders_tools::ExportFormat::MetadataYaml,
+        "json" | "metadata-json" => fair_bioheaders_tools::ExportFormat::MetadataJson,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown export format {other:?} (supported: yaml, json)"
+            )));
+        }
+    })
+}
+
 fn value_to_py<'py>(
     py: Python<'py>,
     value: &Value,
@@ -940,6 +980,54 @@ fn provenance_to_py<'py>(
     Ok(item)
 }
 
+fn export_provenance_to_py<'py>(
+    py: Python<'py>,
+    p: &fair_bioheaders_tools::export::ExportProvenance,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("source_sha256", &p.source_sha256)?;
+    out.set_item("contract_sha256", &p.contract_sha256)?;
+    out.set_item("family", p.family)?;
+    out.set_item("contract", &p.contract)?;
+    out.set_item("contract_id", p.contract_id.clone())?;
+    out.set_item("format", &p.format)?;
+    out.set_item("engine", provenance_to_py(py, &p.engine)?)?;
+    Ok(out)
+}
+
+fn loss_to_py<'py>(
+    py: Python<'py>,
+    l: &fair_bioheaders_tools::export::Loss,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("path", &l.path)?;
+    out.set_item("kind", l.kind)?;
+    out.set_item("detail", &l.detail)?;
+    Ok(out)
+}
+
+fn record_to_py<'py>(
+    py: Python<'py>,
+    r: &fair_bioheaders_tools::microdata::Record<'_>,
+) -> PyResult<Bound<'py, PyDict>> {
+    // Return the selected contract id, contract reference and metadata keys;
+    // the full record value is carried by the engine's document bytes.
+    let out = PyDict::new(py);
+    out.set_item("family", r.family.name())?;
+    out.set_item("contract", &r.contract)?;
+    out.set_item("contract_id", r.schema.get("$id").and_then(|v| v.as_str()))?;
+    // The record value is carried by the document bytes; expose its
+    // top-level keys for quick inspection.
+    let keys: Vec<&str> = match &r.value {
+        fair_bioheaders_tools::Value::Object(items) => {
+            items.iter().map(|(k, _)| k.as_str()).collect()
+        }
+        _ => Vec::new(),
+    };
+    out.set_item("value_keys", keys)?;
+    Ok(out)
+}
+
 /// An immutable engine; safe to share between threads.
 #[pyclass(
     frozen,
@@ -1402,6 +1490,113 @@ impl NativeEngine {
         };
         let result = py.detach(|| self.engine.gff3_header_report(label, slice, genome_input));
         header_report_to_py(py, result)
+    }
+
+    #[pyo3(signature = (text, family, format = "yaml"))]
+    fn microdata_export<'py>(
+        &self,
+        py: Python<'py>,
+        text: &str,
+        family: &str,
+        format: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let fam = export_family(family)?;
+        let fmt = export_format(format)?;
+        let result = py.detach(|| {
+            self.engine.microdata_export_family(
+                text,
+                fam,
+                fmt,
+                &fair_bioheaders_tools::microdata::Limits::default(),
+            )
+        });
+        match result {
+            Ok(e) => {
+                let out = PyDict::new(py);
+                out.set_item("status", "exported")?;
+                out.set_item("document", PyBytes::new(py, &e.document))?;
+                out.set_item(
+                    "document_text",
+                    String::from_utf8_lossy(&e.document).to_string(),
+                )?;
+                out.set_item("record", record_to_py(py, &e.record)?)?;
+                let wlist = PyList::empty(py);
+                for w in &e.warnings {
+                    let d = PyDict::new(py);
+                    d.set_item("code", &w.code)?;
+                    d.set_item("message", &w.message)?;
+                    wlist.append(d)?;
+                }
+                out.set_item("warnings", wlist)?;
+                let llist = PyList::empty(py);
+                for l in &e.losses {
+                    llist.append(loss_to_py(py, l)?)?;
+                }
+                out.set_item("losses", llist)?;
+                out.set_item("provenance", export_provenance_to_py(py, &e.provenance)?)?;
+                Ok(out)
+            }
+            Err(e) => Err(to_py_err_export(e)),
+        }
+    }
+
+    #[pyo3(signature = (text, family, sequence, container))]
+    fn microdata_embed<'py>(
+        &self,
+        py: Python<'py>,
+        text: &str,
+        family: &str,
+        sequence: &Bound<'py, PyAny>,
+        container: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let fam = export_family(family)?;
+        let cont = sequence_container(container)?;
+        let seq = Buffer::of(sequence)?;
+        let slice = seq.slice();
+        let result = py.detach(|| {
+            self.engine.microdata_embed_family(
+                text,
+                fam,
+                slice,
+                cont,
+                &fair_bioheaders_tools::microdata::Limits::default(),
+            )
+        });
+        match result {
+            Ok(e) => {
+                let out = PyDict::new(py);
+                out.set_item("status", "embedded")?;
+                let combined = PyDict::new(py);
+                combined.set_item("output", PyBytes::new(py, &e.combined.output))?;
+                combined.set_item("checksum", &e.combined.checksum)?;
+                combined.set_item("header_type", &e.combined.header_type)?;
+                let cw = PyList::empty(py);
+                for d in &e.combined.warnings {
+                    let dd = diagnostic_to_py(py, d)?;
+                    cw.append(dd)?;
+                }
+                combined.set_item("warnings", cw)?;
+                out.set_item("combined", combined)?;
+                out.set_item("record", record_to_py(py, &e.record)?)?;
+                let wlist = PyList::empty(py);
+                for w in &e.warnings {
+                    let d = PyDict::new(py);
+                    d.set_item("code", &w.code)?;
+                    d.set_item("message", &w.message)?;
+                    wlist.append(d)?;
+                }
+                out.set_item("warnings", wlist)?;
+                let llist = PyList::empty(py);
+                for l in &e.losses {
+                    llist.append(loss_to_py(py, l)?)?;
+                }
+                out.set_item("losses", llist)?;
+                out.set_item("provenance", export_provenance_to_py(py, &e.provenance)?)?;
+                out.set_item("sequence_sha256", &e.sequence_sha256)?;
+                Ok(out)
+            }
+            Err(e) => Err(to_py_err_export(e)),
+        }
     }
 
     /// SeqCol digests of a FASTA buffer (`Engine::seqcol_bytes`).

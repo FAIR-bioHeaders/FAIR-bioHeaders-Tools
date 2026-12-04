@@ -172,12 +172,12 @@ jobs:
       matrix:
         mode: [python, rust]
     env:
-      # Tools-Python main after #28 (REQUIRED_ABI "0.4"; engine pin Tools main f2e67d2).
+      # Tools-Python main after #30 (REQUIRED_ABI "0.5"; engine pin Tools main 167c040).
       TOOLKIT_REPOSITORY: FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python
-      TOOLKIT_COMMIT: 4ea935de34e066f090ea78d5ff64b6d0c515173f
+      TOOLKIT_COMMIT: 598d3a90e993ba9253ac7744524a04b970110f55
       # Empty, or the new ABI ("MAJOR.MINOR") while an ABI change waits for
       # Tools-Python (see above). Must be empty at release (preflight).
-      TOOLKIT_ABI_TRANSITION: '0.5'
+      TOOLKIT_ABI_TRANSITION: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

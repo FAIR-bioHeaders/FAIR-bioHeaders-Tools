@@ -1145,3 +1145,24 @@ fn embedded_sequence_provenance_hashes_physical_input_before_transformations() {
         assert_eq!(report.outcome, fair_bioheaders_tools::Outcome::Valid);
     }
 }
+
+#[test]
+fn bundled_contracts_reuse_release_names_and_schema_storage() {
+    use fair_bioheaders_tools::export::build_microdata_contract;
+
+    for family in [Family::Fhr, Family::Fhp, Family::Fhgff3] {
+        let first = build_microdata_contract(family);
+        assert!(!first.releases.is_empty());
+        for _ in 0..16 {
+            let again = build_microdata_contract(family);
+            assert!(std::ptr::eq(first.current, again.current));
+            assert_eq!(first.releases.len(), again.releases.len());
+            for (&release, schema) in &first.releases {
+                let (&other_release, other_schema) =
+                    again.releases.get_key_value(release).expect("same release");
+                assert!(std::ptr::eq(release, other_release), "{release}");
+                assert!(std::ptr::eq(*schema, *other_schema), "{release}");
+            }
+        }
+    }
+}

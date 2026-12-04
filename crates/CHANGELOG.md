@@ -7,7 +7,38 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **W6 follow-up: review of Tools-Python #30 (C ABI 0.5, still in transition).**
+## 0.5.0 — 2026-12-04
+
+Fifth engine release (Project 14 W6, Tools#214). It exports the W6 ports to
+the C ABI and Python: SeqCol level-0 digests of a FASTA, the
+`genomeReference` D-08 check and the FHGM model checks, now complete through
+K6 history. Parent links gain the reference reader's view of each parent
+(`ParentRow::reference`), and the engine's FHGM bundle can be compared with a
+caller's. The C ABI is now version **0.5**, which is additive over 0.4:
+every 0.4 symbol is unchanged. Development ABIs match exactly, so a toolkit
+has to move to ABI 0.5 at the same time (see "Upgrading" below).
+
+The W0 YAML reader follows PyYAML more closely: flow collections are parsed
+by a port of PyYAML's flow scanner and parser, and the reader now refuses
+inputs PyYAML refuses (an over-long simple key, `|`, `>` or `?` in a flow
+entry, an empty flow key, an empty block key after an indicator). Nothing it
+used to refuse is read, so `verify` and `validate` results change only for
+headers containing such inputs. A header number that Python reads as another
+value is marked `python-number`, and Python's 4,300-digit integer limit is
+followed where the reference applies it. SeqCol level-1 digests serialize
+their fields as JSON strings (#274). No conformance vector changes. The
+wheels are still `cp39-abi3` with `requires-python >=3.9`.
+
+- **CI: the ABI 0.5 change completed the three-PR sequence.** #279 set
+  `TOOLKIT_ABI_TRANSITION: '0.5'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `598d3a9`: main after its #30, with `REQUIRED_ABI`
+  0.5, its engine pin at Tools main `167c040` (#280), and `verify-links`
+  parent rows, D-08 and `fhgm.check_models` routed through the engine in
+  engine mode. The engine-mode toolkit suite runs again, and `preflight`
+  allows a `core-v*` release again (release/ENGINE-RELEASE.md, "Changing
+  the ABI").
+
+- **W6 follow-up: review of Tools-Python #30 (C ABI 0.5).**
   Everything below is additive to ABI 0.5 except one Rust-API detail: `ParentRow`
   gains a public field. C and Python see only new symbols, constants and fields.
   - **`python-number` mark (FHGM).** A header number that Python reads differently
@@ -144,16 +175,16 @@ are released together from `core-vX.Y.Z` tags; see
     - `FhgmError::Raised` carries the marks touched before a raise. Its text is then marked inexact, because the reference may report instead.
     - The marks are conservative. Every pinned FHGM divergence is marked, and so are 142 exact calls. Leaving out `unicode-repr`, 64 exact calls are marked; that is what a caller on Unicode 15.1 falls back for.
     - `Engine::read_document_value` reads one JSON or YAML document as a `Value`. A reader limit is `HeaderReportError::Limit`, so a reference document's limit is the D-08 `limit` status (C and Python), as a genome's is.
-  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests (1,185 SeqCol with real BGZF, 998 D-08 and 1,746 FHGM calls) through Rust and C, field by field, and compares them. The FHGM manifest gains 24 entries from the independent review of this change:
+  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests through Rust and C (1,185 SeqCol with real BGZF, 998 D-08 and 1,746 FHGM calls when this was merged; 1,185, 1,062 and 1,921 at this release, with the follow-ups above), field by field, and compares them. The FHGM manifest gains 24 entries from the independent review of this change:
     - `.` over a line terminator, in the carrier and in a predecessor;
     - a raise after a U+0085 accession;
     - `repr` above U+00FF.
 
     The new divergences are pinned (`EcmaLineTerminator`, `MarkedRaise`). The digests are committed in `tests/corpus/w6-abi-projection.json`, and `test_w6.py` checks the Python projections against them.
-  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.5'` until Tools-Python requires ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI").
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` was `'0.5'` until Tools-Python required ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI"); the first entry above records that it is cleared.
 
 - **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
-  row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
+  row 18).** `Engine::fhgm_check_models` now reads the
   supplied predecessor snapshots, in the reference's order:
   1. each snapshot's checksum, raising as `SequenceScan.checksum` does.
      The exception type and text match, except that a PyYAML error the
@@ -181,10 +212,11 @@ are released together from `core-vX.Y.Z` tags; see
     header and record of the carrier (6) or of a predecessor linked by an
     FHR annotates checksum (6). The reference rejects that file at B1, so it
     reports `reject` for a carrier and `not-run` for a predecessor.
-  - No C ABI, PyO3 or dependency change.
+  - No dependency change. The C ABI and PyO3 exports are in "W6 exports"
+    above.
 
 - **FHGM model checks, part 2: K3, K4 and K5 (W6 slice C, Tools#214,
-  inventory row 18; Rust API only).** `Engine::fhgm_check_models` now runs:
+  inventory row 18).** `Engine::fhgm_check_models` now runs:
   - K3, NFC model identity, with the reference's ambiguity text;
   - K4, which resolves each `featureId` to exactly one local root `gene` or
     `SO:0000704` row. Row IDs are strictly percent-decoded as UTF-8, and an
@@ -201,8 +233,8 @@ are released together from `core-vX.Y.Z` tags; see
     reader refuses before K4, plus 12 `NewerUnicode` entries.
   - New dependency: `unicode-normalization` 0.1.26 (`(MIT OR Apache-2.0) AND
     Unicode-3.0`), a caret requirement, and its `tinyvec` 1.13.3 (`Zlib OR
-    Apache-2.0 OR MIT`), for K3's NFC. Notices are regenerated. There is no
-    C ABI or PyO3 change.
+    Apache-2.0 OR MIT`), for K3's NFC. Notices are regenerated. The C ABI
+    and PyO3 exports are in "W6 exports" above.
   - K3 deliberately follows current Unicode data, which is 18.0 here (Adam's
     decision on #275). A Python reference uses its interpreter's
     `unicodedata`: 15.1.0 for this manifest, and Unicode 13–16 across Python
@@ -212,18 +244,33 @@ are released together from `core-vX.Y.Z` tags; see
     are 3 decomposition pairs and 3 combining-class reorderings (U+1AD0,
     U+0897, U+10ECB), each under both selections.
 
-### SeqCol level-1 serialization aliasing fix (Tools #274)
-
-`SeqColLevel1::digest` now emits its two public field values as canonical
-JSON string literals instead of raw interpolation. For the 32-character
-base64url digests the engine computes the hashed bytes are unchanged
-(verified: full parity corpus 1,185 entries and both ruling-vector tests
-byte-identical); for malformed caller-supplied strings the serialization
-is injective, closing the #274 reproducer where two different field pairs
-shared one digest. Engine 0.4.0 was published with the pre-fix behaviour
-and stays immutable; this lands in current source for a reviewed follow-up
-release decision — no retag, no historical receipt changes.
-Refs #274.
+- **SeqCol level-1 serialization aliasing fix (#274).** `SeqColLevel1::digest`
+  now emits its two public field values as canonical JSON string literals
+  instead of raw interpolation. For the 32-character base64url digests the
+  engine computes, the hashed bytes are unchanged (the full parity corpus of
+  1,185 entries and both ruling-vector tests are byte-identical). For
+  malformed caller-supplied strings the serialization is injective, closing
+  the #274 reproducer where two different field pairs shared one digest.
+  Engine 0.4.0 was published with the earlier behaviour and stays immutable;
+  0.5.0 is the first release with the fix.
+- **Python 3.9.** Unchanged from 0.4.0: the engine distribution keeps
+  `requires-python >=3.9` and `cp39-abi3` wheels (PyO3 `abi3-py39`). Raising
+  the engine floor to 3.10 remains an open maintainer decision; it is not
+  part of this release.
+- **Dependencies and notices.** The only new dependencies are
+  `unicode-normalization` 0.1.26 and `tinyvec` 1.13.3 (FHGM part 2, above),
+  whose notices were added then. For this release `THIRD-PARTY-LICENSES.yaml`
+  (the wheel's and the container's) changes only in the workspace crates'
+  versions; `THIRD-PARTY-LICENSES-SUPPLEMENT.json` and the CPython licence
+  are unchanged.
+- **Release tooling.** `engine_release.py`, `release.yml`, `build-wheel.sh`
+  and the runbook are unchanged since 0.4.0.
+- **Upgrading: the toolkit pin moves together with the engine.** A toolkit
+  that pins `REQUIRED_ABI = "0.4"` refuses this engine in
+  `BIOHEADERS_ENGINE=rust` mode. Tools-Python main already requires ABI 0.5
+  (its #30, `598d3a9`) with `.github/engine-pin.json` on Tools `main`
+  `167c040`; after this release it moves that pin to the `core-v0.5.0` tag
+  commit, with version 0.5.0.
 
 ## 0.4.0
 
