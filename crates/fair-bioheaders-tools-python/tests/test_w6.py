@@ -527,5 +527,89 @@ def test_fhgm_marked_raise(engine):
     assert not result.exact
 
 
+def test_fhgm_python_number_mark(engine):
+    """A number Python's float reads as another value is marked (review of
+    Tools-Python #30); one whose ``repr`` is the exact value is not."""
+    manifest = json.loads((CORPUS / "fhgm-parity.json").read_text())
+    entries = {e["id"]: e for e in manifest["entries"]}
+
+    def run(name):
+        entry = entries[f"mutation/{name}@0.1"]
+        return engine.fhgm_check_models(
+            _blob(manifest, entry["input"]),
+            [_blob(manifest, d) for d in entry["predecessors"]],
+            enabled=True,
+        )
+
+    for name in (
+        "number-single-excess-precision",
+        "number-total-overflow",
+        "number-free-inf",
+        "number-int-decimal-4301",
+        "number-int-hex-3572",
+        "number-prior-underflow",
+    ):
+        result = run(name)
+        assert "python-number" in result.divergences, name
+        assert not result.exact, name
+    for name in ("number-free-one-tenth", "number-total-max-finite", "number-int-decimal-4300"):
+        result = run(name)
+        assert result.divergences == () and result.exact, name
+
+
+def test_fhgm_bundle():
+    """The engine's copy of each FHGM lane: the registry entry and the
+    SHA-256 of each file it names, which match the rows."""
+    registry = json.loads(
+        (REPO / "crates/fair-bioheaders-tools-bundles/data/fhgm/registry.json").read_text()
+    )
+    for contract, key in (("native", "modelContracts"), ("draft", "drafts")):
+        bundle = fht.fhgm_bundle(contract)
+        assert bundle["contract"] == contract
+        entry = registry[key]["FHGM"]
+        assert bundle["entry"] == entry
+        rows = list(entry["files"].values()) + list(entry["bases"])
+        assert {row["file"]: row["sha256"] for row in rows} == bundle["sha256"]
+    assert fht.fhgm_bundle() == fht.fhgm_bundle("native")
+    with pytest.raises(ValueError):
+        fht.fhgm_bundle("0.1")
+    with pytest.raises(TypeError):
+        fht.fhgm_bundle(None)
+
+
+def test_parent_reference_views(engine):
+    """Each parent row carries the reference reader's view of the same bytes
+    (ABI 0.5): every pooled file of the D-08 manifest reads as
+    ``cli._parent`` read it."""
+    manifest = json.loads((CORPUS / "genome-reference-parity.json").read_text())
+    pool = {label: base64.b64decode(b) for label, b in manifest["genomes"].items()}
+    target = pool["match.fhr.fa"]
+    checked = refused = 0
+    for label, expected in manifest["reads"].items():
+        container = fht.container_for_name(label)
+        if container is None:
+            continue
+        report = engine.verify_parent_links(target, [(label, pool[label], container)])
+        view = report.parents[0].reference
+        assert isinstance(view, fht.ParentReference)
+        if "raises" in expected:
+            assert view.status == "raised", label
+            if view.exact:
+                assert view.message == expected["raises"]["message"], label
+            continue
+        computed, found, reason, metadata = expected["parent"]
+        if computed is None:
+            refused += 1
+            assert view.status == "unread" and view.checksum is None, label
+            if view.exact:
+                assert view.reason == reason, label
+        else:
+            assert view.status == "read", label
+            assert (view.checksum, view.header_type) == (computed, found), label
+            assert json.loads(json.dumps(view.metadata)) == metadata, label
+        checked += 1
+    assert checked >= 30 and refused >= 12
+
+
 def test_abi_is_0_5():
     assert fht.ABI_VERSION == "0.5"

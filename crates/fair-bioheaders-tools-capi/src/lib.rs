@@ -27,9 +27,9 @@ use fair_bioheaders_tools::{
     EngineError, FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
     FhgmVerdict, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
     Layer, LayerStatus, LimitKind, NotCheckedReason, Number, NumberKind, Operation, Outcome,
-    ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, Report,
-    SeqCol, SeqColError, Severity, StripError, StripSummary, Value, Verifier, VitalStats,
-    VitalStatsError,
+    ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus,
+    ReferenceParent, Report, SeqCol, SeqColError, Severity, StripError, StripSummary, Value,
+    Verifier, VitalStats, VitalStatsError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -1833,6 +1833,60 @@ struct PlParent {
     label: Bytes,
     unchecked: Option<[Bytes; 2]>,
     result: Box<fh_result>,
+    reference: PlReference,
+}
+
+/// The reference reader's view of one parent, projected.
+struct PlReference {
+    status: i32,
+    /// 0 checksum, 1 header type, 2 reason, 3 Python type, 4 message, 5
+    /// limit code, 6 metadata JSON.
+    texts: [Option<Bytes>; 7],
+    exact: Option<bool>,
+}
+
+fn project_reference(view: &ReferenceParent) -> PlReference {
+    let mut texts: [Option<Bytes>; 7] = Default::default();
+    let (status, exact) = match view {
+        ReferenceParent::Read {
+            checksum,
+            header_type,
+            metadata,
+        } => {
+            texts[0] = Some(Bytes::of(checksum));
+            texts[1] = header_type.as_deref().map(Bytes::of);
+            texts[6] = Some(Bytes::of(
+                &serde_json::to_string(&metadata.to_json()).expect("JSON values serialise"),
+            ));
+            (FH_PARENT_REFERENCE_READ, None)
+        }
+        ReferenceParent::Unread {
+            reason,
+            reason_exact,
+        } => {
+            texts[2] = Some(Bytes::of(reason));
+            (FH_PARENT_REFERENCE_UNREAD, Some(*reason_exact))
+        }
+        ReferenceParent::Raised {
+            python_type,
+            message,
+            message_exact,
+        } => {
+            texts[3] = Some(Bytes::of(python_type));
+            texts[4] = Some(Bytes::of(message));
+            (FH_PARENT_REFERENCE_RAISED, Some(*message_exact))
+        }
+        ReferenceParent::Limit(d) => {
+            texts[4] = Some(Bytes::of(&d.message));
+            texts[5] = Some(Bytes::of(d.code));
+            (FH_PARENT_REFERENCE_LIMIT, None)
+        }
+    };
+    PlReference {
+        status,
+        texts,
+        exact,
+    }
 }
 
 /// A parent-link result (ABI 0.2). It owns copies of everything it exposes,
@@ -2085,6 +2139,7 @@ fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
                 }
                 _ => None,
             },
+            reference: project_reference(&row.reference),
             result: borrowed(project(row.report)),
         })
         .collect();
@@ -2408,6 +2463,109 @@ pub unsafe extern "C" fn fh_parentlinks_parent_result(
         };
         unsafe { *res = &*row.result };
         FH_OK
+    })
+}
+
+/// How the reference reader (Tools-Python `cli._parent`) reads a parent
+/// (ABI 0.5): it computes a checksum (`fh_parentlinks_parent_reference_text`
+/// fields 0, 1 and 6).
+pub const FH_PARENT_REFERENCE_READ: i32 = 0;
+/// It computes no checksum, for a reason (field 2;
+/// `fh_parentlinks_parent_reference_exact` says whether the reason is its
+/// text exactly).
+pub const FH_PARENT_REFERENCE_UNREAD: i32 = 1;
+/// It raises (fields 3 and 4; `fh_parentlinks_parent_reference_exact`).
+pub const FH_PARENT_REFERENCE_RAISED: i32 = 2;
+/// An engine limit refused the parent; the reference has none (fields 4
+/// and 5).
+pub const FH_PARENT_REFERENCE_LIMIT: i32 = 3;
+
+/// The reference reader's view of parent `j` (ABI 0.5): FH_PARENT_REFERENCE_*
+/// in `status`. It is read from the same scan as the row's own result, so
+/// the parent's bytes are read once. The reference types a file by its
+/// name; the view types it by the container the parent was given (for
+/// FH_CONTAINER_AUTO, the sniffed one). It can differ from the disposition:
+/// the reference refuses some headers this engine reads (a NaN or infinity,
+/// a non-string key, an integer over Python's 4,300-digit limit, a line
+/// with U+0085, U+2028 or U+2029, invalid UTF-8).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_reference(
+    r: *const fh_parentlinks,
+    j: usize,
+    status: *mut i32,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if status.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        unsafe { *status = row.reference.status };
+        FH_OK
+    })
+}
+
+/// A field of parent `j`'s reference view (ABI 0.5; borrowed): 0 checksum
+/// and 1 header type (READ; header type absent when the reference leaves
+/// it `None`), 2 reason (UNREAD), 3 Python exception type (RAISED), 4
+/// message (RAISED, or the LIMIT diagnostic's), 5 limit diagnostic code
+/// (LIMIT), 6 the header metadata as JSON text (READ). FH_E_RANGE for a
+/// field the view does not have; FH_E_INVALID_ARGUMENT for another field.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_reference_text(
+    r: *const fh_parentlinks,
+    j: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        if !(0..=6).contains(&field) {
+            return FH_E_INVALID_ARGUMENT;
+        }
+        unsafe { out_opt(row.reference.texts[field as usize].as_ref(), p, n) }
+    })
+}
+
+/// Whether parent `j`'s reference view text (an UNREAD reason or a RAISED
+/// message) is exactly the reference's (1) or the engine's own (0); ABI
+/// 0.5. FH_E_RANGE for a READ or LIMIT view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parentlinks_parent_reference_exact(
+    r: *const fh_parentlinks,
+    j: usize,
+    exact: *mut i32,
+) -> fh_rc {
+    plain(|| {
+        let x = match unsafe { links(r) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        if exact.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let Some(row) = x.parents.get(j) else {
+            return FH_E_RANGE;
+        };
+        match row.reference.exact {
+            Some(e) => {
+                unsafe { *exact = i32::from(e) };
+                FH_OK
+            }
+            None => FH_E_RANGE,
+        }
     })
 }
 
@@ -4967,6 +5125,35 @@ pub unsafe extern "C" fn fh_py_unicode_version(p: *mut *const u8, n: *mut usize)
                 .get_or_init(|| Bytes::of(fair_bioheaders_tools::yaml::PY_UNICODE_VERSION))
                 .out(p, n)
         };
+        FH_OK
+    })
+}
+
+/// This engine's copy of an FHGM lane (ABI 0.5; static, NUL-terminated
+/// JSON text): `{"contract", "entry", "sha256"}`, the bundled registry entry
+/// of `contract` (FH_FHGM_NATIVE or FH_FHGM_DRAFT) verbatim and the SHA-256
+/// of the bytes this build carries for every file it names (null for one it
+/// does not carry). A caller with its own copy compares the parsed values
+/// before trusting the engine's verdicts: any difference (a changed or extra
+/// base row, a changed transport overlay) means the engine may judge
+/// otherwise. FH_E_INVALID_ARGUMENT for another contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_bundle(contract: i32, p: *mut *const u8, n: *mut usize) -> fh_rc {
+    static BUNDLE: OnceLock<[Bytes; 2]> = OnceLock::new();
+    plain(|| {
+        if p.is_null() || n.is_null() {
+            return FH_E_NULL_ARG;
+        }
+        let texts = BUNDLE.get_or_init(|| {
+            [FhgmContract::Native, FhgmContract::Draft]
+                .map(|c| Bytes::of(fair_bioheaders_tools::fhgm_bundle_json(c)))
+        });
+        let text = match contract {
+            FH_FHGM_NATIVE => &texts[0],
+            FH_FHGM_DRAFT => &texts[1],
+            _ => return FH_E_INVALID_ARGUMENT,
+        };
+        unsafe { text.out(p, n) };
         FH_OK
     })
 }

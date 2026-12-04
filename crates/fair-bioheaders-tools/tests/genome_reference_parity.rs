@@ -21,7 +21,8 @@ mod corpus;
 use data_encoding::BASE64;
 use fair_bioheaders_tools::header_report::container_for_name;
 use fair_bioheaders_tools::{
-    Engine, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReportError, Value,
+    Container, Engine, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReportError,
+    ParentInput, ParentLinkOptions, ReferenceParent, Value,
 };
 use std::path::{Path, PathBuf};
 
@@ -172,7 +173,7 @@ fn check(
 }
 
 /// The manifest's entry count; a regenerated manifest must update it.
-const EXPECTED_ENTRIES: usize = 998;
+const EXPECTED_ENTRIES: usize = 1024;
 /// PyYAML errors whose message is the engine reader's text, by the
 /// reference's exact PyYAML class (the manifest's `yaml_class`).
 const EXPECTED_INEXACT_YAML: &[(&str, usize)] = &[("yaml.scanner.ScannerError", 59)];
@@ -302,4 +303,198 @@ fn genome_reference_guard_fails_on_tampered_expectations() {
         yaml += 1;
     }
     assert_eq!(yaml, 59, "PyYAML entries");
+}
+
+/// Whether an engine value (as exact JSON) is the reference's Python value
+/// (as its JSON): equal, with a decimal compared as the `float` Python reads.
+fn same_python_value(engine: &serde_json::Value, reference: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    match (engine, reference) {
+        (J::Number(a), J::Number(b)) => {
+            let text = |n: &serde_json::Number| n.to_string();
+            if text(a).contains(['.', 'e', 'E']) || text(b).contains(['.', 'e', 'E']) {
+                text(a).parse::<f64>().ok() == text(b).parse::<f64>().ok()
+            } else {
+                text(a) == text(b)
+            }
+        }
+        (J::Array(a), J::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_python_value(x, y))
+        }
+        // The manifest's keys are sorted; key order is not compared.
+        (J::Object(a), J::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, x)| b.get(k).is_some_and(|y| same_python_value(x, y)))
+        }
+        _ => engine == reference,
+    }
+}
+
+/// Every pooled file, given to `verify_parent_links` as a parent with the
+/// container its name gives, has the reference's `_parent` reading as its
+/// row's `reference` view (review of Tools-Python #30): the same checksum,
+/// header type and metadata, the same reason (exactly, when the engine says
+/// it is exact), or the same exception.
+#[test]
+fn parent_rows_read_as_the_reference() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let target = BASE64
+        .decode(
+            manifest["genomes"]["match.fhr.fa"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    let reads = manifest["reads"].as_object().expect("reads");
+    assert!(reads.len() >= 38, "{} reads", reads.len());
+    let mut failures = Vec::new();
+    let mut refused = 0;
+    for (label, expected) in reads {
+        let bytes = BASE64
+            .decode(manifest["genomes"][label].as_str().unwrap().as_bytes())
+            .unwrap();
+        // A name the reference does not read is never handed over as a
+        // sequence; as metadata it is viewed as an unsupported file type.
+        let container = container_for_name(label).unwrap_or(Container::MetadataYaml);
+        let report = engine
+            .verify_parent_links(
+                &target,
+                &[ParentInput {
+                    label,
+                    container,
+                    bytes: &bytes,
+                }],
+                &ParentLinkOptions::default(),
+            )
+            .unwrap();
+        let row = &report.parents[0];
+        let ok = match (
+            &row.reference,
+            expected.get("parent"),
+            expected.get("raises"),
+        ) {
+            (
+                ReferenceParent::Read {
+                    checksum,
+                    header_type,
+                    metadata,
+                },
+                Some(tuple),
+                None,
+            ) => {
+                tuple[0].as_str() == Some(checksum.as_str())
+                    && tuple[1].as_str() == header_type.as_deref()
+                    && tuple[2].is_null()
+                    && same_python_value(&metadata.to_json(), &tuple[3])
+            }
+            (
+                ReferenceParent::Unread {
+                    reason,
+                    reason_exact,
+                },
+                Some(tuple),
+                None,
+            ) => {
+                refused += 1;
+                tuple[0].is_null()
+                    && tuple[3].is_null()
+                    && (!reason_exact || tuple[2].as_str() == Some(reason.as_str()))
+            }
+            (
+                ReferenceParent::Raised {
+                    python_type,
+                    message,
+                    message_exact,
+                },
+                None,
+                Some(raises),
+            ) => {
+                let ref_type = raises["type"].as_str().unwrap();
+                let type_ok = python_type == ref_type
+                    || (python_type == "YAMLError"
+                        && raises["yaml_class"].as_str().is_some_and(|c| {
+                            c.starts_with("yaml.") && c.ends_with(&format!(".{ref_type}"))
+                        }));
+                type_ok && (!message_exact || raises["message"].as_str() == Some(message.as_str()))
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{label}: engine {:?}\n  reference {expected}",
+                row.reference
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(refused >= 12, "{refused} unread views");
+}
+
+/// Where the reference's reason depends on its construction order (two
+/// integers over its limit with different digit counts), or an integer over
+/// the limit may come before a non-string key, the engine says the reason
+/// is not exactly the reference's; the comparison then raises inexactly, so
+/// a caller that must behave as the reference falls back.
+#[test]
+fn order_dependent_reasons_are_inexact() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let genome = BASE64
+        .decode(
+            manifest["genomes"]["match.fhr.fa"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    let reference = Value::Object(vec![("seqcol_id".into(), Value::String("x".into()))]);
+    for line in [
+        format!("x-junk: [{}, {}]", "9".repeat(4301), "9".repeat(4302)),
+        format!("x-junk: {{1: x, z: {}}}", "9".repeat(4301)),
+    ] {
+        let bytes = [format!(";~{line}\n").as_bytes(), &genome].concat();
+        let report = engine
+            .verify_parent_links(
+                &genome,
+                &[ParentInput {
+                    label: "g.fa",
+                    container: Container::Fasta,
+                    bytes: &bytes,
+                }],
+                &ParentLinkOptions::default(),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                &report.parents[0].reference,
+                ReferenceParent::Unread {
+                    reason_exact: false,
+                    ..
+                }
+            ),
+            "{line:.40}: {:?}",
+            report.parents[0].reference
+        );
+        let got = engine.genome_reference_result(
+            &reference,
+            &[GenomeInput {
+                label: "g.fa",
+                container: Some(Container::Fasta),
+                bytes: &bytes,
+            }],
+        );
+        assert!(
+            matches!(
+                got,
+                Err(HeaderReportError::Raised {
+                    message_exact: false,
+                    ..
+                })
+            ),
+            "{line:.40}: {got:?}"
+        );
+    }
 }

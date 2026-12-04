@@ -33,6 +33,18 @@ Review of #279 (Claude Fable 5.2) added two classes and one rule:
   - The alternatives were rejected. Embedding a Unicode-13-to-16 stability table would be large and still wrong for future versions. Marking any non-ASCII header text would drop the engine for every non-English name.
 - **Marks on raises.** A raise after a mark (in the carrier or an earlier predecessor) carries the marks and is inexact, because the reference may stop earlier and report.
 
+Review of Tools-Python #30 (Claude Fable 5.2) added one class and two exports:
+
+- **Python numbers.** The reference reads YAML numbers as Python `int` and `float`, and the engine keeps exact values. A decimal whose `float` is another value, a `.inf`/`.nan` (`None` in an engine message), or an integer over Python's 4,300-digit limit gives `python-number`.
+  - The criterion is `Number::differs_in_python`: the binary64 rounding overflows, or its shortest round-trip text (`repr`) is not the exact value, or the value is a negative zero.
+  - Where `repr` is the exact value, a type test, an integer bound, an equality and the printed text all agree, so `0.1` stays unmarked.
+  - A mark on every inexact binary value (`0.1` included) was rejected: it would drop the engine for ordinary decimals and buy nothing for the schemas in use (no `multipleOf`).
+- **The reference reader's view of a parent.** The engine's parent rows digest headers the reference's `_parent` refuses, so `verify-links` printed "not a recorded parent" where the reference prints "not checked (<reason>)".
+  - `ParentRow::reference` is `_parent`'s reading of the same bytes, from the same scan (no second read).
+  - The toolkit can then build the reference's tuples, and answer D-08 from them, without reading any genome twice.
+  - The reader also applies Python's integer limit, as `int()` while the YAML is built and as `json.dumps` after.
+- **The engine's FHGM bundle.** The toolkit compared only the base rows it could name. `fhgm_bundle_json` gives the registry entry verbatim and the digest of every file the engine carries, so the toolkit compares all of it: rows, `schemaUrls`, digests and the transport overlay.
+
 ## R4. Toolkit FHGM routing level
 
 **Decision.** The routing goes in `bioheaders.fhgm.check_models` (library level), as `gff3.header_report` does for W3.

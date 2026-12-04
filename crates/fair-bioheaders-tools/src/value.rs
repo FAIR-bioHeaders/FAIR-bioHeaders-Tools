@@ -13,6 +13,10 @@ use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
 use std::fmt;
 
+/// Python's default `sys.get_int_max_str_digits()`: `int()` refuses a
+/// decimal literal with more digits, and `str()` an integer with more.
+pub const PY_INT_MAX_STR_DIGITS: usize = 4300;
+
 /// Whether a number was written as an integer or as a decimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumberKind {
@@ -201,6 +205,66 @@ impl Number {
         (value, exact)
     }
 
+    /// Whether Python, reading this literal as PyYAML's `int` and `float`
+    /// constructors do, can behave differently from this exact number.
+    ///
+    /// An integer differs when Python's default limit on integer string
+    /// conversion ([`PY_INT_MAX_STR_DIGITS`] digits) applies: a decimal
+    /// literal longer than that cannot be read at all, and a value longer
+    /// than that (a long `0x` literal) cannot be printed or serialised. A
+    /// decimal differs when Python's `float` does not denote the same
+    /// value: the binary64 rounding overflows (`inf`), or its shortest
+    /// round-trip text (`repr`) is not this exact value (excess precision,
+    /// an underflow to zero, a negative zero). Where `repr` is the exact
+    /// value, a type test, a comparison with an integer bound, an equality
+    /// with another such number and the printed text agree with Python's
+    /// (`0.1` stays unmarked).
+    pub fn differs_in_python(&self) -> bool {
+        match self.kind {
+            NumberKind::Int => {
+                self.py_int_literal_over_limit().is_some() || self.py_int_over_limit()
+            }
+            NumberKind::Decimal => {
+                let value: f64 = match self.scientific().parse() {
+                    Ok(v) if f64::is_finite(v) => v,
+                    _ => return true,
+                };
+                if self.mantissa.is_zero() {
+                    // `-0.0` is a float Python prints with its sign.
+                    return self.lexeme.starts_with('-');
+                }
+                // Rust's `{:e}` is the shortest round-trip text, as Python's
+                // `repr` is.
+                match Number::parse_decimal(&format!("{value:e}")) {
+                    Ok(shortest) => !shortest.same_value(self),
+                    Err(_) => true,
+                }
+            }
+        }
+    }
+
+    /// Whether the integer value has more decimal digits than Python's
+    /// default limit on integer string conversion.
+    pub(crate) fn py_int_over_limit(&self) -> bool {
+        // 14,000 bits is at most 4,215 decimal digits.
+        if self.kind != NumberKind::Int || self.mantissa.bits() < 14_000 {
+            return false;
+        }
+        self.mantissa.magnitude().to_string().len() > PY_INT_MAX_STR_DIGITS
+    }
+
+    /// The digit count Python's `int()` reports for an over-limit decimal
+    /// literal (`value has N digits`), or `None` for any other number.
+    pub(crate) fn py_int_literal_over_limit(&self) -> Option<usize> {
+        if self.kind != NumberKind::Int {
+            return None;
+        }
+        let (_, body) = split_sign(&self.lexeme);
+        let decimal_literal =
+            !body.starts_with("0x") && !body.starts_with("0X") && !body.starts_with("0o");
+        (decimal_literal && body.len() > PY_INT_MAX_STR_DIGITS).then_some(body.len())
+    }
+
     /// Whether binary64 rounding of the value overflows to infinity (R13).
     pub fn overflows_binary64(&self) -> bool {
         let text = self.scientific();
@@ -323,6 +387,17 @@ impl Value {
         }
     }
 
+    /// Whether any number in this value [differs in
+    /// Python](Number::differs_in_python).
+    pub fn has_python_number_difference(&self) -> bool {
+        match self {
+            Value::Number(n) => n.differs_in_python(),
+            Value::Array(items) => items.iter().any(Value::has_python_number_difference),
+            Value::Object(items) => items.iter().any(|(_, v)| v.has_python_number_difference()),
+            _ => false,
+        }
+    }
+
     /// A `serde_json::Value` with exact number text (for schema evaluation and
     /// the derived JSON view only).
     pub fn to_json(&self) -> serde_json::Value {
@@ -384,6 +459,47 @@ mod tests {
         assert_eq!(Number::parse_decimal("1.").unwrap().canonical(), "1");
         assert!(Number::parse_decimal("1.0").unwrap().is_integral());
         assert_eq!(Number::parse_decimal("1.0").unwrap().json_text(), "1.0");
+    }
+
+    #[test]
+    fn python_number_differences() {
+        let d = |t: &str| Number::parse_decimal(t).unwrap().differs_in_python();
+        let i = |t: &str| Number::parse_int(t).unwrap().differs_in_python();
+        for same in [
+            "0.1",
+            "1.0",
+            "1.5e+3",
+            "0.0",
+            "1.7976931348623157e+308",
+            "5e-324",
+            "1e22",
+        ] {
+            assert!(!d(same), "{same}");
+        }
+        for differs in [
+            "0.99999999999999999999",
+            "1.0e-400",
+            "1.0e+400",
+            "1.7976931348623159e+308",
+            "9007199254740993.0",
+            "2.0e-324",
+            "-0.0",
+            "0.10000000000000001",
+        ] {
+            assert!(d(differs), "{differs}");
+        }
+        assert!(!i(&"9".repeat(4300)));
+        assert!(i(&"9".repeat(4301)));
+        assert!(i(&format!("-{}", "9".repeat(4301))));
+        assert!(!i(&format!("0x{}", "f".repeat(3571))));
+        assert!(i(&format!("0x{}", "f".repeat(3572))));
+        assert_eq!(
+            Number::parse_int(&format!("+{}", "9".repeat(4302)))
+                .unwrap()
+                .py_int_literal_over_limit(),
+            Some(4302)
+        );
+        assert!(!i("9007199254740993"));
     }
 
     #[test]

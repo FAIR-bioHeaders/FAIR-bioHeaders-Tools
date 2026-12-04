@@ -43,6 +43,12 @@ int main(void) {
     if (fh_parentlinks_parent_label(links, 0, &p, &n) != FH_OK || n != 4) return 26;
     const fh_result *target = NULL;
     if (fh_parentlinks_target(links, &target) != FH_OK || fh_result_outcome(target) < 0) return 27;
+    /* ABI 0.5: the reference reader's view of the parent (no header: unread). */
+    int32_t view = -1, exact = -1;
+    if (fh_parentlinks_parent_reference(links, 0, &view) != FH_OK || view != FH_PARENT_REFERENCE_UNREAD) return 57;
+    if (fh_parentlinks_parent_reference_text(links, 0, 2, &p, &n) != FH_OK || n == 0) return 58;
+    if (fh_parentlinks_parent_reference_text(links, 0, 0, &p, &n) != FH_E_RANGE) return 59;
+    if (fh_parentlinks_parent_reference_exact(links, 0, &exact) != FH_OK || exact != 1) return 60;
     fh_parentlinks_free(links);
     fh_parentlinks_free(NULL);
     /* ABI 0.3: convert, combine and vitalStats. */
@@ -99,6 +105,9 @@ int main(void) {
     if (fh_fhgm_inexact_at(fhgm, inexact, &p, &n) != FH_E_RANGE) return 52;
     if (fh_fhgm_divergence_at(fhgm, divergences, &p, &n) != FH_E_RANGE) return 53;
     if (fh_py_unicode_version(&p, &n) != FH_OK || n != 6 || memcmp(p, "15.1.0", 7) != 0) return 54;
+    /* The engine's copy of the FHGM lane: JSON text, NUL-terminated. */
+    if (fh_fhgm_bundle(FH_FHGM_NATIVE, &p, &n) != FH_OK || n < 2 || p[0] != '{' || p[n] != 0) return 55;
+    if (fh_fhgm_bundle(FH_FHGM_DRAFT + 1, &p, &n) != FH_E_INVALID_ARGUMENT) return 56;
     fh_fhgm_free(fhgm);
     fh_fhgm_free(NULL);
     fh_engine_free(engine);

@@ -275,6 +275,31 @@
 #define FH_PL_REQUIRE_ALL 1
 
 /*
+ How the reference reader (Tools-Python `cli._parent`) reads a parent
+ (ABI 0.5): it computes a checksum (`fh_parentlinks_parent_reference_text`
+ fields 0, 1 and 6).
+ */
+#define FH_PARENT_REFERENCE_READ 0
+
+/*
+ It computes no checksum, for a reason (field 2;
+ `fh_parentlinks_parent_reference_exact` says whether the reason is its
+ text exactly).
+ */
+#define FH_PARENT_REFERENCE_UNREAD 1
+
+/*
+ It raises (fields 3 and 4; `fh_parentlinks_parent_reference_exact`).
+ */
+#define FH_PARENT_REFERENCE_RAISED 2
+
+/*
+ An engine limit refused the parent; the reference has none (fields 4
+ and 5).
+ */
+#define FH_PARENT_REFERENCE_LIMIT 3
+
+/*
  Combine and convert status (ABI 0.3).
  */
 #define FH_WRITTEN_OK 0
@@ -1096,6 +1121,39 @@ fh_rc fh_parentlinks_parent_unchecked(const fh_parentlinks *r,
 fh_rc fh_parentlinks_parent_result(const fh_parentlinks *r, size_t j, const fh_result **res);
 
 /*
+ The reference reader's view of parent `j` (ABI 0.5): FH_PARENT_REFERENCE_*
+ in `status`. It is read from the same scan as the row's own result, so
+ the parent's bytes are read once. The reference types a file by its
+ name; the view types it by the container the parent was given (for
+ FH_CONTAINER_AUTO, the sniffed one). It can differ from the disposition:
+ the reference refuses some headers this engine reads (a NaN or infinity,
+ a non-string key, an integer over Python's 4,300-digit limit, a line
+ with U+0085, U+2028 or U+2029, invalid UTF-8).
+ */
+fh_rc fh_parentlinks_parent_reference(const fh_parentlinks *r, size_t j, int32_t *status);
+
+/*
+ A field of parent `j`'s reference view (ABI 0.5; borrowed): 0 checksum
+ and 1 header type (READ; header type absent when the reference leaves
+ it `None`), 2 reason (UNREAD), 3 Python exception type (RAISED), 4
+ message (RAISED, or the LIMIT diagnostic's), 5 limit diagnostic code
+ (LIMIT), 6 the header metadata as JSON text (READ). FH_E_RANGE for a
+ field the view does not have; FH_E_INVALID_ARGUMENT for another field.
+ */
+fh_rc fh_parentlinks_parent_reference_text(const fh_parentlinks *r,
+                                           size_t j,
+                                           int32_t field,
+                                           const uint8_t **p,
+                                           size_t *n);
+
+/*
+ Whether parent `j`'s reference view text (an UNREAD reason or a RAISED
+ message) is exactly the reference's (1) or the engine's own (0); ABI
+ 0.5. FH_E_RANGE for a READ or LIMIT view.
+ */
+fh_rc fh_parentlinks_parent_reference_exact(const fh_parentlinks *r, size_t j, int32_t *exact);
+
+/*
  Number of parent-link diagnostics (0 for an invalid handle).
  */
 size_t fh_parentlinks_diagnostic_count(const fh_parentlinks *r);
@@ -1782,6 +1840,18 @@ fh_rc fh_fhgm_divergence_at(const fh_fhgm *r, size_t i, const uint8_t **p, size_
  NUL-terminated). See `fh_fhgm_divergence_count` for `unicode-repr`.
  */
 fh_rc fh_py_unicode_version(const uint8_t **p, size_t *n);
+
+/*
+ This engine's copy of an FHGM lane (ABI 0.5; static, NUL-terminated
+ JSON text): `{"contract", "entry", "sha256"}`, the bundled registry entry
+ of `contract` (FH_FHGM_NATIVE or FH_FHGM_DRAFT) verbatim and the SHA-256
+ of the bytes this build carries for every file it names (null for one it
+ does not carry). A caller with its own copy compares the parsed values
+ before trusting the engine's verdicts: any difference (a changed or extra
+ base row, a changed transport overlay) means the engine may judge
+ otherwise. FH_E_INVALID_ARGUMENT for another contract.
+ */
+fh_rc fh_fhgm_bundle(int32_t contract, const uint8_t **p, size_t *n);
 
 /*
  The lane refusal's text (the reference's `FHGMLaneError`; borrowed);

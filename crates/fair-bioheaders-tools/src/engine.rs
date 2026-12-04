@@ -476,10 +476,10 @@ impl Engine {
     /// be UTF-8 with no byte order mark. An empty YAML stream is
     /// [`Value::Null`] (PyYAML's `None`).
     ///
-    /// A reader limit reached is [`HeaderReportError::Limit`], so a caller
+    /// A reader limit reached is [`HeaderReportError::Limit`](crate::HeaderReportError::Limit), so a caller
     /// reports it as the comparison's own `limit` status, like a genome's.
     /// Anything unreadable, or another container, is
-    /// [`HeaderReportError::Engine`] with [`EngineError::InvalidArgument`]
+    /// [`HeaderReportError::Engine`](crate::HeaderReportError::Engine) with [`EngineError::InvalidArgument`]
     /// and the reader's message.
     pub fn read_document_value(
         &self,
@@ -639,6 +639,20 @@ impl Engine {
         stream.finish()
     }
 
+    /// [`Engine::verify_bytes`] for `Operation::Verify`, also returning the
+    /// sequence scan the report was read from (one read serves both).
+    pub(crate) fn verify_bytes_keeping_scan(
+        &self,
+        container: Container,
+        input: &[u8],
+    ) -> Result<(Report, Option<KeptScan>), EngineError> {
+        let mut stream = self.stream(Operation::Verify, container);
+        for chunk in input.chunks(FEED_CHUNK) {
+            stream.feed(chunk)?;
+        }
+        stream.finish_keeping_scan()
+    }
+
     /// Read from a reader: to its end for Verify; for Validate, only until the
     /// header block has ended ([`Progress::Complete`]), so no body bytes are
     /// read after the header (a live pipe is not waited on).
@@ -752,7 +766,16 @@ pub struct Verifier {
     cancelled: Arc<AtomicBool>,
     state: StreamState,
     since_check: u64,
+    /// Whether `evaluate` keeps the sequence scan it read
+    /// ([`Verifier::finish_keeping_scan`]), and the scan kept.
+    keep_scan: bool,
+    kept: Option<KeptScan>,
 }
+
+/// A sequence scan an evaluation read, with the sequence kind it was read as,
+/// or the decoding, framing or limit failure that stopped it (with the kind
+/// when it was known).
+pub(crate) type KeptScan = (Option<Kind>, Result<Box<Scan>, Diagnostic>);
 
 impl Verifier {
     fn new(engine: Engine, op: Operation, container: Container) -> Verifier {
@@ -766,6 +789,8 @@ impl Verifier {
             cancelled: Arc::new(AtomicBool::new(false)),
             state: StreamState::Open,
             since_check: 0,
+            keep_scan: false,
+            kept: None,
         }
     }
 
@@ -1062,8 +1087,20 @@ impl Verifier {
         }
     }
 
+    /// End of input: the report, and the sequence scan it read (`None` for
+    /// a metadata container). One read serves both.
+    pub(crate) fn finish_keeping_scan(mut self) -> Result<(Report, Option<KeptScan>), EngineError> {
+        self.keep_scan = true;
+        let report = self.finish_report()?;
+        Ok((report, self.kept.take()))
+    }
+
     /// End of input: evaluate and return the report.
     pub fn finish(mut self) -> Result<Report, EngineError> {
+        self.finish_report()
+    }
+
+    fn finish_report(&mut self) -> Result<Report, EngineError> {
         if matches!(self.state, StreamState::Poisoned) {
             return Err(EngineError::State {
                 message: "the stream failed internally and cannot be used".into(),
@@ -1097,6 +1134,15 @@ impl Verifier {
         };
         ev.container = container;
         if let Some(failure) = self.failure.take() {
+            if self.keep_scan {
+                let kind = match &self.body {
+                    Body::Sequence { kind, .. } => Some(*kind),
+                    _ => self.container.kind(),
+                };
+                if kind.is_some() || self.container == Container::Auto {
+                    self.kept = Some((kind, Err(failure.clone())));
+                }
+            }
             ev.add(failure);
             ev.block_after(Layer::Framing);
             return ev.finish();
@@ -1105,6 +1151,9 @@ impl Verifier {
             Body::Sequence { kind, mut scan, .. } => {
                 scan.finish();
                 evaluate_sequence(&inner, &mut ev, kind, &scan);
+                if self.keep_scan {
+                    self.kept = Some((Some(kind), Ok(scan)));
+                }
             }
             Body::Metadata { json, buffer } => evaluate_metadata(&inner, &mut ev, json, &buffer),
             Body::Undecided(buffer) => {
@@ -1143,12 +1192,18 @@ impl Verifier {
                             if let Some(line) = line {
                                 d = d.at_line(line);
                             }
+                            if self.keep_scan {
+                                self.kept = Some((Some(kind), Err(d.clone())));
+                            }
                             ev.add(d);
                             ev.block_after(Layer::Framing);
                             return ev.finish();
                         }
                         scan.finish();
                         evaluate_sequence(&inner, &mut ev, kind, &scan);
+                        if self.keep_scan {
+                            self.kept = Some((Some(kind), Ok(Box::new(scan))));
+                        }
                     }
                     None => evaluate_metadata(
                         &inner,

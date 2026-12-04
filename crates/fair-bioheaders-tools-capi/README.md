@@ -57,11 +57,25 @@ A caller that has to behave as the reference trusts a report only when `fh_fhgm_
 - `ecma-whitespace`: decision 9's `\s`. A header string or key has U+FEFF, U+001C–U+001F or U+0085.
 - `ecma-line-terminator`: decision 9's `.`. A header string or key has U+000D, U+2028 or U+2029, which ECMA-262's `.` excludes and Python's matches.
 - `unicode`: a `modelId` that K3's Unicode data (the crate's, Unicode 18.0) may normalise differently from an older `unicodedata`.
+- `python-number`: a header number Python reads as another value. This is a decimal whose `float` is a different number (`0.99999999999999999999`, `1.0e-400`, `1.0e+400`, `-0.0`), a `.inf` or `.nan`, or an integer over Python's 4,300-digit limit.
 - `unicode-repr`: a message whose Python `repr` judged the printability of a character above U+00FF. That answer follows the interpreter's Unicode version. A caller whose Python has `unicodedata.unidata_version` equal to `fh_py_unicode_version` ("15.1.0") may ignore this mark.
 
 The marks are conservative. Every input is held in memory by the caller for the duration of the call.
 
 A reader limit in the `genomeReference` document is `FH_OK` with `FH_GENOME_REFERENCE_LIMIT`, as a genome's is.
+
+`fh_fhgm_bundle(contract, &p, &n)` gives the engine's copy of an FHGM lane as static JSON text: `{"contract", "entry", "sha256"}`. This is the bundled registry entry verbatim, plus the SHA-256 of the bytes this build carries for every file the entry names. A caller with its own copy compares the parsed values before it trusts the engine's FHGM verdicts. Any difference, such as a changed or extra base row or a changed transport overlay, means the engine may judge otherwise.
+
+**The reference reader's view of a parent.** Each parent row of `fh_engine_verify_parent_links` carries the view of Tools-Python's `cli._parent`, read from the same scan. `fh_parentlinks_parent_reference` gives one of:
+
+- `FH_PARENT_REFERENCE_READ`: fields 0 (the checksum), 1 (the header type) and 6 (the metadata as JSON);
+- `FH_PARENT_REFERENCE_UNREAD`: field 2, the reason;
+- `FH_PARENT_REFERENCE_RAISED`: fields 3 and 4, the Python type and the message;
+- `FH_PARENT_REFERENCE_LIMIT`: fields 4 and 5, the message and the code.
+
+Read the fields with `fh_parentlinks_parent_reference_text`. `fh_parentlinks_parent_reference_exact` says whether a reason or message is the reference's own text.
+
+The view can refuse a parent that the engine digests. This happens for a NaN or infinity, a non-string key, an integer over Python's limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. The reference types a file by its name and the view by the container it was given, so pass the container the name gives.
 
 ## GFF3 header report (ABI 0.4)
 

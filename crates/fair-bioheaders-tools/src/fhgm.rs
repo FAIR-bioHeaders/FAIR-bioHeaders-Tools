@@ -243,9 +243,10 @@ pub struct FhgmReport {
     /// Pinned divergences this run touched that `inexact` does not already
     /// mark, so that a caller which must behave as the reference falls back
     /// (`tests/fhgm_parity.rs`): [`DIVERGENCE_ECMA_WHITESPACE`],
-    /// [`DIVERGENCE_ECMA_LINE_TERMINATOR`], [`DIVERGENCE_UNICODE`] and
-    /// [`DIVERGENCE_UNICODE_REPR`], each at most once, in order of first
-    /// detection. Conservative: a mark means the verdict or a message *may*
+    /// [`DIVERGENCE_ECMA_LINE_TERMINATOR`], [`DIVERGENCE_UNICODE`],
+    /// [`DIVERGENCE_PYTHON_NUMBER`] and [`DIVERGENCE_UNICODE_REPR`], each at
+    /// most once (the first three in order of first detection, the last two
+    /// after them). Conservative: a mark means the verdict or a message *may*
     /// differ.
     /// (The W0 reader items are marked already: `inexact` holds `reason`
     /// for the carrier, and a predecessor raises with `message_exact`
@@ -288,6 +289,21 @@ pub const DIVERGENCE_UNICODE: &str = "unicode";
 /// the same text, so such a caller may ignore this mark (the Python
 /// binding's `FhgmResult.exact` does); any other must fall back.
 pub const DIVERGENCE_UNICODE_REPR: &str = "unicode-repr";
+/// A header read in this run holds a number Python reads otherwise than
+/// this engine's exact value ([`crate::value::Number::differs_in_python`]):
+/// a decimal whose `float` is another value (excess precision, an
+/// underflow, an overflow to `inf`, `-0.0`), a `.inf` or `.nan`, or an
+/// integer over Python's limit on integer string conversion (4,300 digits),
+/// which the reference cannot read or print. The reference's verdict or a
+/// message may differ (a type test of `0.99999999999999999999`, `inf` where
+/// the engine prints `None`).
+pub const DIVERGENCE_PYTHON_NUMBER: &str = "python-number";
+
+thread_local! {
+    /// Set when a header read in this run holds a number marked by
+    /// [`DIVERGENCE_PYTHON_NUMBER`].
+    static PYTHON_NUMBER_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Whether a character is white space to exactly one of ECMA-262 and Python.
 fn ecma_python_whitespace(c: char) -> bool {
@@ -521,6 +537,61 @@ impl Registry {
             FhgmContract::Native => &self.json["modelContracts"]["FHGM"],
             FhgmContract::Draft => &self.json["drafts"]["FHGM"],
         }
+    }
+}
+
+/// This engine's copy of one FHGM lane, as JSON text, for a caller that
+/// carries its own copy (the Tools-Python package) to compare before it
+/// trusts the engine's verdicts: `{"contract": "native" | "draft",
+/// "entry": <the registry entry, verbatim>, "sha256": {<file>: <hex>}}`.
+///
+/// `entry` is `modelContracts.FHGM` (native) or `drafts.FHGM` (draft) of
+/// the bundled registry: the base rows (`ref`, `schemaUrls`, `sha256`,
+/// `file`), the contract file rows, provenance and limits. `sha256` holds,
+/// for every `file` the entry names (the transport overlay, the record
+/// contract and each base), the SHA-256 of the bytes this build carries
+/// under that name (`null` when it carries none), whatever the row
+/// records. Any difference from the caller's copy (a changed or extra
+/// row, a changed overlay) means the engine may judge otherwise. Compare
+/// the parsed values: the entry keeps the registry's key order.
+pub fn fhgm_bundle_json(contract: FhgmContract) -> &'static str {
+    static TEXT: OnceLock<[String; 2]> = OnceLock::new();
+    let texts = TEXT.get_or_init(|| {
+        [FhgmContract::Native, FhgmContract::Draft].map(|contract| {
+            let entry = registry().entry(contract);
+            let mut names: Vec<&str> = Vec::new();
+            if let Some(files) = entry.get("files").and_then(Json::as_object) {
+                names.extend(files.values().filter_map(|r| r.get("file")?.as_str()));
+            }
+            if let Some(bases) = entry.get("bases").and_then(Json::as_array) {
+                names.extend(bases.iter().filter_map(|r| r.get("file")?.as_str()));
+            }
+            let mut sha256 = serde_json::Map::new();
+            for name in names {
+                let bytes = fair_bioheaders_tools_bundles::fhgm_file(name).or_else(|| {
+                    fair_bioheaders_tools_bundles::schema(
+                        name.strip_prefix("schemas/").unwrap_or(name),
+                    )
+                });
+                sha256.insert(
+                    name.to_owned(),
+                    bytes.map_or(Json::Null, |b| Json::String(hex_sha256(b))),
+                );
+            }
+            let label = match contract {
+                FhgmContract::Native => "native",
+                FhgmContract::Draft => "draft",
+            };
+            let mut out = serde_json::Map::new();
+            out.insert("contract".into(), Json::String(label.into()));
+            out.insert("entry".into(), entry.clone());
+            out.insert("sha256".into(), Json::Object(sha256));
+            serde_json::to_string(&Json::Object(out)).expect("JSON values serialise")
+        })
+    });
+    match contract {
+        FhgmContract::Native => &texts[0],
+        FhgmContract::Draft => &texts[1],
     }
 }
 
@@ -1080,6 +1151,14 @@ fn load_header(engine: &Engine, lines: &[Vec<u8>]) -> Result<Value, HeaderFailur
             });
         }
     };
+    if loaded.non_finite.is_some()
+        || loaded
+            .value
+            .as_ref()
+            .is_some_and(Value::has_python_number_difference)
+    {
+        PYTHON_NUMBER_READ.with(|read| read.set(true));
+    }
     match loaded.value {
         Some(value @ Value::Object(_)) => Ok(value),
         _ => Err(HeaderFailure::NotObject),
@@ -1846,8 +1925,22 @@ impl Engine {
     ) -> Result<FhgmReport, FhgmError> {
         guard(|| {
             crate::yaml::take_unicode_printability_use();
+            PYTHON_NUMBER_READ.with(|read| read.set(false));
             let mut result = self.fhgm_check_models_inner(data, predecessors, options);
-            if crate::yaml::take_unicode_printability_use() {
+            let late = [
+                (
+                    PYTHON_NUMBER_READ.with(|read| read.replace(false)),
+                    DIVERGENCE_PYTHON_NUMBER,
+                ),
+                (
+                    crate::yaml::take_unicode_printability_use(),
+                    DIVERGENCE_UNICODE_REPR,
+                ),
+            ];
+            for (touched, mark) in late {
+                if !touched {
+                    continue;
+                }
                 let marks = match &mut result {
                     Ok(report) => Some(&mut report.divergences),
                     Err(FhgmError::Raised {
@@ -1861,8 +1954,8 @@ impl Engine {
                     Err(_) => None,
                 };
                 if let Some(marks) = marks {
-                    if !marks.contains(&DIVERGENCE_UNICODE_REPR) {
-                        marks.push(DIVERGENCE_UNICODE_REPR);
+                    if !marks.contains(&mark) {
+                        marks.push(mark);
                     }
                 }
             }

@@ -129,11 +129,15 @@ plain; gzip/BGZF input is decoded.
 `Engine.fhgm_check_models(data, predecessors=(), *, enabled=False, contract="native")` (ABI 0.5) returns an `FhgmResult`:
 
 - `report` holds Tools-Python `FHGMReport`'s attributes, plus `warnings` and `lines`. Otherwise the status is `"lane"`, `"raised"` or `"limit"`.
-- `inexact` and `divergences` (`"ecma-whitespace"`, `"ecma-line-terminator"`, `"unicode"`, `"unicode-repr"`) mark results that may not be the reference's. A `"raised"` result carries the marks touched before the raise.
+- `inexact` and `divergences` (`"ecma-whitespace"`, `"ecma-line-terminator"`, `"unicode"`, `"python-number"`, `"unicode-repr"`) mark results that may not be the reference's. `"python-number"` is a number Python's `float` reads as another value (`0.99999999999999999999`, `1.0e-400`, `1.0e+400`, `-0.0`), a `.inf` or `.nan`, or an integer over Python's 4,300-digit limit. A `"raised"` result carries the marks touched before the raise.
 - `exact` is true only for a report with no `inexact` field and no `effective_divergences`. `effective_divergences` drops `"unicode-repr"` when this interpreter's `unicodedata.unidata_version` is `PY_UNICODE_VERSION`, the Unicode version of the engine's `repr` table.
 - `enabled` must be a `bool`.
 - The lane gate and the contract are arguments, because the engine reads no environment.
 - All inputs are held in memory.
+
+`fhgm_bundle(contract="native")` (ABI 0.5) returns this engine's copy of an FHGM lane: `{"contract", "entry", "sha256"}`, the bundled registry entry verbatim and the SHA-256 of the bytes this build carries for every file the entry names. A caller with its own copy compares them before it trusts the engine's FHGM verdicts.
+
+Each `ParentRow` of `Engine.verify_parent_links` has a `reference` (ABI 0.5), a `ParentReference`: how the reference reader (Tools-Python `cli._parent`) reads the same bytes, from the same scan. Its `status` is `"read"` (`checksum`, `header_type`, `metadata`), `"unread"` (`reason`), `"raised"` (`type`, `message`) or `"limit"` (`diagnostic`); `exact` says whether an unread reason or a raised message is the reference's text. It can refuse a parent the engine reads: a NaN or infinity, a non-string key, an integer over Python's 4,300-digit limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. Pass each parent with the container its name gives (`container_for_name`), as the reference types files by name.
 
 ## Installation
 

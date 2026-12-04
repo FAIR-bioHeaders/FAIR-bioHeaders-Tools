@@ -25,6 +25,12 @@
   7. SeqCol `OSError` subclasses; D-08 reference limits as a status.
   8. Docs, and real BGZF in the parity tests.
 
+- [x] T008b W6 follow-up from the independent review of Tools-Python #30 (Claude Fable 5.2), still within ABI 0.5:
+  1. A `python-number` mark, with 128 FHGM manifest entries (42 pinned `PythonNumber`).
+  2. Python's integer limit in the FHR reader (D-08, the GFF3 header report), with 26 D-08 entries and the recorded `_parent` reads.
+  3. `ParentRow::reference` in C (`fh_parentlinks_parent_reference*`) and Python (`ParentRow.reference`).
+  4. `fhgm_bundle_json` / `fh_fhgm_bundle` / `fhgm_bundle`.
+
 ## Phase 3: PR 2, Tools-Python (US4)
 
 - [ ] T009 `REQUIRED_ABI` 0.5 and `engine-pin.json` at PR 1's merge.

@@ -7,6 +7,70 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **W6 follow-up: review of Tools-Python #30 (C ABI 0.5, still in transition).**
+  Everything below is additive to ABI 0.5 except one Rust-API detail: `ParentRow`
+  gains a public field. C and Python see only new symbols, constants and fields.
+  - **`python-number` mark (FHGM).** A header number that Python reads differently
+    from the engine's exact value now marks the run `python-number`. This covers:
+    - a decimal whose `float` is another value: `0.99999999999999999999` reads as
+      `1.0`, an integer; `1.0e-400` reads as `0.0`; `1.0e+400` reads as `inf`;
+      `-0.0` and `9007199254740993.0` change too;
+    - a `.inf` or `.nan`, which the engine prints `None` and the reference `inf`;
+    - an integer over Python's 4,300-digit limit, which the reference cannot read
+      (a decimal literal) or print (a long `0x` literal).
+
+    A decimal whose Python `repr` is its exact value, such as `0.1`, is not marked;
+    type tests, integer bounds, equality and printed text all agree there
+    (`Number::differs_in_python`). The mark goes on a report or a raise, as
+    `unicode-repr` does.
+
+    The FHGM manifest gains 128 calls (64 mutations under both selections): every
+    case above in the base schema's integer fields, in a free key and in a
+    predecessor, with unmarked controls. The 42 that differ are pinned
+    (`PythonNumber`). Eight are engine passes the reference rejects: an integer
+    field holding a decimal that overflows binary64. These are listed in
+    `ALLOWED_EXTRA_PASSES`. There are now 196 conservative marks (118 leaving out
+    `unicode-repr`).
+  - **The reference reader's limits (D-08, the GFF3 header report).** The engine
+    now reads an FHR header as Tools-Python's `_input_header_lines` does where
+    Python's integer limit applies:
+    - a decimal integer literal over 4,300 digits is the reference's `ValueError`
+      (`… value has N digits …`), raised while the YAML is built;
+    - a longer value (`0x` plus 3,572 `f`s) is the `ValueError` `json.dumps`
+      raises.
+
+    Where construction order decides the text (two such literals of different
+    lengths, or one beside a non-string key), the reason is marked inexact. A D-08
+    genome holding one is therefore no longer `matched`. It is not a genome, as in
+    the reference; an inexact reason raises inexactly, so a caller falls back.
+
+    The D-08 manifest gains 26 calls over 13 refused or control genomes, and
+    records `reads`, each pooled file as `cli._parent` reads it.
+  - **`ParentRow::reference` (parent links).** Each parent row now carries the
+    reference reader's view of the same bytes, read from the same scan with no
+    second read. The view is one of:
+    - `Read` (checksum, header type, metadata);
+    - `Unread` (reason, and whether it is exact);
+    - `Raised`;
+    - `Limit`.
+
+    The view can refuse a parent that the engine digests: a NaN or infinity, a
+    non-string key, an over-limit integer, a U+0085/U+2028/U+2029 line or invalid
+    UTF-8. Before this, `verify-links` callers saw "not a recorded parent" where
+    the reference says "not checked (<reason>)".
+    - C: `fh_parentlinks_parent_reference` (`FH_PARENT_REFERENCE_READ`,
+      `_UNREAD`, `_RAISED`, `_LIMIT`), `fh_parentlinks_parent_reference_text`
+      (fields 0–6, metadata as JSON) and `fh_parentlinks_parent_reference_exact`.
+    - Python: `ParentRow.reference`, a `ParentReference`.
+    - Parity: `genome_reference_parity.rs` checks that every pooled file's row
+      view equals the recorded `_parent` reading, and `parentlink_abi.rs` checks
+      that C equals Rust.
+  - **`fhgm_bundle_json` / `fh_fhgm_bundle` / `fair_bioheaders_tools.fhgm_bundle`.**
+    These return the engine's copy of an FHGM lane: the registry entry verbatim,
+    and the SHA-256 of the bytes this build carries for every file the entry
+    names. A caller compares this with its own copy (base rows, `schemaUrls`,
+    digests, the transport overlay) before it trusts the engine's FHGM verdicts.
+
 - **W6 exports: C ABI 0.5 and PyO3 for SeqCol, genomeReference D-08 and FHGM
   (Tools#214; specs/015-w6-abi-exports).** The change is additive: every 0.4 symbol, constant and behaviour is unchanged.
   - **C.** There are three new handle families:
