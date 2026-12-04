@@ -1369,8 +1369,12 @@ NUMBERS = {
     "big-exact-int": "9" * 30,
 }
 for name, number in NUMBERS.items():
-    mutation(f"number-total-{name}", with_lines(COMPLETENESS.format(total=number, single=1)))
-    mutation(f"number-single-{name}", with_lines(COMPLETENESS.format(total=5, single=number)))
+    mutation(
+        f"number-total-{name}", with_lines(COMPLETENESS.format(total=number, single=1))
+    )
+    mutation(
+        f"number-single-{name}", with_lines(COMPLETENESS.format(total=5, single=number))
+    )
     mutation(f"number-free-{name}", with_lines(f"#~x-number: {number}\n"))
 for name, number in {
     "decimal-4300": "9" * 4300,
@@ -1385,7 +1389,11 @@ for name, number in {
         with_lines(COMPLETENESS.format(total=number, single=1)),
     )
 # A predecessor with such a number.
-for name, number in [("inf", ".inf"), ("hex-3572", "0x" + "f" * 3572), ("underflow", "1.0e-400")]:
+for name, number in [
+    ("inf", ".inf"),
+    ("hex-3572", "0x" + "f" * 3572),
+    ("underflow", "1.0e-400"),
+]:
     prior = with_lines(f"#~x-number: {number}\n")
     mutation(
         f"number-prior-{name}",
