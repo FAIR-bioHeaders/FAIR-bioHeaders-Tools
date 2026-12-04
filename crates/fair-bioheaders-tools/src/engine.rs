@@ -27,8 +27,75 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// whole multi-gigabyte input as one line buffer.
 const FEED_CHUNK: usize = 64 << 10;
 
+/// The read size for an input given by path ([`InputSource::Path`]): the
+/// file is never held whole, only this much of it at a time.
+const READ_CHUNK: usize = 1 << 20;
+
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 5);
+pub const ABI_VERSION: (u32, u32) = (0, 6);
+
+/// Where an input's bytes come from: a caller's buffer, or a file the engine
+/// opens and reads to its end in chunks, never holding it whole (ABI 0.6).
+/// Either way the bytes go through the same push stream, so a result read
+/// from a path is the result of the same bytes as a buffer.
+#[derive(Clone, Copy, Debug)]
+pub enum InputSource<'a> {
+    /// In-memory bytes, possibly gzip/BGZF compressed.
+    Bytes(&'a [u8]),
+    /// A file, opened once per call and read to its end (whatever it is: a
+    /// FIFO is consumed). Opening or reading it fails the call with
+    /// [`EngineError::Io`] naming the path.
+    Path(&'a Path),
+}
+
+impl<'a> From<&'a [u8]> for InputSource<'a> {
+    fn from(bytes: &'a [u8]) -> InputSource<'a> {
+        InputSource::Bytes(bytes)
+    }
+}
+
+impl<'a> From<&'a Path> for InputSource<'a> {
+    fn from(path: &'a Path) -> InputSource<'a> {
+        InputSource::Path(path)
+    }
+}
+
+fn path_error(path: &Path, error: &std::io::Error) -> EngineError {
+    EngineError::Io {
+        message: format!("{}: {error}", path.display()),
+    }
+}
+
+/// Call `each` with `source`'s bytes in pieces of at most [`FEED_CHUNK`],
+/// in order: a buffer's slices, or a file read [`READ_CHUNK`] at a time.
+pub(crate) fn for_each_chunk(
+    source: InputSource<'_>,
+    mut each: impl FnMut(&[u8]) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    match source {
+        InputSource::Bytes(bytes) => {
+            for chunk in bytes.chunks(FEED_CHUNK) {
+                each(chunk)?;
+            }
+        }
+        InputSource::Path(path) => {
+            let mut file = std::fs::File::open(path).map_err(|e| path_error(path, &e))?;
+            let mut buffer = vec![0u8; READ_CHUNK];
+            loop {
+                let n = match file.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(path_error(path, &e)),
+                };
+                for chunk in buffer[..n].chunks(FEED_CHUNK) {
+                    each(chunk)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Which checks to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -563,15 +630,22 @@ impl Engine {
         container: Container,
         input: &[u8],
     ) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
+        self.scan_sequence_source(container, InputSource::Bytes(input))
+    }
+
+    /// [`Engine::scan_sequence`] of a buffer or a file.
+    pub(crate) fn scan_sequence_source(
+        &self,
+        container: Container,
+        input: InputSource<'_>,
+    ) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
         if container.kind().is_none() {
             return Err(EngineError::InvalidArgument {
                 message: format!("{} is not a sequence container", container.as_str()),
             });
         }
         let mut stream = self.stream(Operation::Verify, container);
-        for chunk in input.chunks(FEED_CHUNK) {
-            stream.feed_all(chunk)?;
-        }
+        for_each_chunk(input, |chunk| stream.feed_all(chunk))?;
         stream.finish_scan()
     }
 
@@ -639,18 +713,28 @@ impl Engine {
         stream.finish()
     }
 
-    /// [`Engine::verify_bytes`] for `Operation::Verify`, also returning the
-    /// sequence scan the report was read from (one read serves both).
-    pub(crate) fn verify_bytes_keeping_scan(
+    /// [`Engine::verify_bytes`] for `Operation::Verify` of a buffer or a file,
+    /// also returning the sequence scan the report was read from (one read
+    /// serves both).
+    pub(crate) fn verify_source_keeping_scan(
         &self,
         container: Container,
-        input: &[u8],
+        input: InputSource<'_>,
     ) -> Result<(Report, Option<KeptScan>), EngineError> {
         let mut stream = self.stream(Operation::Verify, container);
-        for chunk in input.chunks(FEED_CHUNK) {
-            stream.feed(chunk)?;
-        }
+        for_each_chunk(input, |chunk| stream.feed(chunk).map(|_| ()))?;
         stream.finish_keeping_scan()
+    }
+
+    /// An `Operation::Verify` read of a buffer or a file, to its end.
+    pub(crate) fn verify_source(
+        &self,
+        container: Container,
+        input: InputSource<'_>,
+    ) -> Result<Report, EngineError> {
+        let mut stream = self.stream(Operation::Verify, container);
+        for_each_chunk(input, |chunk| stream.feed(chunk).map(|_| ()))?;
+        stream.finish()
     }
 
     /// Read from a reader: to its end for Verify; for Validate, only until the

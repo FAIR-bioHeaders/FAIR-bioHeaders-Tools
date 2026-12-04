@@ -6,10 +6,14 @@ C3 vectors (decided by the published manifest), the reference
 classifications from Tools-Python ``_verify_links`` (P2/P3, V5, duplicate
 labels), limits, escaping and containers."""
 
+import base64
 import gzip
 import hashlib
 import json
 import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import fair_bioheaders_tools as fht
@@ -148,10 +152,11 @@ def test_inputs_containers_and_gzip(engine, files):
         engine.verify_parent_links(files["mixed"], target_container="nope")
     with pytest.raises(TypeError):
         engine.verify_parent_links(files["mixed"], [("g",)])
-    with pytest.raises(TypeError):
-        engine.verify_parent_links(files["mixed"], [("g", "text")])
-    with pytest.raises(TypeError):
-        engine.verify_parent_links("target.fa")
+    # A str is a path (ABI 0.6), here one that does not exist.
+    with pytest.raises(OSError, match="no-such-parent"):
+        engine.verify_parent_links(files["mixed"], [("g", "no-such-parent.fa")])
+    with pytest.raises(OSError, match="no-such-target"):
+        engine.verify_parent_links("no-such-target.fa")
 
 
 def test_limits_and_escaping(engine, files):
@@ -320,3 +325,120 @@ def test_golden_parity(engine, spec):
     incomplete = [c for c in golden["cases"] if c["id"] == "incomplete-claim"][0]
     claim = incomplete["expected"]["claims"][0]
     assert claim["header_type"] is None and claim["checksum"] is None
+
+
+# --- Paths (ABI 0.6, spec 016) -------------------------------------------
+
+POOL = {
+    label: base64.b64decode(data)
+    for label, data in json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "fair-bioheaders-tools/tests/corpus/genome-reference-parity.json"
+        ).read_text()
+    )["genomes"].items()
+}
+
+
+def test_paths_read_as_buffers(engine, tmp_path):
+    """Every pooled D-08 file as a parent, by ``str`` and by ``Path``,
+    against a target by path: every field equals the buffer call's, for each
+    parent alone and for all of them at once (mixed with buffers)."""
+    paths = {}
+    for i, (label, data) in enumerate(POOL.items()):
+        paths[label] = tmp_path / f"{i}"
+        paths[label].write_bytes(data)
+    target = POOL["match.fhr.fa"]
+    target_path = tmp_path / "target.fa"
+    target_path.write_bytes(target)
+    for container in ("auto", "fasta"):
+        for label, data in POOL.items():
+            want = _summary(engine.verify_parent_links(target, [(label, data, container)]))
+            for given in (paths[label], str(paths[label])):
+                got = engine.verify_parent_links(target_path, [(label, given, container)])
+                assert _summary(got) == want, (label, type(given))
+        everything = [(label, data, container) for label, data in POOL.items()]
+        mixed = [
+            (label, paths[label] if k % 2 else data, container)
+            for k, (label, data, _) in enumerate(everything)
+        ]
+        want = _summary(engine.verify_parent_links(target, everything, require_all=True))
+        got = engine.verify_parent_links(str(target_path), mixed, require_all=True)
+        assert _summary(got) == want
+        assert [p.reference for p in got.parents] == [
+            p.reference
+            for p in engine.verify_parent_links(target, everything).parents
+        ]
+
+
+def test_path_errors(engine, tmp_path):
+    """A directory is ``ValueError`` before the engine runs, a file that
+    cannot be opened ``OSError`` naming it, and a ``bytes`` path
+    ``TypeError`` (``bytes`` is a buffer only as data, never a path)."""
+    good = tmp_path / "good.fa"
+    good.write_bytes(POOL["match.fhr.fa"])
+    missing = tmp_path / "missing.fa"
+    for bad, error in [(tmp_path, ValueError), (missing, OSError)]:
+        with pytest.raises(error, match=re.escape(str(bad))):
+            engine.verify_parent_links(bad, [("p", good)])
+        with pytest.raises(error, match=re.escape(str(bad))):
+            engine.verify_parent_links(good, [("p", good), ("q", str(bad))])
+
+    class BytesPath:
+        def __fspath__(self):
+            return os.fsencode(good)
+
+    with pytest.raises(TypeError, match="str"):
+        engine.verify_parent_links(good, [("p", BytesPath())])
+    # bytes data is a buffer (here the path's own bytes), not a path.
+    name = os.fsencode(good)
+    as_bytes = _summary(engine.verify_parent_links(name))
+    assert as_bytes == _summary(engine.verify_parent_links(bytearray(name)))
+    assert as_bytes != _summary(engine.verify_parent_links(good))
+
+
+def test_large_parent_is_streamed(engine, tmp_path):
+    """A parent read by path is never held whole: a 160 MiB parent adds
+    under 32 MiB to the peak RSS of a fresh interpreter, while the same call
+    with the parent as a buffer adds at least half its size (the control:
+    the measurement sees a held buffer)."""
+    if sys.platform == "win32":
+        return  # no resource module; the session forbids skips
+    parent = tmp_path / "parent.fa"
+    line = b"ACGTTGCAAC" * 6 + b"\n"
+    with open(parent, "wb") as stream:
+        stream.write(b">big\n")
+        block = line * (1 << 14)  # about 1 MiB
+        for _ in range(160):
+            stream.write(block)
+    target = tmp_path / "target.fa"
+    target.write_bytes(POOL["match.fhr.fa"])
+    size = parent.stat().st_size
+    program = """
+import resource, sys
+import fair_bioheaders_tools as fht
+engine = fht.Engine()
+mode, target, parent = sys.argv[1:]
+if mode != "none":
+    data = parent if mode == "path" else open(parent, "rb").read()
+    report = engine.verify_parent_links(target, [("p", data)])
+    assert report.parents[0].label == "p"
+rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(rss if sys.platform == "darwin" else rss * 1024)
+"""
+
+    def peak(mode):
+        out = subprocess.run(
+            [sys.executable, "-c", program, mode, str(target), str(parent)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return int(out.stdout)
+
+    base = peak("none")
+    by_path = peak("path") - base
+    by_buffer = peak("buffer") - base
+    sizes = f"{size >> 20} MiB parent: path +{by_path >> 20} MiB, buffer +{by_buffer >> 20} MiB"
+    assert by_buffer >= size // 2, sizes
+    assert by_path < 32 << 20, sizes

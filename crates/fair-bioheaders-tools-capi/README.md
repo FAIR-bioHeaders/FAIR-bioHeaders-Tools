@@ -2,10 +2,11 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.5: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.5 adds SeqCol digests,
-the `genomeReference` D-08 comparison and the FHGM model checks (below);
-every 0.4 symbol is unchanged. 0.4 added the GFF3 header report; every 0.3
+ABI version 0.6: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.6 adds file inputs to
+the parent links and the D-08 comparison (below); every 0.5 symbol is
+unchanged. 0.5 added SeqCol digests, the `genomeReference` D-08 comparison
+and the FHGM model checks; every 0.4 symbol is unchanged. 0.4 added the GFF3 header report; every 0.3
 symbol is unchanged. 0.3 added the writers
 (combine, convert, vitalStats); every 0.2 symbol is unchanged. 0.2 added the strip
 export (`fh_engine_strip_bytes`, `fh_engine_strip_file`, `fh_strip_*`) and the
@@ -13,6 +14,26 @@ parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## Parents and genomes read from files (ABI 0.6)
+
+`fh_parent_set_add_file(set, label, label_n, c, path, path_n, &index)` adds a
+parent that is a file. The path is OS bytes on Unix and UTF-8 elsewhere; an
+empty path, one containing NUL or (off Unix) one that is not UTF-8 is
+`FH_E_INVALID_ARGUMENT`. The file is not opened when it is added. Each call
+that reads the set (`fh_engine_verify_parent_links`,
+`fh_engine_verify_parent_links_file`, `fh_engine_genome_reference_result`)
+opens it and reads it to its end in 1 MiB chunks, never holding it whole. A
+set may mix buffer and file slots.
+
+`fh_engine_verify_parent_links_file(e, target_c, path, path_n, set, flags,
+&out, &err)` reads the target from a file in the same way.
+
+The result is the one the same bytes give as buffers, field for field.
+A file that cannot be opened or read (a missing file, a directory, a read
+error) fails the call with `FH_E_IO`, and the error message names the path.
+There is no partial result. Memory for a file slot or target does not grow
+with the file.
 
 ## W6: SeqCol, genomeReference and FHGM (ABI 0.5)
 

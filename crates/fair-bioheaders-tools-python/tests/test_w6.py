@@ -286,8 +286,9 @@ def test_genome_reference_manifest_parity(engine, tmp_path, monkeypatch):
             not label.startswith(("/", "{")) and ".." not in label.split("/")
             for label, _ in genomes
         )
-        if i % 5 == 0 and relative:
-            # The same genomes as files at their labels, read by path.
+        if relative:
+            # The same genomes as files at their labels, read by path: the
+            # engine reads them in chunks (ABI 0.6).
             for label, data in genomes:
                 Path(label).parent.mkdir(parents=True, exist_ok=True)
                 Path(label).write_bytes(data)
@@ -326,6 +327,25 @@ def test_genome_reference_labels_and_arguments(engine, tmp_path):
     path.write_bytes(GENOME)
     by_path = engine.genome_reference_result(reference, [path])
     assert by_path.detail == plain.detail.replace("g.fa", str(path))
+    # A path with an undecodable name is read whole first (its label is a
+    # placeholder, checked against the bytes), with the same result.
+    if UNDECODABLE_FILE_NAMES:
+        odd_path = os.path.join(os.fsencode(tmp_path), b"g\xff.fa")
+        with open(odd_path, "wb") as stream:
+            stream.write(GENOME)
+        for given in (odd_path, os.fsdecode(odd_path)):
+            got = engine.genome_reference_result(reference, [given])
+            assert got.detail == plain.detail.replace("g.fa", os.fsdecode(odd_path))
+            assert (got.status, got.match, got.matched) == (
+                plain.status,
+                plain.match,
+                plain.matched,
+            )
+    # A directory with a readable name raises as open() does.
+    directory = tmp_path / "dir.fa"
+    directory.mkdir()
+    with pytest.raises(OSError):
+        engine.genome_reference_result(reference, [directory])
     # A name the reference does not read is never opened.
     unread = engine.genome_reference_result(reference, [tmp_path / "missing.txt"])
     assert unread.match == "not checked"
@@ -625,5 +645,5 @@ def test_parent_reference_views(engine):
     assert checked >= 30 and refused >= 12
 
 
-def test_abi_is_0_5():
-    assert fht.ABI_VERSION == "0.5"
+def test_abi_is_0_6():
+    assert fht.ABI_VERSION == "0.6"

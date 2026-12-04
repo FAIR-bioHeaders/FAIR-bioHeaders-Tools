@@ -11,15 +11,15 @@ use fair_bioheaders_tools::fhgm::RuleEvidence;
 use fair_bioheaders_tools::{
     ClaimVerdict, CombineError, Container, Diagnostic, Engine, EngineBuilder, EngineError,
     FhgmContract, FhgmError, FhgmOptions, FhgmReport, GenomeInput, GenomeMatch,
-    GenomeReferenceResult, HeaderReport, HeaderReportError, Layer, LimitKind, NotCheckedReason,
-    NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport,
-    ReferenceParent, Report, SeqCol, SeqColError, StripError, StripSummary, Value, Verifier,
-    VitalStats, VitalStatsError,
+    GenomeReferenceResult, GenomeSource, HeaderReport, HeaderReportError, InputSource, Layer,
+    LimitKind, NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentLinkOptions,
+    ParentLinkReport, ParentSource, ReferenceParent, Report, SeqCol, SeqColError, StripError,
+    StripSummary, Value, Verifier, VitalStats, VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -405,6 +405,34 @@ impl<'py> Buffer<'py> {
         match self {
             Buffer::Borrowed(b) => b.as_bytes(),
             Buffer::Owned(v) => v,
+        }
+    }
+}
+
+/// A parent-link input: `bytes` borrowed, another buffer copied, or a `str`
+/// path the engine reads in chunks.
+enum Input<'py> {
+    Borrowed(Bound<'py, PyBytes>),
+    Owned(Vec<u8>),
+    Path(std::path::PathBuf),
+}
+
+impl<'py> Input<'py> {
+    fn of(data: &Bound<'py, PyAny>) -> PyResult<Input<'py>> {
+        if let Ok(b) = data.cast::<PyBytes>() {
+            return Ok(Input::Borrowed(b.clone()));
+        }
+        if data.cast::<PyString>().is_ok() {
+            return Ok(Input::Path(data.extract()?));
+        }
+        Ok(Input::Owned(data.extract::<Vec<u8>>()?))
+    }
+
+    fn source(&self) -> InputSource<'_> {
+        match self {
+            Input::Borrowed(b) => InputSource::Bytes(b.as_bytes()),
+            Input::Owned(v) => InputSource::Bytes(v),
+            Input::Path(p) => InputSource::Path(p),
         }
     }
 }
@@ -1200,7 +1228,8 @@ impl NativeEngine {
     /// Verify `derivedFrom` parent links (C3). `parents` holds
     /// `(label, data, container)` tuples. `bytes` data is borrowed without a
     /// copy (the Python shim turns every other buffer into `bytes` with one
-    /// copy first). Engine work runs detached.
+    /// copy first); a `str` target or parent data is a path (ABI 0.6), which
+    /// the engine reads in chunks, never whole. Engine work runs detached.
     #[pyo3(signature = (target, parents, require_all = false, target_container = "auto"))]
     fn verify_parent_links<'py>(
         &self,
@@ -1214,49 +1243,29 @@ impl NativeEngine {
             require_all,
             target_container: container(target_container)?,
         };
-        // Owned copies for non-`bytes` buffers, kept alive across the call.
-        let mut owned: Vec<Option<Vec<u8>>> = Vec::with_capacity(parents.len() + 1);
-        let mut kept: Vec<Option<Bound<'py, PyBytes>>> = Vec::with_capacity(parents.len() + 1);
+        let inputs: Vec<Input<'py>> = std::iter::once(target)
+            .chain(parents.iter().map(|(_, d, _)| d))
+            .map(Input::of)
+            .collect::<PyResult<_>>()?;
         let mut containers = Vec::with_capacity(parents.len());
-        for item in std::iter::once(target).chain(parents.iter().map(|(_, d, _)| d)) {
-            match item.cast::<PyBytes>() {
-                Ok(b) => {
-                    kept.push(Some(b.clone()));
-                    owned.push(None);
-                }
-                Err(_) => {
-                    kept.push(None);
-                    owned.push(Some(item.extract::<Vec<u8>>()?));
-                }
-            }
-        }
         for (_, _, c) in &parents {
             containers.push(container(c)?);
         }
-        let slices: Vec<&[u8]> = kept
-            .iter()
-            .zip(&owned)
-            .map(|(k, o)| match (k, o) {
-                (Some(b), _) => b.as_bytes(),
-                (None, Some(v)) => v.as_slice(),
-                (None, None) => &[],
-            })
-            .collect();
-        let inputs: Vec<ParentInput<'_>> = parents
+        let sources: Vec<ParentSource<'_>> = parents
             .iter()
             .zip(&containers)
-            .zip(&slices[1..])
-            .map(|(((label, _, _), c), bytes)| ParentInput {
+            .zip(&inputs[1..])
+            .map(|(((label, _, _), c), input)| ParentSource {
                 label,
                 container: *c,
-                bytes,
+                source: input.source(),
             })
             .collect();
-        let target_bytes = slices[0];
+        let target_source = inputs[0].source();
         let report = py
             .detach(|| {
                 self.engine
-                    .verify_parent_links(target_bytes, &inputs, &opts)
+                    .verify_parent_links_sources(target_source, &sources, &opts)
             })
             .map_err(to_py_err)?;
         parentlinks_to_py(py, &report, self.exact_decimals)
@@ -1664,7 +1673,8 @@ impl NativeEngine {
 
     /// The `genomeReference` D-08 comparison (`Engine::genome_reference_result`).
     /// `reference` is a JSON document (text or bytes) whose root is the
-    /// value; each genome is `(label, container, buffer)`, `container` one of
+    /// value; each genome is `(label, container, data)`, `data` a buffer or a `str`
+    /// path (ABI 0.6) the engine reads in chunks; `container` one of
     /// 'auto' (from the label, as the reference reads a path), 'fasta',
     /// 'fhp-fasta', 'gfa', 'gff3', or None ("unsupported file type").
     fn genome_reference_result<'py>(
@@ -1688,7 +1698,7 @@ impl NativeEngine {
         };
         let buffers = genomes
             .iter()
-            .map(|(_, _, b)| Buffer::of(b))
+            .map(|(_, _, b)| Input::of(b))
             .collect::<PyResult<Vec<_>>>()?;
         let containers = genomes
             .iter()
@@ -1700,17 +1710,17 @@ impl NativeEngine {
                 Some(name) => sequence_container(name).map(Some),
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let inputs: Vec<GenomeInput<'_>> = genomes
+        let inputs: Vec<GenomeSource<'_>> = genomes
             .iter()
             .zip(&buffers)
             .zip(containers)
-            .map(|(((label, _, _), buffer), container)| GenomeInput {
+            .map(|(((label, _, _), input), container)| GenomeSource {
                 label: label.as_str(),
                 container,
-                bytes: buffer.slice(),
+                source: input.source(),
             })
             .collect();
-        let result = py.detach(|| self.engine.genome_reference_result(&value, &inputs));
+        let result = py.detach(|| self.engine.genome_reference_result_sources(&value, &inputs));
         genome_reference_to_py(py, result)
     }
 

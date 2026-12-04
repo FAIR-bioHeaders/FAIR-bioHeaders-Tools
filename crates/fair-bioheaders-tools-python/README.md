@@ -70,11 +70,19 @@ them back to your own paths; labels are display text only:
 ```python
 paths = ["genome.fhr.fasta.gz", "other.fhr.fasta"]
 links = engine.verify_parent_links(
-    target_bytes, [(p, open(p, "rb").read()) for p in paths], require_all=True
+    "record.fht.fasta", [(p, p) for p in paths], require_all=True
 )
 for claim in links.claims:
     print(claim.verdict, [paths[i] for i in claim.parents])
 ```
+
+The target and each parent's data are a buffer or, from ABI 0.6, a path
+(`str` or `os.PathLike`). The engine reads a path during the call in 1 MiB
+chunks, never holding it whole, and the report is the one the same bytes give
+as a buffer. A directory raises `ValueError`. A file that cannot be opened or
+read raises `OSError` naming it, and there is no report. `bytes` is always
+data, never a path. `Engine.genome_reference_result` reads its genome paths
+the same way.
 
 `status` is `pass`, `fail` or `not-run`; `not-run` never means verified, and
 a match confirms file identity only. Each parent row carries the parent's own
@@ -174,7 +182,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats; `0.4` the GFF3 header report; `0.5` SeqCol, D-08 and FHGM; `0.6` parents and genomes read by path); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations

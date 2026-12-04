@@ -59,7 +59,7 @@ pub use combine::{CombineError, CombineSummary, Combined};
 pub use convert::Converted;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
-    LimitKind, Operation, Progress, Verifier,
+    InputSource, LimitKind, Operation, Progress, Verifier,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use fhgm::{
@@ -67,8 +67,8 @@ pub use fhgm::{
     Verdict as FhgmVerdict, fhgm_bundle_json,
 };
 pub use header_report::{
-    Check, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
-    ReferenceParent,
+    Check, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,
+    HeaderReportError, ReferenceParent,
 };
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{
@@ -78,7 +78,8 @@ pub use microdata::{
 };
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,
-    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, ParentRow, escape_label,
+    ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus, ParentRow, ParentSource,
+    escape_label,
 };
 pub use report::{
     ChecksumResult, Diagnostic, Layer, LayerResult, LayerStatus, Location, NotRunReason, Outcome,

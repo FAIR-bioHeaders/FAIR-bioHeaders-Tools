@@ -110,6 +110,20 @@ int main(void) {
     if (fh_fhgm_bundle(FH_FHGM_DRAFT + 1, &p, &n) != FH_E_INVALID_ARGUMENT) return 56;
     fh_fhgm_free(fhgm);
     fh_fhgm_free(NULL);
+    /* ABI 0.6: file slots and file targets; a file that cannot be read is FH_E_IO. */
+    const char *nowhere = "fhcore-smoke-no-such-file.fa";
+    if (fh_parent_set_new(&set) != FH_OK) return 61;
+    if (fh_parent_set_add_file(set, (const uint8_t *)"p.fa", 4, FH_C_AUTO, (const uint8_t *)nowhere, strlen(nowhere), &index) != FH_OK || index != 0) return 62;
+    if (fh_parent_set_add_file(set, (const uint8_t *)"p.fa", 4, FH_C_AUTO, (const uint8_t *)"", 0, NULL) != FH_E_INVALID_ARGUMENT) return 63;
+    links = NULL;
+    err = NULL;
+    if (fh_engine_verify_parent_links(engine, FH_C_FASTA, (const uint8_t *)fasta, strlen(fasta), set, 0, &links, &err) != FH_E_IO || links != NULL) return 64;
+    if (fh_error_code(err) != FH_E_IO) return 65;
+    fh_error_free(err);
+    err = NULL;
+    if (fh_engine_verify_parent_links_file(engine, FH_C_FASTA, (const uint8_t *)nowhere, strlen(nowhere), NULL, 0, &links, &err) != FH_E_IO || links != NULL) return 66;
+    fh_error_free(err);
+    fh_parent_set_free(set);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

@@ -25,11 +25,11 @@ use fair_bioheaders_tools::header_report::container_for_name;
 use fair_bioheaders_tools::{
     ClaimVerdict, CombineError, Combined, Container, Diagnostic, Engine, EngineBuilder,
     EngineError, FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
-    FhgmVerdict, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReport, HeaderReportError,
-    Layer, LayerStatus, LimitKind, NotCheckedReason, Number, NumberKind, Operation, Outcome,
-    ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport, ParentLinkStatus,
-    ReferenceParent, Report, SeqCol, SeqColError, Severity, StripError, StripSummary, Value,
-    Verifier, VitalStats, VitalStatsError,
+    FhgmVerdict, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,
+    HeaderReportError, InputSource, Layer, LayerStatus, LimitKind, NotCheckedReason, Number,
+    NumberKind, Operation, Outcome, ParentDisposition, ParentLinkOptions, ParentLinkReport,
+    ParentLinkStatus, ParentSource, ReferenceParent, Report, SeqCol, SeqColError, Severity,
+    StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -1805,6 +1805,20 @@ struct ParentSlot {
     container: Container,
     data: *const u8,
     len: usize,
+    /// A file slot (ABI 0.6): read from this path, in chunks, by each call
+    /// that reads the set; `data` and `len` are then unused.
+    path: Option<std::path::PathBuf>,
+}
+
+impl ParentSlot {
+    /// Where the slot's bytes come from.
+    fn source(&self) -> InputSource<'_> {
+        match &self.path {
+            Some(path) => InputSource::Path(path),
+            // Checked non-NULL for nonzero lengths when added.
+            None => InputSource::Bytes(unsafe { bytes_in(self.data, self.len) }.unwrap_or(&[])),
+        }
+    }
 }
 
 /// Parents (or genomes) under construction for an
@@ -1960,6 +1974,58 @@ pub unsafe extern "C" fn fh_parent_set_add(
             container,
             data,
             len: n,
+            path: None,
+        });
+        FH_OK
+    })
+}
+
+/// Add a parent read from a file (ABI 0.6). `label` is as for
+/// `fh_parent_set_add` (display text: it need not be the path). `path` is
+/// copied: OS bytes on Unix, UTF-8 elsewhere; empty, containing NUL or (off
+/// Unix) not UTF-8 is FH_E_INVALID_ARGUMENT. The file is not opened here:
+/// each `fh_engine_verify_parent_links`, `fh_engine_verify_parent_links_file`
+/// or `fh_engine_genome_reference_result` call reading the set opens it and
+/// reads it to its end in chunks, never holding it whole, and the result is
+/// the one its bytes give through `fh_parent_set_add`. A file that cannot be
+/// opened or read fails that call with FH_E_IO.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_parent_set_add_file(
+    s: *mut fh_parent_set,
+    label: *const u8,
+    label_n: usize,
+    c: i32,
+    path: *const u8,
+    path_n: usize,
+    index_out: *mut usize,
+) -> fh_rc {
+    plain(|| {
+        let set = match unsafe { handle_mut(s, TAG_PARENT_SET, |x| x.tag) } {
+            Ok(x) => x,
+            Err(rc) => return rc,
+        };
+        let Some(label) = (unsafe { bytes_in(label, label_n) }) else {
+            return FH_E_NULL_ARG;
+        };
+        let Ok(label) = std::str::from_utf8(label) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        let Some(container) = container(c) else {
+            return FH_E_INVALID_ARGUMENT;
+        };
+        let path = match unsafe { path_arg(path, path_n, "path") } {
+            Ok(path) => path,
+            Err((rc, _)) => return rc,
+        };
+        if !index_out.is_null() {
+            unsafe { *index_out = set.parents.len() };
+        }
+        set.parents.push(ParentSlot {
+            label: label.to_owned(),
+            container,
+            data: ptr::null(),
+            len: 0,
+            path: Some(path),
         });
         FH_OK
     })
@@ -2160,7 +2226,9 @@ fn project_parentlinks(report: ParentLinkReport) -> fh_parentlinks {
 /// FH_PL_REQUIRE_ALL. More parents than FH_LIMIT_PARENT_LINK_PARENTS or a
 /// label over FH_LIMIT_PARENT_LINK_LABEL_BYTES is FH_E_INVALID_ARGUMENT and
 /// no result. The result owns everything it exposes: the set and every
-/// input buffer may be released as soon as this returns.
+/// input buffer may be released as soon as this returns. File slots
+/// (`fh_parent_set_add_file`, ABI 0.6) are read during the call; one that
+/// cannot be opened or read is FH_E_IO and no result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_verify_parent_links(
     e: *const fh_engine,
@@ -2174,48 +2242,87 @@ pub unsafe extern "C" fn fh_engine_verify_parent_links(
 ) -> fh_rc {
     unsafe {
         guarded(err, || {
-            if out.is_null() {
-                return Err((FH_E_NULL_ARG, "out is NULL".into()));
-            }
-            *out = ptr::null_mut();
-            let engine = handle(e, TAG_ENGINE, |x| x.tag)
-                .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
-            let target_container = container(target_c)
-                .ok_or((FH_E_INVALID_ARGUMENT, "unknown target container".to_owned()))?;
             let target = bytes_in(target, target_n).ok_or((
                 FH_E_NULL_ARG,
                 "target is NULL with nonzero length".to_owned(),
             ))?;
-            if flags & !FH_PL_REQUIRE_ALL != 0 {
-                return Err((FH_E_INVALID_ARGUMENT, format!("unknown flags {flags:#x}")));
-            }
-            let slots: &[ParentSlot] = if parents.is_null() {
-                &[]
-            } else {
-                &handle(parents, TAG_PARENT_SET, |x| x.tag)
-                    .map_err(|rc| (rc, "invalid parent set handle".to_owned()))?
-                    .parents
-            };
-            let inputs: Vec<ParentInput<'_>> = slots
-                .iter()
-                .map(|slot| ParentInput {
-                    label: &slot.label,
-                    container: slot.container,
-                    // Checked non-NULL for nonzero lengths when added.
-                    bytes: bytes_in(slot.data, slot.len).unwrap_or(&[]),
-                })
-                .collect();
-            let opts = ParentLinkOptions {
-                require_all: flags & FH_PL_REQUIRE_ALL != 0,
-                target_container,
-            };
-            let report = engine
-                .engine
-                .verify_parent_links(target, &inputs, &opts)
-                .map_err(|e| (engine_error_code(&e), e.to_string()))?;
-            *out = Box::into_raw(Box::new(project_parentlinks(report)));
-            Ok(())
+            parent_links(e, target_c, InputSource::Bytes(target), parents, flags, out)
         })
+    }
+}
+
+/// `fh_engine_verify_parent_links` with the target read from a file (ABI
+/// 0.6): `path` is OS bytes on Unix, UTF-8 elsewhere (empty, containing NUL
+/// or not UTF-8 off Unix is FH_E_INVALID_ARGUMENT). The target is read to its
+/// end in chunks, never held whole, and the result is the one its bytes give
+/// as a buffer. A target or file slot that cannot be opened or read is
+/// FH_E_IO and no result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_verify_parent_links_file(
+    e: *const fh_engine,
+    target_c: i32,
+    path: *const u8,
+    path_n: usize,
+    parents: *const fh_parent_set,
+    flags: u32,
+    out: *mut *mut fh_parentlinks,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            let path = path_arg(path, path_n, "path")?;
+            parent_links(e, target_c, InputSource::Path(&path), parents, flags, out)
+        })
+    }
+}
+
+/// The body of `fh_engine_verify_parent_links` and
+/// `fh_engine_verify_parent_links_file`.
+unsafe fn parent_links(
+    e: *const fh_engine,
+    target_c: i32,
+    target: InputSource<'_>,
+    parents: *const fh_parent_set,
+    flags: u32,
+    out: *mut *mut fh_parentlinks,
+) -> Result<(), (fh_rc, String)> {
+    unsafe {
+        if out.is_null() {
+            return Err((FH_E_NULL_ARG, "out is NULL".into()));
+        }
+        *out = ptr::null_mut();
+        let engine = handle(e, TAG_ENGINE, |x| x.tag)
+            .map_err(|rc| (rc, "invalid engine handle".to_owned()))?;
+        let target_container = container(target_c)
+            .ok_or((FH_E_INVALID_ARGUMENT, "unknown target container".to_owned()))?;
+        if flags & !FH_PL_REQUIRE_ALL != 0 {
+            return Err((FH_E_INVALID_ARGUMENT, format!("unknown flags {flags:#x}")));
+        }
+        let slots: &[ParentSlot] = if parents.is_null() {
+            &[]
+        } else {
+            &handle(parents, TAG_PARENT_SET, |x| x.tag)
+                .map_err(|rc| (rc, "invalid parent set handle".to_owned()))?
+                .parents
+        };
+        let inputs: Vec<ParentSource<'_>> = slots
+            .iter()
+            .map(|slot| ParentSource {
+                label: &slot.label,
+                container: slot.container,
+                source: slot.source(),
+            })
+            .collect();
+        let opts = ParentLinkOptions {
+            require_all: flags & FH_PL_REQUIRE_ALL != 0,
+            target_container,
+        };
+        let report = engine
+            .engine
+            .verify_parent_links_sources(target, &inputs, &opts)
+            .map_err(|e| (engine_error_code(&e), e.to_string()))?;
+        *out = Box::into_raw(Box::new(project_parentlinks(report)));
+        Ok(())
     }
 }
 
@@ -4288,9 +4395,10 @@ fn genome_reference_out(
 /// file type", which is never read) or FH_C_FASTA, FH_C_FHP_FASTA,
 /// FH_C_GFA, FH_C_GFF3; a metadata container is FH_E_INVALID_ARGUMENT. A
 /// comparison, a reference raise (FH_GENOME_REFERENCE_RAISED) and an engine
-/// limit (FH_GENOME_REFERENCE_LIMIT) are FH_OK. Every genome is held in
-/// memory by the caller for the call; the result owns copies of what it
-/// exposes.
+/// limit (FH_GENOME_REFERENCE_LIMIT) are FH_OK. A buffer genome is held in
+/// memory by the caller for the call; a file slot (`fh_parent_set_add_file`,
+/// ABI 0.6) is read in chunks during the call, and one that cannot be opened
+/// or read is FH_E_IO. The result owns copies of what it exposes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_genome_reference_result(
     e: *const fh_engine,
@@ -4352,16 +4460,18 @@ pub unsafe extern "C" fn fh_engine_genome_reference_result(
                             ));
                         }
                     };
-                    Ok(GenomeInput {
+                    Ok(GenomeSource {
                         label: &slot.label,
                         container,
-                        // Checked non-NULL for nonzero lengths when added.
-                        bytes: bytes_in(slot.data, slot.len).unwrap_or(&[]),
+                        source: slot.source(),
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let result =
-                genome_reference_out(engine.engine.genome_reference_result(&value, &inputs))?;
+            let result = genome_reference_out(
+                engine
+                    .engine
+                    .genome_reference_result_sources(&value, &inputs),
+            )?;
             *out = Box::into_raw(Box::new(result));
             Ok(())
         })
