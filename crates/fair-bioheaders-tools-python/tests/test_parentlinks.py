@@ -383,11 +383,18 @@ def test_path_errors(engine, tmp_path):
     good = tmp_path / "good.fa"
     good.write_bytes(POOL["match.fhr.fa"])
     missing = tmp_path / "missing.fa"
-    for bad, error in [(tmp_path, ValueError), (missing, OSError)]:
-        with pytest.raises(error, match=re.escape(str(bad))):
-            engine.verify_parent_links(bad, [("p", good)])
-        with pytest.raises(error, match=re.escape(str(bad))):
-            engine.verify_parent_links(good, [("p", good), ("q", str(bad))])
+    for args in [
+        (tmp_path, [("p", good)]),
+        (good, [("p", good), ("q", str(tmp_path))]),
+    ]:
+        with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
+            engine.verify_parent_links(*args)
+    # The OSError names the file in ``filename`` (its text shows the repr,
+    # with doubled backslashes on Windows).
+    for args in [(missing, [("p", good)]), (good, [("p", good), ("q", str(missing))])]:
+        with pytest.raises(FileNotFoundError) as caught:
+            engine.verify_parent_links(*args)
+        assert caught.value.filename == str(missing)
 
     class BytesPath:
         def __fspath__(self):
