@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const FEED_CHUNK: usize = 64 << 10;
 
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 4);
+pub const ABI_VERSION: (u32, u32) = (0, 5);
 
 /// Which checks to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -465,6 +465,41 @@ impl Engine {
                 .into_iter()
                 .filter(|d| d.severity == Severity::Warning)
                 .collect())
+        })
+    }
+
+    /// Read one JSON (`Container::MetadataJson`) or YAML
+    /// (`Container::MetadataYaml`) document as a [`Value`] of any type, with
+    /// this engine's reader and YAML limits, as the parity tests read a
+    /// value they hand to [`Engine::genome_reference_result`] (the C ABI and
+    /// the Python binding pass a `genomeReference` this way). The bytes must
+    /// be UTF-8 with no byte order mark. An empty YAML stream is
+    /// [`Value::Null`] (PyYAML's `None`). Anything unreadable, another
+    /// container, or a limit reached is [`EngineError::InvalidArgument`]
+    /// with the reader's message.
+    pub fn read_document_value(
+        &self,
+        container: Container,
+        document: &[u8],
+    ) -> Result<Value, EngineError> {
+        guard(|| {
+            let invalid = |message: String| EngineError::InvalidArgument { message };
+            let text = std::str::from_utf8(document)
+                .map_err(|_| invalid("the document is not UTF-8".into()))?;
+            if text.starts_with('\u{feff}') {
+                return Err(invalid("the document starts with a byte order mark".into()));
+            }
+            let loaded = match container {
+                Container::MetadataJson => crate::json::load(text, self.yaml_limits()),
+                Container::MetadataYaml => crate::yaml::load(text, self.yaml_limits()),
+                _ => {
+                    return Err(invalid(
+                        "a document value is read as metadata-json or metadata-yaml".into(),
+                    ));
+                }
+            }
+            .map_err(|e| invalid(e.message))?;
+            Ok(loaded.value.unwrap_or(Value::Null))
         })
     }
 

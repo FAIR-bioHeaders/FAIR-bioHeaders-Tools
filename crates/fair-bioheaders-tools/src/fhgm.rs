@@ -240,6 +240,70 @@ pub struct FhgmReport {
     /// (`reason` for a PyYAML error message, or a schema error kind the
     /// contracts do not use).
     pub inexact: Vec<&'static str>,
+    /// Pinned divergences this run touched that `inexact` does not already
+    /// mark, so that a caller which must behave as the reference falls back
+    /// (`tests/fhgm_parity.rs`): [`DIVERGENCE_ECMA_WHITESPACE`] and
+    /// [`DIVERGENCE_UNICODE`], each at most once, in that order of first
+    /// detection. Conservative: a mark means the verdict *may* differ.
+    /// (The W0 reader items are marked already: `inexact` holds `reason`
+    /// for the carrier, and a predecessor raises with `message_exact`
+    /// false.)
+    pub divergences: Vec<&'static str>,
+}
+
+/// A header read in this run (the carrier's or a predecessor's) has a string
+/// or key with U+FEFF, U+001C–U+001F or U+0085, which ECMA-262 `\s` and
+/// Python's `\s` class differently (decision 9, specification#296): a
+/// `pattern` over it may decide otherwise than the reference.
+pub const DIVERGENCE_ECMA_WHITESPACE: &str = "ecma-whitespace";
+/// A `modelId` of a header read in this run is not fixed by both NFC and NFD
+/// or has a character with a non-zero canonical combining class: K3 uses
+/// current Unicode data, and a reference on older `unicodedata` may
+/// normalise it differently (Adam's decision on #275). An identifier
+/// without these is normalised identically under every Unicode version,
+/// since decompositions and combining classes of assigned characters never
+/// change.
+pub const DIVERGENCE_UNICODE: &str = "unicode";
+
+/// Whether a character is white space to exactly one of ECMA-262 and Python.
+fn ecma_python_whitespace(c: char) -> bool {
+    matches!(c, '\u{feff}' | '\u{1c}'..='\u{1f}' | '\u{85}')
+}
+
+/// Whether K3's identity of `id` could depend on the Unicode version.
+fn unicode_version_sensitive(id: &str) -> bool {
+    use unicode_normalization::char::canonical_combining_class;
+    use unicode_normalization::{is_nfc, is_nfd};
+    !id.is_ascii()
+        && (!is_nfc(id) || !is_nfd(id) || id.chars().any(|c| canonical_combining_class(c) != 0))
+}
+
+/// Record the divergences a header read in this run may touch.
+fn mark_divergences(header: &Value, marks: &mut Vec<&'static str>) {
+    fn any_string(value: &Value, hit: &dyn Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(s) => hit(s),
+            Value::Array(items) => items.iter().any(|v| any_string(v, hit)),
+            Value::Object(items) => items.iter().any(|(k, v)| hit(k) || any_string(v, hit)),
+            _ => false,
+        }
+    }
+    let mut add = |mark: &'static str| {
+        if !marks.contains(&mark) {
+            marks.push(mark);
+        }
+    };
+    if any_string(header, &|s: &str| s.chars().any(ecma_python_whitespace)) {
+        add(DIVERGENCE_ECMA_WHITESPACE);
+    }
+    if let Some(Value::Array(models)) = header.get(MODELS) {
+        if models.iter().any(|model| {
+            matches!(model, Value::Object(_))
+                && unicode_version_sensitive(&py_str(model.get("modelId")))
+        }) {
+            add(DIVERGENCE_UNICODE);
+        }
+    }
 }
 
 impl FhgmReport {
@@ -1574,6 +1638,7 @@ fn check_prior(
     data: &[u8],
     contracts: Contracts<'_>,
     rules: &mut BTreeMap<String, RuleEvidence>,
+    marks: &mut Vec<&'static str>,
 ) -> Result<Snapshot, Stop> {
     let raise = |message: String| {
         Stop::Error(FhgmError::Raised {
@@ -1604,6 +1669,7 @@ fn check_prior(
         }
         Err(HeaderFailure::NotObject) => return Err(raise(INCOMPLETE_CHECKSUM_LINE.into())),
     };
+    mark_divergences(&header, marks);
     let checksum = file_checksum(engine, &scan, &header).map_err(raise)?;
     check_snapshot(engine, entry, data, &header, contracts, &checksum, rules)?;
     Ok(Snapshot {
@@ -1776,6 +1842,7 @@ impl Engine {
             snapshots: Vec::new(),
             warnings: draft_warning(entry).into_iter().collect(),
             inexact: Vec::new(),
+            divergences: Vec::new(),
         };
         let contracts = Contracts {
             transport: pinned(entry, "transport")?,
@@ -1795,6 +1862,7 @@ impl Engine {
             }
             Err(Stop::Error(e)) => return Err(e),
         };
+        mark_divergences(&header, &mut report.divergences);
         report.header = released_verdict(self, &header);
         let recomputed = match file_checksum(self, &scan, &header) {
             Ok(recomputed) => recomputed,
@@ -1839,7 +1907,14 @@ impl Engine {
                         .collect(),
                 });
                 let rules = &mut report.snapshots.last_mut().expect("pushed").rules;
-                let snapshot = check_prior(self, entry, prior, contracts, rules)?;
+                let snapshot = check_prior(
+                    self,
+                    entry,
+                    prior,
+                    contracts,
+                    rules,
+                    &mut report.divergences,
+                )?;
                 // A dict assignment: a repeated checksum keeps its place.
                 match history.iter_mut().find(|(k, _)| *k == snapshot.checksum) {
                     Some((_, slot)) => *slot = snapshot,

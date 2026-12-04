@@ -7,16 +7,20 @@
 //! Python objects; no engine handle other than the engine and stream objects
 //! reaches Python. Engine work runs with the interpreter detached.
 
+use fair_bioheaders_tools::fhgm::RuleEvidence;
 use fair_bioheaders_tools::{
     ClaimVerdict, CombineError, Container, Diagnostic, Engine, EngineBuilder, EngineError,
-    GenomeInput, GenomeMatch, HeaderReport, HeaderReportError, Layer, LimitKind, NotCheckedReason,
+    FhgmContract, FhgmError, FhgmOptions, FhgmReport, GenomeInput, GenomeMatch,
+    GenomeReferenceResult, HeaderReport, HeaderReportError, Layer, LimitKind, NotCheckedReason,
     NumberKind, Operation, ParentDisposition, ParentInput, ParentLinkOptions, ParentLinkReport,
-    Report, StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
+    Report, SeqCol, SeqColError, StripError, StripSummary, Value, Verifier, VitalStats,
+    VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 create_exception!(
@@ -505,6 +509,196 @@ fn header_report_to_py<'py>(
             out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
         }
         Err(HeaderReportError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
+}
+
+/// A SeqCol result: "computed", "rejected" (a framing diagnostic) or
+/// "not-utf8" (the reference's message); call failures raise.
+fn seqcol_to_py<'py>(
+    py: Python<'py>,
+    result: Result<SeqCol, SeqColError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "computed")?;
+    out.set_item("digest", py.None())?;
+    out.set_item("level1", py.None())?;
+    out.set_item("names", PyList::empty(py))?;
+    out.set_item("lengths", PyList::empty(py))?;
+    out.set_item("sequences", PyList::empty(py))?;
+    out.set_item("warnings", PyList::empty(py))?;
+    out.set_item("message", py.None())?;
+    out.set_item("diagnostic", py.None())?;
+    match result {
+        Ok(c) => {
+            let level1 = c.level1();
+            out.set_item("digest", level1.digest())?;
+            let l1 = PyDict::new(py);
+            l1.set_item("names", &level1.names)?;
+            l1.set_item("lengths", &level1.lengths)?;
+            l1.set_item("sequences", &level1.sequences)?;
+            out.set_item("level1", l1)?;
+            out.set_item("names", &c.names)?;
+            out.set_item("lengths", &c.lengths)?;
+            out.set_item("sequences", &c.sequences)?;
+            out.set_item("warnings", &c.warnings)?;
+        }
+        Err(SeqColError::Framing(d)) => {
+            out.set_item("status", "rejected")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+        }
+        Err(SeqColError::Data(m)) => {
+            out.set_item("status", "not-utf8")?;
+            out.set_item("message", m)?;
+        }
+        Err(SeqColError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
+}
+
+fn raised_to_py<'py>(
+    py: Python<'py>,
+    python_type: &str,
+    message: &str,
+    exact: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let raised = PyDict::new(py);
+    raised.set_item("type", python_type)?;
+    raised.set_item("message", message)?;
+    raised.set_item("exact", exact)?;
+    Ok(raised)
+}
+
+/// A genomeReference result: "report", "raised" or "limit"; call failures
+/// raise.
+fn genome_reference_to_py<'py>(
+    py: Python<'py>,
+    result: Result<GenomeReferenceResult, HeaderReportError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "report")?;
+    out.set_item("match", py.None())?;
+    out.set_item("detail", py.None())?;
+    out.set_item("matched", PyList::empty(py))?;
+    out.set_item("raised", py.None())?;
+    out.set_item("diagnostic", py.None())?;
+    match result {
+        Ok(r) => {
+            out.set_item("match", r.status.as_str())?;
+            out.set_item("detail", &r.detail)?;
+            out.set_item("matched", &r.matched)?;
+        }
+        Err(HeaderReportError::Raised {
+            python_type,
+            message,
+            message_exact,
+        }) => {
+            out.set_item("status", "raised")?;
+            out.set_item(
+                "raised",
+                raised_to_py(py, &python_type, &message, message_exact)?,
+            )?;
+        }
+        Err(HeaderReportError::Limit(d)) => {
+            out.set_item("status", "limit")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+        }
+        Err(HeaderReportError::Engine(e)) => return Err(to_py_err(e)),
+    }
+    Ok(out)
+}
+
+fn rules_to_py<'py>(
+    py: Python<'py>,
+    rules: &BTreeMap<String, RuleEvidence>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (name, evidence) in rules {
+        let item = PyDict::new(py);
+        item.set_item("status", evidence.status.as_str())?;
+        item.set_item("reason", &evidence.reason)?;
+        out.set_item(name, item)?;
+    }
+    Ok(out)
+}
+
+/// An FHGM result: "report", "lane", "raised" or "limit"; call failures
+/// raise. The report's keys are Tools-Python `FHGMReport`'s attributes
+/// (`contract` as compact JSON text, in the reference's key order), plus
+/// `warnings` and `lines`.
+fn fhgm_to_py<'py>(
+    py: Python<'py>,
+    result: Result<FhgmReport, FhgmError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("status", "report")?;
+    out.set_item("report", py.None())?;
+    out.set_item("inexact", PyList::empty(py))?;
+    out.set_item("divergences", PyList::empty(py))?;
+    out.set_item("message", py.None())?;
+    out.set_item("raised", py.None())?;
+    out.set_item("diagnostic", py.None())?;
+    match result {
+        Ok(r) => {
+            let report = PyDict::new(py);
+            report.set_item("label", &r.label)?;
+            report.set_item("contract", r.contract.to_string())?;
+            report.set_item("model", r.model.as_str())?;
+            report.set_item("header", r.header.as_str())?;
+            report.set_item("checksum", r.checksum.as_str())?;
+            report.set_item("feature", r.feature.as_str())?;
+            report.set_item("feature_reason", &r.feature_reason)?;
+            report.set_item("rule", r.rule.as_deref())?;
+            report.set_item("reason", r.reason.as_deref())?;
+            report.set_item("base", r.base.as_deref())?;
+            report.set_item("base_sha256", r.base_sha256.as_deref())?;
+            report.set_item("records", r.records)?;
+            let pointers = PyList::empty(py);
+            for p in &r.pointers {
+                let item = PyDict::new(py);
+                item.set_item("modelId", &p.model_id)?;
+                item.set_item("verdict", &p.verdict)?;
+                item.set_item("detail", &p.detail)?;
+                pointers.append(item)?;
+            }
+            report.set_item("pointers", pointers)?;
+            report.set_item("history", r.history)?;
+            report.set_item("disclosure", r.disclosure.as_deref())?;
+            report.set_item("rules", rules_to_py(py, &r.rules)?)?;
+            let snapshots = PyList::empty(py);
+            for s in &r.snapshots {
+                let item = PyDict::new(py);
+                item.set_item("subject", &s.subject)?;
+                item.set_item("rules", rules_to_py(py, &s.rules)?)?;
+                snapshots.append(item)?;
+            }
+            report.set_item("snapshots", snapshots)?;
+            report.set_item("warnings", &r.warnings)?;
+            report.set_item("lines", r.lines())?;
+            out.set_item("report", report)?;
+            out.set_item("inexact", r.inexact.to_vec())?;
+            out.set_item("divergences", r.divergences.to_vec())?;
+        }
+        Err(FhgmError::Lane(message)) => {
+            out.set_item("status", "lane")?;
+            out.set_item("message", message)?;
+        }
+        Err(FhgmError::Raised {
+            python_type,
+            message,
+            message_exact,
+        }) => {
+            out.set_item("status", "raised")?;
+            out.set_item(
+                "raised",
+                raised_to_py(py, &python_type, &message, message_exact)?,
+            )?;
+        }
+        Err(FhgmError::Limit(d)) => {
+            out.set_item("status", "limit")?;
+            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+        }
+        Err(FhgmError::Engine(e)) => return Err(to_py_err(e)),
     }
     Ok(out)
 }
@@ -1117,6 +1311,138 @@ impl NativeEngine {
         };
         let result = py.detach(|| self.engine.gff3_header_report(label, slice, genome_input));
         header_report_to_py(py, result)
+    }
+
+    /// SeqCol digests of a FASTA buffer (`Engine::seqcol_bytes`).
+    fn seqcol_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let input = Buffer::of(data)?;
+        let slice = input.slice();
+        let result = py.detach(|| self.engine.seqcol_bytes(slice));
+        seqcol_to_py(py, result)
+    }
+
+    /// SeqCol digests of a FASTA file, streamed (`Engine::seqcol_reader`).
+    fn seqcol_path<'py>(
+        &self,
+        py: Python<'py>,
+        path: std::path::PathBuf,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let file = std::fs::File::open(&path).map_err(|e| match e.raw_os_error() {
+            // OSError(errno, strerror, filename) is the subclass for errno
+            // (FileNotFoundError, ...), as Python's open() raises.
+            Some(code) => PyOSError::new_err((
+                code,
+                e.to_string()
+                    .trim_end_matches(&format!(" (os error {code})"))
+                    .to_owned(),
+                path.clone().into_os_string(),
+            )),
+            None => PyErr::from(e),
+        })?;
+        let result = py.detach(|| self.engine.seqcol_reader(file));
+        seqcol_to_py(py, result)
+    }
+
+    /// SeqCol digests from a readable binary file object (the interpreter
+    /// stays attached; each read calls into Python).
+    fn seqcol_stream<'py>(
+        &self,
+        py: Python<'py>,
+        reader: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let error = std::cell::RefCell::new(None);
+        let source = PyReader {
+            obj: reader,
+            error: &error,
+        };
+        let result = self.engine.seqcol_reader(source);
+        if let Some(e) = error.into_inner() {
+            return Err(e);
+        }
+        seqcol_to_py(py, result)
+    }
+
+    /// The `genomeReference` D-08 comparison (`Engine::genome_reference_result`).
+    /// `reference` is a JSON document (text or bytes) whose root is the
+    /// value; each genome is `(label, container, buffer)`, `container` one of
+    /// 'auto' (from the label, as the reference reads a path), 'fasta',
+    /// 'fhp-fasta', 'gfa', 'gff3', or None ("unsupported file type").
+    fn genome_reference_result<'py>(
+        &self,
+        py: Python<'py>,
+        reference: &Bound<'py, PyAny>,
+        genomes: Vec<(String, Option<String>, Bound<'py, PyAny>)>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let document: Vec<u8> = match reference.extract::<String>() {
+            Ok(text) => text.into_bytes(),
+            Err(_) => Buffer::of(reference)?.slice().to_vec(),
+        };
+        let value = self
+            .engine
+            .read_document_value(Container::MetadataJson, &document)
+            .map_err(to_py_err)?;
+        let buffers = genomes
+            .iter()
+            .map(|(_, _, b)| Buffer::of(b))
+            .collect::<PyResult<Vec<_>>>()?;
+        let containers = genomes
+            .iter()
+            .map(|(label, name, _)| match name.as_deref() {
+                None => Ok(None),
+                Some("auto") => Ok(fair_bioheaders_tools::header_report::container_for_name(
+                    label,
+                )),
+                Some(name) => sequence_container(name).map(Some),
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let inputs: Vec<GenomeInput<'_>> = genomes
+            .iter()
+            .zip(&buffers)
+            .zip(containers)
+            .map(|(((label, _, _), buffer), container)| GenomeInput {
+                label: label.as_str(),
+                container,
+                bytes: buffer.slice(),
+            })
+            .collect();
+        let result = py.detach(|| self.engine.genome_reference_result(&value, &inputs));
+        genome_reference_to_py(py, result)
+    }
+
+    /// FHGM model checks over a carrier's exact bytes
+    /// (`Engine::fhgm_check_models`): `contract` 'native' or 'draft'.
+    #[pyo3(signature = (data, predecessors, enabled, contract))]
+    fn fhgm_check_models<'py>(
+        &self,
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        predecessors: Vec<Bound<'py, PyAny>>,
+        enabled: bool,
+        contract: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let contract = match contract {
+            "native" => FhgmContract::Native,
+            "draft" => FhgmContract::Draft,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown FHGM contract {other:?} (use 'native' or 'draft')"
+                )));
+            }
+        };
+        let input = Buffer::of(data)?;
+        let prior = predecessors
+            .iter()
+            .map(Buffer::of)
+            .collect::<PyResult<Vec<_>>>()?;
+        let slice = input.slice();
+        let views: Vec<&[u8]> = prior.iter().map(Buffer::slice).collect();
+        let options = FhgmOptions { enabled, contract };
+        let result = py.detach(|| self.engine.fhgm_check_models(slice, &views, options));
+        fhgm_to_py(py, result)
     }
 
     /// A push stream.

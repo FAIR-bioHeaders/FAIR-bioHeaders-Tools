@@ -113,6 +113,26 @@ plain; gzip/BGZF input is decoded.
 
 `inexact` lists the checks whose message is the engine's text, such as a PyYAML syntax error. `reference_raises` marks an input the reference raises on (`TypeError` for a truthy non-iterable `derivedFrom`) while the engine reports. `exact` is true only when the whole result is the reference's. Labels and paths may be `str` (surrogate escapes included), `bytes` or `PathLike`. A path source is read whole into memory. A genome path costs a second scan of the target, because the first decides whether to read the genome. A genome path is read only when the genome link passes, as in the reference, and its container comes from its name (`container_for_name`).
 
+`Engine.seqcol(source)` (ABI 0.5) returns a `SeqColResult`: the GA4GH SeqCol level-0 digest, the level-1 digests (`level1`), and the `names`, `lengths` and `sequences` arrays, as refget 0.14.0 and gtars 0.12.0 compute them. The FASTA's FHR header is skipped, and gzip and BGZF are decoded. `status` is one of:
+
+- `"computed"`;
+- `"rejected"`: the FHR framing was refused, with a `diagnostic`;
+- `"not-utf8"`: `message` is the reference's text.
+
+`source` is a buffer, a path (`str` or `PathLike`, streamed without the GIL) or a readable binary file object.
+
+`Engine.genome_reference_result(reference, genomes)` (ABI 0.5) returns a `GenomeReferenceResult`. This is the `genomeReference` check of `verify-links` (spec 007 D-08): `match`, the reference's `detail` and the `matched` genome indices, or a `"raised"` or `"limit"` status.
+
+- `reference` is the decoded value. It is passed as strict JSON: `str` keys only, with no non-finite floats.
+- Each genome is a path, read whole and only if its name is one the reference reads, or a `(label, buffer)` pair.
+
+`Engine.fhgm_check_models(data, predecessors=(), *, enabled=False, contract="native")` (ABI 0.5) returns an `FhgmResult`:
+
+- `report` holds Tools-Python `FHGMReport`'s attributes, plus `warnings` and `lines`. Otherwise the status is `"lane"`, `"raised"` or `"limit"`.
+- `inexact` and `divergences` (`"ecma-whitespace"`, `"unicode"`) mark results that may not be the reference's. `exact` is true only when both are empty.
+- The lane gate and the contract are arguments, because the engine reads no environment.
+- All inputs are held in memory.
+
 ## Installation
 
 ```bash

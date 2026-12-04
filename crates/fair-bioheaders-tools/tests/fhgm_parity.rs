@@ -1354,3 +1354,48 @@ fn engine_passes_only_where_the_reference_passes() {
     assert_eq!(extra, allowed, "engine passes the reference does not give");
     assert!(passes >= 400, "model passes {passes}");
 }
+
+/// Exact entries whose run the divergence detectors mark anyway (the marks
+/// are conservative: any non-ASCII `modelId` that is not fixed by NFC and
+/// NFD, any header string with U+FEFF, U+001C-U+001F or U+0085). A caller
+/// falls back for these and gets the same result from the reference.
+const EXPECTED_CONSERVATIVE_MARKS: usize = 56;
+
+/// Every pinned divergence is marked, so a caller that must behave as the
+/// reference can fall back: by `divergences`, by `inexact`, or by a raise
+/// whose text is not the reference's. Unmarked exact entries are the rest.
+#[test]
+fn every_pinned_divergence_is_marked() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let divergences: BTreeMap<&str, Divergence> = DIVERGENCES.iter().copied().collect();
+    let mut unmarked = Vec::new();
+    let mut conservative = Vec::new();
+    for entry in manifest["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        let result = run(&engine, &manifest, entry);
+        let marked = match &result {
+            Ok(report) => !report.divergences.is_empty() || !report.inexact.is_empty(),
+            Err(FhgmError::Raised { message_exact, .. }) => !message_exact,
+            Err(_) => false,
+        };
+        if divergences.contains_key(id) {
+            if !marked {
+                unmarked.push(format!("{id}: {result:?}"));
+            }
+        } else if matches!(&result, Ok(report) if !report.divergences.is_empty()) {
+            conservative.push(id.to_owned());
+        }
+    }
+    assert!(
+        unmarked.is_empty(),
+        "{} pinned divergences are unmarked:\n{}",
+        unmarked.len(),
+        unmarked.join("\n")
+    );
+    assert_eq!(
+        conservative.len(),
+        EXPECTED_CONSERVATIVE_MARKS,
+        "exact entries marked by the conservative detectors: {conservative:?}"
+    );
+}

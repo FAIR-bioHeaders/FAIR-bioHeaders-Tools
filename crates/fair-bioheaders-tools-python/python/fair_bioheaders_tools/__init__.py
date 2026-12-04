@@ -11,16 +11,20 @@ metadata files, framing-only header removal (:meth:`Engine.strip`),
 ``derivedFrom`` parent-link identity (:meth:`Engine.verify_parent_links`),
 and the writers: combine and checksum stamping (:meth:`Engine.combine`),
 conversion between the JSON, YAML and header forms (:meth:`Engine.convert`)
-and FASTA ``vitalStats`` (:meth:`Engine.vital_stats`), and the FHGFF3
-header report of a GFF3 file (:meth:`Engine.gff3_header_report`).
-JSON-LD, microdata and model checks are outside this engine and are reported
-as not run.
+and FASTA ``vitalStats`` (:meth:`Engine.vital_stats`), the FHGFF3
+header report of a GFF3 file (:meth:`Engine.gff3_header_report`), GA4GH
+SeqCol digests (:meth:`Engine.seqcol`), the ``genomeReference`` comparison
+of ``verify-links`` (:meth:`Engine.genome_reference_result`) and the
+opt-in FHGM model checks (:meth:`Engine.fhgm_check_models`). JSON-LD and
+microdata are outside this engine and are reported as not run.
 
 Verdicts are returned in a :class:`Report`; call failures raise
 :class:`EngineError` subclasses.
 """
 
 import io
+import json
+import math
 import mmap
 import operator
 import os
@@ -44,6 +48,8 @@ __all__ = [
     "Diagnostic",
     "Engine",
     "EngineError",
+    "FhgmResult",
+    "GenomeReferenceResult",
     "HeaderReportResult",
     "IncompatibleEngineError",
     "InternalError",
@@ -54,6 +60,7 @@ __all__ = [
     "ProfileError",
     "Report",
     "Selection",
+    "SeqColResult",
     "StateError",
     "Stream",
     "StripResult",
@@ -512,6 +519,130 @@ class HeaderReportResult:
         )
 
 
+@dataclass(frozen=True)
+class SeqColResult:
+    """The result of :meth:`Engine.seqcol`: the GA4GH sequence collection of
+    a FASTA as the reference (refget 0.14.0 / gtars 0.12.0) computes it.
+    ``status`` is ``"computed"``, ``"rejected"`` (the FASTA's FHR framing or
+    gzip stream failed: ``diagnostic``) or ``"not-utf8"`` (``message``, the
+    reference's text). ``digest`` is the level-0 digest; ``level1`` maps
+    ``names``, ``lengths`` and ``sequences`` to their level-1 digests;
+    ``names``, ``lengths`` and ``sequences`` are the level-2 arrays in file
+    order. ``warnings`` are notices about the reading (line endings of CR
+    alone), not part of the collection."""
+
+    status: str
+    digest: Optional[str]
+    level1: Optional[Dict[str, str]]
+    names: Tuple[str, ...]
+    lengths: Tuple[int, ...]
+    sequences: Tuple[str, ...]
+    warnings: Tuple[str, ...]
+    message: Optional[str]
+    diagnostic: Optional[Diagnostic]
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "SeqColResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            digest=raw["digest"],
+            level1=raw["level1"],
+            names=tuple(raw["names"]),
+            lengths=tuple(raw["lengths"]),
+            sequences=tuple(raw["sequences"]),
+            warnings=tuple(raw["warnings"]),
+            message=raw["message"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class GenomeReferenceResult:
+    """The result of :meth:`Engine.genome_reference_result`, the
+    ``genomeReference`` check of ``verify-links`` (spec 007 D-08). ``status``
+    is ``"report"`` (``match`` is ``"matched"``, ``"not matched"`` or ``"not
+    checked"``, ``detail`` the reference's text and ``matched`` the indices
+    of the matching genomes in call order), ``"raised"`` (the reference
+    raises reading a genome: ``raised`` is ``{"type", "message", "exact"}``)
+    or ``"limit"`` (an engine limit; ``diagnostic``)."""
+
+    status: str
+    match: Optional[str]
+    detail: Optional[str]
+    matched: Tuple[int, ...]
+    raised: Optional[Dict[str, Any]]
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def exact(self) -> bool:
+        """Whether this is the reference's result: a comparison (the
+        comparison's text is always the reference's)."""
+        return self.status == "report"
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "GenomeReferenceResult":
+        diagnostic = raw["diagnostic"]
+        return cls(
+            status=raw["status"],
+            match=raw["match"],
+            detail=raw["detail"],
+            matched=tuple(raw["matched"]),
+            raised=raw["raised"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class FhgmResult:
+    """The result of :meth:`Engine.fhgm_check_models`. ``status`` is
+    ``"report"``, ``"lane"`` (the reference's ``FHGMLaneError``: ``message``),
+    ``"raised"`` (the reference raises reading the carrier or a predecessor:
+    ``raised`` is ``{"type", "message", "exact"}``) or ``"limit"``
+    (``diagnostic``).
+
+    ``report`` holds Tools-Python ``FHGMReport``'s attributes (``label``,
+    ``contract``, ``model``, ``header``, ``checksum``, ``feature``,
+    ``feature_reason``, ``rule``, ``reason``, ``base``, ``base_sha256``,
+    ``records``, ``pointers``, ``history``, ``disclosure``, ``rules``,
+    ``snapshots``), plus ``warnings`` (the reference's ``FHGMDraftWarning``
+    texts) and ``lines`` (its ``lines()``). ``inexact`` names fields whose
+    text is the engine's own; ``divergences`` names pinned divergences the
+    run touched (``"ecma-whitespace"``, ``"unicode"``), where the reference's
+    verdict may differ. A caller that must behave as the reference trusts
+    only an :attr:`exact` result."""
+
+    status: str
+    report: Optional[Dict[str, Any]]
+    inexact: Tuple[str, ...]
+    divergences: Tuple[str, ...]
+    message: Optional[str]
+    raised: Optional[Dict[str, Any]]
+    diagnostic: Optional[Diagnostic]
+
+    @property
+    def exact(self) -> bool:
+        """Whether this is the reference's report in full: a report with no
+        engine-own text and no divergence touched."""
+        return self.status == "report" and not self.inexact and not self.divergences
+
+    @classmethod
+    def _from_native(cls, raw: Dict[str, Any]) -> "FhgmResult":
+        diagnostic = raw["diagnostic"]
+        report = raw["report"]
+        if report is not None:
+            report = dict(report, contract=json.loads(report["contract"]))
+        return cls(
+            status=raw["status"],
+            report=report,
+            inexact=tuple(raw["inexact"]),
+            divergences=tuple(raw["divergences"]),
+            message=raw["message"],
+            raised=raw["raised"],
+            diagnostic=Diagnostic(**diagnostic) if diagnostic is not None else None,
+        )
+
+
 class Stream:
     """A push stream: ``feed`` chunks, then ``finish``. ``cancel`` is safe from
     another thread. Use as a context manager to release it exactly once."""
@@ -707,6 +838,61 @@ def _replace(path: str, payload: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+def _placeholders(texts, blobs):
+    """A function giving each label text the engine can hold as UTF-8 as
+    itself, and any other (surrogate-escaped path bytes) a placeholder
+    token, with the token-to-text map for :func:`_relabel`. A token carries
+    a random nonce and is checked against every label and input, so no real
+    text can be taken for it."""
+    tokens = {}
+
+    def engine_label(text):
+        try:
+            text.encode("utf-8")
+            return text
+        except UnicodeEncodeError:
+            while True:
+                token = f"\x00fh-label-{secrets.token_hex(16)}\x00"
+                if not any(token in label for label in texts) and not any(
+                    token.encode() in blob for blob in blobs
+                ):
+                    break
+            tokens[token] = text
+            return token
+
+    return engine_label, tokens
+
+
+def _strict_json(value) -> bytes:
+    """``value`` as a UTF-8 JSON document the engine reads back as the same
+    Python value: ``None``, ``bool``, ``int``, finite ``float``, ``str``,
+    ``list`` and ``dict`` with ``str`` keys only. Anything else raises
+    ``TypeError``; a non-finite float or a string with a lone surrogate
+    raises ``ValueError`` (``UnicodeEncodeError``)."""
+
+    def check(item):
+        if item is None or isinstance(item, (bool, int, str)):
+            return
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError(f"a non-finite float ({item!r}) has no JSON form")
+            return
+        if isinstance(item, list):
+            for element in item:
+                check(element)
+            return
+        if isinstance(item, dict):
+            for key, element in item.items():
+                if not isinstance(key, str):
+                    raise TypeError(f"a mapping key must be a str, not {type(key).__name__}")
+                check(element)
+            return
+        raise TypeError(f"{type(item).__name__} has no exact JSON form")
+
+    check(value)
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 class Engine:
@@ -1169,6 +1355,109 @@ class Engine:
                 gdata = memoryview(gdata)
             native_genome = (engine_label(gtext), container, _buffer(gdata, "genome"))
         return run(native_genome)
+
+    def seqcol(self, source) -> SeqColResult:
+        """The GA4GH sequence collection (SeqCol) digests of a FASTA, as
+        ``refget.utils.seqcol_digest(fasta_to_seqcol_dict(path))`` computes
+        them (refget 0.14.0, gtars 0.12.0): its FHR header skipped, gzip/BGZF
+        decoded. ``source`` is a buffer (``bytes`` included), a path (``str``
+        or ``PathLike``, undecodable bytes included; streamed, without the
+        GIL) or a readable binary file
+        object (streamed, holding the GIL). Memory grows with the number of
+        records and the length of their names, never with the sequence."""
+        if isinstance(source, (str, os.PathLike)):
+            # A bytes path (a PathLike may give one) as text with surrogate
+            # escapes, which the binding turns back into the same bytes.
+            path = os.fsdecode(os.fspath(source))
+            return SeqColResult._from_native(self._native.seqcol_path(path))
+        if hasattr(source, "read") and not isinstance(source, mmap.mmap):
+            return SeqColResult._from_native(self._native.seqcol_stream(source))
+        if isinstance(source, mmap.mmap):
+            source = memoryview(source)
+        return SeqColResult._from_native(
+            self._native.seqcol_bytes(_buffer(source, "source"))
+        )
+
+    def genome_reference_result(self, reference, genomes=()) -> GenomeReferenceResult:
+        """The ``genomeReference`` check of ``verify-links`` (spec 007 D-08),
+        as Tools-Python ``cli.genome_reference_result(reference, parents)``
+        decides it for the genome files ``parents`` names, read as
+        ``cli._parent(path)`` reads them. No SeqCol digest is computed: each
+        supplied FHR genome's recorded ``seqcol_id`` (and
+        ``accessionID.name``) is compared with ``reference``.
+
+        ``reference`` is the decoded ``genomeReference`` value (see
+        :func:`_strict_json` for what it may hold). Each genome is a path
+        (``str``, ``bytes`` or ``PathLike``; read whole, and only when its
+        name is one the reference reads) or ``(label, buffer)``; its label is
+        the path as given and appears in ``detail``, undecodable bytes
+        included. Genomes are read in order; a path that cannot be opened
+        raises ``OSError``, as the reference does, unless a genome before it
+        already makes the reference raise. Every genome is held in memory."""
+        document = _strict_json(reference)
+        entries = []  # (label text, container, bytes)
+        failure = None
+        for genome in genomes:
+            if isinstance(genome, tuple):
+                label, data = genome
+                text = _label_text(label)
+                if isinstance(data, mmap.mmap):
+                    data = memoryview(data)
+                data = _buffer(data, "genome")
+            else:
+                text = _label_text(genome)
+                data = b""
+                if container_for_name(text) is not None:
+                    try:
+                        with open(genome, "rb") as stream:
+                            data = stream.read()
+                    except OSError as error:
+                        failure = error
+                        break
+            entries.append((text, container_for_name(text), data))
+        engine_label, tokens = _placeholders(
+            [text for text, _, _ in entries], [data for _, _, data in entries]
+        )
+        native = [
+            (engine_label(text), container, data) for text, container, data in entries
+        ]
+        raw = self._native.genome_reference_result(document, native)
+        if tokens:
+            raw = _relabel(raw, tokens)
+        result = GenomeReferenceResult._from_native(raw)
+        if failure is not None and result.status == "report":
+            raise failure
+        return result
+
+    def fhgm_check_models(
+        self, data, predecessors=(), *, enabled: bool = False, contract: str = "native"
+    ) -> FhgmResult:
+        """FHGM model checks over one carrier's exact bytes, as Tools-Python
+        ``bioheaders.fhgm.check_models(data, predecessors)`` runs them with
+        ``BIOHEADERS_EXPERIMENTAL_FHGM`` open (``enabled``) and
+        ``BIOHEADERS_FHGM_CONTRACT`` selecting ``contract`` (``"native"``,
+        the published 0.1, or ``"draft"``, the historical V7 replay). The
+        engine reads no environment: both are arguments, and a closed lane
+        is a ``"lane"`` result with the reference's text.
+
+        ``data`` and each predecessor are a buffer or a path (read whole):
+        the carrier as the reference's library receives it (already
+        decompressed), and the prior snapshots, the only history a revision
+        pointer resolves against. Everything is held in memory."""
+
+        def whole(item, what):
+            if isinstance(item, (str, os.PathLike)):
+                with open(item, "rb") as stream:
+                    return stream.read()
+            if isinstance(item, mmap.mmap):
+                item = memoryview(item)
+            return _buffer(item, what)
+
+        carrier = whole(data, "data")
+        prior = [whole(item, "predecessor") for item in predecessors]
+        return FhgmResult._from_native(
+            self._native.fhgm_check_models(carrier, prior, bool(enabled), contract)
+        )
 
     def _run(self, operation: str, source, container: str) -> Report:
         if isinstance(source, (bytes, bytearray, memoryview)):

@@ -2,15 +2,55 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.4: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.4 adds the GFF3 header
-report (below); every 0.3 symbol is unchanged. 0.3 added the writers
+ABI version 0.5: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.5 adds SeqCol digests,
+the `genomeReference` D-08 comparison and the FHGM model checks (below);
+every 0.4 symbol is unchanged. 0.4 added the GFF3 header report; every 0.3
+symbol is unchanged. 0.3 added the writers
 (combine, convert, vitalStats); every 0.2 symbol is unchanged. 0.2 added the strip
 export (`fh_engine_strip_bytes`, `fh_engine_strip_file`, `fh_strip_*`) and the
 parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## W6: SeqCol, genomeReference and FHGM (ABI 0.5)
+
+These follow 0.4's conventions. A verdict, a reference raise or an engine limit is `FH_OK` with a status. Call failures are return codes.
+
+**SeqCol.** `fh_engine_seqcol_bytes` and `fh_engine_seqcol_file` compute a FASTA's GA4GH sequence collection, as refget 0.14.0 and gtars 0.12.0 compute it. The FHR header is skipped, gzip and BGZF are decoded, and the file form streams. The result is an `fh_seqcol`, whose status is one of:
+
+- `FH_SEQCOL_COMPUTED`. The result holds:
+  - the level-0 digest;
+  - the level-1 digests (`FH_SEQCOL_NAMES`, `_LENGTHS`, `_SEQUENCES`);
+  - each record's name, length and `SQ.` sequence identifier;
+  - the lone-CR warning.
+- `FH_SEQCOL_REJECTED`. The FHR framing was refused, with one diagnostic.
+- `FH_SEQCOL_NOT_UTF8`. The result carries the reference's message.
+
+Memory grows with the number of records and the length of their names, never with the sequence. Only computed level-1 digests are exposed.
+
+**genomeReference (D-08).** `fh_engine_genome_reference_result` compares a `genomeReference` value with supplied FHR genomes' recorded `seqcol_id` and `accessionID.name`, as Tools-Python `cli.genome_reference_result` does in `verify-links`. It computes no digest.
+
+- **The reference value.** This is a JSON or YAML document whose root is the value, read with the engine's reader and limits (`FH_C_METADATA_JSON` or `FH_C_METADATA_YAML`).
+- **The genomes.** These go in an `fh_parent_set`. Each entry's container is `FH_C_AUTO` (from the label's name, as the reference reads a path, possibly "unsupported file type") or an explicit sequence container.
+- **The result.** An `fh_genome_reference` gives `FH_HR_MATCH_MATCHED`, `_NOT_MATCHED` or `_NOT_CHECKED`, with the reference's detail text and the indices of the matching genomes. Otherwise its status is `FH_GENOME_REFERENCE_RAISED` (a genome the reference cannot read) or `FH_GENOME_REFERENCE_LIMIT`.
+
+**FHGM.** `fh_engine_fhgm_check_models` runs the selected FHGM model checks over a carrier's exact bytes, given the predecessor snapshots as arrays of pointers and lengths. The flag `FH_FHGM_ENABLED` opens the lane (the reference's `BIOHEADERS_EXPERIMENTAL_FHGM`). The contract is `FH_FHGM_NATIVE` (published 0.1) or `FH_FHGM_DRAFT` (the historical V7 replay). The engine reads no environment.
+
+An `fh_fhgm` result has one of these statuses:
+
+- `FH_FHGM_REPORT`. Every `FhgmReport` field is available:
+  - `fh_fhgm_layer`: the model, header, feature and checksum verdicts;
+  - `fh_fhgm_text`: the label, the contract identity as JSON, the rule, reason, base, disclosure and the report block;
+  - records and history;
+  - K1–K6 evidence for the carrier (`FH_FHGM_CARRIER`) and for each supplied snapshot;
+  - pointers, warnings, `inexact` and `divergences`.
+- `FH_FHGM_LANE`. The reference's `FHGMLaneError` text, for example for a closed gate.
+- `FH_FHGM_RAISED`. The reference raises reading the carrier or a predecessor.
+- `FH_FHGM_LIMIT`. An engine limit was reached.
+
+A caller that has to behave as the reference trusts only a report whose `fh_fhgm_inexact_count` and `fh_fhgm_divergence_count` are both 0. `divergences` names the pinned divergences the run touched: `ecma-whitespace` (decision 9: U+FEFF, U+001C–U+001F or U+0085 in a header string) and `unicode` (a `modelId` that K3's current Unicode data may normalise differently from an older `unicodedata`). The marks are conservative. Every input is held in memory by the caller for the duration of the call.
 
 ## GFF3 header report (ABI 0.4)
 

@@ -7,6 +7,21 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **W6 exports: C ABI 0.5 and PyO3 for SeqCol, genomeReference D-08 and FHGM
+  (Tools#214; specs/015-w6-abi-exports).** The change is additive: every 0.4 symbol, constant and behaviour is unchanged.
+  - **C.** There are three new handle families:
+    - `fh_engine_seqcol_bytes`/`_file` with `fh_seqcol_*`;
+    - `fh_engine_genome_reference_result` with `fh_genome_reference_*`. The reference value is a JSON or YAML document, and the genomes go in an `fh_parent_set`, where `FH_C_AUTO` takes the container from the label's name;
+    - `fh_engine_fhgm_check_models` with `fh_fhgm_*`. This takes the gate as `FH_FHGM_ENABLED` and the contract as `FH_FHGM_NATIVE` or `FH_FHGM_DRAFT`.
+
+    `fhcore.h` is regenerated.
+  - **Python.** There are three new methods: `Engine.seqcol`, `Engine.genome_reference_result` and `Engine.fhgm_check_models`, returning `SeqColResult`, `GenomeReferenceResult` and `FhgmResult`.
+  - **Rust.** There are two additions:
+    - `FhgmReport::divergences` marks a run that touched a pinned divergence `inexact` doesn't already mark. These are `ecma-whitespace` (decision 9) and `unicode` (K3 on current Unicode data). The marks are conservative: every pinned FHGM divergence is now marked, and 56 exact calls are marked too.
+    - `Engine::read_document_value` reads one JSON or YAML document as a `Value`.
+  - **Parity.** `capi/tests/w6_abi.rs` projects every entry of the three W6 manifests (1,185 SeqCol, 998 D-08 and 1,722 FHGM calls) through Rust and C, field by field, and compares them. The digests are committed in `tests/corpus/w6-abi-projection.json`, and `test_w6.py` checks the Python projections against them.
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.5'` until Tools-Python requires ABI 0.5 (release/ENGINE-RELEASE.md, "Changing the ABI").
+
 - **FHGM model checks, part 3: K6 history (W6 slice C, Tools#214, inventory
   row 18; Rust API only).** `Engine::fhgm_check_models` now reads the
   supplied predecessor snapshots, in the reference's order:
