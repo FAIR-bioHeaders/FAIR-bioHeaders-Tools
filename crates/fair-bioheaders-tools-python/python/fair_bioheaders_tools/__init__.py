@@ -1483,7 +1483,9 @@ class Engine:
                 if isinstance(text, (bytes, bytearray))
                 else str(text)
             )
-        return self._native.microdata_embed(text, family, sequence, container)
+        return self._native.microdata_embed(
+            text, family, _buffer(sequence, "sequence"), container
+        )
 
     def seqcol(self, source) -> SeqColResult:
         """The GA4GH sequence collection (SeqCol) digests of a FASTA, as
