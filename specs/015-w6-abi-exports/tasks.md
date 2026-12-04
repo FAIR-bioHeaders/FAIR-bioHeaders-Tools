@@ -47,10 +47,10 @@
 ## Phase 3: PR 2, Tools-Python (US4)
 
 - [ ] T009 `REQUIRED_ABI` 0.5 and `engine-pin.json` at PR 1's merge.
-- [ ] T010 verify-links D-08 through the engine (drops the `d08` fallback). Fallbacks: `python-raises`, `engine-limit` and `unrepresentable` (any `TypeError`/`ValueError` from the call).
-- [ ] T011 `fhgm.check_models` through the engine. Fallbacks: `argument-type`, `python-raises` (every raise, marked or not), `engine-limit`, `inexact-message`, `divergence` (`FhgmResult.exact`) and `bundle-mismatch`.
-- [ ] T012 Both-backend tests, docs, CHANGELOG. Then the PR, green CI and a report.
+- [x] T010 verify-links D-08 through the engine (drops the `d08` fallback). Fallbacks: `python-raises`, `engine-limit` and `unrepresentable` (any `TypeError`/`ValueError` from the call).
+- [x] T011 `fhgm.check_models` through the engine. Fallbacks: `argument-type`, `python-raises` (every raise, marked or not), `engine-limit`, `inexact-message`, `divergence` (`FhgmResult.exact`) and `bundle-mismatch`.
+- [x] T012 Both-backend tests, docs, CHANGELOG. Then the PR, green CI and a report.
 
 ## Phase 4: PR 3, Tools follow-up
 
-- [ ] T013 `TOOLKIT_COMMIT` at PR 2's merge, `TOOLKIT_ABI_TRANSITION: ''`.
+- [x] T013 `TOOLKIT_COMMIT` at PR 2's merge (Tools-Python #30, `598d3a9`), `TOOLKIT_ABI_TRANSITION: ''`.
