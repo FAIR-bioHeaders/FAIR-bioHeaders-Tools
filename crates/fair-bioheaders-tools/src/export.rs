@@ -473,20 +473,19 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
 
-    static CACHE: OnceLock<std::collections::HashMap<String, &'static serde_json::Value>> =
-        OnceLock::new();
+    static BUNDLE: OnceLock<Bundle> = OnceLock::new();
+    static CACHE: OnceLock<HashMap<String, serde_json::Value>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
         let mut m = std::collections::HashMap::new();
         for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
-                let leaked: &'static serde_json::Value = Box::leak(Box::new(v));
-                m.insert((*name).to_owned(), leaked);
+                m.insert((*name).to_owned(), v);
             }
         }
         m
     });
 
-    let bundle = Bundle::load();
+    let bundle = BUNDLE.get_or_init(Bundle::load);
     let profile = crate::selection::Profile::load("python").expect("python profile");
     let family_name = family.name();
 
@@ -495,17 +494,15 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         .releases
         .get(&profile.current_release)
         .and_then(|files| files.get(family_name))
-        .cloned()
         .expect("current release ships this family");
-    let current = *cache.get(&current_file).expect("current schema cached");
+    let current = cache.get(current_file).expect("current schema cached");
 
     // Releases: every bundle release that ships this family.
     let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
     for (release, files) in &bundle.releases {
         if let Some(file) = files.get(family_name) {
             if let Some(json) = cache.get(file) {
-                let key: &'static str = Box::leak(release.clone().into_boxed_str());
-                releases.insert(key, *json);
+                releases.insert(release.as_str(), json);
             }
         }
     }
