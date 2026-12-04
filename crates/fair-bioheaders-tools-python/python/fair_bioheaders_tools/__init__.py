@@ -886,7 +886,9 @@ def _strict_json(value) -> bytes:
         if isinstance(item, dict):
             for key, element in item.items():
                 if not isinstance(key, str):
-                    raise TypeError(f"a mapping key must be a str, not {type(key).__name__}")
+                    raise TypeError(
+                        f"a mapping key must be a str, not {type(key).__name__}"
+                    )
                 check(element)
             return
         raise TypeError(f"{type(item).__name__} has no exact JSON form")

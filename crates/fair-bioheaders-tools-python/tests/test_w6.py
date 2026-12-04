@@ -17,11 +17,15 @@ import hashlib
 import io
 import json
 import os
+import sys
 from pathlib import Path
 
 import fair_bioheaders_tools as fht
 import pytest
 from conftest import ALLOWED_OMISSION, REPO, missing_corpus_allowed
+
+#: Whether this platform's file systems store a name that is not UTF-8.
+UNDECODABLE_FILE_NAMES = sys.platform.startswith("linux")
 
 CORPUS = REPO / "crates/fair-bioheaders-tools/tests/corpus"
 GOLDEN = json.loads((CORPUS / "w6-abi-projection.json").read_text())
@@ -58,9 +62,12 @@ def _check(section, digests):
     differ = [
         i
         for i, (w, d) in enumerate(zip(want, digests))
-        if (d is not None and w != d) or (d is None and w is not None and not missing_corpus_allowed())
+        if (d is not None and w != d)
+        or (d is None and w is not None and not missing_corpus_allowed())
     ]
-    assert not differ, f"{section}: projections differ from the golden file at {differ[:20]}"
+    assert (
+        not differ
+    ), f"{section}: projections differ from the golden file at {differ[:20]}"
     if any(d is None and w is not None for w, d in zip(want, digests)):
         pytest.skip(ALLOWED_OMISSION)
 
@@ -116,7 +123,11 @@ def _seqcol_input(entry):
         data += base64.b64decode(recipe["unit"]) * recipe["times"]
         data += base64.b64decode(recipe["tail"])
         # As w6_abi.rs: plain gzip stands in for any compression.
-        return gzip.compress(data, compresslevel=1, mtime=0) if recipe.get("compression") else data
+        return (
+            gzip.compress(data, compresslevel=1, mtime=0)
+            if recipe.get("compression")
+            else data
+        )
     return _resolve(entry["file"], entry["sha256"])
 
 
@@ -153,10 +164,17 @@ def test_seqcol_paths_and_arguments(engine, tmp_path):
     ]
     assert expected["records"][0][2].startswith("SQ.")
     # An undecodable file name, as str (surrogate escapes) and bytes PathLike.
+    # Only Linux file systems store one (macOS refuses it, Windows names are
+    # UTF-16).
     raw = os.fsencode(str(tmp_path)) + b"/x\xff.fa"
-    with open(raw, "wb") as stream:
-        stream.write(fasta)
-    assert _seqcol(engine.seqcol(os.fsdecode(raw))) == expected
+    if UNDECODABLE_FILE_NAMES:
+        with open(raw, "wb") as stream:
+            stream.write(fasta)
+        assert _seqcol(engine.seqcol(os.fsdecode(raw))) == expected
+    else:
+        raw = os.fsencode(str(tmp_path / "x.fa"))
+        with open(raw, "wb") as stream:
+            stream.write(fasta)
 
     class BytesPath:
         def __fspath__(self):
@@ -243,9 +261,13 @@ def test_genome_reference_manifest_parity(engine, tmp_path, monkeypatch):
                 Path(label).parent.mkdir(parents=True, exist_ok=True)
                 Path(label).write_bytes(data)
             paths = [label for label, _ in genomes]
-            assert _genome(engine.genome_reference_result(reference, paths)) == projection
             assert (
-                _genome(engine.genome_reference_result(reference, [Path(p) for p in paths]))
+                _genome(engine.genome_reference_result(reference, paths)) == projection
+            )
+            assert (
+                _genome(
+                    engine.genome_reference_result(reference, [Path(p) for p in paths])
+                )
                 == projection
             )
     _check("genome_reference", digests)
@@ -260,8 +282,9 @@ def test_genome_reference_labels_and_arguments(engine, tmp_path):
     reference = GENOME_MANIFEST["references"][0]
     plain = engine.genome_reference_result(reference, [("g.fa", GENOME)])
     assert (plain.match, plain.detail, plain.matched) == ("matched", "g.fa", (0,))
-    # An undecodable label keeps its surrogate escapes in the detail.
-    odd = os.fsdecode(b"g\xff.fa")
+    # An undecodable label keeps its surrogate escapes in the detail
+    # (Windows has no such names: its file system encoding is strict).
+    odd = "g\udcff.fa"
     result = engine.genome_reference_result(reference, [(odd, GENOME)])
     assert result.status == plain.status and result.match == plain.match
     assert result.detail == plain.detail.replace("g.fa", odd)
@@ -321,12 +344,19 @@ def _fhgm(r):
             "records": report["records"],
             "history": report["history"],
             "disclosure": report["disclosure"],
-            "rules": [[k, v["status"], v["reason"]] for k, v in report["rules"].items()],
+            "rules": [
+                [k, v["status"], v["reason"]] for k, v in report["rules"].items()
+            ],
             "snapshots": [
-                [s["subject"], [[k, v["status"], v["reason"]] for k, v in s["rules"].items()]]
+                [
+                    s["subject"],
+                    [[k, v["status"], v["reason"]] for k, v in s["rules"].items()],
+                ]
                 for s in report["snapshots"]
             ],
-            "pointers": [[p["modelId"], p["verdict"], p["detail"]] for p in report["pointers"]],
+            "pointers": [
+                [p["modelId"], p["verdict"], p["detail"]] for p in report["pointers"]
+            ],
             "warnings": list(report["warnings"]),
             "text": "\n".join(report["lines"]),
         }
@@ -367,7 +397,9 @@ def test_fhgm_manifest_parity(engine, tmp_path):
         enabled = (entry["enabled"] or "").strip().lower() in ("1", "true", "yes", "on")
         data = _blob(manifest, entry["input"])
         prior = [_blob(manifest, d) for d in entry["predecessors"]]
-        result = engine.fhgm_check_models(data, prior, enabled=enabled, contract=contract)
+        result = engine.fhgm_check_models(
+            data, prior, enabled=enabled, contract=contract
+        )
         projection = _fhgm(result)
         digests.append(_digest(projection))
         exact += result.exact
@@ -404,7 +436,9 @@ def test_fhgm_arguments(engine):
     assert report.report["feature"] == "not-run"
     assert list(report.report["rules"]) == [f"K{n}" for n in range(1, 7)]
     assert report.report["contract"]["modelContractVersion"] == "0.1"
-    draft = engine.fhgm_check_models(b"##gff-version 3\n", enabled=True, contract="draft")
+    draft = engine.fhgm_check_models(
+        b"##gff-version 3\n", enabled=True, contract="draft"
+    )
     assert len(draft.report["warnings"]) == 1
     with pytest.raises(ValueError, match="unknown FHGM contract"):
         engine.fhgm_check_models(b"", enabled=True, contract="0.1")
