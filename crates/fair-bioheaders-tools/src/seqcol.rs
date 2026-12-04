@@ -98,13 +98,29 @@ impl SeqCol {
 impl SeqColLevel1 {
     /// The level-0 digest of these level-1 digests: over the inherent
     /// attributes `names` and `sequences` only.
+    ///
+    /// The field values are emitted as canonical JSON string literals
+    /// (Tools #274). They are usually the 32-character base64url digests
+    /// this module computes, for which escaping is the identity and the
+    /// hashed bytes are exactly the historical interpolation; but the
+    /// fields are public and caller-writable, and raw interpolation let two
+    /// different malformed values (e.g. names=`a`,
+    /// sequences=`b","sequences":"c` versus names=`a","sequences":"b`,
+    /// sequences=`c`) produce identical object bytes — and therefore the
+    /// same digest — because an embedded quote could close one string and
+    /// inject a duplicate key. Canonical escaping is injective on all
+    /// strings, so distinct field values now always hash distinct bytes.
     pub fn digest(&self) -> String {
-        // Keys sorted; the digests are base64url, which JSON never escapes.
-        let object = format!(
-            "{{\"names\":\"{}\",\"sequences\":\"{}\"}}",
-            self.names, self.sequences
-        );
-        sha512t24u(object.as_bytes())
+        // Keys sorted; each value canonical.
+        // Fixed overhead: `{"names":` 9 + two quoted-value quote pairs 4 +
+        // `,\"sequences\":` 13 + closing brace 1 = 27 bytes.
+        let mut object = Vec::with_capacity(27 + self.names.len() + self.sequences.len());
+        object.extend_from_slice(b"{\"names\":");
+        canonical_json_string(&self.names, &mut object);
+        object.extend_from_slice(b",\"sequences\":");
+        canonical_json_string(&self.sequences, &mut object);
+        object.push(b'}');
+        sha512t24u(&object)
     }
 }
 
@@ -125,24 +141,34 @@ pub fn canonical_strings(items: &[String]) -> Vec<u8> {
         if index > 0 {
             out.push(b',');
         }
-        out.push(b'"');
-        for &byte in item.as_bytes() {
-            match byte {
-                b'"' => out.extend_from_slice(b"\\\""),
-                b'\\' => out.extend_from_slice(b"\\\\"),
-                0x08 => out.extend_from_slice(b"\\b"),
-                b'\t' => out.extend_from_slice(b"\\t"),
-                b'\n' => out.extend_from_slice(b"\\n"),
-                0x0c => out.extend_from_slice(b"\\f"),
-                b'\r' => out.extend_from_slice(b"\\r"),
-                0x00..=0x1f => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
-                _ => out.push(byte),
-            }
-        }
-        out.push(b'"');
+        canonical_json_string(item, &mut out);
     }
     out.push(b']');
     out
+}
+
+/// One canonical JSON string literal appended to `out`: `"` and `\`
+/// escaped, the controls U+0000..U+001F as `\b \t \n \f \r` or
+/// `\u00xx`, every other byte as itself (refget's `ensure_ascii=False`,
+/// RFC 8785 for these characters). Extracted from [`canonical_strings`]
+/// and reused by [`SeqColLevel1::digest`] (Tools #274); the encoding is
+/// injective, so distinct inputs never share literal bytes.
+fn canonical_json_string(item: &str, out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &byte in item.as_bytes() {
+        match byte {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            0x00..=0x1f => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'"');
 }
 
 /// Canonical JSON of an array of non-negative integers.
