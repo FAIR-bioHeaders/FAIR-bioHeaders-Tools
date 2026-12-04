@@ -62,6 +62,11 @@ log) and exits non-zero on the first failed gate.
 | G7 | the shipped `author-roundtrip.gxwf.yml` workflow definition imports on this server |
 | G8/G9 | (optional) the same journey at learner scale with the deposited R6 file: sniffed as plain `fasta`, combine → verify PASSED → strip recovers the **exact learner bytes** |
 
+Committed receipts: `receipt-20261204.json` (first full execution, at the
+original `3a7d127de04` pin) and `receipt-20261204-devtip.json` (re-executed
+2026-12-04 at the current `9447878dec` pin with all 11 gates including both
+learner legs) — CI additionally regenerates and uploads the receipt on every run.
+
 The verify report also carries `Checked with: fair-bioheaders X.Y.Z` — the
 receipt records that measured line, so the executed toolkit version is
 evidence, not an assumption.
