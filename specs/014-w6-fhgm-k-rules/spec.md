@@ -1,6 +1,6 @@
 # Feature Specification: W6 slice C — FHGM model checks (engine)
 
-**Feature Branch**: `p14-w6c-fhgm` (part 1, #270), `p14-w6c-fhgm-k3k5` (part 2)
+**Feature Branch**: `p14-w6c-fhgm` (part 1, #270), `p14-w6c-fhgm-k3k5` (part 2, #275), `p14-w6c-fhgm-k6` (part 3)
 
 **Created**: 2026-12-03
 
@@ -12,7 +12,7 @@
 
 ## Clarifications
 
-### Session 2026-12-03
+### Session 2026-12-03 (part 1; history, superseded where later sessions say so)
 
 Answered from the tasking, the reference and the W6 status note, without asking the user, as the tasking directs.
 
@@ -45,6 +45,23 @@ Answered from the tasking, the reference and the W6 status note, without asking 
 - Q: K5? → A: As the reference's `assembly_keys`/`reference_keys`. Values are compared as Python `str()` forms, so a shared key that differs contradicts, and no shared key is incomparable.
 - Q: What remains? → A: K6 and predecessor history (part 3). A carrier that passes K5 reports `not-run` under K6.
 
+### Session 2026-12-03 (part 3: K6 history)
+
+- Q: In what order are predecessors read? → A: In the reference's order. Each one's checksum comes first (`cli.checksum`, i.e. `SequenceScan.checksum`):
+  - Framing errors, a checksum line count other than one, header-line decoding errors and PyYAML errors are raised.
+  - A non-mapping header raises the incomplete-checksum-line `ValueError`.
+  - Types and texts match the reference, with one looseness: a PyYAML error whose text is the engine reader's own is raised as the base `YAMLError` when the engine's failure doesn't identify the subclass. That is about half of them, and it is checked by `yaml_class`.
+
+  Then the snapshot goes through K1–K5, including the stale-digest B1 check (the stated checksum must equal the one its bytes produce). Bytes are framed without decompression, as the reference's library reads them.
+- Q: What does a failed predecessor do? → A: It leaves the carrier's model `not-run` under the failing rule. The rule's evidence goes to that snapshot's `snapshots[-1].rules` (`reject`, or `not-run` for an unavailable inventory). The carrier's own K1–K5 evidence stays `pass`.
+- Q: How is history keyed? → A: As the reference's dict: by the snapshot's stated checksum. A repeated checksum keeps its first position and takes the later snapshot.
+- Q: When is a model `pass` reported? → A: Only when the carrier and every supplied snapshot pass K1–K5 and every pointer is resolvable. `engine_passes_only_where_the_reference_passes` asserts that every engine `pass` in the manifest is a reference `pass` with every layer equal, except the 12 entries named in `ALLOWED_EXTRA_PASSES`. Those are decision 9 accepting an accession with U+0085, U+001C or U+001F, carried by the header and record of the carrier (6) or of a predecessor linked by an FHR annotates checksum (6). The reference rejects that file at B1, giving `reject` for a carrier and `not-run` for a predecessor.
+- Q: Which other predecessor-position differences are pinned (review of #278)? → A: Each is pinned by name with a strict check of the engine's outcome:
+  - a decision-9 accession in a predecessor beside a normal carrier (engine: K6 reject, no matching assembly link; reference: `not-run` B1);
+  - a U+FEFF accession in a predecessor (engine: `not-run` B1; reference: `pass` or K6 reject);
+  - a predecessor with a nested non-string key, a lone-surrogate escape or a plain-scalar U+FEFF value (engine: the W0 reader's YAML error is raised; reference: `pass`);
+  - newer-Unicode model IDs in a predecessor (engine: `not-run` K3; reference: `pass`).
+
 ### Limits of this slice's evidence
 
 - K3–K6 and predecessor reading are not ported. Entries the reference carries past K2 are compared on every ported layer (header, checksum, base, record count, K1/K2 evidence) and counted.
@@ -75,5 +92,5 @@ A caller that has opted in to FHGM gets the reference's layered report for a car
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,675 entries, with 1,090 exact, 503 unported, 10 inexact and 72 divergences.
+- **SC-001** (part 1): all 1,657 entries accounted for: 860 exact, 729 unported, 10 inexact PyYAML texts (5 mutations under 2 selections) and 58 pinned divergences. Part 2: 1,675 entries, with 1,090 exact, 503 unported, 10 inexact and 72 divergences. Part 3: 1,727 entries, with 1,617 exact, 0 unported, 14 inexact and 96 divergences.
 - **SC-002**: CI green. Independent review by a different model before Adam merges (Claude Sonnet 5.5: approve with fixes; all six findings fixed).

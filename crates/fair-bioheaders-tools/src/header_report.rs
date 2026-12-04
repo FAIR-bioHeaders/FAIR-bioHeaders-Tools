@@ -307,7 +307,7 @@ enum ReadFailure {
 /// errors the engine words differently. The class is reported only for a
 /// genome header (`HeaderReportError::Raised`); a target-header YAML error
 /// is the report's `yaml` check.
-fn pyyaml_class(code: Code, message: &str) -> &'static str {
+pub(crate) fn pyyaml_class(code: Code, message: &str) -> &'static str {
     match code {
         Code::R8DuplicateKey | Code::R8MergeKey => "ConstructorError",
         Code::R8AnchorAlias | Code::R12Tag | Code::R12NonPortable => "ComposerError",

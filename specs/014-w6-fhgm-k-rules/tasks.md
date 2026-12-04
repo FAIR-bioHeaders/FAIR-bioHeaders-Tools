@@ -13,4 +13,6 @@
 - [x] T010 Part 2: `unicode-normalization` added (deny, MSRV 1.85, notices regenerated); K3, K4 and K5 ported; unported count 729 → 503.
 - [x] T011 Part 2 PR #275, CI green; independent review (Claude Sonnet 5.5).
 - [x] T011a Review round: lone-surrogate divergence; K6 evidence guarded; exact count asserted. A `=0.1.23` pin was tried and reverted by Adam's decision (follow current Unicode); `NewerUnicode` restored with 12 tightly checked pins (3 NFD pairs, 3 combining-class reorderings).
-- [ ] T012 Part 3 (K6 history), its own PR.
+- [x] T012 Part 3: K6, predecessors in the reference's order, full comparison (unported 503 → 0); pass-safety test; tightened accession pin.
+- [x] T013 Part 3 PR #278, CI green; independent review (Claude Sonnet 5.5).
+- [x] T013a Review round: 26 predecessor-position divergences pinned with strict checks; named extra passes; U+FEFF carrier outcome pinned in full; YAMLError looseness documented.
