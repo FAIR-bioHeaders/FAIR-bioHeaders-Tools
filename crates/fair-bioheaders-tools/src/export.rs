@@ -463,3 +463,80 @@ impl Engine {
         }
     }
 }
+
+/// Build a [`Contract`] for `family` from the compiled-in bundle, so callers
+/// (notably the PyO3/Python binding) do not have to assemble schema roots by
+/// hand. The `current` root is the profile's current release; `releases` holds
+/// every bundle release that ships a schema for `family`.
+pub fn build_microdata_contract(family: Family) -> Contract<'static> {
+    use crate::selection::Bundle;
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static BUNDLE: OnceLock<Bundle> = OnceLock::new();
+    static CACHE: OnceLock<HashMap<String, serde_json::Value>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        let mut m = std::collections::HashMap::new();
+        for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+                m.insert((*name).to_owned(), v);
+            }
+        }
+        m
+    });
+
+    let bundle = BUNDLE.get_or_init(Bundle::load);
+    let profile = crate::selection::Profile::load("python").expect("python profile");
+    let family_name = family.name();
+
+    // Current root = profile's current release.
+    let current_file = bundle
+        .releases
+        .get(&profile.current_release)
+        .and_then(|files| files.get(family_name))
+        .expect("current release ships this family");
+    let current = cache.get(current_file).expect("current schema cached");
+
+    // Releases: every bundle release that ships this family.
+    let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
+    for (release, files) in &bundle.releases {
+        if let Some(file) = files.get(family_name) {
+            if let Some(json) = cache.get(file) {
+                releases.insert(release.as_str(), json);
+            }
+        }
+    }
+
+    Contract { current, releases }
+}
+
+impl Engine {
+    /// Export one article-table record as a metadata DOCUMENT, building the
+    /// contract from the compiled-in bundle for `family`. This is the
+    /// Python-facing entry point; the lower-level [`Engine::microdata_export`]
+    /// takes an explicit contract.
+    pub fn microdata_export_family(
+        &self,
+        text: &str,
+        family: Family,
+        format: ExportFormat,
+        limits: &Limits,
+    ) -> Result<Exported<'static>, ExportError> {
+        let contract = build_microdata_contract(family);
+        self.microdata_export(text, family, &contract, format, limits)
+    }
+
+    /// Emit a file-bound FH* artifact from the table, building the contract
+    /// from the compiled-in bundle for `family`. Python-facing entry point.
+    pub fn microdata_embed_family(
+        &self,
+        text: &str,
+        family: Family,
+        sequence: &[u8],
+        container: Container,
+        limits: &Limits,
+    ) -> Result<Embedded<'static>, ExportError> {
+        let contract = build_microdata_contract(family);
+        self.microdata_embed(text, family, &contract, sequence, container, limits)
+    }
+}
