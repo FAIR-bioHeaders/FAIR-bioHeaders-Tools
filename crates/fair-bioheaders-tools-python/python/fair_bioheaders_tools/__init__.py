@@ -1470,8 +1470,14 @@ class Engine:
     def microdata_embed(
         self, text, sequence, *, family: str = "FHR", container: str = "fasta"
     ):
-        """Emit a file-bound FH* artifact from an article table, computing
-        the checksum over the EXACT supplied ``sequence`` bytes. ``sequence``
+        """Emit a file-bound FH* artifact from an article table. The FH
+        checksum (``combined["checksum"]``) is stamped by the combine layer
+        over the emitted artifact's content — an existing header block in
+        ``sequence`` is stripped and gzip/BGZF input is decoded first, as
+        :meth:`combine` does — not over the raw supplied bytes. The result's
+        ``sequence_sha256`` is a distinct value: the SHA-256 digest of the
+        exact supplied ``sequence`` buffer, including any existing header or
+        compression framing, before combine strips/decodes it. ``sequence``
         is bytes or a C-contiguous buffer. Returns a dict with ``status``,
         ``combined`` (output bytes, checksum, header_type, warnings),
         ``record``, ``warnings``, ``losses``, ``provenance`` and
