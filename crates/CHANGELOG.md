@@ -21,8 +21,12 @@ are released together from `core-vX.Y.Z` tags; see
   in the same call by damaged gzip body is now valid read whole, as it
   already was in pieces (the header-only decision of 2026-11-28). vitalStats
   is unchanged. It frames the reference's 1 MiB windows, so a gzip error
-  wins over a late line in the same window, as in the reference. A
-  behaviour-only fix: no ABI, API or conformance-manifest change. The gzip
+  wins over a late line in the same window, as in the reference. A second
+  split dependence, found by the strengthened gzip fuzz target, is fixed too:
+  a call that filled the 64 KiB output buffer with no input left held the
+  rest of its output back until the next push, so a member cut short passed
+  on different bytes for different splits. The decoder now drains that
+  output before it returns. A behaviour-only fix: no ABI, API or conformance-manifest change. The gzip
   and verify fuzz targets now also compare whole and chunked reads, and the
   minimised input is a regression test and a checked-in fuzz seed.
 

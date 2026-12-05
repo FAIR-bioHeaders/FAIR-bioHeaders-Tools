@@ -94,7 +94,12 @@ impl Decoder {
         mut input: &[u8],
         out: &mut dyn FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), PushError<E>> {
-        while !input.is_empty() {
+        // A call that fills the output buffer may hold more output back
+        // with no input left; it is drained before returning, so how the
+        // input was split never decides which bytes the sink has seen.
+        let mut drain = false;
+        while !input.is_empty() || drain {
+            drain = false;
             match &mut self.state {
                 State::Header(buffer) => {
                     // Take bytes until the header parses or is known incomplete.
@@ -145,6 +150,8 @@ impl Decoder {
                     })?;
                     if status == Status::StreamEnd {
                         self.state = State::Trailer(Vec::with_capacity(8));
+                    } else if produced == self.output.len() {
+                        drain = true;
                     } else if consumed == 0 && produced == 0 {
                         // Needs more input than this call holds.
                         if input.is_empty() {
@@ -390,6 +397,39 @@ mod tests {
                 matches!(stopped, Err(PushError::Sink("sink"))),
                 "chunk {size}"
             );
+        }
+    }
+
+    /// Tools#214 (fuzz, gzip target): a call that filled the output buffer
+    /// with no input left held the rest of its output back until the next
+    /// push, so a member cut short lost different bytes for different
+    /// splits. The decoder drains it before returning.
+    #[test]
+    fn full_output_buffer_is_drained_for_every_split() {
+        let input = include_bytes!("../tests/corpus/regression-gzip-full-output-drain.bin");
+        let run = |size: usize| {
+            let mut decoder = Decoder::new();
+            let mut output = Vec::new();
+            let mut failure = None;
+            for piece in input.chunks(size) {
+                let pushed = decoder.push::<()>(piece, &mut |d| {
+                    output.extend_from_slice(d);
+                    Ok(())
+                });
+                if let Err(PushError::Gzip(g)) = pushed {
+                    failure = Some(g.code);
+                    break;
+                }
+            }
+            if failure.is_none() {
+                failure = decoder.finish().err().map(|g| g.code);
+            }
+            (output, failure)
+        };
+        let whole = run(input.len());
+        assert_eq!(whole.1, Some(Code::R1GzipTruncated));
+        for size in 1..=64 {
+            assert!(run(size) == whole, "chunk {size}");
         }
     }
 
