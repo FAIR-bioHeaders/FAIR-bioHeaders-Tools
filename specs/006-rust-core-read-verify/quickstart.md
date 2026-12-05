@@ -29,10 +29,19 @@ uv pip install /tmp/wheels/fair_bioheaders_tools-*.whl
 TOOLKIT_COMMIT=$(awk '/TOOLKIT_COMMIT:/ {print $2}' .github/workflows/engine-python.yml)
 git clone https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python /tmp/toolkit
 git -C /tmp/toolkit checkout "$TOOLKIT_COMMIT"
-uv pip install '/tmp/toolkit[jsonld]' pytest 'rdflib>=7.1,<8' 'xmlschema>=4.0'
+# Test dependencies: the [jsonld] extra supplies pyld; dcmi_test.py imports
+# rdflib unconditionally and jats_xsd_test.py imports xmlschema. pytest >=9.0.3
+# is the toolkit's own dev pin (CVE-2025-71176).
+uv pip install '/tmp/toolkit[jsonld]' 'pytest>=9.0.3' 'rdflib>=7.1,<8' 'xmlschema>=4.0'
+# The toolkit's specification-comparison tests read FHR_SPECIFICATION; use the
+# release the pinned toolkit bundles, from the Specification checkout above.
+TOOLKIT_RELEASE=$(python -c "import json; print(json.load(open('/tmp/toolkit/bioheaders/schemas/bundled.json'))['current']['release'])")
+git -C spec fetch --tags --quiet
+git -C spec worktree add "../spec-$TOOLKIT_RELEASE" "$TOOLKIT_RELEASE"
+export FHR_SPECIFICATION=$PWD/spec-$TOOLKIT_RELEASE
 (cd /tmp && python -c 'import bioheaders; print(bioheaders.__file__)')  # installed, not /tmp/toolkit
-(cd /tmp && pytest -q /tmp/toolkit/tests)                          # default: pure Python
-(cd /tmp && BIOHEADERS_ENGINE=rust pytest -q /tmp/toolkit/tests)   # opt-in engine
+(cd /tmp && FHR_REQUIRE_ENGINE=1 FHR_REQUIRE_SPECIFICATION=1 pytest -q /tmp/toolkit/tests)  # default: pure Python
+(cd /tmp && BIOHEADERS_ENGINE=rust FHR_REQUIRE_ENGINE=1 FHR_REQUIRE_SPECIFICATION=1 pytest -q /tmp/toolkit/tests)  # opt-in engine
 ```
 
 Using the library from Python:
