@@ -95,10 +95,13 @@ differential. Cross-compiling, building or importing a package is not L3.
   new engine pass. Retired predicates and canonical counterparts are accounted
   in the retirement crosswalk, not deleted.
 - Parser differentials and compressed-input negative controls stay in the
-  inventory: `crates/fair-bioheaders-tools/tests/targeted.rs` for gzip/BGZF
-  padding/trailing data, `R1.gzip-truncated` and `R1.gzip-crc-mismatch`; the
-  Spec R3 compressed tamper vector; `tests/npp_report_test.py:217` for
-  selected-schema provenance; and the YAML parser differential with its planned
+  inventory: `crates/fair-bioheaders-tools/tests/targeted.rs` for **gzip**
+  padding/trailing data, `R1.gzip-truncated` and `R1.gzip-crc-mismatch` (these
+  construct ordinary gzip members, not BGZF blocks); the Spec R3 compressed
+  tamper vector; `tests/npp_report_test.py:217` for selected-schema provenance;
+  BGZF carriage is covered by the Spec `fasta-bgzf`, `gfa-bgzf`,
+  `fhp-fasta-bgzf` and `fhgff3-bgzf` valid vectors, not by BGZF-specific
+  negative tests; and the YAML parser differential with its planned
   `supplemental-yaml-pyyaml` job (research.md R1).
 - Foreign-language acceptance helpers to migrate are inventoried in §10. They
   are moved into the owning wrapper's native language in the same PRs that
@@ -262,7 +265,7 @@ Cells marked **planned** do not exist yet and name the owner.
 | Family | Rust API | Fixture / test / source revision | Independent expectation | Native installed-wrapper check | Consumer receipt |
 | --- | --- | --- | --- | --- | --- |
 | Shared-capture binding and mutation/identity failures | NPP report capture (**planned** Rust port) | `tests/npp_report_test.py` at `982c2e22c4c00856b61ced3a470af477dae39e89`: shared-capture ABA (`:444`), option-shaped-parent refusal (`:285`), initial identity mismatch (`:492`), launch failure (`:516`), FIFO (`:585`), timeout (`:651`), malformed candidate (`:716`) | structured input-error, layers retained, bounded runtime, no capture race | **planned** Rust NPP report tests + installed Tools-Python NPP lane | existing Python receipt at `982c2e22…`; Spec #292 |
-| Compressed/CRC behavior and record-aware provenance | core gzip/BGZF reader | Tools `crates/fair-bioheaders-tools/tests/targeted.rs` (`gzip_members_padding_and_trailing_data`, `R1.gzip-truncated`, `R1.gzip-crc-mismatch`); Spec R3 compressed tamper; `tests/npp_report_test.py:217` selected-schema provenance | decompressed bytes hashed; truncated trailer and CRC failure rejected; selected-schema digest distinct from registry digest | Rust L1 vectors; wrapper native conformance | Tools `targeted.rs` receipt; G1 SC-007 covers memory/decompression limits only |
+| Compressed/CRC behavior and record-aware provenance | core gzip/BGZF reader | Tools `crates/fair-bioheaders-tools/tests/targeted.rs` (`gzip_members_padding_and_trailing_data`, `R1.gzip-truncated`, `R1.gzip-crc-mismatch`; ordinary gzip, not BGZF); Spec R3 compressed tamper; Spec `fasta-bgzf`/`gfa-bgzf`/`fhp-fasta-bgzf`/`fhgff3-bgzf` carriage vectors; `tests/npp_report_test.py:217` selected-schema provenance | decompressed bytes hashed; truncated gzip trailer and CRC failure rejected; BGZF carriage reads; selected-schema digest distinct from registry digest | Rust L1 vectors; wrapper native conformance | Tools `targeted.rs` receipt; G1 SC-007 covers memory/decompression limits only |
 | Independent layers / unchecked / NOT_RUN / exit outcomes | `Report` layers; `verify_parent_links` | Spec manifests; #207 §2 | schema/integrity/parent/biological/external separate; `NotChecked` distinct | wrapper native tests | Tools #229 receipt |
 | Special-file / option / timeout / launch / malformed-candidate safeguards | NPP report/CLI options (**planned** Rust port) | `tests/npp_report_test.py` at `982c2e22c4c00856b61ced3a470af477dae39e89`: FIFO (`:585`), timeout (`:651`), launch failure (`:516`), malformed candidate (`:716`), option-shaped-parent (`:285`) | fail-closed; timeout is a failure, never invalid; no `open()` that waits forever | **planned** Rust NPP report tests + installed Tools-Python NPP lane | existing Python receipt at `982c2e22…`; Spec #292 |
 | JATS/HTML context / golden / XSD evidence and no-artifact guards | Tools-owned **Rust XSD replacement** (required); Python harness supplemental during transition | Spec #249/#292 fixtures; pinned offline JATS 1.4 schema closure; missing-resource and remote-resolution negatives | golden vectors; no-artifact guard; wrapped-fragment ≠ full-article | Rust XSD check required; Python harness supplemental; explicit missing-resource/remote-resolution negatives | Spec #292 receipts |
