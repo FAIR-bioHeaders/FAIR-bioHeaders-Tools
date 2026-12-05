@@ -1,0 +1,117 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Wasm == native parity under Node (specs/017-wasm-core, FR-008): replay
+// every line of the native case file (tests/parity_cases.rs) through the
+// module and require the identical rc, JSON bytes and binary output.
+//
+//   FH_WASM_MODULE=.../fhcore_wasm.wasm FH_WASM_CASES=.../cases.jsonl node --test test/
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { FhCore } from "../index.js";
+
+const MODULE = process.env.FH_WASM_MODULE;
+const CASES = process.env.FH_WASM_CASES;
+
+function input(spec) {
+  if (spec.path !== undefined) return new Uint8Array(readFileSync(spec.path));
+  return new Uint8Array(Buffer.from(spec.b64, "base64"));
+}
+
+const sha256 = (b) => createHash("sha256").update(b).digest("hex");
+const utf8 = (s) => new TextEncoder().encode(s);
+
+function run(core, engines, c) {
+  const engine = () => {
+    if (!engines.has(c.engine)) {
+      const r = core.raw("fh_engine_new", utf8(c.engine));
+      assert.equal(r.rc, 0, r.json);
+      engines.set(c.engine, r.handle);
+    }
+    return engines.get(c.engine);
+  };
+  switch (c.call) {
+    case "verify":
+      return core.raw("fh_verify_bytes", engine(), c.op, c.container, input(c.data));
+    case "stream": {
+      const s = core.raw("fh_stream_new", engine(), c.op, c.container);
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        for (let i = 0; i < data.length; i += c.chunk) {
+          const f = core.raw("fh_stream_feed", s.handle, data.subarray(i, i + c.chunk));
+          if (f.rc !== 0) return f;
+          if (c.op === 0 && JSON.parse(f.json).progress === "complete") break;
+        }
+        return core.raw("fh_stream_finish", s.handle);
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
+    case "header_report":
+      return core.raw(
+        "fh_gff3_header_report",
+        engine(),
+        utf8(c.label),
+        input(c.data),
+        c.genome_c,
+        utf8(c.genome_label ?? ""),
+        c.genome ? input(c.genome) : new Uint8Array(0),
+      );
+    case "strip":
+      return core.raw("fh_strip_bytes", engine(), c.container, input(c.data));
+    case "engine_new": {
+      const r = core.raw("fh_engine_new", utf8(c.options));
+      if (r.rc !== 0) return r;
+      const info = core.raw("fh_engine_info", r.handle);
+      core.rawVoid("fh_engine_free", r.handle);
+      return info;
+    }
+    case "container_for_name":
+      return { rc: 0, json: String(core.containerForName(c.name)), data: new Uint8Array(0) };
+    default:
+      throw new Error(`unknown call ${c.call}`);
+  }
+}
+
+test("Wasm == native over every parity case", { skip: !MODULE || !CASES }, () => {
+  const t0 = performance.now();
+  const core = FhCore.fromModule(new WebAssembly.Module(readFileSync(MODULE)));
+  const engines = new Map();
+  const lines = readFileSync(CASES, "utf8").split("\n").filter((l) => l.length > 0);
+  const byCall = {};
+  const failures = [];
+  for (const line of lines) {
+    const c = JSON.parse(line);
+    const got = run(core, engines, c);
+    byCall[c.call] = (byCall[c.call] ?? 0) + 1;
+    const data = c.data_sha256 === null ? null : sha256(got.data);
+    if (got.rc !== c.rc || got.json !== c.json || data !== c.data_sha256) {
+      failures.push({ id: c.id, rc: [got.rc, c.rc], json: got.json === c.json, data: data === c.data_sha256 });
+    }
+  }
+  const receipt = {
+    harness: "node --test (js/test/parity.test.js)",
+    node: process.version,
+    cases: lines.length,
+    byCall,
+    equal: lines.length - failures.length,
+    failures: failures.slice(0, 50),
+    failureCount: failures.length,
+    seconds: Number(((performance.now() - t0) / 1000).toFixed(1)),
+    moduleSha256: sha256(readFileSync(MODULE)),
+    ciRunId: process.env.GITHUB_RUN_ID ?? null,
+  };
+  if (process.env.FH_WASM_RECEIPT) {
+    mkdirSync(dirname(process.env.FH_WASM_RECEIPT), { recursive: true });
+    writeFileSync(process.env.FH_WASM_RECEIPT, JSON.stringify(receipt, null, 2) + "\n");
+  }
+  console.log(JSON.stringify(receipt, null, 2));
+  assert.equal(failures.length, 0, `${failures.length} cases differ`);
+  assert.ok(lines.length > 9000, `only ${lines.length} cases`);
+});

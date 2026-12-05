@@ -7,6 +7,36 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **A WebAssembly build of the engine: Wasm interface 0.1 (Tools#249; specs/017-wasm-core).**
+  `crates/fair-bioheaders-tools-wasm` builds one module, `fhcore_wasm.wasm`,
+  for JavaScript and the JVM. It needs no native library, and nothing is
+  published yet. The engine crate, the C ABI (0.6), PyO3, the main
+  `Cargo.lock` and the release notices are unchanged.
+  - **Exports.** Verify and validate, on whole inputs or chunked; the FHGFF3
+    header report; strip; engine options and info; `container_for_name`.
+    Inputs are bytes and each result is one JSON document. The semantics are
+    the C ABI's (statuses, `FH_E_*` codes, limits), and the divergence markers
+    (`reference_raises`, `inexact`, `raised.exact`) are result fields.
+  - **Target.** `wasm32-wasip1`, with the 15 preview1 imports supplied by each
+    host. There are no files and no environment. `wasm32-unknown-unknown`
+    would import wasm-bindgen glue through getrandom.
+  - **No SIMD.** The module is limited to rustc's default Wasm features, so
+    Chicory runs it on Java 17 and 21. Because bytecount 0.6.9 compiles SIMD128
+    on every wasm32 build, the crate is its own Cargo workspace and patches it
+    (`vendor/bytecount`: three `cfg`s). A test keeps shared versions equal to
+    the main lockfile's.
+  - **Hosts.** `js/` is an ES module with TypeScript types. `java/` is a Maven
+    project for Java 17+ on Chicory 1.7.5, with the module inside the jar.
+  - **Parity.** `tests/parity_cases.rs` writes 9,130 cases with their native
+    results. They cover C-FROZEN, C-SOURCE, C-FHT and C-POLICY (whole,
+    61-byte and 1-byte chunks), every header-report and strip parity entry,
+    the SeqCol and vitalStats inputs, engine options and bad arguments. The
+    new `Wasm` workflow replays them under Node and under Chicory on Java 17
+    and 21, requires identical bytes, and uploads receipts.
+  - **Size and speed.** The module is 4.45 MB raw and 1.23 MB gzipped.
+    Checksum throughput is 263 MiB/s under Node and 61 MiB/s under Chicory,
+    against 520 MiB/s natively.
+
 - **CI: the ABI 0.6 change completed the three-PR sequence.** #283 set
   `TOOLKIT_ABI_TRANSITION: '0.6'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `a61e185`: main after its #34, with `REQUIRED_ABI`

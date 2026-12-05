@@ -39,7 +39,10 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
 4. The release PR is merged to `main`: `[workspace.package] version` in
    `Cargo.toml` is `X.Y.Z` (no `-dev`), `crates/CHANGELOG.md` has a
    `## X.Y.Z` entry, and CI on that `main` commit is green, including
-   `Engine (Python)`.
+   `Engine (Python)` and `Wasm`. The Wasm crate is its own workspace, so its
+   `version` in `crates/fair-bioheaders-tools-wasm/Cargo.toml` is set to
+   `X.Y.Z` by hand too (its `tests/lockfile.rs` fails otherwise). The Wasm
+   module is not a release artifact yet (specs/017).
 5. If the release changes the ABI (`ABI_VERSION` in
    `crates/fair-bioheaders-tools/src/engine.rs`, for example 0.1 → 0.2),
    the sequence in "Changing the ABI" below is complete: `TOOLKIT_ABI_TRANSITION`

@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+  JVM host for the FAIR-bioHeaders Wasm module (specs/017-wasm-core), over
+  Chicory (pure Java; no native library). Packaging design only: nothing is
+  published from here, and the coordinates are provisional (Tools#249).
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>io.github.fair-bioheaders</groupId>
+  <artifactId>fair-bioheaders-core-wasm</artifactId>
+  <version>0.5.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+  <name>FAIR-bioHeaders core (Wasm, Chicory)</name>
+  <description>The FAIR-bioHeaders Rust engine as one WebAssembly module, run on the JVM by Chicory</description>
+  <url>https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools</url>
+  <licenses>
+    <license>
+      <name>MPL-2.0</name>
+      <url>https://mozilla.org/MPL/2.0/</url>
+    </license>
+  </licenses>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <chicory.version>1.7.5</chicory.version>
+    <!-- The module to embed and test: built by cargo with CARGO_TARGET_DIR at the repository's target/ (see the crate README). -->
+    <fhcore.wasm>${project.basedir}/../../../target/wasm32-wasip1/release/fhcore_wasm.wasm</fhcore.wasm>
+    <fhcore.cases></fhcore.cases>
+    <fhcore.receipt></fhcore.receipt>
+    <fhcore.faultModule></fhcore.faultModule>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.dylibso.chicory</groupId>
+      <artifactId>runtime</artifactId>
+      <version>${chicory.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.dylibso.chicory</groupId>
+      <artifactId>compiler</artifactId>
+      <version>${chicory.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.13.4</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>2.20.1</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <resources>
+      <!-- The module ships inside the jar, so the jar runs anywhere. -->
+      <resource>
+        <directory>${project.build.directory}/wasm</directory>
+      </resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <version>3.1.0</version>
+        <executions>
+          <execution>
+            <id>copy-wasm</id>
+            <phase>generate-resources</phase>
+            <goals><goal>run</goal></goals>
+            <configuration>
+              <target>
+                <copy file="${fhcore.wasm}" tofile="${project.build.directory}/wasm/io/github/fairbioheaders/core/fhcore.wasm" failonerror="true"/>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.4</version>
+        <configuration>
+          <systemPropertyVariables>
+            <fhcore.cases>${fhcore.cases}</fhcore.cases>
+            <fhcore.receipt>${fhcore.receipt}</fhcore.receipt>
+            <fhcore.faultModule>${fhcore.faultModule}</fhcore.faultModule>
+            <chicory.version>${chicory.version}</chicory.version>
+          </systemPropertyVariables>
+          <argLine>-Xss8m</argLine>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

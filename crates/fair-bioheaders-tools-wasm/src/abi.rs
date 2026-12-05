@@ -1,0 +1,413 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The module's exports (wasm32 only): linear-memory buffers in, result
+//! handles out. See the crate README for the calling convention.
+//!
+//! - The host allocates input buffers with `fh_alloc`, writes them, passes
+//!   `(ptr, len)` pairs and frees them with `fh_free`. A call never keeps a
+//!   pointer to an input after it returns.
+//! - Engines, streams and results are `u32` handles into a table owned by
+//!   the module. Handles are never reused; an unknown, freed or wrong-kind
+//!   handle is `FH_E_INVALID_HANDLE`, never undefined behaviour.
+//! - Every call that can fail returns a result handle (never 0). Its `rc` is
+//!   `FH_OK` or an `FH_E_*` code; its JSON is the result document, or the
+//!   failure (`{"error", "code", "message"}`); its data is a binary output
+//!   (the stripped payload); its handle is a created engine or stream.
+//!   Pointers returned by the result accessors stay valid until the result
+//!   is freed.
+//! - A panic traps (Wasm aborts on panic) after writing its message to
+//!   standard error (`fd_write` on fd 2). The host reports the trap as
+//!   `FH_E_INTERNAL` with that message and must discard the instance.
+
+use crate::api::{self, Failure, rc};
+use fair_bioheaders_tools::{Engine, Verifier};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+enum Object {
+    Engine(Engine),
+    Stream(Box<Verifier>),
+    /// A stream that `fh_stream_finish` consumed: later calls are
+    /// `FH_E_STATE`, as for a finished C stream.
+    Finished,
+    Result(Output),
+}
+
+struct Output {
+    rc: i32,
+    json: Vec<u8>,
+    data: Vec<u8>,
+    handle: u32,
+}
+
+thread_local! {
+    static TABLE: RefCell<BTreeMap<u32, Object>> = const { RefCell::new(BTreeMap::new()) };
+    static NEXT: Cell<u32> = const { Cell::new(1) };
+}
+
+fn insert(object: Object) -> u32 {
+    let id = NEXT.with(|n| {
+        let id = n.get();
+        // 2^32 - 1 handles per instance; past that, refuse rather than reuse.
+        assert!(id != u32::MAX, "handle space exhausted");
+        n.set(id + 1);
+        id
+    });
+    TABLE.with(|t| t.borrow_mut().insert(id, object));
+    id
+}
+
+fn emit(result: Result<(String, Vec<u8>, u32), Failure>) -> u32 {
+    let output = match result {
+        Ok((json, data, handle)) => Output {
+            rc: rc::OK,
+            json: json.into_bytes(),
+            data,
+            handle,
+        },
+        Err(f) => Output {
+            rc: f.code,
+            json: f.to_json().into_bytes(),
+            data: Vec::new(),
+            handle: 0,
+        },
+    };
+    insert(Object::Result(output))
+}
+
+fn json_only(result: Result<String, Failure>) -> u32 {
+    emit(result.map(|j| (j, Vec::new(), 0)))
+}
+
+fn engine(e: u32) -> Result<Engine, Failure> {
+    TABLE.with(|t| match t.borrow().get(&e) {
+        Some(Object::Engine(engine)) => Ok(engine.clone()),
+        _ => Err(Failure::new(rc::INVALID_HANDLE, "invalid engine handle")),
+    })
+}
+
+/// The bytes at `(p, n)`; `n == 0` is empty whatever `p` is.
+///
+/// # Safety
+/// `p..p+n` must be memory the host wrote (allocated by `fh_alloc`).
+unsafe fn bytes<'a>(p: *const u8, n: usize) -> Result<&'a [u8], Failure> {
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() {
+        return Err(Failure::new(
+            rc::NULL_ARG,
+            "NULL pointer with nonzero length",
+        ));
+    }
+    Ok(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+unsafe fn text<'a>(p: *const u8, n: usize, what: &str) -> Result<&'a str, Failure> {
+    let raw = unsafe { bytes(p, n) }?;
+    std::str::from_utf8(raw)
+        .map_err(|_| Failure::new(rc::INVALID_ARGUMENT, format!("{what} is not UTF-8")))
+}
+
+// ------------------------------------------------------------- memory
+
+/// Allocate `n` bytes (align 1) for the host to write an input into.
+/// Returns 0 when `n` is 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_alloc(n: usize) -> *mut u8 {
+    if n == 0 {
+        return std::ptr::null_mut();
+    }
+    let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
+    let p = unsafe { std::alloc::alloc(layout) };
+    if p.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    p
+}
+
+/// Free a buffer from `fh_alloc` (`n` is the size it was allocated with).
+/// `(0, _)` and `(_, 0)` are no-ops.
+///
+/// # Safety
+/// `p` must come from `fh_alloc(n)` and not have been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_free(p: *mut u8, n: usize) {
+    if p.is_null() || n == 0 {
+        return;
+    }
+    let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
+    unsafe { std::alloc::dealloc(p, layout) };
+}
+
+// ------------------------------------------------------------ versions
+
+/// The Wasm interface version's major part.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_wasm_interface_major() -> u32 {
+    api::WASM_INTERFACE.0
+}
+
+/// The Wasm interface version's minor part.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_wasm_interface_minor() -> u32 {
+    api::WASM_INTERFACE.1
+}
+
+// -------------------------------------------------------------- results
+
+fn with_output<T>(r: u32, f: impl FnOnce(&Output) -> T, absent: T) -> T {
+    TABLE.with(|t| match t.borrow().get(&r) {
+        Some(Object::Result(o)) => f(o),
+        _ => absent,
+    })
+}
+
+/// The result's `FH_OK` or `FH_E_*` code (`FH_E_INVALID_HANDLE` for a
+/// handle that is not a live result).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_rc(r: u32) -> i32 {
+    with_output(r, |o| o.rc, rc::INVALID_HANDLE)
+}
+
+/// The result's JSON (UTF-8), valid until the result is freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_json_ptr(r: u32) -> *const u8 {
+    with_output(r, |o| o.json.as_ptr(), std::ptr::null())
+}
+
+/// The JSON's length in bytes (0 for a dead handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_json_len(r: u32) -> usize {
+    with_output(r, |o| o.json.len(), 0)
+}
+
+/// The result's binary output (the stripped payload), valid until the
+/// result is freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_data_ptr(r: u32) -> *const u8 {
+    with_output(r, |o| o.data.as_ptr(), std::ptr::null())
+}
+
+/// The binary output's length (0 when there is none).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_data_len(r: u32) -> usize {
+    with_output(r, |o| o.data.len(), 0)
+}
+
+/// The engine or stream handle a successful `fh_engine_new` or
+/// `fh_stream_new` created (0 otherwise).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_handle(r: u32) -> u32 {
+    with_output(r, |o| o.handle, 0)
+}
+
+/// Release a result (a dead or non-result handle is a no-op).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_result_free(r: u32) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        if matches!(t.get(&r), Some(Object::Result(_))) {
+            t.remove(&r);
+        }
+    });
+}
+
+// --------------------------------------------------------------- engine
+
+/// Build an engine from options JSON (`(0, 0)` for the defaults; see
+/// `api::engine_new`). The engine is `fh_result_handle` of the result.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_new(p: *const u8, n: usize) -> u32 {
+    let result = unsafe { bytes(p, n) }
+        .and_then(api::engine_new)
+        .map(|engine| {
+            let handle = insert(Object::Engine(engine));
+            (format!("{{\"engine\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+/// Release an engine (streams made from it stay usable).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_engine_free(e: u32) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        if matches!(t.get(&e), Some(Object::Engine(_))) {
+            t.remove(&e);
+        }
+    });
+}
+
+/// Versions, capabilities and provenance.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_engine_info(e: u32) -> u32 {
+    json_only(engine(e).map(|engine| api::info(&engine)))
+}
+
+// --------------------------------------------------------------- verify
+
+/// Validate (`op` 0) or verify (`op` 1) one input held whole; the JSON is
+/// the report.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, n: usize) -> u32 {
+    json_only(
+        engine(e).and_then(|engine| api::verify_bytes(&engine, op, c, unsafe { bytes(p, n) }?)),
+    )
+}
+
+/// Start a chunked read; the stream is `fh_result_handle` of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_stream_new(e: u32, op: i32, c: i32) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::stream_new(&engine, op, c))
+        .map(|stream| {
+            let handle = insert(Object::Stream(Box::new(stream)));
+            (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+fn take_stream(s: u32) -> Result<Box<Verifier>, Failure> {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::Stream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::Stream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(rc::INVALID_HANDLE, "invalid stream handle")),
+        }
+    })
+}
+
+/// Feed a chunk: `{"progress": "need-more" | "complete"}`. A failed feed
+/// finishes the stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_stream(s).and_then(|mut stream| {
+        let chunk = unsafe { bytes(p, n) };
+        let fed = chunk.and_then(|chunk| api::stream_feed(&mut stream, chunk));
+        if fed.is_ok() {
+            TABLE.with(|t| t.borrow_mut().insert(s, Object::Stream(stream)));
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// Finish the stream; the JSON is the report. The stream is then finished
+/// (later calls are `FH_E_STATE`) but must still be freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
+    json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
+}
+
+/// Release a stream, open or finished.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_stream_free(s: u32) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        if matches!(t.get(&s), Some(Object::Stream(_) | Object::Finished)) {
+            t.remove(&s);
+        }
+    });
+}
+
+// -------------------------------------------------------- header report
+
+/// The FHGFF3 header report of GFF3 bytes (`fh_engine_gff3_header_report`).
+/// `genome_c` is -2 for no genome (the genome arguments are then ignored).
+/// Otherwise it is the genome's container (`FH_C_FASTA`, `FH_C_FHP_FASTA`,
+/// `FH_C_GFA`, `FH_C_GFF3`, or -1 for a name the reference does not read),
+/// `(gl_p, gl_n)` its label (UTF-8, the path as given) and `(g_p, g_n)` its
+/// bytes. (The C ABI marks "no genome" with a NULL label; a Wasm host cannot
+/// tell NULL from an empty buffer, hence the code.)
+///
+/// # Safety
+/// Every `(p, n)` pair must be a host-written buffer.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn fh_gff3_header_report(
+    e: u32,
+    label_p: *const u8,
+    label_n: usize,
+    data_p: *const u8,
+    data_n: usize,
+    genome_c: i32,
+    gl_p: *const u8,
+    gl_n: usize,
+    g_p: *const u8,
+    g_n: usize,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let label = unsafe { text(label_p, label_n, "label") }?;
+        let data = unsafe { bytes(data_p, data_n) }?;
+        let genome = if genome_c == api::C_NO_GENOME {
+            None
+        } else {
+            Some(api::Genome {
+                label: unsafe { text(gl_p, gl_n, "genome_label") }?,
+                container: genome_c,
+                bytes: unsafe { bytes(g_p, g_n) }?,
+            })
+        };
+        api::header_report(&engine, label, data, genome)
+    })();
+    json_only(result)
+}
+
+/// The container the reference reads a genome path as: `FH_C_FASTA`,
+/// `FH_C_GFA`, `FH_C_GFF3`, -1 (unsupported), or -2 when the name is not
+/// UTF-8 (where the C ABI returns `FH_E_INVALID_ARGUMENT`).
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_container_for_name(p: *const u8, n: usize) -> i32 {
+    match unsafe { text(p, n, "name") } {
+        Ok(name) => api::container_for_name(name),
+        Err(_) => -2,
+    }
+}
+
+// ---------------------------------------------------------------- strip
+
+/// Strip the header block, all-or-nothing; the payload is the result's
+/// data (empty on a rejection).
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::strip_bytes(&engine, c, unsafe { bytes(p, n) }?))
+        .map(|(json, data)| (json, data, 0));
+    emit(result)
+}
+
+// ------------------------------------------------------------- testing
+
+/// Test only (`fault-injection`): panic inside the engine, so hosts can
+/// check that a trap becomes `FH_E_INTERNAL`.
+#[cfg(feature = "fault-injection")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_test_panic(e: u32) -> u32 {
+    json_only(engine(e).and_then(|engine| {
+        engine.test_panic()?;
+        Ok("{}".to_owned())
+    }))
+}

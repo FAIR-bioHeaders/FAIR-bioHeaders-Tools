@@ -1,0 +1,24 @@
+{
+  "name": "@fair-bioheaders/core",
+  "version": "0.5.0",
+  "private": true,
+  "description": "The FAIR-bioHeaders Rust engine as one WebAssembly module, for Node and browsers (provisional name; not published)",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools",
+    "directory": "crates/fair-bioheaders-tools-wasm/js"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./fhcore.wasm": "./fhcore.wasm"
+  },
+  "files": ["index.js", "index.d.ts", "fhcore.wasm", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

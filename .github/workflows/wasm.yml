@@ -1,0 +1,216 @@
+name: Wasm
+
+# The WebAssembly build of the engine (crates/fair-bioheaders-tools-wasm,
+# specs/017-wasm-core, Tools#249). One job builds the module and writes the
+# native parity cases; Node and Chicory (Java 17 and 21) replay every case and
+# require identical bytes. A missing corpus fails (FH_REQUIRE_CORPUS).
+# Nothing is published.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FH_SPEC_V060: ${{ github.workspace }}/../spec-v0.6.0
+  FH_SPEC_34BBE21A: ${{ github.workspace }}/../spec-34bbe21a
+  CRATE: crates/fair-bioheaders-tools-wasm
+  # The crate is its own workspace; keep its outputs in the repository's target/.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  WASM_TOOLS_VERSION: '1.264.0'
+  WASM_TOOLS_SHA256: cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1
+  # rustc's default wasm features (research R7): no SIMD, nothing newer.
+  WASM_FEATURES: mvp,mutable-global,sign-extension,saturating-float-to-int,multi-value,reference-types,bulk-memory
+
+jobs:
+  build:
+    name: build and native cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out the pinned specification corpora
+        run: &corpora |
+          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b"; do
+            set -- $pin
+            dir="$GITHUB_WORKSPACE/../spec-$1"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2"
+            git -C "$dir" checkout -q FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$2"
+          done
+      - name: Toolchain (rust-toolchain.toml) and the wasm32-wasip1 target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-wasip1
+      - name: wasm-tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/wt.tgz" "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz"
+          echo "$WASM_TOOLS_SHA256  $RUNNER_TEMP/wt.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wt.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Format and lints (native and wasm32)
+        working-directory: ${{ env.CRATE }}
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --target wasm32-wasip1 --lib --locked -- -D warnings
+          cargo clippy --target wasm32-wasip1 --lib --locked --features fault-injection -- -D warnings
+      - name: Native tests and parity cases
+        working-directory: ${{ env.CRATE }}
+        env:
+          FH_REQUIRE_CORPUS: '1'
+          FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
+        run: cargo test --release --locked -- --nocapture
+      - name: Build the module (and a fault-injection build for the trap tests)
+        working-directory: ${{ env.CRATE }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/target/wasm-out"
+          cargo build --target wasm32-wasip1 --release --locked --features fault-injection
+          cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-fault.wasm"
+          cargo build --target wasm32-wasip1 --release --locked
+          cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm.wasm"
+      - name: No SIMD or newer features, no unexpected imports, no fault-injection export
+        run: |
+          w=target/wasm-out/fhcore_wasm.wasm
+          wasm-tools validate --features "$WASM_FEATURES" "$w"
+          wasm-tools validate --features "$WASM_FEATURES" target/wasm-out/fhcore_wasm-fault.wasm
+          wasm-tools print "$w" | grep -o '(import "[^"]*" "[^"]*"' | sort > "$RUNNER_TEMP/imports.txt"
+          cat "$RUNNER_TEMP/imports.txt"
+          for name in $(sed 's/.* "\([^"]*\)"$/\1/' "$RUNNER_TEMP/imports.txt"); do
+            case "$name" in
+              random_get|clock_time_get|environ_get|environ_sizes_get|fd_write|fd_read|fd_close|fd_fdstat_get|fd_filestat_get|fd_prestat_get|fd_prestat_dir_name|path_open|path_filestat_get|sched_yield|proc_exit) ;;
+              *) echo "unexpected import $name"; exit 1 ;;
+            esac
+          done
+          ! grep -v '"wasi_snapshot_preview1"' "$RUNNER_TEMP/imports.txt" | grep -q import
+          ! wasm-tools print "$w" | grep -q '(export "fh_test_panic"'
+      - name: Size
+        run: |
+          w=target/wasm-out/fhcore_wasm.wasm
+          raw=$(stat -c %s "$w"); gz=$(gzip -9c "$w" | wc -c)
+          sha=$(sha256sum "$w" | cut -d' ' -f1)
+          echo "fhcore_wasm.wasm: $raw bytes, $gz gzip -9, sha256 $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          wasm-tools objdump "$w" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+      - name: Node 20 parity and API tests
+        working-directory: ${{ env.CRATE }}/js
+        env:
+          FH_WASM_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm.wasm
+          FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
+          FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
+          FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-20.json
+        run: node --test test/
+      - name: Receipts
+        if: always()
+        run: cat target/receipts/*.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-build
+          path: |
+            target/wasm-out/
+            target/wasm-parity/cases.jsonl
+            target/receipts/
+          if-no-files-found: error
+
+  deny:
+    name: cargo-deny (Wasm workspace)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cargo-deny (advisories, licences, bans, sources; the repository's deny.toml)
+        working-directory: ${{ env.CRATE }}
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny --all-features check
+
+  node:
+    name: node ${{ matrix.node }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out the pinned specification corpora
+        run: *corpora
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-build
+          path: target
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Parity and API tests
+        working-directory: ${{ env.CRATE }}/js
+        env:
+          FH_WASM_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm.wasm
+          FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
+          FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
+          FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-${{ matrix.node }}.json
+        run: node --test test/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wasm-receipt-node-${{ matrix.node }}
+          path: target/receipts/wasm-node-${{ matrix.node }}.json
+
+  chicory:
+    name: chicory (java ${{ matrix.java }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out the pinned specification corpora
+        run: *corpora
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-build
+          path: target
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+          cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
+      - name: Parity and API tests (Chicory compiler)
+        working-directory: ${{ env.CRATE }}/java
+        run: >
+          mvn -B -ntp verify
+          -Dfhcore.wasm="$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm.wasm"
+          -Dfhcore.faultModule="$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-fault.wasm"
+          -Dfhcore.cases="$GITHUB_WORKSPACE/target/wasm-parity/cases.jsonl"
+          -Dfhcore.receipt="$GITHUB_WORKSPACE/target/receipts/wasm-chicory-java-${{ matrix.java }}.json"
+      - name: The jar carries the module
+        working-directory: ${{ env.CRATE }}/java
+        run: unzip -l target/fair-bioheaders-core-wasm-*.jar | grep -q 'io/github/fairbioheaders/core/fhcore.wasm'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wasm-receipt-chicory-java-${{ matrix.java }}
+          path: target/receipts/wasm-chicory-java-${{ matrix.java }}.json

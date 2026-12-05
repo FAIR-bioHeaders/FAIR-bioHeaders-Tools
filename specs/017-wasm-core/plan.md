@@ -1,0 +1,95 @@
+# Implementation Plan: WebAssembly build of the core (first slice)
+
+**Branch**: `p14-wasm` | **Date**: 2026-12-04 | **Spec**: [spec.md](spec.md) | **Research**: [research.md](research.md) | **Contract**: [contracts/wasm-interface.md](contracts/wasm-interface.md)
+
+## Summary
+
+One Tools PR. It adds a new crate, `crates/fair-bioheaders-tools-wasm`, which
+is its own Cargo workspace:
+
+- `src/api.rs`: safe projections of the engine results to JSON, compiled
+  natively too;
+- `src/abi.rs`: the wasm32 exports: memory, handles and results;
+- `js/`: the JavaScript host;
+- `java/`: the Chicory host;
+- `tests/parity_cases.rs`: the native case generator;
+- `tests/lockfile.rs`: the version-drift guard;
+- `vendor/bytecount`: the SIMD gate;
+- `.github/workflows/wasm.yml`: CI.
+
+The engine, the C ABI and PyO3 are untouched. The main workspace gains one
+`exclude` line.
+
+Later work, each its own PR:
+
+- **Slice 2 (Tools):** chunked strip, SeqCol, vitalStats, combine/convert,
+  parent links on bytes, and FHGM, all through the same parity pattern.
+- **Release (Tools):** build, attest and generate notices for the module in
+  `release.yml`, and publish the npm and Maven packages once David settles
+  the names.
+- **Tools-Java and Tools-JavaScript:** depend on the packages and replace their
+  rule implementations, keeping their CLIs and conformance suites.
+
+## Design
+
+- **Handles.** A thread-local `BTreeMap<u32, Object>` holds engines, streams,
+  finished streams and results. Ids increase and are never reused. Every
+  export checks the kind of the object.
+- **One way to finish a call.** `emit` turns a `Result<(json, data, handle),
+  Failure>` into a result object, so every fallible export finishes the same
+  way.
+- **The same code natively and in Wasm.** `api.rs` holds all the semantics,
+  and `abi.rs` only moves bytes. The native generator calls `api.rs`
+  directly, so a Wasm/native difference can only come from code generation,
+  the boundary or the host. Those are exactly what the replay tests.
+- **Field-complete projections.** Engine structs are destructured without
+  `..`, so a new field fails to compile until it is projected.
+- **Hosts.** Each host carries its own preview1 shims and stderr capture, and
+  maps a trap to `FH_E_INTERNAL` and a poisoned instance. The Java host caches
+  the Chicory-compiled machine factory per module.
+
+## Technical Context
+
+**Language/Version**: Rust 2024 (MSRV 1.85; builds use the pinned 1.100.0), JavaScript (ES2022, Node 20+), Java 17+.
+**Dependencies**:
+- No new Rust crates. Patched: bytecount 0.6.9 (vendored). Feature: sha2 `force-soft-compact` (Wasm workspace only).
+- Java: Chicory 1.7.5 (runtime and compiler; Apache-2.0). Test scope: JUnit 5 and Jackson.
+- JavaScript: none.
+
+**Testing**:
+- `cargo test --release` in the crate: the native cases and the lockfile guard.
+- `node --test js/test/`: parity and API.
+- `mvn verify` in `java/` on Java 17 and 21: parity and API.
+- `wasm-tools validate` with the default features only, plus an import allowlist.
+- `cargo deny`.
+
+**Performance**: 263 MiB/s under Node and 61 MiB/s under Chicory (research R6).
+
+## Constitution Check
+
+- **The specification is the contract.** No behaviour is new; every result is
+  the engine's own, compared byte for byte. **Pass.**
+- **Exact bytes.** The checksum and metadata numbers are exact. **Pass.**
+- **Fail closed.** The module has no file, network or environment access, and
+  bad handles and arguments are codes. **Pass.**
+- **Small and tested.** There are no new runtime crates; the patch is three
+  `cfg`s. More than 9,000 parity cases run in three runtimes. **Pass.**
+- **The agent never merges, tags, releases or publishes.** **Pass.**
+
+## Project Structure
+
+```text
+Cargo.toml                                      (exclude)
+.github/workflows/wasm.yml
+crates/CHANGELOG.md
+release/ENGINE-RELEASE.md                       (version note)
+crates/fair-bioheaders-tools-wasm/
+  Cargo.toml  Cargo.lock  README.md
+  src/{lib.rs,api.rs,abi.rs}
+  tests/{parity_cases.rs,lockfile.rs}
+  vendor/bytecount/                             (0.6.9 + simd128 gate)
+  js/{index.js,index.d.ts,package.json,test/{parity,api}.test.js}
+  java/{pom.xml,src/main/java/.../{FhCore,FhEngine,FhStream,FhException}.java,
+        src/test/java/.../{ParityTest,FhCoreTest}.java}
+specs/017-wasm-core/
+```

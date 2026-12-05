@@ -1,0 +1,568 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The safe half of the Wasm interface: engine calls on bytes, each result
+//! projected to one JSON document. The `abi` module (Wasm only) moves bytes
+//! across the module boundary and calls these functions; native code (the
+//! parity-case generator) calls them directly, so the native and Wasm
+//! results come from the same projection code.
+//!
+//! The conventions are the C ABI's (`fhcore.h`): a verdict, a reference
+//! raise or an engine limit is a successful call with a `status`; a call
+//! failure is a [`Failure`] with an `FH_E_*` code. Every field of every
+//! engine result is projected; the projections destructure the engine
+//! structs without `..`, so a new engine field fails to compile here until
+//! it is projected.
+
+use fair_bioheaders_tools::header_report::container_for_name as name_container;
+use fair_bioheaders_tools::{
+    ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
+    HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
+    Provenance, Report, Selection, StripError, StripSummary, Value, Verifier,
+};
+use serde_json::{Map, Value as Json, json};
+
+/// Version of this Wasm interface, `major.minor`. It is separate from the C
+/// ABI's version: the module's exports are not the C ABI's symbols.
+pub const WASM_INTERFACE: (u32, u32) = (0, 1);
+
+/// `FH_E_*` codes, as in `fhcore.h`.
+pub mod rc {
+    /// Success.
+    pub const OK: i32 = 0;
+    /// A required pointer was NULL.
+    pub const NULL_ARG: i32 = 1;
+    /// A handle is unknown, freed, or of the wrong kind.
+    pub const INVALID_HANDLE: i32 = 2;
+    /// An argument was invalid.
+    pub const INVALID_ARGUMENT: i32 = 3;
+    /// An index or optional field is out of range or absent.
+    pub const RANGE: i32 = 4;
+    /// The object is in the wrong state (a finished stream).
+    pub const STATE: i32 = 5;
+    /// I/O failed (never raised inside Wasm, which reads no files).
+    pub const IO: i32 = 6;
+    /// The call was cancelled.
+    pub const CANCELLED: i32 = 7;
+    /// The requested profile or lane is not available.
+    pub const INCOMPATIBLE: i32 = 8;
+    /// A contained internal failure.
+    pub const INTERNAL: i32 = 9;
+}
+
+/// A call failure: an `FH_E_*` code and the message the C ABI gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The `FH_E_*` code.
+    pub code: i32,
+    /// The message (`fh_error_message`).
+    pub message: String,
+}
+
+impl Failure {
+    /// A failure with `code` and `message`.
+    pub fn new(code: i32, message: impl Into<String>) -> Failure {
+        Failure {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// The failure as JSON: `{"error": name, "code": n, "message": text}`.
+    pub fn to_json(&self) -> String {
+        json!({
+            "error": rc_name(self.code),
+            "code": self.code,
+            "message": self.message,
+        })
+        .to_string()
+    }
+}
+
+impl From<EngineError> for Failure {
+    fn from(e: EngineError) -> Failure {
+        let code = match &e {
+            EngineError::Io { .. } => rc::IO,
+            EngineError::Cancelled => rc::CANCELLED,
+            EngineError::InvalidArgument { .. } => rc::INVALID_ARGUMENT,
+            EngineError::IncompatibleProfile { .. } => rc::INCOMPATIBLE,
+            EngineError::State { .. } => rc::STATE,
+            EngineError::Internal { .. } => rc::INTERNAL,
+        };
+        Failure::new(code, e.to_string())
+    }
+}
+
+/// The name of an `FH_E_*` code (`"ok"`, `"invalid-argument"`, ...).
+pub fn rc_name(code: i32) -> &'static str {
+    match code {
+        rc::OK => "ok",
+        rc::NULL_ARG => "null-arg",
+        rc::INVALID_HANDLE => "invalid-handle",
+        rc::INVALID_ARGUMENT => "invalid-argument",
+        rc::RANGE => "range",
+        rc::STATE => "state",
+        rc::IO => "io",
+        rc::CANCELLED => "cancelled",
+        rc::INCOMPATIBLE => "incompatible",
+        rc::INTERNAL => "internal",
+        _ => "unknown",
+    }
+}
+
+/// `FH_OP_*`: 0 validate, 1 verify.
+pub fn operation(op: i32) -> Result<Operation, Failure> {
+    match op {
+        0 => Ok(Operation::Validate),
+        1 => Ok(Operation::Verify),
+        _ => Err(Failure::new(rc::INVALID_ARGUMENT, "unknown operation")),
+    }
+}
+
+/// `FH_C_*`: 0 auto, 1 fasta, 2 fhp-fasta, 3 gfa, 4 gff3, 5 metadata-yaml,
+/// 6 metadata-json.
+pub fn container(c: i32) -> Result<Container, Failure> {
+    Ok(match c {
+        0 => Container::Auto,
+        1 => Container::Fasta,
+        2 => Container::FhpFasta,
+        3 => Container::Gfa,
+        4 => Container::Gff3,
+        5 => Container::MetadataYaml,
+        6 => Container::MetadataJson,
+        _ => return Err(Failure::new(rc::INVALID_ARGUMENT, "unknown container")),
+    })
+}
+
+/// `FH_C_UNSUPPORTED`: a genome name the reference does not read.
+pub const C_UNSUPPORTED: i32 = -1;
+
+/// The Wasm header report's `genome_c` for "no genome" (the C ABI passes a
+/// NULL genome label instead).
+pub const C_NO_GENOME: i32 = -2;
+
+fn container_code(c: Container) -> i32 {
+    match c {
+        Container::Auto => 0,
+        Container::Fasta => 1,
+        Container::FhpFasta => 2,
+        Container::Gfa => 3,
+        Container::Gff3 => 4,
+        Container::MetadataYaml => 5,
+        Container::MetadataJson => 6,
+    }
+}
+
+/// `fh_container_for_name`: the container the reference reads a genome
+/// path as, or [`C_UNSUPPORTED`].
+pub fn container_for_name(name: &str) -> i32 {
+    name_container(name).map_or(C_UNSUPPORTED, container_code)
+}
+
+/// Build an engine from options JSON (empty input: the defaults):
+///
+/// ```json
+/// {"profile": "python", "limits": {"header_bytes": 1048576},
+///  "raise_limits": {"yaml_depth": 128}, "draft_lanes": ["fht"]}
+/// ```
+///
+/// Limit names are `LimitKind::as_str`. `limits` lowers (or sets) a bound
+/// and `raise_limits` raises one past its default, as
+/// `fh_options_set_limit` and `fh_options_raise_limit` do. Every key is
+/// optional; an unknown key or limit is `FH_E_INVALID_ARGUMENT`.
+pub fn engine_new(options: &[u8]) -> Result<Engine, Failure> {
+    let mut builder = EngineBuilder::new();
+    if !options.is_empty() {
+        let bad = |m: String| Failure::new(rc::INVALID_ARGUMENT, m);
+        let parsed: Json = serde_json::from_slice(options)
+            .map_err(|e| bad(format!("options are not JSON: {e}")))?;
+        let Json::Object(map) = parsed else {
+            return Err(bad("options must be a JSON object".into()));
+        };
+        for (key, value) in &map {
+            match key.as_str() {
+                "profile" => {
+                    let id = value
+                        .as_str()
+                        .ok_or_else(|| bad("profile must be a string".into()))?;
+                    builder = builder.profile(id);
+                }
+                "limits" | "raise_limits" => {
+                    let Json::Object(limits) = value else {
+                        return Err(bad(format!("{key} must be an object")));
+                    };
+                    for (name, n) in limits {
+                        let kind = LimitKind::ALL
+                            .into_iter()
+                            .find(|k| k.as_str() == name)
+                            .ok_or_else(|| bad(format!("unknown limit {name:?}")))?;
+                        let n = n
+                            .as_u64()
+                            .ok_or_else(|| bad(format!("limit {name} must be an integer >= 0")))?;
+                        builder = if key == "limits" {
+                            builder.limit(kind, n)
+                        } else {
+                            builder.raise_limit(kind, n)
+                        };
+                    }
+                }
+                "draft_lanes" => {
+                    let lanes = value
+                        .as_array()
+                        .ok_or_else(|| bad("draft_lanes must be an array".into()))?;
+                    for lane in lanes {
+                        let lane = lane
+                            .as_str()
+                            .ok_or_else(|| bad("a draft lane must be a string".into()))?;
+                        builder = builder.draft_lane(lane);
+                    }
+                }
+                other => return Err(bad(format!("unknown option {other:?}"))),
+            }
+        }
+    }
+    Ok(builder.build()?)
+}
+
+/// Engine identity: versions, capabilities and provenance (with the limits
+/// applied).
+pub fn info(engine: &Engine) -> String {
+    let caps = engine.capabilities();
+    json!({
+        "engine_version": Engine::version(),
+        "abi_version": format!("{}.{}", fair_bioheaders_tools::ABI_VERSION.0, fair_bioheaders_tools::ABI_VERSION.1),
+        "wasm_interface": format!("{}.{}", WASM_INTERFACE.0, WASM_INTERFACE.1),
+        "capabilities": {
+            "profiles": caps.profiles,
+            "containers": caps.containers,
+            "draft_lanes": caps.draft_lanes,
+            "rules": caps.rules,
+        },
+        "provenance": provenance(engine.provenance()),
+    })
+    .to_string()
+}
+
+fn provenance(p: &Provenance) -> Json {
+    let Provenance {
+        engine_version,
+        abi_version,
+        bundle_id,
+        bundle_manifest_sha256,
+        spec_commit,
+        profile_id,
+        profile_sha256,
+        limits_applied,
+    } = p;
+    let mut limits = Map::new();
+    for (kind, value, raised) in limits_applied {
+        limits.insert(kind.clone(), json!({"value": value, "raised": raised}));
+    }
+    json!({
+        "engine_version": engine_version,
+        "abi_version": abi_version,
+        "bundle_id": bundle_id,
+        "bundle_manifest_sha256": bundle_manifest_sha256,
+        "spec_commit": spec_commit,
+        "profile_id": profile_id,
+        "profile_sha256": profile_sha256,
+        "limits_applied": limits,
+    })
+}
+
+/// A diagnostic, with the C ABI's fields (`FH_DIAG_*`).
+pub fn diagnostic(d: &Diagnostic) -> Json {
+    let Diagnostic {
+        severity,
+        code,
+        rule,
+        layer,
+        message,
+        location,
+    } = d;
+    let Location {
+        header_line,
+        byte_offset,
+        byte_len,
+        json_pointer,
+    } = location;
+    json!({
+        "severity": severity.as_str(),
+        "code": code,
+        "rule": rule,
+        "layer": layer.as_str(),
+        "message": message,
+        "header_line": header_line,
+        "byte_offset": byte_offset,
+        "byte_len": byte_len,
+        "json_pointer": json_pointer,
+    })
+}
+
+/// Metadata as JSON with exact numbers: an integer as its digits, a decimal
+/// as its canonical exact text (an integral decimal keeps `.0`), never
+/// rounded through binary floating point. Object keys keep source order.
+pub fn metadata(v: &Value) -> Json {
+    v.to_json()
+}
+
+/// A report (`fh_result`), every field.
+pub fn report(r: &Report) -> String {
+    report_json(r).to_string()
+}
+
+fn report_json(r: &Report) -> Json {
+    let Report {
+        outcome,
+        layers,
+        diagnostics,
+        selection,
+        checksum,
+        metadata: meta,
+        provenance: prov,
+        container,
+    } = r;
+    let layers: Vec<Json> = layers
+        .iter()
+        .map(|l| {
+            let LayerResult {
+                layer,
+                status,
+                not_run_reason,
+            } = l;
+            json!({
+                "layer": layer.as_str(),
+                "status": status.as_str(),
+                "not_run_reason": not_run_reason.as_ref().map(ToString::to_string),
+            })
+        })
+        .collect();
+    let selection = selection.as_ref().map(|s| {
+        let Selection {
+            header_type,
+            release,
+            schema_file,
+            schema_sha256,
+            rule,
+            draft,
+        } = s;
+        json!({
+            "header_type": header_type,
+            "release": release,
+            "schema_file": schema_file,
+            "schema_sha256": schema_sha256,
+            "rule": rule,
+            "draft": draft,
+        })
+    });
+    let checksum = checksum.as_ref().map(|c| {
+        let ChecksumResult {
+            stated,
+            computed,
+            matches,
+            covered_bytes,
+        } = c;
+        json!({
+            "stated": stated,
+            "computed": computed,
+            "matches": matches,
+            "covered_bytes": covered_bytes,
+        })
+    });
+    json!({
+        "outcome": outcome.as_str(),
+        "container": container.as_str(),
+        "layers": layers,
+        "diagnostics": diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
+        "selection": selection,
+        "checksum": checksum,
+        "metadata": meta.as_ref().map(metadata),
+        "provenance": provenance(prov),
+    })
+}
+
+/// `fh_verify_bytes`: validate (`FH_OP_VALIDATE`) or verify
+/// (`FH_OP_VERIFY`, with the checksum) one input held whole.
+pub fn verify_bytes(engine: &Engine, op: i32, c: i32, data: &[u8]) -> Result<String, Failure> {
+    let report_value = engine.verify_bytes(operation(op)?, container(c)?, data)?;
+    Ok(report(&report_value))
+}
+
+/// `fh_stream_new`: a chunked read, for inputs not held whole.
+pub fn stream_new(engine: &Engine, op: i32, c: i32) -> Result<Verifier, Failure> {
+    Ok(engine.stream(operation(op)?, container(c)?))
+}
+
+/// `fh_stream_feed`: `{"progress": "need-more" | "complete"}`. After
+/// `complete` a validate stream needs no more input (its verdict is
+/// decided); a verify stream reads to the end for the checksum.
+pub fn stream_feed(stream: &mut Verifier, chunk: &[u8]) -> Result<String, Failure> {
+    let progress = match stream.feed(chunk)? {
+        Progress::NeedMore => "need-more",
+        Progress::Complete => "complete",
+    };
+    Ok(json!({ "progress": progress }).to_string())
+}
+
+/// `fh_stream_finish`: the report.
+pub fn stream_finish(stream: Verifier) -> Result<String, Failure> {
+    Ok(report(&stream.finish()?))
+}
+
+/// A genome for [`header_report`]: its label (the path as given), its
+/// container code (`FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA`, `FH_C_GFF3`
+/// or [`C_UNSUPPORTED`]) and its bytes.
+pub struct Genome<'a> {
+    /// The label.
+    pub label: &'a str,
+    /// The container code.
+    pub container: i32,
+    /// The bytes.
+    pub bytes: &'a [u8],
+}
+
+/// `fh_engine_gff3_header_report`: the FHGFF3 header report of GFF3 bytes,
+/// in the PyO3 `gff3_header_report` shape: `status` (`report`, `raised` or
+/// `limit`), `report`, `inexact`, `reference_raises` (the divergence
+/// marker: the reference raises where the engine reports), `raised` (with
+/// `exact`) and `diagnostic`.
+pub fn header_report(
+    engine: &Engine,
+    label: &str,
+    data: &[u8],
+    genome: Option<Genome<'_>>,
+) -> Result<String, Failure> {
+    let genome = match genome {
+        None => None,
+        Some(g) => {
+            let container = if g.container == C_UNSUPPORTED {
+                None
+            } else {
+                Some(container(g.container).ok().filter(|c| is_sequence(*c)).ok_or_else(
+                    || {
+                        Failure::new(
+                            rc::INVALID_ARGUMENT,
+                            "the sequence container must be FH_C_FASTA, FH_C_FHP_FASTA, FH_C_GFA or FH_C_GFF3",
+                        )
+                    },
+                )?)
+            };
+            Some(GenomeInput {
+                label: g.label,
+                container,
+                bytes: g.bytes,
+            })
+        }
+    };
+    let result = engine.gff3_header_report(label, data, genome);
+    let mut out = json!({
+        "status": "report",
+        "report": null,
+        "inexact": [],
+        "reference_raises": null,
+        "raised": null,
+        "diagnostic": null,
+    });
+    match result {
+        Ok(r) => {
+            let HeaderReport {
+                present,
+                header_type,
+                placement,
+                yaml,
+                checksum,
+                schema,
+                genome_link,
+                genome_match,
+                genome_detail,
+                warnings,
+                inexact,
+                reference_raises,
+            } = r;
+            let check = |c: &fair_bioheaders_tools::Check| {
+                let fair_bioheaders_tools::Check { ok, message } = c;
+                json!({"ok": ok, "message": message})
+            };
+            out["report"] = json!({
+                "present": present,
+                "header_type": header_type,
+                "placement": check(&placement),
+                "yaml": check(&yaml),
+                "checksum": check(&checksum),
+                "schema": check(&schema),
+                "genome_link": check(&genome_link),
+                "genome_match": genome_match.map(|m| m.as_str()),
+                "genome_detail": genome_detail,
+                "warnings": warnings,
+            });
+            out["inexact"] = json!(inexact);
+            if let Some((kind, message)) = reference_raises {
+                out["reference_raises"] = json!({"type": kind, "message": message});
+            }
+        }
+        Err(HeaderReportError::Raised {
+            python_type,
+            message,
+            message_exact,
+        }) => {
+            out["status"] = json!("raised");
+            out["raised"] =
+                json!({"type": python_type, "message": message, "exact": message_exact});
+        }
+        Err(HeaderReportError::Limit(d)) => {
+            out["status"] = json!("limit");
+            out["diagnostic"] = diagnostic(&d);
+        }
+        Err(HeaderReportError::Engine(e)) => return Err(e.into()),
+    }
+    Ok(out.to_string())
+}
+
+fn is_sequence(c: Container) -> bool {
+    matches!(
+        c,
+        Container::Fasta | Container::FhpFasta | Container::Gfa | Container::Gff3
+    )
+}
+
+/// `fh_engine_strip_bytes`: the header block removed, all-or-nothing. The
+/// JSON is the PyO3 `strip_bytes` shape without the payload, which is
+/// returned beside it (empty on a rejection).
+pub fn strip_bytes(engine: &Engine, c: i32, data: &[u8]) -> Result<(String, Vec<u8>), Failure> {
+    match engine.strip_bytes(container(c)?, data) {
+        Ok((payload, summary)) => {
+            let StripSummary {
+                header_lines,
+                header_bytes,
+                payload_bytes,
+            } = summary;
+            let out = json!({
+                "status": "stripped",
+                "header_lines": header_lines,
+                "header_bytes": header_bytes,
+                "payload_bytes": payload_bytes,
+                "written_bytes": payload_bytes,
+                "diagnostic": null,
+            });
+            Ok((out.to_string(), payload))
+        }
+        // The atomic path returns nothing on a rejection, so no byte
+        // reached the caller (PyO3 reports 0 the same way).
+        Err(StripError::Framing {
+            diagnostic: d,
+            written_bytes: _,
+        }) => {
+            let out = json!({
+                "status": "rejected",
+                "header_lines": null,
+                "header_bytes": null,
+                "payload_bytes": null,
+                "written_bytes": 0,
+                "diagnostic": diagnostic(&d),
+            });
+            Ok((out.to_string(), Vec::new()))
+        }
+        Err(StripError::Engine(e)) => Err(e.into()),
+    }
+}

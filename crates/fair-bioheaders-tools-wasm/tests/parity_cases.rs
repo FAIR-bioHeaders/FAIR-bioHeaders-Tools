@@ -1,0 +1,539 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Wasm == native parity cases (specs/017-wasm-core, FR-008).
+//!
+//! Every input of the existing manifests that the first Wasm exports can
+//! take runs here through the native build of `fhcore_wasm::api`, the code
+//! the module runs. Each call and its exact native result (`rc`, the JSON
+//! text, the SHA-256 of any binary output) is one JSON line. With
+//! `FH_WASM_CASES=<path>` the lines are written there, and the Node and
+//! Chicory harnesses (`js/test/parity.test.js`, `java/.../ParityTest.java`)
+//! replay every line through the Wasm module and require identical bytes.
+//!
+//! Inputs:
+//! - C-FROZEN, C-SOURCE, C-FHT and C-POLICY files: verify and validate, with
+//!   the manifest's container and with `auto`, whole and streamed in
+//!   61-byte chunks (and one byte at a time for the first files); the
+//!   C-SOURCE files also under a narrow-limits engine;
+//! - every `gff3-header-report-parity.json` entry: the header report, with
+//!   its genome;
+//! - every `strip-parity.json` entry: strip;
+//! - the files of `seqcol-parity.json` and `vitalstats-parity.json`: verify;
+//! - engine options, invalid arguments and genome names.
+//!
+//! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
+//! are fields of the JSON, so they are compared like every other field; the
+//! receipt counts them.
+
+#[path = "../../fair-bioheaders-tools/tests/corpus/mod.rs"]
+mod corpus;
+
+use corpus::{C_FROZEN, C_POLICY, C_SOURCE, Pin};
+use data_encoding::BASE64;
+use fair_bioheaders_tools::Engine;
+use fhcore_wasm::api::{self, Failure, Genome};
+use serde_json::{Value as Json, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const C_FHT: Pin = Pin {
+    label: "C-FHT",
+    env: "FH_SPEC_34BBE21A",
+    commit: "34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b",
+    manifest: "conformance/fht-v0.7.0/manifest.json",
+    sha256: "238682707a799c274b24388159d392e74c42d16ef96593b49bb483db3f642e3a",
+    count: 93,
+};
+
+/// Engines the cases use, by the options JSON the host passes.
+const DEFAULT: &str = "";
+const NARROW: &str = r#"{"limits":{"header_bytes":512,"yaml_nodes":40,"scalar_bytes":64}}"#;
+const FHT_LANE: &str = r#"{"draft_lanes":["fht"]}"#;
+const TEST_NARROW: &str = r#"{"profile":"test-narrow"}"#;
+
+/// Where an input comes from: a file the harness reads, or inline bytes.
+#[derive(Clone)]
+enum Input {
+    Path(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+impl Input {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Input::Path(p) => std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+            Input::Bytes(b) => b.clone(),
+        }
+    }
+
+    fn json(&self) -> Json {
+        match self {
+            Input::Path(p) => json!({"path": p}),
+            Input::Bytes(b) => json!({"b64": BASE64.encode(b)}),
+        }
+    }
+}
+
+struct Cases {
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    engines: BTreeMap<&'static str, Engine>,
+    count: BTreeMap<&'static str, usize>,
+    markers: BTreeMap<&'static str, usize>,
+    ids: BTreeSet<String>,
+}
+
+fn outcome(result: Result<String, Failure>) -> (i32, String) {
+    match result {
+        Ok(json) => (api::rc::OK, json),
+        Err(f) => (f.code, f.to_json()),
+    }
+}
+
+impl Cases {
+    fn new() -> Cases {
+        let out = std::env::var_os("FH_WASM_CASES").map(|p| {
+            let path = PathBuf::from(p);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::io::BufWriter::new(std::fs::File::create(&path).expect("FH_WASM_CASES"))
+        });
+        let mut engines = BTreeMap::new();
+        for options in [DEFAULT, NARROW, FHT_LANE, TEST_NARROW] {
+            engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
+        }
+        Cases {
+            out,
+            engines,
+            count: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            ids: BTreeSet::new(),
+        }
+    }
+
+    fn engine(&self, options: &str) -> &Engine {
+        &self.engines[options]
+    }
+
+    fn emit(
+        &mut self,
+        call: &'static str,
+        mut case: Json,
+        rc: i32,
+        json: String,
+        data: Option<&[u8]>,
+    ) {
+        let id = case["id"].as_str().unwrap().to_owned();
+        assert!(self.ids.insert(id.clone()), "duplicate case id {id}");
+        // Every result is a JSON document, success or failure.
+        let parsed: Json = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{id}: {e}"));
+        for (marker, present) in [
+            ("reference_raises", !parsed["reference_raises"].is_null()),
+            (
+                "inexact",
+                parsed["inexact"].as_array().is_some_and(|a| !a.is_empty()),
+            ),
+            ("raised_inexact", parsed["raised"]["exact"] == json!(false)),
+        ] {
+            if present {
+                *self.markers.entry(marker).or_default() += 1;
+            }
+        }
+        *self.count.entry(call).or_default() += 1;
+        case["call"] = json!(call);
+        case["rc"] = json!(rc);
+        case["json"] = json!(json);
+        case["data_sha256"] = json!(data.map(corpus::sha256_hex));
+        if let Some(out) = &mut self.out {
+            serde_json::to_writer(&mut *out, &case).unwrap();
+            out.write_all(b"\n").unwrap();
+        }
+    }
+
+    fn verify(&mut self, id: &str, options: &'static str, op: i32, c: i32, input: &Input) {
+        let bytes = input.bytes();
+        let (rc, json) = outcome(api::verify_bytes(self.engine(options), op, c, &bytes));
+        let case =
+            json!({"id": id, "engine": options, "op": op, "container": c, "data": input.json()});
+        self.emit("verify", case, rc, json, None);
+    }
+
+    /// The host's chunked read: feed `chunk`-byte pieces, stopping early
+    /// for validate once complete (as `verify_reader`), then finish. A
+    /// failed feed or finish is the case's result.
+    fn stream(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        op: i32,
+        c: i32,
+        chunk: usize,
+        input: &Input,
+    ) {
+        let bytes = input.bytes();
+        let result = (|| {
+            let mut stream = api::stream_new(self.engine(options), op, c)?;
+            for piece in bytes.chunks(chunk) {
+                let progress = api::stream_feed(&mut stream, piece)?;
+                if op == 0 && progress.contains("\"complete\"") {
+                    break;
+                }
+            }
+            api::stream_finish(stream)
+        })();
+        let (rc, json) = outcome(result);
+        // A chunked read gives the whole-input result.
+        let whole = outcome(api::verify_bytes(self.engine(options), op, c, &bytes));
+        assert_eq!((rc, &json), (whole.0, &whole.1), "{id}: stream != bytes");
+        let case = json!({"id": id, "engine": options, "op": op, "container": c, "chunk": chunk, "data": input.json()});
+        self.emit("stream", case, rc, json, None);
+    }
+
+    fn header_report(
+        &mut self,
+        id: &str,
+        label: &str,
+        target: &Input,
+        genome: Option<(&str, i32, &Input)>,
+    ) {
+        let bytes = target.bytes();
+        let genome_bytes = genome.map(|(_, _, g)| g.bytes());
+        let g = genome.map(|(l, c, _)| Genome {
+            label: l,
+            container: c,
+            bytes: genome_bytes.as_deref().unwrap(),
+        });
+        let (rc, json) = outcome(api::header_report(self.engine(DEFAULT), label, &bytes, g));
+        let mut case = json!({"id": id, "engine": DEFAULT, "label": label, "data": target.json(), "genome_c": api::C_NO_GENOME});
+        if let Some((l, c, g)) = genome {
+            case["genome_c"] = json!(c);
+            case["genome_label"] = json!(l);
+            case["genome"] = g.json();
+        }
+        self.emit("header_report", case, rc, json, None);
+    }
+
+    fn strip(&mut self, id: &str, c: i32, input: &Input) {
+        let bytes = input.bytes();
+        let (rc, json, data) = match api::strip_bytes(self.engine(DEFAULT), c, &bytes) {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        let case = json!({"id": id, "engine": DEFAULT, "container": c, "data": input.json()});
+        self.emit("strip", case, rc, json, data.as_deref());
+    }
+
+    fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
+        json!({
+            "harness": "fair-bioheaders-tools-wasm tests/parity_cases.rs (native)",
+            "engineVersion": Engine::version(),
+            "wasmInterface": format!("{}.{}", api::WASM_INTERFACE.0, api::WASM_INTERFACE.1),
+            "cases": self.ids.len(),
+            "byCall": self.count,
+            "divergenceMarkers": self.markers,
+            "corpora": corpora.iter().map(|(l, n)| json!({"corpus": l, "files": n})).collect::<Vec<_>>(),
+            "ciRunId": std::env::var("GITHUB_RUN_ID").ok(),
+        })
+    }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn engine_corpus() -> PathBuf {
+    repo_root().join("crates/fair-bioheaders-tools/tests/corpus")
+}
+
+/// A manifest path: `{CORP}/spec-34bbe21a/...`, `{CORP}/spec-v060/...` or
+/// `{REPO}/...`. `None` for anything else (files outside the checkouts).
+fn resolve(rel: &str) -> Option<PathBuf> {
+    let path = if let Some(r) = rel.strip_prefix("{REPO}/") {
+        repo_root().join(r)
+    } else {
+        let r = rel.strip_prefix("{CORP}/")?;
+        let (dir, rest) = r.split_once('/')?;
+        let env = match dir {
+            "spec-34bbe21a" => "FH_SPEC_34BBE21A",
+            "spec-v060" => "FH_SPEC_V060",
+            _ => return None,
+        };
+        PathBuf::from(std::env::var_os(env)?).join(rest)
+    };
+    path.exists().then_some(path)
+}
+
+fn load(name: &str) -> Json {
+    serde_json::from_slice(&std::fs::read(engine_corpus().join(name)).unwrap()).unwrap()
+}
+
+/// `FH_C_*` of a conformance format, by file name for metadata.
+fn format_container(format: &str, file: &str) -> i32 {
+    match format {
+        "fasta" | "fhr" | "fht" if file.ends_with(".json") => 6,
+        "fasta" | "fhr" | "fht" if file.ends_with(".yaml") || file.ends_with(".yml") => 5,
+        "fasta" | "fhr" | "fht" => 1,
+        "fhp-fasta" => 2,
+        "gfa" => 3,
+        "fhgff3" | "gff3" => 4,
+        _ => 0,
+    }
+}
+
+#[test]
+fn wasm_parity_cases() {
+    // A missing corpus fails (FH_ALLOW_MISSING_CORPUS=1 locally only).
+    let Some(spec_current) = corpus::locate(&C_SOURCE) else {
+        return;
+    };
+    let Some(spec_frozen) = corpus::locate(&C_FROZEN) else {
+        return;
+    };
+    let mut cases = Cases::new();
+    let mut corpora = Vec::new();
+
+    // --- conformance suites: verify and validate, whole and chunked.
+    let suites: [(&Pin, &Path, &str, &str); 4] = [
+        (&C_FROZEN, &spec_frozen, "vectors", "conformance"),
+        (&C_SOURCE, &spec_current, "vectors", "conformance"),
+        (&C_FHT, &spec_current, "vectors", "conformance/fht-v0.7.0"),
+        (
+            &C_POLICY,
+            &spec_current,
+            "cases",
+            "conformance/reader-policy",
+        ),
+    ];
+    let mut byte_by_byte = 0;
+    for (pin, root, key, base) in suites {
+        let manifest = corpus::manifest(root, pin);
+        let mut files = 0;
+        for vector in manifest[key].as_array().unwrap() {
+            let (Some(file), Some(vid)) = (vector["file"].as_str(), vector["id"].as_str()) else {
+                continue;
+            };
+            let path = root.join(base).join(file);
+            if !path.is_file() {
+                continue;
+            }
+            files += 1;
+            let input = Input::Path(path);
+            let format = vector["format"].as_str().unwrap_or("");
+            let c = format_container(format, file);
+            let options = if pin.label == "C-FHT" {
+                FHT_LANE
+            } else {
+                DEFAULT
+            };
+            for op in [1, 0] {
+                for container in BTreeSet::from([c, 0]) {
+                    let id = format!("{}/{vid}/op{op}/c{container}", pin.label);
+                    cases.verify(&id, options, op, container, &input);
+                }
+                cases.stream(
+                    &format!("{}/{vid}/op{op}/stream61", pin.label),
+                    options,
+                    op,
+                    c,
+                    61,
+                    &input,
+                );
+            }
+            if byte_by_byte < 12 {
+                byte_by_byte += 1;
+                cases.stream(
+                    &format!("{}/{vid}/op1/stream1", pin.label),
+                    options,
+                    1,
+                    c,
+                    1,
+                    &input,
+                );
+            }
+            if pin.label == "C-SOURCE" {
+                cases.verify(&format!("{}/{vid}/narrow", pin.label), NARROW, 1, c, &input);
+                cases.verify(
+                    &format!("{}/{vid}/test-narrow", pin.label),
+                    TEST_NARROW,
+                    1,
+                    c,
+                    &input,
+                );
+            }
+        }
+        corpora.push((pin.label, files));
+    }
+
+    // --- every header-report entry, with its genome.
+    let manifest = load("gff3-header-report-parity.json");
+    let label = manifest["reference"]["target_label"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let entries = manifest["entries"].as_array().unwrap();
+    for (i, entry) in entries.iter().enumerate() {
+        let name = entry["target"].as_str().unwrap();
+        let digest = entry["target_sha256"].as_str().unwrap();
+        let target = if entry["embedded"].as_bool() == Some(true) {
+            Input::Bytes(
+                BASE64
+                    .decode(manifest["files"][digest].as_str().unwrap().as_bytes())
+                    .unwrap(),
+            )
+        } else {
+            Input::Path(resolve(name).unwrap_or_else(|| panic!("unresolvable {name}")))
+        };
+        assert_eq!(corpus::sha256_hex(&target.bytes()), digest, "{name}: drift");
+        let genome = entry["genome"].as_str().map(|g| {
+            let bytes = BASE64
+                .decode(manifest["genomes"][g].as_str().unwrap().as_bytes())
+                .unwrap();
+            (g, api::container_for_name(g), Input::Bytes(bytes))
+        });
+        let id = format!("header-report/{i}");
+        cases.header_report(
+            &id,
+            &label,
+            &target,
+            genome.as_ref().map(|(l, c, b)| (*l, *c, b)),
+        );
+    }
+    corpora.push(("gff3-header-report-parity", entries.len()));
+
+    // --- every strip entry.
+    let manifest = load("strip-parity.json");
+    let entries = manifest["entries"].as_array().unwrap();
+    for (i, entry) in entries.iter().enumerate() {
+        let file = entry["file"].as_str().unwrap();
+        let path = resolve(file).unwrap_or_else(|| panic!("unresolvable {file}"));
+        let c = match entry["kind"].as_str().unwrap() {
+            "gfa" => 3,
+            "gff3" => 4,
+            _ => 1,
+        };
+        let input = Input::Path(path);
+        cases.strip(&format!("strip/{i}"), c, &input);
+        cases.strip(&format!("strip/{i}/auto"), 0, &input);
+    }
+    corpora.push(("strip-parity", entries.len()));
+
+    // --- SeqCol and vitalStats inputs: verify (their own exports come later).
+    for name in ["seqcol-parity.json", "vitalstats-parity.json"] {
+        let manifest = load(name);
+        let mut seen = BTreeSet::new();
+        for entry in manifest["entries"].as_array().unwrap() {
+            let (Some(file), Some(sha)) = (entry["file"].as_str(), entry["sha256"].as_str()) else {
+                continue;
+            };
+            let Some(path) = resolve(file) else { continue };
+            if !seen.insert(sha.to_owned()) {
+                continue;
+            }
+            cases.verify(&format!("{name}/{sha}"), DEFAULT, 1, 0, &Input::Path(path));
+        }
+        corpora.push((name, seen.len()));
+    }
+
+    // --- engine options, argument failures and genome names.
+    for (i, options) in [
+        "",
+        TEST_NARROW,
+        NARROW,
+        FHT_LANE,
+        r#"{"raise_limits":{"yaml_depth":256}}"#,
+        r#"{"profile":"no-such-profile"}"#,
+        r#"{"limits":{"no_such_limit":1}}"#,
+        r#"{"limits":{"header_bytes":-1}}"#,
+        r#"{"draft_lanes":["no-such-lane"]}"#,
+        r#"{"unknown":1}"#,
+        "[]",
+        "not json",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A successful engine_new's result is the engine's info.
+        let (rc, json) = outcome(api::engine_new(options.as_bytes()).map(|e| api::info(&e)));
+        let case = json!({"id": format!("engine/{i}"), "options": options});
+        cases.emit("engine_new", case, rc, json, None);
+    }
+    let sample =
+        Input::Bytes(b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\n>s\nACGT\n".to_vec());
+    for (i, (op, c)) in [(2, 0), (-1, 0), (1, 7), (1, -1), (0, 99)]
+        .into_iter()
+        .enumerate()
+    {
+        cases.verify(&format!("bad-args/verify/{i}"), DEFAULT, op, c, &sample);
+    }
+    cases.strip("bad-args/strip/metadata", 5, &sample);
+    cases.strip("bad-args/strip/unknown", 42, &sample);
+    cases.stream("bad-args/stream/op", DEFAULT, 9, 0, 61, &sample);
+    cases.header_report(
+        "bad-args/header-report/genome-c",
+        "x.gff3",
+        &sample,
+        Some(("g.fa", 5, &sample)),
+    );
+    cases.header_report(
+        "bad-args/header-report/genome-c-auto",
+        "x.gff3",
+        &sample,
+        Some(("g.fa", 0, &sample)),
+    );
+    cases.header_report(
+        "header-report/unsupported-genome",
+        "x.gff3",
+        &sample,
+        Some(("g.txt", -1, &sample)),
+    );
+    cases.verify("empty/verify", DEFAULT, 1, 0, &Input::Bytes(Vec::new()));
+    cases.strip("empty/strip", 1, &Input::Bytes(Vec::new()));
+    for (i, name) in [
+        "a.fa",
+        "a.FASTA.gz",
+        "dir/x.gff3.bgz",
+        "x.gfa",
+        "x.txt",
+        "",
+        ".fa",
+        "a/b/",
+        "x.fa.gz.gz",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = json!({"id": format!("container-for-name/{i}"), "name": name});
+        cases.emit(
+            "container_for_name",
+            case,
+            api::rc::OK,
+            api::container_for_name(name).to_string(),
+            None,
+        );
+    }
+
+    let receipt = cases.receipt(&corpora);
+    if let Some(mut out) = cases.out.take() {
+        out.flush().unwrap();
+    }
+    println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+    let dir = repo_root().join("target/receipts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("wasm-native-cases.json"),
+        serde_json::to_string_pretty(&receipt).unwrap() + "\n",
+    )
+    .unwrap();
+    // Every manifest above contributes; a shrinking count is a failure.
+    assert!(
+        receipt["cases"].as_u64().unwrap() > 9000,
+        "case count {}",
+        receipt["cases"]
+    );
+}
