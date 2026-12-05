@@ -525,12 +525,24 @@ impl Engine {
                 .verify_source_keeping_scan(parent.container, reopen_source(parent.source, *id)?)?;
             references.push(match &kept {
                 None => crate::header_report::unsupported_parent(),
-                Some((kind, scan)) => crate::header_report::reference_parent(
-                    self,
-                    parent.label,
-                    *kind,
-                    scan.as_deref(),
-                ),
+                Some((kind, scan)) => {
+                    let fault = match scan.as_deref() {
+                        Err(d) if crate::header_report::framing_failure_needs_gzip_check(d) => {
+                            crate::header_report::source_gzip_fault(reopen_source(
+                                parent.source,
+                                *id,
+                            )?)?
+                        }
+                        _ => false,
+                    };
+                    crate::header_report::reference_parent(
+                        self,
+                        parent.label,
+                        *kind,
+                        scan.as_deref(),
+                        fault,
+                    )
+                }
             });
             drop(kept);
             let digest = report.checksum.as_ref().and_then(|c| c.computed.clone());

@@ -47,6 +47,55 @@ are released together from `core-vX.Y.Z` tags; see
   stripped, `strip_bytes`'s; another bounds every feed of a 64 MiB gzip of
   N lines. The C ABI and PyO3 are unchanged (they already stream
   through `strip_reader`).
+- **Gzip: bytes inflated before invalid deflate data are no longer dropped
+  (Tools#214, found by David's supplemental fuzz run 47522655561).** When one
+  decompression call met invalid deflate data, the bytes it had already
+  inflated never reached the reader, so the outcome depended on how the
+  compressed input was split. A `;~` line after a record followed by invalid
+  deflate data in the same member was `R1.gzip-bad-data` read whole (a short
+  file as bytes or by path) and `R10.late-header` in smaller pieces (a push
+  stream, a reader). With a named container, every entry point now reports
+  findings in input order whatever the split: here `R10.late-header`, the
+  result small pieces already gave. Verify, SeqCol, strip and parent links
+  share the decoder and all change alike.
+  - **Deliberate divergence from the reference.** For such a file the
+    reference (Tools-Python) reports the gzip error (R1). It loses its whole
+    1 MiB read window to a zlib error, so its own answer depends on window
+    boundaries. The R10 result is pinned by a targeted test. Where the
+    engine gives the reference's text, a parent's framing failure in gzip
+    input that also has a gzip fault is now marked inexact
+    (`ParentRow.reference`, `message_exact: false`), as the FHGFF3 header
+    report already did for its target (spec 011 research R4).
+  - **Validate.** A header block followed in the same call by a damaged gzip
+    body is now valid read whole, as it already was in pieces (the
+    header-only decision of 2026-11-28).
+  - **Named containers no longer wait for 16 bytes.** Verify with a named
+    container (not `Auto`) now frames decoded bytes at once. Only sniffing
+    needs 16 bytes. So a late line in the first 16 decoded bytes, followed by
+    a gzip fault, is R10 on verify as on strip and SeqCol, not R1. With
+    `Container::Auto`, a gzip fault before 16 decoded bytes still wins, since
+    no container is known yet. This holds for verify and strip alike.
+  - **strip with `Container::Auto`, read whole.** When the bytes before
+    invalid deflate data sniff as metadata, strip now fails with
+    `InvalidArgument` ("sniffed container ... has no FAIR-bioHeaders header
+    block to strip") instead of the framing R1. This is what it already did
+    in pieces.
+  - **vitalStats is unchanged.** It frames the reference's 1 MiB windows, so
+    a gzip error wins over a late line in the same window, as in the
+    reference.
+  - **A second split dependence is fixed too.** The strengthened gzip fuzz
+    target found it: a call that filled the 64 KiB output buffer with no
+    input left held the rest of its output back until the next push. A
+    member cut short then passed on different bytes for different splits.
+    The decoder now drains that output before it returns.
+  - **Scope.** No ABI, API or conformance-manifest change. The gzip and
+    verify fuzz targets now also compare whole and chunked reads. The verify
+    comparison covers FASTA only, because GFF3's line-1 G1 check and `Auto`
+    sniffing still depend on the pieces, which is fixed separately. The gzip
+    target takes a two-byte chunk size. `fuzz/Cargo.lock` pins the engine's
+    flate2 and zlib-rs. The minimised inputs are regression tests and
+    checked-in fuzz seeds (`fuzz/README.md`).
+
 - **A WebAssembly build of the engine: Wasm interface 0.1 (Tools#249; specs/017-wasm-core).**
   `crates/fair-bioheaders-tools-wasm` builds one module, `fhcore_wasm.wasm`,
   for JavaScript and the JVM. It needs no native library, and nothing is

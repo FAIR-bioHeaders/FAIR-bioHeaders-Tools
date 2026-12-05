@@ -94,7 +94,12 @@ impl Decoder {
         mut input: &[u8],
         out: &mut dyn FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), PushError<E>> {
-        while !input.is_empty() {
+        // A call that fills the output buffer may hold more output back
+        // with no input left; it is drained before returning, so how the
+        // input was split never decides which bytes the sink has seen.
+        let mut drain = false;
+        while !input.is_empty() || drain {
+            drain = false;
             match &mut self.state {
                 State::Header(buffer) => {
                     // Take bytes until the header parses or is known incomplete.
@@ -118,18 +123,18 @@ impl Decoder {
                 State::Data => {
                     let before_in = self.inflate.total_in();
                     let before_out = self.inflate.total_out();
-                    let status = self
-                        .inflate
-                        .decompress(input, &mut self.output, FlushDecompress::None)
-                        .map_err(|e| {
-                            PushError::Gzip(error(
-                                Code::R1GzipData,
-                                &format!("invalid deflate data ({e})"),
-                            ))
-                        })?;
+                    let status =
+                        self.inflate
+                            .decompress(input, &mut self.output, FlushDecompress::None);
                     let consumed = (self.inflate.total_in() - before_in) as usize;
                     let produced = (self.inflate.total_out() - before_out) as usize;
                     input = &input[consumed..];
+                    // Bytes inflated before invalid deflate data go out
+                    // first, even from the call that fails: how the
+                    // compressed input is split into calls must not decide
+                    // whether the sink sees them, so an error the sink finds
+                    // in them (a late header line) wins, as it does when the
+                    // input arrives in smaller pieces (Tools#214).
                     if produced > 0 {
                         let piece = &self.output[..produced];
                         self.crc.update(piece);
@@ -137,8 +142,16 @@ impl Decoder {
                         self.decompressed += produced as u64;
                         out(piece).map_err(PushError::Sink)?;
                     }
+                    let status = status.map_err(|e| {
+                        PushError::Gzip(error(
+                            Code::R1GzipData,
+                            &format!("invalid deflate data ({e})"),
+                        ))
+                    })?;
                     if status == Status::StreamEnd {
                         self.state = State::Trailer(Vec::with_capacity(8));
+                    } else if produced == self.output.len() {
+                        drain = true;
                     } else if consumed == 0 && produced == 0 {
                         // Needs more input than this call holds.
                         if input.is_empty() {
@@ -331,6 +344,110 @@ mod tests {
                 decode(truncated, size).unwrap_err().code,
                 Code::R1GzipTruncated
             );
+        }
+    }
+
+    /// A gzip member: a stored block holding `data`, then a block of the
+    /// reserved type 3, which is invalid deflate data.
+    fn stored_then_invalid(data: &[u8]) -> Vec<u8> {
+        let mut member = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        let length = u16::try_from(data.len()).unwrap();
+        member.push(0); // BFINAL 0, BTYPE 00 (stored)
+        member.extend(length.to_le_bytes());
+        member.extend((!length).to_le_bytes());
+        member.extend_from_slice(data);
+        member.push(0b111); // BFINAL 1, BTYPE 11 (reserved)
+        member
+    }
+
+    /// What the fix below relies on (review of #289): when a flate2 (zlib-rs)
+    /// call fails on invalid deflate data, `total_out` already counts the
+    /// bytes it wrote before the failure, and `total_in` the bytes it read.
+    /// A flate2 or zlib-rs update that changes this must fail here.
+    #[test]
+    fn flate2_counts_output_written_before_an_error() {
+        let data = b">a\nAC\n;~x: 1\n";
+        let member = stored_then_invalid(data);
+        let raw = &member[10..];
+        let mut inflate = Decompress::new(false);
+        let mut output = vec![0u8; 1024];
+        let status = inflate.decompress(raw, &mut output, FlushDecompress::None);
+        assert!(status.is_err());
+        assert_eq!(inflate.total_out(), data.len() as u64);
+        assert_eq!(&output[..data.len()], data);
+        assert!(inflate.total_in() > data.len() as u64);
+    }
+
+    /// Tools#214 (fuzz, seqcol): the bytes inflated before invalid deflate
+    /// data reach the sink, then the error, however the input is split. The
+    /// call that met the error used to drop its output, so a sink error in
+    /// it (a late header line) surfaced only when the input came in pieces.
+    #[test]
+    fn output_before_invalid_deflate_is_kept_for_every_split() {
+        let data = b">a\nAC\n;~x: 1\n";
+        let member = stored_then_invalid(data);
+        for size in 1..=member.len() {
+            let mut decoder = Decoder::new();
+            let mut output = Vec::new();
+            let mut failure = None;
+            for piece in member.chunks(size) {
+                let pushed = decoder.push::<()>(piece, &mut |d| {
+                    output.extend_from_slice(d);
+                    Ok(())
+                });
+                if let Err(PushError::Gzip(g)) = pushed {
+                    failure = Some(g.code);
+                    break;
+                }
+            }
+            assert_eq!(output, data, "chunk {size}");
+            assert_eq!(failure, Some(Code::R1GzipData), "chunk {size}");
+            // A sink that stops on those bytes stops the decoder first.
+            let mut decoder = Decoder::new();
+            let mut stopped = Ok(());
+            for piece in member.chunks(size) {
+                stopped = decoder.push(piece, &mut |_| Err("sink"));
+                if stopped.is_err() {
+                    break;
+                }
+            }
+            assert!(
+                matches!(stopped, Err(PushError::Sink("sink"))),
+                "chunk {size}"
+            );
+        }
+    }
+
+    /// Tools#214 (fuzz, gzip target): a call that filled the output buffer
+    /// with no input left held the rest of its output back until the next
+    /// push, so a member cut short lost different bytes for different
+    /// splits. The decoder drains it before returning.
+    #[test]
+    fn full_output_buffer_is_drained_for_every_split() {
+        let input = include_bytes!("../tests/corpus/regression-gzip-full-output-drain.bin");
+        let run = |size: usize| {
+            let mut decoder = Decoder::new();
+            let mut output = Vec::new();
+            let mut failure = None;
+            for piece in input.chunks(size) {
+                let pushed = decoder.push::<()>(piece, &mut |d| {
+                    output.extend_from_slice(d);
+                    Ok(())
+                });
+                if let Err(PushError::Gzip(g)) = pushed {
+                    failure = Some(g.code);
+                    break;
+                }
+            }
+            if failure.is_none() {
+                failure = decoder.finish().err().map(|g| g.code);
+            }
+            (output, failure)
+        };
+        let whole = run(input.len());
+        assert_eq!(whole.1, Some(Code::R1GzipTruncated));
+        for size in 1..=64 {
+            assert!(run(size) == whole, "chunk {size}");
         }
     }
 
