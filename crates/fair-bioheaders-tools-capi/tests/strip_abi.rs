@@ -89,7 +89,7 @@ const LATE: &[u8] = b">s1\nACGT\n;~schema: late\n";
 
 #[test]
 fn version_is_0_3() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 5));
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 6));
 }
 
 #[test]

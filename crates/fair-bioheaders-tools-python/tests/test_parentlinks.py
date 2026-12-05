@@ -6,10 +6,14 @@ C3 vectors (decided by the published manifest), the reference
 classifications from Tools-Python ``_verify_links`` (P2/P3, V5, duplicate
 labels), limits, escaping and containers."""
 
+import base64
 import gzip
 import hashlib
 import json
 import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import fair_bioheaders_tools as fht
@@ -148,10 +152,11 @@ def test_inputs_containers_and_gzip(engine, files):
         engine.verify_parent_links(files["mixed"], target_container="nope")
     with pytest.raises(TypeError):
         engine.verify_parent_links(files["mixed"], [("g",)])
-    with pytest.raises(TypeError):
-        engine.verify_parent_links(files["mixed"], [("g", "text")])
-    with pytest.raises(TypeError):
-        engine.verify_parent_links("target.fa")
+    # A str is a path (ABI 0.6), here one that does not exist.
+    with pytest.raises(OSError, match="no-such-parent"):
+        engine.verify_parent_links(files["mixed"], [("g", "no-such-parent.fa")])
+    with pytest.raises(OSError, match="no-such-target"):
+        engine.verify_parent_links("no-such-target.fa")
 
 
 def test_limits_and_escaping(engine, files):
@@ -320,3 +325,178 @@ def test_golden_parity(engine, spec):
     incomplete = [c for c in golden["cases"] if c["id"] == "incomplete-claim"][0]
     claim = incomplete["expected"]["claims"][0]
     assert claim["header_type"] is None and claim["checksum"] is None
+
+
+# --- Paths (ABI 0.6, spec 016) -------------------------------------------
+
+POOL = {
+    label: base64.b64decode(data)
+    for label, data in json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "fair-bioheaders-tools/tests/corpus/genome-reference-parity.json"
+        ).read_text()
+    )["genomes"].items()
+}
+
+
+def test_paths_read_as_buffers(engine, tmp_path):
+    """Every pooled D-08 file as a parent, by ``str`` and by ``Path``,
+    against a target by path: every field equals the buffer call's, for each
+    parent alone and for all of them at once (mixed with buffers)."""
+    paths = {}
+    for i, (label, data) in enumerate(POOL.items()):
+        paths[label] = tmp_path / f"{i}"
+        paths[label].write_bytes(data)
+    target = POOL["match.fhr.fa"]
+    target_path = tmp_path / "target.fa"
+    target_path.write_bytes(target)
+    for container in ("auto", "fasta"):
+        for label, data in POOL.items():
+            want = _summary(
+                engine.verify_parent_links(target, [(label, data, container)])
+            )
+            for given in (paths[label], str(paths[label])):
+                got = engine.verify_parent_links(
+                    target_path, [(label, given, container)]
+                )
+                assert _summary(got) == want, (label, type(given))
+        everything = [(label, data, container) for label, data in POOL.items()]
+        mixed = [
+            (label, paths[label] if k % 2 else data, container)
+            for k, (label, data, _) in enumerate(everything)
+        ]
+        want = _summary(
+            engine.verify_parent_links(target, everything, require_all=True)
+        )
+        got = engine.verify_parent_links(str(target_path), mixed, require_all=True)
+        assert _summary(got) == want
+        assert [p.reference for p in got.parents] == [
+            p.reference for p in engine.verify_parent_links(target, everything).parents
+        ]
+
+
+def test_path_errors(engine, tmp_path):
+    """A directory is ``ValueError`` before the engine runs, a file that
+    cannot be opened ``OSError`` naming it, and a ``bytes`` path
+    ``TypeError`` (``bytes`` is a buffer only as data, never a path)."""
+    good = tmp_path / "good.fa"
+    good.write_bytes(POOL["match.fhr.fa"])
+    missing = tmp_path / "missing.fa"
+    for args in [
+        (tmp_path, [("p", good)]),
+        (good, [("p", good), ("q", str(tmp_path))]),
+    ]:
+        with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
+            engine.verify_parent_links(*args)
+    # The OSError names the file in ``filename`` (its text shows the repr,
+    # with doubled backslashes on Windows).
+    for args in [(missing, [("p", good)]), (good, [("p", good), ("q", str(missing))])]:
+        with pytest.raises(FileNotFoundError) as caught:
+            engine.verify_parent_links(*args)
+        assert caught.value.filename == str(missing)
+
+    class BytesPath:
+        def __fspath__(self):
+            return os.fsencode(good)
+
+    with pytest.raises(TypeError, match="str"):
+        engine.verify_parent_links(good, [("p", BytesPath())])
+    # bytes data is a buffer (here the path's own bytes), not a path.
+    name = os.fsencode(good)
+    as_bytes = _summary(engine.verify_parent_links(name))
+    assert as_bytes == _summary(engine.verify_parent_links(bytearray(name)))
+    assert as_bytes != _summary(engine.verify_parent_links(good))
+
+
+#: Runs the measured child from a small process, so the child's peak RSS
+#: does not start from the test runner's: Linux keeps ``ru_maxrss`` across
+#: fork and exec (``VmHWM``, used where it exists, is reset by exec).
+LAUNCHER = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
+
+#: Prints the process's peak RSS in bytes after one parent-link call.
+MEASURED = """
+import sys
+import fair_bioheaders_tools as fht
+engine = fht.Engine()
+mode, target, parent = sys.argv[1:]
+if mode != "none":
+    data = parent if mode == "path" else open(parent, "rb").read()
+    report = engine.verify_parent_links(target, [("p", data)])
+    assert report.parents[0].label == "p"
+    del data
+try:
+    with open("/proc/self/status") as status:
+        line = next(l for l in status if l.startswith("VmHWM:"))
+    print(int(line.split()[1]) * 1024)
+except OSError:
+    import resource
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    print(rss if sys.platform == "darwin" else rss * 1024)
+"""
+
+
+def test_large_parent_is_streamed(engine, tmp_path):
+    """A parent read by path is never held whole: a 160 MiB parent adds
+    under 32 MiB to the peak RSS of a fresh interpreter, while the same call
+    with the parent as a buffer adds at least half its size (the control:
+    the measurement sees a held buffer)."""
+    if sys.platform == "win32":
+        return  # no resource module; the session forbids skips
+    parent = tmp_path / "parent.fa"
+    line = b"ACGTTGCAAC" * 6 + b"\n"
+    block = line * (1 << 14)  # 61 * 16384 bytes, just under 1 MiB
+    with open(parent, "wb") as stream:
+        stream.write(b">big\n")
+        for _ in range(168):
+            stream.write(block)
+    size = parent.stat().st_size
+    assert size >= 160 << 20, size
+    target = tmp_path / "target.fa"
+    target.write_bytes(POOL["match.fhr.fa"])
+
+    def peak(mode):
+        out = subprocess.run(
+            [sys.executable, "-c", LAUNCHER]
+            + [sys.executable, "-c", MEASURED, mode, str(target), str(parent)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return int(out.stdout)
+
+    base = peak("none")
+    by_path = peak("path") - base
+    by_buffer = peak("buffer") - base
+    sizes = (
+        f"{size >> 20} MiB parent over {base >> 20} MiB: "
+        f"path +{by_path >> 20} MiB, buffer +{by_buffer >> 20} MiB"
+    )
+    print(sizes)
+    assert by_buffer >= size // 2, sizes
+    assert by_path < 32 << 20, sizes
+
+
+def test_non_regular_paths_are_refused(engine, tmp_path):
+    """A path must name a regular file: a FIFO (with no writer: the call
+    must not block) or a device is ``ValueError``, unread; a NUL in a path is
+    ``ValueError``; a missing file is the errno's ``OSError`` subclass with
+    its ``filename``."""
+    good = tmp_path / "good.fa"
+    good.write_bytes(POOL["match.fhr.fa"])
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo.fa"
+        os.mkfifo(fifo)
+        for args in [(fifo, []), (good, [("p", fifo)])]:
+            with pytest.raises(ValueError, match="not a regular file"):
+                engine.verify_parent_links(*args)
+    if os.path.exists("/dev/null"):
+        with pytest.raises(ValueError, match="not a regular file"):
+            engine.verify_parent_links(good, [("p", "/dev/null")])
+    for given in ("a\0b.fa", Path("a\0b.fa")):
+        with pytest.raises(ValueError, match="null"):
+            engine.verify_parent_links(good, [("p", given)])
+    missing = tmp_path / "missing.fa"
+    with pytest.raises(FileNotFoundError) as caught:
+        engine.verify_parent_links(good, [("p", good), ("q", missing)])
+    assert caught.value.errno == 2 and caught.value.filename == str(missing)

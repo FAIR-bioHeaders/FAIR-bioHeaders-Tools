@@ -93,9 +93,7 @@ impl From<EngineError> for CombineError {
 
 impl From<std::io::Error> for CombineError {
     fn from(error: std::io::Error) -> CombineError {
-        CombineError::Engine(EngineError::Io {
-            message: error.to_string(),
-        })
+        CombineError::Engine(EngineError::io(&error))
     }
 }
 
@@ -377,7 +375,10 @@ impl Engine {
             } else {
                 Operation::Validate
             };
-            if std::fs::metadata(path)?.is_dir() {
+            if std::fs::metadata(path)
+                .map_err(|e| EngineError::io_at(path, &e))?
+                .is_dir()
+            {
                 return Err(invalid(format!("input {} is a directory", path.display())));
             }
             let report = self.verify_path(op, container, path)?;
@@ -446,7 +447,11 @@ impl Engine {
         check_sequence(sequence)?;
         let keys = std::collections::hash_map::RandomState::new();
         let mut sink = Pass::new(&stamp, None, &keys, true);
-        let stripped = self.strip_reader(container, std::fs::File::open(sequence)?, &mut sink);
+        let stripped = self.strip_reader(
+            container,
+            std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?,
+            &mut sink,
+        );
         if let Some(e) = sink.error.take() {
             return Err(e);
         }
@@ -484,7 +489,7 @@ impl Engine {
         );
         let stripped = self.strip_reader(
             first.stamp.container,
-            std::fs::File::open(sequence)?,
+            std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?,
             &mut pass,
         );
         if let Some(e) = pass.error.take() {
@@ -566,7 +571,10 @@ impl Engine {
                 self.combine_second_pass(&first, sequence, &mut file)?
             }
             Target::InPlace(path) => {
-                let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .map_err(|e| EngineError::io_at(&path, &e))?;
                 self.combine_second_pass(&first, sequence, &mut file)?
             }
             Target::Replace { resolved, existing } => {
@@ -593,7 +601,8 @@ impl Engine {
                 let file = std::fs::OpenOptions::new()
                     .write(true)
                     .truncate(true)
-                    .open(resolved)?;
+                    .open(resolved)
+                    .map_err(|e| EngineError::io_at(resolved, &e))?;
                 let mut writer = std::io::BufWriter::new(file);
                 let written = self.combine_second_pass(first, sequence, &mut writer)?;
                 writer
@@ -654,7 +663,7 @@ fn replace_target(
 /// The sequence's metadata, refusing what cannot be read twice by path: a
 /// directory, and a pipe, FIFO or device (copy it to a file first).
 fn check_sequence(sequence: &Path) -> Result<std::fs::Metadata, CombineError> {
-    let meta = std::fs::metadata(sequence)?;
+    let meta = std::fs::metadata(sequence).map_err(|e| EngineError::io_at(sequence, &e))?;
     if meta.is_dir() {
         return Err(invalid(format!(
             "input {} is a directory",

@@ -699,22 +699,48 @@ fn c_genome_run(
     reference: &[u8],
     genomes: &[(String, i32, Vec<u8>)],
 ) -> (fh_rc, *mut fh_genome_reference) {
+    c_genome_run_from(e, ref_c, reference, genomes, None)
+}
+
+/// [`c_genome_run`], with each genome written to a file in `files` and
+/// added as a file slot (ABI 0.6) when given.
+fn c_genome_run_from(
+    e: *const fh_engine,
+    ref_c: i32,
+    reference: &[u8],
+    genomes: &[(String, i32, Vec<u8>)],
+    files: Option<&Path>,
+) -> (fh_rc, *mut fh_genome_reference) {
     unsafe {
         let mut set = ptr::null_mut();
         assert_eq!(fh_parent_set_new(&mut set), FH_OK);
-        for (label, c, bytes) in genomes {
-            assert_eq!(
-                fh_parent_set_add(
+        for (k, (label, c, bytes)) in genomes.iter().enumerate() {
+            let rc = match files {
+                None => fh_parent_set_add(
                     set,
                     label.as_ptr(),
                     label.len(),
                     *c,
                     bytes.as_ptr(),
                     bytes.len(),
-                    ptr::null_mut()
+                    ptr::null_mut(),
                 ),
-                FH_OK
-            );
+                Some(dir) => {
+                    let path = dir.join(k.to_string());
+                    std::fs::write(&path, bytes).unwrap();
+                    let path = path.to_str().unwrap();
+                    fh_parent_set_add_file(
+                        set,
+                        label.as_ptr(),
+                        label.len(),
+                        *c,
+                        path.as_ptr(),
+                        path.len(),
+                        ptr::null_mut(),
+                    )
+                }
+            };
+            assert_eq!(rc, FH_OK);
         }
         let mut r = ptr::null_mut();
         let mut err = ptr::null_mut();
@@ -744,6 +770,9 @@ fn genome_reference_c_equals_rust_for_every_manifest_entry() {
     let entries = m["entries"].as_array().unwrap();
     let engine = Engine::new().unwrap();
     let e = c_engine();
+    let files = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("w6-genome-files");
+    let _ = std::fs::remove_dir_all(&files);
+    std::fs::create_dir_all(&files).unwrap();
     let mut compared = 0;
     let mut digests = Vec::new();
     for entry in entries {
@@ -776,6 +805,18 @@ fn genome_reference_c_equals_rust_for_every_manifest_entry() {
         let got = canonical(&c_genome(r));
         unsafe { fh_genome_reference_free(r) };
         assert_eq!(got, want, "{entry}");
+        // The same genomes as file slots (ABI 0.6).
+        let (rc, r) = c_genome_run_from(
+            e,
+            FH_C_METADATA_JSON,
+            reference.as_bytes(),
+            &c_inputs,
+            Some(&files),
+        );
+        assert_eq!(rc, FH_OK, "{entry}");
+        let got = canonical(&c_genome(r));
+        unsafe { fh_genome_reference_free(r) };
+        assert_eq!(got, want, "file slots, {entry}");
         compared += 1;
     }
     if std::env::var("CI").is_ok() || !corpus_missing_allowed() {
@@ -783,6 +824,68 @@ fn genome_reference_c_equals_rust_for_every_manifest_entry() {
     }
     golden("genome_reference", digests);
     unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&files);
+}
+
+/// A genome file slot that cannot be read (missing, a directory) is
+/// FH_E_IO and no result; one the reference does not read (an unsupported
+/// name) is never opened.
+#[test]
+fn genome_reference_file_slots_that_cannot_be_read() {
+    let e = c_engine();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("w6-genome-io");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let reference = br#"{"accession": "GCF_000001405.40"}"#;
+    let missing = dir.join("missing.fhr.fa");
+    for (label, path, want) in [
+        ("missing.fhr.fa", &missing, FH_E_IO),
+        ("dir.fhr.fa", &dir, FH_E_INVALID_ARGUMENT),
+        ("missing.txt", &missing, FH_OK),
+    ] {
+        let path = path.to_str().unwrap();
+        unsafe {
+            let mut set = ptr::null_mut();
+            assert_eq!(fh_parent_set_new(&mut set), FH_OK);
+            assert_eq!(
+                fh_parent_set_add_file(
+                    set,
+                    label.as_ptr(),
+                    label.len(),
+                    FH_C_AUTO,
+                    path.as_ptr(),
+                    path.len(),
+                    ptr::null_mut()
+                ),
+                FH_OK
+            );
+            let mut r = ptr::null_mut();
+            let mut err = ptr::null_mut();
+            let rc = fh_engine_genome_reference_result(
+                e,
+                FH_C_METADATA_JSON,
+                reference.as_ptr(),
+                reference.len(),
+                set,
+                &mut r,
+                &mut err,
+            );
+            assert_eq!(rc, want, "{label}");
+            if rc == FH_OK {
+                fh_genome_reference_free(r);
+            } else {
+                assert!(r.is_null());
+                assert_eq!(fh_error_code(err), want);
+                let (mut p, mut n) = (ptr::null(), 0);
+                fh_error_message(err, &mut p, &mut n);
+                assert!(text_of(p, n).contains(path), "{label}");
+                fh_error_free(err);
+            }
+            fh_parent_set_free(set);
+        }
+    }
+    unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1522,8 +1625,8 @@ fn fhgm_arguments_and_handles() {
 }
 
 #[test]
-fn abi_is_0_5() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 5));
+fn abi_is_0_6() {
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 6));
 }
 
 /// `fh_fhgm_bundle` (ABI 0.5) is the Rust API's text for each contract: the

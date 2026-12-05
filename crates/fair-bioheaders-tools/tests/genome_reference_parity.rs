@@ -21,8 +21,9 @@ mod corpus;
 use data_encoding::BASE64;
 use fair_bioheaders_tools::header_report::container_for_name;
 use fair_bioheaders_tools::{
-    Container, Engine, GenomeInput, GenomeMatch, GenomeReferenceResult, HeaderReportError,
-    ParentInput, ParentLinkOptions, ReferenceParent, Value,
+    Container, Engine, EngineError, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource,
+    HeaderReportError, InputSource, ParentInput, ParentLinkOptions, ParentSource, ReferenceParent,
+    Value,
 };
 use std::path::{Path, PathBuf};
 
@@ -80,16 +81,14 @@ fn status_text(status: GenomeMatch) -> &'static str {
     status.as_str()
 }
 
-/// Compare one entry: `Ok(true)` exact, `Ok(false)` a PyYAML error whose
-/// text is the engine reader's own (the reference's class is a PyYAML class).
-fn check(
-    engine: &Engine,
+/// The entry's reference value, read as the engine's JSON reader reads it.
+fn reference_value(
     manifest: &serde_json::Value,
     entry: &serde_json::Value,
-) -> Result<bool, String> {
+) -> Result<Value, String> {
     let reference_json = &manifest["references"][entry["reference"].as_u64().unwrap() as usize];
     // The engine's JSON reader keeps `40.0` a float, as Python's does.
-    let reference = fair_bioheaders_tools::json::load(
+    Ok(fair_bioheaders_tools::json::load(
         &reference_json.to_string(),
         fair_bioheaders_tools::yaml::YamlLimits {
             nodes: 1000,
@@ -99,7 +98,17 @@ fn check(
     )
     .map_err(|e| format!("reference: {e:?}"))?
     .value
-    .unwrap_or(Value::Null);
+    .unwrap_or(Value::Null))
+}
+
+/// Compare one entry: `Ok(true)` exact, `Ok(false)` a PyYAML error whose
+/// text is the engine reader's own (the reference's class is a PyYAML class).
+fn check(
+    engine: &Engine,
+    manifest: &serde_json::Value,
+    entry: &serde_json::Value,
+) -> Result<bool, String> {
+    let reference = reference_value(manifest, entry)?;
     let parents = parent_bytes(manifest, entry)?;
     let inputs: Vec<GenomeInput<'_>> = parents
         .iter()
@@ -548,4 +557,442 @@ fn order_dependent_reasons_are_inexact() {
             "{line:.40}: {got:?}"
         );
     }
+}
+
+// --- Paths read as buffers (spec 016, ABI 0.6) ---------------------------
+
+/// A fresh directory under the test target directory.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("source-paths-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every D-08 entry whose genomes are available gives the same result, or
+/// the same error, when each genome is a file read by path as when it is a
+/// buffer. Labels stay the manifest's; only where the bytes come from
+/// changes.
+#[test]
+fn genome_paths_read_as_buffers() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let dir = scratch("d08");
+    let mut compared = 0;
+    let mut failures = Vec::new();
+    for (n, entry) in manifest["entries"].as_array().unwrap().iter().enumerate() {
+        let Ok(parents) = parent_bytes(&manifest, entry) else {
+            continue; // a corpus genome that is not present here
+        };
+        let reference = reference_value(&manifest, entry).unwrap();
+        let paths: Vec<PathBuf> = parents
+            .iter()
+            .enumerate()
+            .map(|(i, (_, bytes))| {
+                let path = dir.join(format!("{n}-{i}"));
+                std::fs::write(&path, bytes).unwrap();
+                path
+            })
+            .collect();
+        let buffers: Vec<GenomeInput<'_>> = parents
+            .iter()
+            .map(|(label, bytes)| GenomeInput {
+                label,
+                container: container_for_name(label),
+                bytes,
+            })
+            .collect();
+        let files: Vec<GenomeSource<'_>> = parents
+            .iter()
+            .zip(&paths)
+            .map(|((label, _), path)| GenomeSource {
+                label,
+                container: container_for_name(label),
+                source: InputSource::Path(path),
+            })
+            .collect();
+        let want = engine.genome_reference_result(&reference, &buffers);
+        let got = engine.genome_reference_result_sources(&reference, &files);
+        if got != want {
+            failures.push(format!("{entry}\n  buffer: {want:?}\n  path:   {got:?}"));
+        }
+        compared += 1;
+    }
+    for f in failures.iter().take(10) {
+        eprintln!("{f}\n");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {compared} differ",
+        failures.len()
+    );
+    // Every entry is compared when the spec corpora are present; without
+    // them (FH_ALLOW_MISSING_CORPUS), at least every entry of pool genomes.
+    let entries = manifest["entries"].as_array().unwrap();
+    let pool_only = entries.iter().filter(|e| e.get("corpus").is_none()).count();
+    assert!(pool_only >= 800, "{pool_only} pool-only entries");
+    if corpus::locate(&corpus::C_SOURCE).is_some() && corpus::locate(&corpus::C_FROZEN).is_some() {
+        assert_eq!(compared, entries.len(), "every entry compared");
+    } else {
+        assert!(
+            compared >= pool_only,
+            "{compared} of {pool_only} pool entries compared"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every pooled file, as a parent read by path against a target read by
+/// path, gives the report it gives as buffers: dispositions, the parent's
+/// own report and the reference view.
+#[test]
+fn parent_paths_read_as_buffers() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let dir = scratch("links");
+    let genome = |label: &str| {
+        BASE64
+            .decode(manifest["genomes"][label].as_str().unwrap().as_bytes())
+            .unwrap()
+    };
+    let target = genome("match.fhr.fa");
+    let target_path = dir.join("target");
+    std::fs::write(&target_path, &target).unwrap();
+    let labels: Vec<&String> = manifest["genomes"].as_object().unwrap().keys().collect();
+    assert!(labels.len() >= 50, "{} genomes", labels.len());
+    let bytes: Vec<Vec<u8>> = labels.iter().map(|l| genome(l)).collect();
+    let paths: Vec<PathBuf> = bytes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let path = dir.join(i.to_string());
+            std::fs::write(&path, b).unwrap();
+            path
+        })
+        .collect();
+    let opts = ParentLinkOptions::default();
+    for container in [Some(Container::Auto), None] {
+        let container_of = |label: &str| {
+            container
+                .unwrap_or_else(|| container_for_name(label).unwrap_or(Container::MetadataYaml))
+        };
+        // One call with every parent, and one call per parent.
+        let buffers: Vec<ParentInput<'_>> = labels
+            .iter()
+            .zip(&bytes)
+            .map(|(label, bytes)| ParentInput {
+                label,
+                container: container_of(label),
+                bytes,
+            })
+            .collect();
+        let files: Vec<ParentSource<'_>> = labels
+            .iter()
+            .zip(&paths)
+            .map(|(label, path)| ParentSource {
+                label,
+                container: container_of(label),
+                source: InputSource::Path(path),
+            })
+            .collect();
+        let want = format!("{:?}", engine.verify_parent_links(&target, &buffers, &opts));
+        let got = format!(
+            "{:?}",
+            engine.verify_parent_links_sources(InputSource::Path(&target_path), &files, &opts)
+        );
+        assert_eq!(got, want, "all parents, {container:?}");
+        for (buffer, file) in buffers.iter().zip(&files) {
+            let want = format!(
+                "{:?}",
+                engine.verify_parent_links(&target, std::slice::from_ref(buffer), &opts)
+            );
+            let got = format!(
+                "{:?}",
+                engine.verify_parent_links_sources(
+                    InputSource::Bytes(&target),
+                    std::slice::from_ref(file),
+                    &opts
+                )
+            );
+            assert_eq!(got, want, "{}, {container:?}", buffer.label);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `match.fhr.fa` with `extra` bytes of sequence appended as a second
+/// record, so the file spans several read chunks (1 MiB) and many feed
+/// chunks (64 KiB), with a line crossing each boundary.
+fn large_genome(manifest: &serde_json::Value, extra: usize) -> Vec<u8> {
+    let mut bytes = BASE64
+        .decode(
+            manifest["genomes"]["match.fhr.fa"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    if !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(b">extra\n");
+    let line: Vec<u8> = b"ACGTTGCAN".iter().cycle().take(61).copied().collect();
+    while bytes.len() < extra {
+        bytes.extend_from_slice(&line);
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+/// Gzip `bytes` as one member, or as BGZF-like members of 60 KiB.
+fn gzip(bytes: &[u8], member: usize) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = Vec::new();
+    for piece in bytes.chunks(member) {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(piece).unwrap();
+        out.extend(e.finish().unwrap());
+    }
+    out
+}
+
+/// Large, gzip, multi-member and empty files: path == buffer, for D-08 and
+/// for parent links (as a parent and as the target).
+#[test]
+fn large_and_compressed_paths_read_as_buffers() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let dir = scratch("large");
+    let plain = large_genome(&manifest, (5 << 20) + 12_345);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("large.fhr.fa", plain.clone()),
+        ("large.fhr.fa.gz", gzip(&plain, usize::MAX)),
+        ("large.fhr.fa.bgz", gzip(&plain, 60 << 10)),
+        ("empty.fhr.fa", Vec::new()),
+        ("empty.fhr.fa.gz", Vec::new()),
+    ];
+    let reference = reference_value(&manifest, &manifest["entries"][0]).unwrap();
+    let opts = ParentLinkOptions::default();
+    for (label, bytes) in &cases {
+        let path = dir.join(label);
+        std::fs::write(&path, bytes).unwrap();
+        let container = container_for_name(label);
+        let want = engine.genome_reference_result(
+            &reference,
+            &[GenomeInput {
+                label,
+                container,
+                bytes,
+            }],
+        );
+        let got = engine.genome_reference_result_sources(
+            &reference,
+            &[GenomeSource {
+                label,
+                container,
+                source: InputSource::Path(&path),
+            }],
+        );
+        assert_eq!(got, want, "D-08 {label}");
+        let parent = ParentInput {
+            label,
+            container: Container::Auto,
+            bytes,
+        };
+        let want = format!("{:?}", engine.verify_parent_links(bytes, &[parent], &opts));
+        let got = format!(
+            "{:?}",
+            engine.verify_parent_links_sources(
+                InputSource::Path(&path),
+                &[ParentSource {
+                    label,
+                    container: Container::Auto,
+                    source: InputSource::Path(&path),
+                }],
+                &opts
+            )
+        );
+        assert_eq!(got, want, "parent links {label}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A path that cannot be opened fails the whole call with `EngineError::Io`
+/// carrying the path and the OS error, wherever it is in the call; a path
+/// that is not a regular file (a directory, a FIFO, a device) is
+/// `EngineError::InvalidArgument` and is never opened, so a FIFO with no
+/// writer cannot block the call. Buffers and readable paths mix freely.
+#[test]
+fn unreadable_paths_are_io_errors() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let dir = scratch("io");
+    let genome = BASE64
+        .decode(
+            manifest["genomes"]["match.fhr.fa"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    let good = dir.join("good.fhr.fa");
+    std::fs::write(&good, &genome).unwrap();
+    let missing = dir.join("missing.fhr.fa");
+    let directory = dir.join("dir.fhr.fa");
+    std::fs::create_dir(&directory).unwrap();
+    let mut refused: Vec<PathBuf> = vec![directory.clone()];
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("fifo.fhr.fa");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if made.is_ok_and(|s| s.success()) {
+            refused.push(fifo);
+        }
+        refused.push(PathBuf::from("/dev/null"));
+        if Path::new("/dev/full").exists() {
+            refused.push(PathBuf::from("/dev/full"));
+        }
+    }
+    #[cfg(unix)]
+    assert!(refused.len() >= 3, "a FIFO and a device are checked");
+    let reference = reference_value(&manifest, &manifest["entries"][0]).unwrap();
+    let opts = ParentLinkOptions::default();
+    let is_io = |e: &EngineError, bad: &Path| match e {
+        EngineError::Io {
+            message,
+            os_error,
+            path,
+        } => {
+            message.starts_with(&bad.display().to_string())
+                && os_error.is_some()
+                && path.as_deref() == Some(bad)
+        }
+        _ => false,
+    };
+    let is_refused = |e: &EngineError, bad: &Path| match e {
+        EngineError::InvalidArgument { message } => {
+            *message == format!("{}: not a regular file", bad.display())
+        }
+        _ => false,
+    };
+    let cases: Vec<(&Path, bool)> = std::iter::once((missing.as_path(), true))
+        .chain(refused.iter().map(|p| (p.as_path(), false)))
+        .collect();
+    for (bad, io) in cases {
+        let expected = |e: &EngineError| {
+            if io {
+                is_io(e, bad)
+            } else {
+                is_refused(e, bad)
+            }
+        };
+        // As the target.
+        let err = engine
+            .verify_parent_links_sources(InputSource::Path(bad), &[], &opts)
+            .unwrap_err();
+        assert!(expected(&err), "target {bad:?}: {err:?}");
+        // As a parent after a buffer and a readable path.
+        let parents = [
+            ParentSource {
+                label: "a",
+                container: Container::Auto,
+                source: InputSource::Bytes(&genome),
+            },
+            ParentSource {
+                label: "b",
+                container: Container::Auto,
+                source: InputSource::Path(&good),
+            },
+            ParentSource {
+                label: "c",
+                container: Container::Auto,
+                source: InputSource::Path(bad),
+            },
+        ];
+        let err = engine
+            .verify_parent_links_sources(InputSource::Bytes(&genome), &parents, &opts)
+            .unwrap_err();
+        assert!(expected(&err), "parent {bad:?}: {err:?}");
+        // As a D-08 genome after a readable one.
+        let genomes = [
+            GenomeSource {
+                label: "a.fhr.fa",
+                container: container_for_name("x.fhr.fa"),
+                source: InputSource::Path(&good),
+            },
+            GenomeSource {
+                label: "c.fhr.fa",
+                container: container_for_name("x.fhr.fa"),
+                source: InputSource::Path(bad),
+            },
+        ];
+        match engine.genome_reference_result_sources(&reference, &genomes) {
+            Err(HeaderReportError::Engine(e)) => assert!(expected(&e), "D-08 {bad:?}: {e:?}"),
+            other => panic!("D-08 {bad:?}: {other:?}"),
+        }
+        // A genome the reference does not read is never opened.
+        let unread = [GenomeSource {
+            label: "c.txt",
+            container: None,
+            source: InputSource::Path(bad),
+        }];
+        assert!(
+            engine
+                .genome_reference_result_sources(&reference, &unread)
+                .is_ok()
+        );
+    }
+    // D-08 opens genomes in order: a genome that raises comes before a later
+    // one that cannot be opened, as in the reference.
+    let raising = dir.join("raising.fhr.fa");
+    std::fs::write(&raising, b">s\nA\n;~late: 1\n").unwrap();
+    let genomes = [
+        GenomeSource {
+            label: "r.fhr.fa",
+            container: container_for_name("x.fhr.fa"),
+            source: InputSource::Path(&raising),
+        },
+        GenomeSource {
+            label: "m.fhr.fa",
+            container: container_for_name("x.fhr.fa"),
+            source: InputSource::Path(&missing),
+        },
+    ];
+    assert!(matches!(
+        engine.genome_reference_result_sources(&reference, &genomes),
+        Err(HeaderReportError::Raised { .. })
+    ));
+    // The mixed call without the bad path succeeds and equals buffers.
+    let mixed = [
+        ParentSource {
+            label: "a",
+            container: Container::Auto,
+            source: InputSource::Bytes(&genome),
+        },
+        ParentSource {
+            label: "b",
+            container: Container::Auto,
+            source: InputSource::Path(&good),
+        },
+    ];
+    let buffers = [
+        ParentInput {
+            label: "a",
+            container: Container::Auto,
+            bytes: &genome,
+        },
+        ParentInput {
+            label: "b",
+            container: Container::Auto,
+            bytes: &genome,
+        },
+    ];
+    assert_eq!(
+        format!(
+            "{:?}",
+            engine.verify_parent_links_sources(InputSource::Path(&good), &mixed, &opts)
+        ),
+        format!("{:?}", engine.verify_parent_links(&genome, &buffers, &opts)),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

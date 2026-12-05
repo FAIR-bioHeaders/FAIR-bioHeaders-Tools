@@ -1227,3 +1227,368 @@ fn reference_views_equal_the_rust_api() {
     unsafe { fh_parent_set_free(s) };
     unsafe { fh_engine_free(e) };
 }
+
+// --- File slots and file targets (ABI 0.6, spec 016) ---------------------
+
+fn add_file(s: *mut fh_parent_set, label: &[u8], c: i32, path: &[u8]) -> (fh_rc, usize) {
+    let mut index = usize::MAX;
+    let rc = unsafe {
+        fh_parent_set_add_file(
+            s,
+            label.as_ptr(),
+            label.len(),
+            c,
+            path.as_ptr(),
+            path.len(),
+            &mut index,
+        )
+    };
+    (rc, index)
+}
+
+/// A path as the C API takes it: OS bytes on Unix, UTF-8 elsewhere.
+fn path_bytes(path: &std::path::Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_str().unwrap().as_bytes().to_vec()
+    }
+}
+
+fn verify_file(
+    e: *const fh_engine,
+    c: i32,
+    path: &[u8],
+    s: *const fh_parent_set,
+    flags: u32,
+) -> (fh_rc, *mut fh_parentlinks, String) {
+    // A stale handle: every return, success or failure, overwrites it.
+    let mut r: *mut fh_parentlinks = ptr::dangling_mut();
+    let mut err = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_verify_parent_links_file(
+            e,
+            c,
+            path.as_ptr(),
+            path.len(),
+            s,
+            flags,
+            &mut r,
+            &mut err,
+        )
+    };
+    if rc != FH_OK {
+        assert!(r.is_null(), "no result on failure");
+        assert_eq!(unsafe { fh_error_code(err) }, rc);
+    }
+    (rc, r, error_text(err))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("capi-files-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The D-08 pool of the engine's corpus: every FHR-family file the
+/// genomeReference lane reads, by name.
+fn pool() -> Vec<(String, Vec<u8>)> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fair-bioheaders-tools/tests/corpus/genome-reference-parity.json");
+    let m: Json = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    m["genomes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(label, b64)| {
+            let bytes = data_encoding::BASE64
+                .decode(b64.as_str().unwrap().as_bytes())
+                .unwrap();
+            (label.clone(), bytes)
+        })
+        .collect()
+}
+
+/// Every pooled file as a parent, by path (alone, and mixed with buffers),
+/// against a target read by path: the C result equals the Rust API's on the
+/// same bytes as buffers, in both modes and both target containers.
+#[test]
+fn file_slots_and_targets_equal_buffers() {
+    let pool = pool();
+    assert!(pool.len() >= 50, "{} pooled files", pool.len());
+    let dir = scratch("pool");
+    let paths: Vec<PathBuf> = pool
+        .iter()
+        .enumerate()
+        .map(|(i, (_, bytes))| {
+            let p = dir.join(i.to_string());
+            std::fs::write(&p, bytes).unwrap();
+            p
+        })
+        .collect();
+    let target = &pool.iter().find(|(l, _)| l == "match.fhr.fa").unwrap().1;
+    let target_path = dir.join("target");
+    std::fs::write(&target_path, target).unwrap();
+    let safe = Engine::new().unwrap();
+    let e = engine_with(ptr::null());
+    let mut compared = 0;
+    for flags in [0u32, FH_PL_REQUIRE_ALL] {
+        for (c, container) in [(FH_C_AUTO, Container::Auto), (FH_C_FASTA, Container::Fasta)] {
+            let opts = ParentLinkOptions {
+                require_all: flags != 0,
+                target_container: container,
+            };
+            // Each file alone, then all of them with every other one a buffer.
+            let mut sets: Vec<Vec<usize>> = (0..pool.len()).map(|i| vec![i]).collect();
+            sets.push((0..pool.len()).collect());
+            for set in &sets {
+                let inputs: Vec<ParentInput<'_>> = set
+                    .iter()
+                    .map(|&i| ParentInput {
+                        label: &pool[i].0,
+                        container,
+                        bytes: &pool[i].1,
+                    })
+                    .collect();
+                let want = rust_summary(&safe.verify_parent_links(target, &inputs, &opts).unwrap());
+                let s = new_set();
+                for (k, &i) in set.iter().enumerate() {
+                    let (rc, index) = if set.len() > 1 && k % 2 == 1 {
+                        add(s, pool[i].0.as_bytes(), c, &pool[i].1)
+                    } else {
+                        add_file(s, pool[i].0.as_bytes(), c, &path_bytes(&paths[i]))
+                    };
+                    assert_eq!((rc, index), (FH_OK, k));
+                }
+                let what = format!("{set:?} flags={flags} container={c}");
+                let (rc, r, text) = verify_file(e, c, &path_bytes(&target_path), s, flags);
+                assert_eq!(rc, FH_OK, "{what}: {text}");
+                assert_eq!(c_summary(r), want, "file target, {what}");
+                assert_json_view(r, &want, &what);
+                unsafe { fh_parentlinks_free(r) };
+                // The same set with the target as a buffer.
+                let (rc, r, text) = verify(e, target, s, flags);
+                assert_eq!(rc, FH_OK, "{what}: {text}");
+                if c == FH_C_AUTO {
+                    assert_eq!(c_summary(r), want, "buffer target, {what}");
+                }
+                unsafe { fh_parentlinks_free(r) };
+                // The set outlives a call and is read again by the next one.
+                let (rc, r, _) = verify_file(e, c, &path_bytes(&target_path), s, flags);
+                assert_eq!(rc, FH_OK);
+                assert_eq!(c_summary(r), want, "second call, {what}");
+                unsafe { fh_parentlinks_free(r) };
+                unsafe { fh_parent_set_free(s) };
+                compared += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 4 * (pool.len() + 1));
+    unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Argument checks of `fh_parent_set_add_file` and
+/// `fh_engine_verify_parent_links_file`, and FH_E_IO for a missing file or
+/// a directory, as the target or as a slot.
+#[test]
+fn file_arguments_and_io_errors() {
+    let dir = scratch("args");
+    let good = dir.join("good.fa");
+    std::fs::write(&good, b">x\nACGT\n").unwrap();
+    let missing = dir.join("missing.fa");
+    let good_b = path_bytes(&good);
+    let s = new_set();
+    // Arguments.
+    assert_eq!(add_file(s, b"a", FH_C_AUTO, &good_b), (FH_OK, 0));
+    assert_eq!(
+        add_file(s, b"bad\xff", FH_C_AUTO, &good_b).0,
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(add_file(s, b"a", 99, &good_b).0, FH_E_INVALID_ARGUMENT);
+    assert_eq!(add_file(s, b"a", FH_C_AUTO, b"").0, FH_E_INVALID_ARGUMENT);
+    assert_eq!(
+        add_file(s, b"a", FH_C_AUTO, b"a\0b").0,
+        FH_E_INVALID_ARGUMENT
+    );
+    let rc = unsafe {
+        fh_parent_set_add_file(
+            s,
+            b"a".as_ptr(),
+            1,
+            FH_C_AUTO,
+            ptr::null(),
+            3,
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, FH_E_NULL_ARG);
+    let rc = unsafe {
+        fh_parent_set_add_file(
+            ptr::null_mut(),
+            b"a".as_ptr(),
+            1,
+            FH_C_AUTO,
+            good_b.as_ptr(),
+            good_b.len(),
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(rc, FH_OK);
+    // Failed adds add nothing: the next index is 1.
+    assert_eq!(add_file(s, b"b", FH_C_AUTO, &good_b), (FH_OK, 1));
+    let e = engine_with(ptr::null());
+    assert_eq!(
+        verify_file(e, FH_C_AUTO, b"", s, 0).0,
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        verify_file(e, FH_C_AUTO, b"x\0", s, 0).0,
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(verify_file(e, 99, &good_b, s, 0).0, FH_E_INVALID_ARGUMENT);
+    assert_eq!(
+        verify_file(e, FH_C_AUTO, &good_b, s, 0x80).0,
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        verify_file(ptr::null(), FH_C_AUTO, &good_b, s, 0).0,
+        FH_E_NULL_ARG
+    );
+    let mut err = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_verify_parent_links_file(
+            e,
+            FH_C_AUTO,
+            good_b.as_ptr(),
+            good_b.len(),
+            s,
+            0,
+            ptr::null_mut(),
+            &mut err,
+        )
+    };
+    assert_eq!(rc, FH_E_NULL_ARG);
+    error_text(err);
+    let rc = unsafe {
+        let mut r = ptr::null_mut();
+        fh_engine_verify_parent_links_file(
+            e,
+            FH_C_AUTO,
+            ptr::null(),
+            4,
+            s,
+            0,
+            &mut r,
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, FH_E_NULL_ARG);
+    // A NULL parent set is no parents.
+    let (rc, r, _) = verify_file(e, FH_C_AUTO, &good_b, ptr::null(), 0);
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_parentlinks_free(r) };
+    let (rc, r, _) = verify_file(e, FH_C_AUTO, &good_b, s, 0);
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_parentlinks_free(r) };
+    // I/O: a missing file and a directory, as the target and as a slot.
+    // I/O: a missing file is FH_E_IO; a directory, a FIFO (never opened, so
+    // no writer is needed) or a device is FH_E_INVALID_ARGUMENT, unread.
+    let mut cases: Vec<(PathBuf, fh_rc)> = vec![
+        (missing.clone(), FH_E_IO),
+        (dir.clone(), FH_E_INVALID_ARGUMENT),
+    ];
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("fifo.fa");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo");
+        cases.push((fifo, FH_E_INVALID_ARGUMENT));
+        cases.push((PathBuf::from("/dev/null"), FH_E_INVALID_ARGUMENT));
+    }
+    for (bad, want) in &cases {
+        let bad_b = path_bytes(bad);
+        let (rc, _, text) = verify_file(e, FH_C_AUTO, &bad_b, s, 0);
+        assert_eq!(rc, *want, "target {bad:?}");
+        assert!(text.contains(&bad.display().to_string()), "{text}");
+        let t = new_set();
+        add(t, b"buffer", FH_C_AUTO, b">x\nA\n");
+        assert_eq!(add_file(t, b"bad", FH_C_AUTO, &bad_b), (FH_OK, 1));
+        let (rc, r, text) = verify(e, b">x\nA\n", t, 0);
+        assert_eq!(rc, *want, "slot {bad:?}");
+        assert!(r.is_null());
+        assert!(text.contains(&bad.display().to_string()), "{text}");
+        let (rc, _, _) = verify_file(e, FH_C_AUTO, &good_b, t, 0);
+        assert_eq!(rc, *want, "slot {bad:?} with a file target");
+        unsafe { fh_parent_set_free(t) };
+    }
+    // A file slot is read at call time: it may be written after the add.
+    let late = dir.join("late.fa");
+    let t = new_set();
+    assert_eq!(
+        add_file(t, b"late", FH_C_AUTO, &path_bytes(&late)),
+        (FH_OK, 0)
+    );
+    assert_eq!(verify(e, b">x\nA\n", t, 0).0, FH_E_IO);
+    std::fs::write(&late, b">x\nA\n").unwrap();
+    let (rc, r, _) = verify(e, b">x\nA\n", t, 0);
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_parentlinks_free(r) };
+    unsafe { fh_parent_set_free(t) };
+    unsafe { fh_parent_set_free(s) };
+    unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ABI 0.5's argument order is kept by both verify functions: `out` is
+/// cleared first, then the engine, the container, the target (buffer or
+/// path) and the flags are checked, so a stale `*out` never survives a
+/// failure and a bad container wins over a bad target.
+#[test]
+fn verify_arguments_keep_the_0_5_order_and_clear_out() {
+    let e = engine_with(ptr::null());
+    let s = new_set();
+    let call = |e: *const fh_engine, c: i32, target: *const u8, n: usize, file: bool| {
+        let mut r: *mut fh_parentlinks = ptr::dangling_mut();
+        let rc = unsafe {
+            if file {
+                fh_engine_verify_parent_links_file(e, c, target, n, s, 0, &mut r, ptr::null_mut())
+            } else {
+                fh_engine_verify_parent_links(e, c, target, n, s, 0, &mut r, ptr::null_mut())
+            }
+        };
+        assert!(r.is_null(), "stale out after rc {rc}");
+        rc
+    };
+    for file in [false, true] {
+        // A NULL target or path with a nonzero length.
+        assert_eq!(call(e, FH_C_AUTO, ptr::null(), 4, file), FH_E_NULL_ARG);
+        // The container is checked before the target.
+        assert_eq!(call(e, 99, ptr::null(), 4, file), FH_E_INVALID_ARGUMENT);
+        // The engine before the container.
+        assert_eq!(call(ptr::null(), 99, ptr::null(), 4, file), FH_E_NULL_ARG);
+    }
+    // An empty path, or one with a NUL.
+    assert_eq!(
+        call(e, FH_C_AUTO, b"".as_ptr(), 0, true),
+        FH_E_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        call(e, FH_C_AUTO, b"a\0b".as_ptr(), 3, true),
+        FH_E_INVALID_ARGUMENT
+    );
+    // An empty buffer target is valid.
+    let mut r = ptr::null_mut();
+    let rc = unsafe {
+        fh_engine_verify_parent_links(e, FH_C_AUTO, ptr::null(), 0, s, 0, &mut r, ptr::null_mut())
+    };
+    assert_eq!(rc, FH_OK);
+    unsafe { fh_parentlinks_free(r) };
+    unsafe { fh_parent_set_free(s) };
+    unsafe { fh_engine_free(e) };
+}

@@ -767,6 +767,21 @@ class Stream:
         return False
 
 
+def _input(data, what: str):
+    """A parent-link input: a path (``str``/``PathLike``, as ``str``) the
+    engine reads, or a buffer as :func:`_buffer` gives it."""
+    if isinstance(data, (str, os.PathLike)):
+        path = os.fspath(data)
+        if isinstance(path, bytes):
+            raise TypeError(f"{what}: a path must be str or a str PathLike, not bytes")
+        if "\0" in path:
+            raise ValueError(f"{what}: embedded null byte in path")
+        if os.path.isdir(path):
+            raise ValueError(f"{what} {path} is a directory")
+        return path
+    return _buffer(data, what)
+
+
 def _buffer(data, what: str) -> bytes:
     """``data`` as ``bytes``: itself when it is ``bytes``, else one copy of a
     C-contiguous buffer (bytearray, memoryview of any shape, mmap,
@@ -931,6 +946,23 @@ def _replace(path: str, payload: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+class _GenomePath(str):
+    """A genome path the engine reads itself (ABI 0.6)."""
+
+
+def _utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _read_whole(path: str) -> bytes:
+    with open(path, "rb") as stream:
+        return stream.read()
 
 
 def _placeholders(texts, blobs):
@@ -1155,7 +1187,17 @@ class Engine:
         a copy) or any other C-contiguous buffer (``bytearray``,
         ``memoryview``, ``mmap.mmap``, ``array.array``, ...), copied once into
         ``bytes``. A non-contiguous buffer raises :class:`ValueError`, and an
-        object that is not a buffer raises :class:`TypeError`. ``parents``
+        object that is not a buffer raises :class:`TypeError`. Each may
+        instead be a path (``str`` or ``os.PathLike``, ABI 0.6): the engine
+        opens it during the call and reads it to its end in chunks, never
+        holding it whole, with the report its bytes give as a buffer. Every
+        path is opened before any is read. A path must name a regular file:
+        a directory, FIFO, device or socket raises :class:`ValueError`
+        without being read (read such an input yourself and pass the bytes),
+        as does a path with a NUL. A file that cannot be opened or read
+        raises :class:`OSError` with its ``errno`` and ``filename`` (no
+        report). ``bytes`` is always data, never a path: ``os.fsencode(path)``
+        passed as data is verified as content, not opened. ``parents``
         holds ``(label, data)`` or ``(label, data, container)`` tuples; the
         label is display text (at most 4096 UTF-8 bytes by default; labels
         need not be unique) and the parent's identity in every verdict is its
@@ -1176,8 +1218,8 @@ class Engine:
                 )
             label = item[0]
             container = item[2] if len(item) == 3 else "auto"
-            normalized.append((label, _buffer(item[1], "parent data"), container))
-        target = _buffer(target, "target")
+            normalized.append((label, _input(item[1], "parent data"), container))
+        target = _input(target, "target")
         return ParentLinkReport._from_native(
             self._native.verify_parent_links(
                 target, normalized, require_all, target_container
@@ -1528,12 +1570,16 @@ class Engine:
 
         ``reference`` is the decoded ``genomeReference`` value (see
         :func:`_strict_json` for what it may hold). Each genome is a path
-        (``str``, ``bytes`` or ``PathLike``; read whole, and only when its
-        name is one the reference reads) or ``(label, buffer)``; its label is
-        the path as given and appears in ``detail``, undecodable bytes
-        included. Genomes are read in order; a path that cannot be opened
-        raises ``OSError``, as the reference does, unless a genome before it
-        already makes the reference raise. Every genome is held in memory.
+        (``str``, ``bytes`` or ``PathLike``; read only when its name is one
+        the reference reads) or ``(label, buffer)``; its label is the path as
+        given and appears in ``detail``, undecodable bytes included. Genomes
+        are read in order; a path that cannot be opened raises ``OSError``, as
+        the reference does, unless a genome before it already makes the
+        reference raise. A buffer genome is held in memory. Each path is
+        opened once here; a regular file is then read by the engine in chunks
+        during the call (ABI 0.6), and anything else (a FIFO, a device) is
+        read whole from that open. The paths of a call with a label that is
+        not UTF-8 are read whole too.
 
         A ``reference`` that is not strict JSON raises ``TypeError`` or
         ``ValueError`` before the engine runs; a reader limit in it (depth,
@@ -1552,13 +1598,32 @@ class Engine:
                 text = _label_text(genome)
                 data = b""
                 if container_for_name(text) is not None:
+                    # Opened once, here, so an unopenable path raises the
+                    # OSError the reference raises. A regular file is then
+                    # read by the engine by path, in chunks; anything else (a
+                    # FIFO, a device) is read whole from this one open, as the
+                    # engine reads only regular files.
                     try:
                         with open(genome, "rb") as stream:
-                            data = stream.read()
+                            if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                                data = _GenomePath(os.fsdecode(os.fspath(genome)))
+                            else:
+                                data = stream.read()
                     except OSError as error:
                         failure = error
                         break
             entries.append((text, container_for_name(text), data))
+        if not all(_utf8(text) for text, _, _ in entries):
+            # A placeholder label must be checked against every genome's
+            # bytes (_placeholders), so this call reads its paths whole.
+            entries = [
+                (
+                    text,
+                    container,
+                    _read_whole(data) if isinstance(data, _GenomePath) else data,
+                )
+                for text, container, data in entries
+            ]
         engine_label, tokens = _placeholders(
             [text for text, _, _ in entries], [data for _, _, data in entries]
         )

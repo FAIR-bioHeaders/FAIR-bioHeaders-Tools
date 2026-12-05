@@ -34,7 +34,7 @@
 //! genome path (`_parent`: the name's suffix, after one `.gz`/`.bgz`).
 
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, guard};
+use crate::engine::{Engine, EngineError, InputSource, guard, open_source};
 use crate::report::Diagnostic;
 use crate::schema;
 use crate::selection::Choice;
@@ -145,6 +145,30 @@ pub struct GenomeInput<'a> {
     pub container: Option<Container>,
     /// The file's bytes, possibly gzip/BGZF compressed.
     pub bytes: &'a [u8],
+}
+
+/// One genome for [`Engine::genome_reference_result_sources`], from a
+/// buffer or a file (ABI 0.6); otherwise as [`GenomeInput`].
+#[derive(Clone, Copy, Debug)]
+pub struct GenomeSource<'a> {
+    /// The genome's label: the path the reference is given; see
+    /// [`GenomeInput::label`]. It need not be the path read.
+    pub label: &'a str,
+    /// The container to read it as; `None` for a name the reference does
+    /// not read ("unsupported file type"), which is then not read at all.
+    pub container: Option<Container>,
+    /// Where its bytes come from. A path is read in chunks.
+    pub source: InputSource<'a>,
+}
+
+impl<'a> From<GenomeInput<'a>> for GenomeSource<'a> {
+    fn from(input: GenomeInput<'a>) -> GenomeSource<'a> {
+        GenomeSource {
+            label: input.label,
+            container: input.container,
+            source: InputSource::Bytes(input.bytes),
+        }
+    }
 }
 
 /// Where the reference raises instead of returning a report.
@@ -758,13 +782,17 @@ pub(crate) fn reference_parent(
     }
 }
 
-fn read_parent(engine: &Engine, genome: &GenomeInput<'_>) -> Result<Parent, HeaderReportError> {
+fn read_parent(engine: &Engine, genome: &GenomeSource<'_>) -> Result<Parent, HeaderReportError> {
     let view = match genome.container.filter(|c| c.kind().is_some()) {
         None => unsupported_parent(),
-        Some(container) => match engine.scan_sequence(container, genome.bytes)? {
-            Ok(scan) => reference_parent(engine, genome.label, container.kind(), Ok(&scan)),
-            Err(d) => reference_parent(engine, genome.label, container.kind(), Err(&d)),
-        },
+        // Opened in order, as the reference opens them: a genome that raises
+        // comes before a later one that cannot be opened.
+        Some(container) => {
+            match engine.scan_sequence_source(container, open_source(genome.source)?.0)? {
+                Ok(scan) => reference_parent(engine, genome.label, container.kind(), Ok(&scan)),
+                Err(d) => reference_parent(engine, genome.label, container.kind(), Err(&d)),
+            }
+        }
     };
     parent_of(view)
 }
@@ -809,7 +837,7 @@ fn genome_match(
     metadata: &Value,
     genome: &GenomeInput<'_>,
 ) -> Result<(GenomeMatch, String), HeaderReportError> {
-    let parent = read_parent(engine, genome)?;
+    let parent = read_parent(engine, &GenomeSource::from(*genome))?;
     let label = genome.label;
     let annotates: Vec<&Value> = match metadata.get("derivedFrom") {
         Some(Value::Array(items)) => items
@@ -1069,6 +1097,23 @@ impl Engine {
         &self,
         reference: &Value,
         parents: &[GenomeInput<'_>],
+    ) -> Result<GenomeReferenceResult, HeaderReportError> {
+        let sources: Vec<GenomeSource<'_>> = parents.iter().copied().map(Into::into).collect();
+        self.genome_reference_result_sources(reference, &sources)
+    }
+
+    /// [`Engine::genome_reference_result`] with each genome read from a
+    /// buffer or a file (ABI 0.6), in chunks, never held whole. The result is
+    /// the one the same bytes give as buffers. Genomes are opened in order,
+    /// as the reference opens them, and only those whose container is read.
+    /// A path that is not a regular file fails the call
+    /// (`HeaderReportError::Engine` holding [`EngineError::InvalidArgument`]),
+    /// unread, and one that cannot be opened or read fails it with
+    /// [`EngineError::Io`], unless a genome before it already raises.
+    pub fn genome_reference_result_sources(
+        &self,
+        reference: &Value,
+        parents: &[GenomeSource<'_>],
     ) -> Result<GenomeReferenceResult, HeaderReportError> {
         guard(|| {
             let read: Vec<Parent> = parents

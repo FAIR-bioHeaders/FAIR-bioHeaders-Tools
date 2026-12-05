@@ -106,9 +106,7 @@ impl From<EngineError> for StripError {
 
 impl From<std::io::Error> for StripError {
     fn from(error: std::io::Error) -> StripError {
-        StripError::Engine(EngineError::Io {
-            message: error.to_string(),
-        })
+        StripError::Engine(EngineError::io(&error))
     }
 }
 
@@ -280,11 +278,9 @@ impl<'a, W: Write> StripPump<'a, W> {
 
     /// A window framed cleanly: the writer may use what it received.
     fn window_end(&mut self) -> Result<(), StripError> {
-        self.writer.flush().map_err(|e| {
-            StripError::Engine(EngineError::Io {
-                message: e.to_string(),
-            })
-        })
+        self.writer
+            .flush()
+            .map_err(|e| StripError::Engine(EngineError::io(&e)))
     }
 
     /// One decompressed piece: the sniff buffer first, then framing.
@@ -369,9 +365,7 @@ impl<'a, W: Write> StripPump<'a, W> {
             Part::End => {}
         });
         if let Some(error) = self.io_error.take() {
-            return Err(StripError::Engine(EngineError::Io {
-                message: error.to_string(),
-            }));
+            return Err(StripError::Engine(EngineError::io(&error)));
         }
         if let Err(error) = push {
             let FramingError {
@@ -469,9 +463,7 @@ impl Engine {
             pump.window = window.map(|size| (size, Vec::new()));
             let mut buffer = vec![0u8; 1 << 16];
             loop {
-                let read = reader.read(&mut buffer).map_err(|e| EngineError::Io {
-                    message: e.to_string(),
-                })?;
+                let read = reader.read(&mut buffer).map_err(|e| EngineError::io(&e))?;
                 if read == 0 {
                     break;
                 }
@@ -527,7 +519,7 @@ impl Engine {
                 ),
             }));
         }
-        let source = std::fs::metadata(input)?;
+        let source = std::fs::metadata(input).map_err(|e| EngineError::io_at(input, &e))?;
         if source.is_dir() {
             return Err(invalid(format!("input {} is a directory", input.display())));
         }
@@ -545,7 +537,7 @@ impl Engine {
                 }
             }
             let writer = open_descriptor(output).map_err(StripError::Engine)?;
-            let reader = std::fs::File::open(input)?;
+            let reader = std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
             return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
         }
         // Stat the path as given first, following links like open() does.
@@ -561,8 +553,12 @@ impl Engine {
                     )));
                 }
                 if !meta.is_file() {
-                    let reader = std::fs::File::open(input)?;
-                    let writer = std::fs::OpenOptions::new().write(true).open(output)?;
+                    let reader =
+                        std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
+                    let writer = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(output)
+                        .map_err(|e| EngineError::io_at(output, &e))?;
                     return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
                 }
             }
@@ -588,12 +584,16 @@ impl Engine {
             }
             if !meta.is_file() {
                 // A device or FIFO: written directly, like the reference.
-                let reader = std::fs::File::open(input)?;
-                let writer = std::fs::OpenOptions::new().write(true).open(output)?;
+                let reader =
+                    std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
+                let writer = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(output)
+                    .map_err(|e| EngineError::io_at(output, &e))?;
                 return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
             }
         }
-        let reader = std::fs::File::open(input)?;
+        let reader = std::fs::File::open(input).map_err(|e| EngineError::io_at(input, &e))?;
         let (temporary, file) = match temporary_beside(output) {
             Ok(created) => created,
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
@@ -604,7 +604,8 @@ impl Engine {
                 let writer = std::fs::OpenOptions::new()
                     .write(true)
                     .truncate(true)
-                    .open(output)?;
+                    .open(output)
+                    .map_err(|e| EngineError::io_at(output, &e))?;
                 return self.strip_reader(container, reader, std::io::BufWriter::new(writer));
             }
             Err(e) => return Err(e.into()),
@@ -688,9 +689,8 @@ pub(crate) fn open_descriptor(path: &Path) -> Result<std::fs::File, EngineError>
     {
         use std::os::fd::AsFd;
         let dup = |r: std::io::Result<std::os::fd::OwnedFd>| {
-            r.map(std::fs::File::from).map_err(|e| EngineError::Io {
-                message: format!("{}: {e}", path.display()),
-            })
+            r.map(std::fs::File::from)
+                .map_err(|e| EngineError::io_at(path, &e))
         };
         match descriptor_number(path) {
             Some(1) => return dup(std::io::stdout().as_fd().try_clone_to_owned()),

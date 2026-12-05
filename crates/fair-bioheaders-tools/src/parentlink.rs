@@ -31,18 +31,21 @@
 //!
 //! Parents are identified by their call-order index; `label` is display text
 //! owned by the caller, never resolved and escaped in message text
-//! (ratification 7263775462). This module reads no files, no environment and
-//! no network: the caller supplies every byte.
+//! (ratification 7263775462). This module reads no environment and no
+//! network, and no file but those the caller names by path
+//! ([`InputSource::Path`], ABI 0.6), read in chunks.
 //!
 //! Out of scope here, by design: the `genomeReference` SeqCol route
 //! (spec 007 D-08) and FHGM model checks (K/B rules); both stay `#214`
 //! follow-ups, and no verdict in this module implies them.
 
+use crate::Container;
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, LimitKind, guard};
+use crate::engine::{
+    Engine, EngineError, InputSource, LimitKind, check_sources, guard, reopen_source,
+};
 use crate::report::{Diagnostic, Outcome, Report, Severity};
 use crate::value::Value;
-use crate::{Container, Operation};
 
 /// One candidate parent file. The engine never opens it: `label` is display
 /// text, and the parent's identity in every verdict is its position in the
@@ -69,6 +72,30 @@ impl<'a> ParentInput<'a> {
             label,
             container: Container::Auto,
             bytes,
+        }
+    }
+}
+
+/// One candidate parent, from a buffer or a file (ABI 0.6). As for
+/// [`ParentInput`], the engine's verdicts identify it by its position, and
+/// `label` is display text only: it need not be the path.
+#[derive(Clone, Copy, Debug)]
+pub struct ParentSource<'a> {
+    /// Caller-owned display label; see [`ParentInput::label`].
+    pub label: &'a str,
+    /// The container to read the parent as ([`Container::Auto`] sniffs
+    /// content, never a name).
+    pub container: Container,
+    /// Where its bytes come from. A path is read in chunks, once per call.
+    pub source: InputSource<'a>,
+}
+
+impl<'a> From<ParentInput<'a>> for ParentSource<'a> {
+    fn from(input: ParentInput<'a>) -> ParentSource<'a> {
+        ParentSource {
+            label: input.label,
+            container: input.container,
+            source: InputSource::Bytes(input.bytes),
         }
     }
 }
@@ -427,10 +454,29 @@ impl Engine {
         parents: &[ParentInput<'_>],
         opts: &ParentLinkOptions,
     ) -> Result<ParentLinkReport, EngineError> {
+        let sources: Vec<ParentSource<'_>> = parents.iter().copied().map(Into::into).collect();
+        self.verify_parent_links_sources(InputSource::Bytes(target), &sources, opts)
+    }
+
+    /// [`Engine::verify_parent_links`] with the target and each parent read
+    /// from a buffer or a file (ABI 0.6). A file is read in chunks, through
+    /// the same stream as a buffer, so the report is the one its bytes give
+    /// as a buffer; no file is held whole. Every file is opened and closed
+    /// before any is read, then read in turn (the target first, then the
+    /// parents in order), each checked to be the file first opened. A path
+    /// that is not a regular file is [`EngineError::InvalidArgument`],
+    /// unread; failing to open or read one is [`EngineError::Io`]. Either
+    /// way there is no report.
+    pub fn verify_parent_links_sources(
+        &self,
+        target: InputSource<'_>,
+        parents: &[ParentSource<'_>],
+        opts: &ParentLinkOptions,
+    ) -> Result<ParentLinkReport, EngineError> {
         guard(|| self.verify_parent_links_inner(target, parents, opts))
     }
 
-    fn check_parent_limits(&self, parents: &[ParentInput<'_>]) -> Result<(), EngineError> {
+    fn check_parent_limits(&self, parents: &[ParentSource<'_>]) -> Result<(), EngineError> {
         let max_parents = self.limit(LimitKind::ParentLinkParents).unwrap_or(u64::MAX);
         if parents.len() as u64 > max_parents {
             return Err(EngineError::InvalidArgument {
@@ -459,20 +505,24 @@ impl Engine {
 
     fn verify_parent_links_inner(
         &self,
-        target: &[u8],
-        parents: &[ParentInput<'_>],
+        target: InputSource<'_>,
+        parents: &[ParentSource<'_>],
         opts: &ParentLinkOptions,
     ) -> Result<ParentLinkReport, EngineError> {
         self.check_parent_limits(parents)?;
-        let target_report = self.verify_bytes(Operation::Verify, opts.target_container, target)?;
+        // Every path is opened (and refused) before any is read.
+        let ids = check_sources(std::iter::once(target).chain(parents.iter().map(|p| p.source)))?;
+        let target_report =
+            self.verify_source(opts.target_container, reopen_source(target, ids[0])?)?;
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let mut diagnostic_parents: Vec<Option<usize>> = Vec::new();
 
         // Recompute every parent once; all verdicts read these values.
         let mut computed: Vec<ComputedParent> = Vec::with_capacity(parents.len());
         let mut references = Vec::with_capacity(parents.len());
-        for parent in parents {
-            let (report, kept) = self.verify_bytes_keeping_scan(parent.container, parent.bytes)?;
+        for (parent, id) in parents.iter().zip(&ids[1..]) {
+            let (report, kept) = self
+                .verify_source_keeping_scan(parent.container, reopen_source(parent.source, *id)?)?;
             references.push(match &kept {
                 None => crate::header_report::unsupported_parent(),
                 Some((kind, scan)) => crate::header_report::reference_parent(
