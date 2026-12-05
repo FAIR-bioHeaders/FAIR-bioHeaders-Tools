@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+crc32fast = "1"
 fair-bioheaders-tools = { path = "../crates/fair-bioheaders-tools" }
 
 [[bin]]

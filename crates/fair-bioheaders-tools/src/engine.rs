@@ -1125,7 +1125,11 @@ impl Verifier {
         if let Body::Undecided(buffer) = &mut self.body {
             if let Some(c) = chunk {
                 buffer.extend_from_slice(c);
-                if buffer.len() < 16 {
+                // Only sniffing needs 16 bytes. A named container starts
+                // framing at once, as strip and SeqCol do, so a late line
+                // in the first 16 decoded bytes is found before a gzip
+                // fault after it (review of #289).
+                if buffer.len() < 16 && self.container == Container::Auto {
                     return Ok(());
                 }
             }
