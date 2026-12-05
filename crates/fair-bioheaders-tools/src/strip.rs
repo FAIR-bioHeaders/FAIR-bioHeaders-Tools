@@ -148,8 +148,9 @@ enum Transport {
 
 /// The strip pipeline: transport (plain/gzip) → container sniff (≤16
 /// decompressed bytes when `Auto`) → framing; each byte is delivered once.
-struct StripPump<'a, W> {
-    engine: &'a Engine,
+struct StripPump<W> {
+    /// The engine (an `Arc` clone), so a [`Stripper`] can own its pump.
+    engine: Engine,
     #[allow(dead_code)] // recorded for diagnostics of the resolved container
     container: Container,
     transport: Transport,
@@ -165,12 +166,8 @@ struct StripPump<'a, W> {
     writer: W,
 }
 
-impl<'a, W: Write> StripPump<'a, W> {
-    fn new(
-        engine: &'a Engine,
-        container: Container,
-        writer: W,
-    ) -> Result<StripPump<'a, W>, StripError> {
+impl<W: Write> StripPump<W> {
+    fn new(engine: &Engine, container: Container, writer: W) -> Result<StripPump<W>, StripError> {
         if !matches!(container, Container::Auto) && container.kind().is_none() {
             return Err(StripError::Engine(EngineError::InvalidArgument {
                 message: format!(
@@ -181,7 +178,7 @@ impl<'a, W: Write> StripPump<'a, W> {
         }
         let explicit = container.kind();
         Ok(StripPump {
-            engine,
+            engine: engine.clone(),
             container,
             transport: Transport::Sniff(Vec::new()),
             detect: if explicit.is_some() {
@@ -326,7 +323,7 @@ impl<'a, W: Write> StripPump<'a, W> {
         };
         self.container = sniffed;
         let kind = sniffed.kind().expect("checked above");
-        self.framer = Some(framer_for(self.engine, kind));
+        self.framer = Some(framer_for(&self.engine, kind));
         // A UTF-8 BOM before the block is rejected (R7), like the reference:
         // sniff tolerated it for detection only.
         if bytes.starts_with(BOM) {
@@ -486,6 +483,18 @@ impl Engine {
             let summary = pump.summary();
             pump.into_writer().flush()?;
             Ok(summary)
+        })
+    }
+
+    /// A push-mode strip ([`Stripper`]): the streaming strip for callers that
+    /// hold chunks rather than a reader. A metadata container is
+    /// [`EngineError::InvalidArgument`], as for the other strip calls.
+    pub fn stripper(&self, container: Container) -> Result<Stripper, StripError> {
+        crate::engine::guard(|| {
+            Ok(Stripper {
+                pump: Some(StripPump::new(self, container, Vec::new())?),
+                budget: Stripper::DEFAULT_OUTPUT_BUDGET,
+            })
         })
     }
 
@@ -838,5 +847,132 @@ impl Drop for Cleanup {
         if let Some(path) = self.0.take() {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A push-mode strip: [`Engine::strip_reader`] for callers that hold chunks
+/// rather than a reader (a WebAssembly host, an event loop).
+///
+/// [`Stripper::feed`] takes input from a chunk and appends the payload bytes
+/// it releases to `out`, and [`Stripper::finish`] appends the rest and
+/// returns the summary. The payload is never retained: what a feed releases
+/// is bounded, because a feed stops once it has released its output budget
+/// ([`Stripper::with_output_budget`], 1 MiB by default) and returns how many
+/// input bytes it consumed; the caller feeds the rest again. Input is
+/// consumed in steps of at most 64 KiB (plain) or 1 KiB (gzip, which
+/// deflate expands at most 1032:1), and the budget is checked between steps,
+/// so one feed releases less than the budget plus [`Stripper::MAX_STEP_OUTPUT`]
+/// whatever the compression ratio. The rest of the state is the framer's
+/// header lines, at most 16 sniffing bytes and the gzip decoder's buffers.
+///
+/// The results are `strip_reader`'s when its reader returns the same steps
+/// (a reader returning whole chunks of a plain input, as its buffer is
+/// 64 KiB): the same payload bytes and summary, and on a rejection a
+/// [`StripError::Framing`] whose `written_bytes` counts every payload byte
+/// already released, including bytes the rejecting feed released before
+/// the rejection (they are in `out`). So, as on every streaming path, a
+/// rejection (a late header line, or a truncated or corrupt gzip member,
+/// which can surface only at `finish`) can follow released payload;
+/// callers that need all-or-nothing hold the payload, or write it to a
+/// temporary file, until `finish` succeeds.
+///
+/// After an error the stripper is finished: later calls are
+/// [`EngineError::State`].
+pub struct Stripper {
+    pump: Option<StripPump<Vec<u8>>>,
+    budget: usize,
+}
+
+fn stripper_finished() -> StripError {
+    StripError::Engine(EngineError::State {
+        message: "the strip stream is finished".into(),
+    })
+}
+
+/// Plain input per step: `strip_reader`'s read buffer.
+const PLAIN_STEP: usize = 1 << 16;
+/// Compressed input per step.
+const GZIP_STEP: usize = 1 << 10;
+
+/// Move what the pump released into `out`, leaving the pump's buffer empty
+/// and without capacity, so a large release is not retained.
+fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) {
+    let taken = std::mem::take(released);
+    if out.is_empty() {
+        *out = taken;
+    } else {
+        out.extend_from_slice(&taken);
+    }
+}
+
+impl<W: Write> StripPump<W> {
+    /// The next step of `rest`: plain input in `strip_reader`-sized steps,
+    /// compressed input in small ones.
+    fn step(&self, rest: &[u8]) -> usize {
+        let gzip = match &self.transport {
+            Transport::Plain => false,
+            Transport::Gzip(_) => true,
+            Transport::Sniff(buffer) => {
+                if buffer.len() + rest.len() < 2 {
+                    return rest.len();
+                }
+                let head: Vec<u8> = buffer.iter().chain(rest).take(2).copied().collect();
+                head == gzip::MAGIC
+            }
+        };
+        rest.len().min(if gzip { GZIP_STEP } else { PLAIN_STEP })
+    }
+}
+
+impl Stripper {
+    /// The default output budget of one feed (1 MiB).
+    pub const DEFAULT_OUTPUT_BUDGET: usize = 1 << 20;
+
+    /// The most payload one input step can release beyond the budget: a
+    /// 64 KiB plain step (plus 16 sniffed bytes), or a 1 KiB gzip step at
+    /// deflate's maximum ratio plus the decoder's 64 KiB output buffer.
+    pub const MAX_STEP_OUTPUT: usize = 1032 * GZIP_STEP + (64 << 10);
+
+    /// The same stripper, stopping each feed once it has released `bytes`
+    /// (at least 1) of payload.
+    pub fn with_output_budget(mut self, bytes: usize) -> Stripper {
+        self.budget = bytes.max(1);
+        self
+    }
+
+    /// Feed input from `chunk` (any size, including empty) until all of it
+    /// is consumed or this feed has released its output budget; the payload
+    /// bytes released are appended to `out`. Returns the number of input
+    /// bytes consumed: at least one step of a non-empty chunk, so a caller
+    /// feeding the unconsumed rest again always progresses.
+    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<usize, StripError> {
+        let budget = self.budget;
+        let pump = self.pump.as_mut().ok_or_else(stripper_finished)?;
+        let mut consumed = 0;
+        let result = crate::engine::guard(|| {
+            while consumed < chunk.len() && pump.writer.len() < budget {
+                let end = consumed + pump.step(&chunk[consumed..]);
+                pump.push_input(Some(&chunk[consumed..end]))?;
+                consumed = end;
+            }
+            Ok(())
+        });
+        drain(&mut pump.writer, out);
+        match result {
+            Ok(()) => Ok(consumed),
+            Err(e) => {
+                self.pump = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// End of input: the remaining payload bytes are appended to `out`, and
+    /// the summary is returned.
+    pub fn finish(mut self, out: &mut Vec<u8>) -> Result<StripSummary, StripError> {
+        let mut pump = self.pump.take().ok_or_else(stripper_finished)?;
+        let result = crate::engine::guard(|| pump.push_input(None));
+        drain(&mut pump.writer, out);
+        result.map(|()| pump.summary())
     }
 }

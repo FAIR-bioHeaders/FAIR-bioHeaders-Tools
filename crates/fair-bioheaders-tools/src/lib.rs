@@ -86,7 +86,7 @@ pub use report::{
     Provenance, Report, Selection, Severity,
 };
 pub use seqcol::{SeqCol, SeqColDigester, SeqColError, SeqColLevel1};
-pub use strip::{StripError, StripSummary};
+pub use strip::{StripError, StripSummary, Stripper};
 pub use value::{Number, NumberKind, Value};
 pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};
 

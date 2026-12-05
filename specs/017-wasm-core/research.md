@@ -65,10 +65,9 @@ use 1 and 61 bytes and whole inputs) and stop early for validate once a feed
 returns `complete`, as `verify_reader` does. The generator asserts natively
 that a chunked read equals the whole-input read for every case.
 
-The header report and strip take whole inputs, as their engine APIs do. The
-engine's strip already has an internal push pump; a chunked strip export (and
-chunked SeqCol/vitalStats, which have push digesters) are cheap later
-additions. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
+The header report takes whole inputs, as its engine API does. Strip takes a
+whole input or, since slice 1b, a stream of chunks (R9). Chunked SeqCol and
+vitalStats (which have push digesters) are cheap later additions. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
 large files, and may discard an instance after a large whole-input call.
 
 ## R4. Dependencies: bytecount's SIMD and a separate workspace
@@ -183,3 +182,61 @@ large for Chicory's compiler and is interpreted; it runs only while a regex is c
   `cargo-bundle-licenses` over the Wasm workspace, as for the wheels.
 - **Downstream**: Tools-Java and Tools-JavaScript would depend on these
   packages and keep their CLIs and conformance suites (a later PR each).
+
+## R9. The chunked strip (slice 1b)
+
+**Question.** A human-genome FASTA (about 3.1 GB) is past every single-call
+limit (about 2.1 GB to strip under Node, 1.05 GB under Chicory). Does a
+streaming strip need an engine, C ABI or PyO3 change?
+
+**Findings.**
+
+- The C ABI (`fh_engine_strip_file`) and PyO3 (`strip_path`, `strip_stream`)
+  already stream: they hand the engine a reader and a writer, and
+  `strip_reader` pulls from one and pushes to the other through an internal
+  pump (the framer and, for gzip, the decoder; both bounded buffers).
+- Wasm cannot use a reader: the host owns the loop and the module cannot
+  call back into it mid-call. It needs the push form of the same pump.
+
+**Decision.** Add `Engine::stripper(container) -> Stripper` to the engine,
+with `feed(chunk, out) -> consumed` and `finish(out) -> StripSummary`. It is
+the existing pump with the engine cloned in (it was borrowed) and a
+`Vec<u8>` writer the caller drains after each call: no new strip logic. A
+feed pushes its chunk in steps (64 KiB plain, as `strip_reader`'s read
+buffer; 1 KiB compressed) and stops once it has released its output budget
+(1 MiB), returning what it consumed; the caller feeds the rest again. One
+step releases at most 1,032 KiB + 64 KiB (deflate's maximum ratio, plus the
+decoder's output buffer), so a feed releases under 2.1 MiB whatever the
+ratio. (The first version decoded a whole chunk per feed, so 1 MiB of gzipped
+N lines, about 290:1, released about 290 MiB at once and a 4 MiB chunk
+trapped: the #290 review, finding 1.) After an
+error the `Stripper` is finished (`EngineError::State`). The C ABI (0.6),
+PyO3 and their tests are unchanged, so no three-PR ABI procedure is
+needed. Wasm exports it as `fh_strip_stream_new/feed/finish` (interface
+0.2).
+
+**Evidence.** `crates/fair-bioheaders-tools/tests/strip_stream.rs` streams
+every `strip-parity.json` input with its explicit container and with
+`auto`, at every chunk size from 1 byte to the whole input (799,642 strips,
+plus 6,988 with output budgets of 1 and 64 bytes at four chunk sizes, so
+feeds stop early): each equals `strip_reader` reading the same input steps
+(payload, summary, or the rejection's diagnostic and `written_bytes`), no
+feed releases more than its budget plus one step, and each stripped input
+equals `strip_bytes`. On a rejection `written_bytes` always equals the payload
+released. For 48 of the 62 rejected (input, container) pairs, how much
+payload precedes the rejection varies with the chunk size; this is the
+streaming contract (`strip_reader` behaves identically), and the feed that
+meets the late header can itself release bytes (in `auto` the sniffed
+first 16 bytes, for example). The Wasm parity cases then hold the module
+to the native result at chunk sizes 1, 2, 3, 7, 61 and 64 KiB under Node and
+Chicory, plus truncated and bad-CRC gzip (rejected only at `finish`, after
+the whole payload) and an 8 MiB gzip of N lines fed in 64 KiB chunks (several
+feeds per chunk).
+
+**Memory.** The host copies each chunk into linear memory once and calls
+feed on what is left until it is consumed; each call's released payload
+(under 2.1 MiB) is copied out. The pump keeps a few bytes of framing state,
+the decoder's window and the header block. Under Node a 3.2 GB FASTA (1 MiB
+chunks) and a 3 GB gzip of N lines (11 MB compressed, fed as one chunk), and
+under Chicory a 2.5 GB FASTA and a 2.6 GB such gzip (4 MiB chunks), end with
+linear memory at most 32 MiB (the tests assert it).

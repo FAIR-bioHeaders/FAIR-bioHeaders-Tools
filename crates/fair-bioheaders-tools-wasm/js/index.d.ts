@@ -105,7 +105,8 @@ export interface StripResult extends WithJson {
   payload_bytes: number | null;
   written_bytes: number;
   diagnostic: Diagnostic | null;
-  payload: Uint8Array | null;
+  /** The payload: all of it from `Engine.strip` (empty when rejected), the bytes released at the end from `StripStream.finish`. */
+  payload: Uint8Array;
 }
 
 export interface Info extends WithJson {
@@ -122,6 +123,8 @@ export declare class FhCore {
   static load(source: WebAssembly.Module | Bytes): Promise<FhCore>;
   static fromModule(module: WebAssembly.Module): FhCore;
   readonly poisoned: boolean;
+  /** The module's linear memory in bytes (it grows, and never shrinks). */
+  readonly memoryBytes: number;
   engine(options?: EngineOptions): Engine;
   containerForName(name: string | Uint8Array): number;
   raw(name: string, ...args: (number | Uint8Array)[]): RawResult;
@@ -140,6 +143,19 @@ export declare class Engine {
   verifyChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>, options?: { op?: Op; container?: ContainerName | number }): Promise<Report>;
   headerReport(label: string, data: Bytes, genome?: { label: string; bytes: Bytes; container?: ContainerName | number }): HeaderReportResult;
   strip(data: Bytes, options?: { container?: ContainerName | number }): StripResult;
+  /** A chunked strip in bounded memory. */
+  stripStream(options?: { container?: ContainerName | number }): StripStream;
+  /**
+   * Strip chunks, handing each released payload piece (at most about 2 MiB) to `onPayload`, which
+   * is awaited before the next piece: return a promise that settles when the sink took the piece
+   * (backpressure). Resolves to the `stripped` result (without `payload`); a rejection throws
+   * `FhStripRejected`, possibly after payload went to `onPayload` (its `written_bytes`).
+   */
+  stripChunks(
+    chunks: AsyncIterable<Bytes> | Iterable<Bytes>,
+    onPayload: (piece: Uint8Array) => void | Promise<void>,
+    options?: { container?: ContainerName | number },
+  ): Promise<Omit<StripResult, "payload">>;
   free(): void;
 }
 
@@ -148,5 +164,30 @@ export declare class Stream {
   readonly op: number;
   feed(chunk: Bytes): "need-more" | "complete";
   finish(): Report;
+  free(): void;
+}
+
+/** Thrown by `Engine.stripChunks` on a rejection; `written_bytes` of payload already went out. */
+export declare class FhStripRejected extends Error {
+  readonly result: Omit<StripResult, "payload">;
+  readonly diagnostic: Diagnostic | null;
+  readonly written_bytes: number;
+}
+
+/**
+ * A chunked strip. `pieces(chunk)` yields the payload the chunk releases, at most about 2 MiB per
+ * piece whatever the compression ratio; `feed(chunk)` returns it concatenated. After a rejection
+ * (a late header line while feeding; a truncated or corrupt gzip member at `finish`) `rejected` is
+ * true, later chunks are ignored, and `finish` returns the `rejected` result, whose
+ * `written_bytes` counts the payload already released (it depends on the chunk boundaries).
+ */
+export declare class StripStream {
+  readonly handle: number;
+  readonly rejected: boolean;
+  /** Run to its end (`for...of`): the chunk is consumed as the generator runs. */
+  pieces(chunk: Bytes): Generator<Uint8Array, void, undefined>;
+  feed(chunk: Bytes): Uint8Array;
+  /** The strip result; `payload` holds the bytes released at the end (possibly empty). */
+  finish(): StripResult & { payload: Uint8Array };
   free(): void;
 }
