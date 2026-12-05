@@ -7,6 +7,25 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Gzip: bytes inflated before invalid deflate data are no longer dropped
+  (Tools#214, found by David's supplemental fuzz run 47522655561).** When one
+  decompression call met invalid deflate data, the bytes it had already
+  inflated never reached the reader, so the outcome depended on how the
+  compressed input was split. A `;~` line after a record followed by invalid
+  deflate data in the same member was `R1.gzip-bad-data` read whole (a short
+  file as bytes or by path) and `R10.late-header` in smaller pieces (a push
+  stream, a reader). Every entry point now reports findings in input order
+  whatever the split: here `R10.late-header`, the result small pieces already
+  gave. Verify, SeqCol, strip and parent links share the decoder and all
+  change alike. Validate also stops being affected: a header block followed
+  in the same call by damaged gzip body is now valid read whole, as it
+  already was in pieces (the header-only decision of 2026-11-28). vitalStats
+  is unchanged. It frames the reference's 1 MiB windows, so a gzip error
+  wins over a late line in the same window, as in the reference. A
+  behaviour-only fix: no ABI, API or conformance-manifest change. The gzip
+  and verify fuzz targets now also compare whole and chunked reads, and the
+  minimised input is a regression test and a checked-in fuzz seed.
+
 - **CI: the ABI 0.6 change completed the three-PR sequence.** #283 set
   `TOOLKIT_ABI_TRANSITION: '0.6'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `a61e185`: main after its #34, with `REQUIRED_ABI`

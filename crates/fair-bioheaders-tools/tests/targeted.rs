@@ -924,3 +924,139 @@ fn validate_is_header_only_and_verify_catches_body_findings() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A reader that hands out at most `size` bytes per read.
+struct Pieces<'a> {
+    data: &'a [u8],
+    size: usize,
+}
+
+impl std::io::Read for Pieces<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.len().min(self.size).min(buffer.len());
+        buffer[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+/// Tools#214 (David's supplemental fuzz report, run 47522655561, seqcol
+/// target): a late FHR line in a gzip member that later holds invalid deflate
+/// data gave `R1.gzip-bad-data` read whole and `R10.late-header` read in
+/// pieces, because the decompression call that met the invalid data dropped
+/// the bytes it had already inflated. Findings come in input order on every
+/// entry point and chunking: the late line (R10) when it comes first,
+/// `R1.gzip-bad-data` when the invalid data comes first; and Validate, which
+/// stops at the end of the header block, is unaffected by either. vitalStats
+/// keeps the reference's 1 MiB read windows (`read_chunks`): a window that
+/// never completes is never framed, so in these small inputs the gzip error
+/// wins there, as in the reference, for every split too.
+#[test]
+fn late_header_and_bad_deflate_report_in_input_order_for_every_split() {
+    use fair_bioheaders_tools::{SeqColError, StripError, VitalStatsError};
+    // A gzip member: a stored block holding `data`, then a block of the
+    // reserved type 3 (invalid deflate data).
+    let stored_then_invalid = |data: &[u8]| {
+        let mut member = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        let length = u16::try_from(data.len()).unwrap();
+        member.push(0);
+        member.extend(length.to_le_bytes());
+        member.extend((!length).to_le_bytes());
+        member.extend_from_slice(data);
+        member.push(0b111);
+        member
+    };
+    let cases = [
+        (
+            "late-then-bad",
+            stored_then_invalid(&fasta(FHR21, ">s\nACGT\n;~genome: late\n")),
+            "R10.late-header",
+            "R1.gzip-bad-data",
+        ),
+        (
+            "bad-then-late",
+            stored_then_invalid(&fasta(FHR21, ">s\nACGT\n")),
+            "R1.gzip-bad-data",
+            "R1.gzip-bad-data",
+        ),
+        // The fuzz input itself, minimised (`cargo fuzz tmin`): no FHR
+        // header, a `;~` line after a record, then invalid deflate data.
+        (
+            "fuzz-minimised",
+            include_bytes!("corpus/regression-seqcol-gzip-late-header.bin")[1..].to_vec(),
+            "R10.late-header",
+            "R1.gzip-bad-data",
+        ),
+    ];
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-latebad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, data, code, windowed) in cases {
+        let path = dir.join(name);
+        std::fs::write(&path, &data).unwrap();
+        let mut sizes: Vec<usize> = (1..=16).collect();
+        sizes.extend([64, 4096, data.len()]);
+        let verify = |op: Operation| {
+            let mut reports = vec![
+                (
+                    "bytes".to_string(),
+                    e.verify_bytes(op, Container::Fasta, &data).unwrap(),
+                ),
+                (
+                    "path".to_string(),
+                    e.verify_path(op, Container::Fasta, &path).unwrap(),
+                ),
+            ];
+            for &size in &sizes {
+                reports.push((
+                    format!("reader {size}"),
+                    e.verify_reader(op, Container::Fasta, Pieces { data: &data, size })
+                        .unwrap(),
+                ));
+                let mut stream = e.stream(op, Container::Fasta);
+                for chunk in data.chunks(size) {
+                    stream.feed(chunk).unwrap();
+                }
+                reports.push((format!("stream {size}"), stream.finish().unwrap()));
+            }
+            reports
+        };
+        for (entry, report) in verify(Operation::Verify) {
+            assert_eq!(
+                report.first_error().map(|d| d.code),
+                Some(code),
+                "{name} verify {entry}"
+            );
+        }
+        if name != "fuzz-minimised" {
+            for (entry, report) in verify(Operation::Validate) {
+                assert_eq!(
+                    report.outcome,
+                    Outcome::Valid,
+                    "{name} validate {entry}: {:?}",
+                    report.first_error()
+                );
+            }
+        }
+        for &size in &sizes {
+            let pieces = || Pieces { data: &data, size };
+            match e.seqcol_reader(pieces()) {
+                Err(SeqColError::Framing(d)) => assert_eq!(d.code, code, "{name} {size}"),
+                other => panic!("{name} seqcol {size}: {other:?}"),
+            }
+            match e.vital_stats_reader(pieces()) {
+                Err(VitalStatsError::Framing(d)) => {
+                    assert_eq!(d.code, windowed, "{name} {size}");
+                }
+                other => panic!("{name} vitalStats {size}: {other:?}"),
+            }
+            match e.strip_reader(Container::Fasta, pieces(), Vec::new()) {
+                Err(StripError::Framing { diagnostic, .. }) => {
+                    assert_eq!(diagnostic.code, code, "{name} {size}");
+                }
+                other => panic!("{name} strip {size}: {other:?}"),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

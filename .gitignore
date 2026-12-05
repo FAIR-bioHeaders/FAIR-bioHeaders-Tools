@@ -667,5 +667,7 @@ __pycache__/
 ### Rust (Phase 1 core) ###
 /target/
 /fuzz/target/
-/fuzz/corpus/
+# Fuzz corpora stay local except checked-in regression seeds (Tools#214).
+/fuzz/corpus/*/*
+!/fuzz/corpus/*/regression-*
 /fuzz/artifacts/
