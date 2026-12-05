@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Executes the complete Galaxy author FH* round trip (galaxy/roundtrip/) on
+# the pinned Galaxy dev commit carrying native pearson_fasta (merged
+# #24967) against this checkout's wrappers, with the released PyPI
+# fair-bioheaders CLI as the job tool (Specification #305 slice G15-2B).
+# Disposable local server; nothing is published or deployed.
+
+name: Galaxy round trip
+
+on:
+  pull_request:
+    paths:
+      - galaxy/**
+      - .github/workflows/galaxy-roundtrip.yml
+  schedule:
+    - cron: '17 5 * * 2' # weekly evidence refresh; a red run names drift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install planemo, bioblend and the released toolkit (job CLI on PATH)
+        run: |
+          python -m venv "$RUNNER_TEMP/fh-rt"
+          "$RUNNER_TEMP/fh-rt/bin/pip" install --quiet planemo==0.75.47 bioblend 'fair-bioheaders[jsonld]==0.14.0'
+          "$RUNNER_TEMP/fh-rt/bin/bioheaders" --version
+      - name: Check out the pinned Galaxy dev commit (merged galaxyproject/galaxy#24967)
+        run: |
+          git clone --filter=blob:none --sparse \
+            https://github.com/galaxyproject/galaxy.git "$RUNNER_TEMP/galaxy-27"
+          git -C "$RUNNER_TEMP/galaxy-27" fetch --depth 1 origin 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
+          git -C "$RUNNER_TEMP/galaxy-27" sparse-checkout set --no-cone '/*' '!/client' '/client/src/utils/navigation/'
+          git -C "$RUNNER_TEMP/galaxy-27" checkout 9447878dec976bc4b8e60d9c1c8b2ba3a940603b
+          test -r "$RUNNER_TEMP/galaxy-27/lib/galaxy/navigation/navigation.yml"
+      - name: Run focused round-trip regression controls
+        run: |
+          "$RUNNER_TEMP/fh-rt/bin/python" -m unittest discover -s galaxy/roundtrip -p test_roundtrip.py -v
+      - name: Execute the round trip (all byte and failure gates)
+        run: |
+          RT_VENV="$RUNNER_TEMP/fh-rt" GX_ROOT="$RUNNER_TEMP/galaxy-27" \
+          RT_OUT="$RUNNER_TEMP/rt-out" bash galaxy/roundtrip/run_local.sh
+      - name: Show gate summary
+        if: always()
+        run: |
+          python3 - <<'EOF' || true
+          import json, glob
+          p = glob.glob(__import__('os').environ['RUNNER_TEMP'] + '/rt-out/roundtrip-receipt.json')
+          if p:
+              r = json.load(open(p[0]))
+              print(json.dumps(r['gates'], indent=1))
+              print('identity:', json.dumps(r['identity']))
+          else:
+              print('NO RECEIPT')
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: galaxy-roundtrip-receipt
+          path: ${{ runner.temp }}/rt-out
+          if-no-files-found: error

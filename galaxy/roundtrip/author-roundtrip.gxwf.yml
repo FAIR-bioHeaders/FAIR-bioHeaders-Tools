@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MPL-2.0
+# FAIR-bioHeaders author round trip (native pearson_fasta) — Galaxy workflow
+# definition (RWL). Imports on Galaxy 27+ where #24967 registers the
+# datatype; the verify/strip legs also accept the EU-compatible plain `fasta`
+# datasets that carry header bytes (run_roundtrip.py measures the byte gates).
+class: GalaxyWorkflow
+name: FAIR-bioHeaders author round trip (metadata -> combine -> verify -> strip)
+doc: |
+  Complete FH* author journey with the fair_bioheaders wrappers: generate FHR
+  metadata, combine it with a plain sequence (header and checksum added),
+  verify a headed dataset, and strip the header back to the exact original
+  payload. Upload a headed FASTA and Galaxy 27+ sniffs it to pearson_fasta, so
+  verify receives the original headed bytes — no implicit conversion. A
+  completed verify job can still report FAILED; watch the report dataset, not
+  only the job state.
+uuid: 7c1f9b04-2f4e-4a71-9a55-0f0ea5f3c2b9
+version: "1.0"
+release: null
+tags: [fair-bioheaders, fhr, round-trip, pearson_fasta]
+
+inputs:
+  plain_sequence:
+    type: data
+    label: Plain FASTA (the payload the author starts with)
+  headed_sequence:
+    type: data
+    label: Headed FASTA (auto-sniffed pearson_fasta on Galaxy 27+)
+  fixture_metadata:
+    type: data
+    label: FHR metadata (YAML) for the golden-file leg
+
+steps:
+  generate_metadata:
+    tool_id: fair_bioheaders_metadata
+    label: Draft FHR metadata (author form)
+    state:
+      genome: Round-trip synthetic genome
+      taxon_name: Homo sapiens
+      taxon_id: 9606
+      assembly_version: 0.0.1
+      date_created: "2026-01-02"
+      masking: not-masked
+      output_format: yaml
+      metadata_authors:
+        - name: Adam Wright
+      assembly_authors:
+        - name: David Molik
+  combine_generated:
+    tool_id: fair_bioheaders_combine
+    label: Embed header + checksum (generated metadata)
+    in:
+      metadata:
+        # Format-2 connection syntax: "source" is one string, "<step id>/
+        # <output>" (step ids include the three workflow inputs first).
+        source: "3/output"
+      input:
+        source: plain_sequence
+  combine_fixture:
+    tool_id: fair_bioheaders_combine
+    label: Embed header + checksum (fixture metadata; golden leg)
+    in:
+      metadata:
+        source: fixture_metadata
+      input:
+        source: plain_sequence
+  verify_headed:
+    tool_id: fair_bioheaders_verify
+    label: Verify the headed dataset (report mode)
+    state:
+      on_failure: report
+    in:
+      input:
+        source: headed_sequence
+  verify_combined:
+    tool_id: fair_bioheaders_verify
+    label: Verify the combined output
+    state:
+      on_failure: fail
+    in:
+      input:
+        source: "4/output"
+  strip_headed:
+    tool_id: fair_bioheaders_strip
+    label: Recover the original payload
+    state:
+      metadata_format: none
+    in:
+      input:
+        source: headed_sequence
