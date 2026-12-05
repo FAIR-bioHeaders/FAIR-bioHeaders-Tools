@@ -1,0 +1,295 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The Wasm JSON shapes against the other bindings (review finding 9).
+//!
+//! The parity cases compare the module with a native build of the same
+//! `api.rs`, so they cannot see `api.rs` drifting from the PyO3 dicts or the
+//! C accessors. This test pins the key set of every JSON object the Wasm
+//! interface returns against the keys the PyO3 binding sets (read from
+//! `fair-bioheaders-tools-python/src/lib.rs`) and the fields the C ABI
+//! exposes (the `FH_SEL_*`, `FH_CK_*`, `FH_PROV_*` and `FH_DIAG_*`
+//! constants of `fair-bioheaders-tools-capi/src/lib.rs`). A key added to,
+//! renamed in or dropped from one binding fails here until the others (or
+//! the documented differences below) follow.
+//!
+//! Documented shape differences (contracts/wasm-interface.md):
+//! - `layers`: Wasm objects `{layer, status, not_run_reason}`; PyO3 tuples
+//!   `(layer, status, not_run_reason)`; C `fh_result_layer_status`.
+//! - `provenance.limits_applied`: Wasm `{kind: {value, raised}}`; PyO3
+//!   `{kind: (value, raised)}`; C (`FH_PROV_LIMITS_APPLIED`) a JSON array of
+//!   `{kind, value, raised}`.
+//! - strip: the PyO3 dict carries `payload`; Wasm returns the payload as the
+//!   result's binary data instead.
+
+#[path = "../../fair-bioheaders-tools/tests/corpus/mod.rs"]
+mod corpus;
+
+use data_encoding::BASE64;
+use fhcore_wasm::api::{self, Genome};
+use serde_json::Value as Json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+type Keys = BTreeSet<String>;
+
+fn crates() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn source(rel: &str) -> String {
+    std::fs::read_to_string(crates().join(rel)).unwrap()
+}
+
+/// The body of `fn name` in `src` (up to the next top-level item).
+fn body<'a>(src: &'a str, name: &str) -> &'a str {
+    let start = src
+        .find(&format!("\nfn {name}<"))
+        .unwrap_or_else(|| panic!("PyO3: fn {name} not found"));
+    let rest = &src[start + 1..];
+    let end = rest[1..].find("\nfn ").map_or(rest.len(), |e| e + 1);
+    &rest[..end]
+}
+
+/// The literal keys `var.set_item("key", ...)` sets in `body`, by `var`.
+fn set_items(body: &str) -> BTreeMap<String, Keys> {
+    let mut out: BTreeMap<String, Keys> = BTreeMap::new();
+    let pattern = ".set_item(\"";
+    let mut from = 0;
+    while let Some(i) = body[from..].find(pattern) {
+        let at = from + i;
+        let var: String = body[..at]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let key_start = at + pattern.len();
+        let key_end = key_start + body[key_start..].find('"').unwrap();
+        out.entry(var)
+            .or_default()
+            .insert(body[key_start..key_end].to_owned());
+        from = key_end;
+    }
+    out
+}
+
+/// The keys of every object in `v`, by path (array elements as `[]`).
+fn collect(v: &Json, path: &str, out: &mut BTreeMap<String, Keys>) {
+    match v {
+        Json::Object(map) => {
+            let keys = out.entry(path.to_owned()).or_default();
+            keys.extend(map.keys().cloned());
+            for (k, child) in map {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                collect(child, &p, out);
+            }
+        }
+        Json::Array(items) => {
+            for item in items {
+                collect(item, &format!("{path}[]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn keys(list: &[&str]) -> Keys {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn union<'a>(sets: impl IntoIterator<Item = &'a Keys>) -> Keys {
+    sets.into_iter().flatten().cloned().collect()
+}
+
+#[test]
+fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
+    let py = source("fair-bioheaders-tools-python/src/lib.rs");
+    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let engine = api::engine_new(b"").unwrap();
+
+    // --- reports: a valid file (selection, checksum) and an invalid one
+    // (diagnostics), verified.
+    let mut report = BTreeMap::new();
+    let Some(spec) = corpus::locate(&corpus::C_SOURCE) else {
+        return;
+    };
+    for rel in [
+        "conformance/valid/fasta-lf.fhr.fasta",
+        "conformance/valid/fhgff3-crlf.fhgff3.gff3",
+    ] {
+        let bytes = std::fs::read(spec.join(rel)).unwrap();
+        let json: Json =
+            serde_json::from_str(&api::verify_bytes(&engine, 1, 0, &bytes).unwrap()).unwrap();
+        collect(&json, "", &mut report);
+    }
+    let invalid = b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\n>s\nACGT\n";
+    let json: Json =
+        serde_json::from_str(&api::verify_bytes(&engine, 1, 0, invalid).unwrap()).unwrap();
+    collect(&json, "", &mut report);
+    for path in ["selection", "checksum", "diagnostics[]", "provenance"] {
+        assert!(report.contains_key(path), "no {path} in the sample reports");
+    }
+
+    let py_report = set_items(body(&py, "report_to_py"));
+    assert_eq!(
+        report[""], py_report["out"],
+        "report keys vs PyO3 report_to_py"
+    );
+    assert_eq!(
+        union([&report["selection"], &report["checksum"]]),
+        py_report["item"],
+        "selection and checksum keys vs PyO3 report_to_py"
+    );
+    let py_diag = set_items(body(&py, "diagnostic_to_py"));
+    assert_eq!(
+        report["diagnostics[]"], py_diag["item"],
+        "diagnostic keys vs PyO3"
+    );
+    let py_prov = set_items(body(&py, "provenance_to_py"));
+    assert_eq!(
+        report["provenance"], py_prov["item"],
+        "provenance keys vs PyO3"
+    );
+    // limits_applied: one entry per limit kind, each {value, raised}.
+    let limit_entry = union(
+        report
+            .iter()
+            .filter(|(p, _)| p.starts_with("provenance.limits_applied."))
+            .map(|(_, k)| k),
+    );
+    assert_eq!(
+        limit_entry,
+        keys(&["value", "raised"]),
+        "limits_applied entries"
+    );
+    assert_eq!(
+        report["layers[]"],
+        keys(&["layer", "status", "not_run_reason"]),
+        "layer objects (PyO3: the same three as a tuple)"
+    );
+
+    // --- the C accessors: every field constant names a Wasm key.
+    let c_fields = |prefix: &str| -> Vec<String> {
+        capi.lines()
+            .filter_map(|l| l.strip_prefix(&format!("pub const {prefix}")))
+            .map(|rest| rest.split(':').next().unwrap().to_ascii_lowercase())
+            .collect()
+    };
+    let check_c = |prefix: &str, wasm: &Keys, renames: &[(&str, &str)], absent: &[&str]| {
+        let fields = c_fields(prefix);
+        assert!(!fields.is_empty(), "no {prefix} constants");
+        for field in fields {
+            if absent.contains(&field.as_str()) {
+                continue;
+            }
+            let key = renames
+                .iter()
+                .find(|(c, _)| *c == field)
+                .map_or(field.as_str(), |(_, k)| k);
+            assert!(
+                wasm.contains(key),
+                "C {prefix}{field} has no Wasm key {key}"
+            );
+        }
+    };
+    check_c("FH_SEL_", &report["selection"], &[], &[]);
+    check_c("FH_CK_", &report["checksum"], &[], &[]);
+    check_c("FH_PROV_", &report["provenance"], &[], &[]);
+    // FH_DIAG_PARENT_INDEX is a parent-link diagnostic's field, not a report's.
+    check_c(
+        "FH_DIAG_",
+        &report["diagnostics[]"],
+        &[("line", "header_line")],
+        &["parent_index"],
+    );
+
+    // --- strip: the PyO3 dict without its payload.
+    let mut strip = BTreeMap::new();
+    let fasta = std::fs::read(spec.join("conformance/valid/fasta-lf.fhr.fasta")).unwrap();
+    for (c, input) in [
+        (1, fasta.as_slice()),
+        (1, b";~a: b\n>s\nA\n;~late: x\n".as_slice()),
+    ] {
+        let (json, _) = api::strip_bytes(&engine, c, input).unwrap();
+        collect(&serde_json::from_str(&json).unwrap(), "", &mut strip);
+    }
+    let mut py_strip = set_items(body(&py, "strip_to_py")).remove("out").unwrap();
+    py_strip.remove("payload");
+    assert_eq!(
+        strip[""], py_strip,
+        "strip keys vs PyO3 strip_to_py (less payload)"
+    );
+
+    // --- header reports: every embedded entry of the parity manifest, so
+    // the report, raised and limit statuses and reference raises all occur.
+    let manifest: Json = serde_json::from_slice(
+        &std::fs::read(
+            crates().join("fair-bioheaders-tools/tests/corpus/gff3-header-report-parity.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let label = manifest["reference"]["target_label"].as_str().unwrap();
+    let mut hr = BTreeMap::new();
+    let mut statuses = BTreeSet::new();
+    for entry in manifest["entries"].as_array().unwrap() {
+        if entry["embedded"].as_bool() != Some(true) {
+            continue;
+        }
+        let digest = entry["target_sha256"].as_str().unwrap();
+        let target = BASE64
+            .decode(manifest["files"][digest].as_str().unwrap().as_bytes())
+            .unwrap();
+        let genome_bytes = entry["genome"].as_str().map(|g| {
+            BASE64
+                .decode(manifest["genomes"][g].as_str().unwrap().as_bytes())
+                .unwrap()
+        });
+        let genome = entry["genome"].as_str().map(|g| Genome {
+            label: g,
+            container: api::container_for_name(g),
+            bytes: genome_bytes.as_deref().unwrap(),
+        });
+        let json: Json =
+            serde_json::from_str(&api::header_report(&engine, label, &target, genome).unwrap())
+                .unwrap();
+        statuses.insert(json["status"].as_str().unwrap().to_owned());
+        collect(&json, "", &mut hr);
+    }
+    assert!(
+        statuses.contains("report") && statuses.contains("raised"),
+        "{statuses:?}"
+    );
+    let py_hr = set_items(body(&py, "header_report_to_py"));
+    assert_eq!(hr[""], py_hr["out"], "header report keys vs PyO3");
+    // The five checks are set from a (key, check) list, not set_item literals.
+    let checks = ["placement", "yaml", "checksum", "schema", "genome_link"];
+    let hr_body = body(&py, "header_report_to_py");
+    for check in checks {
+        assert!(
+            hr_body.contains(&format!("(\"{check}\", &r.{check})")),
+            "PyO3 check {check}"
+        );
+    }
+    assert_eq!(
+        hr["report"],
+        union([&py_hr["report"], &keys(&checks)]),
+        "header report `report` keys vs PyO3"
+    );
+    let wasm_checks = union(checks.iter().map(|c| &hr[&format!("report.{c}")]));
+    assert_eq!(wasm_checks, py_hr["item"], "check keys vs PyO3");
+    let wasm_raised = union(
+        ["raised", "reference_raises"]
+            .iter()
+            .filter_map(|p| hr.get(*p)),
+    );
+    assert_eq!(wasm_raised, py_hr["raised"], "raised keys vs PyO3");
+}

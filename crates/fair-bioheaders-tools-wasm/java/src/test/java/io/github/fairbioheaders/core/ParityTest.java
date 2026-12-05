@@ -1,0 +1,171 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package io.github.fairbioheaders.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.BufferedReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Wasm == native parity under Chicory (specs/017-wasm-core, FR-008): replay every line of the
+ * native case file ({@code tests/parity_cases.rs}) through the module bundled in the jar and
+ * require the identical rc, JSON bytes and binary output. {@code -Dfhcore.cases=PATH}.
+ */
+class ParityTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static byte[] input(JsonNode spec) throws Exception {
+        if (spec.has("path")) {
+            return Files.readAllBytes(Path.of(spec.get("path").asText()));
+        }
+        return Base64.getDecoder().decode(spec.get("b64").asText());
+    }
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String sha256(byte[] b) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+    }
+
+    private static FhCore.Result run(FhCore core, Map<String, Integer> engines, JsonNode c)
+            throws Exception {
+        String call = c.get("call").asText();
+        java.util.function.Supplier<Integer> engine = () -> engines.computeIfAbsent(
+                c.get("engine").asText(), o -> {
+                    FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(o));
+                    assertEquals(0, r.rc(), r.json());
+                    return r.handle();
+                });
+        switch (call) {
+            case "verify":
+                return core.raw("fh_verify_bytes", engine.get(), c.get("op").asInt(),
+                        c.get("container").asInt(), input(c.get("data")));
+            case "stream": {
+                int op = c.get("op").asInt();
+                FhCore.Result s = core.raw("fh_stream_new", engine.get(), op, c.get("container").asInt());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    int chunk = c.get("chunk").asInt();
+                    for (int i = 0; i < data.length; i += chunk) {
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + chunk));
+                        FhCore.Result f = core.raw("fh_stream_feed", s.handle(), piece);
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        if (op == 0 && f.json().contains("\"complete\"")) {
+                            break;
+                        }
+                    }
+                    return core.raw("fh_stream_finish", s.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
+            case "header_report":
+                return core.raw("fh_gff3_header_report", engine.get(), utf8(c.get("label").asText()),
+                        input(c.get("data")), c.get("genome_c").asInt(),
+                        utf8(c.has("genome_label") ? c.get("genome_label").asText() : ""),
+                        c.has("genome") ? input(c.get("genome")) : new byte[0]);
+            case "strip":
+                return core.raw("fh_strip_bytes", engine.get(), c.get("container").asInt(), input(c.get("data")));
+            case "engine_new": {
+                FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
+                if (r.rc() != 0) {
+                    return r;
+                }
+                FhCore.Result info = core.raw("fh_engine_info", r.handle());
+                core.call("fh_engine_free", r.handle());
+                return info;
+            }
+            case "container_for_name":
+                return new FhCore.Result(0, Integer.toString(core.containerForName(c.get("name").asText())),
+                        new byte[0], 0);
+            default:
+                throw new IllegalArgumentException("unknown call " + call);
+        }
+    }
+
+    @Test
+    void wasmEqualsNativeOverEveryParityCase() throws Exception {
+        String cases = System.getProperty("fhcore.cases", "");
+        FhCoreTest.need(!cases.isEmpty(), "set -Dfhcore.cases to the native case file");
+        String nativeReceipt = System.getProperty("fhcore.nativeReceipt", "");
+        FhCoreTest.need(!nativeReceipt.isEmpty(), "set -Dfhcore.nativeReceipt to the native receipt");
+        long t0 = System.nanoTime();
+        FhCore core = FhCore.load();
+        long t1 = System.nanoTime();
+        Map<String, Integer> engines = new HashMap<>();
+        Map<String, Integer> byCall = new TreeMap<>();
+        List<String> failures = new ArrayList<>();
+        int n = 0;
+        try (BufferedReader in = Files.newBufferedReader(Path.of(cases), StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                JsonNode c = JSON.readTree(line);
+                n++;
+                byCall.merge(c.get("call").asText(), 1, Integer::sum);
+                FhCore.Result got = run(core, engines, c);
+                String data = c.get("data_sha256").isNull() ? null : sha256(got.data());
+                String want = c.get("data_sha256").isNull() ? null : c.get("data_sha256").asText();
+                if (got.rc() != c.get("rc").asInt() || !got.json().equals(c.get("json").asText())
+                        || !java.util.Objects.equals(data, want)) {
+                    failures.add(c.get("id").asText() + " rc=" + got.rc() + "/" + c.get("rc").asInt());
+                }
+            }
+        }
+        ObjectNode receipt = JSON.createObjectNode();
+        receipt.put("harness", "mvn test (java/.../ParityTest.java), Chicory compiler");
+        receipt.put("java", System.getProperty("java.version"));
+        receipt.put("chicory", System.getProperty("chicory.version", "see pom.xml"));
+        receipt.put("cases", n);
+        receipt.set("byCall", JSON.valueToTree(byCall));
+        receipt.put("equal", n - failures.size());
+        receipt.put("failureCount", failures.size());
+        receipt.set("failures", JSON.valueToTree(failures.subList(0, Math.min(50, failures.size()))));
+        receipt.put("instantiateSeconds", (t1 - t0) / 1e9);
+        receipt.put("seconds", (System.nanoTime() - t0) / 1e9);
+        receipt.put("ciRunId", System.getenv("GITHUB_RUN_ID"));
+        String text = JSON.writerWithDefaultPrettyPrinter().writeValueAsString(receipt);
+        System.out.println(text);
+        String receiptPath = System.getProperty("fhcore.receipt", "");
+        if (!receiptPath.isEmpty()) {
+            Path p = Path.of(receiptPath);
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, text + "\n");
+        }
+        assertEquals(0, failures.size(), failures.size() + " cases differ: " + failures);
+        assertTrue(n > 9000, "only " + n + " cases");
+        if (!nativeReceipt.isEmpty()) {
+            JsonNode nat = JSON.readTree(Path.of(nativeReceipt).toFile());
+            assertEquals(nat.get("cases").asInt(), n, "case count differs from the native receipt");
+            assertEquals(nat.get("byCall"), JSON.valueToTree(byCall), "per-call counts differ from the native receipt");
+        }
+    }
+}

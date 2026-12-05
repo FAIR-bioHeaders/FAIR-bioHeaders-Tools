@@ -26,9 +26,57 @@ are released together from `core-vX.Y.Z` tags; see
   a call that filled the 64 KiB output buffer with no input left held the
   rest of its output back until the next push, so a member cut short passed
   on different bytes for different splits. The decoder now drains that
-  output before it returns. A behaviour-only fix: no ABI, API or conformance-manifest change. The gzip
-  and verify fuzz targets now also compare whole and chunked reads, and the
-  minimised input is a regression test and a checked-in fuzz seed.
+  output before it returns. A behaviour-only fix: no ABI, API or
+  conformance-manifest change. The gzip and verify fuzz targets now also
+  compare whole and chunked reads (verify for FASTA only: GFF3's line-1 G1
+  check still depends on the pieces when line 1 starts with blanks, reported
+  on Tools#214), and the minimised inputs are regression tests and
+  checked-in fuzz seeds.
+
+- **A WebAssembly build of the engine: Wasm interface 0.1 (Tools#249; specs/017-wasm-core).**
+  `crates/fair-bioheaders-tools-wasm` builds one module, `fhcore_wasm.wasm`,
+  for JavaScript and the JVM. It needs no native library, and nothing is
+  published yet. The C ABI (0.6), PyO3, the main `Cargo.lock` and the
+  release notices are unchanged.
+  - **Exports.** Verify and validate, on whole inputs or chunked; the FHGFF3
+    header report; strip; engine options and info; `container_for_name`.
+    Inputs are bytes and each result is one JSON document. The semantics are
+    the C ABI's (statuses, `FH_E_*` codes, limits), and the divergence markers
+    (`reference_raises`, `inexact`, `raised.exact`) are result fields.
+  - **Target.** `wasm32-wasip1`, with the 15 preview1 imports supplied by each
+    host. There are no files and no environment. `wasm32-unknown-unknown`
+    would import wasm-bindgen glue through getrandom.
+  - **No SIMD.** The module is limited to rustc's default Wasm features, so
+    Chicory runs it on Java 17 and 21. Because bytecount 0.6.9 compiles SIMD128
+    on every wasm32 build, the crate is its own Cargo workspace and patches it
+    (`vendor/bytecount`: three `cfg`s). A test keeps shared versions equal to
+    the main lockfile's.
+  - **Hosts.** `js/` is an ES module with TypeScript types. `java/` is a Maven
+    project for Java 17+ on Chicory 1.7.5, with the module inside the jar.
+  - **Parity.** `tests/parity_cases.rs` writes 9,761 cases with their native
+    results. They cover C-FROZEN, C-SOURCE, C-FHT and C-POLICY (whole,
+    61-byte and 1-byte chunks), every header-report and strip parity entry,
+    every SeqCol and vitalStats input (files, inline and repeat recipes),
+    engine options and bad arguments; each corpus's count is pinned and a
+    missing file fails. The new `Wasm` workflow replays them under Node and
+    under Chicory on Java 17 and 21, requires identical bytes and the native
+    per-call counts, and uploads receipts. `tests/shapes.rs` pins every JSON
+    object's keys to the PyO3 dicts and the C accessor fields.
+  - **Limits.** Pointers and lengths are unsigned 32-bit values (the
+    JavaScript host converts them, so results above 2 GiB of linear memory
+    are read correctly). One input of up to about 2.1 GB (Node) or 2.0 GB
+    (Chicory) verifies, and strip takes up to 2.1 GB (Node) or 1.05 GB
+    (Chicory); an input the module cannot allocate is `FH_E_RANGE` without
+    poisoning the instance.
+  - **Size and speed.** The module is 4.45 MB raw and 1.23 MB gzipped.
+    Checksum throughput is about 288 MiB/s under Node and 72 MiB/s under
+    Chicory, against 515 MiB/s natively (330 MiB/s natively with the Wasm
+    build profile).
+  - **Engine: in-memory strip uses input + payload memory.** No behaviour
+    change. `Engine::strip_bytes` sizes its output for the payload up front,
+    and the strip transport sniff and the framer's header phase borrow the
+    chunk instead of copying it. Peak memory for an in-memory strip falls from
+    up to 4x the input to 2x, for every binding (`strip.rs`, `framing.rs`).
 
 - **CI: the ABI 0.6 change completed the three-PR sequence.** #283 set
   `TOOLKIT_ABI_TRANSITION: '0.6'`. It is now cleared, and the toolkit jobs

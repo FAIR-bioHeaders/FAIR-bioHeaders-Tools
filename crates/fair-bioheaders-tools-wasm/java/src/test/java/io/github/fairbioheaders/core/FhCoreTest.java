@@ -1,0 +1,170 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package io.github.fairbioheaders.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.dylibso.chicory.wasm.Parser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
+/** The JVM host's API (specs/017-wasm-core): calls, handles, failures and traps. */
+class FhCoreTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    // -Dfhcore.require=true (CI): a missing input fails instead of skipping.
+    static final boolean REQUIRE = Boolean.getBoolean("fhcore.require");
+
+    static void need(boolean present, String what) {
+        if (REQUIRE) {
+            assertTrue(present, what + " (required: -Dfhcore.require=true)");
+        } else {
+            Assumptions.assumeTrue(present, what);
+        }
+    }
+
+    private static byte[] corpus(String rel) throws Exception {
+        String spec = System.getenv("FH_SPEC_34BBE21A");
+        need(spec != null, "set FH_SPEC_34BBE21A");
+        return Files.readAllBytes(Path.of(spec, "conformance", rel));
+    }
+
+    @Test
+    void infoVerifyValidateAndStream() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            JsonNode info = JSON.readTree(engine.info());
+            assertEquals("0.1", info.get("wasm_interface").asText());
+            byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+            JsonNode report = JSON.readTree(engine.verify(file));
+            assertEquals("valid", report.get("outcome").asText());
+            assertTrue(report.get("checksum").get("matches").asBoolean());
+            JsonNode validated = JSON.readTree(engine.validate(file, FhCore.C_FASTA));
+            assertEquals("valid", validated.get("outcome").asText());
+            String streamed = engine.verify(new ByteArrayInputStream(file), FhCore.OP_VERIFY, FhCore.C_FASTA, 7);
+            assertEquals(engine.verify(file, FhCore.OP_VERIFY, FhCore.C_FASTA), streamed);
+        }
+    }
+
+    @Test
+    void headerReportAndStrip() throws Exception {
+        try (FhEngine engine = FhCore.load().engine()) {
+            JsonNode hr = JSON.readTree(engine.headerReport("input.gff3", corpus("valid/fhgff3-crlf.fhgff3.gff3")));
+            assertEquals("report", hr.get("status").asText());
+            FhCore.Result stripped = engine.strip(corpus("valid/fasta-lf.fhr.fasta"), FhCore.C_FASTA);
+            JsonNode s = JSON.readTree(stripped.json());
+            assertEquals("stripped", s.get("status").asText());
+            assertEquals(s.get("payload_bytes").asInt(), stripped.data().length);
+            assertTrue(!new String(stripped.data(), StandardCharsets.UTF_8).contains(";~"));
+        }
+    }
+
+    @Test
+    void callFailuresCarryTheCAbiCodes() {
+        FhCore core = FhCore.load();
+        assertEquals(8, assertThrows(FhException.class, () -> core.engine("{\"profile\":\"nope\"}")).code());
+        FhException bad = assertThrows(FhException.class, () -> core.engine("{\"limits\":{\"nope\":1}}"));
+        assertEquals("invalid-argument", bad.error());
+        assertTrue(bad.getMessage().contains("nope"), bad.getMessage());
+        FhEngine engine = core.engine();
+        assertEquals(3, assertThrows(FhException.class, () -> engine.verify(new byte[0], 1, 42)).code());
+        FhStream s = engine.stream(FhCore.OP_VERIFY, FhCore.C_AUTO);
+        s.feed(">a\nACGT\n".getBytes(StandardCharsets.UTF_8));
+        s.finish();
+        assertEquals(5, assertThrows(FhException.class, s::finish).code());
+        s.close();
+        assertEquals(2, core.raw("fh_engine_info", 987654).rc());
+        assertEquals(2, core.raw("fh_stream_finish", engine.handle()).rc());
+        assertEquals(FhCore.C_FASTA, core.containerForName("a.fna.gz"));
+        assertEquals(FhCore.C_UNSUPPORTED, core.containerForName("a.txt"));
+        // -3 (a name that is not UTF-8) is not -2 (no genome): as a genome container it is refused.
+        byte[] gff = "##gff-version 3\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(3, core.raw("fh_gff3_header_report", engine.handle(), "x.gff3".getBytes(StandardCharsets.UTF_8),
+                gff, FhCore.C_INVALID_NAME, "g.fa".getBytes(StandardCharsets.UTF_8), ">a\nA\n".getBytes(StandardCharsets.UTF_8)).rc());
+        engine.close();
+        engine.close();
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
+    void aLongFailureMessageIsReadWithoutRecursion() {
+        FhCore core = FhCore.load();
+        String key = "k".repeat(200_000);
+        FhException e = assertThrows(FhException.class, () -> core.engine("{\"" + key + "\":1}"));
+        assertEquals(3, e.code());
+        assertTrue(e.getMessage().contains(key), "the message carries the key");
+        assertEquals("a\"b\\c\u00e9", FhException.messageOf("{\"error\":\"x\",\"code\":3,\"message\":\"a\\\"b\\\\c\\u00e9\"}"));
+    }
+
+    @Test
+    void anInputTheModuleCannotHoldIsRangeAndDoesNotPoison() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        assertEquals(0, core.call("fh_alloc", Integer.MAX_VALUE)[0]); // over the allocator's largest block
+        // Fill Chicory's linear memory (at most 32,767 pages), then pass an input that cannot fit.
+        long held = core.call("fh_alloc", 1_900_000_000)[0];
+        assertTrue(held != 0, "could not hold 1.9 GB");
+        FhException e = assertThrows(FhException.class, () -> engine.verify(new byte[400_000_000]));
+        assertEquals(4, e.code(), e.getMessage());
+        assertTrue(!core.poisoned());
+        core.call("fh_free", held, 1_900_000_000);
+        assertEquals("valid", JSON.readTree(engine.verify(corpus("valid/fasta-lf.fhr.fasta"))).get("outcome").asText());
+    }
+
+    @Test
+    void resultsDoNotDependOnTheCallersStack() throws Exception {
+        // Depth raised past the defaults: deep enough to need more than a small thread stack.
+        String options = "{\"raise_limits\":{\"yaml_depth\":100000,\"yaml_nodes\":10000000}}";
+        int n = 3000;
+        byte[] doc = ("{\"a\":" + "[".repeat(n) + "]".repeat(n) + "}").getBytes(StandardCharsets.UTF_8);
+        String here = FhCore.load().engine(options).verify(doc, FhCore.OP_VERIFY, FhCore.C_METADATA_JSON);
+        String[] small = new String[1];
+        Throwable[] failed = new Throwable[1];
+        Thread t = new Thread(null, () -> {
+            try {
+                small[0] = FhCore.load().engine(options).verify(doc, FhCore.OP_VERIFY, FhCore.C_METADATA_JSON);
+            } catch (Throwable x) {
+                failed[0] = x;
+            }
+        }, "small-stack", 128 * 1024);
+        t.start();
+        t.join();
+        assertEquals(null, failed[0]);
+        assertEquals(here, small[0]);
+    }
+
+    @Test
+    void aStackOverflowInTheModulePoisonsTheInstance() {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine("{\"raise_limits\":{\"yaml_depth\":10000000,\"yaml_nodes\":100000000}}");
+        int n = 200_000;
+        byte[] doc = ("{\"a\":" + "[".repeat(n) + "]".repeat(n) + "}").getBytes(StandardCharsets.UTF_8);
+        FhException e = assertThrows(FhException.class, () -> engine.verify(doc, FhCore.OP_VERIFY, FhCore.C_METADATA_JSON));
+        assertEquals(9, e.code());
+        assertTrue(core.poisoned());
+        assertEquals(5, assertThrows(FhException.class, engine::info).code());
+    }
+
+    @Test
+    void aTrapIsInternalAndPoisonsTheInstance() throws Exception {
+        String fault = System.getProperty("fhcore.faultModule", "");
+        need(!fault.isEmpty(), "set -Dfhcore.faultModule");
+        FhCore core = new FhCore(Parser.parse(Path.of(fault)), true);
+        FhEngine engine = core.engine();
+        FhException e = assertThrows(FhException.class, () -> core.raw("fh_test_panic", engine.handle()));
+        assertEquals(9, e.code());
+        assertTrue(e.getMessage().contains("fault-injection: deliberate engine panic"), e.getMessage());
+        assertTrue(core.poisoned());
+        assertEquals(5, assertThrows(FhException.class, engine::info).code());
+    }
+}
