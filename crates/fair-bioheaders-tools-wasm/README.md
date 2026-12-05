@@ -10,16 +10,18 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.1**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.2**, which is separate from the
 C ABI version. Nothing is published yet; the npm and Maven names below are
 provisional.
 
-## Exports (0.1)
+## Exports (0.2)
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
   (`fh_stream_new/feed/finish`).
 - The FHGFF3 header report (`fh_gff3_header_report`).
-- Strip (`fh_strip_bytes`).
+- Strip: on whole inputs (`fh_strip_bytes`) or chunked
+  (`fh_strip_stream_new/feed/finish`, new in 0.2), each feed returning the
+  payload it released.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -102,8 +104,14 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
   (a strip whose payload no longer fits) traps: `FH_E_INTERNAL`, and the
   instance is poisoned.
 - Larger files: verify and validate stream (`fh_stream_*`, `verifyChunks`,
-  `FhEngine.verify(InputStream, ...)`) in constant memory. A chunked strip is
-  the first follow-up (Tools#249).
+  `FhEngine.verify(InputStream, ...)`) in constant memory, and so does strip
+  (`fh_strip_stream_*`, `stripStream`/`stripChunks`, `FhEngine.stripStream`
+  and `FhEngine.strip(InputStream, OutputStream, ...)`): a 3.2 GB strip
+  under Node and a 2.5 GB one under Chicory end with at most 32 MiB of
+  linear memory (the API tests). If a late header rejects the input, the
+  payload already returned is `written_bytes` in the finish document; how
+  much that is depends on the chunk boundaries, as for every streaming
+  strip, so write to a temporary file and discard it on a rejection.
 - On the JVM the heap holds the input, the module's memory (up to 2 GiB) and
   the result, so large inputs need a matching `-Xmx`.
 - **Stack.** Under the default limits (`yaml_depth` 64) no input needs much
@@ -127,6 +135,9 @@ const core = await FhCore.load(await (await fetch("fhcore.wasm")).arrayBuffer())
 const engine = core.engine();               // or core.engine({ profile, limits, raise_limits, draft_lanes })
 const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
 const streamed = await engine.verifyChunks(fs.createReadStream(path));
+const out = fs.createWriteStream(dest);       // strip a file of any size
+const stripped = await engine.stripChunks(fs.createReadStream(path), (piece) => out.write(piece));
+// stripped.status: "stripped" or "rejected" (stripped.written_bytes were already passed on)
 const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: genome });
 ```
 
@@ -153,6 +164,7 @@ FhCore core = FhCore.load();                  // the bundled module, compiled to
 try (FhEngine engine = core.engine()) {
     String report = engine.verify(bytes);     // JSON
     String streamed = engine.verify(inputStream, FhCore.OP_VERIFY, FhCore.C_AUTO, 1 << 20);
+    String strip = engine.strip(inputStream, outputStream, FhCore.C_AUTO, 1 << 20); // JSON; payload to outputStream
 }
 ```
 
@@ -184,7 +196,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 9,761 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 14,384 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

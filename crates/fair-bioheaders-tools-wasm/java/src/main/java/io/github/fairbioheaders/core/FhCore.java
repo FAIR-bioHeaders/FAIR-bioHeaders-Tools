@@ -91,6 +91,8 @@ public final class FhCore {
     public static final long DEFAULT_STACK_BYTES = 16L << 20;
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
+    /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
+    public static final int WASM_INTERFACE_MINOR = 2;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;
@@ -193,10 +195,17 @@ public final class FhCore {
         resultFree = instance.export("fh_result_free");
         call("_initialize");
         int major = (int) call("fh_wasm_interface_major")[0];
-        if (major != WASM_INTERFACE_MAJOR) {
-            throw new FhException(
-                    8, "Wasm interface " + major + ".x; this host speaks " + WASM_INTERFACE_MAJOR + ".x");
+        int minor = (int) call("fh_wasm_interface_minor")[0];
+        // While the major is 0 the minor is the compatibility unit (contracts/wasm-interface.md).
+        if (major != WASM_INTERFACE_MAJOR || (major == 0 && minor != WASM_INTERFACE_MINOR)) {
+            throw new FhException(8, "Wasm interface " + major + "." + minor + "; this host speaks "
+                    + WASM_INTERFACE_MAJOR + "." + WASM_INTERFACE_MINOR);
         }
+    }
+
+    /** The module's linear memory in bytes (it grows, and never shrinks). */
+    public long memoryBytes() {
+        return onWorker(() -> (long) memory.pages() * 65536L);
     }
 
     /** Whether a trap made this instance unusable. */

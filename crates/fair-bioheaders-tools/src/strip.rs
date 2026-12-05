@@ -148,8 +148,9 @@ enum Transport {
 
 /// The strip pipeline: transport (plain/gzip) → container sniff (≤16
 /// decompressed bytes when `Auto`) → framing; each byte is delivered once.
-struct StripPump<'a, W> {
-    engine: &'a Engine,
+struct StripPump<W> {
+    /// The engine (an `Arc` clone), so a [`Stripper`] can own its pump.
+    engine: Engine,
     #[allow(dead_code)] // recorded for diagnostics of the resolved container
     container: Container,
     transport: Transport,
@@ -165,12 +166,8 @@ struct StripPump<'a, W> {
     writer: W,
 }
 
-impl<'a, W: Write> StripPump<'a, W> {
-    fn new(
-        engine: &'a Engine,
-        container: Container,
-        writer: W,
-    ) -> Result<StripPump<'a, W>, StripError> {
+impl<W: Write> StripPump<W> {
+    fn new(engine: &Engine, container: Container, writer: W) -> Result<StripPump<W>, StripError> {
         if !matches!(container, Container::Auto) && container.kind().is_none() {
             return Err(StripError::Engine(EngineError::InvalidArgument {
                 message: format!(
@@ -181,7 +178,7 @@ impl<'a, W: Write> StripPump<'a, W> {
         }
         let explicit = container.kind();
         Ok(StripPump {
-            engine,
+            engine: engine.clone(),
             container,
             transport: Transport::Sniff(Vec::new()),
             detect: if explicit.is_some() {
@@ -326,7 +323,7 @@ impl<'a, W: Write> StripPump<'a, W> {
         };
         self.container = sniffed;
         let kind = sniffed.kind().expect("checked above");
-        self.framer = Some(framer_for(self.engine, kind));
+        self.framer = Some(framer_for(&self.engine, kind));
         // A UTF-8 BOM before the block is rejected (R7), like the reference:
         // sniff tolerated it for detection only.
         if bytes.starts_with(BOM) {
@@ -486,6 +483,17 @@ impl Engine {
             let summary = pump.summary();
             pump.into_writer().flush()?;
             Ok(summary)
+        })
+    }
+
+    /// A push-mode strip ([`Stripper`]): the streaming strip for callers that
+    /// hold chunks rather than a reader. A metadata container is
+    /// [`EngineError::InvalidArgument`], as for the other strip calls.
+    pub fn stripper(&self, container: Container) -> Result<Stripper, StripError> {
+        crate::engine::guard(|| {
+            Ok(Stripper {
+                pump: Some(StripPump::new(self, container, Vec::new())?),
+            })
         })
     }
 
@@ -838,5 +846,55 @@ impl Drop for Cleanup {
         if let Some(path) = self.0.take() {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A push-mode strip: [`Engine::strip_reader`] for callers that hold chunks
+/// rather than a reader (a WebAssembly host, an event loop).
+///
+/// [`Stripper::feed`] appends the payload bytes a chunk releases to `out`,
+/// and [`Stripper::finish`] appends the rest and returns the summary. Memory
+/// stays bounded as for `strip_reader`: the payload is never retained, only
+/// the framer's header lines, at most 16 sniffing bytes and the gzip
+/// decoder's buffers. The results are `strip_reader`'s for the same chunks:
+/// the same payload bytes and summary, and on a rejection a
+/// [`StripError::Framing`] whose `written_bytes` counts every payload byte
+/// already released, including bytes the rejecting chunk released before
+/// the rejection (they are in `out`). So, as on every streaming path, a
+/// late-header rejection can follow released payload; callers that need
+/// all-or-nothing hold the payload until `finish` succeeds.
+///
+/// After an error the stripper is finished: later calls are
+/// [`EngineError::State`].
+pub struct Stripper {
+    pump: Option<StripPump<Vec<u8>>>,
+}
+
+fn stripper_finished() -> StripError {
+    StripError::Engine(EngineError::State {
+        message: "the strip stream is finished".into(),
+    })
+}
+
+impl Stripper {
+    /// Feed one chunk (any size, including empty); the payload bytes it
+    /// releases are appended to `out`.
+    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<(), StripError> {
+        let pump = self.pump.as_mut().ok_or_else(stripper_finished)?;
+        let result = crate::engine::guard(|| pump.push_input(Some(chunk)));
+        out.append(&mut pump.writer);
+        if result.is_err() {
+            self.pump = None;
+        }
+        result
+    }
+
+    /// End of input: the remaining payload bytes are appended to `out`, and
+    /// the summary is returned.
+    pub fn finish(mut self, out: &mut Vec<u8>) -> Result<StripSummary, StripError> {
+        let mut pump = self.pump.take().ok_or_else(stripper_finished)?;
+        let result = crate::engine::guard(|| pump.push_input(None));
+        out.append(&mut pump.writer);
+        result.map(|()| pump.summary())
     }
 }

@@ -22,7 +22,11 @@ The engine, the C ABI and PyO3 are untouched. The main workspace gains one
 
 Later work, each its own PR:
 
-- **Slice 2 (Tools):** chunked strip, SeqCol, vitalStats, combine/convert,
+- **Slice 1b (Tools, PR 2):** the chunked strip: the engine's additive
+  `Engine::stripper` (push form of `strip_reader`), Wasm interface 0.2
+  `fh_strip_stream_*`, both hosts, parity at many chunk sizes and a
+  bounded-memory test past each runtime's single-call limit (research R9).
+- **Slice 2 (Tools):** SeqCol, vitalStats, combine/convert,
   parent links on bytes, and FHGM, all through the same parity pattern.
 - **Release (Tools):** build, attest and generate notices for the module in
   `release.yml`, and publish the npm and Maven packages once David settles
@@ -73,7 +77,7 @@ Later work, each its own PR:
 - **Fail closed.** The module has no file, network or environment access, and
   bad handles and arguments are codes. **Pass.**
 - **Small and tested.** There are no new runtime crates; the patch is three
-  `cfg`s. 9,761 parity cases run in three runtimes. **Pass.**
+  `cfg`s. 14,384 parity cases (after slice 1b) run in three runtimes. **Pass.**
 - **The agent never merges, tags, releases or publishes.** **Pass.**
 
 ## Project Structure

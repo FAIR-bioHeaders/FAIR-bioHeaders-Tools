@@ -10,6 +10,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { FhCore, FhError, CONTAINER, MAX_INPUT_BYTES } from "../index.js";
 
@@ -34,6 +35,7 @@ test("a host input-copy failure frees the allocation and leaves the instance usa
     memory,
     _initialize() {},
     fh_wasm_interface_major: () => 0,
+    fh_wasm_interface_minor: () => 2,
     fh_alloc: () => end,
     fh_free: (ptr, len) => freed.push([ptr, len]),
     fh_container_for_name: () => ++calls,
@@ -64,7 +66,7 @@ test("info, verify, validate and a stream", { skip }, async () => {
   const core = load();
   const engine = core.engine();
   const info = engine.info();
-  assert.equal(info.wasm_interface, "0.1");
+  assert.equal(info.wasm_interface, "0.2");
   assert.equal(info.abi_version, info.provenance.abi_version);
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const report = engine.verify(file);
@@ -190,4 +192,90 @@ test("a trap is FH_E_INTERNAL with the panic message and poisons the instance", 
   );
   assert.equal(core.poisoned, true);
   assert.throws(() => engine.info(), (e) => e.code === 5);
+});
+
+test("a chunked strip: payload pieces, the result, and a rejection", { skip }, async () => {
+  const core = load();
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const whole = engine.strip(file, { container: "fasta" });
+  for (const size of [1, 3, 64, file.length]) {
+    const s = engine.stripStream({ container: "fasta" });
+    const pieces = [];
+    for (let i = 0; i < file.length; i += size) pieces.push(s.feed(file.subarray(i, i + size)));
+    const result = s.finish();
+    pieces.push(result.payload);
+    s.free();
+    assert.equal(result.json, whole.json);
+    assert.deepEqual(new Uint8Array(Buffer.concat(pieces)), whole.payload);
+  }
+  // stripChunks hands every piece to the callback.
+  const got = [];
+  const result = await engine.stripChunks([file.subarray(0, 100), file.subarray(100)], (p) => got.push(p));
+  assert.equal(result.status, "stripped");
+  assert.equal(result.payload, undefined);
+  assert.deepEqual(new Uint8Array(Buffer.concat(got)), whole.payload);
+  // A late header line: rejected, later feeds release nothing, finish reports what was released.
+  const s = engine.stripStream({ container: "fasta" });
+  const first = s.feed(utf8(";~a: b\n>s\nACGT\n"));
+  assert.equal(s.rejected, false);
+  assert.equal(new TextDecoder().decode(first), ">s\nACGT\n");
+  assert.equal(s.feed(utf8(">t\nA\n;~late: x\n")).length, 0);
+  assert.equal(s.rejected, true);
+  assert.equal(s.feed(utf8(">u\nC\n")).length, 0);
+  const rejected = s.finish();
+  assert.equal(rejected.status, "rejected");
+  assert.equal(rejected.written_bytes, first.length);
+  assert.equal(rejected.diagnostic.code, "R10.late-header");
+  assert.throws(() => s.finish(), (e) => e.code === 5);
+  assert.throws(() => s.feed("x"), (e) => e.code === 5);
+  s.free();
+  // A metadata container is an invalid argument, as for strip().
+  assert.throws(() => engine.stripStream({ container: "metadata-yaml" }), (e) => e.code === 3);
+  // A strip stream is not a verify stream.
+  const v = engine.stream();
+  assert.equal(core.raw("fh_strip_stream_feed", v.handle, utf8("x")).rc, 2);
+  v.free();
+  assert.equal(core.poisoned, false);
+});
+
+test("a 3.2 GB FASTA strips in bounded memory", { skip }, () => {
+  // A human-genome-sized input, generated chunk by chunk and never held:
+  // the header block of a corpus file, then 1 MiB chunks of 80-column
+  // sequence. Linear memory must stay under a fixed bound however much
+  // goes through, and the payload must be exact.
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const header = file.subarray(0, file.indexOf(">".charCodeAt(0)));
+  const CHUNK = 2 ** 20;
+  const body = new Uint8Array(CHUNK).fill(0x41);
+  body.set(utf8(">chr\n"));
+  for (let i = 5 + 80; i < CHUNK; i += 81) body[i] = 0x0a;
+  body[CHUNK - 1] = 0x0a;
+  const chunks = 3052; // 3.2 GB of body
+  const core = load();
+  const engine = core.engine();
+  const s = engine.stripStream({ container: "fasta" });
+  const want = createHash("sha256");
+  const got = createHash("sha256");
+  let released = 0;
+  got.update(s.feed(header));
+  const base = core.memoryBytes;
+  for (let i = 0; i < chunks; i++) {
+    want.update(body);
+    const piece = s.feed(body);
+    released += piece.length;
+    got.update(piece);
+  }
+  const result = s.finish();
+  got.update(result.payload);
+  released += result.payload.length;
+  s.free();
+  assert.equal(result.status, "stripped");
+  assert.equal(result.payload_bytes, chunks * CHUNK);
+  assert.equal(released, chunks * CHUNK);
+  assert.equal(got.digest("hex"), want.digest("hex"));
+  const BOUND = 32 * 2 ** 20;
+  assert.ok(core.memoryBytes <= BOUND, `linear memory ${core.memoryBytes} > ${BOUND}`);
+  assert.ok(core.memoryBytes - base <= 8 * 2 ** 20, `linear memory grew ${core.memoryBytes - base} bytes`);
+  console.log(`3.2 GB strip: linear memory ${core.memoryBytes} bytes (after the header ${base})`);
 });

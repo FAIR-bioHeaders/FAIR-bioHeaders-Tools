@@ -122,6 +122,8 @@ export declare class FhCore {
   static load(source: WebAssembly.Module | Bytes): Promise<FhCore>;
   static fromModule(module: WebAssembly.Module): FhCore;
   readonly poisoned: boolean;
+  /** The module's linear memory in bytes (it grows, and never shrinks). */
+  readonly memoryBytes: number;
   engine(options?: EngineOptions): Engine;
   containerForName(name: string | Uint8Array): number;
   raw(name: string, ...args: (number | Uint8Array)[]): RawResult;
@@ -140,6 +142,14 @@ export declare class Engine {
   verifyChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>, options?: { op?: Op; container?: ContainerName | number }): Promise<Report>;
   headerReport(label: string, data: Bytes, genome?: { label: string; bytes: Bytes; container?: ContainerName | number }): HeaderReportResult;
   strip(data: Bytes, options?: { container?: ContainerName | number }): StripResult;
+  /** A chunked strip in bounded memory. */
+  stripStream(options?: { container?: ContainerName | number }): StripStream;
+  /** Strip chunks, handing each released payload piece to `onPayload`; the result has no `payload`. */
+  stripChunks(
+    chunks: AsyncIterable<Bytes> | Iterable<Bytes>,
+    onPayload: (piece: Uint8Array) => void | Promise<void>,
+    options?: { container?: ContainerName | number },
+  ): Promise<Omit<StripResult, "payload">>;
   free(): void;
 }
 
@@ -148,5 +158,19 @@ export declare class Stream {
   readonly op: number;
   feed(chunk: Bytes): "need-more" | "complete";
   finish(): Report;
+  free(): void;
+}
+
+/**
+ * A chunked strip. `feed` returns the payload bytes the chunk released; after a late header line
+ * `rejected` is true, later feeds return nothing, and `finish` returns the `rejected` result, whose
+ * `written_bytes` counts the payload already released (it depends on the chunk boundaries).
+ */
+export declare class StripStream {
+  readonly handle: number;
+  readonly rejected: boolean;
+  feed(chunk: Bytes): Uint8Array;
+  /** The strip result; `payload` holds the bytes released at the end (possibly empty). */
+  finish(): StripResult & { payload: Uint8Array };
   free(): void;
 }

@@ -1,4 +1,7 @@
-# Contract: Wasm interface 0.1
+# Contract: Wasm interface 0.2
+
+0.2 (slice 1b) adds the strip stream (`fh_strip_stream_new/feed/finish`);
+nothing else changed from 0.1.
 
 The module `fhcore_wasm.wasm` (`wasm32-wasip1`). All integers are i32 unless
 marked. Pointers, lengths and handles are **unsigned** 32-bit values (byte
@@ -68,10 +71,27 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - |
+| `fh_stream_free(s)` | - | - (verify or strip stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
+| `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
+| `fh_strip_stream_feed(s, p, n)` | result; data = payload released by this chunk | `{"progress": "need-more" \| "rejected"}` |
+| `fh_strip_stream_finish(s)` | result; data = the rest of the payload | strip result (the stream is then finished: `FH_E_STATE`) |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
+
+The strip stream is the push form of the engine's streaming strip
+(`strip_reader`; `Engine::stripper`). The payload is the concatenation of
+every feed's data and the finish's data, and equals `fh_strip_bytes`'s for
+the same input and container. Each call copies its chunk in and the
+released payload out, so memory is bounded by the chunk size plus the
+header, not the input. On a late header the feed that meets it returns
+`rejected` (its data is whatever that chunk released first); later feeds
+consume nothing and return `rejected`; `finish` returns the rejected strip
+document, whose `written_bytes` is exactly the payload already returned.
+That amount depends on the chunk boundaries, as on every streaming path.
+A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
+A verify stream handle passed to a strip stream export, or the reverse, is
+`FH_E_INVALID_HANDLE`.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
@@ -126,6 +146,7 @@ JSON reader sees the same shape.
   a key.
 - From 1.0 the usual rule applies: a host for 1.x works with any module 1.y
   with y >= x, and only the major breaks compatibility.
-- The hosts in this repository check the major at instantiation; they ship
-  with the module they were tested against, so the minor check is the
-  packaging's (one module per package version).
+- The hosts in this repository check the major and, while it is 0, the
+  minor at instantiation, and ship with the module they were tested
+  against (one module per package version).
+- 0.2 added exports only, but under the rule above a 0.1 host refuses it.

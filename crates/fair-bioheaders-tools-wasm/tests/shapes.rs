@@ -220,6 +220,11 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     ] {
         let (json, _) = api::strip_bytes(&engine, c, input).unwrap();
         collect(&serde_json::from_str(&json).unwrap(), "", &mut strip);
+        // The strip stream's finish document has the same keys.
+        let mut stream = api::strip_stream_new(&engine, c).unwrap();
+        api::strip_stream_feed(&mut stream, input).unwrap();
+        let (json, _) = api::strip_stream_finish(stream).unwrap();
+        collect(&serde_json::from_str(&json).unwrap(), "", &mut strip);
     }
     let mut py_strip = set_items(body(&py, "strip_to_py")).remove("out").unwrap();
     py_strip.remove("payload");

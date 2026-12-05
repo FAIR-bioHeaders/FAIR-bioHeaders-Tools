@@ -227,6 +227,61 @@ impl Cases {
         self.emit("strip", case, rc, json, data.as_deref());
     }
 
+    /// The host's chunked strip: feed `chunk`-byte pieces until the end or a
+    /// rejection, then finish. The case's data is every payload byte the
+    /// stream released, concatenated. Checked natively against the
+    /// engine's pull-mode `strip_reader` fed the same chunks (an
+    /// independent path), and against `strip_bytes` when the strip succeeds.
+    fn strip_stream(&mut self, id: &str, c: i32, chunk: usize, input: &Input) {
+        let bytes = input.bytes();
+        let mut payload = Vec::new();
+        let result = (|| {
+            let mut stream = api::strip_stream_new(self.engine(DEFAULT), c)?;
+            for piece in bytes.chunks(chunk) {
+                let (progress, data) = api::strip_stream_feed(&mut stream, piece)?;
+                payload.extend(data);
+                if progress.contains("\"rejected\"") {
+                    break;
+                }
+            }
+            let (json, data) = api::strip_stream_finish(stream)?;
+            payload.extend(data);
+            Ok(json)
+        })();
+        let (rc, json) = outcome(result);
+        if let Ok(container) = api::container(c) {
+            let mut sink = Vec::new();
+            let pulled = self.engine(DEFAULT).strip_reader(
+                container,
+                Trickle {
+                    data: &bytes,
+                    size: chunk,
+                },
+                &mut sink,
+            );
+            match &pulled {
+                Ok(summary) => {
+                    assert_eq!(sink, payload, "{id}: payload != strip_reader");
+                    assert_eq!(
+                        json,
+                        strip_bytes_json(self.engine(DEFAULT), c, &bytes, &payload, summary),
+                        "{id}"
+                    );
+                }
+                Err(fair_bioheaders_tools::StripError::Framing { written_bytes, .. }) => {
+                    assert_eq!(sink, payload, "{id}: released payload != strip_reader");
+                    let doc: Json = serde_json::from_str(&json).unwrap();
+                    assert_eq!(doc["status"], "rejected", "{id}");
+                    assert_eq!(doc["written_bytes"], json!(written_bytes), "{id}");
+                    assert_eq!(*written_bytes, payload.len() as u64, "{id}");
+                }
+                Err(fair_bioheaders_tools::StripError::Engine(_)) => assert_ne!(rc, 0, "{id}"),
+            }
+        }
+        let case = json!({"id": id, "engine": DEFAULT, "container": c, "chunk": chunk, "data": input.json()});
+        self.emit("strip_stream", case, rc, json, Some(&payload));
+    }
+
     fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
         json!({
             "harness": "fair-bioheaders-tools-wasm tests/parity_cases.rs (native)",
@@ -239,6 +294,37 @@ impl Cases {
             "ciRunId": std::env::var("GITHUB_RUN_ID").ok(),
         })
     }
+}
+
+/// A reader that returns `size` bytes per read, so `strip_reader` sees the
+/// same chunks as the push-mode stream.
+struct Trickle<'a> {
+    data: &'a [u8],
+    size: usize,
+}
+
+impl std::io::Read for Trickle<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.len().min(self.size).min(buffer.len());
+        buffer[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+/// A successful chunked strip's document must be `strip_bytes`'s: the same
+/// summary and payload as the whole input.
+fn strip_bytes_json(
+    engine: &Engine,
+    c: i32,
+    bytes: &[u8],
+    payload: &[u8],
+    summary: &fair_bioheaders_tools::StripSummary,
+) -> String {
+    let (json, whole) = api::strip_bytes(engine, c, bytes).unwrap();
+    assert_eq!(whole, payload, "stream payload != strip_bytes payload");
+    assert_eq!(whole.len() as u64, summary.payload_bytes);
+    json
 }
 
 fn repo_root() -> PathBuf {
@@ -427,6 +513,15 @@ fn wasm_parity_cases() {
         let input = Input::Path(path);
         cases.strip(&format!("strip/{i}"), c, &input);
         cases.strip(&format!("strip/{i}/auto"), 0, &input);
+        // Chunked: byte by byte, small odd sizes, a line-ish size and a
+        // whole-buffer size with the explicit container; byte by byte and
+        // 61 with auto (container sniffing across chunks).
+        for chunk in [1, 2, 3, 7, 61, 65536] {
+            cases.strip_stream(&format!("strip-stream/{i}/c{chunk}"), c, chunk, &input);
+        }
+        for chunk in [1, 61] {
+            cases.strip_stream(&format!("strip-stream/{i}/auto/c{chunk}"), 0, chunk, &input);
+        }
     }
     corpora.push(("strip-parity", entries.len()));
 
@@ -508,6 +603,21 @@ fn wasm_parity_cases() {
     }
     cases.strip("bad-args/strip/metadata", 5, &sample);
     cases.strip("bad-args/strip/unknown", 42, &sample);
+    cases.strip_stream("bad-args/strip-stream/metadata", 5, 61, &sample);
+    cases.strip_stream("bad-args/strip-stream/unknown", 42, 61, &sample);
+    cases.strip_stream("empty/strip-stream", 1, 61, &Input::Bytes(Vec::new()));
+    cases.strip_stream("empty/strip-stream/auto", 0, 61, &Input::Bytes(Vec::new()));
+    // A gzip input whose late header line arrives after payload was
+    // released, so the rejection's written_bytes is not 0.
+    let late = gzip(b";~a: b\n>s\nACGTACGTACGTACGTACGTACGTACGTACGT\nACGT\n;~late: x\n>t\nA\n");
+    for chunk in [1, 5, 4096] {
+        cases.strip_stream(
+            &format!("late-header/gzip/c{chunk}"),
+            1,
+            chunk,
+            &Input::Bytes(late.clone()),
+        );
+    }
     cases.stream("bad-args/stream/op", DEFAULT, 9, 0, 61, &sample);
     cases.header_report(
         "bad-args/header-report/genome-c",
@@ -619,4 +729,4 @@ fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
 /// `vitalstats-parity.json`, and the total case count (see `pins`).
 const SEQCOL_INPUTS: usize = 755;
 const VITALSTATS_INPUTS: usize = 608;
-const CASES: u64 = 9761;
+const CASES: u64 = 14384;

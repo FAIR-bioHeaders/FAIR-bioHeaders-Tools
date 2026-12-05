@@ -44,7 +44,7 @@ class FhCoreTest {
         FhCore core = FhCore.load();
         try (FhEngine engine = core.engine()) {
             JsonNode info = JSON.readTree(engine.info());
-            assertEquals("0.1", info.get("wasm_interface").asText());
+            assertEquals("0.2", info.get("wasm_interface").asText());
             byte[] file = corpus("valid/fasta-lf.fhr.fasta");
             JsonNode report = JSON.readTree(engine.verify(file));
             assertEquals("valid", report.get("outcome").asText());
@@ -166,5 +166,78 @@ class FhCoreTest {
         assertTrue(e.getMessage().contains("fault-injection: deliberate engine panic"), e.getMessage());
         assertTrue(core.poisoned());
         assertEquals(5, assertThrows(FhException.class, engine::info).code());
+    }
+
+    @Test
+    void aChunkedStripMatchesTheWholeStripAndReportsARejection() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+            FhCore.Result whole = engine.strip(file, FhCore.C_FASTA);
+            for (int size : new int[] {1, 3, 64, file.length}) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                String json = engine.strip(new ByteArrayInputStream(file), out, FhCore.C_FASTA, size);
+                assertEquals(whole.json(), json);
+                assertTrue(java.util.Arrays.equals(whole.data(), out.toByteArray()), "payload at chunk " + size);
+            }
+            try (FhStripStream s = engine.stripStream(FhCore.C_FASTA)) {
+                byte[] first = s.feed(";~a: b\n>s\nACGT\n".getBytes(StandardCharsets.UTF_8));
+                assertEquals(">s\nACGT\n", new String(first, StandardCharsets.UTF_8));
+                assertEquals(0, s.feed(">t\nA\n;~late: x\n".getBytes(StandardCharsets.UTF_8)).length);
+                assertTrue(s.rejected());
+                assertEquals(0, s.feed(">u\nC\n".getBytes(StandardCharsets.UTF_8)).length);
+                JsonNode rejected = JSON.readTree(s.finish().json());
+                assertEquals("rejected", rejected.get("status").asText());
+                assertEquals(first.length, rejected.get("written_bytes").asInt());
+                assertEquals(5, assertThrows(FhException.class, s::finish).code());
+            }
+            assertEquals(3, assertThrows(FhException.class, () -> engine.stripStream(FhCore.C_METADATA_YAML)).code());
+        }
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
+    void aFastaLargerThanChicorysMemoryStripsInBoundedMemory() throws Exception {
+        // 2.5 GB, past Chicory's 2 GiB linear-memory cap, generated chunk by chunk and never held.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        int headerEnd = new String(file, StandardCharsets.ISO_8859_1).indexOf('>');
+        byte[] header = java.util.Arrays.copyOf(file, headerEnd);
+        int chunkSize = 1 << 20;
+        byte[] body = new byte[chunkSize];
+        java.util.Arrays.fill(body, (byte) 'A');
+        System.arraycopy(">chr\n".getBytes(StandardCharsets.US_ASCII), 0, body, 0, 5);
+        for (int i = 5 + 80; i < chunkSize; i += 81) {
+            body[i] = '\n';
+        }
+        body[chunkSize - 1] = '\n';
+        int chunks = 2385; // 2.5 GB of body
+        FhCore core = FhCore.load();
+        java.security.MessageDigest want = java.security.MessageDigest.getInstance("SHA-256");
+        java.security.MessageDigest got = java.security.MessageDigest.getInstance("SHA-256");
+        long released = 0;
+        long base;
+        JsonNode result;
+        try (FhEngine engine = core.engine(); FhStripStream s = engine.stripStream(FhCore.C_FASTA)) {
+            got.update(s.feed(header));
+            base = core.memoryBytes();
+            for (int i = 0; i < chunks; i++) {
+                want.update(body);
+                byte[] piece = s.feed(body);
+                released += piece.length;
+                got.update(piece);
+            }
+            FhCore.Result fin = s.finish();
+            got.update(fin.data());
+            released += fin.data().length;
+            result = JSON.readTree(fin.json());
+        }
+        assertEquals("stripped", result.get("status").asText());
+        assertEquals((long) chunks * chunkSize, result.get("payload_bytes").asLong());
+        assertEquals((long) chunks * chunkSize, released);
+        assertTrue(java.security.MessageDigest.isEqual(want.digest(), got.digest()), "payload digest");
+        long bound = 32L << 20;
+        assertTrue(core.memoryBytes() <= bound, "linear memory " + core.memoryBytes() + " > " + bound);
+        assertTrue(core.memoryBytes() - base <= 8L << 20, "linear memory grew " + (core.memoryBytes() - base));
+        System.out.println("2.5 GB strip: linear memory " + core.memoryBytes() + " bytes (after the header " + base + ")");
     }
 }

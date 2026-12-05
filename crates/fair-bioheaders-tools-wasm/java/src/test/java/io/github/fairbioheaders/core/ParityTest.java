@@ -92,6 +92,35 @@ class ParityTest {
                         c.has("genome") ? input(c.get("genome")) : new byte[0]);
             case "strip":
                 return core.raw("fh_strip_bytes", engine.get(), c.get("container").asInt(), input(c.get("data")));
+            case "strip_stream": {
+                // Feed until the end or a rejection, then finish; the data is every payload byte
+                // released, concatenated.
+                FhCore.Result s = core.raw("fh_strip_stream_new", engine.get(), c.get("container").asInt());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    int chunk = c.get("chunk").asInt();
+                    java.io.ByteArrayOutputStream released = new java.io.ByteArrayOutputStream();
+                    for (int i = 0; i < data.length; i += chunk) {
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + chunk));
+                        FhCore.Result f = core.raw("fh_strip_stream_feed", s.handle(), piece);
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        released.write(f.data());
+                        if (f.json().contains("\"rejected\"")) {
+                            break;
+                        }
+                    }
+                    FhCore.Result fin = core.raw("fh_strip_stream_finish", s.handle());
+                    released.write(fin.data());
+                    return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
             case "engine_new": {
                 FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
                 if (r.rc() != 0) {

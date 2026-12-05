@@ -19,13 +19,13 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
     ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
     HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
-    Provenance, Report, Selection, StripError, StripSummary, Value, Verifier,
+    Provenance, Report, Selection, StripError, StripSummary, Stripper, Value, Verifier,
 };
 use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 1);
+pub const WASM_INTERFACE: (u32, u32) = (0, 2);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -531,43 +531,125 @@ fn is_sequence(c: Container) -> bool {
     )
 }
 
+/// The strip document of a successful strip: the PyO3 `strip_bytes` /
+/// `strip_stream` shape without the payload.
+fn stripped_json(summary: StripSummary) -> String {
+    let StripSummary {
+        header_lines,
+        header_bytes,
+        payload_bytes,
+    } = summary;
+    json!({
+        "status": "stripped",
+        "header_lines": header_lines,
+        "header_bytes": header_bytes,
+        "payload_bytes": payload_bytes,
+        "written_bytes": payload_bytes,
+        "diagnostic": null,
+    })
+    .to_string()
+}
+
+/// The strip document of a rejection; `written_bytes` is the payload
+/// already handed to the caller (0 on the all-or-nothing path).
+fn rejected_json(d: &Diagnostic, written_bytes: u64) -> String {
+    json!({
+        "status": "rejected",
+        "header_lines": null,
+        "header_bytes": null,
+        "payload_bytes": null,
+        "written_bytes": written_bytes,
+        "diagnostic": diagnostic(d),
+    })
+    .to_string()
+}
+
 /// `fh_engine_strip_bytes`: the header block removed, all-or-nothing. The
 /// JSON is the PyO3 `strip_bytes` shape without the payload, which is
 /// returned beside it (empty on a rejection).
 pub fn strip_bytes(engine: &Engine, c: i32, data: &[u8]) -> Result<(String, Vec<u8>), Failure> {
     match engine.strip_bytes(container(c)?, data) {
-        Ok((payload, summary)) => {
-            let StripSummary {
-                header_lines,
-                header_bytes,
-                payload_bytes,
-            } = summary;
-            let out = json!({
-                "status": "stripped",
-                "header_lines": header_lines,
-                "header_bytes": header_bytes,
-                "payload_bytes": payload_bytes,
-                "written_bytes": payload_bytes,
-                "diagnostic": null,
-            });
-            Ok((out.to_string(), payload))
-        }
+        Ok((payload, summary)) => Ok((stripped_json(summary), payload)),
         // The atomic path returns nothing on a rejection, so no byte
         // reached the caller (PyO3 reports 0 the same way).
         Err(StripError::Framing {
             diagnostic: d,
             written_bytes: _,
+        }) => Ok((rejected_json(&d, 0), Vec::new())),
+        Err(StripError::Engine(e)) => Err(e.into()),
+    }
+}
+
+/// A chunked strip (`fh_strip_stream_*`): the engine's push-mode
+/// [`Stripper`], plus the rejection once one happened (a rejection is a
+/// result, not a call failure, so later feeds answer it again and `finish`
+/// returns its document).
+pub struct StripStream {
+    stripper: Option<Stripper>,
+    rejected: Option<String>,
+}
+
+/// `fh_strip_stream_new`: a chunked strip. A metadata or unknown container
+/// is `FH_E_INVALID_ARGUMENT`, as for [`strip_bytes`].
+pub fn strip_stream_new(engine: &Engine, c: i32) -> Result<StripStream, Failure> {
+    let stripper = engine.stripper(container(c)?).map_err(|e| match e {
+        StripError::Engine(e) => Failure::from(e),
+        StripError::Framing { diagnostic, .. } => Failure::new(
+            rc::INTERNAL,
+            format!("unexpected rejection: {}", diagnostic.message),
+        ),
+    })?;
+    Ok(StripStream {
+        stripper: Some(stripper),
+        rejected: None,
+    })
+}
+
+/// `fh_strip_stream_feed`: `{"progress": "need-more" | "rejected"}` and the
+/// payload bytes this chunk released (which a rejecting chunk may also
+/// have). After a rejection a feed consumes nothing and answers
+/// `"rejected"` again. An engine error is a call failure.
+pub fn strip_stream_feed(
+    stream: &mut StripStream,
+    chunk: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let progress = |p: &str| json!({ "progress": p }).to_string();
+    let Some(stripper) = stream.stripper.as_mut() else {
+        return Ok((progress("rejected"), Vec::new()));
+    };
+    let mut out = Vec::new();
+    match stripper.feed(chunk, &mut out) {
+        Ok(()) => Ok((progress("need-more"), out)),
+        Err(StripError::Framing {
+            diagnostic,
+            written_bytes,
         }) => {
-            let out = json!({
-                "status": "rejected",
-                "header_lines": null,
-                "header_bytes": null,
-                "payload_bytes": null,
-                "written_bytes": 0,
-                "diagnostic": diagnostic(&d),
-            });
-            Ok((out.to_string(), Vec::new()))
+            stream.stripper = None;
+            stream.rejected = Some(rejected_json(&diagnostic, written_bytes));
+            Ok((progress("rejected"), out))
         }
+        Err(StripError::Engine(e)) => Err(e.into()),
+    }
+}
+
+/// `fh_strip_stream_finish`: the strip document (the PyO3 `strip_stream`
+/// shape without the payload: `written_bytes` is the payload released over
+/// the whole stream) and the payload bytes still held.
+pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Failure> {
+    let StripStream { stripper, rejected } = stream;
+    let Some(stripper) = stripper else {
+        return Ok((
+            rejected.expect("a stream without a stripper was rejected"),
+            Vec::new(),
+        ));
+    };
+    let mut out = Vec::new();
+    match stripper.finish(&mut out) {
+        Ok(summary) => Ok((stripped_json(summary), out)),
+        Err(StripError::Framing {
+            diagnostic,
+            written_bytes,
+        }) => Ok((rejected_json(&diagnostic, written_bytes), out)),
         Err(StripError::Engine(e)) => Err(e.into()),
     }
 }

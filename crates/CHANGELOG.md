@@ -7,6 +7,29 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Wasm interface 0.2: a chunked strip (Tools#249; specs/017-wasm-core slice 1b).**
+  `fh_strip_stream_new/feed/finish` strip an input of any size in bounded
+  memory: each feed returns the payload it released, and the finish returns
+  the strip document and the rest. The concatenated payload and the document
+  equal `fh_strip_bytes`'s. On a late header the feed returns `rejected` and
+  the document's `written_bytes` is exactly the payload already returned.
+  `fh_stream_free` frees either kind of stream. The JavaScript host adds
+  `engine.stripStream`, `engine.stripChunks`, `StripStream` and
+  `core.memoryBytes`; the JVM host adds `FhEngine.stripStream`,
+  `FhEngine.strip(InputStream, OutputStream, ...)`, `FhStripStream` and
+  `FhCore.memoryBytes`. Both hosts now refuse a module of another minor
+  while the major is 0. The parity cases grow to 14,384 (every strip input
+  at chunk sizes 1 byte to 64 KiB, under Node and Chicory); a 3.2 GB strip
+  under Node and a 2.5 GB one under Chicory end with at most 32 MiB of
+  linear memory.
+- **Engine: `Engine::stripper`, a push-mode strip.** Additive; no behaviour
+  change. `Stripper::feed(chunk, out)` and `finish(out)` drive the same
+  pump as `strip_reader`, for callers that own the loop (the Wasm strip
+  stream). A test streams every strip parity input with its explicit
+  container and `auto` at every chunk size from 1 byte to the whole input
+  (799,642 strips) and requires `strip_reader`'s result and, when stripped,
+  `strip_bytes`'s. The C ABI and PyO3 are unchanged (they already stream
+  through `strip_reader`).
 - **A WebAssembly build of the engine: Wasm interface 0.1 (Tools#249; specs/017-wasm-core).**
   `crates/fair-bioheaders-tools-wasm` builds one module, `fhcore_wasm.wasm`,
   for JavaScript and the JVM. It needs no native library, and nothing is

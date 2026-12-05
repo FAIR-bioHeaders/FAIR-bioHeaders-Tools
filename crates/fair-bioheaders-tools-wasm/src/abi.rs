@@ -29,8 +29,10 @@ use std::collections::BTreeMap;
 enum Object {
     Engine(Engine),
     Stream(Box<Verifier>),
-    /// A stream that `fh_stream_finish` consumed: later calls are
-    /// `FH_E_STATE`, as for a finished C stream.
+    /// A chunked strip (`fh_strip_stream_*`).
+    StripStream(Box<api::StripStream>),
+    /// A stream (either kind) that finish or a failed feed consumed: later
+    /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
     Result(Output),
 }
@@ -318,12 +320,15 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream, open or finished.
+/// Release a stream of either kind (verify or strip), open or finished.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
-        if matches!(t.get(&s), Some(Object::Stream(_) | Object::Finished)) {
+        if matches!(
+            t.get(&s),
+            Some(Object::Stream(_) | Object::StripStream(_) | Object::Finished)
+        ) {
             t.remove(&s);
         }
     });
@@ -402,6 +407,66 @@ pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) 
         .and_then(|engine| api::strip_bytes(&engine, c, unsafe { bytes(p, n) }?))
         .map(|(json, data)| (json, data, 0));
     emit(result)
+}
+
+// --------------------------------------------------------- strip stream
+
+/// Start a chunked strip; the stream is `fh_result_handle` of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_strip_stream_new(e: u32, c: i32) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::strip_stream_new(&engine, c))
+        .map(|stream| {
+            let handle = insert(Object::StripStream(Box::new(stream)));
+            (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+fn take_strip_stream(s: u32) -> Result<Box<api::StripStream>, Failure> {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::StripStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::StripStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid strip stream handle",
+            )),
+        }
+    })
+}
+
+/// Feed a chunk to a chunked strip: `{"progress": "need-more" |
+/// "rejected"}`, and the payload bytes it released as the result's data. A
+/// rejection is a result (finish returns its document); a call failure
+/// finishes the stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_strip_stream(s).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::strip_stream_feed(&mut stream, chunk));
+        if fed.is_ok() {
+            TABLE.with(|t| t.borrow_mut().insert(s, Object::StripStream(stream)));
+        }
+        fed
+    });
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// Finish a chunked strip: the strip document, and the payload bytes still
+/// held as the result's data. The stream is then finished but must still be
+/// freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
+    let result = take_strip_stream(s).and_then(|stream| api::strip_stream_finish(*stream));
+    emit(result.map(|(json, data)| (json, data, 0)))
 }
 
 // ------------------------------------------------------------- testing

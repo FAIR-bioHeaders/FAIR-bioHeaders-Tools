@@ -69,7 +69,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 1 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 2 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -215,9 +215,20 @@ export class FhCore {
     this.poisoned = false;
     this.#call(() => this.#x._initialize());
     const major = this.#call(() => this.#x.fh_wasm_interface_major());
-    if (major !== WASM_INTERFACE.major) {
-      throw new FhError(8, `Wasm interface ${major}.x; this host speaks ${WASM_INTERFACE.major}.x`);
+    const minor = this.#call(() => this.#x.fh_wasm_interface_minor());
+    // While the major is 0 the minor is the compatibility unit
+    // (contracts/wasm-interface.md, Versioning).
+    if (major !== WASM_INTERFACE.major || (major === 0 && minor !== WASM_INTERFACE.minor)) {
+      throw new FhError(
+        8,
+        `Wasm interface ${major}.${minor}; this host speaks ${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`,
+      );
     }
+  }
+
+  /** The module's linear memory in bytes (it grows, and never shrinks). */
+  get memoryBytes() {
+    return this.#x.memory.buffer.byteLength;
   }
 
   #x;
@@ -418,6 +429,41 @@ export class Engine {
   }
 
   /**
+   * A chunked strip, in bounded memory: `feed(chunk)` returns the payload
+   * bytes the chunk released, `finish()` the strip result with the last
+   * bytes as `payload`. See `StripStream`.
+   */
+  stripStream({ container } = {}) {
+    const c = containerCode(container);
+    const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_new(this.handle, c));
+    return new StripStream(out.handle, this.#ops);
+  }
+
+  /**
+   * Strip an async (or sync) iterable of chunks, handing each released
+   * payload piece to `onPayload(piece)` as it comes (write it to a file or
+   * a stream). Returns the strip result (`payload` is not set: every byte
+   * went to `onPayload`). A rejection stops the read; `written_bytes` then
+   * counts what `onPayload` already received.
+   */
+  async stripChunks(chunks, onPayload, options = {}) {
+    const stream = this.stripStream(options);
+    try {
+      for await (const chunk of chunks) {
+        const piece = stream.feed(chunk);
+        if (piece.length > 0) await onPayload(piece);
+        if (stream.rejected) break;
+      }
+      const result = stream.finish();
+      if (result.payload.length > 0) await onPayload(result.payload);
+      delete result.payload;
+      return result;
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
    * The FHGFF3 header report of GFF3 bytes, as Tools-Python
    * `bioheaders.gff3.header_report(path, genome)` returns it for the file
    * at `label`. `genome`: `{ label, bytes, container }` where `container`
@@ -475,6 +521,49 @@ export class Stream {
 
   finish() {
     return parse(this.#ops.result(() => this.#ops.x.fh_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
+  }
+}
+
+/**
+ * A chunked strip. `feed(chunk)` returns the payload bytes that chunk
+ * released (often a little behind the input: the framer holds a partial line
+ * and the header block until it can decide). A late header line is a
+ * rejection, not an error: `feed` sets `rejected`, later feeds return
+ * nothing, and `finish()` returns the `rejected` result, whose
+ * `written_bytes` counts the payload already released. That count depends on
+ * where the chunks fall, so a caller that needs all-or-nothing holds the
+ * payload (or writes a temporary file) until `finish()` says `stripped`.
+ */
+export class StripStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.rejected = false;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_strip_stream_feed(this.handle, p, n)));
+    if (JSON.parse(out.json).progress === "rejected") this.rejected = true;
+    return out.data;
+  }
+
+  /** The strip result, with the payload bytes still held as `payload`. */
+  finish() {
+    const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_finish(this.handle));
+    const value = parse(out);
+    value.payload = out.data;
+    return value;
   }
 
   free() {

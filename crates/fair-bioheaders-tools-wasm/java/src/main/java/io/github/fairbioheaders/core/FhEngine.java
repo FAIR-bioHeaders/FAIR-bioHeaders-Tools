@@ -95,6 +95,35 @@ public final class FhEngine implements AutoCloseable {
         return core.checked("fh_strip_bytes", handle, container, data);
     }
 
+    /** A chunked strip, in bounded memory (see {@link FhStripStream}). */
+    public FhStripStream stripStream(int container) {
+        return new FhStripStream(core, core.checked("fh_strip_stream_new", handle, container).handle());
+    }
+
+    /**
+     * Strip {@code in} into {@code out}, read in chunks of {@code chunkSize} bytes, in bounded
+     * memory; the strip result (JSON). A rejection stops the read, and its {@code written_bytes}
+     * counts what {@code out} already received; a caller that needs all-or-nothing writes to a
+     * temporary file and renames it only when the status is {@code stripped}.
+     */
+    public String strip(InputStream in, java.io.OutputStream out, int container, int chunkSize)
+            throws IOException {
+        try (FhStripStream s = stripStream(container)) {
+            byte[] buffer = new byte[chunkSize];
+            int n;
+            while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                byte[] chunk = n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n);
+                out.write(s.feed(chunk));
+                if (s.rejected()) {
+                    break;
+                }
+            }
+            FhCore.Result result = s.finish();
+            out.write(result.data());
+            return result.json();
+        }
+    }
+
     /** Release the engine (streams made from it stay usable). */
     @Override
     public void close() {

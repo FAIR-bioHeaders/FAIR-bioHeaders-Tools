@@ -76,6 +76,27 @@ function run(core, engines, c) {
       );
     case "strip":
       return core.raw("fh_strip_bytes", engine(), c.container, input(c.data));
+    case "strip_stream": {
+      // Feed until the end or a rejection, then finish; the data is every
+      // payload byte released, concatenated.
+      const s = core.raw("fh_strip_stream_new", engine(), c.container);
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        const pieces = [];
+        for (let i = 0; i < data.length; i += c.chunk) {
+          const f = core.raw("fh_strip_stream_feed", s.handle, data.subarray(i, i + c.chunk));
+          if (f.rc !== 0) return f;
+          pieces.push(f.data);
+          if (JSON.parse(f.json).progress === "rejected") break;
+        }
+        const fin = core.raw("fh_strip_stream_finish", s.handle);
+        pieces.push(fin.data);
+        return { ...fin, data: Buffer.concat(pieces) };
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;
