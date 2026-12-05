@@ -40,9 +40,9 @@ labelled **planned** and name the owner and the future check.
 | --- | --- | --- | --- | --- | --- |
 | 1 | Immutable corpus identity by tag/commit/digest | This doc §3; #208 design §1 | C-FROZEN `v0.6.0` manifest sha256 `cdbb79b1…`; C-SOURCE `34bbe21a` manifest sha256 `7c10fb83…`; C-POLICY `b42d9c54…` | Specification | Every runner verifies manifest digest and count before running; receipt records both |
 | 2 | Independent spec→core, core→binding, installed-package layers | This doc §4; #207 design §2 | Spec manifests; **planned** Tools-owned frozen language-neutral binding-contract vector file (#207 §2); installed-package receipts | Tools + each wrapper | L1 `cargo test`; L2 native wrapper suites; L3 clean-environment installed runs |
-| 3 | Inventory goldens, retired predicates, parser differentials, compressed negatives | This doc §5; #208 design §7; #208 comment 7247922187 | Frozen fixture bytes; retirement crosswalk `c648601b…`; R1 gzip/BGZF negatives; foreign-helper inventory (this doc §10) | Specification + Tools + wrappers | Digest/count gate; supplemental differential jobs; no frozen byte rewritten |
+| 3 | Inventory goldens, retired predicates, parser differentials, compressed negatives | This doc §5; #208 design §7; #208 comment 7247922187 | Frozen fixture bytes; retirement crosswalk `c648601b…`; `crates/fair-bioheaders-tools/tests/*_parity.rs` parser differentials; Spec R1/R2 gzip/BGZF negatives; `tests/npp_report_test.py` NPP goldens; foreign-helper inventory (this doc §10) | Specification + Tools + wrappers | Digest/count gate; supplemental differential jobs; no frozen byte rewritten |
 | 4 | Preserve SHA-512/256, YAML R8/R11/R12/R13, V1–V7, format, date/URI/regex, integral numbers, family predicates | This doc §6; #207 design §4/§5 | Spec conformance vectors incl. `fasta-nan-vital-stats`, `fasta-infinity-vital-stats`, `fasta-extension-nan`; R8/R11/R12/R13 vectors; V1–V7 selection vectors | Specification + Tools | L1 core vectors decided against Spec expectations; L2 binding-contract vectors |
-| 5 | R `2^53-1` precision boundary; Python/Julia exactness | This doc §7; #207 design §4; decisions 9 and 12 | R profile `consumer_exact_integer_bits = 53`; R #45 native Windows 12/12 receipt; Julia #34 installed 13-case/91-assertion receipt | Tools-R, Tools-Julia, Tools-Python | Native precision/representation tests and installed acceptance in each wrapper |
+| 5 | R `2^53-1` precision boundary; Python/Julia exactness | This doc §7; #207 design §4; decisions 9 and 12 | R profile `consumer_exact_integer_bits = 53`; #207 §4 boundary table; **planned** R#28/Julia#20 native precision tests (R #45 and Julia #34 are installed qualification receipts, not precision evidence) | Tools-R, Tools-Julia, Tools-Python | Native precision/representation tests and installed acceptance in each wrapper |
 | 6 | FHT/native FHGM, older releases, model-vs-header, unsupported serializations | This doc §8; #208 design §4; consumer profile table (this doc §8.6) | Bundled schema registry; FHT `v0.7.0` lane manifest `23868270…`; FHGM model contracts | Tools + Tools-Python + each wrapper | Profile-selection tests; conformance lanes; no automatic wrapper repin |
 | 7 | Named NOT_RUN, per-format counts, receipts, missing/zero/skipped guards, review/merge gates | This doc §9; #208 design §6 | Receipt field list (this doc §9); named NOT_RUN reasons; #208 design §6 | Tools + wrappers | Native guards fail on zero tests/vectors, undeclared skips, count mismatch, missing receipt |
 | 8 | Native-language CI rule as an acceptance gate | This doc §10; Specification #296 native-language rule | Wrapper CI workflows (Tools `.github/workflows/rust.yml`, `engine-python.yml`; wrapper repos' native jobs) | Each wrapper | Primary native jobs required; foreign helpers supplemental only |
@@ -119,10 +119,13 @@ differential. Cross-compiling, building or importing a package is not L3.
 
 **Accepted dispositions (decisions 9 and 12).**
 
-- **R metadata integers above `2^53`**: an explicit `bh_precision` warning that
-  keeps the exact text, plus a lossless return mode
+- **R metadata integers with `abs(n) > 2^53−1`**: an explicit `bh_precision`
+  warning that keeps the exact text, plus a lossless return mode
   (`attr(record, "bh_exact")`; `options(bh.integers = "integer64" / "character")`).
-  This is the disposition for record integers generally.
+  This is the disposition for record integers generally. Boundary checks:
+  `2^53−1` (no warning), `2^53` and `2^53+1` (warning), and the negative boundary.
+  R #45 and Julia #34 are installed qualification receipts; they do not by
+  themselves establish native precision behavior.
 - **R FHT C1 counts above `2^53-1`**: a structured `Limit` /
   `LIMIT.consumer-integer` outcome. This is the C1-specific boundary, not the
   disposition for every large R metadata integer.
@@ -254,14 +257,14 @@ Cells marked **planned** do not exist yet and name the owner.
 
 | Family | Rust API | Fixture / test / source revision | Independent expectation | Native installed-wrapper check | Consumer receipt |
 | --- | --- | --- | --- | --- | --- |
-| Shared-capture binding and mutation/identity failures | `microdata_export`, `microdata_embed` | plugin #22 attachment-boundary fixtures; #23 export lane | mutation changes the verdict; identity-checked snapshot; no fallback | plugin route tests (Python) on installed plugin | Tools #244 receipt (136 passed, 14 export tests) |
+| Shared-capture binding and mutation/identity failures | NPP report capture (**planned** Rust port) | `tests/npp_report_test.py` at its source revision: initial identity mismatch (`:492`), launch failure (`:516`), FIFO bounded runtime (`:585`), child timeout (`:651`), malformed candidate (`:716`) | structured input-error, layers retained, bounded runtime, no capture race | **planned** Rust/native NPP report tests | Spec #292 receipts |
 | Compressed/CRC behavior and record-aware provenance | core gzip/BGZF reader | Spec R1/R2 vectors; gzip/BGZF negatives | decompressed bytes hashed; truncated trailer/CRC failure rejected | Rust L1 vectors; wrapper native conformance | G1 SC-007 receipt |
 | Independent layers / unchecked / NOT_RUN / exit outcomes | `Report` layers; `verify_parent_links` | Spec manifests; #207 §2 | schema/integrity/parent/biological/external separate; `NotChecked` distinct | wrapper native tests | Tools #229 receipt |
-| Special-file / option / timeout / launch / malformed-candidate safeguards | CLI/engine options | wrapper CI and plugin fixtures | fail-closed; timeout is a failure, never invalid | native wrapper tests | plugin #25 digest guard; #284 gates |
-| JATS/HTML context / golden / XSD evidence and no-artifact guards | NPP report/JATS (later Rust) | Spec #249/#292 fixtures; pinned JATS 1.4 | golden vectors; no-artifact guard; wrapped-fragment ≠ full-article | Python/Rust native | Spec #292 receipts |
+| Special-file / option / timeout / launch / malformed-candidate safeguards | NPP report/CLI options (**planned** Rust port) | `tests/npp_report_test.py` at its source revision (FIFO `:585`, timeout `:651`, launch failure `:516`, malformed candidate `:716`) | fail-closed; timeout is a failure, never invalid; no `open()` that waits forever | **planned** Rust/native NPP report tests | Spec #292 receipts |
+| JATS/HTML context / golden / XSD evidence and no-artifact guards | Tools-owned **Rust XSD replacement** (required); Python harness supplemental during transition | Spec #249/#292 fixtures; pinned offline JATS 1.4 schema closure; missing-resource and remote-resolution negatives | golden vectors; no-artifact guard; wrapped-fragment ≠ full-article | Rust XSD check required; Python harness supplemental; explicit missing-resource/remote-resolution negatives | Spec #292 receipts |
 | Combine/strip payload recovery and parent-link failures | `combine`, `strip`, `verify_parent_links` | Spec vectors; #231 strip; #229 parent | payload recovered; parent identity recomputed | Rust L1 + wrapper native | #229/#231 receipts |
 | SeqCol shared vectors and pinned algorithm | `seqcol_reader`, `seqcol_bytes` | Spec SeqCol vectors; refget/gtars pins | pinned algorithm; FHR framing applied on the payload | Rust L1 parity | #268 receipt |
-| Accepted Janeway article-data cases | `microdata_export`, `microdata_embed` | #208 accepted Janeway requirements; plugin fixtures | semantic round trip; type/array/identifier/role/unit; missing/ambiguous scope; incomplete header; unsupported forms; size/depth/unsafe markup; metadata-only no invented checksum; revision invalidation; badge excludes form-generated; no-data distinct from failed attached-file verification | plugin native route tests | #23/#244 receipts |
+| Accepted Janeway article-data cases | `microdata_export`, `microdata_embed` | #208 accepted Janeway requirements; plugin fixtures | semantic round trip; type/array/identifier/role/unit; missing/ambiguous scope; incomplete header; unsupported forms; size/depth/unsafe markup; metadata-only no invented checksum; revision invalidation; badge excludes form-generated; no-data distinct from failed attached-file verification | plugin native route tests | #23/#244 receipts cover only the cases they exercised; remaining approved-table and badge/no-data checks **planned** |
 
 Historical fixture bytes and MP-4's freeze are preserved; isolated new candidate
 outputs and approved/public or synthetic fixtures are used. Missing or skipped
@@ -276,9 +279,9 @@ widen silently.
 
 | Profile | Contracts and releases | Draft lanes | Formats through the engine | Numbers |
 | --- | --- | --- | --- | --- |
-| Python (toolkit 0.13.1 baseline) | v0.3.0–v0.8.0 incl. FHT 1.0; native FHGM model contract 0.1 separately gated | FHT/FHGM opt-in | 4 sequence formats; JSON-LD/microdata stay in retained Python code (#206) | exact integers; decimals as float |
-| R | v0.3.0–v0.6.0 | FHT/FHGM pins | 4; JSON-LD/microdata `NOT_RUN` | `consumer_exact_integer_bits = 53` |
-| Julia | v0.3.0–v0.6.0 | yes | 4; JSON-LD/microdata undecided | exact (`BigInt`) |
+| Python (toolkit 0.13.1 baseline) | v0.3.0–v0.8.0 incl. FHT 1.0 (`bioheaders/schemas/bundled.json`); native FHGM model contract 0.1 separately gated | FHT/FHGM opt-in | 4 sequence formats; JSON-LD/microdata stay in retained Python code (#206) | exact integers; decimals as float |
+| R | v0.3.0–v0.6.0 (`inst/schemas/versions.json`, `inst/VENDORED.json`) | FHT/FHGM pins (`inst/VENDORED.json`) | 4; JSON-LD/microdata `NOT_RUN` | `consumer_exact_integer_bits = 53` |
+| Julia | v0.3.0–v0.6.0 (`schemas/registry.json`, `schemas/provenance.json`) | yes (`drafts/provenance.json`) | 4; JSON-LD/microdata undecided | exact (`BigInt`) |
 | Perl (decision 13, initial) | released v0.3.0–v0.6.0 contracts | none at first; draft support needs a later decision | 4; JSON-LD/microdata `NOT_RUN` | exact (`IV`/`UV`/`Math::BigInt`) |
 | JS | independent; not an engine consumer | — | — | supplemental differential only |
 
@@ -310,10 +313,12 @@ may explicitly override or merge directly; a source merge is not adoption,
 publication or deployment. Missing, failed or `NOT_RUN` checks are never passes.
 
 **G1 accounting remains visible.** Decision 21 requires, before any R, Julia or
-Perl implementation: the frozen-suite receipt (228 passes and 63 declared
-`NOT_RUN`), pinned current-suite evidence (C-SOURCE at its recorded digest), and
-installed Python acceptance. G1 remains open; this design does not change that
-pass criterion.
+Perl implementation: the frozen-suite receipt, pinned current-suite evidence
+(C-SOURCE at its recorded digest), and installed Python acceptance. The settled
+frozen-suite accounting is **228 accounted = 198 passed + 30 R4-superseded,
+0 failed**, plus **63 declared `NOT_RUN`**; the 30 superseded cases are recorded
+separately and never relabelled as passes. G1 remains open; this design does not
+change that pass criterion.
 
 ## 10. Native-language acceptance, pins and supplemental differentials
 
@@ -346,8 +351,9 @@ written diff is research.md R10. Consumers keep their current pins until their
 own acceptance and repin.
 
 **Documentation and registry candidates** (Python#3/#4, R#30/#31, Julia#22/#23,
-Perl#3/#4) reuse the same native runners on the **candidate** artifact and also
-carry installed provenance, count, receipt and missing-test guards: Python
+Perl#3/#4) reuse the same native runners on the **candidate** artifact and, for
+the release check, on the **exact installed release artifact**; they also carry
+installed provenance, count, receipt and missing-test guards: Python
 doctest/pytest; R `R CMD check` examples and vignettes; Julia Documenter
 doctests; Perl `Test::Pod` plus example tests. A passed package build or
 candidate run is not registry publication evidence.
