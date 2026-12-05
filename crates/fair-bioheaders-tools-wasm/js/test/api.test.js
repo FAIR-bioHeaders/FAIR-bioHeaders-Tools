@@ -25,6 +25,27 @@ test("required inputs are present (FH_WASM_REQUIRE)", { skip: !REQUIRE }, () => 
   }
 });
 
+test("a host input-copy failure frees the allocation and leaves the instance usable", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const end = memory.buffer.byteLength;
+  const freed = [];
+  let calls = 0;
+  const core = new FhCore({ exports: {
+    memory,
+    _initialize() {},
+    fh_wasm_interface_major: () => 0,
+    fh_alloc: () => end,
+    fh_free: (ptr, len) => freed.push([ptr, len]),
+    fh_container_for_name: () => ++calls,
+  } }, { stderr: "" });
+
+  assert.throws(() => core.raw("fh_container_for_name", Uint8Array.of(1)), RangeError);
+  assert.deepEqual(freed, [[end, 1]]);
+  assert.equal(calls, 0);
+  assert.equal(core.poisoned, false);
+  assert.equal(core.rawNumber("fh_wasm_interface_major"), 0);
+});
+
 const load = () => FhCore.fromModule(new WebAssembly.Module(readFileSync(MODULE)));
 const corpus = (rel) => new Uint8Array(readFileSync(join(SPEC, "conformance", rel)));
 

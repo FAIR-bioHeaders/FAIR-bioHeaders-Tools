@@ -242,22 +242,20 @@ export class FhCore {
   // Copy `data` into module memory, run `f(ptr, len)`, free the copy.
   #withBytes(data, f) {
     const b = asBytes(data);
-    if (b.length === 0) return f(0, 0);
-    if (b.length > MAX_INPUT_BYTES) {
-      throw new FhError(4, `an input of ${b.length} bytes is over the ${MAX_INPUT_BYTES}-byte limit of one call`);
+    const len = b.length;
+    if (len === 0) return f(0, 0);
+    if (len > MAX_INPUT_BYTES) {
+      throw new FhError(4, `an input of ${len} bytes is over the ${MAX_INPUT_BYTES}-byte limit of one call`);
     }
-    const p = this.#call(() => {
-      const p = u32(this.#x.fh_alloc(b.length));
-      if (p !== 0) new Uint8Array(this.#x.memory.buffer, p, b.length).set(b);
-      return p;
-    });
+    const p = u32(this.#call(() => this.#x.fh_alloc(len)));
     if (p === 0) {
-      throw new FhError(4, `the module cannot allocate ${b.length} bytes for an input (out of linear memory)`);
+      throw new FhError(4, `the module cannot allocate ${len} bytes for an input (out of linear memory)`);
     }
     try {
-      return f(p, b.length);
+      new Uint8Array(this.#x.memory.buffer, p, len).set(b);
+      return f(p, len);
     } finally {
-      if (!this.poisoned) this.#call(() => this.#x.fh_free(p, b.length));
+      if (!this.poisoned) this.#call(() => this.#x.fh_free(p, len));
     }
   }
 
