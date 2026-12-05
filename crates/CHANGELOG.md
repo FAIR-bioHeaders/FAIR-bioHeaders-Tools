@@ -7,6 +7,14 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the ABI 0.6 change completed the three-PR sequence.** #283 set
+  `TOOLKIT_ABI_TRANSITION: '0.6'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `a61e185`: main after its #34, with `REQUIRED_ABI`
+  0.6, its engine pin at Tools main `395eb7f` (#283), and engine-mode
+  `verify-links` passing the target and parents by path (no size limit).
+  The engine-mode toolkit suite runs again, and `preflight` allows a
+  `core-v*` release again (release/ENGINE-RELEASE.md, "Changing the ABI").
+
 - **Parents and genomes read by path: C ABI 0.6 (Tools#214; specs/016-streaming-parent-paths).**
   The change is additive: every 0.5 symbol, constant and behaviour is unchanged,
   with two exceptions. A Python `str` target or parent data is now a path where
@@ -82,9 +90,9 @@ are released together from `core-vX.Y.Z` tags; see
     count. A 160 MiB parent read by path adds 1 MiB to a 31 MiB baseline, even
     when the runner holds 300 MiB. The test bounds the increase at 32 MiB. The
     same parent as a buffer adds at least half its size (measured: 160 MiB).
-  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` is `'0.6'` until Tools-Python
-    requires ABI 0.6 (release/ENGINE-RELEASE.md, "Changing the ABI"). No
-    `core-v*` release can be tagged meanwhile.
+  - **Toolkit CI.** `TOOLKIT_ABI_TRANSITION` was `'0.6'` until Tools-Python
+    required ABI 0.6 (release/ENGINE-RELEASE.md, "Changing the ABI"); the
+    first entry above records that it is cleared.
 
 ## 0.5.0 — 2026-12-04
 
