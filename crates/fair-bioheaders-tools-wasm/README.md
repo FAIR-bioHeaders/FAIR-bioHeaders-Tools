@@ -91,7 +91,7 @@ An instance is single-threaded, so use one per thread.
    `FH_SPEC_V060` and `FH_SPEC_34BBE21A`, as the engine's tests do. With
    `FH_WASM_CASES=<file>` it writes more than 9,000 cases with their native
    results.
-2. **Node.** In `js/`, run `FH_WASM_MODULE=... FH_WASM_CASES=... node --test test/`.
+2. **Node.** In `js/`, run `FH_WASM_MODULE=... FH_WASM_CASES=... node --test test/*.test.js`.
    - `FH_WASM_FAULT_MODULE` points at a `--features fault-injection` build, for
      the trap test.
 3. **Chicory.** In `java/`, run `mvn test -Dfhcore.wasm=... -Dfhcore.cases=...`.

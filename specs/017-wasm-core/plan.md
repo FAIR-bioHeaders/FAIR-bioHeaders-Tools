@@ -58,7 +58,7 @@ Later work, each its own PR:
 
 **Testing**:
 - `cargo test --release` in the crate: the native cases and the lockfile guard.
-- `node --test js/test/`: parity and API.
+- `node --test js/test/*.test.js`: parity and API.
 - `mvn verify` in `java/` on Java 17 and 21: parity and API.
 - `wasm-tools validate` with the default features only, plus an import allowlist.
 - `cargo deny`.

@@ -110,7 +110,7 @@ jobs:
           FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-20.json
-        run: node --test test/
+        run: node --test test/*.test.js
       - name: Receipts
         if: always()
         run: cat target/receipts/*.json
@@ -166,7 +166,7 @@ jobs:
           FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-${{ matrix.node }}.json
-        run: node --test test/
+        run: node --test test/*.test.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
