@@ -18,11 +18,22 @@
 - [x] T011 README, CHANGELOG, the release runbook note; the bytecount upstream patch and issue/PR text drafted locally (not posted; follow-up).
 - [x] T012 Open the PR with the receipt block, size and throughput.
 - [x] T012a Independent review (11 findings), all addressed: unsigned pointers in the JS host and a 2 GiB test; `fh_alloc` returns 0 instead of trapping, hosts raise `FH_E_RANGE`; in-memory strip at input + payload memory (engine `strip.rs`, `framing.rs`); every escaping exception poisons the JS instance; the JVM host runs calls on its own 16 MiB-stack thread (no `-Xss`); hand-scanned failure messages; sentinel -3 for non-UTF-8 names; `--remap-path-prefix` and a path check; no silent skips (require flags, pinned counts, native per-call counts, every SeqCol/vitalStats input); `tests/shapes.rs` against PyO3 and C; docs (limits, lossy `JSON.parse`, versioning rule, handle exhaustion, vendor notice, version drift test, pinned Maven plugins, re-measured throughput).
-- [ ] T012b CI green on the review fixes; report.
+- [x] T012b CI green on the review fixes; report (#287 merged at a805ae2, 57 checks green).
+
+## Phase 2: PR 2, the chunked strip (slice 1b, review finding 2)
+
+- [x] T018 Post the proposed strip-stream surface on #214 (7442048493).
+- [x] T019 Engine: `Engine::stripper(container) -> Stripper` with `feed(chunk, out)` and `finish(out)`, the push form of `strip_reader` (same pump; additive; the C ABI and PyO3 already stream through `strip_reader` and are unchanged). `tests/strip_stream.rs`: every `strip-parity.json` input, explicit container and `auto`, at every chunk size from 1 byte to the whole input, equals `strip_reader` with the same chunks and `strip_bytes` (research R9).
+- [x] T020 Wasm interface 0.2: `fh_strip_stream_new/feed/finish`, `fh_stream_free` for both stream kinds; `src/api.rs` `StripStream`; hosts refuse another minor.
+- [x] T021 Parity: `strip_stream` cases for every strip input at chunks 1, 2, 3, 7, 61 and 64 KiB (explicit container) and 1 and 61 (`auto`), bad containers, empty input and a gzip late header; each checked natively against `strip_reader` and `strip_bytes` before it is written (14,391 cases with the review fixes).
+- [x] T022 Hosts: JS `engine.stripStream`, `engine.stripChunks`, `StripStream`, `memoryBytes`; Java `FhEngine.stripStream`, `FhEngine.strip(InputStream, OutputStream, ...)`, `FhStripStream`, `FhCore.memoryBytes`. API tests, and a bounded-memory strip past each runtime's single-call limit (3.2 GB under Node, 2.5 GB under Chicory; linear memory at most 32 MiB).
+- [x] T023 Docs: spec, contract, research R9, README, CHANGELOG.
+- [x] T024 Open the PR with the receipt block (#290); CI green; independent review (7 findings).
+- [x] T025 Review fixes: feeds stop after a 1 MiB output budget and report `consumed`, the hosts loop on one copy of the chunk (high-ratio gzip memory tests under Node and Chicory); backpressure in `stripChunks` and the README; typed rejection errors from the wrappers and the temp-file pattern; positive chunk sizes in Java; doc corrections (stripped-only equality, the 0.1 hosts' major-only check, `payload` always a Uint8Array); mock-module minor tests in JS and Java; pinned counts in `strip_stream.rs`; the handle budget note.
 
 ## Later (not in this PR)
 
-- [ ] T013 Slice 2 exports: chunked strip first (inputs past the in-memory limits; review finding 2), then SeqCol, vitalStats, combine/convert, parent links on bytes, FHGM.
+- [ ] T013 Slice 2 exports (the chunked strip is done: Phase 2): SeqCol, vitalStats, combine/convert, parent links on bytes, FHGM.
 - [ ] T014 Release: build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11), and publish to npm and Maven once the names are decided.
 - [ ] T017 Byte-reproducible builds across checkout paths once cargo `trim-paths` is stable (the engine path dependency's absolute path reaches symbol hashes today).
 - [ ] T015 Tools-Java and Tools-JavaScript: route their rules through the packages.

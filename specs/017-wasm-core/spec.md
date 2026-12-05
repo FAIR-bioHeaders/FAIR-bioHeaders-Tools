@@ -35,8 +35,8 @@ Claim: Tools#214 comment 7432243768.
   names follow the PyO3 dictionaries (snake_case).
 - Q: Streaming? → A: Yes for verify and validate (`fh_stream_new/feed/finish`,
   the engine's `Verifier`), so a multi-GB file never sits in Wasm memory. The
-  header report and strip take whole inputs in this slice (as their engine
-  APIs do; a chunked strip is a later export).
+  header report takes whole inputs. Strip takes a whole input
+  (`fh_strip_bytes`) or a stream of chunks (`fh_strip_stream_*`, slice 1b).
 - Q: Panics? → A: Wasm aborts on panic, so a panic traps after writing its
   message to standard error. The host reports `FH_E_INTERNAL` with that
   message and discards the instance (the C ABI's contained panic becomes a
@@ -51,6 +51,34 @@ Claim: Tools#214 comment 7432243768.
   workspace with its own lockfile (R4).
 - Q: Publishing? → A: None in this slice. The npm and Maven packaging is
   designed and buildable locally; names are provisional and go to David.
+
+### Session 2026-12-05 (slice 1b: the chunked strip)
+
+- Q: Does the chunked strip need a C ABI or PyO3 change? → A: No. Both
+  already stream a strip (`fh_engine_strip_file`, `strip_path`,
+  `strip_stream`) through the engine's pull-mode `strip_reader`. Wasm
+  needs the push form (the host owns the loop), so the engine gains an
+  additive `Engine::stripper` over the same pump (research R9). The C ABI
+  (0.6) and PyO3 are unchanged.
+- Q: What does a rejection look like? → A: As on every streaming path:
+  the payload released before the rejection has already gone to the
+  host, and `written_bytes` counts exactly those bytes. A late header line
+  is found while feeding: the feed that hits it returns `progress:
+  "rejected"` (with whatever it released), later feeds consume nothing. A
+  truncated or corrupt gzip member is found only at `finish`, after its
+  whole payload went out. `finish` returns the rejected strip document.
+  How much payload precedes a rejection depends on the chunk boundaries,
+  as for `strip_reader`. The hosts' convenience wrappers (`stripChunks`,
+  `FhEngine.strip(InputStream, OutputStream, ...)`) throw a typed error
+  carrying `written_bytes`, so a rejection is never silent.
+- Q: How is memory bounded for highly compressible gzip? → A: Each feed
+  stops once it has released 1 MiB of payload (input steps of 1 KiB
+  compressed, 64 KiB plain, so one feed releases under 2.1 MiB) and
+  reports `consumed`; the host feeds the rest again (review of #290,
+  finding 1: one feed used to decode its whole chunk, about 290 MiB for
+  1 MiB of gzipped N lines).
+- Q: Interface version? → A: 0.2: new exports only, but the hosts refuse
+  another minor while the major is 0.
 
 ## User Scenarios & Testing
 
@@ -80,6 +108,22 @@ The FHGFF3 header report (with a genome) and strip give the native results.
 `strip-parity.json` entry (explicit container and `auto`) is byte-identical
 under Node and Chicory, divergence markers included.
 
+### User Story 4: strip a genome larger than linear memory (P1)
+
+A JavaScript or JVM program strips a multi-GB FASTA (a human genome) by
+feeding chunks and writing each released piece out, in bounded memory,
+whatever the compression ratio.
+
+**Acceptance**: every `strip-parity.json` input streamed at several chunk
+sizes (1 byte to 64 KiB, explicit and `auto`) gives, concatenated, the same
+payload and document as the whole-input strip, byte-identical under Node and
+Chicory; natively, every chunk size from 1 byte to the whole input equals
+`strip_reader` and `strip_bytes`. A 3.2 GB FASTA and a 3 GB gzip of N lines
+(about 290:1, fed as one 11 MB chunk) under Node, and a 2.5 GB FASTA and a
+2.6 GB such gzip under Chicory (past its 2 GiB linear memory), finish with
+linear memory at most 32 MiB and the payload's SHA-256 equal to the
+input's.
+
 ### Edge cases
 
 - Empty input; invalid operation, container or genome container codes;
@@ -92,24 +136,32 @@ under Node and Chicory, divergence markers included.
   about 2.0 GB to verify and 1.05 GB to strip under Chicory (linear memory
   just under 2 GiB). An input the module cannot allocate is `FH_E_RANGE` and
   the instance stays usable; running out of memory inside a call traps.
-  Larger inputs verify through the stream; a chunked strip is a follow-up.
+  Larger inputs verify through the stream and strip through the strip
+  stream, whose memory is bounded by the chunk size, about 2 MiB of
+  released payload per call and the header block, whatever the
+  compression ratio.
+- A strip stream: a metadata container (`FH_E_INVALID_ARGUMENT`); feeding
+  after a rejection (consumes nothing, `rejected`); a finished stream
+  (`FH_E_STATE`); an empty input; a verify stream handle passed to a strip
+  stream export and the reverse (`FH_E_INVALID_HANDLE`).
 
 ## Requirements
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.1, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.2, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.
 - **FR-007**: A JVM host (`java/`, Maven, Java 17+, Chicory 1.7.5 runtime and compiler) with the module in the jar.
 - **FR-008**: Parity: a native generator writes every case and its native result; Node and Chicory (Java 17 and 21) replay all of them and require identical bytes. Receipts record the counts.
-- **FR-009**: The engine crate, the C ABI and PyO3 are unchanged; the main lockfile and notices are unchanged.
+- **FR-009**: The C ABI and PyO3 are unchanged; the main lockfile and notices are unchanged. The engine crate changes only by the additive `Engine::stripper` (slice 1b).
+- **FR-012**: A chunked strip (`fh_strip_stream_*`) whose concatenated output, when stripped, equals the whole-input strip; whose rejections carry the truthful `written_bytes`; whose feeds each release less than 2.1 MiB and report what they consumed, so memory grows with neither the input nor its compression ratio; and whose host wrappers throw on a rejection.
 - **FR-010**: Binary size and checksum throughput (native, Node, Chicory) are measured and reported in the PR.
 - **FR-011**: Nothing is published; the packaging design and names go to David.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (9,761, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (14,391 after slice 1b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.
