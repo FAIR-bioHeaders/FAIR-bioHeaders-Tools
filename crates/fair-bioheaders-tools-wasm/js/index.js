@@ -69,7 +69,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 1 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 2 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -78,6 +78,23 @@ export class FhError extends Error {
     this.name = "FhError";
     this.code = code;
     this.error = ERROR_NAMES[code] ?? "unknown";
+  }
+}
+
+/**
+ * A strip that was rejected (a late header line, a truncated or corrupt
+ * gzip member, ...), thrown by `Engine.stripChunks`. Payload may already
+ * have gone to the sink: `written_bytes` says how much (it depends on the
+ * chunk boundaries), so discard the output. `result` is the full strip
+ * result, `diagnostic` its diagnostic.
+ */
+export class FhStripRejected extends Error {
+  constructor(result) {
+    super(`strip rejected (${result.diagnostic?.code}): ${result.diagnostic?.message}; ${result.written_bytes} payload bytes were already written`);
+    this.name = "FhStripRejected";
+    this.result = result;
+    this.diagnostic = result.diagnostic;
+    this.written_bytes = result.written_bytes;
   }
 }
 
@@ -215,9 +232,20 @@ export class FhCore {
     this.poisoned = false;
     this.#call(() => this.#x._initialize());
     const major = this.#call(() => this.#x.fh_wasm_interface_major());
-    if (major !== WASM_INTERFACE.major) {
-      throw new FhError(8, `Wasm interface ${major}.x; this host speaks ${WASM_INTERFACE.major}.x`);
+    const minor = this.#call(() => this.#x.fh_wasm_interface_minor());
+    // While the major is 0 the minor is the compatibility unit
+    // (contracts/wasm-interface.md, Versioning).
+    if (major !== WASM_INTERFACE.major || (major === 0 && minor !== WASM_INTERFACE.minor)) {
+      throw new FhError(
+        8,
+        `Wasm interface ${major}.${minor}; this host speaks ${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`,
+      );
     }
+  }
+
+  /** The module's linear memory in bytes (it grows, and never shrinks). */
+  get memoryBytes() {
+    return this.#x.memory.buffer.byteLength;
   }
 
   #x;
@@ -242,8 +270,19 @@ export class FhCore {
   // Copy `data` into module memory, run `f(ptr, len)`, free the copy.
   #withBytes(data, f) {
     const b = asBytes(data);
+    const p = this.#copyIn(b);
+    try {
+      return f(p, b.length);
+    } finally {
+      this.#release(p, b.length);
+    }
+  }
+
+  // A copy of the bytes `b` in module memory (0 when empty); free it with
+  // `#release`.
+  #copyIn(b) {
     const len = b.length;
-    if (len === 0) return f(0, 0);
+    if (len === 0) return 0;
     if (len > MAX_INPUT_BYTES) {
       throw new FhError(4, `an input of ${len} bytes is over the ${MAX_INPUT_BYTES}-byte limit of one call`);
     }
@@ -253,10 +292,15 @@ export class FhCore {
     }
     try {
       new Uint8Array(this.#x.memory.buffer, p, len).set(b);
-      return f(p, len);
-    } finally {
-      if (!this.poisoned) this.#call(() => this.#x.fh_free(p, len));
+    } catch (e) {
+      this.#release(p, len);
+      throw e;
     }
+    return p;
+  }
+
+  #release(p, len) {
+    if (p !== 0 && !this.poisoned) this.#call(() => this.#x.fh_free(p, len));
   }
 
   /** Read and free a result: `{ rc, json, data, handle }`. */
@@ -343,6 +387,8 @@ export class FhCore {
       call: (f) => this.#call(f),
       result: (f) => this.#result(f),
       withBytes: (d, f) => this.#withBytes(d, f),
+      copyIn: (b) => this.#copyIn(b),
+      release: (p, n) => this.#release(p, n),
       x: this.#x,
     });
   }
@@ -418,6 +464,51 @@ export class Engine {
   }
 
   /**
+   * A chunked strip, in bounded memory: `pieces(chunk)` yields the payload
+   * the chunk releases (at most about 2 MiB per piece, whatever the
+   * compression ratio), `finish()` returns the strip result with the last
+   * bytes as `payload`. See `StripStream`.
+   */
+  stripStream({ container } = {}) {
+    const c = containerCode(container);
+    const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_new(this.handle, c));
+    return new StripStream(out.handle, this.#ops);
+  }
+
+  /**
+   * Strip an async (or sync) iterable of chunks, handing each released
+   * payload piece (at most about 2 MiB) to `onPayload(piece)` as it comes.
+   * `onPayload` is awaited before the next piece is made, so return a
+   * promise that settles when the sink has taken the piece (for a Node
+   * stream, when `write` returns true or after `"drain"`); a function that
+   * returns at once lets a slow sink queue the whole payload.
+   *
+   * Returns the strip result (without `payload`: every byte went to
+   * `onPayload`) when the status is `stripped`. A rejection (a late header
+   * line, or a truncated or corrupt gzip member, which only the end of the
+   * input reveals) throws `FhStripRejected` after payload may already have
+   * gone to `onPayload` (its `written_bytes`): write to a temporary file and
+   * rename it only on success.
+   */
+  async stripChunks(chunks, onPayload, options = {}) {
+    const stream = this.stripStream(options);
+    let result;
+    try {
+      for await (const chunk of chunks) {
+        for (const piece of stream.pieces(chunk)) await onPayload(piece);
+        if (stream.rejected) break;
+      }
+      result = stream.finish();
+      if (result.payload.length > 0) await onPayload(result.payload);
+      delete result.payload;
+    } finally {
+      stream.free();
+    }
+    if (result.status !== "stripped") throw new FhStripRejected(result);
+    return result;
+  }
+
+  /**
    * The FHGFF3 header report of GFF3 bytes, as Tools-Python
    * `bioheaders.gff3.header_report(path, genome)` returns it for the file
    * at `label`. `genome`: `{ label, bytes, container }` where `container`
@@ -442,12 +533,16 @@ export class Engine {
     );
   }
 
-  /** Strip the header block: the JSON result plus `payload` (a Uint8Array, or null when rejected). */
+  /**
+   * Strip the header block of one input held whole: the JSON result plus
+   * `payload`, a Uint8Array (empty when rejected: this strip is
+   * all-or-nothing, and `written_bytes` is 0).
+   */
   strip(data, { container } = {}) {
     const c = containerCode(container);
     const out = this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_strip_bytes(this.handle, c, p, n)));
     const value = parse(out);
-    value.payload = value.status === "stripped" ? out.data : null;
+    value.payload = out.data;
     return value;
   }
 
@@ -475,6 +570,91 @@ export class Stream {
 
   finish() {
     return parse(this.#ops.result(() => this.#ops.x.fh_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
+  }
+}
+
+/**
+ * A chunked strip. `pieces(chunk)` copies the chunk into the module once and
+ * yields the payload it releases, one module call per piece; each call
+ * stops once it has released about 1 MiB (at most about 2 MiB, whatever the
+ * compression ratio), so memory stays bounded even for highly compressible
+ * gzip. The payload runs a little behind the input: the framer holds a
+ * partial line and the header block until it can decide. `feed(chunk)` is
+ * the same, concatenated (so it holds what the whole chunk releases).
+ *
+ * A rejection is a result, not an error: `rejected` turns true, later
+ * chunks are ignored, and `finish()` returns the `rejected` result, whose
+ * `written_bytes` counts the payload already released (the pieces and the
+ * finish's `payload`). That count depends on where the chunks fall. A late
+ * header line is found while feeding; a truncated or corrupt gzip member
+ * only at `finish()`, after its whole payload went out. A caller that
+ * needs all-or-nothing writes a temporary file and keeps it only when
+ * `finish()` says `stripped`.
+ */
+export class StripStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.rejected = false;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  /**
+   * Feed `chunk`, yielding each payload piece it releases. Run the
+   * generator to its end (a `for...of` loop): the chunk is consumed only as
+   * it runs, and its copy in the module is freed when it finishes or the
+   * loop exits early.
+   */
+  *pieces(chunk) {
+    const ops = this.#ops;
+    const b = asBytes(chunk);
+    const n = b.length;
+    const p = ops.copyIn(b);
+    try {
+      // At least one call, so a finished stream reports FH_E_STATE even for
+      // an empty chunk.
+      let off = 0;
+      do {
+        const out = ops.result(() => ops.x.fh_strip_stream_feed(this.handle, p + off, n - off));
+        const progress = JSON.parse(out.json);
+        if (progress.progress === "rejected") this.rejected = true;
+        if (out.data.length > 0) yield out.data;
+        if (this.rejected) return;
+        off += progress.consumed;
+      } while (off < n);
+    } finally {
+      ops.release(p, n);
+    }
+  }
+
+  /** Feed `chunk`: every payload byte it releases, concatenated. */
+  feed(chunk) {
+    const parts = [...this.pieces(chunk)];
+    if (parts.length === 1) return parts[0];
+    const all = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      all.set(part, at);
+      at += part.length;
+    }
+    return all;
+  }
+
+  /** The strip result, with the payload bytes released at the end as `payload` (possibly empty). */
+  finish() {
+    const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_finish(this.handle));
+    const value = parse(out);
+    value.payload = out.data;
+    return value;
   }
 
   free() {

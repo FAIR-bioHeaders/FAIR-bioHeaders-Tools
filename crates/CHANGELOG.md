@@ -48,6 +48,46 @@ are released together from `core-vX.Y.Z` tags; see
     equal. Like the gzip target, it takes a two-byte chunk size of up to
     about 128 KiB.
 
+- **Wasm interface 0.2: a chunked strip (Tools#249; specs/017-wasm-core slice 1b).**
+  `fh_strip_stream_new/feed/finish` strip an input of any size in bounded
+  memory, whatever its compression ratio: each feed stops once it has
+  released about 1 MiB of payload (under 2.1 MiB in all) and reports how
+  much input it `consumed`, the host feeds the rest again, and the finish
+  returns the strip document and the rest of the payload. When the status
+  is `stripped`, the concatenated payload and the document equal
+  `fh_strip_bytes`'s. Any rejection can follow released payload (a late
+  header line while feeding; a truncated or corrupt gzip member only at
+  `finish`), and the document's `written_bytes` is exactly the payload
+  already returned. `fh_stream_free` frees either kind of stream.
+  - The JavaScript host adds `engine.stripStream`, `engine.stripChunks`
+    (which awaits `onPayload`, for backpressure, and throws
+    `FhStripRejected` on a rejection), `StripStream` (`pieces`, `feed`,
+    `finish`) and `core.memoryBytes`. `Engine.strip().payload` is now an
+    empty `Uint8Array` on a rejection, not `null`, as for the stream.
+  - The JVM host adds `FhEngine.stripStream`,
+    `FhEngine.strip(InputStream, OutputStream, ...)` (which throws
+    `FhStripRejectedException` on a rejection), `FhStripStream` and
+    `FhCore.memoryBytes`; a chunk size that is not positive is an
+    `IllegalArgumentException` (also for `verify(InputStream, ...)`).
+  - Both hosts now refuse a module of another minor while the major is 0
+    (the 0.1 hosts checked only the major).
+  - The parity cases grow to 14,391: every strip input at chunk sizes
+    1 byte to 64 KiB, truncated and bad-CRC gzip, and a high-ratio gzip,
+    under Node and Chicory. Under Node a 3.2 GB FASTA and a 3 GB gzip of N
+    lines fed as one 11 MB chunk, and under Chicory a 2.5 GB FASTA and a
+    2.6 GB such gzip, strip with at most 32 MiB of linear memory.
+- **Engine: `Engine::stripper`, a push-mode strip.** Additive; no behaviour
+  change. `Stripper::feed(chunk, out) -> consumed` and `finish(out)` drive
+  the same pump as `strip_reader`, for callers that own the loop (the Wasm
+  strip stream). A feed stops once it has released its output budget
+  (`with_output_budget`, 1 MiB by default; one input step more at most,
+  `Stripper::MAX_STEP_OUTPUT`). A test streams every strip parity input
+  with its explicit container and `auto` at every chunk size from 1 byte to
+  the whole input (799,642 strips, plus 6,988 with tiny budgets) and
+  requires `strip_reader`'s result for the same input steps and, when
+  stripped, `strip_bytes`'s; another bounds every feed of a 64 MiB gzip of
+  N lines. The C ABI and PyO3 are unchanged (they already stream
+  through `strip_reader`).
 - **Gzip: bytes inflated before invalid deflate data are no longer dropped
   (Tools#214, found by David's supplemental fuzz run 47522655561).** When one
   decompression call met invalid deflate data, the bytes it had already
