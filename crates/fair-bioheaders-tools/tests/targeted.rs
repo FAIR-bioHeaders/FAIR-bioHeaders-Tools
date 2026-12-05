@@ -1141,3 +1141,69 @@ fn parent_framing_failure_with_gzip_fault_is_inexact() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Review of #289 (5a, 5b): container sniffing (`Auto`) and the GFF3 line-1
+/// check (G1) give the whole input's result for every split, on verify
+/// streams and strip readers. Sniffing reads past blank lines to the first
+/// other byte (up to 64 KiB), so JSON after 16 or more blank bytes is JSON
+/// however it arrives; a blank-led bad version line is G1 in pieces too.
+#[test]
+fn sniffing_and_gff3_line_one_are_split_independent() {
+    let inputs: Vec<(Container, Vec<u8>)> = vec![
+        (
+            Container::Auto,
+            b"                    {\"a\": 1}\n".to_vec(),
+        ),
+        (
+            Container::Auto,
+            b"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n{\"schema\":\t\"x\"}\n".to_vec(),
+        ),
+        (Container::Auto, b"                 \ta: 1\n".to_vec()),
+        (
+            Container::Auto,
+            b"\xef\xbb\xbf  \n\n\n\n\n\n\n\n\n\n\n\n\n\n[1]".to_vec(),
+        ),
+        (Container::Auto, b"   \n".to_vec()),
+        (
+            Container::Gff3,
+            b"\t\t\t\t##gff-version 3x\n##sequence-region\n".to_vec(),
+        ),
+        (
+            Container::Gff3,
+            b"  ##gff-version 3\n#~a: 1\nchr1\t.\n".to_vec(),
+        ),
+        (Container::Gff3, b"\t##gff-versio".to_vec()),
+    ];
+    let strip_key =
+        |r: Result<fair_bioheaders_tools::StripSummary, fair_bioheaders_tools::StripError>| match r
+        {
+            Ok(summary) => format!("ok {summary:?}"),
+            Err(fair_bioheaders_tools::StripError::Framing { diagnostic, .. }) => {
+                format!("framing {}", diagnostic.code)
+            }
+            Err(other) => format!("{other:?}"),
+        };
+    let e = engine();
+    for (container, data) in inputs {
+        let label = String::from_utf8_lossy(&data).into_owned();
+        let whole = e.verify_bytes(Operation::Verify, container, &data).unwrap();
+        let whole_strip = strip_key(e.strip_bytes(container, &data).map(|x| x.1));
+        for size in 1..=data.len() {
+            let mut stream = e.stream(Operation::Verify, container);
+            for chunk in data.chunks(size) {
+                stream.feed(chunk).unwrap();
+            }
+            assert_eq!(
+                stream.finish().unwrap(),
+                whole,
+                "{label:?} verify chunk {size}"
+            );
+            let strip = e.strip_reader(container, Pieces { data: &data, size }, Vec::new());
+            assert_eq!(
+                strip_key(strip),
+                whole_strip,
+                "{label:?} strip chunk {size}"
+            );
+        }
+    }
+}
