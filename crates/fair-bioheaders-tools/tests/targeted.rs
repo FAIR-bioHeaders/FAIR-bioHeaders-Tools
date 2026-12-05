@@ -951,6 +951,14 @@ impl std::io::Read for Pieces<'_> {
 /// keeps the reference's 1 MiB read windows (`read_chunks`): a window that
 /// never completes is never framed, so in these small inputs the gzip error
 /// wins there, as in the reference, for every split too.
+///
+/// A pinned, deliberate divergence (review of #289): for `late-then-bad`
+/// the reference (Tools-Python a61e185, `fhr-fasta-validate` and
+/// `fhr-fasta-strip`) says `Invalid gzip input ...: Error -3 while
+/// decompressing data: invalid block type` (R1), because a zlib error loses
+/// its whole 1 MiB read window. The engine reports the earlier late line
+/// (R10) on verify, SeqCol and strip; a change back to R1 must fail here.
+/// The parent and header-report views mark that text inexact (research R4).
 #[test]
 fn late_header_and_bad_deflate_report_in_input_order_for_every_split() {
     use fair_bioheaders_tools::{SeqColError, StripError, VitalStatsError};
@@ -977,6 +985,14 @@ fn late_header_and_bad_deflate_report_in_input_order_for_every_split() {
             "bad-then-late",
             stored_then_invalid(&fasta(FHR21, ">s\nACGT\n")),
             "R1.gzip-bad-data",
+            "R1.gzip-bad-data",
+        ),
+        // Fewer than 16 decoded bytes before the fault (review of #289):
+        // a named container frames them at once on every entry point.
+        (
+            "short-late-then-bad",
+            stored_then_invalid(b">a\nA\n;~x: 1\n"),
+            "R10.late-header",
             "R1.gzip-bad-data",
         ),
         // The fuzz input itself, minimised (`cargo fuzz tmin`): no FHR
@@ -1028,7 +1044,7 @@ fn late_header_and_bad_deflate_report_in_input_order_for_every_split() {
                 "{name} verify {entry}"
             );
         }
-        if name != "fuzz-minimised" {
+        if !matches!(name, "fuzz-minimised" | "short-late-then-bad") {
             for (entry, report) in verify(Operation::Validate) {
                 assert_eq!(
                     report.outcome,
@@ -1055,6 +1071,71 @@ fn late_header_and_bad_deflate_report_in_input_order_for_every_split() {
                     assert_eq!(diagnostic.code, code, "{name} {size}");
                 }
                 other => panic!("{name} strip {size}: {other:?}"),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review of #289 (finding 2; spec 011 research R4): a parent whose framing
+/// fails (a late FHR line) in gzip input that also has a gzip fault may be
+/// raised by the reference as that gzip fault, so its reference text is
+/// inexact; without a gzip fault it stays exact. Buffer and path alike.
+#[test]
+fn parent_framing_failure_with_gzip_fault_is_inexact() {
+    use fair_bioheaders_tools::header_report::ReferenceParent;
+    use fair_bioheaders_tools::{InputSource, ParentLinkOptions, ParentSource};
+    use std::io::Write;
+    let late = fasta(FHR21, ">s\nACGT\n;~genome: late\n");
+    let gz = |data: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    };
+    let mut late_then_bad = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 0];
+    let length = u16::try_from(late.len()).unwrap();
+    late_then_bad.extend(length.to_le_bytes());
+    late_then_bad.extend((!length).to_le_bytes());
+    late_then_bad.extend_from_slice(&late);
+    late_then_bad.push(0b111);
+    let mut late_bad_crc = gz(&late);
+    let n = late_bad_crc.len();
+    late_bad_crc[n - 8] ^= 0xff;
+    let target = fasta(FHR21, ">s\nACGT\n");
+    let e = engine();
+    let dir = std::env::temp_dir().join(format!("fh-parentexact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, data, exact) in [
+        ("late-then-bad-deflate", late_then_bad, false),
+        ("late-bad-crc", late_bad_crc, false),
+        ("late-clean-gzip", gz(&late), true),
+        ("late-plain", late.clone(), true),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, &data).unwrap();
+        for source in [InputSource::Bytes(&data), InputSource::Path(&path)] {
+            let parents = [ParentSource {
+                label: name,
+                container: Container::Fasta,
+                source,
+            }];
+            let report = e
+                .verify_parent_links_sources(
+                    InputSource::Bytes(&target),
+                    &parents,
+                    &ParentLinkOptions::default(),
+                )
+                .unwrap();
+            match &report.parents[0].reference {
+                ReferenceParent::Raised {
+                    message,
+                    message_exact,
+                    ..
+                } => {
+                    assert!(message.contains("after sequence data"), "{name}: {message}");
+                    assert_eq!(*message_exact, exact, "{name} {source:?}");
+                }
+                other => panic!("{name}: {other:?}"),
             }
         }
     }

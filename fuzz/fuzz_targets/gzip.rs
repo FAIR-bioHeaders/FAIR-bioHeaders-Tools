@@ -41,8 +41,18 @@ fn decode(data: &[u8], size: usize) -> (u32, usize, String) {
     (crc.finalize(), total, outcome)
 }
 
-fuzz_target!(|data: &[u8]| {
-    let size = data.first().map_or(1, |b| usize::from(b % 64) + 1);
+fuzz_target!(|input: &[u8]| {
+    // Two selector bytes, then the gzip input: chunk sizes 1-256 when the
+    // high byte is 0, else up to about 128 KiB (past the 64 KiB output
+    // buffer and the engine's feed size).
+    let [lo, hi, data @ ..] = input else {
+        return;
+    };
+    let size = if *hi == 0 {
+        usize::from(*lo) + 1
+    } else {
+        (usize::from(*hi) << 9) | usize::from(*lo)
+    };
     let whole = decode(data, data.len().max(1));
     let chunked = decode(data, size);
     assert_eq!(whole, chunked, "chunk size {size}");

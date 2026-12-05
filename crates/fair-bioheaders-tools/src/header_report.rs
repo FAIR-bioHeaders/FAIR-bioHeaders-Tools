@@ -241,6 +241,47 @@ fn gzip_fault(input: &[u8]) -> bool {
     decoder.push(input, &mut sink).is_err() || decoder.finish().is_err()
 }
 
+/// Whether the gzip/BGZF input in `source` has a decoding fault anywhere,
+/// read to its end (or to the fault). Input that is not gzip has none.
+pub(crate) fn source_gzip_fault(
+    source: crate::engine::OpenSource<'_>,
+) -> Result<bool, EngineError> {
+    let mut head: Vec<u8> = Vec::new();
+    let mut decoder: Option<crate::gzip::Decoder> = None;
+    let mut fault = false;
+    let mut sink = |_: &[u8]| -> Result<(), ()> { Ok(()) };
+    crate::engine::for_each_chunk(source, |chunk| {
+        let chunk = if decoder.is_none() {
+            head.extend_from_slice(chunk);
+            if head.len() < 2 {
+                return Ok(true);
+            }
+            if !head.starts_with(&crate::gzip::MAGIC) {
+                return Ok(false);
+            }
+            decoder = Some(crate::gzip::Decoder::new());
+            std::mem::take(&mut head)
+        } else {
+            chunk.to_vec()
+        };
+        let pushed = decoder.as_mut().map(|d| d.push(&chunk, &mut sink));
+        fault = matches!(pushed, Some(Err(_)));
+        Ok(!fault)
+    })?;
+    if let (Some(d), false) = (decoder.as_mut(), fault) {
+        fault = d.finish().is_err();
+    }
+    Ok(fault)
+}
+
+/// Whether a parent's framing failure `d` needs [`source_gzip_fault`] to
+/// know if its text is exact: a failure that is neither a gzip one nor a
+/// limit, in input that may be gzip (research R4: the reference can report
+/// a later gzip fault first).
+pub(crate) fn framing_failure_needs_gzip_check(d: &Diagnostic) -> bool {
+    !is_limit(d) && !d.message.starts_with("Invalid gzip input")
+}
+
 /// `" ".join(str(error).split())`.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -717,6 +758,7 @@ pub(crate) fn reference_parent(
     label: &str,
     kind: Option<crate::framing::Kind>,
     scan: Result<&crate::checksum::Scan, &Diagnostic>,
+    gzip_fault: bool,
 ) -> ReferenceParent {
     let unread = |reason: String| ReferenceParent::Unread {
         reason,
@@ -727,6 +769,9 @@ pub(crate) fn reference_parent(
         Err(d) if is_limit(d) => return ReferenceParent::Limit(Box::new(d.clone())),
         Err(d) => {
             let (message, exact) = framing_message(&d.message, label);
+            // As for the target (`gff3_header_report`): with a gzip fault in
+            // the input too, the reference can raise that fault instead.
+            let exact = exact && !(gzip_fault && framing_failure_needs_gzip_check(d));
             return ReferenceParent::Raised {
                 python_type: "ValueError".into(),
                 message,
@@ -789,8 +834,14 @@ fn read_parent(engine: &Engine, genome: &GenomeSource<'_>) -> Result<Parent, Hea
         // comes before a later one that cannot be opened.
         Some(container) => {
             match engine.scan_sequence_source(container, open_source(genome.source)?.0)? {
-                Ok(scan) => reference_parent(engine, genome.label, container.kind(), Ok(&scan)),
-                Err(d) => reference_parent(engine, genome.label, container.kind(), Err(&d)),
+                Ok(scan) => {
+                    reference_parent(engine, genome.label, container.kind(), Ok(&scan), false)
+                }
+                Err(d) => {
+                    let fault = framing_failure_needs_gzip_check(&d)
+                        && source_gzip_fault(open_source(genome.source)?.0)?;
+                    reference_parent(engine, genome.label, container.kind(), Err(&d), fault)
+                }
             }
         }
     };

@@ -360,6 +360,24 @@ mod tests {
         member
     }
 
+    /// What the fix below relies on (review of #289): when a flate2 (zlib-rs)
+    /// call fails on invalid deflate data, `total_out` already counts the
+    /// bytes it wrote before the failure, and `total_in` the bytes it read.
+    /// A flate2 or zlib-rs update that changes this must fail here.
+    #[test]
+    fn flate2_counts_output_written_before_an_error() {
+        let data = b">a\nAC\n;~x: 1\n";
+        let member = stored_then_invalid(data);
+        let raw = &member[10..];
+        let mut inflate = Decompress::new(false);
+        let mut output = vec![0u8; 1024];
+        let status = inflate.decompress(raw, &mut output, FlushDecompress::None);
+        assert!(status.is_err());
+        assert_eq!(inflate.total_out(), data.len() as u64);
+        assert_eq!(&output[..data.len()], data);
+        assert!(inflate.total_in() > data.len() as u64);
+    }
+
     /// Tools#214 (fuzz, seqcol): the bytes inflated before invalid deflate
     /// data reach the sink, then the error, however the input is split. The
     /// call that met the error used to drop its output, so a sink error in
