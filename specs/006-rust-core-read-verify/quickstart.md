@@ -12,8 +12,8 @@ export FH_SPEC_V060=$PWD/spec-v0.6.0 FH_SPEC_34BBE21A=$PWD/spec-34bbe21a FH_REQU
 
 # Rust core: unit, L1 conformance (writes receipts to target/receipts/), C-ABI harness
 cargo test --workspace --locked
-cat target/receipts/C-FROZEN.json      # expect run 228, passed 228, NOT_RUN 63
-cat target/receipts/C-SOURCE.json      # expect run 254, passed 254, NOT_RUN 65
+cat target/receipts/C-FROZEN.json      # expect 228 run: 198 passed, 30 supersededByCrosswalk, 0 failed, 63 NOT_RUN
+cat target/receipts/C-SOURCE.json      # expect 254 run, 254 passed, 0 failed, 65 NOT_RUN
 cargo deny check                        # advisories, licences, bans, sources
 
 # Python binding: build the wheel, install outside the checkout, run native acceptance
@@ -23,10 +23,25 @@ maturin build --release -m crates/fair-bioheaders-tools-python/Cargo.toml -o /tm
 uv pip install /tmp/wheels/fair_bioheaders_tools-*.whl
 (cd /tmp && pytest -rs $OLDPWD/crates/fair-bioheaders-tools-python/tests)
 
-# Toolkit in both modes (G1 item 3)
-uv pip install . pytest
-(cd /tmp && pytest -q $OLDPWD/tests)                               # default: pure Python
-(cd /tmp && BIOHEADERS_ENGINE=rust pytest -q $OLDPWD/tests)        # opt-in engine
+# Toolkit in both modes (G1 item 3): the toolkit is FAIR-bioHeaders-Tools-Python
+# since 0.14.0 (Tools#206), not the pre-relocation copy in this checkout, and the
+# installed-wheel gate requires the tests to import the installed package.
+TOOLKIT_COMMIT=$(awk '/TOOLKIT_COMMIT:/ {print $2}' .github/workflows/engine-python.yml)
+git clone https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python /tmp/toolkit
+git -C /tmp/toolkit checkout "$TOOLKIT_COMMIT"
+# Test dependencies: the [jsonld] extra supplies pyld; dcmi_test.py imports
+# rdflib unconditionally and jats_xsd_test.py imports xmlschema. pytest >=9.0.3
+# is the toolkit's own dev pin (CVE-2025-71176).
+uv pip install '/tmp/toolkit[jsonld]' 'pytest>=9.0.3' 'rdflib>=7.1,<8' 'xmlschema>=4.0'
+# The toolkit's specification-comparison tests read FHR_SPECIFICATION; use the
+# release the pinned toolkit bundles, from the Specification checkout above.
+TOOLKIT_RELEASE=$(python -c "import json; print(json.load(open('/tmp/toolkit/bioheaders/schemas/bundled.json'))['current']['release'])")
+git -C spec fetch --tags --quiet
+git -C spec worktree add "../spec-$TOOLKIT_RELEASE" "$TOOLKIT_RELEASE"
+export FHR_SPECIFICATION=$PWD/spec-$TOOLKIT_RELEASE
+(cd /tmp && python -c 'import bioheaders; print(bioheaders.__file__)')  # installed, not /tmp/toolkit
+(cd /tmp && FHR_REQUIRE_ENGINE=1 FHR_REQUIRE_SPECIFICATION=1 pytest -q /tmp/toolkit/tests)  # default: pure Python
+(cd /tmp && BIOHEADERS_ENGINE=rust FHR_REQUIRE_ENGINE=1 FHR_REQUIRE_SPECIFICATION=1 pytest -q /tmp/toolkit/tests)  # opt-in engine
 ```
 
 Using the library from Python:

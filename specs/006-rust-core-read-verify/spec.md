@@ -180,12 +180,13 @@ value with the pure-Python reader on the same inputs.
 
 ---
 
-### User Story 2 - Frozen-suite receipt: 228 pass plus 63 NOT_RUN (Priority: P1)
+### User Story 2 - Frozen-suite receipt: 198 pass, 30 R4-superseded, plus 63 NOT_RUN (Priority: P1)
 
 A maintainer deciding G1 runs the engine's conformance suite and gets a
-machine-readable receipt showing that, on the frozen v0.6.0 suite, every one of
-the 228 FASTA/GFA/FHP-FASTA/FHGFF3 vectors ran and matched the specification's
-expectation, and that the 63 JSON-LD and microdata vectors are declared
+machine-readable receipt showing that, on the frozen v0.6.0 suite, all 228
+FASTA/GFA/FHP-FASTA/FHGFF3 vectors were accounted for: 198 matched the
+specification's expectation and 30 were superseded by the pinned R4 retirement
+crosswalk, with no failures. The 63 JSON-LD and microdata vectors are declared
 `NOT_RUN(outside-engine-scope)`, with the corpus identity checked first. The
 same run produces the pinned current-suite (C-SOURCE) receipt.
 
@@ -201,8 +202,9 @@ and mark one vector skipped, and confirm each run fails.
 
 1. **Given** the frozen suite at tag `v0.6.0` (manifest sha256
    `cdbb79b1…a51e1`, 291 vectors), **When** the suite runs, **Then** the
-   receipt reports 228 run, 228 passed, 0 failed and 63 NOT_RUN (37 jsonld, 26
-   microdata), per format: fasta 98, gfa 56, fhgff3 38, fhp-fasta 36.
+   receipt reports 228 run: 198 passed and 30 superseded by the pinned R4
+   retirement crosswalk, 0 failed, and 63 NOT_RUN (37 jsonld, 26 microdata),
+   per format: fasta 98, gfa 56, fhgff3 38, fhp-fasta 36.
 2. **Given** the current suite at specification commit `34bbe21a` (manifest
    sha256 `7c10fb83…2df3f6`, 319 vectors), **When** the suite runs, **Then**
    the receipt reports 254 run, 254 passed, 0 failed and 65 NOT_RUN (38
