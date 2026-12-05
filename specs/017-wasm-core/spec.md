@@ -87,7 +87,12 @@ under Node and Chicory, divergence markers included.
 - Unknown, freed or wrong-kind handles; a finished stream (`FH_E_STATE`).
 - Invalid engine options (unknown profile, limit or lane; bad JSON).
 - A trap: the instance is unusable afterwards and says so.
-- Inputs near Wasm's 4 GiB memory: use the stream.
+- Large inputs. One call holds its input whole: up to about 2.1 GB to verify
+  or strip under Node (4 GiB of linear memory, one input below 2^31 bytes),
+  about 2.0 GB to verify and 1.05 GB to strip under Chicory (linear memory
+  just under 2 GiB). An input the module cannot allocate is `FH_E_RANGE` and
+  the instance stays usable; running out of memory inside a call traps.
+  Larger inputs verify through the stream; a chunked strip is a follow-up.
 
 ## Requirements
 
@@ -105,6 +110,6 @@ under Node and Chicory, divergence markers included.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (over 9,000) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (9,761, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.

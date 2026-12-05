@@ -4,16 +4,12 @@
 
 package io.github.fairbioheaders.core;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
 /** A call failure (never a verdict): an {@code FH_E_*} code and the engine's message. */
 public final class FhException extends RuntimeException {
     private static final String[] NAMES = {
         "ok", "null-arg", "invalid-handle", "invalid-argument", "range",
         "state", "io", "cancelled", "incompatible", "internal",
     };
-    private static final Pattern MESSAGE = Pattern.compile("\"message\":\"((?:[^\"\\\\]|\\\\.)*)\"");
 
     private final int code;
 
@@ -22,11 +18,35 @@ public final class FhException extends RuntimeException {
         this.code = code;
     }
 
+    FhException(int code, String message, Throwable cause) {
+        super(message, cause);
+        this.code = code;
+    }
+
     static FhException of(FhCore.Result r) {
         // The failure JSON is {"error", "code", "message"}; only the message is needed here.
-        Matcher m = MESSAGE.matcher(r.json());
-        String message = m.find() ? unescape(m.group(1)) : r.json();
-        return new FhException(r.rc(), message);
+        String message = messageOf(r.json());
+        return new FhException(r.rc(), message == null ? r.json() : message);
+    }
+
+    // The "message" string of a failure document, scanned by hand (no regex: a backtracking
+    // pattern recurses per character and overflows the stack on long messages).
+    static String messageOf(String json) {
+        String key = "\"message\":\"";
+        int start = json.indexOf(key);
+        if (start < 0) {
+            return null;
+        }
+        int i = start + key.length();
+        for (int j = i; j < json.length(); j++) {
+            char c = json.charAt(j);
+            if (c == '\\') {
+                j++;
+            } else if (c == '"') {
+                return unescape(json.substring(i, j));
+            }
+        }
+        return null;
     }
 
     private static String unescape(String s) {

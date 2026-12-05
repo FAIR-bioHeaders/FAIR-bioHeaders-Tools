@@ -6,7 +6,10 @@
 // every line of the native case file (tests/parity_cases.rs) through the
 // module and require the identical rc, JSON bytes and binary output.
 //
-//   FH_WASM_MODULE=.../fhcore_wasm.wasm FH_WASM_CASES=.../cases.jsonl node --test test/
+//   FH_WASM_MODULE=.../fhcore_wasm.wasm FH_WASM_CASES=.../cases.jsonl node --test test/*.test.js
+//
+// FH_WASM_NATIVE_RECEIPT (the native receipt): the per-call counts must
+// match it. FH_WASM_REQUIRE=1 (CI): a missing input fails instead of skipping.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,6 +20,14 @@ import { FhCore } from "../index.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const CASES = process.env.FH_WASM_CASES;
+const NATIVE = process.env.FH_WASM_NATIVE_RECEIPT;
+const REQUIRE = process.env.FH_WASM_REQUIRE === "1";
+
+test("required parity inputs are present (FH_WASM_REQUIRE)", { skip: !REQUIRE }, () => {
+  for (const [name, value] of Object.entries({ FH_WASM_MODULE: MODULE, FH_WASM_CASES: CASES, FH_WASM_NATIVE_RECEIPT: NATIVE })) {
+    assert.ok(value, `${name} is not set`);
+  }
+});
 
 function input(spec) {
   if (spec.path !== undefined) return new Uint8Array(readFileSync(spec.path));
@@ -114,4 +125,9 @@ test("Wasm == native over every parity case", { skip: !MODULE || !CASES }, () =>
   console.log(JSON.stringify(receipt, null, 2));
   assert.equal(failures.length, 0, `${failures.length} cases differ`);
   assert.ok(lines.length > 9000, `only ${lines.length} cases`);
+  if (NATIVE) {
+    const native = JSON.parse(readFileSync(NATIVE, "utf8"));
+    assert.equal(lines.length, native.cases, "case count differs from the native receipt");
+    assert.deepEqual(byCall, native.byCall, "per-call counts differ from the native receipt");
+  }
 });

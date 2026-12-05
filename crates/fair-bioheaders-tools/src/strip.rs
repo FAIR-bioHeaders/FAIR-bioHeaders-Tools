@@ -205,18 +205,28 @@ impl<'a, W: Write> StripPump<'a, W> {
         }
         match &mut self.transport {
             Transport::Sniff(buffer) => {
-                if let Some(c) = chunk {
-                    buffer.extend_from_slice(c);
-                }
-                if chunk.is_some() && buffer.len() < 2 {
-                    return Ok(());
-                }
-                let buffered = std::mem::take(buffer);
-                if buffered.starts_with(&gzip::MAGIC[..]) {
+                // Sniff the chunk in place when nothing is buffered yet, so a
+                // whole input (`strip_bytes`) is not copied first; only a
+                // first chunk shorter than the magic is buffered.
+                let buffered;
+                let data: &[u8] = match chunk {
+                    Some(c) if buffer.is_empty() && c.len() >= 2 => c,
+                    _ => {
+                        if let Some(c) = chunk {
+                            buffer.extend_from_slice(c);
+                        }
+                        if chunk.is_some() && buffer.len() < 2 {
+                            return Ok(());
+                        }
+                        buffered = std::mem::take(buffer);
+                        &buffered
+                    }
+                };
+                if data.starts_with(&gzip::MAGIC[..]) {
                     let mut decoder = gzip::Decoder::new();
                     let outcome = {
                         let this = &mut *self;
-                        decoder.push(&buffered, &mut |piece: &[u8]| this.deliver(piece))
+                        decoder.push(data, &mut |piece: &[u8]| this.deliver(piece))
                     };
                     self.transport = Transport::Gzip(Box::new(decoder));
                     if let Err(e) = outcome {
@@ -224,7 +234,7 @@ impl<'a, W: Write> StripPump<'a, W> {
                     }
                 } else {
                     self.transport = Transport::Plain;
-                    self.deliver(&buffered)?;
+                    self.deliver(data)?;
                 }
             }
             Transport::Plain => {
@@ -425,7 +435,10 @@ impl Engine {
         input: &[u8],
     ) -> Result<(Vec<u8>, StripSummary), StripError> {
         crate::engine::guard(|| {
-            let mut pump = StripPump::new(self, container, Vec::new())?;
+            // Sized for the payload up front: a plain input's payload is at
+            // most the input, so the output is never reallocated (peak memory
+            // is input + payload, not input + up to 3x while doubling).
+            let mut pump = StripPump::new(self, container, Vec::with_capacity(input.len()))?;
             pump.push_input(Some(input))?;
             pump.push_input(None)?;
             let summary = pump.summary();

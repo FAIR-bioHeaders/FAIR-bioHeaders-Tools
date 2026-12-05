@@ -1,7 +1,12 @@
 # Contract: Wasm interface 0.1
 
 The module `fhcore_wasm.wasm` (`wasm32-wasip1`). All integers are i32 unless
-marked; pointers and lengths are byte offsets into the exported `memory`.
+marked. Pointers, lengths and handles are **unsigned** 32-bit values (byte
+offsets into the exported `memory`, sizes, table keys): a host whose i32 is
+signed (JavaScript, Java) must read them as unsigned (`x >>> 0`,
+`Integer.toUnsignedLong`), both from export results and in the WASI imports'
+arguments, or anything above 2 GiB of linear memory is misread. (Chicory's
+memory stays below 2 GiB, so its host never sees the high bit set.)
 
 ## Imports
 
@@ -24,7 +29,10 @@ After instantiation the host calls `_initialize()` once.
 ## Conventions
 
 - `fh_alloc(n) -> ptr` and `fh_free(ptr, n)` manage input buffers. `(0, 0)` is
-  an empty input. Calls never keep an input pointer.
+  an empty input. Calls never keep an input pointer. `fh_alloc` returns 0 for
+  `n = 0` and when it cannot allocate (`n` above 2^31 - 1, or linear memory
+  cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
+  Running out of memory inside a call traps (below).
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -33,12 +41,20 @@ After instantiation the host calls `_initialize()` once.
 - `FH_E_*`: 1 null-arg, 2 invalid-handle, 3 invalid-argument, 4 range,
   5 state, 6 io, 7 cancelled, 8 incompatible, 9 internal.
 - Handles are never reused. A dead or wrong-kind handle is
-  `FH_E_INVALID_HANDLE`; the `*_free` functions ignore it.
-- A trap is an engine panic: report `FH_E_INTERNAL` with the captured standard
-  error and discard the instance.
+  `FH_E_INVALID_HANDLE`; the `*_free` functions ignore it. An instance has
+  2^32 - 2 handles; once they are spent the module traps rather than reuse
+  one.
+- A trap (an engine panic, running out of memory or stack inside a call), or
+  any host exception that escapes while the module is running, means the
+  instance may be mid-call: report `FH_E_INTERNAL` with the captured standard
+  error (or the exception) and discard the instance. Host argument checks made
+  before the module is entered are ordinary call failures.
 - Codes: `FH_OP_VALIDATE` 0, `FH_OP_VERIFY` 1; `FH_C_AUTO` 0, `FASTA` 1,
   `FHP_FASTA` 2, `GFA` 3, `GFF3` 4, `METADATA_YAML` 5, `METADATA_JSON` 6,
-  `FH_C_UNSUPPORTED` -1, and (header report only) -2 "no genome".
+  `FH_C_UNSUPPORTED` -1, (header report `genome_c` only) -2 "no genome", and
+  (`fh_container_for_name` only) -3 "not UTF-8". The two sentinels are
+  distinct, so a host can never pass one where the other is meant: -3 as a
+  `genome_c` is `FH_E_INVALID_ARGUMENT`.
 
 ## Exports
 
@@ -55,7 +71,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_free(s)` | - | - |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
-| `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -2 not UTF-8 | - |
+| `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
@@ -86,4 +102,30 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   `written_bytes`, `diagnostic`.
 
 Every field of the engine structs is projected (`src/api.rs` destructures
-them without `..`).
+them without `..`), and `tests/shapes.rs` pins each object's keys to the PyO3
+dicts and the C accessor fields. Where the shapes differ, it is by design:
+
+| Field | Wasm | PyO3 | C ABI |
+| --- | --- | --- | --- |
+| `layers[]` | objects `{layer, status, not_run_reason}` | tuples `(layer, status, not_run_reason)` | `fh_result_layer_status` |
+| `provenance.limits_applied` | `{name: {value, raised}}` | `{name: (value, raised)}` | `FH_PROV_LIMITS_APPLIED`: JSON array of `{kind, value, raised}` |
+| strip payload | the result's binary data | `payload` key | the caller's writer |
+
+JSON objects are named-key objects throughout (no tuples), so every host's
+JSON reader sees the same shape.
+
+## Versioning
+
+`wasm_interface` is `major.minor`, separate from the C ABI version.
+
+- While the major is 0, the **minor is the compatibility unit**: a host built
+  for 0.x works with any 0.x module of the same minor and must refuse another
+  minor. Within a minor, a module may add exports and add keys to result
+  documents (hosts ignore keys they do not know); it never removes or renames
+  an export, changes a signature, a sentinel or a code, or removes or retypes
+  a key.
+- From 1.0 the usual rule applies: a host for 1.x works with any module 1.y
+  with y >= x, and only the major breaks compatibility.
+- The hosts in this repository check the major at instantiation; they ship
+  with the module they were tested against, so the minor check is the
+  packaging's (one module per package version).

@@ -9,6 +9,11 @@
 // supplies its 15 preview1 imports. There are no files, no preopened
 // directories and no environment; only randomness (hash seeds), the clock
 // and standard output/error (captured, for panic messages) do anything.
+//
+// Pointers and lengths crossing the boundary are unsigned 32-bit values,
+// but JavaScript sees a Wasm i32 as signed: every one read from the module
+// (an export's result or an import's argument) goes through `u32()`, or an
+// address past 2 GiB would turn negative.
 
 /** `FH_OP_*`. */
 export const OP = Object.freeze({ VALIDATE: 0, VERIFY: 1 });
@@ -37,6 +42,17 @@ const CONTAINER_NAMES = {
 
 // `genome_c` for a header report without a genome.
 const NO_GENOME = -2;
+// `fh_container_for_name` for a name that is not UTF-8.
+const INVALID_NAME = -3;
+
+// The largest input one call takes: `fh_alloc` refuses more than
+// `isize::MAX` on wasm32 (2^31 - 1 bytes).
+export const MAX_INPUT_BYTES = 0x7fffffff;
+
+const u32 = (x) => x >>> 0;
+// Exports whose i32 result is signed (codes); every other number an export
+// returns is a pointer, a length, a handle or a version (unsigned).
+const SIGNED_RESULTS = new Set(["fh_result_rc", "fh_container_for_name"]);
 
 /** `FH_E_*` names by code. */
 export const ERROR_NAMES = Object.freeze([
@@ -94,12 +110,13 @@ function wasiImports(state) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
   return {
     random_get(ptr, len) {
-      randomFill(bytes().subarray(ptr, ptr + len));
+      ptr = u32(ptr);
+      randomFill(bytes().subarray(ptr, ptr + u32(len)));
       return ERRNO_SUCCESS;
     },
     environ_sizes_get(countPtr, sizePtr) {
-      view().setUint32(countPtr, 0, true);
-      view().setUint32(sizePtr, 0, true);
+      view().setUint32(u32(countPtr), 0, true);
+      view().setUint32(u32(sizePtr), 0, true);
       return ERRNO_SUCCESS;
     },
     environ_get() {
@@ -107,20 +124,21 @@ function wasiImports(state) {
     },
     clock_time_get(_id, _precision, timePtr) {
       const ns = BigInt(Math.round(performance.timeOrigin + performance.now())) * 1000000n;
-      view().setBigUint64(timePtr, ns, true);
+      view().setBigUint64(u32(timePtr), ns, true);
       return ERRNO_SUCCESS;
     },
     fd_write(fd, iovs, iovsLen, nwrittenPtr) {
       if (fd !== 1 && fd !== 2) return ERRNO_BADF;
       const dv = view();
+      iovs = u32(iovs);
       let written = 0;
-      for (let i = 0; i < iovsLen; i++) {
+      for (let i = 0; i < u32(iovsLen); i++) {
         const p = dv.getUint32(iovs + i * 8, true);
         const n = dv.getUint32(iovs + i * 8 + 4, true);
         state.stderr += decoder.decode(bytes().subarray(p, p + n));
         written += n;
       }
-      dv.setUint32(nwrittenPtr, written, true);
+      dv.setUint32(u32(nwrittenPtr), written, true);
       return ERRNO_SUCCESS;
     },
     fd_read: () => ERRNO_BADF,
@@ -168,8 +186,13 @@ function opCode(op) {
 
 /**
  * One instance of the module. Calls are synchronous. A trap (an engine
- * panic) raises `FhError` with code 9 (`internal`) and the panic message,
- * and the instance is unusable afterwards (`poisoned`): load a new one.
+ * panic, running out of memory inside a call) or any other exception that
+ * escapes the module while a call runs (a JavaScript stack overflow, which
+ * Node reports as a `RangeError`) raises `FhError` with code 9 (`internal`)
+ * and the message, and the instance is unusable afterwards (`poisoned`):
+ * load a new one. The host's own argument checks (a wrong type, an unknown
+ * container, an input over `MAX_INPUT_BYTES`) throw before the module is
+ * entered and do not poison it.
  */
 export class FhCore {
   /** Instantiate from a `WebAssembly.Module`, or the module's bytes. */
@@ -191,7 +214,7 @@ export class FhCore {
     state.memory = this.#x.memory;
     this.poisoned = false;
     this.#call(() => this.#x._initialize());
-    const major = this.#x.fh_wasm_interface_major();
+    const major = this.#call(() => this.#x.fh_wasm_interface_major());
     if (major !== WASM_INTERFACE.major) {
       throw new FhError(8, `Wasm interface ${major}.x; this host speaks ${WASM_INTERFACE.major}.x`);
     }
@@ -200,18 +223,19 @@ export class FhCore {
   #x;
   #state;
 
+  // Run `f`, which enters the module. Whatever escapes it poisons the
+  // instance: the module may have been left mid-call. (`FhError`s thrown
+  // inside `f` are the host's own and pass through.)
   #call(f) {
     if (this.poisoned) throw new FhError(5, "the instance trapped earlier and cannot be used");
     try {
       return f();
     } catch (e) {
-      if (e instanceof WebAssembly.RuntimeError || e instanceof ProcExit) {
-        this.poisoned = true;
-        const message = this.#state.stderr.trim() || String(e.message);
-        this.#state.stderr = "";
-        throw new FhError(9, `internal error: ${message}`);
-      }
-      throw e;
+      if (e instanceof FhError) throw e;
+      this.poisoned = true;
+      const message = this.#state.stderr.trim() || `${e?.name ?? "Error"}: ${e?.message ?? String(e)}`;
+      this.#state.stderr = "";
+      throw new FhError(9, `internal error: ${message}`);
     }
   }
 
@@ -219,29 +243,40 @@ export class FhCore {
   #withBytes(data, f) {
     const b = asBytes(data);
     if (b.length === 0) return f(0, 0);
-    const p = this.#call(() => this.#x.fh_alloc(b.length));
+    if (b.length > MAX_INPUT_BYTES) {
+      throw new FhError(4, `an input of ${b.length} bytes is over the ${MAX_INPUT_BYTES}-byte limit of one call`);
+    }
+    const p = this.#call(() => {
+      const p = u32(this.#x.fh_alloc(b.length));
+      if (p !== 0) new Uint8Array(this.#x.memory.buffer, p, b.length).set(b);
+      return p;
+    });
+    if (p === 0) {
+      throw new FhError(4, `the module cannot allocate ${b.length} bytes for an input (out of linear memory)`);
+    }
     try {
-      new Uint8Array(this.#x.memory.buffer, p, b.length).set(b);
       return f(p, b.length);
     } finally {
-      if (!this.poisoned) this.#x.fh_free(p, b.length);
+      if (!this.poisoned) this.#call(() => this.#x.fh_free(p, b.length));
     }
   }
 
   /** Read and free a result: `{ rc, json, data, handle }`. */
   #take(r) {
     const x = this.#x;
-    try {
-      const rc = x.fh_result_rc(r);
-      const mem = () => new Uint8Array(x.memory.buffer);
-      const jp = x.fh_result_json_ptr(r);
-      const json = utf8.decode(mem().slice(jp, jp + x.fh_result_json_len(r)));
-      const dp = x.fh_result_data_ptr(r);
-      const data = mem().slice(dp, dp + x.fh_result_data_len(r));
-      return { rc, json, data, handle: x.fh_result_handle(r) };
-    } finally {
-      x.fh_result_free(r);
-    }
+    return this.#call(() => {
+      try {
+        const rc = x.fh_result_rc(r);
+        const mem = () => new Uint8Array(x.memory.buffer);
+        const jp = u32(x.fh_result_json_ptr(r));
+        const json = utf8.decode(mem().slice(jp, jp + u32(x.fh_result_json_len(r))));
+        const dp = u32(x.fh_result_data_ptr(r));
+        const data = mem().slice(dp, dp + u32(x.fh_result_data_len(r)));
+        return { rc, json, data, handle: u32(x.fh_result_handle(r)) };
+      } finally {
+        x.fh_result_free(r);
+      }
+    });
   }
 
   /** Run a result-returning call; throw `FhError` on a call failure. */
@@ -260,6 +295,7 @@ export class FhCore {
    * Returns `{ rc, json, data, handle }` and never throws on an rc.
    */
   raw(name, ...args) {
+    this.#export(name);
     const go = (i, flat) => {
       if (i === args.length) return this.#take(this.#call(() => this.#x[name](...flat)));
       const a = args[i];
@@ -269,15 +305,32 @@ export class FhCore {
     return go(0, []);
   }
 
-  /** Call an export that returns nothing (the `*_free` functions). */
+  /**
+   * Call an export that does not return a result handle (`fh_alloc`, the
+   * `*_free` functions, ...) with numeric arguments; returns its value as
+   * the module gave it (a pointer or length as an unsigned number).
+   */
+  rawNumber(name, ...args) {
+    const f = this.#export(name);
+    const v = this.#call(() => f(...args));
+    return SIGNED_RESULTS.has(name) ? v : typeof v === "number" ? u32(v) : v;
+  }
+
+  /** `rawNumber` for the exports that return nothing. */
   rawVoid(name, ...args) {
-    this.#call(() => this.#x[name](...args));
+    this.rawNumber(name, ...args);
+  }
+
+  #export(name) {
+    const f = this.#x[name];
+    if (typeof f !== "function") throw new FhError(3, `the module has no export ${JSON.stringify(name)}`);
+    return f;
   }
 
   /** `FH_C_*` of a genome path, as the reference reads it (-1 unsupported). */
   containerForName(name) {
     const c = this.#withBytes(name, (p, n) => this.#call(() => this.#x.fh_container_for_name(p, n)));
-    if (c === -2) throw new FhError(3, "name is not UTF-8");
+    if (c === INVALID_NAME) throw new FhError(3, "name is not UTF-8");
     return c;
   }
 
@@ -297,10 +350,14 @@ export class FhCore {
   }
 }
 
+// `JSON.parse` of the result, with the exact text as `.json`. The parsed
+// value is a convenience view and is lossy in two ways: numbers past 2^53
+// and decimals are rounded to doubles, and an object's integer-like keys
+// ("1", "10") are moved ahead of its other keys (JavaScript property
+// order). Metadata keeps its source order and exact numbers only in
+// `.json`; parse that with a lossless JSON reader when either matters.
 function parse(out) {
   const value = JSON.parse(out.json);
-  // The exact JSON, for callers that need numbers beyond 2^53 or exact
-  // decimals in metadata (parse it with a lossless JSON reader).
   Object.defineProperty(value, "json", { value: out.json, enumerable: false });
   return value;
 }
@@ -398,7 +455,7 @@ export class Engine {
 
   /** Release the engine (streams made from it stay usable). */
   free() {
-    if (!this.core.poisoned) this.#ops.x.fh_engine_free(this.handle);
+    if (!this.core.poisoned) this.#ops.call(() => this.#ops.x.fh_engine_free(this.handle));
   }
 }
 

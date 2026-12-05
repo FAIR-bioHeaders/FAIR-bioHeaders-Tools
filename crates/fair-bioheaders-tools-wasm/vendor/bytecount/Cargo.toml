@@ -75,5 +75,7 @@ version = "0.8"
 
 # FAIR-bioHeaders: a path dependency's warnings are not capped like a
 # registry crate's; 0.6.9 uses the deprecated `std::usize` module.
+# Added by the FAIR-bioHeaders contributors (2026), not in the published
+# 0.6.9: see vendor/README.md.
 [lints.rust]
 deprecated = "allow"

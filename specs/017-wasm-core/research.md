@@ -116,10 +116,25 @@ tables). "s" is chosen over "z" for speed (R6). `wasm-opt` was not used
 
 | Runtime | Throughput | Startup |
 | --- | --- | --- |
-| Native engine (`examples/throughput`) | 520 MiB/s | - |
-| Node 20, Wasm | 263 MiB/s | compile 14 ms, engine 46 ms |
-| Chicory 1.7.5 compiler (Wasm → JVM bytecode), Java 21 | 61 MiB/s | compile ~2.5-4 s per module, then cached |
+| Native engine, main release profile (opt-level 3, thin LTO, sha2 default) | 515 MiB/s | - |
+| Native engine, the Wasm crate's profile (opt-level "s", fat LTO, sha2 `force-soft-compact`) | 330 MiB/s | - |
+| Node 20.19, Wasm | 288 MiB/s (261 on the first call) | compile 14 ms, engine 46 ms |
+| Chicory 1.7.5 compiler (Wasm → JVM bytecode), Java 21 | 72 MiB/s (67 on the first call) | compile ~2.5-4 s per module, then cached |
 | Chicory 1.7.5 interpreter | 1.1 MiB/s | - |
+
+How measured (re-checked after review finding 11; the first table said 520
+MiB/s native and 263 / 61 MiB/s for Node / Chicory): one 253 MiB synthetic
+FASTA (`;~` header block, 80-column sequence lines) held in memory, verify
+(SHA-512/256 checksum and framing), five calls in one process, steady-state
+figure reported; Intel i7-1165G7 (SHA-NI present but unused by the soft
+implementations), Linux, idle machine. Native: `examples/throughput` of the
+engine crate (`cargo run --release --example throughput -- FILE`), built
+once with the workspace profile and once with
+`--features sha2/force-soft-compact --config 'profile.release.opt-level="s"'
+--config 'profile.release.lto="fat"'`. Node: `Engine.verify` on a
+`Uint8Array`. Chicory: `FhEngine.verify(byte[])` on the bundled module. The
+fair comparison for the Wasm overhead is the second native row: Node runs at
+about 87% of native code built the same way, Chicory at about 22%.
 
 Two choices made the Chicory figure 8x better than the first build (7.6
 MiB/s):
@@ -131,7 +146,7 @@ MiB/s):
 - **opt-level "s"**, which keeps other hot functions under the limit too
   (30 → 61 MiB/s), and costs Node nothing measurable.
 
-So a 3 GB assembly takes about 50 s under Chicory, 12 s under Node and 6 s
+So a 3 GB assembly takes about 40 s under Chicory, 10 s under Node and 6 s
 natively. Chicory's build-time compiler (its Maven plugin) would remove the
 seconds of start-up compilation; that is a packaging choice for the Maven
 artifact (R8). A Panama fast path over `libfhcore` remains possible later

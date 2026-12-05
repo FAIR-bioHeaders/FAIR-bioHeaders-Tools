@@ -114,18 +114,21 @@ unsafe fn text<'a>(p: *const u8, n: usize, what: &str) -> Result<&'a str, Failur
 // ------------------------------------------------------------- memory
 
 /// Allocate `n` bytes (align 1) for the host to write an input into.
-/// Returns 0 when `n` is 0.
+/// Returns 0 when `n` is 0, and also when the allocation cannot be made
+/// (`n` above `isize::MAX`, 2^31 - 1 on wasm32, or linear memory cannot
+/// grow): the host reports that as a call failure, and the instance stays
+/// usable. Pointers and lengths are unsigned 32-bit values.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_alloc(n: usize) -> *mut u8 {
     if n == 0 {
         return std::ptr::null_mut();
     }
-    let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
-    let p = unsafe { std::alloc::alloc(layout) };
-    if p.is_null() {
-        std::alloc::handle_alloc_error(layout);
+    match std::alloc::Layout::from_size_align(n, 1) {
+        // A null return (memory.grow failed) is passed through, not
+        // `handle_alloc_error`, which would abort and trap.
+        Ok(layout) => unsafe { std::alloc::alloc(layout) },
+        Err(_) => std::ptr::null_mut(),
     }
-    p
 }
 
 /// Free a buffer from `fh_alloc` (`n` is the size it was allocated with).
@@ -371,8 +374,10 @@ pub unsafe extern "C" fn fh_gff3_header_report(
 }
 
 /// The container the reference reads a genome path as: `FH_C_FASTA`,
-/// `FH_C_GFA`, `FH_C_GFF3`, -1 (unsupported), or -2 when the name is not
-/// UTF-8 (where the C ABI returns `FH_E_INVALID_ARGUMENT`).
+/// `FH_C_GFA`, `FH_C_GFF3`, -1 (unsupported), or -3
+/// ([`api::C_INVALID_NAME`]) when the name is not UTF-8 (where the C ABI
+/// returns `FH_E_INVALID_ARGUMENT`). -3 is distinct from -2, the header
+/// report's "no genome".
 ///
 /// # Safety
 /// `(p, n)` must be a host-written buffer.
@@ -380,7 +385,7 @@ pub unsafe extern "C" fn fh_gff3_header_report(
 pub unsafe extern "C" fn fh_container_for_name(p: *const u8, n: usize) -> i32 {
     match unsafe { text(p, n, "name") } {
         Ok(name) => api::container_for_name(name),
-        Err(_) => -2,
+        Err(_) => api::C_INVALID_NAME,
     }
 }
 

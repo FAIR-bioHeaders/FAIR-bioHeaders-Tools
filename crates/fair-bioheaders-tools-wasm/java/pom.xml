@@ -36,6 +36,8 @@
     <fhcore.cases></fhcore.cases>
     <fhcore.receipt></fhcore.receipt>
     <fhcore.faultModule></fhcore.faultModule>
+    <fhcore.nativeReceipt></fhcore.nativeReceipt>
+    <fhcore.require>false</fhcore.require>
   </properties>
 
   <dependencies>
@@ -70,7 +72,40 @@
         <directory>${project.build.directory}/wasm</directory>
       </resource>
     </resources>
+    <!-- Every plugin the build runs is pinned (the enforcer's requirePluginVersions checks it), so
+         the build does not change with the Maven version on the machine. -->
+    <pluginManagement>
+      <plugins>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-clean-plugin</artifactId><version>3.5.0</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-install-plugin</artifactId><version>3.1.4</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-deploy-plugin</artifactId><version>3.1.4</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-site-plugin</artifactId><version>3.21.0</version></plugin>
+      </plugins>
+    </pluginManagement>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.6.2</version>
+        <executions>
+          <execution>
+            <id>enforce</id>
+            <goals><goal>enforce</goal></goals>
+            <configuration>
+              <rules>
+                <requireMavenVersion><version>[3.9,)</version></requireMavenVersion>
+                <requirePluginVersions>
+                  <banSnapshots>true</banSnapshots>
+                  <phases>clean,deploy,site</phases>
+                </requirePluginVersions>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-antrun-plugin</artifactId>
@@ -97,9 +132,10 @@
             <fhcore.cases>${fhcore.cases}</fhcore.cases>
             <fhcore.receipt>${fhcore.receipt}</fhcore.receipt>
             <fhcore.faultModule>${fhcore.faultModule}</fhcore.faultModule>
+            <fhcore.nativeReceipt>${fhcore.nativeReceipt}</fhcore.nativeReceipt>
+            <fhcore.require>${fhcore.require}</fhcore.require>
             <chicory.version>${chicory.version}</chicory.version>
           </systemPropertyVariables>
-          <argLine>-Xss8m</argLine>
         </configuration>
       </plugin>
     </plugins>

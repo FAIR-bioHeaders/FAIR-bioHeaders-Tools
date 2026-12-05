@@ -15,8 +15,14 @@ export declare const CONTAINER: Readonly<{
 }>;
 export declare const ERROR_NAMES: readonly string[];
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
+/** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
+export declare const MAX_INPUT_BYTES: number;
 
-/** A call failure: `code` is an `FH_E_*` code (9 = internal: the instance trapped). */
+/**
+ * A call failure: `code` is an `FH_E_*` code. 4 (`range`): an input too large for one call, or
+ * one the module cannot allocate (the instance stays usable). 9 (`internal`): the instance
+ * trapped or an exception escaped the module mid-call; it is `poisoned`, load a new one.
+ */
 export declare class FhError extends Error {
   readonly code: number;
   readonly error: string;
@@ -52,7 +58,12 @@ export interface Provenance {
   limits_applied: Record<string, { value: number; raised: boolean }>;
 }
 
-/** The exact JSON text (numbers beyond 2^53 or exact decimals need a lossless parser). */
+/**
+ * Every parsed result is `JSON.parse` of the module's JSON and is lossy in two ways: numbers past
+ * 2^53 and decimals become doubles, and an object's integer-like keys ("1", "10") move ahead of its
+ * other keys (JavaScript property order), so metadata may not keep its source order. `json` is the
+ * exact text: parse it with a lossless JSON reader when either matters.
+ */
 interface WithJson {
   readonly json: string;
 }
@@ -112,8 +123,10 @@ export declare class FhCore {
   static fromModule(module: WebAssembly.Module): FhCore;
   readonly poisoned: boolean;
   engine(options?: EngineOptions): Engine;
-  containerForName(name: string): number;
+  containerForName(name: string | Uint8Array): number;
   raw(name: string, ...args: (number | Uint8Array)[]): RawResult;
+  /** An export that returns a number, not a result handle (`fh_alloc`, ...); pointers and lengths come back unsigned. */
+  rawNumber(name: string, ...args: number[]): number;
   rawVoid(name: string, ...args: number[]): void;
 }
 

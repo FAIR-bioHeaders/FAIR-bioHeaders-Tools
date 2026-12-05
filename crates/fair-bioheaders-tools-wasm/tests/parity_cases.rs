@@ -20,7 +20,8 @@
 //! - every `gff3-header-report-parity.json` entry: the header report, with
 //!   its genome;
 //! - every `strip-parity.json` entry: strip;
-//! - the files of `seqcol-parity.json` and `vitalstats-parity.json`: verify;
+//! - every input of `seqcol-parity.json` and `vitalstats-parity.json`
+//!   (files, inline and repeat recipes): verify;
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -315,13 +316,18 @@ fn wasm_parity_cases() {
         let manifest = corpus::manifest(root, pin);
         let mut files = 0;
         for vector in manifest[key].as_array().unwrap() {
+            // Every vector of a pinned manifest runs: one without a file, or
+            // whose file is missing, is a failure, never a skip.
             let (Some(file), Some(vid)) = (vector["file"].as_str(), vector["id"].as_str()) else {
-                continue;
+                panic!("{}: a vector without a file or id: {vector}", pin.label);
             };
             let path = root.join(base).join(file);
-            if !path.is_file() {
-                continue;
-            }
+            assert!(
+                path.is_file(),
+                "{}: {} is missing",
+                pin.label,
+                path.display()
+            );
             files += 1;
             let input = Input::Path(path);
             let format = vector["format"].as_str().unwrap_or("");
@@ -367,6 +373,7 @@ fn wasm_parity_cases() {
                 );
             }
         }
+        assert_eq!(files, pin.count, "{}: not every vector ran", pin.label);
         corpora.push((pin.label, files));
     }
 
@@ -423,19 +430,47 @@ fn wasm_parity_cases() {
     }
     corpora.push(("strip-parity", entries.len()));
 
-    // --- SeqCol and vitalStats inputs: verify (their own exports come later).
+    // --- SeqCol and vitalStats inputs: verify (their own exports come
+    // later). Every entry's input runs once (deduplicated by content): files,
+    // inline `input_base64` and `input_repeat` recipes (gzip and BGZF built
+    // as the engine's seqcol tests build them).
     for name in ["seqcol-parity.json", "vitalstats-parity.json"] {
         let manifest = load(name);
         let mut seen = BTreeSet::new();
-        for entry in manifest["entries"].as_array().unwrap() {
-            let (Some(file), Some(sha)) = (entry["file"].as_str(), entry["sha256"].as_str()) else {
-                continue;
+        for (i, entry) in manifest["entries"].as_array().unwrap().iter().enumerate() {
+            let input = if let Some(file) = entry["file"].as_str() {
+                let path = resolve(file).unwrap_or_else(|| panic!("{name}: unresolvable {file}"));
+                let input = Input::Path(path);
+                assert_eq!(
+                    Some(corpus::sha256_hex(&input.bytes()).as_str()),
+                    entry["sha256"].as_str(),
+                    "{name}: {file}: drift"
+                );
+                input
+            } else if let Some(data) = entry["input_base64"].as_str() {
+                Input::Bytes(BASE64.decode(data.as_bytes()).unwrap())
+            } else if let Some(recipe) = entry.get("input_repeat") {
+                let b64 = |k: &str| {
+                    BASE64
+                        .decode(recipe[k].as_str().unwrap().as_bytes())
+                        .unwrap()
+                };
+                let mut data = b64("head");
+                data.extend(b64("unit").repeat(recipe["times"].as_u64().unwrap() as usize));
+                data.extend(b64("tail"));
+                Input::Bytes(match recipe["compression"].as_str() {
+                    None => data,
+                    Some("gzip") => gzip(&data),
+                    Some("bgzf") => bgzf(&data, 65280),
+                    Some(other) => panic!("{name}: entry {i}: unknown compression {other}"),
+                })
+            } else {
+                panic!("{name}: entry {i} has no input");
             };
-            let Some(path) = resolve(file) else { continue };
-            if !seen.insert(sha.to_owned()) {
-                continue;
+            let sha = corpus::sha256_hex(&input.bytes());
+            if seen.insert(sha.clone()) {
+                cases.verify(&format!("{name}/{sha}"), DEFAULT, 1, 0, &input);
             }
-            cases.verify(&format!("{name}/{sha}"), DEFAULT, 1, 0, &Input::Path(path));
         }
         corpora.push((name, seen.len()));
     }
@@ -518,6 +553,21 @@ fn wasm_parity_cases() {
         );
     }
 
+    // Every corpus contributes exactly its pinned number of inputs: a
+    // shrinking (or silently skipped) corpus is a failure. Update the pins
+    // with the manifests.
+    let pins: [(&str, usize); 8] = [
+        ("C-FROZEN", 291),
+        ("C-SOURCE", 319),
+        ("C-FHT", 93),
+        ("C-POLICY", 64),
+        ("gff3-header-report-parity", 2428),
+        ("strip-parity", 577),
+        ("seqcol-parity.json", SEQCOL_INPUTS),
+        ("vitalstats-parity.json", VITALSTATS_INPUTS),
+    ];
+    assert_eq!(corpora, pins, "corpus input counts differ from the pins");
+
     let receipt = cases.receipt(&corpora);
     if let Some(mut out) = cases.out.take() {
         out.flush().unwrap();
@@ -530,10 +580,43 @@ fn wasm_parity_cases() {
         serde_json::to_string_pretty(&receipt).unwrap() + "\n",
     )
     .unwrap();
-    // Every manifest above contributes; a shrinking count is a failure.
-    assert!(
-        receipt["cases"].as_u64().unwrap() > 9000,
-        "case count {}",
-        receipt["cases"]
+    assert_eq!(
+        receipt["cases"].as_u64().unwrap(),
+        CASES,
+        "the case count differs from the pin"
     );
 }
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// BGZF: gzip members with the `BC` extra field, then the EOF block.
+fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pieces: Vec<&[u8]> = data.chunks(block).collect();
+    pieces.push(b"");
+    for piece in pieces {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(piece).unwrap();
+        let body = encoder.finish().unwrap();
+        let size = 12 + 6 + body.len() + 8;
+        out.extend_from_slice(b"\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00");
+        out.extend_from_slice(&u16::try_from(size - 1).unwrap().to_le_bytes());
+        out.extend_from_slice(&body);
+        let mut crc = flate2::Crc::new();
+        crc.update(piece);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&u32::try_from(piece.len()).unwrap().to_le_bytes());
+    }
+    out
+}
+
+/// Distinct verify inputs of `seqcol-parity.json` and
+/// `vitalstats-parity.json`, and the total case count (see `pins`).
+const SEQCOL_INPUTS: usize = 755;
+const VITALSTATS_INPUTS: usize = 608;
+const CASES: u64 = 9761;

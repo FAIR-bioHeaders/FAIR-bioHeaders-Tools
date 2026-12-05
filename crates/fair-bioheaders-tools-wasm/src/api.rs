@@ -142,6 +142,11 @@ pub const C_UNSUPPORTED: i32 = -1;
 /// NULL genome label instead).
 pub const C_NO_GENOME: i32 = -2;
 
+/// `fh_container_for_name`'s result for a name that is not UTF-8 (the C
+/// ABI returns `FH_E_INVALID_ARGUMENT`). Distinct from [`C_NO_GENOME`], so
+/// a host can never pass one where the other is meant.
+pub const C_INVALID_NAME: i32 = -3;
+
 fn container_code(c: Container) -> i32 {
     match c {
         Container::Auto => 0,

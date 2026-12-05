@@ -63,7 +63,7 @@ Later work, each its own PR:
 - `wasm-tools validate` with the default features only, plus an import allowlist.
 - `cargo deny`.
 
-**Performance**: 263 MiB/s under Node and 61 MiB/s under Chicory (research R6).
+**Performance**: about 288 MiB/s under Node and 72 MiB/s under Chicory, against 515 MiB/s native (330 MiB/s natively with the same build profile); research R6 says how each was measured.
 
 ## Constitution Check
 
@@ -73,7 +73,7 @@ Later work, each its own PR:
 - **Fail closed.** The module has no file, network or environment access, and
   bad handles and arguments are codes. **Pass.**
 - **Small and tested.** There are no new runtime crates; the patch is three
-  `cfg`s. More than 9,000 parity cases run in three runtimes. **Pass.**
+  `cfg`s. 9,761 parity cases run in three runtimes. **Pass.**
 - **The agent never merges, tags, releases or publishes.** **Pass.**
 
 ## Project Structure

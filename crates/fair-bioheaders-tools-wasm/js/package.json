@@ -13,10 +13,9 @@
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
-    ".": { "types": "./index.d.ts", "default": "./index.js" },
-    "./fhcore.wasm": "./fhcore.wasm"
+    ".": { "types": "./index.d.ts", "default": "./index.js" }
   },
-  "files": ["index.js", "index.d.ts", "fhcore.wasm", "LICENSE"],
+  "files": ["index.js", "index.d.ts"],
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test test/*.test.js"

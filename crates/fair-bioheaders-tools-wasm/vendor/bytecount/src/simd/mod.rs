@@ -1,3 +1,6 @@
+// Modified by the FAIR-bioHeaders contributors (2026) from bytecount 0.6.9:
+// the wasm32 SIMD128 code is compiled only with target_feature = "simd128".
+// See ../../../README.md (vendor/README.md) for the full list of changes.
 #[cfg(feature = "generic-simd")]
 pub mod generic;
 

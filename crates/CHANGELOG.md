@@ -10,8 +10,8 @@ are released together from `core-vX.Y.Z` tags; see
 - **A WebAssembly build of the engine: Wasm interface 0.1 (Tools#249; specs/017-wasm-core).**
   `crates/fair-bioheaders-tools-wasm` builds one module, `fhcore_wasm.wasm`,
   for JavaScript and the JVM. It needs no native library, and nothing is
-  published yet. The engine crate, the C ABI (0.6), PyO3, the main
-  `Cargo.lock` and the release notices are unchanged.
+  published yet. The C ABI (0.6), PyO3, the main `Cargo.lock` and the
+  release notices are unchanged.
   - **Exports.** Verify and validate, on whole inputs or chunked; the FHGFF3
     header report; strip; engine options and info; `container_for_name`.
     Inputs are bytes and each result is one JSON document. The semantics are
@@ -27,15 +27,30 @@ are released together from `core-vX.Y.Z` tags; see
     the main lockfile's.
   - **Hosts.** `js/` is an ES module with TypeScript types. `java/` is a Maven
     project for Java 17+ on Chicory 1.7.5, with the module inside the jar.
-  - **Parity.** `tests/parity_cases.rs` writes 9,130 cases with their native
+  - **Parity.** `tests/parity_cases.rs` writes 9,761 cases with their native
     results. They cover C-FROZEN, C-SOURCE, C-FHT and C-POLICY (whole,
     61-byte and 1-byte chunks), every header-report and strip parity entry,
-    the SeqCol and vitalStats inputs, engine options and bad arguments. The
-    new `Wasm` workflow replays them under Node and under Chicory on Java 17
-    and 21, requires identical bytes, and uploads receipts.
+    every SeqCol and vitalStats input (files, inline and repeat recipes),
+    engine options and bad arguments; each corpus's count is pinned and a
+    missing file fails. The new `Wasm` workflow replays them under Node and
+    under Chicory on Java 17 and 21, requires identical bytes and the native
+    per-call counts, and uploads receipts. `tests/shapes.rs` pins every JSON
+    object's keys to the PyO3 dicts and the C accessor fields.
+  - **Limits.** Pointers and lengths are unsigned 32-bit values (the
+    JavaScript host converts them, so results above 2 GiB of linear memory
+    are read correctly). One input of up to about 2.1 GB (Node) or 2.0 GB
+    (Chicory) verifies, and strip takes up to 2.1 GB (Node) or 1.05 GB
+    (Chicory); an input the module cannot allocate is `FH_E_RANGE` without
+    poisoning the instance.
   - **Size and speed.** The module is 4.45 MB raw and 1.23 MB gzipped.
-    Checksum throughput is 263 MiB/s under Node and 61 MiB/s under Chicory,
-    against 520 MiB/s natively.
+    Checksum throughput is about 288 MiB/s under Node and 72 MiB/s under
+    Chicory, against 515 MiB/s natively (330 MiB/s natively with the Wasm
+    build profile).
+  - **Engine: in-memory strip uses input + payload memory.** No behaviour
+    change. `Engine::strip_bytes` sizes its output for the payload up front,
+    and the strip transport sniff and the framer's header phase borrow the
+    chunk instead of copying it. Peak memory for an in-memory strip falls from
+    up to 4x the input to 2x, for every binding (`strip.rs`, `framing.rs`).
 
 - **CI: the ABI 0.6 change completed the three-PR sequence.** #283 set
   `TOOLKIT_ABI_TRANSITION: '0.6'`. It is now cleared, and the toolkit jobs

@@ -3,8 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! WebAssembly build of the FAIR-bioHeaders engine (Tools#249,
-//! specs/017-wasm-core): one `wasm32-unknown-unknown` module with no
-//! imports, for JavaScript (Node, browsers) and the JVM (Chicory).
+//! specs/017-wasm-core): one `wasm32-wasip1` module, for JavaScript (Node,
+//! browsers) and the JVM (Chicory). It needs no WASI runtime: the hosts
+//! supply its 15 preview1 imports, which give randomness (hash seeds), the
+//! clock and captured standard output and error, and nothing else (no
+//! files, no environment).
 //!
 //! Bytes in, JSON out. The module reads no files: the host passes whole
 //! inputs or feeds a stream in chunks. [`api`] holds the projections and is

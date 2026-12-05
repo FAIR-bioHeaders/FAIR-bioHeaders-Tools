@@ -3,7 +3,9 @@ name: Wasm
 # The WebAssembly build of the engine (crates/fair-bioheaders-tools-wasm,
 # specs/017-wasm-core, Tools#249). One job builds the module and writes the
 # native parity cases; Node and Chicory (Java 17 and 21) replay every case and
-# require identical bytes. A missing corpus fails (FH_REQUIRE_CORPUS).
+# require identical bytes and the native per-call counts. A missing corpus,
+# case file or module fails (FH_REQUIRE_CORPUS, FH_WASM_REQUIRE,
+# -Dfhcore.require), never skips.
 # Nothing is published.
 
 on:
@@ -72,7 +74,10 @@ jobs:
         run: cargo test --release --locked -- --nocapture
       - name: Build the module (and a fault-injection build for the trap tests)
         working-directory: ${{ env.CRATE }}
+        # No absolute paths in the module: the checkout and the cargo home
+        # are remapped (release/ENGINE-RELEASE.md, crate README).
         run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/fair-bioheaders-tools --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
           mkdir -p "$GITHUB_WORKSPACE/target/wasm-out"
           cargo build --target wasm32-wasip1 --release --locked --features fault-injection
           cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-fault.wasm"
@@ -93,6 +98,8 @@ jobs:
           done
           ! grep -v '"wasi_snapshot_preview1"' "$RUNNER_TEMP/imports.txt" | grep -q import
           ! wasm-tools print "$w" | grep -q '(export "fh_test_panic"'
+          leaks=$(grep -acE "$GITHUB_WORKSPACE|${CARGO_HOME:-$HOME/.cargo}|/home/runner" "$w" || true)
+          if [ "$leaks" != 0 ]; then echo "absolute build paths in the module ($leaks lines)"; exit 1; fi
       - name: Size
         run: |
           w=target/wasm-out/fhcore_wasm.wasm
@@ -110,6 +117,8 @@ jobs:
           FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-20.json
+          FH_WASM_NATIVE_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-native-cases.json
+          FH_WASM_REQUIRE: '1'
         run: node --test test/*.test.js
       - name: Receipts
         if: always()
@@ -166,12 +175,15 @@ jobs:
           FH_WASM_FAULT_MODULE: ${{ github.workspace }}/target/wasm-out/fhcore_wasm-fault.wasm
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-${{ matrix.node }}.json
+          FH_WASM_NATIVE_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-native-cases.json
+          FH_WASM_REQUIRE: '1'
         run: node --test test/*.test.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: wasm-receipt-node-${{ matrix.node }}
           path: target/receipts/wasm-node-${{ matrix.node }}.json
+          if-no-files-found: error
 
   chicory:
     name: chicory (java ${{ matrix.java }})
@@ -206,6 +218,8 @@ jobs:
           -Dfhcore.faultModule="$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-fault.wasm"
           -Dfhcore.cases="$GITHUB_WORKSPACE/target/wasm-parity/cases.jsonl"
           -Dfhcore.receipt="$GITHUB_WORKSPACE/target/receipts/wasm-chicory-java-${{ matrix.java }}.json"
+          -Dfhcore.nativeReceipt="$GITHUB_WORKSPACE/target/receipts/wasm-native-cases.json"
+          -Dfhcore.require=true
       - name: The jar carries the module
         working-directory: ${{ env.CRATE }}/java
         run: unzip -l target/fair-bioheaders-core-wasm-*.jar | grep -q 'io/github/fairbioheaders/core/fhcore.wasm'
@@ -214,3 +228,4 @@ jobs:
         with:
           name: wasm-receipt-chicory-java-${{ matrix.java }}
           path: target/receipts/wasm-chicory-java-${{ matrix.java }}.json
+          if-no-files-found: error

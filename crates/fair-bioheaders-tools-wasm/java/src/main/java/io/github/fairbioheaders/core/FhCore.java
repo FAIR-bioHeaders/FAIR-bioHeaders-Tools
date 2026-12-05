@@ -26,6 +26,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
@@ -34,8 +40,19 @@ import java.util.function.Function;
  * <p>Bytes in, JSON out: every call returns a {@link Result} whose {@code json} is the result
  * document (parse it with any JSON library; numbers in metadata are exact). A call failure is
  * an {@link FhException} carrying the {@code FH_E_*} code. Calls are synchronous and an
- * instance is not thread-safe: use one per thread. A trap (an engine panic) raises {@code
- * FhException} with code 9 ({@code internal}) and leaves the instance unusable.
+ * instance is not thread-safe: use one per thread. A trap (an engine panic, a stack overflow,
+ * running out of memory inside a call) raises {@code FhException} with code 9 ({@code
+ * internal}) and leaves the instance unusable.
+ *
+ * <p>The module runs on a thread this instance owns, with a fixed stack ({@link
+ * #DEFAULT_STACK_BYTES} unless given): Chicory compiles Wasm calls to JVM calls, so how deep
+ * the engine can recurse depends on the thread's stack, and running every call on a thread
+ * of known size makes results independent of the caller's thread and of {@code -Xss}. The
+ * calling thread waits; the thread exits after a few idle seconds and is recreated on demand.
+ *
+ * <p>Pointers are below 2 GiB here: Chicory's linear memory is at most 32,767 pages, so the
+ * largest input one call takes is a little under 2 GiB less what the engine itself needs (see
+ * the crate README for measured limits).
  *
  * <p>The module is {@code wasm32-wasip1}, but no WASI runtime is used: this class supplies
  * its 15 preview1 imports. No files, no preopened directories, no environment; only
@@ -65,6 +82,13 @@ public final class FhCore {
     public static final int C_UNSUPPORTED = -1;
     /** The header report's genome container for "no genome". */
     public static final int C_NO_GENOME = -2;
+    /** {@code fh_container_for_name}'s result for a name that is not UTF-8. */
+    public static final int C_INVALID_NAME = -3;
+    /**
+     * The stack of the thread module calls run on: enough for every input under the default
+     * limits, with a wide margin (see the crate README). Raising depth limits may need more.
+     */
+    public static final long DEFAULT_STACK_BYTES = 16L << 20;
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
 
@@ -91,6 +115,7 @@ public final class FhCore {
     private final ExportFunction resultDataLen;
     private final ExportFunction resultHandle;
     private final ExportFunction resultFree;
+    private final ThreadPoolExecutor worker;
 
     private static volatile WasmModule bundled;
     private static final Map<WasmModule, Function<Instance, Machine>> FACTORIES =
@@ -133,6 +158,23 @@ public final class FhCore {
      * (much faster for checksums) rather than interpreting it.
      */
     public FhCore(WasmModule module, boolean compiled) {
+        this(module, compiled, DEFAULT_STACK_BYTES);
+    }
+
+    /**
+     * An instance of {@code module} whose calls run on a thread with a {@code stackBytes}
+     * stack (the JVM may round it).
+     */
+    public FhCore(WasmModule module, boolean compiled, long stackBytes) {
+        if (stackBytes <= 0) {
+            throw new IllegalArgumentException("stackBytes must be positive");
+        }
+        worker = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            Thread t = new Thread(null, r, "fhcore-wasm", stackBytes);
+            t.setDaemon(true);
+            return t;
+        });
+        worker.allowCoreThreadTimeOut(true);
         Instance.Builder builder =
                 Instance.builder(module).withImportValues(wasiImports()).withStart(false);
         if (compiled) {
@@ -239,34 +281,97 @@ public final class FhCore {
         return (inst, a) -> new long[] {ERRNO_BADF};
     }
 
-    /** Call an export by name; a trap poisons the instance and raises {@code internal}. */
-    long[] call(String name, long... args) {
-        return call(instance.export(name), args);
+    /** Run {@code task} on the module's thread and wait for it (uninterruptibly). */
+    private <T> T onWorker(Callable<T> task) {
+        if (ON_WORKER.get() == this) {
+            return callUnchecked(task); // already on this instance's thread
+        }
+        Future<T> future = worker.submit(() -> {
+            ON_WORKER.set(this);
+            try {
+                return task.call();
+            } finally {
+                ON_WORKER.remove();
+            }
+        });
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return future.get();
+                } catch (InterruptedException e) {
+                    // The module is mid-call on the worker; the instance cannot be left
+                    // half-way, so wait for it and restore the flag afterwards.
+                    interrupted = true;
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException r) {
+                        throw r;
+                    }
+                    if (cause instanceof Error err) {
+                        throw err;
+                    }
+                    throw new FhException(9, "internal error: " + cause);
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
+    private static final ThreadLocal<FhCore> ON_WORKER = new ThreadLocal<>();
+
+    private static <T> T callUnchecked(Callable<T> task) {
+        try {
+            return task.call();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new FhException(9, "internal error: " + e);
+        }
+    }
+
+    /** Call an export by name; a trap poisons the instance and raises {@code internal}. */
+    long[] call(String name, long... args) {
+        return onWorker(() -> call(instance.export(name), args));
+    }
+
+    // Must run on the worker. Whatever escapes the module poisons the instance: it may have
+    // been left mid-call.
     private long[] call(ExportFunction f, long... args) {
         if (poisoned) {
             throw new FhException(5, "the instance trapped earlier and cannot be used");
         }
         try {
             return f.apply(args);
-        } catch (ChicoryException | ProcExit e) {
+        } catch (FhException e) {
+            throw e;
+        } catch (StackOverflowError e) {
+            poisoned = true;
+            stderr.setLength(0);
+            throw new FhException(9, "internal error: stack overflow in the module (the thread's stack is too small for this input)", e);
+        } catch (RuntimeException | Error e) {
             poisoned = true;
             String message = stderr.toString().trim();
             stderr.setLength(0);
-            throw new FhException(9, "internal error: " + (message.isEmpty() ? e.getMessage() : message));
-        } catch (StackOverflowError e) {
-            poisoned = true;
-            throw new FhException(9, "internal error: stack overflow in the module");
+            throw new FhException(9, "internal error: " + (message.isEmpty() ? String.valueOf(e.getMessage()) : message), e);
         }
     }
 
-    /** A copy of {@code data} in module memory; free it with {@link #release}. */
+    /**
+     * A copy of {@code data} in module memory; free it with {@link #release}. An input the
+     * module cannot allocate is {@code FH_E_RANGE}, and the instance stays usable.
+     */
     int copyIn(byte[] data) {
         if (data.length == 0) {
             return 0;
         }
         int p = (int) call(alloc, data.length)[0];
+        if (p == 0) {
+            throw new FhException(4, "the module cannot allocate " + data.length + " bytes for an input (out of linear memory)");
+        }
         memory.write(p, data);
         return p;
     }
@@ -302,6 +407,10 @@ public final class FhCore {
      * arguments pass through. Never throws on a non-zero rc (parity tests use this).
      */
     public Result raw(String name, Object... args) {
+        return onWorker(() -> rawOnWorker(name, args));
+    }
+
+    private Result rawOnWorker(String name, Object... args) {
         List<long[]> copies = new ArrayList<>();
         List<Long> flat = new ArrayList<>();
         try {
@@ -316,7 +425,7 @@ public final class FhCore {
                 }
             }
             long[] argv = flat.stream().mapToLong(Long::longValue).toArray();
-            return take(call(name, argv)[0]);
+            return take(call(instance.export(name), argv)[0]);
         } finally {
             for (long[] c : copies) {
                 release((int) c[0], (int) c[1]);
@@ -336,12 +445,18 @@ public final class FhCore {
     /** {@code FH_C_*} of a genome path, as the reference reads it ({@link #C_UNSUPPORTED}). */
     public int containerForName(String name) {
         byte[] b = name.getBytes(StandardCharsets.UTF_8);
-        int p = copyIn(b);
-        try {
-            return (int) call("fh_container_for_name", p, b.length)[0];
-        } finally {
-            release(p, b.length);
+        int c = onWorker(() -> {
+            int p = copyIn(b);
+            try {
+                return (int) call(instance.export("fh_container_for_name"), p, b.length)[0];
+            } finally {
+                release(p, b.length);
+            }
+        });
+        if (c == C_INVALID_NAME) {
+            throw new FhException(3, "name is not UTF-8");
         }
+        return c;
     }
 
     /** A new engine with the default options. */

@@ -399,6 +399,7 @@ version = "0.5.0"
 dependencies = [
  "data-encoding",
  "fair-bioheaders-tools",
+ "flate2",
  "serde_json",
  "sha2",
 ]

@@ -4,18 +4,26 @@
 
 // The JavaScript host's API (specs/017-wasm-core): calls, handles, failures
 // and traps. FH_WASM_MODULE (required), FH_SPEC_34BBE21A (a corpus checkout)
-// and FH_WASM_FAULT_MODULE (a build with the fault-injection feature).
+// and FH_WASM_FAULT_MODULE (a build with the fault-injection feature). With
+// FH_WASM_REQUIRE=1 (CI) a missing input fails instead of skipping.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FhCore, FhError, CONTAINER } from "../index.js";
+import { FhCore, FhError, CONTAINER, MAX_INPUT_BYTES } from "../index.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
 const FAULT = process.env.FH_WASM_FAULT_MODULE;
+const REQUIRE = process.env.FH_WASM_REQUIRE === "1";
 const skip = !MODULE || !SPEC;
+
+test("required inputs are present (FH_WASM_REQUIRE)", { skip: !REQUIRE }, () => {
+  for (const [name, value] of Object.entries({ FH_WASM_MODULE: MODULE, FH_SPEC_34BBE21A: SPEC, FH_WASM_FAULT_MODULE: FAULT })) {
+    assert.ok(value, `${name} is not set`);
+  }
+});
 
 const load = () => FhCore.fromModule(new WebAssembly.Module(readFileSync(MODULE)));
 const corpus = (rel) => new Uint8Array(readFileSync(join(SPEC, "conformance", rel)));
@@ -81,6 +89,75 @@ test("call failures are FhError with the C ABI codes", { skip }, () => {
   assert.equal(core.raw("fh_stream_finish", engine.handle).rc, 2); // wrong kind
   assert.equal(core.containerForName("a.fna.gz"), CONTAINER.FASTA);
   assert.equal(core.containerForName("a.txt"), CONTAINER.UNSUPPORTED);
+  // A name that is not UTF-8 is -3 at the boundary, never -2 ("no genome").
+  assert.throws(() => core.containerForName(new Uint8Array([0x61, 0xff, 0x2e, 0x66, 0x61])), (e) => e.code === 3);
+  assert.equal(core.raw("fh_gff3_header_report", engine.handle, utf8("x.gff3"), utf8("##gff-version 3\n"), -3, utf8("g.fa"), utf8(">a\nA\n")).rc, 3);
+  // A host argument error does not poison the instance.
+  assert.throws(() => core.raw("fh_no_such_export"), (e) => e.code === 3);
+  assert.equal(core.poisoned, false);
+});
+
+const utf8 = (s) => new TextEncoder().encode(s);
+
+test("pointers and lengths past 2 GiB are unsigned (the heap above 2^31)", { skip }, () => {
+  // An 8 MiB FASTA: too big for the free space below the held block, so its
+  // copy and the strip payload land above 2^31.
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const start = file.indexOf(">".charCodeAt(0));
+  const big = new Uint8Array(8 * 2 ** 20).fill(0x41);
+  big.set(file.subarray(0, start));
+  big.set(utf8(">s\n"), start);
+  for (let i = start + 3 + 80; i < big.length; i += 81) big[i] = 0x0a;
+  big[big.length - 1] = 0x0a;
+  const low = load().engine();
+  const want = { verify: low.verify(big).json, strip: low.strip(big, { container: "fasta" }) };
+
+  const core = load();
+  const engine = core.engine();
+  const HOLD = 2 ** 31 - 2 ** 17; // about the largest block the allocator gives
+  const hold = core.rawNumber("fh_alloc", HOLD);
+  assert.ok(hold > 0, "could not hold 2 GiB");
+  const probe = core.rawNumber("fh_alloc", big.length);
+  assert.ok(probe > 2 ** 31, `an 8 MiB allocation at ${probe} is not above 2 GiB`);
+  core.rawVoid("fh_free", probe, big.length);
+  assert.equal(engine.verify(big).json, want.verify);
+  const stripped = engine.strip(big, { container: "fasta" });
+  assert.equal(stripped.json, want.strip.json);
+  assert.equal(stripped.status, "stripped");
+  assert.deepEqual(stripped.payload, big.subarray(start));
+  const s = engine.stream();
+  for (let i = 0; i < big.length; i += 2 ** 20) s.feed(big.subarray(i, i + 2 ** 20));
+  assert.equal(s.finish().json, want.verify);
+  s.free();
+  assert.equal(engine.verify(file).checksum.matches, true);
+  assert.equal(core.poisoned, false);
+  core.rawVoid("fh_free", hold, HOLD);
+});
+
+test("an input the module cannot hold is FH_E_RANGE and does not poison", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  assert.equal(core.rawNumber("fh_alloc", MAX_INPUT_BYTES + 1), 0); // over isize::MAX
+  const a = core.rawNumber("fh_alloc", 2.1e9);
+  const b = core.rawNumber("fh_alloc", 2.1e9);
+  assert.ok(a > 0 && b > 0, "could not fill linear memory");
+  // Linear memory is now nearly 4 GiB: the next input cannot be allocated.
+  assert.throws(() => engine.verify(new Uint8Array(400 * 2 ** 20)), (e) => e instanceof FhError && e.code === 4);
+  assert.equal(core.poisoned, false);
+  core.rawVoid("fh_free", a, 2.1e9);
+  core.rawVoid("fh_free", b, 2.1e9);
+  assert.equal(engine.verify(corpus("valid/fasta-lf.fhr.fasta")).outcome, "valid");
+});
+
+test("a stack overflow escaping the module poisons the instance (FH_E_INTERNAL)", { skip }, () => {
+  const core = load();
+  // Depth limits raised far past the defaults: the engine recurses until a stack gives out.
+  const engine = core.engine({ raise_limits: { yaml_depth: 10000000, yaml_nodes: 100000000 } });
+  const n = 200000;
+  const doc = '{"a":' + "[".repeat(n) + "]".repeat(n) + "}";
+  assert.throws(() => engine.verify(doc, { container: "metadata-json" }), (e) => e instanceof FhError && e.code === 9);
+  assert.equal(core.poisoned, true);
+  assert.throws(() => engine.info(), (e) => e.code === 5);
 });
 
 test("a trap is FH_E_INTERNAL with the panic message and poisons the instance", { skip: !FAULT }, () => {

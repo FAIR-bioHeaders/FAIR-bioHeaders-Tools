@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -113,7 +112,9 @@ class ParityTest {
     @Test
     void wasmEqualsNativeOverEveryParityCase() throws Exception {
         String cases = System.getProperty("fhcore.cases", "");
-        Assumptions.assumeFalse(cases.isEmpty(), "set -Dfhcore.cases to the native case file");
+        FhCoreTest.need(!cases.isEmpty(), "set -Dfhcore.cases to the native case file");
+        String nativeReceipt = System.getProperty("fhcore.nativeReceipt", "");
+        FhCoreTest.need(!nativeReceipt.isEmpty(), "set -Dfhcore.nativeReceipt to the native receipt");
         long t0 = System.nanoTime();
         FhCore core = FhCore.load();
         long t1 = System.nanoTime();
@@ -161,5 +162,10 @@ class ParityTest {
         }
         assertEquals(0, failures.size(), failures.size() + " cases differ: " + failures);
         assertTrue(n > 9000, "only " + n + " cases");
+        if (!nativeReceipt.isEmpty()) {
+            JsonNode nat = JSON.readTree(Path.of(nativeReceipt).toFile());
+            assertEquals(nat.get("cases").asInt(), n, "case count differs from the native receipt");
+            assertEquals(nat.get("byCall"), JSON.valueToTree(byCall), "per-call counts differ from the native receipt");
+        }
     }
 }

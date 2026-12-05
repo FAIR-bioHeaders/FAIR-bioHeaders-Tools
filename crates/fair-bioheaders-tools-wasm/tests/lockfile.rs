@@ -54,3 +54,26 @@ fn version_follows_the_engine() {
         fair_bioheaders_tools::Engine::version()
     );
 }
+
+/// The npm package and the Maven artifact carry the same version as the
+/// crate (the Maven one as `-SNAPSHOT` until it is released), so a release
+/// bump cannot miss one of them (release/ENGINE-RELEASE.md).
+#[test]
+fn host_package_versions_follow_the_crate() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let version = env!("CARGO_PKG_VERSION");
+    let package: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(here.join("js/package.json")).unwrap()).unwrap();
+    assert_eq!(package["version"], version, "js/package.json version");
+    let pom = std::fs::read_to_string(here.join("java/pom.xml")).unwrap();
+    // The project's own <version>: the first one after </artifactId> at the top level.
+    let project = &pom[pom
+        .find("<artifactId>fair-bioheaders-core-wasm</artifactId>")
+        .unwrap()..];
+    let start = project.find("<version>").unwrap() + "<version>".len();
+    let pom_version = &project[start..start + project[start..].find('<').unwrap()];
+    assert!(
+        pom_version == version || pom_version == format!("{version}-SNAPSHOT"),
+        "java/pom.xml version {pom_version} does not follow the crate's {version}"
+    );
+}
