@@ -112,14 +112,6 @@ fn rstrip<'a>(data: &'a [u8], chars: &[u8]) -> &'a [u8] {
     &data[..end]
 }
 
-fn lstrip<'a>(data: &'a [u8], chars: &[u8]) -> &'a [u8] {
-    let mut start = 0;
-    while start < data.len() && chars.contains(&data[start]) {
-        start += 1;
-    }
-    &data[start..]
-}
-
 /// Python `bytes.strip()` whitespace: space, \t, \n, \r, \x0b, \x0c.
 fn is_py_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
@@ -159,6 +151,10 @@ pub struct Framer {
     in_header: bool,
     line: Option<LineKind>,
     first_line: Vec<u8>,
+    /// Whether line 1 so far has a byte that is not blank.
+    first_line_text: bool,
+    /// Leading spaces and tabs of line 1 counted so far.
+    first_blank: usize,
     parts: Vec<u8>,
     header_line_number: u64,
     header_size: u64,
@@ -186,6 +182,8 @@ impl Framer {
             in_header: true,
             line: None,
             first_line: Vec::new(),
+            first_line_text: false,
+            first_blank: 0,
             parts: Vec::new(),
             header_line_number: 0,
             header_size: 0,
@@ -367,10 +365,37 @@ impl Framer {
                     ));
                 }
                 self.first_line.extend_from_slice(piece);
-                let text = rstrip(&self.first_line, b"\r\n");
-                let stripped = lstrip(text, b" \t");
-                let looks_version = stripped.starts_with(VERSION_PREFIX);
+                self.first_line_text |= piece.iter().any(|b| !is_py_space(*b));
+                // Leading blanks, counted once as line 1 grows.
+                self.first_blank += self.first_line[self.first_blank..]
+                    .iter()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
                 let line_done = complete || is_final || held_cr;
+                // Line 1 is too long only when its first `max_header_bytes + 1`
+                // bytes cannot settle whether it is a version line: judged
+                // by position, never by how much one piece holds, so a long
+                // line that is plainly data passes for every split (review
+                // of #291).
+                let limit = usize::try_from(self.max_header_bytes)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1);
+                if self.first_line.len() >= limit && !(self.first_line.len() == limit && line_done)
+                {
+                    let text = rstrip(&self.first_line[..limit], b"\r\n");
+                    let stripped = &text[self.first_blank.min(text.len())..];
+                    if stripped.starts_with(VERSION_PREFIX) || VERSION_PREFIX.starts_with(stripped)
+                    {
+                        return Err(FramingError::new(
+                            Code::G1BadVersionLine,
+                            "GFF3 line 1 is too long to be a ##gff-version line",
+                            Some(1),
+                        ));
+                    }
+                }
+                let text = rstrip(&self.first_line, b"\r\n");
+                let stripped = &text[self.first_blank.min(text.len())..];
+                let looks_version = stripped.starts_with(VERSION_PREFIX);
                 if looks_version && line_done {
                     if !is_gff3_version_line(text) {
                         return Err(FramingError::new(
@@ -386,23 +411,18 @@ impl Framer {
                 } else {
                     self.versioned = Some(false);
                 }
-                if self.first_line.len() as u64 > self.max_header_bytes {
-                    return Err(FramingError::new(
-                        Code::G1BadVersionLine,
-                        "GFF3 line 1 is too long to be a ##gff-version line",
-                        Some(1),
-                    ));
-                }
             }
             // GFF3 line 1 is judged whole (G1): while it may still become a
             // version line, the header phase does not end, however the input
             // is split (review of #289; a blank-led `##gff-version 3x` is
             // G1 read whole and must be in pieces too).
             let line_one_open = gff3 && self.lines == 0 && self.versioned.is_none();
-            if self.line == Some(LineKind::MaybeBlank)
-                && !line_one_open
-                && piece.iter().any(|b| !is_py_space(*b))
-            {
+            // Line 1's earlier pieces count too: they were passed on while
+            // it was open, so a blank last piece must not hide them (review
+            // of #291).
+            let text = piece.iter().any(|b| !is_py_space(*b))
+                || (gff3 && self.lines == 0 && self.first_line_text);
+            if self.line == Some(LineKind::MaybeBlank) && !line_one_open && text {
                 self.in_header = false;
                 break;
             }
@@ -613,7 +633,10 @@ mod tests {
     /// bad version line, which the reference reports too).
     #[test]
     fn gff3_blank_led_line_one_is_split_independent() {
-        let inputs: [&[u8]; 6] = [
+        let inputs: [&[u8]; 8] = [
+            // Review of #291: line 1 settled by a blank last piece.
+            b" \t ##\n#~a: 1\n",
+            b"  ##\n#~aaaaaa",
             b"\t\t\t\t##gff-version 3x\n##sequence-region\n",
             b"  ##gff-version 3\n#~a: 1\nchr1\t.\n",
             b" \t##gff\tx\n#~a: 1\n",
@@ -633,9 +656,41 @@ mod tests {
             }
         }
         assert_eq!(
-            frame(Kind::Gff3, inputs[0], 3).unwrap_err().code,
+            frame(Kind::Gff3, inputs[2], 3).unwrap_err().code,
             Code::G1BadVersionLine
         );
+    }
+
+    /// Review of #291 (finding 2): "too long" is judged by position. A line
+    /// 1 longer than the limit that is plainly data passes for every split;
+    /// one whose first limit + 1 bytes cannot settle it (blanks, or a
+    /// version line still running) is G1 for every split.
+    #[test]
+    fn gff3_long_line_one_is_judged_by_position() {
+        let limit = 64u64;
+        let frame_at = |input: &[u8], chunk: usize| {
+            let mut framer = Framer::new(Kind::Gff3, limit, 10_000);
+            let mut sink = |_part: Part<'_>| {};
+            for piece in input.chunks(chunk) {
+                framer.push(Some(piece), &mut sink)?;
+            }
+            framer.push(None, &mut sink)
+        };
+        let data_line = [b"chr1\t".as_slice(), &[b'A'; 200], b"\nchr2\n"].concat();
+        let blanks = [&[b' '; 100][..], b"##gff-version 3\n"].concat();
+        let version = [b"##gff-version 3".as_slice(), &[b' '; 100], b"\n"].concat();
+        let exact = [&[b' '; 49][..], b"##gff-version 3"].concat(); // 64 bytes, unended
+        for size in [1, 2, 7, 64, 65, 1000] {
+            assert!(frame_at(&data_line, size).is_ok(), "data chunk {size}");
+            for long in [&blanks, &version] {
+                assert_eq!(
+                    frame_at(long, size).unwrap_err().code,
+                    Code::G1BadVersionLine,
+                    "chunk {size}"
+                );
+            }
+            assert!(frame_at(&exact, size).is_ok(), "exact chunk {size}");
+        }
     }
 
     #[test]

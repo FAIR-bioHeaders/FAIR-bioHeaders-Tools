@@ -948,6 +948,8 @@ pub struct Verifier {
     cancelled: Arc<AtomicBool>,
     state: StreamState,
     since_check: u64,
+    /// Bytes of the undecided buffer already found blank (sniffing).
+    sniffed: usize,
     /// Whether `evaluate` keeps the sequence scan it read
     /// ([`Verifier::finish_keeping_scan`]), and the scan kept.
     keep_scan: bool,
@@ -971,6 +973,7 @@ impl Verifier {
             cancelled: Arc::new(AtomicBool::new(false)),
             state: StreamState::Open,
             since_check: 0,
+            sniffed: 0,
             keep_scan: false,
             kept: None,
         }
@@ -1129,7 +1132,7 @@ impl Verifier {
                 // framing at once, as strip and SeqCol do, so a late line
                 // in the first 16 decoded bytes is found before a gzip
                 // fault after it (review of #289).
-                if self.container == Container::Auto && !sniff_ready(buffer) {
+                if self.container == Container::Auto && !sniff_ready(buffer, &mut self.sniffed) {
                     return Ok(());
                 }
             }
@@ -1400,7 +1403,6 @@ impl Verifier {
     }
 }
 
-/// Sniff a container from the first decompressed bytes (never the name).
 /// Leading blank bytes container sniffing looks through, at most, before
 /// it calls the content YAML; it sees no more of the input than this.
 const SNIFF_LIMIT: usize = 1 << 16;
@@ -1409,19 +1411,32 @@ const SNIFF_LIMIT: usize = 1 << 16;
 /// container whatever comes next: 16 bytes for the prefixes, and up to the
 /// first byte that is not blank (JSON may follow blank lines), or
 /// [`SNIFF_LIMIT`] bytes. So the result never depends on how the input was
-/// split (review of #289).
-pub(crate) fn sniff_ready(buffer: &[u8]) -> bool {
+/// split (review of #289). `scanned` is how much of `buffer` earlier calls
+/// found blank, so a buffer growing in small pieces is scanned once.
+pub(crate) fn sniff_ready(buffer: &[u8], scanned: &mut usize) -> bool {
     if buffer.len() >= SNIFF_LIMIT {
         return true;
     }
     if buffer.len() < 16 {
         return false;
     }
-    let body = buffer.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buffer);
-    body.iter()
+    let bom = if buffer.starts_with(b"\xef\xbb\xbf") {
+        3
+    } else {
+        0
+    };
+    let from = (*scanned).max(bom);
+    if buffer[from..]
+        .iter()
         .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return true;
+    }
+    *scanned = buffer.len();
+    false
 }
 
+/// Sniff a container from the first decompressed bytes (never the name).
 fn sniff(start: &[u8]) -> Container {
     let start = &start[..start.len().min(SNIFF_LIMIT)];
     let body = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);

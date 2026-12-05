@@ -18,6 +18,6 @@ Local corpora (`corpus/<target>/`) are git-ignored. The exceptions are `corpus/<
 Some targets read selector bytes before the input:
 
 - `seqcol` uses its first byte as the chunk size.
-- `gzip` uses its first two bytes as the chunk size; the gzip data starts at byte 3.
+- `gzip` and `verify` use their first two bytes as the chunk size; the data starts at byte 3.
 
 A seed for these targets starts with those bytes.

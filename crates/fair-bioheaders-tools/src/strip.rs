@@ -156,6 +156,8 @@ struct StripPump<'a, W> {
     container: Container,
     transport: Transport,
     detect: Option<Vec<u8>>,
+    /// Bytes of `detect` already found blank (sniffing).
+    sniffed: usize,
     framer: Option<Framer>,
     summary: StripSummary,
     written_bytes: u64,
@@ -191,6 +193,7 @@ impl<'a, W: Write> StripPump<'a, W> {
             } else {
                 Some(Vec::new())
             },
+            sniffed: 0,
             framer: explicit.map(|kind| framer_for(engine, kind)),
             summary: StripSummary::default(),
             written_bytes: 0,
@@ -299,7 +302,7 @@ impl<'a, W: Write> StripPump<'a, W> {
     fn deliver_now(&mut self, piece: &[u8]) -> Result<(), StripError> {
         if let Some(buffer) = &mut self.detect {
             buffer.extend_from_slice(piece);
-            if !crate::engine::sniff_ready(buffer) {
+            if !crate::engine::sniff_ready(buffer, &mut self.sniffed) {
                 return Ok(());
             }
             let sniffed = std::mem::take(buffer);

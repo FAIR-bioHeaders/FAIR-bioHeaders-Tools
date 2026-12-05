@@ -7,7 +7,7 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **Split-independent reading: three framing and gzip fixes, and a faster
+- **Split-independent reading: framing, sniffing and gzip fixes, and a faster
   gzip header (Tools#214; found by the #289 review harness).** These are
   older bugs on main, found once the fuzz targets compared whole and
   chunked reads.
@@ -15,12 +15,21 @@ are released together from `core-vX.Y.Z` tags; see
     (`\t\t\t\t##gff-version 3x`) was `G1.bad-version-line` read whole but
     `INPUT.no-header` in small pieces, where strip even succeeded. The header
     phase now stays open until line 1 is complete while it may still be a
-    version line, so it is G1 for every split, as in the reference.
+    version line, so it is G1 for every split, as in the reference. A line 1
+    such as ` \t ##` is data however it arrives, so a `#~` line after it is
+    late (R10), as in the reference.
+  - **GFF3 line 1 over the header-bytes limit (1 MiB by default).** Such a
+    line was refused as "too long" when one piece held it all, and accepted
+    in smaller pieces. Line 1 is now "too long" only when its first
+    limit + 1 bytes cannot settle whether it is a version line (all
+    blanks, or a version line still running). So a long data line
+    (`chr1\t` and then 2 MB) passes for every split, as in the reference.
   - **`Auto` sniffing.** Sniffing looked at whatever the first piece held
     (at least 16 bytes). JSON after 16 or more blank bytes was therefore
     `metadata-json` or `metadata-yaml` depending on the split. Sniffing now
     reads past blank bytes to the first other byte, up to 64 KiB, and never
-    looks further. Verify and strip agree for every split.
+    looks further. Verify and strip agree for every split. From 65,536
+    leading blank bytes on, the input is YAML.
   - **Gzip header fields.** A FNAME or FCOMMENT over 1 MiB was refused only
     while its NUL had not yet arrived, so it was accepted or refused by
     split. Header fields are now read as they arrive and skipped without
@@ -32,8 +41,12 @@ are released together from `core-vX.Y.Z` tags; see
     took 869 ms as one buffer, against 135 ms in pieces. A header now takes
     only its own bytes, and the same file takes about 140 ms either way.
   - **Scope.** Behaviour only: no ABI or API change, and no
-    conformance-manifest change. The verify fuzz target now compares whole
-    and chunked reads for every container.
+    conformance-manifest change. The verify fuzz target now checks Verify
+    and Validate for all seven containers (`Auto`, FASTA, FHP FASTA, GFA,
+    GFF3, YAML and JSON metadata). A whole read and a push stream must both
+    succeed or both fail, and when both succeed their reports must be
+    equal. Like the gzip target, it takes a two-byte chunk size of up to
+    about 128 KiB.
 
 - **Gzip: bytes inflated before invalid deflate data are no longer dropped
   (Tools#214, found by David's supplemental fuzz run 47522655561).** When one
