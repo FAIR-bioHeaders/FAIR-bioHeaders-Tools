@@ -394,7 +394,15 @@ impl Framer {
                     ));
                 }
             }
-            if self.line == Some(LineKind::MaybeBlank) && piece.iter().any(|b| !is_py_space(*b)) {
+            // GFF3 line 1 is judged whole (G1): while it may still become a
+            // version line, the header phase does not end, however the input
+            // is split (review of #289; a blank-led `##gff-version 3x` is
+            // G1 read whole and must be in pieces too).
+            let line_one_open = gff3 && self.lines == 0 && self.versioned.is_none();
+            if self.line == Some(LineKind::MaybeBlank)
+                && !line_one_open
+                && piece.iter().any(|b| !is_py_space(*b))
+            {
                 self.in_header = false;
                 break;
             }
@@ -598,6 +606,36 @@ mod tests {
                 Code::G1BadVersionLine
             );
         }
+    }
+
+    /// Review of #289 (5a): a GFF3 line 1 that starts with blanks is judged
+    /// whole, so every split frames it as the whole input does (G1 for a
+    /// bad version line, which the reference reports too).
+    #[test]
+    fn gff3_blank_led_line_one_is_split_independent() {
+        let inputs: [&[u8]; 6] = [
+            b"\t\t\t\t##gff-version 3x\n##sequence-region\n",
+            b"  ##gff-version 3\n#~a: 1\nchr1\t.\n",
+            b" \t##gff\tx\n#~a: 1\n",
+            b"\t\t##gff-version 3\r\nchr1\n",
+            b"\t##gff-versio",
+            b"\t##gff-version 2",
+        ];
+        for input in inputs {
+            let whole = frame(Kind::Gff3, input, input.len());
+            for size in 1..input.len() {
+                let split = frame(Kind::Gff3, input, size);
+                match (&whole, &split) {
+                    (Ok(a), Ok(b)) => assert_eq!(a, b, "{input:?} chunk {size}"),
+                    (Err(a), Err(b)) => assert_eq!(a.code, b.code, "{input:?} chunk {size}"),
+                    _ => panic!("{input:?} chunk {size}: {whole:?} vs {split:?}"),
+                }
+            }
+        }
+        assert_eq!(
+            frame(Kind::Gff3, inputs[0], 3).unwrap_err().code,
+            Code::G1BadVersionLine
+        );
     }
 
     #[test]

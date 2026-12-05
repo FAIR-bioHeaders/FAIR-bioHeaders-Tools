@@ -14,13 +14,10 @@ use flate2::{Decompress, FlushDecompress, Status};
 /// The gzip magic bytes.
 pub const MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-const FTEXT: u8 = 1;
 const FHCRC: u8 = 2;
 const FEXTRA: u8 = 4;
 const FNAME: u8 = 8;
 const FCOMMENT: u8 = 16;
-/// Header fields longer than this are refused (names, comments, extra data).
-const MAX_HEADER_FIELD: usize = 1 << 20;
 
 /// A gzip failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +36,8 @@ fn error(code: Code, message: &str) -> GzipError {
 }
 
 enum State {
-    /// Collecting a member header.
-    Header(Vec<u8>),
+    /// Reading a member header.
+    Header(Box<Header>),
     /// Inflating member data.
     Data,
     /// Collecting the 8-byte trailer.
@@ -72,7 +69,7 @@ impl Decoder {
     /// A decoder positioned at the first member header.
     pub fn new() -> Decoder {
         Decoder {
-            state: State::Header(Vec::new()),
+            state: State::Header(Box::default()),
             inflate: Decompress::new(false),
             crc: crc32fast::Hasher::new(),
             size: 0,
@@ -101,23 +98,16 @@ impl Decoder {
         while !input.is_empty() || drain {
             drain = false;
             match &mut self.state {
-                State::Header(buffer) => {
-                    // Take bytes until the header parses or is known incomplete.
-                    let take = input.len();
-                    let before = buffer.len();
-                    buffer.extend_from_slice(&input[..take]);
-                    match parse_header(buffer).map_err(PushError::Gzip)? {
-                        Some(length) => {
-                            let used = length - before;
-                            input = &input[used..];
-                            self.inflate.reset(false);
-                            self.crc = crc32fast::Hasher::new();
-                            self.size = 0;
-                            self.state = State::Data;
-                        }
-                        None => {
-                            input = &input[take..];
-                        }
+                State::Header(header) => {
+                    // Only the header's own bytes are taken; its name and
+                    // comment are skipped, never held, whatever their length.
+                    let (used, done) = header.feed(input).map_err(PushError::Gzip)?;
+                    input = &input[used..];
+                    if done {
+                        self.inflate.reset(false);
+                        self.crc = crc32fast::Hasher::new();
+                        self.size = 0;
+                        self.state = State::Data;
                     }
                 }
                 State::Data => {
@@ -191,7 +181,7 @@ impl Decoder {
                     } else {
                         // A new member, or garbage: zlib decides once it has
                         // two bytes (one alone is a truncated member).
-                        self.state = State::Header(Vec::new());
+                        self.state = State::Header(Box::default());
                     }
                 }
                 State::Padding => {
@@ -212,13 +202,12 @@ impl Decoder {
     pub fn finish(&mut self) -> Result<(), GzipError> {
         match &self.state {
             State::Between | State::Padding => Ok(()),
-            State::Header(buffer) if buffer.is_empty() && self.members == 0 => {
-                Err(error(Code::R1GzipTruncated, "truncated gzip member"))
+            State::Header(header) if header.fixed.len() >= 2 && header.fixed[..2] != MAGIC => {
+                Err(error(
+                    Code::R1GzipTrailing,
+                    "incorrect header check (not a gzip member)",
+                ))
             }
-            State::Header(buffer) if buffer.len() >= 2 && buffer[..2] != MAGIC => Err(error(
-                Code::R1GzipTrailing,
-                "incorrect header check (not a gzip member)",
-            )),
             _ => Err(error(Code::R1GzipTruncated, "truncated gzip member")),
         }
     }
@@ -233,65 +222,148 @@ pub enum PushError<E> {
     Sink(E),
 }
 
-/// The header length when `buffer` holds a complete valid header, `None` if
-/// more bytes are needed.
-fn parse_header(buffer: &[u8]) -> Result<Option<usize>, GzipError> {
-    // zlib reads the header two bytes at a time: the magic, then the method
-    // and flags together, so a shorter header is a truncated member.
-    if buffer.len() >= 2 && buffer[..2] != MAGIC {
-        return Err(error(
-            Code::R1GzipTrailing,
-            "incorrect header check (not a gzip member)",
-        ));
+/// Where a member header is being read.
+#[derive(Default)]
+enum HeaderStage {
+    /// The 10 fixed bytes.
+    #[default]
+    Fixed,
+    /// The 2-byte FEXTRA length.
+    ExtraLength,
+    /// FEXTRA data bytes still to skip.
+    Extra(usize),
+    /// The FNAME field, up to its NUL.
+    Name,
+    /// The FCOMMENT field, up to its NUL.
+    Comment,
+    /// The 2-byte FHCRC.
+    Crc,
+}
+
+/// A member header read as it arrives (RFC 1952), checked as zlib checks
+/// it. Variable fields are skipped without being held, so any length is
+/// accepted, as zlib (and the reference) accept it, and memory stays
+/// bounded; FHCRC is checked against a running CRC of the header bytes.
+#[derive(Default)]
+struct Header {
+    fixed: Vec<u8>,
+    stage: HeaderStage,
+    /// FEXTRA length or FHCRC bytes collected so far.
+    pair: Vec<u8>,
+    crc: crc32fast::Hasher,
+}
+
+impl Header {
+    fn flags(&self) -> u8 {
+        self.fixed[3]
     }
-    if buffer.len() >= 4 && buffer[2] != 8 {
-        return Err(error(Code::R1GzipHeader, "unknown compression method"));
+
+    /// The stage after `stage`, skipping fields the flags leave out; `None`
+    /// once the header is complete.
+    fn next(&self, stage: &HeaderStage) -> Option<HeaderStage> {
+        let flags = self.flags();
+        let order = [
+            (FEXTRA, HeaderStage::ExtraLength),
+            (FNAME, HeaderStage::Name),
+            (FCOMMENT, HeaderStage::Comment),
+            (FHCRC, HeaderStage::Crc),
+        ];
+        let after = match stage {
+            HeaderStage::Fixed => 0,
+            HeaderStage::ExtraLength | HeaderStage::Extra(_) => 1,
+            HeaderStage::Name => 2,
+            HeaderStage::Comment => 3,
+            HeaderStage::Crc => 4,
+        };
+        order
+            .into_iter()
+            .skip(after)
+            .find(|(flag, _)| flags & flag != 0)
+            .map(|(_, stage)| stage)
     }
-    if buffer.len() >= 4 && buffer[3] & 0xe0 != 0 {
-        return Err(error(Code::R1GzipHeader, "unknown header flags set"));
-    }
-    if buffer.len() < 10 {
-        return Ok(None);
-    }
-    let flags = buffer[3];
-    let _ = FTEXT;
-    let mut position = 10;
-    if flags & FEXTRA != 0 {
-        if buffer.len() < position + 2 {
-            return Ok(None);
-        }
-        let length = u16::from_le_bytes([buffer[position], buffer[position + 1]]) as usize;
-        position += 2;
-        if buffer.len() < position + length {
-            return Ok(None);
-        }
-        position += length;
-    }
-    for flag in [FNAME, FCOMMENT] {
-        if flags & flag != 0 {
-            match buffer[position..].iter().position(|b| *b == 0) {
-                Some(end) => position += end + 1,
-                None => {
-                    if buffer.len() - position > MAX_HEADER_FIELD {
-                        return Err(error(Code::R1GzipHeader, "header field too long"));
+
+    /// Read header bytes from `input`: how many it used, and whether the
+    /// header is complete.
+    fn feed(&mut self, input: &[u8]) -> Result<(usize, bool), GzipError> {
+        let mut used = 0;
+        while used < input.len() {
+            let rest = &input[used..];
+            let (taken, finished) = match &mut self.stage {
+                HeaderStage::Fixed => {
+                    // zlib reads the magic, then the method and flags, two
+                    // bytes at a time: a shorter header is a truncated member.
+                    let take = (10 - self.fixed.len()).min(rest.len());
+                    self.fixed.extend_from_slice(&rest[..take]);
+                    if self.fixed.len() >= 2 && self.fixed[..2] != MAGIC {
+                        return Err(error(
+                            Code::R1GzipTrailing,
+                            "incorrect header check (not a gzip member)",
+                        ));
                     }
-                    return Ok(None);
+                    if self.fixed.len() >= 4 && self.fixed[2] != 8 {
+                        return Err(error(Code::R1GzipHeader, "unknown compression method"));
+                    }
+                    if self.fixed.len() >= 4 && self.fixed[3] & 0xe0 != 0 {
+                        return Err(error(Code::R1GzipHeader, "unknown header flags set"));
+                    }
+                    (take, self.fixed.len() == 10)
                 }
+                HeaderStage::ExtraLength => {
+                    let take = (2 - self.pair.len()).min(rest.len());
+                    self.pair.extend_from_slice(&rest[..take]);
+                    (take, self.pair.len() == 2)
+                }
+                HeaderStage::Extra(left) => {
+                    let take = (*left).min(rest.len());
+                    *left -= take;
+                    (take, *left == 0)
+                }
+                HeaderStage::Name | HeaderStage::Comment => {
+                    match rest.iter().position(|b| *b == 0) {
+                        Some(end) => (end + 1, true),
+                        None => (rest.len(), false),
+                    }
+                }
+                HeaderStage::Crc => {
+                    let take = (2 - self.pair.len()).min(rest.len());
+                    self.pair.extend_from_slice(&rest[..take]);
+                    used += take;
+                    if self.pair.len() < 2 {
+                        continue;
+                    }
+                    let stated = u16::from_le_bytes([self.pair[0], self.pair[1]]);
+                    let computed = (self.crc.clone().finalize() & 0xffff) as u16;
+                    if stated != computed {
+                        return Err(error(Code::R1GzipHeaderCrc, "header crc mismatch"));
+                    }
+                    return Ok((used, true));
+                }
+            };
+            self.crc.update(&rest[..taken]);
+            used += taken;
+            if !finished {
+                continue;
+            }
+            let stage = std::mem::take(&mut self.stage);
+            let next = match stage {
+                HeaderStage::ExtraLength => {
+                    let length = usize::from(u16::from_le_bytes([self.pair[0], self.pair[1]]));
+                    self.pair.clear();
+                    if length > 0 {
+                        Some(HeaderStage::Extra(length))
+                    } else {
+                        self.next(&HeaderStage::Extra(0))
+                    }
+                }
+                other => self.next(&other),
+            };
+            match next {
+                Some(stage) => self.stage = stage,
+                None => return Ok((used, true)),
             }
         }
+        Ok((used, false))
     }
-    if flags & FHCRC != 0 {
-        if buffer.len() < position + 2 {
-            return Ok(None);
-        }
-        let stated = u16::from_le_bytes([buffer[position], buffer[position + 1]]);
-        let computed = (crc32fast::hash(&buffer[..position]) & 0xffff) as u16;
-        if stated != computed {
-            return Err(error(Code::R1GzipHeaderCrc, "header crc mismatch"));
-        }
-        position += 2;
-    }
-    Ok(Some(position))
 }
 
 #[cfg(test)]
@@ -449,6 +521,105 @@ mod tests {
         for size in 1..=64 {
             assert!(run(size) == whole, "chunk {size}");
         }
+    }
+
+    /// A member with optional header fields; `hcrc` appends a header CRC,
+    /// correct or (with `bad`) not.
+    fn member_with(
+        data: &[u8],
+        extra: Option<&[u8]>,
+        name: Option<&[u8]>,
+        comment: Option<&[u8]>,
+        hcrc: Option<bool>,
+    ) -> Vec<u8> {
+        let mut flags = 0;
+        for (flag, on) in [
+            (FEXTRA, extra.is_some()),
+            (FNAME, name.is_some()),
+            (FCOMMENT, comment.is_some()),
+            (FHCRC, hcrc.is_some()),
+        ] {
+            if on {
+                flags |= flag;
+            }
+        }
+        let mut member = vec![0x1f, 0x8b, 8, flags, 0, 0, 0, 0, 0, 0xff];
+        if let Some(extra) = extra {
+            member.extend(u16::try_from(extra.len()).unwrap().to_le_bytes());
+            member.extend_from_slice(extra);
+        }
+        for field in [name, comment].into_iter().flatten() {
+            member.extend_from_slice(field);
+            member.push(0);
+        }
+        if let Some(good) = hcrc {
+            let crc = (crc32fast::hash(&member) & 0xffff) as u16 ^ u16::from(!good);
+            member.extend(crc.to_le_bytes());
+        }
+        let body = gzip(data);
+        member.extend_from_slice(&body[10..]);
+        member
+    }
+
+    /// Review of #289 (5c): header fields of any length are accepted, as zlib
+    /// and the reference accept them, for every split (a 1 MiB limit used to
+    /// apply only while the field's NUL had not arrived), and FHCRC is
+    /// checked the same way however the header is split.
+    #[test]
+    fn header_fields_any_length_every_split() {
+        let long = vec![b'n'; 1_500_000];
+        let data = b">a\nACGT\n";
+        let cases = [
+            (member_with(data, None, Some(&long), None, None), None),
+            (
+                member_with(
+                    data,
+                    Some(&long[..65_535]),
+                    Some(b"x.fa"),
+                    Some(&long),
+                    Some(true),
+                ),
+                None,
+            ),
+            (
+                member_with(data, Some(b""), None, Some(b"c"), Some(true)),
+                None,
+            ),
+            (
+                member_with(data, Some(b"ab"), Some(b"x"), None, Some(false)),
+                Some(Code::R1GzipHeaderCrc),
+            ),
+        ];
+        for (member, failure) in cases {
+            for size in [1, 2, 3, 7, 11, 4096, 1 << 16, 1 << 20, member.len()] {
+                if size < 4096 && member.len() > 100_000 {
+                    continue;
+                }
+                match decode(&member, size) {
+                    Ok(out) => {
+                        assert_eq!(failure, None, "chunk {size}");
+                        assert_eq!(out, data, "chunk {size}");
+                    }
+                    Err(e) => assert_eq!(Some(e.code), failure, "chunk {size}"),
+                }
+            }
+        }
+    }
+
+    /// Review of #289 (5d): a header takes only its own bytes, so a whole
+    /// buffer of many members decodes without copying the rest of the input
+    /// once per member.
+    #[test]
+    fn many_members_in_one_push() {
+        let mut input = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..2000u32 {
+            let piece = format!(">s{i}\nACGT\n");
+            input.extend(gzip(piece.as_bytes()));
+            expected.extend_from_slice(piece.as_bytes());
+        }
+        assert_eq!(decode(&input, input.len()).unwrap(), expected);
+        assert_eq!(decode(&input, 5).unwrap(), expected);
     }
 
     #[test]

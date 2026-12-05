@@ -1125,11 +1125,11 @@ impl Verifier {
         if let Body::Undecided(buffer) = &mut self.body {
             if let Some(c) = chunk {
                 buffer.extend_from_slice(c);
-                // Only sniffing needs 16 bytes. A named container starts
+                // Only sniffing needs a start. A named container starts
                 // framing at once, as strip and SeqCol do, so a late line
                 // in the first 16 decoded bytes is found before a gzip
                 // fault after it (review of #289).
-                if buffer.len() < 16 && self.container == Container::Auto {
+                if self.container == Container::Auto && !sniff_ready(buffer) {
                     return Ok(());
                 }
             }
@@ -1339,7 +1339,7 @@ impl Verifier {
             }
             Body::Metadata { json, buffer } => evaluate_metadata(&inner, &mut ev, json, &buffer),
             Body::Undecided(buffer) => {
-                // Fewer than 16 bytes in total: decide now.
+                // The input ended before sniffing was decided: decide now.
                 let container = if self.container == Container::Auto {
                     sniff(&buffer)
                 } else {
@@ -1401,7 +1401,29 @@ impl Verifier {
 }
 
 /// Sniff a container from the first decompressed bytes (never the name).
+/// Leading blank bytes container sniffing looks through, at most, before
+/// it calls the content YAML; it sees no more of the input than this.
+const SNIFF_LIMIT: usize = 1 << 16;
+
+/// Whether `buffer`, the start of the decoded input, is enough to sniff its
+/// container whatever comes next: 16 bytes for the prefixes, and up to the
+/// first byte that is not blank (JSON may follow blank lines), or
+/// [`SNIFF_LIMIT`] bytes. So the result never depends on how the input was
+/// split (review of #289).
+pub(crate) fn sniff_ready(buffer: &[u8]) -> bool {
+    if buffer.len() >= SNIFF_LIMIT {
+        return true;
+    }
+    if buffer.len() < 16 {
+        return false;
+    }
+    let body = buffer.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buffer);
+    body.iter()
+        .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
 fn sniff(start: &[u8]) -> Container {
+    let start = &start[..start.len().min(SNIFF_LIMIT)];
     let body = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
     if body.starts_with(b";~") || body.starts_with(b">") || body.starts_with(b";") {
         return Container::Fasta;
