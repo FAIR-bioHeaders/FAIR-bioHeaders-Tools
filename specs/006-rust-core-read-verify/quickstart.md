@@ -29,7 +29,7 @@ uv pip install /tmp/wheels/fair_bioheaders_tools-*.whl
 TOOLKIT_COMMIT=$(awk '/TOOLKIT_COMMIT:/ {print $2}' .github/workflows/engine-python.yml)
 git clone https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python /tmp/toolkit
 git -C /tmp/toolkit checkout "$TOOLKIT_COMMIT"
-uv pip install /tmp/toolkit pytest
+uv pip install '/tmp/toolkit[jsonld]' pytest 'rdflib>=7.1,<8' 'xmlschema>=4.0'
 (cd /tmp && python -c 'import bioheaders; print(bioheaders.__file__)')  # installed, not /tmp/toolkit
 (cd /tmp && pytest -q /tmp/toolkit/tests)                          # default: pure Python
 (cd /tmp && BIOHEADERS_ENGINE=rust pytest -q /tmp/toolkit/tests)   # opt-in engine
