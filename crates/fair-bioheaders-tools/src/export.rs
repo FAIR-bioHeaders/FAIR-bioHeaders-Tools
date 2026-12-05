@@ -16,8 +16,11 @@
 //! * the document bytes are written by [`crate::serialize::yaml`] /
 //!   [`crate::serialize::json`] — the same emitters `convert` uses;
 //! * the file-bound path delegates the checksum to
-//!   [`crate::Engine::combine_value`], which computes it over the
-//!   EXACT supplied sequence bytes.
+//!   [`crate::Engine::combine_value`], which computes it with combine
+//!   semantics over the emitted artifact's content (an existing header block
+//!   in the sequence is stripped and gzip/BGZF input is decoded first);
+//!   the separate `sequence_sha256` on [`Embedded`] is the digest of the
+//!   supplied buffer as given, framing included.
 //!
 //! # Metadata-only versus file-bound (FORMAT.md / #244 criterion 6)
 //!
@@ -29,8 +32,11 @@
 //!
 //! [`Engine::microdata_embed`] emits a file-bound FH* artifact only when the
 //! caller supplies the required sequence bytes; the checksum is then a real
-//! SHA-512/256 computed by the combine layer over those bytes, and the
-//! result carries the [`crate::combine::Combined`] evidence. Without the
+//! SHA-512/256 computed by the combine layer over the emitted artifact's
+//! content (combine semantics: an existing header block is stripped and
+//! gzip/BGZF input decoded first, exactly as `bioheaders combine` stamps a
+//! file), and the result carries the [`crate::combine::Combined`] evidence
+//! plus the supplied buffer's own SHA-256 as `sequence_sha256`. Without the
 //! bytes there is nothing to verify against, so the call refuses rather than
 //! stamping or claiming anything.
 //!
@@ -380,8 +386,11 @@ impl Engine {
 
     /// Emit a file-bound FH* artifact from the table: the record must pass
     /// metadata-document validation (an absent checksum is allowed), and the
-    /// checksum is computed and validated by the combine
-    /// layer over the EXACT `sequence` bytes. No sequence, no artifact —
+    /// checksum is computed and validated by the combine layer with combine
+    /// semantics — over the emitted artifact's content after an existing
+    /// header block is stripped and gzip/BGZF input decoded, not over the
+    /// raw supplied bytes (whose own digest is returned separately as
+    /// [`Embedded::sequence_sha256`]). No sequence, no artifact —
     /// this call cannot fabricate or carry forward a checksum.
     pub fn microdata_embed<'a>(
         &self,

@@ -1,0 +1,290 @@
+{
+ "gates": {
+  "G1_sniff_pearson_fasta": {
+   "pass": true,
+   "extension": "pearson_fasta",
+   "dataset": "4142da649294664b",
+   "note": "auto-detected on the native #24967 datatype; bytes preserved (checked in G4)"
+  },
+  "G2_generated_yaml_incomplete_until_combine": {
+   "pass": true,
+   "report_head": "Result: FAILED\nDataset: FAIR-bioHeaders metadata on Round-trip synthetic genome\nCheck: schema validation of the metadata\nChecked with: fair-bioheaders 0.14.0\n\nFHR: schema validation failed at $: 'checksum' is a required ",
+   "note": "expected intermediate state: the metadata tool drafts fields; combine computes the checksum"
+  },
+  "G3b_generated_metadata_combines_and_verifies": {
+   "pass": true,
+   "report_head": "Result: PASSED\nDataset: FAIR-bioHeaders combine on dataset 2 and 3\nCheck: schema validation of the header and checksum verification\nChecked with: fair-bioheaders 0.14.0\n\nChecksum verified.\n"
+  },
+  "G3_combine_golden_bytes": {
+   "pass": true,
+   "combined_sha256": "ad8fc67864daf0ad592eb6a4013ba681a8b75e304db6ef1c461f47810e60adda",
+   "golden_sha256": "ad8fc67864daf0ad592eb6a4013ba681a8b75e304db6ef1c461f47810e60adda",
+   "combined_extension": "fasta"
+  },
+  "G4_no_silent_conversion": {
+   "pass": true,
+   "consumed_input_datasets": [
+    "4142da649294664b"
+   ],
+   "original_dataset": "4142da649294664b",
+   "arrived_bytes_sha256": "ad8fc67864daf0ad592eb6a4013ba681a8b75e304db6ef1c461f47810e60adda",
+   "headed_sha256": "ad8fc67864daf0ad592eb6a4013ba681a8b75e304db6ef1c461f47810e60adda",
+   "datasets_created_note": "an implicit pearson->fasta conversion would consume a NEW dataset id and show its digested bytes; the job consumed the original upload id and the original headed digest",
+   "datasets_present": [],
+   "report_head": "Result: PASSED\nDataset: example.fhr.fasta\nCheck: schema validation of the header and checksum verification\nChecked with: fair-bioheaders 0.14.0\n\nChecksum verified.\n"
+  },
+  "G5_tamper_report_vs_job": {
+   "pass": true,
+   "tamper_dataset_extension": "pearson_fasta",
+   "job_state": "ok",
+   "tamper_report_head": "Result: FAILED\nDataset: checksum-mismatch.fhr.fasta\nCheck: schema validation of the header and checksum verification\nChecked with: fair-bioheaders 0.14.0\n\nFHR: Checksum verification failed\n",
+   "tampered_sha256": "ee8e1dc43f6b87b9b73a8134a5636be083f336f4d5c6f5add2c01acd48a56fdf"
+  },
+  "G6_strip_recovers_original": {
+   "pass": true,
+   "recovered_sha256": "33c3e276879a3e06951df69ec57fe20e9b1b1fff2e450fa6b6a6bdd15f32e658",
+   "plain_sha256": "33c3e276879a3e06951df69ec57fe20e9b1b1fff2e450fa6b6a6bdd15f32e658",
+   "output_extension": "fasta"
+  },
+  "G6_output_extension_fasta": {
+   "pass": true,
+   "recovered_sha256": "33c3e276879a3e06951df69ec57fe20e9b1b1fff2e450fa6b6a6bdd15f32e658",
+   "plain_sha256": "33c3e276879a3e06951df69ec57fe20e9b1b1fff2e450fa6b6a6bdd15f32e658",
+   "output_extension": "fasta"
+  },
+  "G8_learner_sniff_plain": {
+   "pass": true,
+   "extension": "fasta",
+   "learner_sha256": "dbf065ffc3f5bbaa7554ef53c6861399eecc597fe058df5f81ba557944e3f86b"
+  },
+  "G9_learner_round_trip": {
+   "pass": true,
+   "learner_bytes": 12361395,
+   "learner_sha256": "dbf065ffc3f5bbaa7554ef53c6861399eecc597fe058df5f81ba557944e3f86b",
+   "recovered_sha256": "dbf065ffc3f5bbaa7554ef53c6861399eecc597fe058df5f81ba557944e3f86b"
+  },
+  "G7_gxwf_imports": {
+   "pass": true,
+   "workflow_id": "4142da649294664b"
+  }
+ },
+ "steps": [
+  {
+   "label": "upload golden headed",
+   "dataset": {
+    "id": "4142da649294664b",
+    "ext": "pearson_fasta"
+   }
+  },
+  {
+   "label": "upload plain genome",
+   "dataset": {
+    "id": "472e810d5ce62a7f",
+    "ext": "fasta"
+   }
+  },
+  {
+   "label": "metadata generate",
+   "job_id": "6b15ba57b3241f70",
+   "state": "ok",
+   "consumed_inputs": {},
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "verify generated metadata (pre-combine)",
+   "job_id": "2517277d4ad7aa9d",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "6b15ba57b3241f70"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "combine generated metadata",
+   "job_id": "9eb5f4689593b8ff",
+   "state": "ok",
+   "consumed_inputs": {
+    "metadata": [
+     "6b15ba57b3241f70"
+    ],
+    "input": [
+     "472e810d5ce62a7f"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "verify combined (generated metadata)",
+   "job_id": "f72c0078cc7aaf95",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "9eb5f4689593b8ff"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "upload fixture yaml",
+   "dataset": {
+    "id": "34db5f13bad836aa",
+    "ext": "yaml"
+   }
+  },
+  {
+   "label": "combine fixture",
+   "job_id": "f5e382a4e2291722",
+   "state": "ok",
+   "consumed_inputs": {
+    "metadata": [
+     "34db5f13bad836aa"
+    ],
+    "input": [
+     "472e810d5ce62a7f"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "verify native pearson_fasta",
+   "job_id": "b9f76b2e00a97fc2",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "4142da649294664b"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "upload tampered headed",
+   "dataset": {
+    "id": "f608a0861de2082b",
+    "ext": "pearson_fasta"
+   }
+  },
+  {
+   "label": "verify tampered, report mode",
+   "job_id": "7d8e829568e34b47",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "f608a0861de2082b"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "verify tampered, fail mode",
+   "job_id": "1406101397bfe421",
+   "state": "error",
+   "consumed_inputs": {
+    "input": [
+     "f608a0861de2082b"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "strip native pearson_fasta",
+   "job_id": "0303ca3b1bba62eb",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "4142da649294664b"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "upload learner R6 plain",
+   "dataset": {
+    "id": "3b685a755f66909a",
+    "ext": "fasta"
+   }
+  },
+  {
+   "label": "combine learner",
+   "job_id": "50f7c8613010a0f0",
+   "state": "ok",
+   "consumed_inputs": {
+    "metadata": [
+     "6b15ba57b3241f70"
+    ],
+    "input": [
+     "3b685a755f66909a"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "verify learner headed",
+   "job_id": "eb5e2fb23f9bda36",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "50f7c8613010a0f0"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  },
+  {
+   "label": "strip learner",
+   "job_id": "b19e48f904d79de6",
+   "state": "ok",
+   "consumed_inputs": {
+    "input": [
+     "50f7c8613010a0f0"
+    ]
+   },
+   "before_ids": [],
+   "created_datasets": []
+  }
+ ],
+ "tools": {
+  "fair_bioheaders_metadata": {
+   "version": "0.13.1+galaxy1",
+   "name": "FAIR-bioHeaders metadata",
+   "id": "fair_bioheaders_metadata"
+  },
+  "fair_bioheaders_combine": {
+   "version": "0.13.1+galaxy1",
+   "name": "FAIR-bioHeaders combine",
+   "id": "fair_bioheaders_combine"
+  },
+  "fair_bioheaders_verify": {
+   "version": "0.13.1+galaxy1",
+   "name": "FAIR-bioHeaders verify",
+   "id": "fair_bioheaders_verify"
+  },
+  "fair_bioheaders_strip": {
+   "version": "0.13.1+galaxy1",
+   "name": "FAIR-bioHeaders strip",
+   "id": "fair_bioheaders_strip"
+  }
+ },
+ "identity": {
+  "galaxy_version": {
+   "version_major": "27.0",
+   "version_minor": "dev0"
+  },
+  "plain_extension": "fasta",
+  "toolkit_report_line": "fair-bioheaders 0.14.0",
+  "workflow_import_id": "4142da649294664b",
+  "history_id": "4142da649294664b",
+  "url": "http://127.0.0.1:19312"
+ }
+}
