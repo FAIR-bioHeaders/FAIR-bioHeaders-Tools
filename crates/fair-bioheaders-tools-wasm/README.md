@@ -20,8 +20,10 @@ provisional.
   (`fh_stream_new/feed/finish`).
 - The FHGFF3 header report (`fh_gff3_header_report`).
 - Strip: on whole inputs (`fh_strip_bytes`) or chunked
-  (`fh_strip_stream_new/feed/finish`, new in 0.2), each feed returning the
-  payload it released.
+  (`fh_strip_stream_new/feed/finish`, new in 0.2). Each feed returns the
+  payload it released and how much input it consumed: a feed stops once it
+  has released about 1 MiB (less than 2.1 MiB in all, whatever the
+  compression ratio), and the host feeds the rest of the chunk again.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -84,7 +86,10 @@ RUSTFLAGS="--remap-path-prefix=$REPO=/fair-bioheaders-tools --remap-path-prefix=
 - Handles are never reused. An instance has 2^32 - 2 of them (every engine,
   stream and result takes one); past that the module traps rather than reuse
   one, so a host that makes billions of calls should load a fresh instance
-  now and then.
+  now and then. Streams spend them fastest with tiny chunks: every feed is
+  at least one call (a strip stream makes one per MiB of payload, too), so
+  a 3 GB file fed in 1-byte chunks would use most of an instance's
+  handles. Feed chunks of 64 KiB or more.
 - Sentinels: `genome_c = -2` is "no genome" for the header report;
   `fh_container_for_name` returns -1 for a name the reference does not read
   and -3 for a name that is not UTF-8.
@@ -106,12 +111,22 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 - Larger files: verify and validate stream (`fh_stream_*`, `verifyChunks`,
   `FhEngine.verify(InputStream, ...)`) in constant memory, and so does strip
   (`fh_strip_stream_*`, `stripStream`/`stripChunks`, `FhEngine.stripStream`
-  and `FhEngine.strip(InputStream, OutputStream, ...)`): a 3.2 GB strip
-  under Node and a 2.5 GB one under Chicory end with at most 32 MiB of
-  linear memory (the API tests). If a late header rejects the input, the
-  payload already returned is `written_bytes` in the finish document; how
-  much that is depends on the chunk boundaries, as for every streaming
-  strip, so write to a temporary file and discard it on a rejection.
+  and `FhEngine.strip(InputStream, OutputStream, ...)`), whatever the
+  compression ratio: each feed stops after about 1 MiB of payload. The API
+  tests strip, with at most 32 MiB of linear memory, a 3.2 GB FASTA and a
+  3 GB gzip of N lines (about 290:1, its 11 MB fed as one chunk) under Node,
+  and a 2.5 GB FASTA and a 2.6 GB such gzip under Chicory.
+- **A streamed strip can be rejected after payload went out.** Any
+  rejection can follow released payload: a late header line found while
+  feeding, and a truncated or corrupt gzip member (a bad CRC or length),
+  which only the end of the input reveals, after its whole payload was
+  released. The finish document's `written_bytes` counts what went out (it
+  depends on the chunk boundaries). `stripChunks` and
+  `FhEngine.strip(InputStream, OutputStream, ...)` throw on a rejection
+  (`FhStripRejected`, `FhStripRejectedException`, both carrying
+  `written_bytes`), so write to a temporary file and rename it only on
+  success (the examples below). `fh_strip_bytes` is all-or-nothing: a
+  rejection has no payload.
 - On the JVM the heap holds the input, the module's memory (up to 2 GiB) and
   the result, so large inputs need a matching `-Xmx`.
 - **Stack.** Under the default limits (`yaml_depth` 64) no input needs much
@@ -135,10 +150,32 @@ const core = await FhCore.load(await (await fetch("fhcore.wasm")).arrayBuffer())
 const engine = core.engine();               // or core.engine({ profile, limits, raise_limits, draft_lanes })
 const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
 const streamed = await engine.verifyChunks(fs.createReadStream(path));
-const out = fs.createWriteStream(dest);       // strip a file of any size
-const stripped = await engine.stripChunks(fs.createReadStream(path), (piece) => out.write(piece));
-// stripped.status: "stripped" or "rejected" (stripped.written_bytes were already passed on)
 const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: genome });
+```
+
+Stripping a file of any size, all-or-nothing, with backpressure (`onPayload`
+is awaited before the next piece, so wait for `"drain"` when `write` returns
+false):
+
+```js
+import fs from "node:fs";
+import { once } from "node:events";
+import { FhStripRejected } from "./index.js";
+
+const tmp = `${dest}.partial`;
+const out = fs.createWriteStream(tmp);
+try {
+  const result = await engine.stripChunks(fs.createReadStream(path, { highWaterMark: 1 << 20 }), async (piece) => {
+    if (!out.write(piece)) await once(out, "drain");
+  });
+  out.end();
+  await once(out, "finish");
+  fs.renameSync(tmp, dest);                     // result.status === "stripped"
+} catch (e) {
+  out.destroy();
+  fs.rmSync(tmp, { force: true });              // e instanceof FhStripRejected: e.written_bytes had gone to tmp
+  throw e;
+}
 ```
 
 A trap (an engine panic), or any other exception escaping the module while a
@@ -164,8 +201,22 @@ FhCore core = FhCore.load();                  // the bundled module, compiled to
 try (FhEngine engine = core.engine()) {
     String report = engine.verify(bytes);     // JSON
     String streamed = engine.verify(inputStream, FhCore.OP_VERIFY, FhCore.C_AUTO, 1 << 20);
-    String strip = engine.strip(inputStream, outputStream, FhCore.C_AUTO, 1 << 20); // JSON; payload to outputStream
 }
+```
+
+Stripping a file of any size, all-or-nothing:
+
+```java
+Path tmp = dest.resolveSibling(dest.getFileName() + ".partial");
+try (FhEngine engine = core.engine();
+        InputStream in = Files.newInputStream(path);
+        OutputStream out = new BufferedOutputStream(Files.newOutputStream(tmp))) {
+    engine.strip(in, out, FhCore.C_AUTO, 1 << 20);  // the stripped result (JSON)
+} catch (FhStripRejectedException e) {             // e.writtenBytes() had gone to tmp
+    Files.deleteIfExists(tmp);
+    throw e;
+}
+Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
 ```
 
 An instance is single-threaded, so use one per thread. Module calls run on a
@@ -196,7 +247,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 14,384 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 14,391 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

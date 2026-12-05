@@ -192,8 +192,180 @@ class FhCoreTest {
                 assertEquals(5, assertThrows(FhException.class, s::finish).code());
             }
             assertEquals(3, assertThrows(FhException.class, () -> engine.stripStream(FhCore.C_METADATA_YAML)).code());
+
+            // strip(in, out) throws on a rejection, after the payload it already wrote: a late
+            // header line while feeding; a truncated or corrupt gzip member only at the end (its
+            // whole payload went out first).
+            byte[] plain = (";~a: b\n>s\n" + "ACGT\n".repeat(20000)).getBytes(StandardCharsets.US_ASCII);
+            byte[] gz = gzip(plain, 6);
+            byte[] badCrc = gz.clone();
+            java.util.Arrays.fill(badCrc, gz.length - 8, gz.length - 4, (byte) 0);
+            Object[][] rejections = {
+                {";~a: b\n>s\nACGT\n;~late: x\n".getBytes(StandardCharsets.US_ASCII), "R10.late-header", false},
+                {java.util.Arrays.copyOf(gz, gz.length - 4), "R1.gzip-truncated", true},
+                {badCrc, "R1.gzip-crc-mismatch", true},
+            };
+            for (Object[] r : rejections) {
+                byte[] data = (byte[]) r[0];
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                FhStripRejectedException e = assertThrows(
+                        FhStripRejectedException.class,
+                        () -> engine.strip(new ByteArrayInputStream(data), out, FhCore.C_AUTO, 100));
+                assertEquals(r[1], e.code());
+                assertEquals(out.size(), e.writtenBytes());
+                assertEquals("rejected", JSON.readTree(e.json()).get("status").asText());
+                if ((Boolean) r[2]) {
+                    assertEquals(plain.length - 7, out.size());
+                }
+            }
+
+            // A chunk size must be positive.
+            for (int bad : new int[] {0, -1}) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> engine.strip(new ByteArrayInputStream(file), new java.io.ByteArrayOutputStream(), FhCore.C_FASTA, bad));
+                assertThrows(IllegalArgumentException.class,
+                        () -> engine.verify(new ByteArrayInputStream(file), FhCore.OP_VERIFY, FhCore.C_FASTA, bad));
+            }
         }
         assertTrue(!core.poisoned());
+    }
+
+    private static byte[] gzip(byte[] data, int level) throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream z = new java.util.zip.GZIPOutputStream(out) {
+            {
+                def.setLevel(level);
+            }
+        }) {
+            z.write(data);
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void aGzipOfNLinesLargerThanChicorysMemoryStripsInBoundedMemory() throws Exception {
+        // Gzip members of 1 MiB of N lines each (about 3.6 KiB compressed), 2,500 of them: 9 MB
+        // compressed read in 4 MiB chunks, 2.6 GB of payload, past Chicory's 2 GiB of
+        // linear memory. A feed stops once it has released its budget, so linear memory stays
+        // small however compressible the input is.
+        int line = 81;
+        byte[] block = new byte[line * 12945];
+        java.util.Arrays.fill(block, (byte) 'N');
+        for (int i = 80; i < block.length; i += line) {
+            block[i] = '\n';
+        }
+        int members = 2500;
+        byte[] head = gzip(";~a: b\n>chr\n".getBytes(StandardCharsets.US_ASCII), 9);
+        byte[] member = gzip(block, 9);
+        byte[] gz = new byte[head.length + members * member.length];
+        System.arraycopy(head, 0, gz, 0, head.length);
+        for (int i = 0; i < members; i++) {
+            System.arraycopy(member, 0, gz, head.length + i * member.length, member.length);
+        }
+        java.security.MessageDigest want = java.security.MessageDigest.getInstance("SHA-256");
+        want.update(">chr\n".getBytes(StandardCharsets.US_ASCII));
+        for (int i = 0; i < members; i++) {
+            want.update(block);
+        }
+        java.security.MessageDigest got = java.security.MessageDigest.getInstance("SHA-256");
+        long[] seen = {0, 0}; // released, largest write
+        java.io.OutputStream sink = new java.io.OutputStream() {
+            @Override
+            public void write(int b) {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                got.update(b, off, len);
+                seen[0] += len;
+                seen[1] = Math.max(seen[1], len);
+            }
+        };
+        FhCore core = FhCore.load();
+        JsonNode result;
+        try (FhEngine engine = core.engine()) {
+            result = JSON.readTree(engine.strip(new ByteArrayInputStream(gz), sink, FhCore.C_AUTO, 4 << 20));
+        }
+        long payload = 5 + (long) members * block.length;
+        assertEquals("stripped", result.get("status").asText());
+        assertEquals(payload, result.get("payload_bytes").asLong());
+        assertEquals(payload, seen[0]);
+        assertTrue(java.security.MessageDigest.isEqual(want.digest(), got.digest()), "payload digest");
+        assertTrue(seen[1] < (long) (2.1 * (1 << 20)), "a write of " + seen[1] + " bytes");
+        long bound = 32L << 20;
+        assertTrue(core.memoryBytes() <= bound, "linear memory " + core.memoryBytes() + " > " + bound);
+        System.out.println("2.6 GB gzip strip (" + gz.length + " compressed bytes): linear memory "
+                + core.memoryBytes() + " bytes, largest write " + seen[1]);
+    }
+
+    @Test
+    void aModuleOfAnotherMinorIsRefused() {
+        // Hand-built modules exporting the interface version and stubs for what the host looks
+        // up; the minor is the compatibility unit while the major is 0.
+        int major = FhCore.WASM_INTERFACE_MAJOR;
+        int minor = FhCore.WASM_INTERFACE_MINOR;
+        assertTrue(!new FhCore(Parser.parse(new ByteArrayInputStream(versionModule(major, minor))), false).poisoned());
+        for (int[] v : new int[][] {{major, minor - 1}, {major, minor + 1}, {major + 1, minor}}) {
+            FhException e = assertThrows(FhException.class,
+                    () -> new FhCore(Parser.parse(new ByteArrayInputStream(versionModule(v[0], v[1]))), false));
+            assertEquals(8, e.code());
+            assertTrue(e.getMessage().contains(v[0] + "." + v[1]), e.getMessage());
+        }
+    }
+
+    // A module with one memory and two functions, () -> i32 returning 0 and () -> i32 returning
+    // the minor; the major and every other export the host looks up are the first.
+    private static byte[] versionModule(int major, int minor) {
+        java.io.ByteArrayOutputStream exports = new java.io.ByteArrayOutputStream();
+        String[] zero = {
+            "_initialize", "fh_alloc", "fh_free", "fh_result_rc", "fh_result_json_ptr", "fh_result_json_len",
+            "fh_result_data_ptr", "fh_result_data_len", "fh_result_handle", "fh_result_free",
+        };
+        int count = 0;
+        for (String name : zero) {
+            export(exports, name, 0, 0);
+            count++;
+        }
+        export(exports, "fh_wasm_interface_major", 0, 1);
+        export(exports, "fh_wasm_interface_minor", 0, 2);
+        export(exports, "memory", 2, 0);
+        count += 3;
+        java.io.ByteArrayOutputStream m = new java.io.ByteArrayOutputStream();
+        m.writeBytes(new byte[] {0, 'a', 's', 'm', 1, 0, 0, 0});
+        section(m, 1, new byte[] {1, 0x60, 0, 1, 0x7f});
+        section(m, 3, new byte[] {3, 0, 0, 0});
+        section(m, 5, new byte[] {1, 0, 1});
+        java.io.ByteArrayOutputStream e = new java.io.ByteArrayOutputStream();
+        e.write(count);
+        e.writeBytes(exports.toByteArray());
+        section(m, 7, e.toByteArray());
+        section(m, 10, new byte[] {
+            3,
+            4, 0, 0x41, 0, 0x0b,
+            4, 0, 0x41, (byte) major, 0x0b,
+            4, 0, 0x41, (byte) minor, 0x0b,
+        });
+        return m.toByteArray();
+    }
+
+    private static void export(java.io.ByteArrayOutputStream out, String name, int kind, int index) {
+        byte[] b = name.getBytes(StandardCharsets.US_ASCII);
+        out.write(b.length);
+        out.writeBytes(b);
+        out.write(kind);
+        out.write(index);
+    }
+
+    private static void section(java.io.ByteArrayOutputStream out, int id, byte[] body) {
+        out.write(id);
+        int n = body.length;
+        do {
+            int b = n & 0x7f;
+            n >>>= 7;
+            out.write(n == 0 ? b : b | 0x80);
+        } while (n != 0);
+        out.writeBytes(body);
     }
 
     @Test

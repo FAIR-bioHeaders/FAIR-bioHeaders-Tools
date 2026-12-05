@@ -199,9 +199,17 @@ streaming strip need an engine, C ABI or PyO3 change?
   call back into it mid-call. It needs the push form of the same pump.
 
 **Decision.** Add `Engine::stripper(container) -> Stripper` to the engine,
-with `feed(chunk, out)` and `finish(out) -> StripSummary`. It is the
-existing pump with the engine cloned in (it was borrowed) and a `Vec<u8>`
-writer the caller drains after each call: no new strip logic. After an
+with `feed(chunk, out) -> consumed` and `finish(out) -> StripSummary`. It is
+the existing pump with the engine cloned in (it was borrowed) and a
+`Vec<u8>` writer the caller drains after each call: no new strip logic. A
+feed pushes its chunk in steps (64 KiB plain, as `strip_reader`'s read
+buffer; 1 KiB compressed) and stops once it has released its output budget
+(1 MiB), returning what it consumed; the caller feeds the rest again. One
+step releases at most 1,032 KiB + 64 KiB (deflate's maximum ratio, plus the
+decoder's output buffer), so a feed releases under 2.1 MiB whatever the
+ratio. (The first version decoded a whole chunk per feed, so 1 MiB of gzipped
+N lines, about 290:1, released about 290 MiB at once and a 4 MiB chunk
+trapped: the #290 review, finding 1.) After an
 error the `Stripper` is finished (`EngineError::State`). The C ABI (0.6),
 PyO3 and their tests are unchanged, so no three-PR ABI procedure is
 needed. Wasm exports it as `fh_strip_stream_new/feed/finish` (interface
@@ -209,20 +217,26 @@ needed. Wasm exports it as `fh_strip_stream_new/feed/finish` (interface
 
 **Evidence.** `crates/fair-bioheaders-tools/tests/strip_stream.rs` streams
 every `strip-parity.json` input with its explicit container and with
-`auto`, at every chunk size from 1 byte to the whole input (799,642 strips):
-each equals `strip_reader` with the same chunks (payload, summary, or the
-rejection's diagnostic and `written_bytes`), and each stripped input equals
-`strip_bytes`. On a rejection `written_bytes` always equals the payload
+`auto`, at every chunk size from 1 byte to the whole input (799,642 strips,
+plus 6,988 with output budgets of 1 and 64 bytes at four chunk sizes, so
+feeds stop early): each equals `strip_reader` reading the same input steps
+(payload, summary, or the rejection's diagnostic and `written_bytes`), no
+feed releases more than its budget plus one step, and each stripped input
+equals `strip_bytes`. On a rejection `written_bytes` always equals the payload
 released. For 48 of the 62 rejected (input, container) pairs, how much
 payload precedes the rejection varies with the chunk size; this is the
 streaming contract (`strip_reader` behaves identically), and the feed that
 meets the late header can itself release bytes (in `auto` the sniffed
 first 16 bytes, for example). The Wasm parity cases then hold the module
 to the native result at chunk sizes 1, 2, 3, 7, 61 and 64 KiB under Node and
-Chicory.
+Chicory, plus truncated and bad-CRC gzip (rejected only at `finish`, after
+the whole payload) and an 8 MiB gzip of N lines fed in 64 KiB chunks (several
+feeds per chunk).
 
-**Memory.** A feed copies its chunk into linear memory and the released
-payload out; the pump keeps at most a line of framing state (or the
-decoder's window), plus the header. A 3.2 GB strip under Node and a 2.5 GB
-strip under Chicory (1 MiB chunks) end with linear memory at most 32 MiB
-(the tests assert it and the growth after the header).
+**Memory.** The host copies each chunk into linear memory once and calls
+feed on what is left until it is consumed; each call's released payload
+(under 2.1 MiB) is copied out. The pump keeps a few bytes of framing state,
+the decoder's window and the header block. Under Node a 3.2 GB FASTA (1 MiB
+chunks) and a 3 GB gzip of N lines (11 MB compressed, fed as one chunk), and
+under Chicory a 2.5 GB FASTA and a 2.6 GB such gzip (4 MiB chunks), end with
+linear memory at most 32 MiB (the tests assert it).

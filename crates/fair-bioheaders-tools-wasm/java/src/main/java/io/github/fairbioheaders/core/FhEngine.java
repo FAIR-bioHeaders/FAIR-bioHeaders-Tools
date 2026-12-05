@@ -53,6 +53,7 @@ public final class FhEngine implements AutoCloseable {
      * for validate once the verdict is decided, as {@code verify_reader} does). The report (JSON).
      */
     public String verify(InputStream in, int op, int container, int chunkSize) throws IOException {
+        checkChunkSize(chunkSize);
         try (FhStream s = stream(op, container)) {
             byte[] buffer = new byte[chunkSize];
             int n;
@@ -102,25 +103,40 @@ public final class FhEngine implements AutoCloseable {
 
     /**
      * Strip {@code in} into {@code out}, read in chunks of {@code chunkSize} bytes, in bounded
-     * memory; the strip result (JSON). A rejection stops the read, and its {@code written_bytes}
-     * counts what {@code out} already received; a caller that needs all-or-nothing writes to a
-     * temporary file and renames it only when the status is {@code stripped}.
+     * memory (each write to {@code out} is at most about 2 MiB, whatever the compression ratio);
+     * the strip result (JSON), whose status is {@code stripped}.
+     *
+     * @throws FhStripRejectedException when the input is rejected (a late header line, or a
+     *     truncated or corrupt gzip member, which only the end of the input reveals). {@code out}
+     *     may already hold payload by then ({@link FhStripRejectedException#writtenBytes}): write
+     *     to a temporary file and rename it only on success.
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
      */
     public String strip(InputStream in, java.io.OutputStream out, int container, int chunkSize)
             throws IOException {
+        checkChunkSize(chunkSize);
+        FhCore.Result result;
         try (FhStripStream s = stripStream(container)) {
             byte[] buffer = new byte[chunkSize];
             int n;
             while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
-                byte[] chunk = n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n);
-                out.write(s.feed(chunk));
+                s.feed(buffer, 0, n, out::write);
                 if (s.rejected()) {
                     break;
                 }
             }
-            FhCore.Result result = s.finish();
+            result = s.finish();
             out.write(result.data());
-            return result.json();
+        }
+        if (!result.json().contains("\"status\":\"stripped\"")) {
+            throw new FhStripRejectedException(result.json());
+        }
+        return result.json();
+    }
+
+    private static void checkChunkSize(int chunkSize) {
+        if (chunkSize <= 0) {
+            throw new IllegalArgumentException("chunkSize must be positive, not " + chunkSize);
         }
     }
 

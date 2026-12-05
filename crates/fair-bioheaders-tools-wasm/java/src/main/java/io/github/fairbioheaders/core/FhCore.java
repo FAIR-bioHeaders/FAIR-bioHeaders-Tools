@@ -391,6 +391,28 @@ public final class FhCore {
         }
     }
 
+    /** {@link #copyIn} from any thread; free the copy with {@link #unhold}. */
+    int hold(byte[] data) {
+        return onWorker(() -> copyIn(data));
+    }
+
+    /** {@link #release} from any thread. */
+    void unhold(int p, int n) {
+        onWorker(() -> {
+            release(p, n);
+            return null;
+        });
+    }
+
+    /** Call a result-returning export with numeric arguments; throws on a call failure. */
+    Result checkedAt(String name, long... args) {
+        Result r = onWorker(() -> take(call(instance.export(name), args)[0]));
+        if (r.rc() != 0) {
+            throw FhException.of(r);
+        }
+        return r;
+    }
+
     /** Read and free a result handle. */
     Result take(long r) {
         try {

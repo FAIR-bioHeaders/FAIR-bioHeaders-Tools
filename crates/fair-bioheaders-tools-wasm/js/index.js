@@ -81,6 +81,23 @@ export class FhError extends Error {
   }
 }
 
+/**
+ * A strip that was rejected (a late header line, a truncated or corrupt
+ * gzip member, ...), thrown by `Engine.stripChunks`. Payload may already
+ * have gone to the sink: `written_bytes` says how much (it depends on the
+ * chunk boundaries), so discard the output. `result` is the full strip
+ * result, `diagnostic` its diagnostic.
+ */
+export class FhStripRejected extends Error {
+  constructor(result) {
+    super(`strip rejected (${result.diagnostic?.code}): ${result.diagnostic?.message}; ${result.written_bytes} payload bytes were already written`);
+    this.name = "FhStripRejected";
+    this.result = result;
+    this.diagnostic = result.diagnostic;
+    this.written_bytes = result.written_bytes;
+  }
+}
+
 const ERRNO_SUCCESS = 0;
 const ERRNO_BADF = 8;
 const ERRNO_NOTCAPABLE = 76;
@@ -253,8 +270,19 @@ export class FhCore {
   // Copy `data` into module memory, run `f(ptr, len)`, free the copy.
   #withBytes(data, f) {
     const b = asBytes(data);
+    const p = this.#copyIn(b);
+    try {
+      return f(p, b.length);
+    } finally {
+      this.#release(p, b.length);
+    }
+  }
+
+  // A copy of the bytes `b` in module memory (0 when empty); free it with
+  // `#release`.
+  #copyIn(b) {
     const len = b.length;
-    if (len === 0) return f(0, 0);
+    if (len === 0) return 0;
     if (len > MAX_INPUT_BYTES) {
       throw new FhError(4, `an input of ${len} bytes is over the ${MAX_INPUT_BYTES}-byte limit of one call`);
     }
@@ -264,10 +292,15 @@ export class FhCore {
     }
     try {
       new Uint8Array(this.#x.memory.buffer, p, len).set(b);
-      return f(p, len);
-    } finally {
-      if (!this.poisoned) this.#call(() => this.#x.fh_free(p, len));
+    } catch (e) {
+      this.#release(p, len);
+      throw e;
     }
+    return p;
+  }
+
+  #release(p, len) {
+    if (p !== 0 && !this.poisoned) this.#call(() => this.#x.fh_free(p, len));
   }
 
   /** Read and free a result: `{ rc, json, data, handle }`. */
@@ -354,6 +387,8 @@ export class FhCore {
       call: (f) => this.#call(f),
       result: (f) => this.#result(f),
       withBytes: (d, f) => this.#withBytes(d, f),
+      copyIn: (b) => this.#copyIn(b),
+      release: (p, n) => this.#release(p, n),
       x: this.#x,
     });
   }
@@ -429,8 +464,9 @@ export class Engine {
   }
 
   /**
-   * A chunked strip, in bounded memory: `feed(chunk)` returns the payload
-   * bytes the chunk released, `finish()` the strip result with the last
+   * A chunked strip, in bounded memory: `pieces(chunk)` yields the payload
+   * the chunk releases (at most about 2 MiB per piece, whatever the
+   * compression ratio), `finish()` returns the strip result with the last
    * bytes as `payload`. See `StripStream`.
    */
   stripStream({ container } = {}) {
@@ -441,26 +477,35 @@ export class Engine {
 
   /**
    * Strip an async (or sync) iterable of chunks, handing each released
-   * payload piece to `onPayload(piece)` as it comes (write it to a file or
-   * a stream). Returns the strip result (`payload` is not set: every byte
-   * went to `onPayload`). A rejection stops the read; `written_bytes` then
-   * counts what `onPayload` already received.
+   * payload piece (at most about 2 MiB) to `onPayload(piece)` as it comes.
+   * `onPayload` is awaited before the next piece is made, so return a
+   * promise that settles when the sink has taken the piece (for a Node
+   * stream, when `write` returns true or after `"drain"`); a function that
+   * returns at once lets a slow sink queue the whole payload.
+   *
+   * Returns the strip result (without `payload`: every byte went to
+   * `onPayload`) when the status is `stripped`. A rejection (a late header
+   * line, or a truncated or corrupt gzip member, which only the end of the
+   * input reveals) throws `FhStripRejected` after payload may already have
+   * gone to `onPayload` (its `written_bytes`): write to a temporary file and
+   * rename it only on success.
    */
   async stripChunks(chunks, onPayload, options = {}) {
     const stream = this.stripStream(options);
+    let result;
     try {
       for await (const chunk of chunks) {
-        const piece = stream.feed(chunk);
-        if (piece.length > 0) await onPayload(piece);
+        for (const piece of stream.pieces(chunk)) await onPayload(piece);
         if (stream.rejected) break;
       }
-      const result = stream.finish();
+      result = stream.finish();
       if (result.payload.length > 0) await onPayload(result.payload);
       delete result.payload;
-      return result;
     } finally {
       stream.free();
     }
+    if (result.status !== "stripped") throw new FhStripRejected(result);
+    return result;
   }
 
   /**
@@ -488,12 +533,16 @@ export class Engine {
     );
   }
 
-  /** Strip the header block: the JSON result plus `payload` (a Uint8Array, or null when rejected). */
+  /**
+   * Strip the header block of one input held whole: the JSON result plus
+   * `payload`, a Uint8Array (empty when rejected: this strip is
+   * all-or-nothing, and `written_bytes` is 0).
+   */
   strip(data, { container } = {}) {
     const c = containerCode(container);
     const out = this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_strip_bytes(this.handle, c, p, n)));
     const value = parse(out);
-    value.payload = value.status === "stripped" ? out.data : null;
+    value.payload = out.data;
     return value;
   }
 
@@ -533,14 +582,22 @@ export class Stream {
 }
 
 /**
- * A chunked strip. `feed(chunk)` returns the payload bytes that chunk
- * released (often a little behind the input: the framer holds a partial line
- * and the header block until it can decide). A late header line is a
- * rejection, not an error: `feed` sets `rejected`, later feeds return
- * nothing, and `finish()` returns the `rejected` result, whose
- * `written_bytes` counts the payload already released. That count depends on
- * where the chunks fall, so a caller that needs all-or-nothing holds the
- * payload (or writes a temporary file) until `finish()` says `stripped`.
+ * A chunked strip. `pieces(chunk)` copies the chunk into the module once and
+ * yields the payload it releases, one module call per piece; each call
+ * stops once it has released about 1 MiB (at most about 2 MiB, whatever the
+ * compression ratio), so memory stays bounded even for highly compressible
+ * gzip. The payload runs a little behind the input: the framer holds a
+ * partial line and the header block until it can decide. `feed(chunk)` is
+ * the same, concatenated (so it holds what the whole chunk releases).
+ *
+ * A rejection is a result, not an error: `rejected` turns true, later
+ * chunks are ignored, and `finish()` returns the `rejected` result, whose
+ * `written_bytes` counts the payload already released (the pieces and the
+ * finish's `payload`). That count depends on where the chunks fall. A late
+ * header line is found while feeding; a truncated or corrupt gzip member
+ * only at `finish()`, after its whole payload went out. A caller that
+ * needs all-or-nothing writes a temporary file and keeps it only when
+ * `finish()` says `stripped`.
  */
 export class StripStream {
   constructor(handle, ops) {
@@ -551,14 +608,48 @@ export class StripStream {
 
   #ops;
 
-  feed(chunk) {
+  /**
+   * Feed `chunk`, yielding each payload piece it releases. Run the
+   * generator to its end (a `for...of` loop): the chunk is consumed only as
+   * it runs, and its copy in the module is freed when it finishes or the
+   * loop exits early.
+   */
+  *pieces(chunk) {
     const ops = this.#ops;
-    const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_strip_stream_feed(this.handle, p, n)));
-    if (JSON.parse(out.json).progress === "rejected") this.rejected = true;
-    return out.data;
+    const b = asBytes(chunk);
+    const n = b.length;
+    const p = ops.copyIn(b);
+    try {
+      // At least one call, so a finished stream reports FH_E_STATE even for
+      // an empty chunk.
+      let off = 0;
+      do {
+        const out = ops.result(() => ops.x.fh_strip_stream_feed(this.handle, p + off, n - off));
+        const progress = JSON.parse(out.json);
+        if (progress.progress === "rejected") this.rejected = true;
+        if (out.data.length > 0) yield out.data;
+        if (this.rejected) return;
+        off += progress.consumed;
+      } while (off < n);
+    } finally {
+      ops.release(p, n);
+    }
   }
 
-  /** The strip result, with the payload bytes still held as `payload`. */
+  /** Feed `chunk`: every payload byte it releases, concatenated. */
+  feed(chunk) {
+    const parts = [...this.pieces(chunk)];
+    if (parts.length === 1) return parts[0];
+    const all = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      all.set(part, at);
+      at += part.length;
+    }
+    return all;
+  }
+
+  /** The strip result, with the payload bytes released at the end as `payload` (possibly empty). */
   finish() {
     const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_finish(this.handle));
     const value = parse(out);

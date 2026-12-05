@@ -605,28 +605,32 @@ pub fn strip_stream_new(engine: &Engine, c: i32) -> Result<StripStream, Failure>
     })
 }
 
-/// `fh_strip_stream_feed`: `{"progress": "need-more" | "rejected"}` and the
-/// payload bytes this chunk released (which a rejecting chunk may also
-/// have). After a rejection a feed consumes nothing and answers
-/// `"rejected"` again. An engine error is a call failure.
+/// `fh_strip_stream_feed`: `{"progress": "need-more" | "rejected",
+/// "consumed": n}` and the payload bytes this call released (which a
+/// rejecting call may also have). A call stops once it has released about
+/// 1 MiB ([`Stripper::DEFAULT_OUTPUT_BUDGET`]; less than 2.1 MiB in all,
+/// whatever the compression ratio), so `consumed` may be less than the
+/// chunk: the host feeds the rest again. After a rejection a feed consumes
+/// nothing (`consumed` 0) and answers `"rejected"` again. An engine error
+/// is a call failure.
 pub fn strip_stream_feed(
     stream: &mut StripStream,
     chunk: &[u8],
 ) -> Result<(String, Vec<u8>), Failure> {
-    let progress = |p: &str| json!({ "progress": p }).to_string();
+    let progress = |p: &str, n: usize| json!({ "progress": p, "consumed": n }).to_string();
     let Some(stripper) = stream.stripper.as_mut() else {
-        return Ok((progress("rejected"), Vec::new()));
+        return Ok((progress("rejected", 0), Vec::new()));
     };
     let mut out = Vec::new();
     match stripper.feed(chunk, &mut out) {
-        Ok(()) => Ok((progress("need-more"), out)),
+        Ok(n) => Ok((progress("need-more", n), out)),
         Err(StripError::Framing {
             diagnostic,
             written_bytes,
         }) => {
             stream.stripper = None;
             stream.rejected = Some(rejected_json(&diagnostic, written_bytes));
-            Ok((progress("rejected"), out))
+            Ok((progress("rejected", 0), out))
         }
         Err(StripError::Engine(e)) => Err(e.into()),
     }

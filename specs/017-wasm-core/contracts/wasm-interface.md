@@ -75,20 +75,36 @@ After instantiation the host calls `_initialize()` once.
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
-| `fh_strip_stream_feed(s, p, n)` | result; data = payload released by this chunk | `{"progress": "need-more" \| "rejected"}` |
+| `fh_strip_stream_feed(s, p, n)` | result; data = payload released by this call | `{"progress": "need-more" \| "rejected", "consumed": k}` |
 | `fh_strip_stream_finish(s)` | result; data = the rest of the payload | strip result (the stream is then finished: `FH_E_STATE`) |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
-(`strip_reader`; `Engine::stripper`). The payload is the concatenation of
-every feed's data and the finish's data, and equals `fh_strip_bytes`'s for
-the same input and container. Each call copies its chunk in and the
-released payload out, so memory is bounded by the chunk size plus the
-header, not the input. On a late header the feed that meets it returns
-`rejected` (its data is whatever that chunk released first); later feeds
-consume nothing and return `rejected`; `finish` returns the rejected strip
-document, whose `written_bytes` is exactly the payload already returned.
-That amount depends on the chunk boundaries, as on every streaming path.
+(`strip_reader`; `Engine::stripper`).
+
+- **Bounded output per call.** A feed consumes its input in steps (64 KiB
+  plain, 1 KiB compressed) and stops once it has released 1 MiB of payload;
+  one step adds at most 1,032 KiB + 64 KiB (deflate's maximum ratio plus the
+  decoder's buffer), so a feed's data is always below 2.1 MiB, whatever the
+  compression ratio. `consumed` is the number of input bytes it took
+  (`k <= n`, and `k > 0` when `n > 0` and the progress is `need-more`); the
+  host feeds `(p + k, n - k)` again until the chunk is consumed. Memory is
+  therefore bounded by the chunk the host copies in, about 2 MiB of
+  released payload and the header block, not by the input or its
+  compression ratio.
+- **Stripped.** When `finish` says `stripped`, the payload (every feed's
+  data, then the finish's data, concatenated) and the document equal
+  `fh_strip_bytes`'s for the same input and container.
+- **Rejected.** Any rejection can follow released payload. A late header
+  line is found while feeding: the feed that meets it returns `rejected`
+  (its data is whatever it released first, `consumed` 0), later feeds
+  consume nothing and return `rejected`. A truncated or corrupt gzip member
+  (bad CRC or length) is found only by `finish`, after its whole payload
+  was released. Either way `finish` returns the rejected strip document,
+  whose `written_bytes` is exactly the payload already returned (all
+  feeds' data plus the finish's). How much that is depends on the chunk
+  boundaries, as on every streaming path; `fh_strip_bytes` is
+  all-or-nothing instead (a rejection has no payload).
 A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
 A verify stream handle passed to a strip stream export, or the reverse, is
 `FH_E_INVALID_HANDLE`.
@@ -149,4 +165,6 @@ JSON reader sees the same shape.
 - The hosts in this repository check the major and, while it is 0, the
   minor at instantiation, and ship with the module they were tested
   against (one module per package version).
-- 0.2 added exports only, but under the rule above a 0.1 host refuses it.
+- 0.2 added exports only. The 0.1 hosts checked only the major, so they
+  would load a 0.2 module (they never call the new exports); the 0.2 hosts
+  also check the minor and refuse 0.1 and 0.3.

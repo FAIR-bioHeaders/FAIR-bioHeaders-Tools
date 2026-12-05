@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Test;
  */
 class ParityTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    // The most one strip stream feed may release: 1 MiB budget + one input step.
+    private static final int FEED_BOUND = (1 << 20) + 1032 * 1024 + (64 << 10);
 
     private static byte[] input(JsonNode spec) throws Exception {
         if (spec.has("path")) {
@@ -103,15 +105,29 @@ class ParityTest {
                     byte[] data = input(c.get("data"));
                     int chunk = c.get("chunk").asInt();
                     java.io.ByteArrayOutputStream released = new java.io.ByteArrayOutputStream();
+                    chunks:
                     for (int i = 0; i < data.length; i += chunk) {
-                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + chunk));
-                        FhCore.Result f = core.raw("fh_strip_stream_feed", s.handle(), piece);
-                        if (f.rc() != 0) {
-                            return f;
-                        }
-                        released.write(f.data());
-                        if (f.json().contains("\"rejected\"")) {
-                            break;
+                        int end = Math.min(data.length, i + chunk);
+                        // Each chunk's unconsumed rest is fed again until it is consumed.
+                        for (int at = i; at < end; ) {
+                            byte[] piece = Arrays.copyOfRange(data, at, end);
+                            FhCore.Result f = core.raw("fh_strip_stream_feed", s.handle(), piece);
+                            if (f.rc() != 0) {
+                                return f;
+                            }
+                            if (f.data().length >= FEED_BOUND) {
+                                throw new AssertionError(c.get("id").asText() + ": one feed released " + f.data().length);
+                            }
+                            released.write(f.data());
+                            JsonNode progress = JSON.readTree(f.json());
+                            if (progress.get("progress").asText().equals("rejected")) {
+                                break chunks;
+                            }
+                            int consumed = progress.get("consumed").asInt();
+                            if (consumed <= 0) {
+                                throw new AssertionError(c.get("id").asText() + ": no progress");
+                            }
+                            at += consumed;
                         }
                     }
                     FhCore.Result fin = core.raw("fh_strip_stream_finish", s.handle());

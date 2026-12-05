@@ -227,21 +227,31 @@ impl Cases {
         self.emit("strip", case, rc, json, data.as_deref());
     }
 
-    /// The host's chunked strip: feed `chunk`-byte pieces until the end or a
+    /// The host's chunked strip: feed `chunk`-byte pieces (each piece's
+    /// unconsumed rest again, until it is consumed) until the end or a
     /// rejection, then finish. The case's data is every payload byte the
     /// stream released, concatenated. Checked natively against the
-    /// engine's pull-mode `strip_reader` fed the same chunks (an
-    /// independent path), and against `strip_bytes` when the strip succeeds.
+    /// engine's pull-mode `strip_reader` fed the same input steps (an
+    /// independent path), and against `strip_bytes` when the strip
+    /// succeeds; no feed may release 2.1 MiB or more.
     fn strip_stream(&mut self, id: &str, c: i32, chunk: usize, input: &Input) {
         let bytes = input.bytes();
         let mut payload = Vec::new();
         let result = (|| {
             let mut stream = api::strip_stream_new(self.engine(DEFAULT), c)?;
-            for piece in bytes.chunks(chunk) {
-                let (progress, data) = api::strip_stream_feed(&mut stream, piece)?;
-                payload.extend(data);
-                if progress.contains("\"rejected\"") {
-                    break;
+            'chunks: for piece in bytes.chunks(chunk) {
+                let mut rest = piece;
+                while !rest.is_empty() {
+                    let (progress, data) = api::strip_stream_feed(&mut stream, rest)?;
+                    assert!(data.len() < BOUND, "{id}: one feed released {}", data.len());
+                    payload.extend(data);
+                    let progress: Json = serde_json::from_str(&progress).unwrap();
+                    if progress["progress"] == "rejected" {
+                        break 'chunks;
+                    }
+                    let consumed = progress["consumed"].as_u64().unwrap() as usize;
+                    assert!(consumed > 0, "{id}: no progress");
+                    rest = &rest[consumed..];
                 }
             }
             let (json, data) = api::strip_stream_finish(stream)?;
@@ -253,9 +263,15 @@ impl Cases {
             let mut sink = Vec::new();
             let pulled = self.engine(DEFAULT).strip_reader(
                 container,
-                Trickle {
+                Steps {
                     data: &bytes,
                     size: chunk,
+                    step: if bytes.starts_with(&[0x1f, 0x8b]) {
+                        1 << 10
+                    } else {
+                        1 << 16
+                    },
+                    left_in_chunk: 0,
                 },
                 &mut sink,
             );
@@ -298,16 +314,29 @@ impl Cases {
 
 /// A reader that returns `size` bytes per read, so `strip_reader` sees the
 /// same chunks as the push-mode stream.
-struct Trickle<'a> {
+/// The most one strip stream feed may release: the 1 MiB budget plus one
+/// input step (`Stripper::MAX_STEP_OUTPUT`).
+const BOUND: usize = fair_bioheaders_tools::Stripper::DEFAULT_OUTPUT_BUDGET
+    + fair_bioheaders_tools::Stripper::MAX_STEP_OUTPUT;
+
+/// A reader returning the strip stream's input steps: each chunk of `size`
+/// bytes in steps of `step` (1 KiB for gzip, 64 KiB otherwise).
+struct Steps<'a> {
     data: &'a [u8],
     size: usize,
+    step: usize,
+    left_in_chunk: usize,
 }
 
-impl std::io::Read for Trickle<'_> {
+impl std::io::Read for Steps<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.data.len().min(self.size).min(buffer.len());
+        if self.left_in_chunk == 0 {
+            self.left_in_chunk = self.data.len().min(self.size);
+        }
+        let n = self.left_in_chunk.min(self.step).min(buffer.len());
         buffer[..n].copy_from_slice(&self.data[..n]);
         self.data = &self.data[n..];
+        self.left_in_chunk -= n;
         Ok(n)
     }
 }
@@ -618,6 +647,40 @@ fn wasm_parity_cases() {
             &Input::Bytes(late.clone()),
         );
     }
+    // A truncated and a corrupt (CRC) gzip: the whole payload is released
+    // before `finish` rejects the input.
+    let body = gzip(&[b";~a: b\n>s\n".as_slice(), &b"ACGT\n".repeat(20_000)].concat());
+    let truncated = body[..body.len() - 4].to_vec();
+    let mut bad_crc = body.clone();
+    let at = bad_crc.len() - 8;
+    bad_crc[at..at + 4].copy_from_slice(&[0; 4]);
+    for (name, data) in [("truncated", truncated), ("bad-crc", bad_crc)] {
+        for chunk in [100, 65_536] {
+            cases.strip_stream(
+                &format!("gzip-{name}/c{chunk}"),
+                0,
+                chunk,
+                &Input::Bytes(data.clone()),
+            );
+        }
+    }
+    // A highly compressible gzip (8 MiB of N lines): a 64 KiB chunk releases
+    // far more than one feed's budget, so the host feeds each chunk's rest
+    // again.
+    let mut ns = b";~a: b\n>chr\n".to_vec();
+    for _ in 0..(8 << 20) / 81 {
+        ns.extend_from_slice(&[b'N'; 80]);
+        ns.push(b'\n');
+    }
+    let ns = gzip_best(&ns);
+    for (chunk, c) in [(65_536, 1), (65_536, 0), (7, 1)] {
+        cases.strip_stream(
+            &format!("high-ratio/gzip/c{c}/chunk{chunk}"),
+            c,
+            chunk,
+            &Input::Bytes(ns.clone()),
+        );
+    }
     cases.stream("bad-args/stream/op", DEFAULT, 9, 0, 61, &sample);
     cases.header_report(
         "bad-args/header-report/genome-c",
@@ -697,6 +760,12 @@ fn wasm_parity_cases() {
     );
 }
 
+fn gzip_best(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(data).unwrap();
@@ -729,4 +798,4 @@ fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
 /// `vitalstats-parity.json`, and the total case count (see `pins`).
 const SEQCOL_INPUTS: usize = 755;
 const VITALSTATS_INPUTS: usize = 608;
-const CASES: u64 = 14384;
+const CASES: u64 = 14391;

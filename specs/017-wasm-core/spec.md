@@ -61,12 +61,22 @@ Claim: Tools#214 comment 7432243768.
   additive `Engine::stripper` over the same pump (research R9). The C ABI
   (0.6) and PyO3 are unchanged.
 - Q: What does a rejection look like? → A: As on every streaming path:
-  the payload released before the late header has already gone to the
-  host, and `written_bytes` counts exactly those bytes. A feed that hits a
-  rejection returns `progress: "rejected"` (with whatever that chunk
-  released); later feeds consume nothing; `finish` returns the rejected
-  strip document. How much payload precedes a rejection depends on the
-  chunk boundaries, as for `strip_reader`.
+  the payload released before the rejection has already gone to the
+  host, and `written_bytes` counts exactly those bytes. A late header line
+  is found while feeding: the feed that hits it returns `progress:
+  "rejected"` (with whatever it released), later feeds consume nothing. A
+  truncated or corrupt gzip member is found only at `finish`, after its
+  whole payload went out. `finish` returns the rejected strip document.
+  How much payload precedes a rejection depends on the chunk boundaries,
+  as for `strip_reader`. The hosts' convenience wrappers (`stripChunks`,
+  `FhEngine.strip(InputStream, OutputStream, ...)`) throw a typed error
+  carrying `written_bytes`, so a rejection is never silent.
+- Q: How is memory bounded for highly compressible gzip? → A: Each feed
+  stops once it has released 1 MiB of payload (input steps of 1 KiB
+  compressed, 64 KiB plain, so one feed releases under 2.1 MiB) and
+  reports `consumed`; the host feeds the rest again (review of #290,
+  finding 1: one feed used to decode its whole chunk, about 290 MiB for
+  1 MiB of gzipped N lines).
 - Q: Interface version? → A: 0.2: new exports only, but the hosts refuse
   another minor while the major is 0.
 
@@ -101,15 +111,18 @@ under Node and Chicory, divergence markers included.
 ### User Story 4: strip a genome larger than linear memory (P1)
 
 A JavaScript or JVM program strips a multi-GB FASTA (a human genome) by
-feeding chunks and writing each released piece out, in bounded memory.
+feeding chunks and writing each released piece out, in bounded memory,
+whatever the compression ratio.
 
 **Acceptance**: every `strip-parity.json` input streamed at several chunk
 sizes (1 byte to 64 KiB, explicit and `auto`) gives, concatenated, the same
 payload and document as the whole-input strip, byte-identical under Node and
 Chicory; natively, every chunk size from 1 byte to the whole input equals
-`strip_reader` and `strip_bytes`. A 3.2 GB strip under Node and a 2.5 GB one
-under Chicory (past Chicory's 2 GiB linear memory) finish with linear memory
-at most 32 MiB and the payload's SHA-256 equal to the input body's.
+`strip_reader` and `strip_bytes`. A 3.2 GB FASTA and a 3 GB gzip of N lines
+(about 290:1, fed as one 11 MB chunk) under Node, and a 2.5 GB FASTA and a
+2.6 GB such gzip under Chicory (past its 2 GiB linear memory), finish with
+linear memory at most 32 MiB and the payload's SHA-256 equal to the
+input's.
 
 ### Edge cases
 
@@ -124,7 +137,9 @@ at most 32 MiB and the payload's SHA-256 equal to the input body's.
   just under 2 GiB). An input the module cannot allocate is `FH_E_RANGE` and
   the instance stays usable; running out of memory inside a call traps.
   Larger inputs verify through the stream and strip through the strip
-  stream, whose memory is bounded by the chunk size (plus the header).
+  stream, whose memory is bounded by the chunk size, about 2 MiB of
+  released payload per call and the header block, whatever the
+  compression ratio.
 - A strip stream: a metadata container (`FH_E_INVALID_ARGUMENT`); feeding
   after a rejection (consumes nothing, `rejected`); a finished stream
   (`FH_E_STATE`); an empty input; a verify stream handle passed to a strip
@@ -141,12 +156,12 @@ at most 32 MiB and the payload's SHA-256 equal to the input body's.
 - **FR-007**: A JVM host (`java/`, Maven, Java 17+, Chicory 1.7.5 runtime and compiler) with the module in the jar.
 - **FR-008**: Parity: a native generator writes every case and its native result; Node and Chicory (Java 17 and 21) replay all of them and require identical bytes. Receipts record the counts.
 - **FR-009**: The C ABI and PyO3 are unchanged; the main lockfile and notices are unchanged. The engine crate changes only by the additive `Engine::stripper` (slice 1b).
-- **FR-012**: A chunked strip (`fh_strip_stream_*`) whose concatenated output equals the whole-input strip, whose rejections carry the truthful `written_bytes`, and whose memory does not grow with the input.
+- **FR-012**: A chunked strip (`fh_strip_stream_*`) whose concatenated output, when stripped, equals the whole-input strip; whose rejections carry the truthful `written_bytes`; whose feeds each release less than 2.1 MiB and report what they consumed, so memory grows with neither the input nor its compression ratio; and whose host wrappers throw on a rejection.
 - **FR-010**: Binary size and checksum throughput (native, Node, Chicory) are measured and reported in the PR.
 - **FR-011**: Nothing is published; the packaging design and names go to David.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (14,384 after slice 1b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (14,391 after slice 1b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.

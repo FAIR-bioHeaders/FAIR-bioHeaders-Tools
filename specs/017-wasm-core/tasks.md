@@ -25,10 +25,11 @@
 - [x] T018 Post the proposed strip-stream surface on #214 (7442048493).
 - [x] T019 Engine: `Engine::stripper(container) -> Stripper` with `feed(chunk, out)` and `finish(out)`, the push form of `strip_reader` (same pump; additive; the C ABI and PyO3 already stream through `strip_reader` and are unchanged). `tests/strip_stream.rs`: every `strip-parity.json` input, explicit container and `auto`, at every chunk size from 1 byte to the whole input, equals `strip_reader` with the same chunks and `strip_bytes` (research R9).
 - [x] T020 Wasm interface 0.2: `fh_strip_stream_new/feed/finish`, `fh_stream_free` for both stream kinds; `src/api.rs` `StripStream`; hosts refuse another minor.
-- [x] T021 Parity: `strip_stream` cases for every strip input at chunks 1, 2, 3, 7, 61 and 64 KiB (explicit container) and 1 and 61 (`auto`), bad containers, empty input and a gzip late header; each checked natively against `strip_reader` and `strip_bytes` before it is written (14,384 cases).
+- [x] T021 Parity: `strip_stream` cases for every strip input at chunks 1, 2, 3, 7, 61 and 64 KiB (explicit container) and 1 and 61 (`auto`), bad containers, empty input and a gzip late header; each checked natively against `strip_reader` and `strip_bytes` before it is written (14,391 cases with the review fixes).
 - [x] T022 Hosts: JS `engine.stripStream`, `engine.stripChunks`, `StripStream`, `memoryBytes`; Java `FhEngine.stripStream`, `FhEngine.strip(InputStream, OutputStream, ...)`, `FhStripStream`, `FhCore.memoryBytes`. API tests, and a bounded-memory strip past each runtime's single-call limit (3.2 GB under Node, 2.5 GB under Chicory; linear memory at most 32 MiB).
 - [x] T023 Docs: spec, contract, research R9, README, CHANGELOG.
-- [ ] T024 Open the PR with the receipt block; CI green; independent review.
+- [x] T024 Open the PR with the receipt block (#290); CI green; independent review (7 findings).
+- [x] T025 Review fixes: feeds stop after a 1 MiB output budget and report `consumed`, the hosts loop on one copy of the chunk (high-ratio gzip memory tests under Node and Chicory); backpressure in `stripChunks` and the README; typed rejection errors from the wrappers and the temp-file pattern; positive chunk sizes in Java; doc corrections (stripped-only equality, the 0.1 hosts' major-only check, `payload` always a Uint8Array); mock-module minor tests in JS and Java; pinned counts in `strip_stream.rs`; the handle budget note.
 
 ## Later (not in this PR)
 

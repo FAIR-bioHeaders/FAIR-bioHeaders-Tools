@@ -18,6 +18,9 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { FhCore } from "../index.js";
 
+// The most one strip stream feed may release: 1 MiB budget + one input step (Stripper::MAX_STEP_OUTPUT).
+const FEED_BOUND = 2 ** 20 + 1032 * 1024 + 64 * 1024;
+
 const MODULE = process.env.FH_WASM_MODULE;
 const CASES = process.env.FH_WASM_CASES;
 const NATIVE = process.env.FH_WASM_NATIVE_RECEIPT;
@@ -77,18 +80,26 @@ function run(core, engines, c) {
     case "strip":
       return core.raw("fh_strip_bytes", engine(), c.container, input(c.data));
     case "strip_stream": {
-      // Feed until the end or a rejection, then finish; the data is every
-      // payload byte released, concatenated.
+      // Feed each chunk (its unconsumed rest again, until it is consumed)
+      // until the end or a rejection, then finish; the data is every payload
+      // byte released, concatenated. No feed releases 2.1 MiB or more.
       const s = core.raw("fh_strip_stream_new", engine(), c.container);
       if (s.rc !== 0) return s;
       try {
         const data = input(c.data);
         const pieces = [];
-        for (let i = 0; i < data.length; i += c.chunk) {
-          const f = core.raw("fh_strip_stream_feed", s.handle, data.subarray(i, i + c.chunk));
-          if (f.rc !== 0) return f;
-          pieces.push(f.data);
-          if (JSON.parse(f.json).progress === "rejected") break;
+        chunks: for (let i = 0; i < data.length; i += c.chunk) {
+          let rest = data.subarray(i, i + c.chunk);
+          while (rest.length > 0) {
+            const f = core.raw("fh_strip_stream_feed", s.handle, rest);
+            if (f.rc !== 0) return f;
+            if (f.data.length >= FEED_BOUND) throw new Error(`${c.id}: one feed released ${f.data.length} bytes`);
+            pieces.push(f.data);
+            const progress = JSON.parse(f.json);
+            if (progress.progress === "rejected") break chunks;
+            if (!(progress.consumed > 0)) throw new Error(`${c.id}: no progress`);
+            rest = rest.subarray(progress.consumed);
+          }
         }
         const fin = core.raw("fh_strip_stream_finish", s.handle);
         pieces.push(fin.data);
