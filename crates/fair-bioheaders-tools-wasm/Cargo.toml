@@ -1,0 +1,68 @@
+# The Wasm build of the engine (Tools#249, specs/017-wasm-core). It is a
+# workspace of its own, excluded from the main one, so that its lockfile,
+# its release profile and the bytecount patch below never touch the native
+# artifacts (libfhcore, the PyO3 wheels) or their notices. Every package
+# both lockfiles hold has the same version (tests/lockfile.rs checks it).
+[workspace]
+members = ["."]
+exclude = ["vendor"]
+resolver = "3"
+
+[package]
+name = "fair-bioheaders-tools-wasm"
+description = "WebAssembly build of the FAIR-bioHeaders engine (bytes in, JSON out) for JavaScript and JVM hosts"
+# The engine's version (tests/lockfile.rs checks it).
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MPL-2.0"
+repository = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools"
+authors = ["FAIR-bioHeaders contributors"]
+publish = false
+
+[lib]
+name = "fhcore_wasm"
+# cdylib: the Wasm module; rlib: the native projection the parity cases
+# are generated from.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Test-only fh_test_panic export; never in release artifacts.
+fault-injection = ["fair-bioheaders-tools/fault-injection"]
+
+[dependencies]
+fair-bioheaders-tools = { path = "../fair-bioheaders-tools" }
+serde_json = { version = "1", default-features = false, features = ["std", "arbitrary_precision", "preserve_order"] }
+# Not used here directly: the feature reaches the engine's sha2. The compact
+# SHA-512 rounds keep the hot function small enough for HotSpot to JIT it
+# when Chicory compiles the module to JVM bytecode (research R6).
+sha2 = { version = "0.10", default-features = false, features = ["force-soft-compact"] }
+
+[dev-dependencies]
+data-encoding = { version = "2", default-features = false, features = ["std"] }
+# The gzip/BGZF `input_repeat` inputs of seqcol-parity.json (as the engine's
+# tests build them; same features, so the lockfile is unchanged).
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+# bytecount 0.6.9 (via the engine and jsonschema) uses SIMD128 on every
+# wasm32 build, whatever the target features, so the module would not
+# validate on Wasm engines without SIMD (Chicory's compiler, on Java 17 and
+# 21). vendor/bytecount is the published 0.6.9 with only its wasm32 SIMD
+# path gated on `target_feature = "simd128"`, so the portable path is used;
+# the rest is byte-identical (the PR shows the diff). Drop this once
+# upstream gates it.
+[patch.crates-io]
+bytecount = { path = "vendor/bytecount" }
+
+# wasm32 aborts on panic, so unwinding buys nothing. opt-level "s" with fat
+# LTO is both the smallest and, under Chicory, the fastest module (research
+# R5/R6): smaller functions are JIT-compiled by HotSpot.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

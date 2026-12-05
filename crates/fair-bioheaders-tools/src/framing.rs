@@ -242,14 +242,16 @@ impl Framer {
         }
         let is_final = chunk.is_none();
         if self.in_header {
-            let data: Vec<u8> = match chunk {
-                None => std::mem::take(&mut self.pending),
+            // Borrow the chunk when nothing is pending: a whole input held in
+            // memory is not copied just to frame its header block.
+            let data: std::borrow::Cow<'_, [u8]> = match chunk {
+                None => std::mem::take(&mut self.pending).into(),
                 Some(c) if !self.pending.is_empty() => {
                     let mut d = std::mem::take(&mut self.pending);
                     d.extend_from_slice(c);
-                    d
+                    d.into()
                 }
-                Some(c) => c.to_vec(),
+                Some(c) => c.into(),
             };
             let position = self.header_phase(&data, is_final, out)?;
             if self.in_header {

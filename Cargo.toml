@@ -6,6 +6,9 @@ members = [
     "crates/fair-bioheaders-tools-capi",
     "crates/fair-bioheaders-tools-python",
 ]
+# The Wasm build is its own workspace (its own lockfile, profile and the
+# bytecount patch it needs; crates/fair-bioheaders-tools-wasm, specs/017).
+exclude = ["crates/fair-bioheaders-tools-wasm"]
 default-members = [
     "crates/fair-bioheaders-tools",
     "crates/fair-bioheaders-tools-bundles",

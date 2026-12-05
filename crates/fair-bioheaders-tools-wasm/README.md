@@ -1,0 +1,206 @@
+# fair-bioheaders-tools-wasm (`fhcore_wasm.wasm`)
+
+The FAIR-bioHeaders engine as one WebAssembly module, for JavaScript (Node,
+browsers) and the JVM (Chicory, pure Java: no native library). Tools#249,
+[specs/017-wasm-core](../../specs/017-wasm-core/spec.md); the interface is
+[contracts/wasm-interface.md](../../specs/017-wasm-core/contracts/wasm-interface.md).
+
+Bytes in, JSON out. The module never touches a file: the host passes whole
+inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
+a reference raise or an engine limit is a successful call with a `status`, a
+call failure carries an `FH_E_*` code, and the divergence markers
+(`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
+follow the PyO3 dictionaries. **Wasm interface 0.1**, which is separate from the
+C ABI version. Nothing is published yet; the npm and Maven names below are
+provisional.
+
+## Exports (0.1)
+
+- Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
+  (`fh_stream_new/feed/finish`).
+- The FHGFF3 header report (`fh_gff3_header_report`).
+- Strip (`fh_strip_bytes`).
+- Engine options and info (`fh_engine_new/info`).
+- `fh_container_for_name`.
+
+## Building
+
+This crate is its **own Cargo workspace**, excluded from the main one. Its
+lockfile, release profile and the bytecount patch below never touch
+`libfhcore`, the PyO3 wheels or their notices. `tests/lockfile.rs` keeps every
+package the two lockfiles share at the same version.
+
+```bash
+rustup target add wasm32-wasip1
+cd crates/fair-bioheaders-tools-wasm
+REPO=$(git rev-parse --show-toplevel)
+CARGO_TARGET_DIR=$REPO/target \
+RUSTFLAGS="--remap-path-prefix=$REPO=/fair-bioheaders-tools --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+  cargo build --locked --target wasm32-wasip1 --release
+# -> target/wasm32-wasip1/release/fhcore_wasm.wasm at the repository root (where java/pom.xml looks)
+```
+
+- **Paths and reproducibility.** The two `--remap-path-prefix` flags keep the
+  checkout and the cargo registry paths out of the module (panic locations
+  name `/fair-bioheaders-tools/...` and `/cargo/...`); CI checks that no
+  absolute path is left. The bytes are reproducible for the same toolchain
+  and the same checkout path (two target directories give identical modules),
+  but not yet across checkout paths: cargo hashes the absolute path of the
+  engine, a path dependency outside this workspace, into symbol
+  disambiguators, which changes function order. Cargo's `trim-paths` would
+  fix that and is unstable on Rust 1.100. Until then, a byte-for-byte
+  reproduction builds at CI's checkout path,
+  `/home/runner/work/FAIR-bioHeaders-Tools/FAIR-bioHeaders-Tools` (for
+  example by bind-mounting the checkout there in a container).
+
+- **The target is `wasm32-wasip1`, but no WASI runtime is used.** Each host
+  supplies the module's 15 preview1 imports itself: randomness for hash seeds,
+  the clock, and `fd_write` to fds 1 and 2, captured as panic messages. Files,
+  directories and the environment are refused, and there are no preopens.
+  `wasm32-unknown-unknown` would import wasm-bindgen's JavaScript glue through
+  getrandom (research R1).
+- **No SIMD.** The module validates with exactly rustc's default Wasm features,
+  which Chicory 1.7 supports on Java 17+ (research R7). bytecount 0.6.9
+  compiles SIMD128 on every wasm32 build. `vendor/bytecount` is the published
+  0.6.9 with its three wasm32 `cfg`s also requiring
+  `target_feature = "simd128"` (and a lint table), applied with
+  `[patch.crates-io]`. Drop it once upstream gates the path.
+- **Size and speed.** sha2's `force-soft-compact` and `opt-level = "s"` keep the
+  hot functions small enough for HotSpot to JIT once Chicory compiles them to
+  JVM bytecode: about 72 MiB/s, against 7.6 MiB/s without them (research R6,
+  which states how each figure was measured).
+
+## Calling convention
+
+- Pointers, lengths and handles are **unsigned** 32-bit values. JavaScript
+  sees a Wasm `i32` as signed, so the host converts every one it reads
+  (`>>> 0`); without that, results above 2 GiB of linear memory come back
+  corrupted.
+- `fh_alloc(n)` returns 0 for `n = 0`, and also when it cannot allocate:
+  `n` above `isize::MAX` (2^31 - 1) or no linear memory left. Both hosts
+  report that as `FH_E_RANGE` and the instance stays usable.
+- Handles are never reused. An instance has 2^32 - 2 of them (every engine,
+  stream and result takes one); past that the module traps rather than reuse
+  one, so a host that makes billions of calls should load a fresh instance
+  now and then.
+- Sentinels: `genome_c = -2` is "no genome" for the header report;
+  `fh_container_for_name` returns -1 for a name the reference does not read
+  and -3 for a name that is not UTF-8.
+
+## Limits
+
+One call takes one input held whole in the module's linear memory. Measured
+on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
+
+| Host | Linear memory | verify / validate | strip | header report |
+| --- | --- | --- | --- | --- |
+| Node 20+ | 4 GiB | ~2.1 GB (one input below 2^31 bytes) | ~2.1 GB (input + payload) | GFF3 + genome below ~4 GB together |
+| Chicory 1.7 | 32,767 pages (just under 2 GiB) | ~2.0 GB | ~1.05 GB (input + payload) | GFF3 + genome below ~2 GB together |
+
+- An input the module cannot allocate fails with `FH_E_RANGE` before the
+  call and leaves the instance usable. Running out of memory *inside* a call
+  (a strip whose payload no longer fits) traps: `FH_E_INTERNAL`, and the
+  instance is poisoned.
+- Larger files: verify and validate stream (`fh_stream_*`, `verifyChunks`,
+  `FhEngine.verify(InputStream, ...)`) in constant memory. A chunked strip is
+  the first follow-up (Tools#249).
+- On the JVM the heap holds the input, the module's memory (up to 2 GiB) and
+  the result, so large inputs need a matching `-Xmx`.
+- **Stack.** Under the default limits (`yaml_depth` 64) no input needs much
+  stack: 256 KiB of JVM stack suffices. With depth limits raised, the engine
+  recurses as deep as the input nests until a stack gives out, which traps
+  (`FH_E_INTERNAL`, poisoned). The JVM host runs every call on its own thread
+  with a 16 MiB stack (`FhCore.DEFAULT_STACK_BYTES`, or the
+  `FhCore(module, compiled, stackBytes)` constructor), deep enough that the
+  module's own 1 MiB stack is what runs out (around 5,000 levels of JSON
+  nesting). Node's default stack runs out first (around 3,000 levels);
+  `node --stack-size` raises it.
+
+## JavaScript (`js/`)
+
+`index.js` is a plain ES module with no dependencies; `index.d.ts` holds the
+types.
+
+```js
+import { FhCore } from "./index.js";
+const core = await FhCore.load(await (await fetch("fhcore.wasm")).arrayBuffer());
+const engine = core.engine();               // or core.engine({ profile, limits, raise_limits, draft_lanes })
+const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
+const streamed = await engine.verifyChunks(fs.createReadStream(path));
+const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: genome });
+```
+
+A trap (an engine panic), or any other exception escaping the module while a
+call runs (a JavaScript stack overflow), raises `FhError` with code 9 and the
+message. After that the instance is `poisoned`, so load a new one. The host's
+own argument errors (a wrong type, an unknown container, an input over
+`MAX_INPUT_BYTES`) are thrown before the module is entered and do not poison
+it.
+
+The parsed results are `JSON.parse` of the module's JSON, which is lossy in two
+ways: numbers past 2^53 and decimals become doubles, and integer-like object
+keys (`"1"`, `"10"`) move ahead of the other keys, so metadata may lose its
+source order. Every parsed result keeps the exact text as `.json`; parse that
+with a lossless JSON reader when either matters.
+
+## JVM (`java/`)
+
+A Maven project for Java 17+, with Chicory 1.7.5 (runtime and compiler). The
+jar carries the module as a resource.
+
+```java
+FhCore core = FhCore.load();                  // the bundled module, compiled to JVM bytecode (cached per JVM)
+try (FhEngine engine = core.engine()) {
+    String report = engine.verify(bytes);     // JSON
+    String streamed = engine.verify(inputStream, FhCore.OP_VERIFY, FhCore.C_AUTO, 1 << 20);
+}
+```
+
+An instance is single-threaded, so use one per thread. Module calls run on a
+thread the instance owns, with a fixed 16 MiB stack, so results do not depend
+on the calling thread or on `-Xss` (see Limits); the caller waits, and the
+thread exits after a few idle seconds.
+
+## Packaging (not published)
+
+Both packages are marked unpublishable (`"private": true`; no Maven
+distribution), and these gaps are **gated before the first publication**,
+not fixed in this slice (Tools#249 follow-up):
+
+- third-party notices for the Rust crates compiled into `fhcore.wasm` (the
+  module is a combined work: it needs the same kind of notices file the
+  wheels carry, generated from this workspace's lockfile), shipped in the npm
+  package and in the jar's `META-INF`;
+- the MPL-2.0 `LICENSE` in the npm package and the jar;
+- `fhcore.wasm` copied into `js/` by the packaging step (`package.json`
+  `files` lists only what is in the repository today).
+
+The vendored bytecount is Apache-2.0/MIT; its changed files carry a change
+notice (`vendor/README.md`).
+
+## Tests
+
+1. `cargo test --release` (native) runs:
+   - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
+     as the engine's tests do. Every vector of every manifest runs (a missing
+     file fails), each corpus's input count is pinned, and the total is pinned
+     at 9,761 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
+   - `tests/shapes.rs`: the key set of every JSON object against the PyO3
+     dicts and the C accessor fields, so `api.rs` cannot drift from the other
+     bindings unnoticed (the parity cases compare Wasm with a native build of
+     the same `api.rs`, so they cannot catch that).
+   - `tests/lockfile.rs`: the shared lockfile versions, and the crate,
+     `js/package.json` and `java/pom.xml` versions.
+2. **Node.** In `js/`, run `FH_WASM_MODULE=... FH_WASM_CASES=... node --test test/*.test.js`.
+   - `FH_WASM_FAULT_MODULE` points at a `--features fault-injection` build, for
+     the trap test; `FH_WASM_NATIVE_RECEIPT` makes the per-call counts match
+     the native receipt.
+3. **Chicory.** In `java/`, run `mvn verify -Dfhcore.wasm=... -Dfhcore.cases=...`.
+   - `-Dfhcore.faultModule` enables the trap test; `-Dfhcore.nativeReceipt`
+     compares the per-call counts.
+
+Without those inputs a harness skips. CI sets `FH_WASM_REQUIRE=1` and
+`-Dfhcore.require=true`, so a missing input fails there. Each harness replays
+every case and requires the identical `rc`, JSON bytes and binary output,
+then writes a receipt. CI is `.github/workflows/wasm.yml`.

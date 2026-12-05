@@ -1,0 +1,152 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Types for the FAIR-bioHeaders Wasm host (specs/017-wasm-core,
+// contracts/wasm-interface.md).
+
+export type Bytes = Uint8Array | ArrayBuffer | ArrayBufferView | string;
+export type ContainerName = "auto" | "fasta" | "fhp-fasta" | "gfa" | "gff3" | "metadata-yaml" | "metadata-json";
+export type Op = "verify" | "validate";
+
+export declare const OP: Readonly<{ VALIDATE: 0; VERIFY: 1 }>;
+export declare const CONTAINER: Readonly<{
+  AUTO: 0; FASTA: 1; FHP_FASTA: 2; GFA: 3; GFF3: 4; METADATA_YAML: 5; METADATA_JSON: 6; UNSUPPORTED: -1;
+}>;
+export declare const ERROR_NAMES: readonly string[];
+export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
+/** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
+export declare const MAX_INPUT_BYTES: number;
+
+/**
+ * A call failure: `code` is an `FH_E_*` code. 4 (`range`): an input too large for one call, or
+ * one the module cannot allocate (the instance stays usable). 9 (`internal`): the instance
+ * trapped or an exception escaped the module mid-call; it is `poisoned`, load a new one.
+ */
+export declare class FhError extends Error {
+  readonly code: number;
+  readonly error: string;
+}
+
+export interface EngineOptions {
+  profile?: string;
+  limits?: Record<string, number>;
+  raise_limits?: Record<string, number>;
+  draft_lanes?: string[];
+}
+
+export interface Diagnostic {
+  severity: "error" | "warning";
+  code: string;
+  rule: string | null;
+  layer: string;
+  message: string;
+  header_line: number | null;
+  byte_offset: number | null;
+  byte_len: number | null;
+  json_pointer: string | null;
+}
+
+export interface Provenance {
+  engine_version: string;
+  abi_version: string;
+  bundle_id: string;
+  bundle_manifest_sha256: string;
+  spec_commit: string;
+  profile_id: string;
+  profile_sha256: string;
+  limits_applied: Record<string, { value: number; raised: boolean }>;
+}
+
+/**
+ * Every parsed result is `JSON.parse` of the module's JSON and is lossy in two ways: numbers past
+ * 2^53 and decimals become doubles, and an object's integer-like keys ("1", "10") move ahead of its
+ * other keys (JavaScript property order), so metadata may not keep its source order. `json` is the
+ * exact text: parse it with a lossless JSON reader when either matters.
+ */
+interface WithJson {
+  readonly json: string;
+}
+
+export interface Report extends WithJson {
+  outcome: "valid" | "invalid" | "unsupported" | "limit";
+  container: ContainerName;
+  layers: { layer: string; status: string; not_run_reason: string | null }[];
+  diagnostics: Diagnostic[];
+  selection: {
+    header_type: string; release: string; schema_file: string; schema_sha256: string; rule: string; draft: boolean;
+  } | null;
+  checksum: { stated: string | null; computed: string | null; matches: boolean | null; covered_bytes: number } | null;
+  metadata: unknown;
+  provenance: Provenance;
+}
+
+export interface Check { ok: boolean | null; message: string }
+
+export interface HeaderReportResult extends WithJson {
+  status: "report" | "raised" | "limit";
+  report: {
+    present: boolean; header_type: string | null;
+    placement: Check; yaml: Check; checksum: Check; schema: Check; genome_link: Check;
+    genome_match: "matched" | "not matched" | "not checked" | null;
+    genome_detail: string; warnings: string[];
+  } | null;
+  inexact: string[];
+  /** The divergence marker: the reference raises where the engine reports. */
+  reference_raises: { type: string; message: string } | null;
+  raised: { type: string; message: string; exact: boolean } | null;
+  diagnostic: Diagnostic | null;
+}
+
+export interface StripResult extends WithJson {
+  status: "stripped" | "rejected";
+  header_lines: number | null;
+  header_bytes: number | null;
+  payload_bytes: number | null;
+  written_bytes: number;
+  diagnostic: Diagnostic | null;
+  payload: Uint8Array | null;
+}
+
+export interface Info extends WithJson {
+  engine_version: string;
+  abi_version: string;
+  wasm_interface: string;
+  capabilities: { profiles: string[]; containers: string[]; draft_lanes: string[]; rules: string[] };
+  provenance: Provenance;
+}
+
+export interface RawResult { rc: number; json: string; data: Uint8Array; handle: number }
+
+export declare class FhCore {
+  static load(source: WebAssembly.Module | Bytes): Promise<FhCore>;
+  static fromModule(module: WebAssembly.Module): FhCore;
+  readonly poisoned: boolean;
+  engine(options?: EngineOptions): Engine;
+  containerForName(name: string | Uint8Array): number;
+  raw(name: string, ...args: (number | Uint8Array)[]): RawResult;
+  /** An export that returns a number, not a result handle (`fh_alloc`, ...); pointers and lengths come back unsigned. */
+  rawNumber(name: string, ...args: number[]): number;
+  rawVoid(name: string, ...args: number[]): void;
+}
+
+export declare class Engine {
+  readonly core: FhCore;
+  readonly handle: number;
+  info(): Info;
+  verify(data: Bytes, options?: { op?: Op; container?: ContainerName | number }): Report;
+  validate(data: Bytes, options?: { container?: ContainerName | number }): Report;
+  stream(options?: { op?: Op; container?: ContainerName | number }): Stream;
+  verifyChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>, options?: { op?: Op; container?: ContainerName | number }): Promise<Report>;
+  headerReport(label: string, data: Bytes, genome?: { label: string; bytes: Bytes; container?: ContainerName | number }): HeaderReportResult;
+  strip(data: Bytes, options?: { container?: ContainerName | number }): StripResult;
+  free(): void;
+}
+
+export declare class Stream {
+  readonly handle: number;
+  readonly op: number;
+  feed(chunk: Bytes): "need-more" | "complete";
+  finish(): Report;
+  free(): void;
+}
