@@ -56,6 +56,7 @@ __all__ = [
     "PY_UNICODE_VERSION",
     "InternalError",
     "LayerResult",
+    "OPERATIONS",
     "ParentClaim",
     "ParentLinkReport",
     "ParentReference",
@@ -80,6 +81,12 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
 
 ENGINE_VERSION: str = _native.ENGINE_VERSION
 ABI_VERSION: str = _native.ABI_VERSION
+#: The read operation names :meth:`Engine.stream` and the read calls accept:
+#: ``"validate"`` (header-only), ``"verify"``, and ``"validate-whole"``, a
+#: validate that frames and decodes the whole input as verify does (late FHR
+#: lines, transport damage after the header block), without the checksum.
+#: The C ABI has no ``"validate-whole"``; detect it here (specs/018).
+OPERATIONS: Tuple[str, ...] = tuple(_native.OPERATIONS)
 #: The Unicode version of the engine's Python ``repr`` printability table
 #: (CPython 3.13's ``unicodedata.unidata_version``). See :class:`FhgmResult`.
 PY_UNICODE_VERSION: str = _native.PY_UNICODE_VERSION
@@ -744,7 +751,10 @@ class Stream:
         self._native = native
 
     def feed(self, chunk) -> bool:
-        """Feed bytes; True once a validate-only read may stop reading."""
+        """Feed bytes. True once later bytes cannot change the report, so a
+        reader may stop: for ``"validate"`` once the header block has ended
+        (or failed); for ``"validate-whole"`` and ``"verify"``, only after a
+        failure."""
         return self._native.feed(chunk)
 
     def finish(self) -> Report:
@@ -1062,8 +1072,20 @@ class Engine:
         """Every layer including the covered-bytes checksum."""
         return self._run("verify", source, container)
 
+    def validate_whole(self, source, *, container: str = "auto") -> Report:
+        """Every layer except the checksum, over the whole input: framing and
+        decoding run to its end as for :meth:`verify` (a late FHR line, R10;
+        transport damage after the header block), with no digest.
+
+        A path is opened and read as :meth:`verify` reads it (a FIFO or
+        ``/dev/stdin`` to its end; a directory raises the read's
+        :class:`OSError`). The report has the shape of a :meth:`validate`
+        report (checksum ``not-run``, reason ``not-requested``); it does not
+        say which operation produced it, so the caller tracks that."""
+        return self._run("validate-whole", source, container)
+
     def stream(self, operation: str = "verify", *, container: str = "auto") -> Stream:
-        """A push stream."""
+        """A push stream (``operation`` is one of :data:`OPERATIONS`)."""
         return Stream(self._native.stream(operation, container))
 
     def strip(self, source, *, container: str = "auto", output=None) -> StripResult:
@@ -1685,10 +1707,13 @@ class Engine:
             )
         if hasattr(source, "read"):
             # Verify reads to the end; validate stops once feed() reports the
-            # header block complete, so no body bytes are read after it. A
-            # buffered reader's read(n) waits for n bytes or EOF (a live pipe
-            # such as sys.stdin.buffer), so validate uses read1() when the
-            # source has it: at most one underlying read per call.
+            # header block complete, so no body bytes are read after it;
+            # validate-whole reads to the end or to its first failure (feed()
+            # True), after which later bytes cannot change the report, as
+            # Engine::validate_whole_reader does. A buffered reader's read(n) waits for n bytes or
+            # EOF (a live pipe such as sys.stdin.buffer), so validate uses
+            # read1() when the source has it: at most one underlying read per
+            # call.
             read = source.read
             if operation == "validate" and hasattr(source, "read1"):
                 read = source.read1
@@ -1705,7 +1730,10 @@ class Engine:
                         break
                     if isinstance(chunk, str):
                         raise TypeError("expected a binary file object")
-                    if stream.feed(chunk) and operation == "validate":
+                    if stream.feed(chunk) and operation in (
+                        "validate",
+                        "validate-whole",
+                    ):
                         break
                 return stream.finish()
         raise TypeError("source must be bytes, a path or a binary file object")

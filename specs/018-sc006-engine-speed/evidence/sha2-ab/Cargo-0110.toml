@@ -1,0 +1,9 @@
+[package]
+name = "ab0110"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+sha2 = { version = "=0.11.0", default-features = false }
+[profile.release]
+codegen-units = 1
+lto = "thin"

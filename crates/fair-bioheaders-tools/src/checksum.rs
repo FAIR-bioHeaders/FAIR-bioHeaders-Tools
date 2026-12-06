@@ -47,6 +47,14 @@ const GFF3_DIRECTIVES: [&[u8]; 4] = [
 impl Scan {
     /// A scan for `kind`.
     pub fn new(kind: Kind) -> Scan {
+        Scan::with_digest(kind, true)
+    }
+
+    /// A scan for `kind` that computes the covered-bytes digest only when
+    /// `digest` is true. Without it [`Scan::computed`] is `None`; header
+    /// lines, the checksum candidates and the GFF3 directives are read as
+    /// with it (a Validate read, which has no checksum layer).
+    pub fn with_digest(kind: Kind, digest: bool) -> Scan {
         Scan {
             prefix: kind.prefix(),
             gff3: kind == Kind::Gff3,
@@ -54,7 +62,7 @@ impl Scan {
             root_indent: None,
             matches: 0,
             checksum_line: None,
-            digest: Some(Sha512_256::new()),
+            digest: digest.then(Sha512_256::new),
             digest_len: 0,
             excluded: None,
             in_block: true,
