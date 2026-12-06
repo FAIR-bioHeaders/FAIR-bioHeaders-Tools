@@ -7,6 +7,14 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-06
+
+C ABI 0.6 (additive over 0.5: streaming path APIs), `validate-whole`, and
+fixes that make every read independent of how the input is split. Wasm
+interface 0.2 and the other Wasm changes below are not release artifacts
+(the module is unpublished). The release notices change only in the workspace
+crates' versions.
+
 - **Validate over the whole input, without a digest (specs/018, SC-006).**
   `Engine::validate_whole_stream`, `Engine::validate_whole`,
   `Engine::validate_whole_reader` and `Engine::validate_whole_path` (Python:
