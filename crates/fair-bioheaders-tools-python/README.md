@@ -34,6 +34,14 @@ True, after which `finish()` needs no more input. `validate` is header-only on
 every source: bytes after the header block are never inspected, so a late FHR
 line (R10) or gzip damage in the body is reported by `verify` only.
 
+`validate_whole` (operation `"validate-whole"` for `stream()`) runs every
+layer except the checksum, like `validate`, but frames and decodes the whole
+input like `verify`: a late FHR line (R10) and gzip damage after the header
+block are reported, and no digest is computed. Its framing and YAML outcome
+and its metadata are those of `verify` on the same bytes. A path must be a
+regular file. `OPERATIONS` lists the operation names; the C ABI has no
+validate-whole (specs/018).
+
 `strip` removes the leading header block and changes nothing else (framing
 only; the header is not validated). gzip/BGZF input is decompressed and the
 payload is always plain; compressing the output is the caller's choice:

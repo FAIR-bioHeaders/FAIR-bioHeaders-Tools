@@ -882,6 +882,41 @@ impl Engine {
         Verifier::new(self.clone(), op, container)
     }
 
+    /// A push stream for a Validate that frames and decodes the whole input,
+    /// as Verify does, instead of stopping at the end of the header block.
+    /// The report is Validate's (every layer except the checksum, which is
+    /// `not_run(not-requested)`; no digest is computed). Body findings are
+    /// included: a late FHR line (R10) and the transport's failures,
+    /// including gzip damage after the header block and its end-of-input
+    /// checks. The framing- and YAML-layer outcome and the metadata are
+    /// those of Verify on the same bytes, however they are split. This is
+    /// the scope of a toolkit read hook that keeps the Python reader's
+    /// behaviour (specs/006 clarification of 2026-11-28; specs/018).
+    /// [`Verifier::feed`] returns [`Progress::Complete`] only after a
+    /// failure, as for Verify.
+    pub fn validate_whole_stream(&self, container: Container) -> Verifier {
+        let mut stream = Verifier::new(self.clone(), Operation::Validate, container);
+        stream.whole_input = true;
+        stream
+    }
+
+    /// [`Engine::validate_whole_stream`] over a buffer or a regular file,
+    /// read to its end, or to its first failure (later bytes cannot change
+    /// the report).
+    pub fn validate_whole(
+        &self,
+        container: Container,
+        input: InputSource<'_>,
+    ) -> Result<Report, EngineError> {
+        let (source, _) = open_source(input)?;
+        let mut stream = self.validate_whole_stream(container);
+        for_each_chunk(
+            source,
+            |chunk| Ok(stream.feed(chunk)? == Progress::NeedMore),
+        )?;
+        stream.finish()
+    }
+
     #[cfg(feature = "fault-injection")]
     /// Test-only: panic inside a guarded engine call.
     pub fn test_panic(&self) -> Result<(), EngineError> {
@@ -898,7 +933,9 @@ pub enum Progress {
     /// the host may stop reading and call [`Verifier::finish`]. Later bytes are
     /// then not read: they are not checked for late header lines, and the
     /// transport's end-of-input checks (gzip trailer, truncation) are not part
-    /// of a Validate result. For Verify it is returned only after a failure.
+    /// of a Validate result. For Verify, and for a Validate of the whole input
+    /// ([`Engine::validate_whole_stream`]), it is returned only after a
+    /// failure.
     Complete,
 }
 
@@ -954,6 +991,9 @@ pub struct Verifier {
     /// ([`Verifier::finish_keeping_scan`]), and the scan kept.
     keep_scan: bool,
     kept: Option<KeptScan>,
+    /// A Validate stream that frames and decodes the whole input
+    /// ([`Engine::validate_whole_stream`]), not the header block only.
+    whole_input: bool,
 }
 
 /// A sequence scan an evaluation read, with the sequence kind it was read as,
@@ -976,7 +1016,15 @@ impl Verifier {
             sniffed: 0,
             keep_scan: false,
             kept: None,
+            whole_input: false,
         }
+    }
+
+    /// Whether this stream reads only up to the end of the header block:
+    /// a Validate stream, unless it was made by
+    /// [`Engine::validate_whole_stream`].
+    fn header_only(&self) -> bool {
+        self.op == Operation::Validate && !self.whole_input
     }
 
     /// A handle that cancels this stream.
@@ -1020,15 +1068,13 @@ impl Verifier {
     }
 
     fn validate_header_complete(&self) -> bool {
-        self.op == Operation::Validate
+        self.header_only()
             && matches!(&self.body, Body::Sequence { framer, .. } if framer.header_done())
     }
 
     fn progress(&self) -> Progress {
         match &self.body {
-            Body::Sequence { framer, .. }
-                if self.op == Operation::Validate && framer.header_done() =>
-            {
+            Body::Sequence { framer, .. } if self.header_only() && framer.header_done() => {
                 Progress::Complete
             }
             _ if self.failure.is_some() => Progress::Complete,
@@ -1143,7 +1189,8 @@ impl Verifier {
             };
             self.container = container;
             let limits = &self.engine.inner.limits;
-            let op = self.op;
+            let header_only = self.header_only();
+            let hashed = self.op == Operation::Verify;
             self.body = match container.kind() {
                 Some(kind) => Body::Sequence {
                     kind,
@@ -1158,14 +1205,16 @@ impl Verifier {
                                 .get(LimitKind::InMemoryDecompressedBytes)
                                 .unwrap_or(u64::MAX),
                         );
-                        // Validate is header-only (decision of 2026-11-28).
-                        if op == Operation::Validate {
+                        // Validate is header-only (decision of 2026-11-28),
+                        // unless it was asked for the whole input.
+                        if header_only {
                             framer.header_only()
                         } else {
                             framer
                         }
                     }),
-                    scan: Box::new(Scan::new(kind)),
+                    // Only Verify reads the digest.
+                    scan: Box::new(Scan::with_digest(kind, hashed)),
                 },
                 None => Body::Metadata {
                     json: container == Container::MetadataJson,
@@ -1362,7 +1411,7 @@ impl Verifier {
                                 .get(LimitKind::InMemoryDecompressedBytes)
                                 .unwrap_or(u64::MAX),
                         );
-                        let mut scan = Scan::new(kind);
+                        let mut scan = Scan::with_digest(kind, self.op == Operation::Verify);
                         let mut sink = |part: Part<'_>| scan.part(&part);
                         let result = framer
                             .push(Some(&buffer), &mut sink)

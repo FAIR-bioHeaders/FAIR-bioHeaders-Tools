@@ -56,6 +56,7 @@ __all__ = [
     "PY_UNICODE_VERSION",
     "InternalError",
     "LayerResult",
+    "OPERATIONS",
     "ParentClaim",
     "ParentLinkReport",
     "ParentReference",
@@ -80,6 +81,12 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
 
 ENGINE_VERSION: str = _native.ENGINE_VERSION
 ABI_VERSION: str = _native.ABI_VERSION
+#: The read operation names :meth:`Engine.stream` and the read calls accept:
+#: ``"validate"`` (header-only), ``"verify"``, and ``"validate-whole"``, a
+#: validate that frames and decodes the whole input as verify does (late FHR
+#: lines, transport damage after the header block), without the checksum.
+#: The C ABI has no ``"validate-whole"``; detect it here (specs/018).
+OPERATIONS: Tuple[str, ...] = tuple(_native.OPERATIONS)
 #: The Unicode version of the engine's Python ``repr`` printability table
 #: (CPython 3.13's ``unicodedata.unidata_version``). See :class:`FhgmResult`.
 PY_UNICODE_VERSION: str = _native.PY_UNICODE_VERSION
@@ -1062,8 +1069,14 @@ class Engine:
         """Every layer including the covered-bytes checksum."""
         return self._run("verify", source, container)
 
+    def validate_whole(self, source, *, container: str = "auto") -> Report:
+        """Every layer except the checksum, over the whole input: framing and
+        decoding run to its end as for :meth:`verify` (a late FHR line, R10;
+        transport damage after the header block), with no digest."""
+        return self._run("validate-whole", source, container)
+
     def stream(self, operation: str = "verify", *, container: str = "auto") -> Stream:
-        """A push stream."""
+        """A push stream (``operation`` is one of :data:`OPERATIONS`)."""
         return Stream(self._native.stream(operation, container))
 
     def strip(self, source, *, container: str = "auto", output=None) -> StripResult:
@@ -1684,11 +1697,12 @@ class Engine:
                 self._native.verify_path(operation, container, os.fspath(source))
             )
         if hasattr(source, "read"):
-            # Verify reads to the end; validate stops once feed() reports the
-            # header block complete, so no body bytes are read after it. A
-            # buffered reader's read(n) waits for n bytes or EOF (a live pipe
-            # such as sys.stdin.buffer), so validate uses read1() when the
-            # source has it: at most one underlying read per call.
+            # Verify and validate-whole read to the end; validate stops once
+            # feed() reports the header block complete, so no body bytes are
+            # read after it. A buffered reader's read(n) waits for n bytes or
+            # EOF (a live pipe such as sys.stdin.buffer), so validate uses
+            # read1() when the source has it: at most one underlying read per
+            # call.
             read = source.read
             if operation == "validate" and hasattr(source, "read1"):
                 read = source.read1

@@ -7,6 +7,23 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Validate over the whole input, without a digest (specs/018, SC-006).**
+  `Engine::validate_whole_stream` and `Engine::validate_whole` (Python:
+  operation `"validate-whole"`, `Engine.validate_whole`, `OPERATIONS`) run
+  Validate's layers but frame and decode the whole input as Verify does: a
+  late FHR line (R10) and gzip damage after the header block, including the
+  end-of-input checks, are reported. The framing- and YAML-layer outcome and
+  the metadata are Verify's on the same bytes for every split; the checksum
+  layer is `not_run(not-requested)` and no SHA-512/256 is computed. The
+  toolkit's engine-mode read hook used Verify for this and discarded the
+  checksum, so validate-only paid for a full digest. Header-only Validate
+  scans no longer hash their header lines either (nothing read that digest).
+  The C ABI, `ABI_VERSION` (0.6), the Wasm module and the dependencies are
+  unchanged; the toolkit detects the operation through `OPERATIONS`.
+  Verify is unchanged: its remaining SC-006 margin is the `sha2` 0.10
+  digest, whose faster 0.11.1+ line needs Rust 1.88 and waits for a
+  reviewed MSRV raise (research R2).
+
 - **Split-independent reading: framing, sniffing and gzip fixes, and a faster
   gzip header (Tools#214; found by the #289 review harness).** These are
   older bugs on main, found once the fuzz targets compared whole and

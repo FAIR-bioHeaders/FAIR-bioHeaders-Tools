@@ -454,6 +454,84 @@ def test_validate_is_header_only_verify_catches_late_header(transport, tmp_path)
                 assert report.first_error().code == "R10.late-header", stop
 
 
+# specs/018: validate-whole frames and decodes the whole input as verify
+# does, without the checksum layer or a digest: its framing and YAML outcome
+# and metadata are verify's on every source.
+def _outside_checksum(report):
+    return (
+        [
+            (d.code, d.layer, d.message, d.header_line)
+            for d in report.diagnostics
+            if d.layer != "checksum" and d.code != "NOTRUN.required-layer"
+        ],
+        {k: v for k, v in report.layers.items() if k != "checksum"},
+        report.metadata,
+    )
+
+
+def test_validate_whole_operation_names():
+    assert fht.OPERATIONS == ("validate", "validate-whole", "verify")
+    with pytest.raises(ValueError, match="'validate-whole'"):
+        fht.Engine().stream("frame", container="fasta")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "tampered",
+        "late",
+        "gzip-late",
+        "gzip-crc",
+        "gzip-truncated",
+        "gzip-trailing",
+    ],
+)
+def test_validate_whole_is_verify_without_the_checksum(case, tmp_path):
+    import gzip
+
+    good = fasta(body=b">s\n" + b"ACGT\n" * (1 << 18))
+    late = fasta(body=b">s\n" + b"ACGT\n" * (1 << 18) + b";~genome: late\n")
+    member = gzip.compress(good, mtime=0)
+    data = {
+        "valid": good,
+        "tampered": good[:-3] + b"TT\n",
+        "late": late,
+        "gzip-late": gzip.compress(late),
+        "gzip-crc": member[:-8] + bytes([member[-8] ^ 0xFF]) + member[-7:],
+        "gzip-truncated": member[:-4],
+        "gzip-trailing": member + b"x",
+    }[case]
+    path = tmp_path / "x"
+    path.write_bytes(data)
+    engine = fht.Engine()
+    verify = engine.verify(data, container="fasta")
+    expected = _outside_checksum(verify)
+    reports = {
+        "bytes": engine.validate_whole(data, container="fasta"),
+        "bytearray": engine.validate_whole(bytearray(data), container="fasta"),
+        "path": engine.validate_whole(path, container="fasta"),
+        "file": engine.validate_whole(io.BytesIO(data), container="fasta"),
+    }
+    with engine.stream("validate-whole", container="fasta") as stream:
+        for start in range(0, len(data), 1 << 16):
+            stream.feed(data[start : start + (1 << 16)])
+        reports["stream"] = stream.finish()
+    for name, report in reports.items():
+        assert _outside_checksum(report) == expected, name
+        assert report.checksum is None, name
+        assert report.layers["checksum"].status == "not-run", name
+    if case in ("valid", "tampered"):
+        assert all(r.valid for r in reports.values())
+    else:
+        assert not any(r.valid for r in reports.values())
+    if case == "tampered":
+        assert verify.first_error().code == "R3.checksum-mismatch"
+    # A path that is not a regular file is refused unread.
+    with pytest.raises(ValueError):
+        engine.validate_whole(tmp_path, container="fasta")
+
+
 # Review of #280: a decimal `-0.0` is Python's `-0.0`, sign included, as
 # PyYAML and json read it (its repr is a schema message's text).
 def test_negative_zero_keeps_its_sign():

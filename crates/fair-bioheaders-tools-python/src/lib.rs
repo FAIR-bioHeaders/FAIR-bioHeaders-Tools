@@ -96,12 +96,25 @@ fn to_py_err_export(e: fair_bioheaders_tools::ExportError) -> PyErr {
     }
 }
 
-fn operation(name: &str) -> PyResult<Operation> {
+/// A read operation by name: the engine's two operations, or
+/// `"validate-whole"`, a Validate that frames and decodes the whole input
+/// (`Engine::validate_whole_stream`; specs/018).
+#[derive(Clone, Copy)]
+enum ReadOp {
+    Op(Operation),
+    ValidateWhole,
+}
+
+/// The operation names `read_op` accepts (`OPERATIONS` in Python).
+const OPERATIONS: [&str; 3] = ["validate", "validate-whole", "verify"];
+
+fn read_op(name: &str) -> PyResult<ReadOp> {
     match name {
-        "validate" => Ok(Operation::Validate),
-        "verify" => Ok(Operation::Verify),
+        "validate" => Ok(ReadOp::Op(Operation::Validate)),
+        "verify" => Ok(ReadOp::Op(Operation::Verify)),
+        "validate-whole" => Ok(ReadOp::ValidateWhole),
         other => Err(PyValueError::new_err(format!(
-            "unknown operation {other:?}; use 'validate' or 'verify'"
+            "unknown operation {other:?}; use 'validate', 'validate-whole' or 'verify'"
         ))),
     }
 }
@@ -1125,14 +1138,18 @@ impl NativeEngine {
         container_name: &str,
         data: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let op = operation(operation_name)?;
+        let op = read_op(operation_name)?;
         let c = container(container_name)?;
+        let run = |slice: &[u8]| match op {
+            ReadOp::Op(op) => self.engine.verify_bytes(op, c, slice),
+            ReadOp::ValidateWhole => self.engine.validate_whole(c, InputSource::Bytes(slice)),
+        };
         let report = if let Ok(bytes) = data.cast::<PyBytes>() {
             let slice: &[u8] = bytes.as_bytes();
-            py.detach(|| self.engine.verify_bytes(op, c, slice))
+            py.detach(|| run(slice))
         } else {
             let owned: Vec<u8> = data.extract()?;
-            py.detach(|| self.engine.verify_bytes(op, c, &owned))
+            py.detach(|| run(&owned))
         }
         .map_err(to_py_err)?;
         report_to_py(py, &report, self.exact_decimals)
@@ -1146,10 +1163,15 @@ impl NativeEngine {
         container_name: &str,
         path: std::path::PathBuf,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let op = operation(operation_name)?;
+        let op = read_op(operation_name)?;
         let c = container(container_name)?;
         let report = py
-            .detach(|| self.engine.verify_path(op, c, &path))
+            .detach(|| match op {
+                ReadOp::Op(op) => self.engine.verify_path(op, c, &path),
+                // A regular file only (`InputSource::Path`): a whole-input
+                // read must not block on a pipe or read a device forever.
+                ReadOp::ValidateWhole => self.engine.validate_whole(c, InputSource::Path(&path)),
+            })
             .map_err(to_py_err)?;
         report_to_py(py, &report, self.exact_decimals)
     }
@@ -1777,9 +1799,11 @@ impl NativeEngine {
 
     /// A push stream.
     fn stream(&self, operation_name: &str, container_name: &str) -> PyResult<NativeStream> {
-        let verifier = self
-            .engine
-            .stream(operation(operation_name)?, container(container_name)?);
+        let c = container(container_name)?;
+        let verifier = match read_op(operation_name)? {
+            ReadOp::Op(op) => self.engine.stream(op, c),
+            ReadOp::ValidateWhole => self.engine.validate_whole_stream(c),
+        };
         let cancel = verifier.cancel_handle();
         Ok(NativeStream {
             verifier: Mutex::new(Some(verifier)),
@@ -1898,6 +1922,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ENGINE_VERSION", Engine::version())?;
     let (major, minor) = fair_bioheaders_tools::ABI_VERSION;
     m.add("ABI_VERSION", format!("{major}.{minor}"))?;
+    m.add("OPERATIONS", pyo3::types::PyTuple::new(m.py(), OPERATIONS)?)?;
     m.add(
         "PY_UNICODE_VERSION",
         fair_bioheaders_tools::yaml::PY_UNICODE_VERSION,
