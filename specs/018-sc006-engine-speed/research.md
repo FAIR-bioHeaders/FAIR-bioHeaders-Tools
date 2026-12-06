@@ -34,7 +34,8 @@ Findings:
 
 **Decision**: keep `sha2` 0.10 and MSRV 1.85.
 
-**Evidence**: same machine, best of 3, 512 MiB in memory:
+**Evidence**: same machine, best of 3, 512 MiB in memory, while another job
+was running:
 
 | Implementation | Throughput |
 | --- | --- |
@@ -43,6 +44,9 @@ Findings:
 | `ring` 0.17 | 534–674 MiB/s |
 | `sha2-asm` (Nayuki x86-64) | 430–530 MiB/s |
 | OpenSSL via `hashlib` | 580–590 MiB/s |
+
+These first figures were taken while the host was loaded. See R4's A/B on a
+quiet host for 0.10.9, 0.11.0 and 0.11.3 against OpenSSL.
 
 The AVX2 sources of 0.10.9 and 0.11.x differ only in pointer casts, so the
 gain comes from code generation. specs/006 research R6 measured 0.11.0 at
@@ -105,10 +109,68 @@ slower.
 path in the engine was rejected: it would move validate-only's transport
 verdicts to the engine decoder for a few tenths of a second.
 
-## R4. Expected effect (to be measured)
+## R4. SC-006 before and after (2026-12-06)
 
-On the 256 MiB input, validate-whole framing costs about 0.05 s plus the
-Python read loop, against 0.14 s for the reference's framing. Engine-mode
-validate-only should therefore fall well below the Python reader on plain
-input. On gzip and BGZF both modes share the Python decompression cost.
-Verify is unchanged (R2).
+Host and method: the G1 x86_64 laptop (i7-1165G7, 32 GB, NVMe, `powersave`
+governor) after G1's fuzz runs had ended.
+
+- Inputs: `g1ev/scripts/gen.py sc006`, byte-identical to G1's (SHA-256
+  checked against `results/counted/sc006-inputs.sha256`).
+- Harness: `g1ev/scripts/bench.py`, 5 runs per backend and cell, in
+  alternating order. Warm cells read the file first. Cold cells evict it with
+  `posix_fadvise(DONTNEED)` before every run.
+- Recorded per run: wall time, user+sys (`wait4`), peak RSS (`ru_maxrss`) and
+  the 1-minute load.
+- Load: every cell started below 2.0, so attempt 1 counted everywhere.
+
+Pairs:
+
+- **Before**: engine 47ff739 with toolkit a61e185.
+- **After**: this branch with the paired toolkit change.
+
+Each pair is installed in its own venv. Ratio = engine median wall /
+Python median wall within the same pair. The Python column below is from the
+"after" pair, whose Python path is unchanged; the "before" pair's Python
+medians are within 3% of it. The raw runs are in `evidence/before.jsonl` and `evidence/after.jsonl`.
+
+| Workload | Op | Cache | Python wall | Before engine wall (ratio) | After engine wall (ratio) | Python user+sys | Before engine user+sys | After engine user+sys | Peak RSS py / before / after (MiB) | max load |
+|---|---|---|---|---|---|---|---|---|---|---|
+| plain-fasta | verify | warm | 3.665 | 4.118 (1.15) | 4.176 (**1.14**) | 3.66 | 4.12 | 4.16 | 41 / 45 / 45 | 1.39 |
+| plain-fasta | verify | cold | 5.865 | 6.318 (1.09) | 6.225 (**1.06**) | 3.99 | 4.52 | 4.35 | 35 / 45 / 45 | 1.27 |
+| plain-fasta | validate-only | warm | 0.985 | 4.172 (4.22) | 0.551 (**0.56**) | 0.98 | 4.17 | 0.55 | 35 / 110 / 110 | 1.38 |
+| plain-fasta | validate-only | cold | 3.549 | 6.333 (1.76) | 3.174 (**0.89**) | 1.75 | 4.47 | 1.38 | 35 / 110 / 110 | 1.85 |
+| gzip-fasta | verify | warm | 4.725 | 4.217 (0.89) | 4.164 (**0.88**) | 4.72 | 4.21 | 4.16 | 38 / 44 / 44 | 1.78 |
+| gzip-fasta | verify | cold | 4.705 | 4.276 (0.90) | 4.267 (**0.91**) | 4.70 | 4.21 | 4.20 | 39 / 44 / 44 | 1.37 |
+| gzip-fasta | validate-only | warm | 2.124 | 5.296 (2.49) | 1.664 (**0.78**) | 2.12 | 5.29 | 1.66 | 38 / 113 / 113 | 1.23 |
+| gzip-fasta | validate-only | cold | 2.153 | 5.323 (2.48) | 1.704 (**0.79**) | 2.15 | 5.31 | 1.70 | 38 / 113 / 113 | 1.17 |
+| bgzf-fasta | verify | warm | 4.879 | 4.269 (0.87) | 4.229 (**0.87**) | 4.88 | 4.27 | 4.23 | 39 / 44 / 44 | 1.20 |
+| bgzf-fasta | verify | cold | 4.882 | 4.368 (0.89) | 4.337 (**0.89**) | 4.88 | 4.28 | 4.25 | 39 / 44 / 44 | 1.22 |
+| bgzf-fasta | validate-only | warm | 2.224 | 5.721 (2.59) | 2.078 (**0.93**) | 2.22 | 5.72 | 2.08 | 38 / 113 / 113 | 1.12 |
+| bgzf-fasta | validate-only | cold | 2.250 | 5.740 (2.56) | 2.114 (**0.94**) | 2.25 | 5.73 | 2.11 | 38 / 113 / 113 | 1.09 |
+| plain-gfa | verify | warm | 1.892 | 2.152 (1.14) | 2.137 (**1.13**) | 1.89 | 2.15 | 2.14 | 35 / 45 / 45 | 1.06 |
+| plain-gfa | verify | cold | 2.776 | 2.997 (1.08) | 2.999 (**1.08**) | 2.02 | 2.24 | 2.24 | 35 / 45 / 45 | 1.25 |
+| plain-gfa | validate-only | warm | 0.549 | 2.164 (3.95) | 0.352 (**0.64**) | 0.55 | 2.16 | 0.35 | 35 / 110 / 110 | 1.25 |
+| plain-gfa | validate-only | cold | 1.585 | 3.036 (1.93) | 1.415 (**0.89**) | 0.87 | 2.28 | 0.71 | 35 / 110 / 110 | 1.40 |
+
+All 16 cells (8 rows × warm/cold) are at or below 1.20 after the change.
+Validate-only goes from 1.8–4.2 to 0.56–0.94. Verify is unchanged within
+noise: plain FASTA 1.14/1.06 and GFA 1.13/1.08 (the thin margin, R2); gzip
+and BGZF 0.87–0.91. RSS is unchanged: about 110 MiB for validate-only (the
+toolkit's 64 MiB replay tee) and 45 MiB for verify, all under SC-007's
+256 MiB.
+
+### sha2 A/B (2026-12-06, quiet host)
+
+Three binaries, identical except for the `sha2` pin. Each hashes 512 MiB in
+memory, 1 MiB per update, and reports the median of 5. Three rounds were run
+in rotation:
+
+| Implementation | Rounds (MiB/s) |
+| --- | --- |
+| `sha2` 0.10.9 | 575, 586, 571 |
+| `sha2` 0.11.0 | 571, 556, 559 |
+| `sha2` 0.11.3 | 676, 672, 669 |
+| OpenSSL 3.5.5 (`hashlib`) | 744, 743, 743 |
+
+0.11.0 is no faster than 0.10.9. The gain (+17%) is in 0.11.1 or later,
+which needs Rust 1.88. Even then the digest stays at about 90% of OpenSSL.
