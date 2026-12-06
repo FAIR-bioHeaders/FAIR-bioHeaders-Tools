@@ -16,10 +16,14 @@ jobs:
       CORE: b1f1468eee8a6594a2d699137780fcca90faa74a
       JULIA_REV: 855b07e9a06b9639c1e8ae675b36af1f51f96e4d
       PERL_REV: 8aae0c1bc302936c12a26ed4ee5f7dbfea98b923
-      JULIA_DEPOT_PATH: ${{ runner.temp }}/julia-depot
-      ART: ${{ runner.temp }}/shared-cabi
-      STAGE: ${{ runner.temp }}/qualification
     steps:
+      - name: Set isolated paths
+        run: |
+          {
+            echo "JULIA_DEPOT_PATH=$RUNNER_TEMP/julia-depot"
+            echo "ART=$RUNNER_TEMP/shared-cabi"
+            echo "STAGE=$RUNNER_TEMP/qualification"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: core-v0.6.0
