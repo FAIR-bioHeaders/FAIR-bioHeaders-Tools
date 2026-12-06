@@ -1,0 +1,127 @@
+name: Shared C ABI qualification (one-off)
+on:
+  push:
+    branches: [codex/core060-shared-linux-qualification]
+    paths: [.github/workflows/shared-cabi-qualification.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CORE: b1f1468eee8a6594a2d699137780fcca90faa74a
+      JULIA_REV: 855b07e9a06b9639c1e8ae675b36af1f51f96e4d
+      PERL_REV: 8aae0c1bc302936c12a26ed4ee5f7dbfea98b923
+      JULIA_DEPOT_PATH: ${{ runner.temp }}/julia-depot
+      ART: ${{ runner.temp }}/shared-cabi
+      STAGE: ${{ runner.temp }}/qualification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: core-v0.6.0
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: '1.12.7'
+      - name: Prepare exact inputs
+        run: |
+          mkdir -p "$ART" "$STAGE/environment"
+          test "$(git rev-parse HEAD)" = "$CORE"
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = x86_64
+          {
+            echo "core=$CORE julia=$JULIA_REV perl=$PERL_REV"
+            uname -sm
+            cat /etc/os-release
+            getconf GNU_LIBC_VERSION
+            rustc -Vv
+            cargo --version
+            cc --version
+            julia --version
+          } > "$ART/environment.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libffi-platypus-perl
+          perl -MFFI::Platypus -e 'print "Perl $^V FFI::Platypus $FFI::Platypus::VERSION\n"' >> "$ART/environment.txt"
+          stage_sources() {
+            local repo="$1" rev="$2" dest="$3"
+            git init -q "$dest-git"
+            git -C "$dest-git" fetch -q --depth 1 "https://github.com/FAIR-bioHeaders/$repo.git" "$rev"
+            test "$(git -C "$dest-git" rev-parse FETCH_HEAD)" = "$rev"
+            git -C "$dest-git" archive "$rev" > "$dest.tar"
+            mkdir "$dest"
+            tar -xf "$dest.tar" -C "$dest"
+          }
+          stage_sources FAIR-bioHeaders-Tools-Julia "$JULIA_REV" "$STAGE/julia"
+          stage_sources FAIR-bioHeaders-Tools-Perl "$PERL_REV" "$STAGE/perl"
+      - name: Build one standalone release-profile library
+        run: |
+          cargo build --locked --release -p fair-bioheaders-tools-capi --lib --target x86_64-unknown-linux-gnu
+          cp target/x86_64-unknown-linux-gnu/release/libfhcore.so "$ART/"
+          cp crates/fair-bioheaders-tools-capi/include/fhcore.h "$ART/"
+          cd "$ART"
+          sha256sum libfhcore.so fhcore.h | tee SHA256SUMS
+          chmod a-w libfhcore.so fhcore.h
+          {
+            file libfhcore.so
+            readelf -h libfhcore.so
+            readelf -d libfhcore.so
+            readelf --version-info libfhcore.so
+            ldd libfhcore.so
+          } > elf.txt
+      - name: Perl exact-path qualification
+        run: |
+          unset LD_LIBRARY_PATH LD_PRELOAD PERL5LIB PERL5OPT
+          cd "$STAGE"
+          probe=perl/scripts/ffi_loader_qualification.pl
+          library="$ART/libfhcore.so"
+          LD_DEBUG=files LD_DEBUG_OUTPUT="$STAGE/perl-loader" perl "$probe" --lib "$library"             --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0             --receipt "$ART/perl.json" | tee "$ART/perl.tap"
+          grep -F "calling init: $library" "$STAGE"/perl-loader.* > "$ART/perl-loaded.txt"
+          jq -e --arg digest "$(sha256sum "$library" | cut -d' ' -f1)" '.artifact.sha256 == $digest' "$ART/perl.json"
+          FHCORE_LIB="$library" FHCORE_ABI_MAJOR=0 FHCORE_ABI_MINOR=6 FHCORE_ENGINE_VERSION=0.6.0             prove -v perl/scripts/ffi_loader_negative_controls.t | tee "$ART/perl-controls.tap"
+          if perl "$probe" --lib "$STAGE/missing/libfhcore.so" --expect-abi-major 0 --expect-abi-minor 6             --expect-engine 0.6.0 > "$ART/perl-missing.tap" 2>&1; then
+            exit 1
+          fi
+          grep -F 'cannot continue without intended candidate' "$ART/perl-missing.tap"
+      - name: Julia installed loader, keeping the existing ABI pin
+        if: ${{ !cancelled() }}
+        run: |
+          unset LD_LIBRARY_PATH LD_PRELOAD JULIA_LOAD_PATH JULIA_PROJECT
+          cd "$STAGE"
+          julia --startup-file=no --project=environment -e             'using Pkg; Pkg.develop(path=ARGS[1]); Pkg.instantiate()' "$STAGE/julia"
+          cp julia/tools/probes/fhcore-cabi-probe/fixtures/example.fhr.fasta .
+          cat > julia-check.jl <<'JULIA'
+          using FAIRBioHeaders, SHA
+          library, checksum, package = ARGS
+          @assert startswith(realpath(pathof(FAIRBioHeaders)), realpath(package) * "/")
+          @assert bytes2hex(open(sha256, library)) == checksum
+          println("package=", pathof(FAIRBioHeaders), " artifact_sha256=", checksum)
+          function expect_refusal(lib, digest, expected)
+              try
+                  FAIRBioHeaders.rust_verify(abspath("example.fhr.fasta"); library=lib, sha256=digest)
+              catch err
+                  @assert err isa ArgumentError
+                  @assert err.msg == expected
+                  println(sprint(showerror, err))
+                  return
+              end
+              error("verification unexpectedly returned")
+          end
+          expect_refusal(abspath("missing/libfhcore.so"), checksum,
+                         "libfhcore path must name a regular file")
+          expect_refusal(library, "0"^64, "libfhcore SHA-256 mismatch")
+          expect_refusal(library, checksum, "expected libfhcore ABI 0.4, got 0.6")
+          JULIA
+          library="$ART/libfhcore.so"
+          LD_DEBUG=files LD_DEBUG_OUTPUT="$STAGE/julia-loader" julia --startup-file=no --project=environment             julia-check.jl "$library" "$(sha256sum "$library" | cut -d' ' -f1)" "$STAGE/julia" | tee "$ART/julia.txt"
+          grep -F "calling init: $library" "$STAGE"/julia-loader.* > "$ART/julia-loaded.txt"
+      - name: Recheck the artifact after both loaders
+        if: ${{ !cancelled() }}
+        run: cd "$ART" && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: libfhcore-0.6.0-linux-x86_64-gnu-qualification
+          path: ${{ env.ART }}/
+          if-no-files-found: error
+          retention-days: 30
