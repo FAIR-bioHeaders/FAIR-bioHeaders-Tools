@@ -1,0 +1,176 @@
+name: Installed Julia acceptance on the Perl-tested glibc 2.28 artifact
+
+on:
+  push:
+    branches: [codex/core060-julia-abi06-exact]
+    paths: [.github/workflows/julia-abi06-exact.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  JULIA_HEAD: 8dff7fddc366ef47cc0dfd90d0d7514d370b446c
+  FLOOR_ARTIFACT_ID: '15996563463'
+  FLOOR_ARCHIVE_SHA: a40106a79335b5dd42598dd898c407320e497acce32932a09b61796a6cc5ccd6
+  FLOOR_LIBRARY_SHA: ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de
+  FHCORE_COMMIT: b1f1468eee8a6594a2d699137780fcca90faa74a
+  FHCORE_HEADER_SHA256: 04e2bdc667251ffcd7c492ed3af922aed4b0f68709d6592c216ade2b8b8803b3
+
+jobs:
+  cabi-probe:
+    name: Installed Julia same-digest FASTA/GFA verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RECEIPT: ${{ github.workspace }}/receipt-cabi-probe.properties
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools-Julia
+          ref: ${{ env.JULIA_HEAD }}
+
+
+      - name: Check out the pinned FHR v0.6.0 GFA example
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Specification
+          ref: 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b # v0.6.0
+          path: .gfa-spec
+          sparse-checkout: examples/example.fhr.gfa
+          sparse-checkout-cone-mode: false
+
+      # The C ABI is not a published artifact: build it from the pinned source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: ${{ env.FHCORE_COMMIT }}
+          path: .tools-core
+
+      - name: Import and pin the exact Perl-tested floor artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$JULIA_HEAD"
+          art="$RUNNER_TEMP/fhcore"
+          mkdir -p "$art"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FLOOR_ARTIFACT_ID/zip" > "$art/floor.zip"
+          printf '%s  %s\n' "$FLOOR_ARCHIVE_SHA" "$art/floor.zip" | sha256sum -c -
+          unzip -q "$art/floor.zip" libfhcore.so fhcore.h SHA256SUMS -d "$art"
+          cd "$art"
+          sha256sum -c SHA256SUMS
+          printf '%s  libfhcore.so\n%s  fhcore.h\n' "$FLOOR_LIBRARY_SHA" "$FHCORE_HEADER_SHA256" | sha256sum -c -
+          nm --defined-only --dynamic libfhcore.so > release-symbols.txt
+          if grep -Fq fh_test_panic release-symbols.txt; then
+            echo "The selected release artifact contains the test-only panic symbol" >&2
+            exit 1
+          fi
+          chmod a-w libfhcore.so fhcore.h
+
+      - name: Build only the independent fault-injection test library
+        run: |
+          set -euo pipefail
+          (cd .tools-core && cargo build -p fair-bioheaders-tools-capi --release --locked --features fault-injection)
+          cp .tools-core/target/release/libfhcore.so "$RUNNER_TEMP/fhcore/libfhcore-fault-injection.so"
+          nm --defined-only --dynamic "$RUNNER_TEMP/fhcore/libfhcore-fault-injection.so" | grep -F fh_test_panic
+          test "$(sha256sum "$RUNNER_TEMP/fhcore/libfhcore-fault-injection.so" | cut -d' ' -f1)" != "$FLOOR_LIBRARY_SHA"
+
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
+        with:
+          version: '1.12.7'
+
+      - name: Bind built artifacts before qualification (Julia-native)
+        run: |
+          julia --startup-file=no -e '
+            using SHA
+            root = joinpath(pwd(), ".tools-core")
+            strip(read(`git -C $root rev-parse HEAD`, String)) == ENV["FHCORE_COMMIT"] || error("source pin mismatch")
+            isempty(read(`git -C $root status --porcelain --untracked-files=no`, String)) || error("dirty core source")
+            art = joinpath(ENV["RUNNER_TEMP"], "fhcore")
+            bytes2hex(open(sha256,joinpath(art,"fhcore.h"))) == ENV["FHCORE_HEADER_SHA256"] || error("header pin mismatch")
+            open(ENV["GITHUB_ENV"], "a") do io
+              println(io,"FHCORE_LIB_SHA256=",bytes2hex(open(sha256,joinpath(art,"libfhcore.so"))))
+              println(io,"FHCORE_FAULT_SHA256=",bytes2hex(open(sha256,joinpath(art,"libfhcore-fault-injection.so"))))
+            end'
+
+      - name: Run the probe
+        run: |
+          set -o pipefail
+          julia --startup-file=no --project=tools/probes/fhcore-cabi-probe \
+            tools/probes/fhcore-cabi-probe/run_qualification.jl \
+            --lib "$RUNNER_TEMP/fhcore/libfhcore.so" \
+            --lib-sha256 "$FHCORE_LIB_SHA256" \
+            --fault-sha256 "$FHCORE_FAULT_SHA256" \
+            --core-source-root "$PWD/.tools-core" \
+            --header "$RUNNER_TEMP/fhcore/fhcore.h" \
+            --fixtures-dir "$PWD/tools/probes/fhcore-cabi-probe/fixtures" \
+            --fault-lib "$RUNNER_TEMP/fhcore/libfhcore-fault-injection.so" \
+            --out "$RUNNER_TEMP/fhcore/receipt.json" \
+            --properties-out "$RECEIPT" 2>&1 | tee cabi-probe.log
+
+      - name: Run the negative controls
+        run: |
+          set -o pipefail
+          julia --startup-file=no --project=tools/probes/fhcore-cabi-probe \
+            tools/probes/fhcore-cabi-probe/run_negative_controls.jl \
+            --lib "$RUNNER_TEMP/fhcore/libfhcore.so" \
+            --lib-sha256 "$FHCORE_LIB_SHA256" \
+            --fault-sha256 "$FHCORE_FAULT_SHA256" \
+            --core-source-root "$PWD/.tools-core" \
+            --header "$RUNNER_TEMP/fhcore/fhcore.h" \
+            --fixtures-dir "$PWD/tools/probes/fhcore-cabi-probe/fixtures" \
+            --fault-lib "$RUNNER_TEMP/fhcore/libfhcore-fault-injection.so" \
+            --out "$RUNNER_TEMP/fhcore/controls.json" 2>&1 | tee cabi-probe-controls.log
+
+      - name: Assert the receipt says what ran
+        run: |
+          julia --startup-file=no --project=tools/probes/fhcore-cabi-probe \
+            tools/probes/fhcore-cabi-probe/check_receipt.jl "$RECEIPT"
+
+      - name: Exercise installed Rust FASTA and GFA verification (Julia-native)
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/julia-verify.XXXXXXXX")
+          mkdir "$stage/package" "$stage/environment"
+          unset LD_LIBRARY_PATH LD_PRELOAD JULIA_LOAD_PATH JULIA_PROJECT
+          export JULIA_DEPOT_PATH="$RUNNER_TEMP/julia-installed-depot"
+          export JULIA_BINDING_COMMIT
+          JULIA_BINDING_COMMIT=$(git rev-parse HEAD)
+          git archive "$JULIA_BINDING_COMMIT" > "$stage/package.tar"
+          tar -xf "$stage/package.tar" -C "$stage/package"
+          cd "$stage"
+          julia --startup-file=no --project=environment -e '
+            using Pkg
+            Pkg.develop(path=ARGS[1])
+            Pkg.instantiate()
+          ' "$stage/package"
+          LD_DEBUG=files LD_DEBUG_OUTPUT="$stage/loader" julia --startup-file=no --threads=2 --project=environment \
+            "$stage/package/test/rust_verify_installed.jl" \
+            "$stage/package" "$RUNNER_TEMP/fhcore/libfhcore.so" \
+            "$FHCORE_LIB_SHA256" "$RUNNER_TEMP/fhcore/installed-verification.toml" "$RECEIPT" \
+            "$GITHUB_WORKSPACE/.gfa-spec/examples/example.fhr.gfa" | tee "$RUNNER_TEMP/fhcore/installed-verification.log"
+          grep -F "calling init: $RUNNER_TEMP/fhcore/libfhcore.so" "$stage"/loader.* > "$RUNNER_TEMP/fhcore/installed-loaded.txt"
+          cd "$RUNNER_TEMP/fhcore"
+          sha256sum -c SHA256SUMS
+
+      - name: Upload the probe receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: julia-abi06-exact-floor-receipt
+          path: |
+            cabi-probe.log
+            cabi-probe-controls.log
+            receipt-cabi-probe.properties
+            ${{ runner.temp }}/fhcore/receipt.json
+            ${{ runner.temp }}/fhcore/controls.json
+            ${{ runner.temp }}/fhcore/installed-verification.toml
+            ${{ runner.temp }}/fhcore/installed-verification.log
+            ${{ runner.temp }}/fhcore/installed-loaded.txt
+            ${{ runner.temp }}/fhcore/SHA256SUMS
+          if-no-files-found: error
