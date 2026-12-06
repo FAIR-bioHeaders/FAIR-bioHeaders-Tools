@@ -1,6 +1,8 @@
 # OpenSSL SHA-512/256 through hashlib: the same 512 MiB pattern, 1 MiB per
 # update, median of 5 per round, 3 rounds (run with python3 -I).
-import hashlib, statistics, time
+import hashlib
+import statistics
+import time
 
 n = 512 << 20
 d = bytes((i * 7 + i // 13) & 255 for i in range(1 << 20)) * 512
