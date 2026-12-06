@@ -948,6 +948,8 @@ pub struct Verifier {
     cancelled: Arc<AtomicBool>,
     state: StreamState,
     since_check: u64,
+    /// Bytes of the undecided buffer already found blank (sniffing).
+    sniffed: usize,
     /// Whether `evaluate` keeps the sequence scan it read
     /// ([`Verifier::finish_keeping_scan`]), and the scan kept.
     keep_scan: bool,
@@ -971,6 +973,7 @@ impl Verifier {
             cancelled: Arc::new(AtomicBool::new(false)),
             state: StreamState::Open,
             since_check: 0,
+            sniffed: 0,
             keep_scan: false,
             kept: None,
         }
@@ -1125,11 +1128,11 @@ impl Verifier {
         if let Body::Undecided(buffer) = &mut self.body {
             if let Some(c) = chunk {
                 buffer.extend_from_slice(c);
-                // Only sniffing needs 16 bytes. A named container starts
+                // Only sniffing needs a start. A named container starts
                 // framing at once, as strip and SeqCol do, so a late line
                 // in the first 16 decoded bytes is found before a gzip
                 // fault after it (review of #289).
-                if buffer.len() < 16 && self.container == Container::Auto {
+                if self.container == Container::Auto && !sniff_ready(buffer, &mut self.sniffed) {
                     return Ok(());
                 }
             }
@@ -1339,7 +1342,7 @@ impl Verifier {
             }
             Body::Metadata { json, buffer } => evaluate_metadata(&inner, &mut ev, json, &buffer),
             Body::Undecided(buffer) => {
-                // Fewer than 16 bytes in total: decide now.
+                // The input ended before sniffing was decided: decide now.
                 let container = if self.container == Container::Auto {
                     sniff(&buffer)
                 } else {
@@ -1400,8 +1403,42 @@ impl Verifier {
     }
 }
 
+/// Leading blank bytes container sniffing looks through, at most, before
+/// it calls the content YAML; it sees no more of the input than this.
+const SNIFF_LIMIT: usize = 1 << 16;
+
+/// Whether `buffer`, the start of the decoded input, is enough to sniff its
+/// container whatever comes next: 16 bytes for the prefixes, and up to the
+/// first byte that is not blank (JSON may follow blank lines), or
+/// [`SNIFF_LIMIT`] bytes. So the result never depends on how the input was
+/// split (review of #289). `scanned` is how much of `buffer` earlier calls
+/// found blank, so a buffer growing in small pieces is scanned once.
+pub(crate) fn sniff_ready(buffer: &[u8], scanned: &mut usize) -> bool {
+    if buffer.len() >= SNIFF_LIMIT {
+        return true;
+    }
+    if buffer.len() < 16 {
+        return false;
+    }
+    let bom = if buffer.starts_with(b"\xef\xbb\xbf") {
+        3
+    } else {
+        0
+    };
+    let from = (*scanned).max(bom);
+    if buffer[from..]
+        .iter()
+        .any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return true;
+    }
+    *scanned = buffer.len();
+    false
+}
+
 /// Sniff a container from the first decompressed bytes (never the name).
 fn sniff(start: &[u8]) -> Container {
+    let start = &start[..start.len().min(SNIFF_LIMIT)];
     let body = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
     if body.starts_with(b";~") || body.starts_with(b">") || body.starts_with(b";") {
         return Container::Fasta;

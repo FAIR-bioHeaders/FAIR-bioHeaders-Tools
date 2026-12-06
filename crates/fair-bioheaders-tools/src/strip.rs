@@ -30,9 +30,10 @@
 //! compression at all (the reference CLI's `.gz`/`.bgz` output re-encoding is
 //! an application-layer BGZF policy, out of this slice with `combine`).
 //!
-//! Streaming: [`Engine::strip_reader`] examines at most 16 decompressed bytes
-//! for container detection (one in-flight piece is buffered transiently until
-//! that threshold crosses, then released) and retains only the framer's
+//! Streaming: [`Engine::strip_reader`] examines the first 16 decompressed
+//! bytes for container detection, or more while they are all blank (up to
+//! 64 KiB; one in-flight piece is buffered transiently until that is
+//! decided, then released) and retains only the framer's
 //! bounded header lines and decoder buffers — payload bytes flow through
 //! without retention. On the
 //! streaming path a late-header rejection can surface AFTER bytes were
@@ -146,8 +147,9 @@ enum Transport {
     Gzip(Box<gzip::Decoder>),
 }
 
-/// The strip pipeline: transport (plain/gzip) → container sniff (≤16
-/// decompressed bytes when `Auto`) → framing; each byte is delivered once.
+/// The strip pipeline: transport (plain/gzip) → container sniff (16
+/// decompressed bytes, more while blank, when `Auto`) → framing; each byte
+/// is delivered once.
 struct StripPump<W> {
     /// The engine (an `Arc` clone), so a [`Stripper`] can own its pump.
     engine: Engine,
@@ -155,6 +157,8 @@ struct StripPump<W> {
     container: Container,
     transport: Transport,
     detect: Option<Vec<u8>>,
+    /// Bytes of `detect` already found blank (sniffing).
+    sniffed: usize,
     framer: Option<Framer>,
     summary: StripSummary,
     written_bytes: u64,
@@ -186,6 +190,7 @@ impl<W: Write> StripPump<W> {
             } else {
                 Some(Vec::new())
             },
+            sniffed: 0,
             framer: explicit.map(|kind| framer_for(engine, kind)),
             summary: StripSummary::default(),
             written_bytes: 0,
@@ -294,7 +299,7 @@ impl<W: Write> StripPump<W> {
     fn deliver_now(&mut self, piece: &[u8]) -> Result<(), StripError> {
         if let Some(buffer) = &mut self.detect {
             buffer.extend_from_slice(piece);
-            if buffer.len() < 16 {
+            if !crate::engine::sniff_ready(buffer, &mut self.sniffed) {
                 return Ok(());
             }
             let sniffed = std::mem::take(buffer);
@@ -341,7 +346,7 @@ impl<W: Write> StripPump<W> {
     fn framing(&mut self, chunk: Option<&[u8]>) -> Result<(), StripError> {
         if chunk.is_none() {
             if let Some(buffered) = self.detect.take() {
-                // EOF while still under 16 sniffing bytes.
+                // EOF before sniffing was decided.
                 return self
                     .exit_detect(&buffered)
                     .and_then(|()| self.framing(None));
@@ -863,7 +868,9 @@ impl Drop for Cleanup {
 /// deflate expands at most 1032:1), and the budget is checked between steps,
 /// so one feed releases less than the budget plus [`Stripper::MAX_STEP_OUTPUT`]
 /// whatever the compression ratio. The rest of the state is the framer's
-/// header lines, at most 16 sniffing bytes and the gzip decoder's buffers.
+/// header lines, the sniffing bytes (16, or up to 64 KiB while they are all
+/// blank; such an input sniffs as metadata and is refused, so they are never
+/// released as payload) and the gzip decoder's buffers.
 ///
 /// The results are `strip_reader`'s when its reader returns the same steps
 /// (a reader returning whole chunks of a plain input, as its buffer is
@@ -929,7 +936,8 @@ impl Stripper {
     pub const DEFAULT_OUTPUT_BUDGET: usize = 1 << 20;
 
     /// The most payload one input step can release beyond the budget: a
-    /// 64 KiB plain step (plus 16 sniffed bytes), or a 1 KiB gzip step at
+    /// 64 KiB plain step (plus at most 16 sniffed bytes: a longer sniff is
+    /// all blank, which sniffs as metadata and is refused), or a 1 KiB gzip step at
     /// deflate's maximum ratio plus the decoder's 64 KiB output buffer.
     pub const MAX_STEP_OUTPUT: usize = 1032 * GZIP_STEP + (64 << 10);
 

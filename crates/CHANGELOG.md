@@ -7,6 +7,47 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Split-independent reading: framing, sniffing and gzip fixes, and a faster
+  gzip header (Tools#214; found by the #289 review harness).** These are
+  older bugs on main, found once the fuzz targets compared whole and
+  chunked reads.
+  - **GFF3 line 1.** A line 1 that starts with blanks
+    (`\t\t\t\t##gff-version 3x`) was `G1.bad-version-line` read whole but
+    `INPUT.no-header` in small pieces, where strip even succeeded. The header
+    phase now stays open until line 1 is complete while it may still be a
+    version line, so it is G1 for every split, as in the reference. A line 1
+    such as ` \t ##` is data however it arrives, so a `#~` line after it is
+    late (R10), as in the reference.
+  - **GFF3 line 1 over the header-bytes limit (1 MiB by default).** Such a
+    line was refused as "too long" when one piece held it all, and accepted
+    in smaller pieces. Line 1 is now "too long" only when its first
+    limit + 1 bytes cannot settle whether it is a version line (all
+    blanks, or a version line still running). So a long data line
+    (`chr1\t` and then 2 MB) passes for every split, as in the reference.
+  - **`Auto` sniffing.** Sniffing looked at whatever the first piece held
+    (at least 16 bytes). JSON after 16 or more blank bytes was therefore
+    `metadata-json` or `metadata-yaml` depending on the split. Sniffing now
+    reads past blank bytes to the first other byte, up to 64 KiB, and never
+    looks further. Verify and strip agree for every split. From 65,536
+    leading blank bytes on, the input is YAML.
+  - **Gzip header fields.** A FNAME or FCOMMENT over 1 MiB was refused only
+    while its NUL had not yet arrived, so it was accepted or refused by
+    split. Header fields are now read as they arrive and skipped without
+    being held, so any length is accepted, as zlib and the reference accept
+    it. Memory stays bounded. The engine-only `header field too long` error
+    is gone. FHCRC is checked against a running CRC.
+  - **Many gzip members in one buffer.** Each member header used to copy all
+    the remaining input, which made decoding quadratic: a 64 MiB BGZF file
+    took 869 ms as one buffer, against 135 ms in pieces. A header now takes
+    only its own bytes, and the same file takes about 140 ms either way.
+  - **Scope.** Behaviour only: no ABI or API change, and no
+    conformance-manifest change. The verify fuzz target now checks Verify
+    and Validate for all seven containers (`Auto`, FASTA, FHP FASTA, GFA,
+    GFF3, YAML and JSON metadata). A whole read and a push stream must both
+    succeed or both fail, and when both succeed their reports must be
+    equal. Like the gzip target, it takes a two-byte chunk size of up to
+    about 128 KiB.
+
 - **Wasm interface 0.2: a chunked strip (Tools#249; specs/017-wasm-core slice 1b).**
   `fh_strip_stream_new/feed/finish` strip an input of any size in bounded
   memory, whatever its compression ratio: each feed stops once it has
@@ -89,9 +130,7 @@ are released together from `core-vX.Y.Z` tags; see
     member cut short then passed on different bytes for different splits.
     The decoder now drains that output before it returns.
   - **Scope.** No ABI, API or conformance-manifest change. The gzip and
-    verify fuzz targets now also compare whole and chunked reads. The verify
-    comparison covers FASTA only, because GFF3's line-1 G1 check and `Auto`
-    sniffing still depend on the pieces, which is fixed separately. The gzip
+    verify fuzz targets now also compare whole and chunked reads. The gzip
     target takes a two-byte chunk size. `fuzz/Cargo.lock` pins the engine's
     flate2 and zlib-rs. The minimised inputs are regression tests and
     checked-in fuzz seeds (`fuzz/README.md`).
