@@ -17,6 +17,12 @@
 - [x] T008 SC-006 before/after measurement once G1's runs end. Generate the inputs once and delete them afterwards.
 - [x] T009 Draft PR with the numbers and the preserved-behaviour evidence; get CI green.
 
+- [x] T014 Review fixes (#293 review F1, F3, F5–F7):
+  - F1: `Engine::validate_whole_reader` and `Engine::validate_whole_path`; the binding reads a validate-whole path as Verify does (FIFO, `/dev/stdin`, directory error); tests for a directory, a missing path, `/dev/null` and a FIFO;
+  - F3: odd chunk sizes (1, 7, 63, 4093, 65537) for every input, large ones included, and Progress compared with a Verify stream fed the same chunks (first Complete at the same chunk);
+  - F5: `evidence/provenance.json`, `evidence/sha2-ab/`, measured noise, the compressibility caveat;
+  - F6/F7: the report's shape documented; README, `Stream.feed` and `validate_whole` docs; the wrapper's file-object loop stops at a validate-whole failure.
+
 ## Phase 2: PR 2, Tools-Python
 
 - [x] T010 `has_feature("validate_whole")`; `input_header` uses `"validate-whole"` when it is available.

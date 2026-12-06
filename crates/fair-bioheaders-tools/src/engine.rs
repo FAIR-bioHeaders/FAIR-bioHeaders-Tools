@@ -140,6 +140,29 @@ pub(crate) fn reopen_source(
     Ok(open)
 }
 
+/// Feed `reader` to `stream` 1 MiB at a time, to its end, or, with
+/// `stop_at_complete`, until the stream is [`Progress::Complete`]; then
+/// finish it.
+fn read_into<R: Read>(
+    mut stream: Verifier,
+    mut reader: R,
+    stop_at_complete: bool,
+) -> Result<Report, EngineError> {
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(EngineError::io(&e)),
+        };
+        if stream.feed(&buffer[..n])? == Progress::Complete && stop_at_complete {
+            break;
+        }
+    }
+    stream.finish()
+}
+
 /// Call `each` with `source`'s bytes in pieces of at most [`FEED_CHUNK`],
 /// in order: a buffer's slices, or the file read [`READ_CHUNK`] at a time.
 /// `each` returns whether it wants more; reading stops when it does not (a
@@ -848,22 +871,13 @@ impl Engine {
         &self,
         op: Operation,
         container: Container,
-        mut reader: R,
+        reader: R,
     ) -> Result<Report, EngineError> {
-        let mut stream = self.stream(op, container);
-        let mut buffer = vec![0u8; 1 << 20];
-        loop {
-            let n = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(EngineError::io(&e)),
-            };
-            if stream.feed(&buffer[..n])? == Progress::Complete && op == Operation::Validate {
-                break;
-            }
-        }
-        stream.finish()
+        read_into(
+            self.stream(op, container),
+            reader,
+            op == Operation::Validate,
+        )
     }
 
     /// Read a file.
@@ -885,7 +899,9 @@ impl Engine {
     /// A push stream for a Validate that frames and decodes the whole input,
     /// as Verify does, instead of stopping at the end of the header block.
     /// The report is Validate's (every layer except the checksum, which is
-    /// `not_run(not-requested)`; no digest is computed). Body findings are
+    /// `not_run(not-requested)`; no digest is computed), so it has the shape
+    /// of a header-only Validate's report and does not record which of the
+    /// two produced it: the caller knows the operation it ran. Body findings are
     /// included: a late FHR line (R10) and the transport's failures,
     /// including gzip damage after the header block and its end-of-input
     /// checks. The framing- and YAML-layer outcome and the metadata are
@@ -900,9 +916,35 @@ impl Engine {
         stream
     }
 
-    /// [`Engine::validate_whole_stream`] over a buffer or a regular file,
+    /// [`Engine::validate_whole_stream`] over a reader, read to its end, or
+    /// to its first failure (later bytes cannot change the report), as
+    /// [`Engine::verify_reader`] reads for Verify.
+    pub fn validate_whole_reader<R: Read>(
+        &self,
+        container: Container,
+        reader: R,
+    ) -> Result<Report, EngineError> {
+        read_into(self.validate_whole_stream(container), reader, true)
+    }
+
+    /// [`Engine::validate_whole_reader`] over a file opened as
+    /// [`Engine::verify_path`] opens it: whatever it names is read (a FIFO
+    /// or `/dev/stdin` to its end; a directory fails with the read's I/O
+    /// error), so the three operations treat a path alike.
+    pub fn validate_whole_path(
+        &self,
+        container: Container,
+        path: &Path,
+    ) -> Result<Report, EngineError> {
+        let file = std::fs::File::open(path).map_err(|e| EngineError::io_at(path, &e))?;
+        self.validate_whole_reader(container, file)
+    }
+
+    /// [`Engine::validate_whole_stream`] over a buffer or a regular file
+    /// (an [`InputSource`] path must name a regular file, as in a batch),
     /// read to its end, or to its first failure (later bytes cannot change
-    /// the report).
+    /// the report). For any path, as Verify reads it, use
+    /// [`Engine::validate_whole_path`].
     pub fn validate_whole(
         &self,
         container: Container,

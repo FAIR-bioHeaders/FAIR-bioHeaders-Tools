@@ -61,7 +61,9 @@ and project policy does not pin old patches to stay under an MSRV
 (maintainer direction, 2026-12-06).
 
 **Consequence**: plain-FASTA and GFA verify keep the baseline's thin margin
-(about 1.13–1.15 against 1.20; ±15% run-to-run noise). A reviewed MSRV raise
+(about 1.13–1.15 against 1.20). Run-to-run noise is small next to that
+margin: the wall-time stdev is 0.15–1.9% of the median per cell (median
+0.8%; research R4). A reviewed MSRV raise
 to 1.88+ brings the `sha2` 0.11.1+ speedup. With it, wasm32 needs
 `--cfg sha2_backend_soft="compact"` (a rustc cfg, not a feature) to keep
 specs/017's compact rounds.
@@ -131,7 +133,17 @@ Pairs:
 Each pair is installed in its own venv. Ratio = engine median wall /
 Python median wall within the same pair. The Python column below is from the
 "after" pair, whose Python path is unchanged; the "before" pair's Python
-medians are within 3% of it. The raw runs are in `evidence/before.jsonl` and `evidence/after.jsonl`.
+medians are within 2.1% of it. The raw runs are in `evidence/before.jsonl` and
+`evidence/after.jsonl`; `evidence/provenance.json` records the engine and
+toolkit commits and versions, the host, the harness and the inputs'
+SHA-256. Each cell's wall-time stdev is 0.15–1.9% of its median (median
+0.8%), so the differences discussed below are not noise.
+
+Caveat: G1's generator makes repetitive synthetic sequence, so the gzip and
+BGZF inputs compress about 293:1 and 213:1 (2.15 GB from 7.3 MB and
+10.1 MB). Decompression is cheaper per decoded byte than for real genomes,
+which compress about 3–4:1; the gzip and BGZF rows mostly time framing,
+scanning and hashing, not inflate.
 
 | Workload | Op | Cache | Python wall | Before engine wall (ratio) | After engine wall (ratio) | Python user+sys | Before engine user+sys | After engine user+sys | Peak RSS py / before / after (MiB) | max load |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -153,7 +165,7 @@ medians are within 3% of it. The raw runs are in `evidence/before.jsonl` and `ev
 | plain-gfa | validate-only | cold | 1.585 | 3.036 (1.93) | 1.415 (**0.89**) | 0.87 | 2.28 | 0.71 | 35 / 110 / 110 | 1.40 |
 
 All 16 cells (8 rows × warm/cold) are at or below 1.20 after the change.
-Validate-only goes from 1.8–4.2 to 0.56–0.94. Verify is unchanged within
+Validate-only goes from 1.76–4.22 to 0.56–0.94. Verify is unchanged within
 noise: plain FASTA 1.14/1.06 and GFA 1.13/1.08 (the thin margin, R2); gzip
 and BGZF 0.87–0.91. RSS is unchanged: about 110 MiB for validate-only (the
 toolkit's 64 MiB replay tee) and 45 MiB for verify, all under SC-007's
@@ -174,3 +186,5 @@ in rotation:
 
 0.11.0 is no faster than 0.10.9. The gain (+17%) is in 0.11.1 or later,
 which needs Rust 1.88. Even then the digest stays at about 90% of OpenSSL.
+The source, the three manifests and locks, the OpenSSL script and the raw
+output are in `evidence/sha2-ab/`.

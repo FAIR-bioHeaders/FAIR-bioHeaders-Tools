@@ -102,8 +102,11 @@ gives on the same bytes, however the input is split.
 ## Requirements
 
 - **FR-001**: Rust: `Engine::validate_whole_stream(container)` returns a
-  push stream, and `Engine::validate_whole(container, InputSource)` reads a
-  buffer or a regular file. Both give a Validate report from framing and
+  push stream, `Engine::validate_whole(container, InputSource)` reads a
+  buffer or a regular file, and `Engine::validate_whole_reader` and
+  `Engine::validate_whole_path` read a reader or any path as
+  `verify_reader` and `verify_path` do (the binding's path entry point
+  uses the latter, so the three operations treat a path alike). All give a Validate report from framing and
   decoding the whole input: R10 and the transport's end-of-input checks.
   They return `Progress::Complete` only after a failure.
 - **FR-002**: Framing- and YAML-layer diagnostics and metadata of

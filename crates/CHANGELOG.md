@@ -8,13 +8,18 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 - **Validate over the whole input, without a digest (specs/018, SC-006).**
-  `Engine::validate_whole_stream` and `Engine::validate_whole` (Python:
+  `Engine::validate_whole_stream`, `Engine::validate_whole`,
+  `Engine::validate_whole_reader` and `Engine::validate_whole_path` (Python:
   operation `"validate-whole"`, `Engine.validate_whole`, `OPERATIONS`) run
   Validate's layers but frame and decode the whole input as Verify does: a
   late FHR line (R10) and gzip damage after the header block, including the
   end-of-input checks, are reported. The framing- and YAML-layer outcome and
   the metadata are Verify's on the same bytes for every split; the checksum
-  layer is `not_run(not-requested)` and no SHA-512/256 is computed. The
+  layer is `not_run(not-requested)` and no SHA-512/256 is computed, so the
+  report has a header-only Validate's shape and does not name its
+  operation (the caller knows which it ran). A path is opened and read as
+  `verify_path` reads it (a FIFO or `/dev/stdin` to its end, a directory's
+  read error), stopping at the first failure. The
   toolkit's engine-mode read hook used Verify for this and discarded the
   checksum, so validate-only paid for a full digest. Header-only Validate
   scans no longer hash their header lines either (nothing read that digest).

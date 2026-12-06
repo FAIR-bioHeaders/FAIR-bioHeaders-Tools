@@ -32,15 +32,20 @@ buffered pipe returns as soon as the header block has arrived); `verify`
 reads to the end. Push streams report the same point: `Stream.feed()` returns
 True, after which `finish()` needs no more input. `validate` is header-only on
 every source: bytes after the header block are never inspected, so a late FHR
-line (R10) or gzip damage in the body is reported by `verify` only.
+line (R10) or gzip damage in the body is reported only by `verify` and
+`validate_whole`.
 
 `validate_whole` (operation `"validate-whole"` for `stream()`) runs every
 layer except the checksum, like `validate`, but frames and decodes the whole
 input like `verify`: a late FHR line (R10) and gzip damage after the header
 block are reported, and no digest is computed. Its framing and YAML outcome
-and its metadata are those of `verify` on the same bytes. A path must be a
-regular file. `OPERATIONS` lists the operation names; the C ABI has no
-validate-whole (specs/018).
+and its metadata are those of `verify` on the same bytes. A path or file
+object is read as `verify` reads it (a FIFO or `/dev/stdin` to its end),
+except that reading stops at the first failure, which later bytes cannot
+change. Its report has the shape of a `validate` report (checksum `not-run`,
+reason `not-requested`) and does not name the operation that produced it:
+the caller knows which one it ran. `OPERATIONS` lists the operation names;
+the C ABI has no validate-whole (specs/018).
 
 `strip` removes the leading header block and changes nothing else (framing
 only; the header is not validated). gzip/BGZF input is decompressed and the

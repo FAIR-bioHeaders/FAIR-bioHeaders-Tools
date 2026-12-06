@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! specs/018: a Validate of the whole input (`Engine::validate_whole`,
-//! `Engine::validate_whole_stream`) frames and decodes the input as Verify
+//! `validate_whole_path`, `validate_whole_reader`, `validate_whole_stream`) frames and decodes the input as Verify
 //! does, so its framing- and YAML-layer outcome and its metadata are
 //! Verify's on the same bytes, for every entry point and split; it computes
 //! no digest and reports the checksum layer `not_run(not-requested)`.
@@ -243,22 +243,39 @@ fn whole_reports(
             "path".to_string(),
             e.validate_whole(c, InputSource::Path(path)).unwrap(),
         ),
+        (
+            "path-reader".to_string(),
+            e.validate_whole_path(c, path).unwrap(),
+        ),
+        (
+            "reader".to_string(),
+            e.validate_whole_reader(c, data).unwrap(),
+        ),
     ];
-    let mut sizes = vec![4096, 1 << 20, data.len().max(1)];
+    // Odd sizes for every input, large ones included (#289/#291: a split
+    // inside a line, a gzip member header or trailer, or the header block's
+    // end), and every size up to 64 for the small ones.
+    let mut sizes = vec![1, 7, 63, 4093, 4096, 65_537, 1 << 20, data.len().max(1)];
     if data.len() <= 4096 {
-        sizes.extend(1..=data.len().min(64));
+        sizes.extend(2..=data.len().min(64));
     }
     for size in sizes {
         let mut stream = e.validate_whole_stream(c);
-        let mut completed = false;
-        for chunk in data.chunks(size) {
-            if stream.feed(chunk).unwrap() == Progress::Complete {
-                completed = true;
+        let mut verify = e.stream(Operation::Verify, c);
+        let (mut first, mut verify_first) = (None, None);
+        for (i, chunk) in data.chunks(size).enumerate() {
+            if stream.feed(chunk).unwrap() == Progress::Complete && first.is_none() {
+                first = Some(i);
+            }
+            if verify.feed(chunk).unwrap() == Progress::Complete && verify_first.is_none() {
+                verify_first = Some(i);
             }
         }
+        // Complete at the same chunk as Verify on the same split, and only
+        // after a failure.
+        assert_eq!(first, verify_first, "chunk {size}");
         let report = stream.finish().unwrap();
-        // Complete only after a failure, as for Verify.
-        if completed {
+        if first.is_some() {
             assert_ne!(report.outcome, Outcome::Valid, "chunk {size}");
         }
         out.push((format!("stream {size}"), report));
@@ -408,6 +425,7 @@ fn limits_and_paths() {
     assert_eq!(whole.outcome, Outcome::Limit);
     assert_eq!(projection(&whole), projection(&verify));
     let dir = std::env::temp_dir();
+    // An `InputSource` path must name a regular file, as in a batch.
     assert!(matches!(
         e.validate_whole(Container::Fasta, InputSource::Path(&dir)),
         Err(fair_bioheaders_tools::EngineError::InvalidArgument { .. })
@@ -417,4 +435,58 @@ fn limits_and_paths() {
         e.validate_whole(Container::Fasta, InputSource::Path(&missing)),
         Err(fair_bioheaders_tools::EngineError::Io { .. })
     ));
+    // `validate_whole_path` opens and reads a path as `verify_path` does.
+    for path in [&dir, &missing] {
+        let whole = e.validate_whole_path(Container::Fasta, path);
+        for op in [Operation::Validate, Operation::Verify] {
+            let other = e.verify_path(op, Container::Fasta, path);
+            assert_eq!(
+                format!("{:?}", whole.as_ref().err()),
+                format!("{:?}", other.as_ref().err()),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// A FIFO and a character device are read by `validate_whole_path` as by
+/// `verify_path`: to their end.
+#[cfg(unix)]
+#[test]
+fn validate_whole_path_reads_what_verify_path_reads() {
+    let e = Engine::new().unwrap();
+    let null = std::path::Path::new("/dev/null");
+    let whole = e.validate_whole_path(Container::Fasta, null).unwrap();
+    let verify = e
+        .verify_path(Operation::Verify, Container::Fasta, null)
+        .unwrap();
+    assert_eq!(projection(&whole), projection(&verify));
+
+    let dir = std::env::temp_dir().join(format!("fh-whole-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for (name, data, c) in inputs() {
+        if data.len() > 1 << 16 {
+            continue;
+        }
+        let writer = {
+            let (fifo, data) = (fifo.clone(), data.clone());
+            std::thread::spawn(move || {
+                let mut f = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+                // The reader may stop at a failure; a broken pipe is fine.
+                let _ = f.write_all(&data);
+            })
+        };
+        let whole = e.validate_whole_path(c, &fifo).unwrap();
+        writer.join().unwrap();
+        let verify = e.verify_bytes(Operation::Verify, c, &data).unwrap();
+        assert_eq!(projection(&whole), projection(&verify), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -32,10 +32,11 @@ See research R3. The Rust changes are confined to these places:
 - `checksum.rs`: `Scan::with_digest`. `Scan::new` keeps hashing, for the other
   callers.
 - PyO3 `src/lib.rs`: `ReadOp` and `read_op`, used by `verify_bytes`,
-  `verify_path` and `stream`. `verify_path` goes through `InputSource::Path`
-  (regular files only) for validate-whole.
-- Python wrapper: `OPERATIONS`, `Engine.validate_whole`, and the comment in
-  `_run`.
+  `verify_path` and `stream`. `verify_path` uses `Engine::validate_whole_path`
+  for validate-whole, so a path is opened and read as for the other
+  operations.
+- Python wrapper: `OPERATIONS`, `Engine.validate_whole`, and `_run` (a
+  file object is read to the end, or to validate-whole's first failure).
 
 ## Technical Context
 

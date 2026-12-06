@@ -751,7 +751,10 @@ class Stream:
         self._native = native
 
     def feed(self, chunk) -> bool:
-        """Feed bytes; True once a validate-only read may stop reading."""
+        """Feed bytes. True once later bytes cannot change the report, so a
+        reader may stop: for ``"validate"`` once the header block has ended
+        (or failed); for ``"validate-whole"`` and ``"verify"``, only after a
+        failure."""
         return self._native.feed(chunk)
 
     def finish(self) -> Report:
@@ -1072,7 +1075,13 @@ class Engine:
     def validate_whole(self, source, *, container: str = "auto") -> Report:
         """Every layer except the checksum, over the whole input: framing and
         decoding run to its end as for :meth:`verify` (a late FHR line, R10;
-        transport damage after the header block), with no digest."""
+        transport damage after the header block), with no digest.
+
+        A path is opened and read as :meth:`verify` reads it (a FIFO or
+        ``/dev/stdin`` to its end; a directory raises the read's
+        :class:`OSError`). The report has the shape of a :meth:`validate`
+        report (checksum ``not-run``, reason ``not-requested``); it does not
+        say which operation produced it, so the caller tracks that."""
         return self._run("validate-whole", source, container)
 
     def stream(self, operation: str = "verify", *, container: str = "auto") -> Stream:
@@ -1697,9 +1706,11 @@ class Engine:
                 self._native.verify_path(operation, container, os.fspath(source))
             )
         if hasattr(source, "read"):
-            # Verify and validate-whole read to the end; validate stops once
-            # feed() reports the header block complete, so no body bytes are
-            # read after it. A buffered reader's read(n) waits for n bytes or
+            # Verify reads to the end; validate stops once feed() reports the
+            # header block complete, so no body bytes are read after it;
+            # validate-whole reads to the end or to its first failure (feed()
+            # True), after which later bytes cannot change the report, as
+            # Engine::validate_whole_reader does. A buffered reader's read(n) waits for n bytes or
             # EOF (a live pipe such as sys.stdin.buffer), so validate uses
             # read1() when the source has it: at most one underlying read per
             # call.
@@ -1719,7 +1730,10 @@ class Engine:
                         break
                     if isinstance(chunk, str):
                         raise TypeError("expected a binary file object")
-                    if stream.feed(chunk) and operation == "validate":
+                    if stream.feed(chunk) and operation in (
+                        "validate",
+                        "validate-whole",
+                    ):
                         break
                 return stream.finish()
         raise TypeError("source must be bytes, a path or a binary file object")

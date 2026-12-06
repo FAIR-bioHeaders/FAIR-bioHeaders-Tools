@@ -1,0 +1,23 @@
+# sha2 A/B raw output, 2026-12-06, quiet host (i7-1165G7, Linux 7.0.0-34,
+# rustc 1.100.0 (0ef1bc386 2026-11-09), release, codegen-units=1, thin LTO).
+# Three binaries built from main.rs, differing only in the sha2 pin
+# (Cargo-0109/0110/0113.toml: =0.10.9, =0.11.0, =0.11.3; locks alongside),
+# run in rotation for three rounds; each line is the median of 5 hashes of
+# 512 MiB in memory, 1 MiB per update. OpenSSL lines are openssl.py
+# (system Python 3.14.4 hashlib, OpenSSL 3.5.5), same pattern and method.
+## round 1
+ab0109 median 575 MiB/s (min 574, max 577)
+ab0110 median 571 MiB/s (min 567, max 574)
+ab0113 median 676 MiB/s (min 662, max 679)
+## round 2
+ab0109 median 586 MiB/s (min 585, max 587)
+ab0110 median 556 MiB/s (min 551, max 558)
+ab0113 median 672 MiB/s (min 670, max 674)
+## round 3
+ab0109 median 571 MiB/s (min 570, max 571)
+ab0110 median 559 MiB/s (min 558, max 560)
+ab0113 median 669 MiB/s (min 664, max 670)
+## openssl.py (3 rounds)
+openssl median 744 MiB/s
+openssl median 743 MiB/s
+openssl median 743 MiB/s

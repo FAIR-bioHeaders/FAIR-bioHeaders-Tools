@@ -1168,9 +1168,9 @@ impl NativeEngine {
         let report = py
             .detach(|| match op {
                 ReadOp::Op(op) => self.engine.verify_path(op, c, &path),
-                // A regular file only (`InputSource::Path`): a whole-input
-                // read must not block on a pipe or read a device forever.
-                ReadOp::ValidateWhole => self.engine.validate_whole(c, InputSource::Path(&path)),
+                // Opened and read as Verify reads it (any file: a FIFO or
+                // /dev/stdin to its end; a directory's read error).
+                ReadOp::ValidateWhole => self.engine.validate_whole_path(c, &path),
             })
             .map_err(to_py_err)?;
         report_to_py(py, &report, self.exact_decimals)
@@ -1839,7 +1839,9 @@ struct NativeStream {
 
 #[pymethods]
 impl NativeStream {
-    /// Feed bytes; returns True once a validate-only read may stop.
+    /// Feed bytes; returns True once later bytes cannot change the report:
+    /// for validate, once the header block has ended (or failed); for
+    /// validate-whole and verify, only after a failure.
     fn feed(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<bool> {
         let run = |chunk: &[u8]| {
             let mut guard = self.verifier.try_lock().map_err(|_| EngineError::State {

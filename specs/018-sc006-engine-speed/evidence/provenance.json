@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-06",
+  "files": {
+    "before": "before.jsonl",
+    "after": "after.jsonl"
+  },
+  "pairs": {
+    "before": {
+      "engine_commit": "47ff739f925188d8cf9b8473125906c1865fc205",
+      "engine_version": "fair-bioheaders-tools 0.5.0 (ABI 0.6)",
+      "toolkit_commit": "a61e18538880c10f4d80ae6ff8b89bbd3cb96900",
+      "toolkit_version": "fair-bioheaders 0.14.0"
+    },
+    "after": {
+      "engine_commit": "d1f73a3c91deefaeabbb8e9ffd0e8ffd3a08f98f",
+      "engine_version": "fair-bioheaders-tools 0.5.0 (ABI 0.6)",
+      "toolkit_commit": "bd15bd62faea21a852e853c3f2d41a1e71e15830",
+      "toolkit_version": "fair-bioheaders 0.14.0"
+    },
+    "note": "Each pair in its own venv: the engine as a release wheel (maturin build --release --locked), the toolkit installed non-editable from its worktree; the installed toolkit packages were checked identical to the commits' trees."
+  },
+  "host": {
+    "cpu": "11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz",
+    "ram": "32 GB",
+    "disk": "NVMe",
+    "os": "Linux 7.0.0-34-generic x86_64",
+    "cpufreq_governor": "powersave",
+    "python": "3.13.14 (OpenSSL 3.5.7)",
+    "rustc": "1.100.0 (0ef1bc386 2026-11-09)"
+  },
+  "harness": {
+    "script": "g1ev/scripts/bench.py",
+    "script_sha256": "df2e56203df6f8a2f82d02b94757c95494033a506b2a1441f792de340ac5cc80",
+    "generator": "g1ev/scripts/gen.py sc006",
+    "generator_sha256": "5dab77053d620912ffc931b1a4c18c3e490f0a9e9c5158e4493580599dd639ed",
+    "runs_per_backend": 5,
+    "order": "alternating",
+    "cold": "posix_fadvise(DONTNEED) before every run"
+  },
+  "inputs": {
+    "bench.fhr.fasta": {
+      "bytes": 2148040183,
+      "sha256": "9f7a582b6f39686973587b05c63c915601f9f1a40d01b37668c0af8bbdf81d27"
+    },
+    "bench.fhr.fasta.bgz": {
+      "bytes": 10065462,
+      "sha256": "b236a87896616ae6f57962ed821cec8f3d7fad806da5d4bb13ecf898abb147fb"
+    },
+    "bench.fhr.fasta.gz": {
+      "bytes": 7331311,
+      "sha256": "cf99f3771363d05375ff453fa20ccffad978574da200578bd468f536cbc9b95b"
+    },
+    "bench.fhr.gfa": {
+      "bytes": 1074503426,
+      "sha256": "86a8a7a6cfa392c09479a93da9d573302d869bffa09ded72438cb0948c38a6a1"
+    }
+  },
+  "input_caveat": "The generator's gzip and BGZF inputs compress about 293:1 and 213:1 (repetitive synthetic sequence), so their decompression cost per decoded byte is lower than for real genomes."
+}

@@ -527,9 +527,66 @@ def test_validate_whole_is_verify_without_the_checksum(case, tmp_path):
         assert not any(r.valid for r in reports.values())
     if case == "tampered":
         assert verify.first_error().code == "R3.checksum-mismatch"
-    # A path that is not a regular file is refused unread.
-    with pytest.raises(ValueError):
-        engine.validate_whole(tmp_path, container="fasta")
+
+
+def _outcome(call):
+    try:
+        return ("report", _outside_checksum(call()))
+    except Exception as error:  # the same exception as verify's
+        return ("error", type(error), str(error))
+
+
+def test_validate_whole_reads_a_path_as_verify_does(tmp_path):
+    """A path is opened and read as verify reads it: a directory's error, a
+    missing file's, and a FIFO or device read to its end."""
+    engine = fht.Engine()
+    for path in (tmp_path, tmp_path / "missing", "/dev/null"):
+        if path == "/dev/null" and not os.path.exists(path):
+            continue
+        whole = _outcome(lambda: engine.validate_whole(path, container="fasta"))
+        verify = _outcome(lambda: engine.verify(path, container="fasta"))
+        assert whole == verify, path
+    if not hasattr(os, "mkfifo"):
+        return
+    data = fasta(body=b">s\n" + b"ACGT\n" * (1 << 16) + b";~genome: late\n")
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+
+    def write():
+        with open(fifo, "wb") as f:
+            try:
+                f.write(data)
+            except BrokenPipeError:
+                pass
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    report = engine.validate_whole(fifo, container="fasta")
+    writer.join()
+    assert _outside_checksum(report) == _outside_checksum(
+        engine.verify(data, container="fasta")
+    )
+    assert report.first_error().code == "R10.late-header"
+
+
+def test_validate_whole_file_object_stops_at_the_first_failure():
+    """Later bytes cannot change a failed report, so a file object is not
+    read further (as Engine::validate_whole_reader in Rust)."""
+
+    class Source:
+        def __init__(self):
+            self.reads = 0
+
+        def read(self, n):
+            self.reads += 1
+            if self.reads == 1:
+                return fasta(body=b">s\nACGT\n;~genome: late\n")  # R10
+            raise AssertionError("read after the failure")
+
+    source = Source()
+    report = fht.Engine().validate_whole(source, container="fasta")
+    assert source.reads == 1
+    assert report.first_error().code == "R10.late-header"
 
 
 # Review of #280: a decimal `-0.0` is Python's `-0.0`, sign included, as
