@@ -1,0 +1,87 @@
+name: Julia loader control on the glibc 2.28 candidate
+on:
+  push:
+    branches: [codex/core060-floor-julia-control]
+    paths: [.github/workflows/shared-floor-julia-control.yml]
+permissions:
+  actions: read
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      JULIA_REV: 855b07e9a06b9639c1e8ae675b36af1f51f96e4d
+      ARTIFACT_ID: '15996563463'
+      ARCHIVE_SHA: a40106a79335b5dd42598dd898c407320e497acce32932a09b61796a6cc5ccd6
+      LIBRARY_SHA: ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de
+    steps:
+      - name: Download and verify exact floor artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          art="$RUNNER_TEMP/floor-artifact"
+          stage="$RUNNER_TEMP/julia-qualification"
+          receipt="$RUNNER_TEMP/julia-receipt"
+          mkdir -p "$art" "$stage/environment" "$receipt"
+          printf 'ART=%s\nSTAGE=%s\nRECEIPT=%s\nJULIA_DEPOT_PATH=%s\n' \
+            "$art" "$stage" "$receipt" "$RUNNER_TEMP/julia-depot" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/candidate.zip"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/candidate.zip" -d "$art"
+          cd "$art"
+          sha256sum -c SHA256SUMS
+          printf '%s  libfhcore.so\n' "$LIBRARY_SHA" | sha256sum -c -
+          cp SHA256SUMS "$receipt/"
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: '1.12.7'
+      - name: Stage the current Julia wrapper revision
+        run: |
+          git init -q "$STAGE/source"
+          git -C "$STAGE/source" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Julia.git "$JULIA_REV"
+          test "$(git -C "$STAGE/source" rev-parse FETCH_HEAD)" = "$JULIA_REV"
+          mkdir "$STAGE/julia"
+          git -C "$STAGE/source" archive "$JULIA_REV" | tar -x -C "$STAGE/julia"
+      - name: Julia installed loader, keeping the existing ABI pin
+        run: |
+          unset LD_LIBRARY_PATH LD_PRELOAD JULIA_LOAD_PATH JULIA_PROJECT
+          cd "$STAGE"
+          julia --startup-file=no --project=environment -e             'using Pkg; Pkg.develop(path=ARGS[1]); Pkg.instantiate()' "$STAGE/julia"
+          cp julia/tools/probes/fhcore-cabi-probe/fixtures/example.fhr.fasta .
+          cat > julia-check.jl <<'JULIA'
+          using FAIRBioHeaders, SHA
+          library, checksum, package = ARGS
+          @assert startswith(realpath(pathof(FAIRBioHeaders)), realpath(package) * "/")
+          @assert bytes2hex(open(sha256, library)) == checksum
+          println("package=", pathof(FAIRBioHeaders), " artifact_sha256=", checksum)
+          function expect_refusal(lib, digest, expected)
+              try
+                  FAIRBioHeaders.rust_verify(abspath("example.fhr.fasta"); library=lib, sha256=digest)
+              catch err
+                  @assert err isa ArgumentError
+                  @assert err.msg == expected
+                  println(sprint(showerror, err))
+                  return
+              end
+              error("verification unexpectedly returned")
+          end
+          expect_refusal(abspath("missing/libfhcore.so"), checksum,
+                         "libfhcore path must name a regular file")
+          expect_refusal(library, "0"^64, "libfhcore SHA-256 mismatch")
+          expect_refusal(library, checksum, "expected libfhcore ABI 0.4, got 0.6")
+          JULIA
+          library="$ART/libfhcore.so"
+          LD_DEBUG=files LD_DEBUG_OUTPUT="$STAGE/julia-loader" julia --startup-file=no --project=environment             julia-check.jl "$library" "$(sha256sum "$library" | cut -d' ' -f1)" "$STAGE/julia" | tee "$RECEIPT/julia.txt"
+          grep -F "calling init: $library" "$STAGE"/julia-loader.* > "$RECEIPT/julia-loaded.txt"
+      - name: Recheck exact library after the control
+        run: cd "$ART" && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: julia-current-pin-control
+          path: ${{ env.RECEIPT }}/
+          if-no-files-found: error
+          retention-days: 30
