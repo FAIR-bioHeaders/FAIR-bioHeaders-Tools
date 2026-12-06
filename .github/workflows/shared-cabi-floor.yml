@@ -1,0 +1,85 @@
+name: Shared C ABI glibc 2.28 qualification (one-off)
+on:
+  push:
+    branches: [codex/core060-shared-linux-floor]
+    paths: [.github/workflows/shared-cabi-floor.yml]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PERL_REV: 8aae0c1bc302936c12a26ed4ee5f7dbfea98b923
+      FLOOR_IMAGE: almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: core-v0.6.0
+          path: core
+          persist-credentials: false
+      - name: Build one candidate against glibc 2.28
+        run: |
+          echo "ART=$RUNNER_TEMP/shared-floor" >> "$GITHUB_ENV"
+          bash harness/.github/qualification/build-shared-floor.sh core "$RUNNER_TEMP/shared-floor"
+      - name: Confirm load on the exact AlmaLinux 8 runtime
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$ART,dst=/artifact,readonly" "$FLOOR_IMAGE" bash -euo pipefail -c '
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+              cd /artifact
+              sha256sum -c SHA256SUMS
+              getconf GNU_LIBC_VERSION
+              LD_DEBUG=libs LD_BIND_NOW=1 LD_PRELOAD=/artifact/libfhcore.so /bin/true
+            ' 2>&1 | tee "$ART/almalinux-8-loader.txt"
+          grep -F 'calling init: /artifact/libfhcore.so' "$ART/almalinux-8-loader.txt"
+          if grep -Ei 'cannot be preloaded|not found|undefined symbol' "$ART/almalinux-8-loader.txt"; then
+            exit 1
+          fi
+      - name: Exercise the same bytes in the existing Perl qualification probe
+        run: |
+          unset LD_LIBRARY_PATH LD_PRELOAD PERL5LIB PERL5OPT
+          stage=$(mktemp -d "$RUNNER_TEMP/perl-probe.XXXXXXXX")
+          git init -q "$stage/source"
+          git -C "$stage/source" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Perl.git "$PERL_REV"
+          test "$(git -C "$stage/source" rev-parse FETCH_HEAD)" = "$PERL_REV"
+          mkdir "$stage/probe"
+          git -C "$stage/source" archive "$PERL_REV" | tar -x -C "$stage/probe"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libffi-platypus-perl
+          cd "$stage"
+          library="$ART/libfhcore.so"
+          probe=probe/scripts/ffi_loader_qualification.pl
+          {
+            echo "perl_source=$PERL_REV"
+            getconf GNU_LIBC_VERSION
+            perl -MFFI::Platypus -e 'print "Perl $^V FFI::Platypus $FFI::Platypus::VERSION\n"'
+          } > "$ART/perl-environment.txt"
+          LD_DEBUG=files LD_DEBUG_OUTPUT="$stage/perl-loader" perl "$probe" --lib "$library" \
+            --expect-abi-major 0 --expect-abi-minor 6 --expect-engine 0.6.0 \
+            --receipt "$ART/perl.json" | tee "$ART/perl.tap"
+          grep -F "calling init: $library" "$stage"/perl-loader.* > "$ART/perl-loaded.txt"
+          jq -e --arg digest "$(sha256sum "$library" | cut -d' ' -f1)" '.artifact.sha256 == $digest' "$ART/perl.json"
+          FHCORE_LIB="$library" FHCORE_ABI_MAJOR=0 FHCORE_ABI_MINOR=6 FHCORE_ENGINE_VERSION=0.6.0 \
+            prove -v probe/scripts/ffi_loader_negative_controls.t | tee "$ART/perl-controls.tap"
+          if perl "$probe" --lib "$stage/missing/libfhcore.so" --expect-abi-major 0 --expect-abi-minor 6 \
+            --expect-engine 0.6.0 > "$ART/perl-missing.tap" 2>&1; then
+            exit 1
+          fi
+          grep -F 'cannot continue without intended candidate' "$ART/perl-missing.tap"
+          cd "$ART"
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: libfhcore-0.6.0-linux-x86_64-glibc-2.28
+          path: ${{ env.ART }}/
+          if-no-files-found: error
+          retention-days: 30
