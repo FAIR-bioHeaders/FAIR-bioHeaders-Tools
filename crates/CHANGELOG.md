@@ -12,8 +12,25 @@ are released together from `core-vX.Y.Z` tags; see
   `fh_vital_stats_bytes`, with the PyO3 dicts' shapes; the chunked SeqCol
   digests a genome of any size in bounded memory. JS `engine.seqcol`,
   `engine.seqcolChunks`, `engine.vitalStats`; Java `FhEngine.seqcol`,
-  `FhEngine.vitalStats`. The hosts refuse a 0.2 module. The engine, the C
-  ABI and PyO3 are unchanged.
+  `FhEngine.vitalStats`. The hosts refuse a 0.2 module. The C ABI and the
+  PyO3 shapes are unchanged.
+- **SeqCol memory is bounded (all bindings).** The digester no longer
+  buffers a whitespace run inside a sequence line (it is hashed as read),
+  and the collection it holds is bounded by `in_memory_decompressed_bytes`
+  (default 1 GiB): each record counts `seqcol::RECORD_BYTES` (128) bytes
+  plus its name's bytes as JSON. A FASTA over it (a small gzip of one huge
+  name, or millions of records) now gives a `rejected` result with the
+  diagnostic `LIMIT.in-memory-decompressed-bytes` (new
+  `SeqColError::Limit`; PyO3 status `rejected`, C `FH_SEQCOL_REJECTED`)
+  instead of exhausting memory; raise the limit for larger collections
+  (about 8 million records with short names at the default). A framing
+  rejection later in the input still wins. `SeqColDigester::feed` and
+  `finish` return `SeqColError`; `Engine::seqcol_digester` gives one under
+  the engine's limit.
+- **The framer's in-memory limit message no longer depends on the split.**
+  `FHR header lines held in memory (3 copies) exceed the in-memory limit of
+  N bytes` replaces a message that counted the bytes buffered when the
+  check failed, which differed between whole and chunked reads.
 
 ## 0.6.0 — 2026-12-06
 

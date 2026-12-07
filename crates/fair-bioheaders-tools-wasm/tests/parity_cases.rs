@@ -55,6 +55,9 @@ const DEFAULT: &str = "";
 const NARROW: &str = r#"{"limits":{"header_bytes":512,"yaml_nodes":40,"scalar_bytes":64}}"#;
 const FHT_LANE: &str = r#"{"draft_lanes":["fht"]}"#;
 const TEST_NARROW: &str = r#"{"profile":"test-narrow"}"#;
+/// A 64 KiB `in_memory_decompressed_bytes`: the SeqCol collection limit and
+/// the framer's retained-header limit.
+const SMALL_MEMORY: &str = r#"{"limits":{"in_memory_decompressed_bytes":65536}}"#;
 
 /// Where an input comes from: a file the harness reads, or inline bytes.
 #[derive(Clone)]
@@ -104,7 +107,7 @@ impl Cases {
             std::io::BufWriter::new(std::fs::File::create(&path).expect("FH_WASM_CASES"))
         });
         let mut engines = BTreeMap::new();
-        for options in [DEFAULT, NARROW, FHT_LANE, TEST_NARROW] {
+        for options in [DEFAULT, NARROW, FHT_LANE, TEST_NARROW, SMALL_MEMORY] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
         }
         Cases {
@@ -300,9 +303,13 @@ impl Cases {
     }
 
     fn seqcol(&mut self, id: &str, input: &Input) {
+        self.seqcol_with(id, DEFAULT, input);
+    }
+
+    fn seqcol_with(&mut self, id: &str, options: &'static str, input: &Input) {
         let bytes = input.bytes();
-        let (rc, json) = outcome(api::seqcol_bytes(self.engine(DEFAULT), &bytes));
-        let case = json!({"id": id, "engine": DEFAULT, "data": input.json()});
+        let (rc, json) = outcome(api::seqcol_bytes(self.engine(options), &bytes));
+        let case = json!({"id": id, "engine": options, "data": input.json()});
         self.emit("seqcol", case, rc, json, None);
     }
 
@@ -310,21 +317,57 @@ impl Cases {
     /// a rejection, then finish. Natively it must equal the whole-input
     /// SeqCol (`seqcol_bytes`, the engine's pull-mode `seqcol_reader`).
     fn seqcol_stream(&mut self, id: &str, chunk: usize, input: &Input) {
+        self.seqcol_pieces(id, DEFAULT, Pieces::Uniform(chunk), false, input);
+    }
+
+    /// The chunked SeqCol in general: pieces of one size (case field
+    /// `chunk`) or of the listed sizes (`chunks`, the rest of the input as
+    /// a last piece); with `after_rejected` the host keeps feeding the
+    /// pieces after a rejection (each feed must answer `rejected` again)
+    /// before it finishes.
+    fn seqcol_pieces(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        pieces: Pieces,
+        after_rejected: bool,
+        input: &Input,
+    ) {
         let bytes = input.bytes();
+        let sizes = pieces.sizes(bytes.len());
         let result = (|| {
-            let mut stream = api::seqcol_stream_new(self.engine(DEFAULT))?;
-            for piece in bytes.chunks(chunk) {
-                let progress = api::seqcol_stream_feed(&mut stream, piece)?;
+            let mut stream = api::seqcol_stream_new(self.engine(options))?;
+            let mut rejected = false;
+            let mut at = 0;
+            for size in &sizes {
+                let progress = api::seqcol_stream_feed(&mut stream, &bytes[at..at + size])?;
+                at += size;
+                if rejected {
+                    assert!(
+                        progress.contains("\"rejected\""),
+                        "{id}: a feed after the rejection"
+                    );
+                }
                 if progress.contains("\"rejected\"") {
-                    break;
+                    rejected = true;
+                    if !after_rejected {
+                        break;
+                    }
                 }
             }
             api::seqcol_stream_finish(stream)
         })();
         let (rc, json) = outcome(result);
-        let whole = outcome(api::seqcol_bytes(self.engine(DEFAULT), &bytes));
+        let whole = outcome(api::seqcol_bytes(self.engine(options), &bytes));
         assert_eq!((rc, &json), (whole.0, &whole.1), "{id}: stream != bytes");
-        let case = json!({"id": id, "engine": DEFAULT, "chunk": chunk, "data": input.json()});
+        let mut case = json!({"id": id, "engine": options, "data": input.json()});
+        match pieces {
+            Pieces::Uniform(chunk) => case["chunk"] = json!(chunk),
+            Pieces::Listed(_) => case["chunks"] = json!(sizes),
+        }
+        if after_rejected {
+            case["after_rejected"] = json!(true);
+        }
         self.emit("seqcol_stream", case, rc, json, None);
     }
 
@@ -347,6 +390,60 @@ impl Cases {
             "ciRunId": std::env::var("GITHUB_RUN_ID").ok(),
         })
     }
+}
+
+/// How a chunked case splits its input.
+#[derive(Clone)]
+enum Pieces {
+    /// Pieces of one size.
+    Uniform(usize),
+    /// Pieces of these sizes, then the rest.
+    Listed(Vec<usize>),
+}
+
+impl Pieces {
+    /// The piece sizes over `len` bytes (no empty piece; none for empty
+    /// input).
+    fn sizes(&self, len: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut left = len;
+        match self {
+            Pieces::Uniform(chunk) => {
+                while left > 0 {
+                    let n = left.min(*chunk);
+                    out.push(n);
+                    left -= n;
+                }
+            }
+            Pieces::Listed(sizes) => {
+                for &n in sizes {
+                    let n = n.min(left);
+                    if n > 0 {
+                        out.push(n);
+                        left -= n;
+                    }
+                }
+                if left > 0 {
+                    out.push(left);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// `count` piece sizes from 1 to `max` bytes, from a fixed seed (xorshift64),
+/// so the cases are the same on every run.
+fn seeded_sizes(seed: u64, count: usize, max: u64) -> Vec<usize> {
+    let mut x = seed;
+    (0..count)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % max + 1) as usize
+        })
+        .collect()
 }
 
 /// A reader that returns `size` bytes per read, so `strip_reader` sees the
@@ -778,6 +875,102 @@ fn wasm_parity_cases() {
         ns.len(),
         &Input::Bytes(ns.clone()),
     );
+    // Splits at seeded random offsets: plain and gzip, a late header line,
+    // a lone CR, multi-byte characters and the high-ratio gzip.
+    let records = [
+        b";~a: b\n;~c: d\n>s1 first\nACGT acgt\t \r\n>s\xc3\xa9 x\nNNNN\n\n>s3\nAC\rGT\n"
+            .as_slice(),
+        b";~a: b\n>s\nACGT\n;~late: x\n>t\nA\n",
+    ];
+    for (i, input) in records.iter().enumerate() {
+        for (kind, data) in [("plain", input.to_vec()), ("gzip", gzip(input))] {
+            for seed in [1, 2, 3] {
+                cases.seqcol_pieces(
+                    &format!("seqcol-stream/seeded/{i}/{kind}/s{seed}"),
+                    DEFAULT,
+                    Pieces::Listed(seeded_sizes(seed, data.len(), 9)),
+                    false,
+                    &Input::Bytes(data.clone()),
+                );
+            }
+        }
+    }
+    cases.seqcol_pieces(
+        "seqcol-stream/seeded/high-ratio",
+        DEFAULT,
+        Pieces::Listed(seeded_sizes(4, 64, 8192)),
+        false,
+        &Input::Bytes(ns.clone()),
+    );
+    // Feeding on after a rejection: every later feed answers `rejected`,
+    // and finish gives the rejection.
+    let rejected_early = b";~a: b\n>s\nAC\n;~late: x\n>t\nACGT\nACGT\nACGT\n".to_vec();
+    for chunk in [3, 16] {
+        cases.seqcol_pieces(
+            &format!("seqcol-stream/after-rejected/c{chunk}"),
+            DEFAULT,
+            Pieces::Uniform(chunk),
+            true,
+            &Input::Bytes(rejected_early.clone()),
+        );
+    }
+    // A lowered in_memory_decompressed_bytes (64 KiB): a gzip of one huge
+    // name, a gzip of many records (the SeqCol collection limit), and FHR
+    // header lines over the framer's retained-header limit (whose message
+    // must not depend on the split: verify, stream and SeqCol).
+    let mut name = b">".to_vec();
+    name.resize(1 << 20, b'a');
+    name.extend_from_slice(b"\nACGT\n");
+    let many = b">r\nA\n".repeat(2_000);
+    let mut header = Vec::new();
+    for i in 0..600 {
+        header.extend_from_slice(format!(";~key{i}: {}\n", "v".repeat(40)).as_bytes());
+    }
+    header.extend_from_slice(b">s\nACGT\n");
+    for (label, data) in [
+        ("name", gzip(&name)),
+        ("records", gzip(&many)),
+        ("records-plain", many.clone()),
+        ("header", header.clone()),
+        ("header-gzip", gzip(&header)),
+    ] {
+        let input = Input::Bytes(data);
+        cases.seqcol_with(
+            &format!("seqcol/small-memory/{label}"),
+            SMALL_MEMORY,
+            &input,
+        );
+        for chunk in [7, 4096] {
+            cases.seqcol_pieces(
+                &format!("seqcol-stream/small-memory/{label}/c{chunk}"),
+                SMALL_MEMORY,
+                Pieces::Uniform(chunk),
+                false,
+                &input,
+            );
+        }
+        cases.seqcol_pieces(
+            &format!("seqcol-stream/small-memory/{label}/seeded"),
+            SMALL_MEMORY,
+            Pieces::Listed(seeded_sizes(5, 4096, 4096)),
+            false,
+            &input,
+        );
+    }
+    for (label, data) in [("header", header.clone()), ("header-gzip", gzip(&header))] {
+        let input = Input::Bytes(data);
+        cases.verify(&format!("small-memory/{label}"), SMALL_MEMORY, 1, 1, &input);
+        for chunk in [7, 61, 4096] {
+            cases.stream(
+                &format!("small-memory/{label}/stream/c{chunk}"),
+                SMALL_MEMORY,
+                1,
+                1,
+                chunk,
+                &input,
+            );
+        }
+    }
     cases.strip("empty/strip", 1, &Input::Bytes(Vec::new()));
     for (i, name) in [
         "a.fa",
@@ -875,4 +1068,4 @@ fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
 /// `vitalstats-parity.json`, and the total case count (see `pins`).
 const SEQCOL_INPUTS: usize = 755;
 const VITALSTATS_INPUTS: usize = 608;
-const CASES: u64 = 21167;
+const CASES: u64 = 21210;

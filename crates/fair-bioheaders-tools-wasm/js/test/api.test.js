@@ -112,6 +112,39 @@ test("header report and strip", { skip }, () => {
   assert.ok(!new TextDecoder().decode(stripped.payload).includes(";~"));
 });
 
+test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const base = core.memoryBytes;
+  // A 1 MiB in_memory_decompressed_bytes: a small gzip of one 64 MiB name, or
+  // of 20,000 records, is a limit rejection, not a trap, whole or chunked.
+  const engine = core.engine({ limits: { in_memory_decompressed_bytes: 2 ** 20 } });
+  const name = Buffer.alloc(64 * 2 ** 20, 0x61);
+  name[0] = 0x3e; // ">"
+  const bombs = [gzipSync(Buffer.concat([name, Buffer.from("\nACGT\n")])), gzipSync(Buffer.from(">r\nA\n".repeat(20000)))];
+  for (const bomb of bombs) {
+    assert.ok(bomb.length < 2 ** 20, `${bomb.length} compressed bytes`);
+    const pieces = [];
+    for (let i = 0; i < bomb.length; i += 4096) pieces.push(bomb.subarray(i, i + 4096));
+    for (const r of [engine.seqcol(bomb), await engine.seqcolChunks(pieces)]) {
+      assert.equal(r.status, "rejected");
+      assert.equal(r.diagnostic.code, "LIMIT.in-memory-decompressed-bytes");
+      assert.match(r.diagnostic.message, /in-memory limit of 1048576 bytes/);
+    }
+  }
+  assert.ok(core.memoryBytes - base <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - base} bytes`);
+  // 256 MiB of spaces inside a sequence line (a 256 KiB gzip), default
+  // limits: computed, and the run is hashed as it is read, not held.
+  const spaces = Buffer.alloc(256 * 2 ** 20, 0x20);
+  const seq = gzipSync(Buffer.concat([Buffer.from(">r\nA"), spaces, Buffer.from("C\n")]));
+  const before = core.memoryBytes;
+  const r = core.engine().seqcol(seq);
+  assert.equal(r.status, "computed");
+  assert.deepEqual(r.lengths, [spaces.length + 2]);
+  assert.ok(core.memoryBytes - before <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - before} bytes`);
+  // The instance is still usable.
+  assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
+});
+
 test("SeqCol (whole and chunked) and vitalStats", { skip }, async () => {
   const core = await FhCore.load(readFileSync(MODULE));
   const engine = core.engine();

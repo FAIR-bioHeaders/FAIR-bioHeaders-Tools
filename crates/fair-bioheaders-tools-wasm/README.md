@@ -26,7 +26,12 @@ provisional.
   compression ratio), and the host feeds the rest of the chunk again.
 - SeqCol (new in 0.3): the GA4GH sequence collection of a FASTA, on whole
   inputs (`fh_seqcol_bytes`) or chunked (`fh_seqcol_stream_new/feed/finish`;
-  each feed consumes its whole chunk, in bounded memory). JS
+  each feed consumes its whole chunk synchronously, handing the digester
+  less than 2.1 MiB of payload at a time, so feed modest chunks). The
+  collection (names, identifiers, lengths) and the result document are
+  bounded by `in_memory_decompressed_bytes` (default 1 GiB; 128 bytes per
+  record plus its name): over it, the result is `rejected` with
+  `LIMIT.in-memory-decompressed-bytes`, not a trap. JS
   `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
   `FhEngine.seqcol(InputStream, chunkSize)`.
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS
@@ -254,7 +259,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 21,167 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 21,210 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

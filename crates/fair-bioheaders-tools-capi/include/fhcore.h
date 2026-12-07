@@ -1563,7 +1563,10 @@ void fh_header_report_free(fh_header_report *r);
  A framing rejection (FH_SEQCOL_REJECTED) and input that is not UTF-8
  (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
  length and sequence digest: memory grows with the number of records and
- the length of their names, never with the sequence.
+ the length of their names, never with the sequence, and is bounded by the
+ engine's in_memory_decompressed_bytes limit (128 bytes per record plus
+ its name); a collection over it is FH_SEQCOL_REJECTED with the diagnostic
+ LIMIT.in-memory-decompressed-bytes.
  */
 fh_rc fh_engine_seqcol_bytes(const fh_engine *e,
                              const uint8_t *data,

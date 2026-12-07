@@ -17,6 +17,8 @@ export declare const ERROR_NAMES: readonly string[];
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 /** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
 export declare const MAX_INPUT_BYTES: number;
+/** The largest result document decoded (V8's longest string); a larger one is an `FhError` with code 4 (range). */
+export declare const MAX_RESULT_JSON_BYTES: number;
 
 /**
  * A call failure: `code` is an `FH_E_*` code. 4 (`range`): an input too large for one call, or
@@ -158,9 +160,9 @@ export declare class Engine {
   ): Promise<Omit<StripResult, "payload">>;
   /** The GA4GH sequence collection of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
   seqcol(data: Bytes): SeqColResult;
-  /** A chunked SeqCol. */
+  /** A chunked SeqCol. Each feed digests its whole chunk synchronously: feed modest chunks (64 KiB to a few MiB). */
   seqcolStream(): SeqColStream;
-  /** The SeqCol of chunks: `seqcol` of their concatenation, in bounded memory. */
+  /** The SeqCol of chunks: `seqcol` of their concatenation, in bounded memory (each chunk digested synchronously). */
   seqcolChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<SeqColResult>;
   /** `vitalStats` of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
   vitalStats(data: Bytes): VitalStatsResult;

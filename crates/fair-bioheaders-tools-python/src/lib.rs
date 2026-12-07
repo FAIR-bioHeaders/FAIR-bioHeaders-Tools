@@ -673,7 +673,7 @@ fn seqcol_to_py<'py>(
             out.set_item("sequences", &c.sequences)?;
             out.set_item("warnings", &c.warnings)?;
         }
-        Err(SeqColError::Framing(d)) => {
+        Err(SeqColError::Framing(d) | SeqColError::Limit(d)) => {
             out.set_item("status", "rejected")?;
             out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
         }

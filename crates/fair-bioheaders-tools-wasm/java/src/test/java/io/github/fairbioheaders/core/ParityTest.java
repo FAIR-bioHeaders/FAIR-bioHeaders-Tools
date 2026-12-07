@@ -148,15 +148,31 @@ class ParityTest {
                 }
                 try {
                     byte[] data = input(c.get("data"));
-                    int chunk = c.get("chunk").asInt();
-                    for (int i = 0; i < data.length; i += chunk) {
-                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + chunk));
+                    // Pieces of "chunk" bytes, or of the listed sizes ("chunks"); with
+                    // "after_rejected", feeding goes on after a rejection, and every later
+                    // feed must answer "rejected" too.
+                    JsonNode sizes = c.get("chunks");
+                    boolean afterRejected = c.has("after_rejected") && c.get("after_rejected").asBoolean();
+                    boolean rejected = false;
+                    for (int i = 0, k = 0; i < data.length; k++) {
+                        int n = sizes == null ? c.get("chunk").asInt()
+                                : k < sizes.size() ? sizes.get(k).asInt() : data.length - i;
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + n));
+                        i += n;
                         FhCore.Result f = core.raw("fh_seqcol_stream_feed", s.handle(), piece);
                         if (f.rc() != 0) {
                             return f;
                         }
-                        if (f.json().contains("\"rejected\"")) {
-                            break;
+                        boolean now = f.json().contains("\"rejected\"");
+                        if (rejected && !now) {
+                            return new FhCore.Result(-1, "a feed after the rejection answered " + f.json(),
+                                    new byte[0], 0);
+                        }
+                        if (now) {
+                            rejected = true;
+                            if (!afterRejected) {
+                                break;
+                            }
                         }
                     }
                     return core.raw("fh_seqcol_stream_finish", s.handle());

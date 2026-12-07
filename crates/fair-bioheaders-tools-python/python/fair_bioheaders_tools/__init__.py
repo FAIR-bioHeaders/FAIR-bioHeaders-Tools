@@ -604,8 +604,10 @@ class SeqColResult:
     """The result of :meth:`Engine.seqcol`: the GA4GH sequence collection of
     a FASTA as the reference (refget 0.14.0 / gtars 0.12.0) computes it.
     ``status`` is ``"computed"``, ``"rejected"`` (the FASTA's FHR framing or
-    gzip stream failed: ``diagnostic``) or ``"not-utf8"`` (``message``, the
-    reference's text). ``digest`` is the level-0 digest; ``level1`` maps
+    gzip stream failed, or the collection would hold more than the engine's
+    ``in_memory_decompressed_bytes`` limit, diagnostic
+    ``LIMIT.in-memory-decompressed-bytes``: ``diagnostic``) or
+    ``"not-utf8"`` (``message``, the reference's text). ``digest`` is the level-0 digest; ``level1`` maps
     ``names``, ``lengths`` and ``sequences`` to their level-1 digests;
     ``names``, ``lengths`` and ``sequences`` are the level-2 arrays in file
     order. ``warnings`` are notices about the reading (line endings of CR
@@ -1565,7 +1567,9 @@ class Engine:
         or ``PathLike``, undecodable bytes included; streamed, without the
         GIL) or a readable binary file
         object (streamed, holding the GIL). Memory grows with the number of
-        records and the length of their names, never with the sequence. A
+        records and the length of their names, never with the sequence, and
+        is bounded by the ``in_memory_decompressed_bytes`` limit (128 bytes
+        per record plus its name; over it the result is ``"rejected"``). A
         path that cannot be opened or read raises the ``OSError`` subclass
         ``open()``/``read()`` would (``IsADirectoryError`` for a directory),
         with ``errno`` and ``filename``."""

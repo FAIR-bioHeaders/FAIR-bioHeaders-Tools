@@ -179,6 +179,6 @@ input's.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (21,167 after slice 2a, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (21,210 after slice 2a, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.

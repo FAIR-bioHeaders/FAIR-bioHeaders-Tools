@@ -97,6 +97,53 @@ class FhCoreTest {
     }
 
     @Test
+    void seqcolBombsStopAtTheInMemoryLimitAndWhitespaceRunsAreNotHeld() throws Exception {
+        FhCore core = FhCore.load();
+        long base = core.memoryBytes();
+        // A 1 MiB in_memory_decompressed_bytes: a small gzip of one 64 MiB name, or of 20,000
+        // records, is a limit rejection, not a trap, whole or chunked.
+        try (FhEngine engine = core.engine("{\"limits\":{\"in_memory_decompressed_bytes\":1048576}}")) {
+            byte[] name = new byte[64 << 20];
+            java.util.Arrays.fill(name, (byte) 'a');
+            name[0] = '>';
+            java.io.ByteArrayOutputStream named = new java.io.ByteArrayOutputStream();
+            named.write(name);
+            named.write("\nACGT\n".getBytes(StandardCharsets.UTF_8));
+            for (byte[] bomb : new byte[][] {gzip(named.toByteArray(), 9),
+                    gzip(">r\nA\n".repeat(20000).getBytes(StandardCharsets.UTF_8), 9)}) {
+                assertTrue(bomb.length < 1 << 20, bomb.length + " compressed bytes");
+                for (String json : new String[] {engine.seqcol(bomb), engine.seqcol(new ByteArrayInputStream(bomb), 4096)}) {
+                    JsonNode r = JSON.readTree(json);
+                    assertEquals("rejected", r.get("status").asText());
+                    assertEquals("LIMIT.in-memory-decompressed-bytes", r.get("diagnostic").get("code").asText());
+                    assertTrue(r.get("diagnostic").get("message").asText().contains("in-memory limit of 1048576 bytes"));
+                }
+            }
+            assertTrue(core.memoryBytes() - base <= 16 << 20, "linear memory grew " + (core.memoryBytes() - base));
+            assertEquals("computed", JSON.readTree(engine.seqcol(">s\nACGT\n".getBytes(StandardCharsets.UTF_8)))
+                    .get("status").asText());
+        }
+        // 256 MiB of spaces inside a sequence line, default limits: computed, and the run is
+        // hashed as it is read, not held.
+        java.io.ByteArrayOutputStream spaced = new java.io.ByteArrayOutputStream();
+        spaced.write(">r\nA".getBytes(StandardCharsets.UTF_8));
+        byte[] spaces = new byte[256 << 20];
+        java.util.Arrays.fill(spaces, (byte) ' ');
+        spaced.write(spaces);
+        spaced.write("C\n".getBytes(StandardCharsets.UTF_8));
+        byte[] seq = gzip(spaced.toByteArray(), 9);
+        spaced = null;
+        long before = core.memoryBytes();
+        try (FhEngine engine = core.engine()) {
+            JsonNode r = JSON.readTree(engine.seqcol(seq));
+            assertEquals("computed", r.get("status").asText());
+            assertEquals(spaces.length + 2L, r.get("lengths").get(0).asLong());
+        }
+        assertTrue(core.memoryBytes() - before <= 16 << 20, "linear memory grew " + (core.memoryBytes() - before));
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
     void callFailuresCarryTheCAbiCodes() {
         FhCore core = FhCore.load();
         assertEquals(8, assertThrows(FhException.class, () -> core.engine("{\"profile\":\"nope\"}")).code());

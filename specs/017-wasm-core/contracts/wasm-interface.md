@@ -120,13 +120,25 @@ SeqCol and vitalStats read a FASTA (`Engine::seqcol_bytes`,
 `Engine::vital_stats_bytes`): its FHR header skipped, gzip/BGZF decoded.
 The SeqCol stream is the push form of `Engine::seqcol_reader`: the strip
 stream's pump (the FASTA container) feeding the same digester. Each feed
-consumes its whole chunk and hands the released payload to the digester as
-it goes, about 1 MiB at a time, so memory is bounded by the chunk, the
-digester's arrays (names, lengths, sequence identifiers) and the header
-block, whatever the compression ratio. As in the engine, the whole input is
-framed even after a data error, so a framing rejection anywhere wins over
-input that is not UTF-8; after a rejection later feeds consume nothing and
-answer `rejected`. `finish` equals `fh_seqcol_bytes` on the concatenated
+consumes its whole chunk, synchronously, handing the released payload to
+the digester as it goes: less than 2.1 MiB at a time (the strip stage's
+1 MiB budget plus one input step's output, `Stripper::MAX_STEP_OUTPUT`),
+whatever the compression ratio, so a feed's memory is bounded but its time
+grows with how much its chunk decompresses to; hosts should feed modest
+chunks (64 KiB to a few MiB). The digester holds no sequence and no
+whitespace (a whitespace run inside a sequence line is hashed as it is
+read). What it holds, the names and one sequence identifier and length per
+record, is bounded by the engine's `in_memory_decompressed_bytes` limit
+(default 1 GiB): each record counts `seqcol::RECORD_BYTES` (128) bytes plus
+its name's bytes as JSON writes them, and a collection over the limit
+stops with a `rejected` result whose diagnostic is
+`LIMIT.in-memory-decompressed-bytes` (the same in the PyO3 and C
+bindings), not a trap. The limit also bounds the result document, which
+is written without an intermediate JSON tree. As in the engine, the whole
+input is framed even after a data or limit error, so a framing rejection
+anywhere wins over input that is not UTF-8 and over the limit; after a
+rejection later feeds consume nothing and answer `rejected`. `finish`
+equals `fh_seqcol_bytes` on the concatenated
 chunks. vitalStats takes whole inputs only in 0.3 (its reference reads in
 fixed windows; a stream is a later addition).
 
@@ -161,7 +173,11 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   `not-utf8`), `digest` (level 0) or null, `level1` ({`names`, `lengths`,
   `sequences`}) or null, `names[]`, `lengths[]`, `sequences[]` (`SQ.`
   refget identifiers), `warnings[]`, `message` (the reference's, for
-  `not-utf8`) or null, `diagnostic` (for `rejected`) or null.
+  `not-utf8`) or null, `diagnostic` (for `rejected`: the framing
+  diagnostic, or `LIMIT.in-memory-decompressed-bytes` for a collection over
+  the limit) or null. A JS host refuses a document over V8's longest string
+  (`MAX_RESULT_JSON_BYTES`, 536,870,888 bytes) with `FH_E_RANGE`, and the
+  instance stays usable.
 - **vitalStats** (PyO3 `vital_stats_bytes`): `status` (`computed`,
   `rejected`, `no-stats`), `total_base_pairs`, `number_contigs`,
   `number_scaffolds`, `contig_nx` (`[N50, L50, N90, L90]`, null when every

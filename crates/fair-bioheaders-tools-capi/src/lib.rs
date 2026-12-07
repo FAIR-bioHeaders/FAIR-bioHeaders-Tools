@@ -4103,7 +4103,7 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
             out.sequences = collection.sequences.iter().map(|s| Bytes::of(s)).collect();
             out.warnings = collection.warnings.iter().map(|s| Bytes::of(s)).collect();
         }
-        Err(SeqColError::Framing(d)) => {
+        Err(SeqColError::Framing(d) | SeqColError::Limit(d)) => {
             out.status = FH_SEQCOL_REJECTED;
             out.diagnostic = Some(project_diag(&d));
         }
@@ -4122,7 +4122,10 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
 /// A framing rejection (FH_SEQCOL_REJECTED) and input that is not UTF-8
 /// (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
 /// length and sequence digest: memory grows with the number of records and
-/// the length of their names, never with the sequence.
+/// the length of their names, never with the sequence, and is bounded by the
+/// engine's in_memory_decompressed_bytes limit (128 bytes per record plus
+/// its name); a collection over it is FH_SEQCOL_REJECTED with the diagnostic
+/// LIMIT.in-memory-decompressed-bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_seqcol_bytes(
     e: *const fh_engine,

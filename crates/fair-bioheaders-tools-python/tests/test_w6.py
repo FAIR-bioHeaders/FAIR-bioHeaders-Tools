@@ -174,6 +174,26 @@ def test_seqcol_manifest_parity(engine, tmp_path):
     _check("seqcol", digests)
 
 
+def test_seqcol_stops_at_the_in_memory_limit():
+    """A small gzip of one huge name or of many records is a limit rejection
+    (not memory exhaustion), as in the C ABI and the Wasm module."""
+    engine = fht.Engine(limits={"in_memory_decompressed_bytes": 1 << 20})
+    for data in (
+        b">" + b"a" * (64 << 20) + b"\nACGT\n",
+        b">r\nA\n" * 20_000,
+    ):
+        result = engine.seqcol(gzip.compress(data))
+        assert result.status == "rejected"
+        assert result.diagnostic.code == "LIMIT.in-memory-decompressed-bytes"
+        assert "in-memory limit of 1048576 bytes" in result.diagnostic.message
+    # Within the limit, and a whitespace run inside a sequence line (hashed
+    # as read, not held) under the default limit.
+    assert engine.seqcol(b">s\nACGT\n").status == "computed"
+    spaced = fht.Engine().seqcol(gzip.compress(b">r\nA" + b" " * (64 << 20) + b"C\n"))
+    assert spaced.status == "computed"
+    assert spaced.lengths == ((64 << 20) + 2,)
+
+
 def test_seqcol_paths_and_arguments(engine, tmp_path):
     fasta = b";~a: 1\n>chr1 desc\nacgt\n>chr2\nNN\n"
     expected = _seqcol(engine.seqcol(fasta))

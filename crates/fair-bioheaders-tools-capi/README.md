@@ -55,7 +55,7 @@ These follow 0.4's conventions. A verdict, a reference raise or an engine limit 
 - `FH_SEQCOL_REJECTED`. The FHR framing was refused, with one diagnostic.
 - `FH_SEQCOL_NOT_UTF8`. The result carries the reference's message.
 
-Memory grows with the number of records and the length of their names, never with the sequence. Only computed level-1 digests are exposed.
+Memory grows with the number of records and the length of their names, never with the sequence, and is bounded by `in_memory_decompressed_bytes` (128 bytes per record plus its name; over it, `FH_SEQCOL_REJECTED` with `LIMIT.in-memory-decompressed-bytes`). Only computed level-1 digests are exposed.
 
 **genomeReference (D-08).** `fh_engine_genome_reference_result` compares a `genomeReference` value with supplied FHR genomes' recorded `seqcol_id` and `accessionID.name`, as Tools-Python `cli.genome_reference_result` does in `verify-links`. It computes no digest.
 

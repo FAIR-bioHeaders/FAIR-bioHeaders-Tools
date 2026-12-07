@@ -329,6 +329,15 @@ fn memory_limit_bounds_retained_sequence_headers() {
                 if expected == Outcome::Limit {
                     let first = report.first_error().unwrap();
                     assert_eq!(first.code, "LIMIT.in-memory-decompressed-bytes");
+                    // The message names the limit, not the bytes counted when it
+                    // was crossed, so it does not depend on how the input is split.
+                    assert_eq!(
+                        first.message,
+                        format!(
+                            "FHR header lines held in memory ({HEADER_COPIES} copies) \
+                             exceed the in-memory limit of {limit} bytes"
+                        )
+                    );
                     assert_eq!(report.layer(Layer::Framing).status, LayerStatus::Limit);
                 }
             }

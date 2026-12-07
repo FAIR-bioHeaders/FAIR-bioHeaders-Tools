@@ -19,8 +19,8 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
     ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
     HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
-    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripError,
-    StripSummary, Stripper, Value, Verifier, VitalStats, VitalStatsError,
+    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, StripError, StripSummary,
+    Stripper, Value, Verifier, VitalStats, VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
@@ -665,50 +665,95 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
 /// digests, the level-2 arrays `names`, `lengths` and `sequences`, and the
 /// reading's `warnings`. A call failure is a [`Failure`].
 fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
-    let mut out = json!({
-        "status": "computed",
-        "digest": null,
-        "level1": null,
-        "names": [],
-        "lengths": [],
-        "sequences": [],
-        "warnings": [],
-        "message": null,
-        "diagnostic": null,
-    });
-    match result {
-        Ok(c) => {
-            let level1 = c.level1();
-            out["digest"] = json!(level1.digest());
-            let SeqColLevel1 {
-                names: l1_names,
-                lengths: l1_lengths,
-                sequences: l1_sequences,
-            } = level1;
-            out["level1"] =
-                json!({"names": l1_names, "lengths": l1_lengths, "sequences": l1_sequences});
-            let SeqCol {
-                names,
-                lengths,
-                sequences,
-                warnings,
-            } = c;
-            out["names"] = json!(names);
-            out["lengths"] = json!(lengths);
-            out["sequences"] = json!(sequences);
-            out["warnings"] = json!(warnings);
+    let collection = match result {
+        Ok(c) => c,
+        Err(error) => {
+            let mut out = json!({
+                "status": "computed",
+                "digest": null,
+                "level1": null,
+                "names": [],
+                "lengths": [],
+                "sequences": [],
+                "warnings": [],
+                "message": null,
+                "diagnostic": null,
+            });
+            match error {
+                // A limit stop is reported as the in-memory limit's rejection,
+                // as in the PyO3 and C bindings.
+                SeqColError::Framing(d) | SeqColError::Limit(d) => {
+                    out["status"] = json!("rejected");
+                    out["diagnostic"] = diagnostic(&d);
+                }
+                SeqColError::Data(m) => {
+                    out["status"] = json!("not-utf8");
+                    out["message"] = json!(m);
+                }
+                SeqColError::Engine(e) => return Err(e.into()),
+            }
+            return Ok(out.to_string());
         }
-        Err(SeqColError::Framing(d)) => {
-            out["status"] = json!("rejected");
-            out["diagnostic"] = diagnostic(&d);
+    };
+    Ok(computed_json(collection))
+}
+
+/// The `computed` document, written straight from the collection (the bytes
+/// `json!` would give, keys in the same order) with no JSON tree: each array
+/// is dropped as it is written, so a collection of millions of records needs
+/// little more than itself and the document. The engine's
+/// `in_memory_decompressed_bytes` limit bounds both (`seqcol::RECORD_BYTES`).
+fn computed_json(collection: SeqCol) -> String {
+    let level1 = collection.level1();
+    let digest = level1.digest();
+    let SeqCol {
+        names,
+        lengths,
+        sequences,
+        warnings,
+    } = collection;
+    let size = 256
+        + names.iter().map(|n| n.len() + 3).sum::<usize>()
+        + lengths.len() * 21
+        + sequences.iter().map(|s| s.len() + 3).sum::<usize>()
+        + warnings.iter().map(|w| w.len() + 3).sum::<usize>();
+    let mut out = Vec::with_capacity(size);
+    let string = |out: &mut Vec<u8>, s: &str| {
+        serde_json::to_writer(out, s).expect("a string serializes");
+    };
+    let strings = |out: &mut Vec<u8>, items: Vec<String>| {
+        out.push(b'[');
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            string(out, &item);
         }
-        Err(SeqColError::Data(m)) => {
-            out["status"] = json!("not-utf8");
-            out["message"] = json!(m);
+        out.push(b']');
+    };
+    out.extend_from_slice(b"{\"status\":\"computed\",\"digest\":");
+    string(&mut out, &digest);
+    out.extend_from_slice(b",\"level1\":{\"names\":");
+    string(&mut out, &level1.names);
+    out.extend_from_slice(b",\"lengths\":");
+    string(&mut out, &level1.lengths);
+    out.extend_from_slice(b",\"sequences\":");
+    string(&mut out, &level1.sequences);
+    out.extend_from_slice(b"},\"names\":");
+    strings(&mut out, names);
+    out.extend_from_slice(b",\"lengths\":[");
+    for (i, length) in lengths.into_iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
         }
-        Err(SeqColError::Engine(e)) => return Err(e.into()),
+        out.extend_from_slice(length.to_string().as_bytes());
     }
-    Ok(out.to_string())
+    out.extend_from_slice(b"],\"sequences\":");
+    strings(&mut out, sequences);
+    out.extend_from_slice(b",\"warnings\":");
+    strings(&mut out, warnings);
+    out.extend_from_slice(b",\"message\":null,\"diagnostic\":null}");
+    String::from_utf8(out).expect("JSON is UTF-8")
 }
 
 /// `fh_engine_seqcol_bytes`: the GA4GH sequence collection of a FASTA held
@@ -725,7 +770,7 @@ pub struct SeqColStream {
     digester: SeqColDigester,
     /// The first data error (the input is not UTF-8); framing still runs
     /// to the end, because a framing error anywhere wins.
-    data_error: Option<String>,
+    data_error: Option<SeqColError>,
     /// The rejection's diagnostic, once one happened.
     rejected: Option<Diagnostic>,
 }
@@ -751,16 +796,17 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
     })?;
     Ok(SeqColStream {
         stripper: Some(stripper),
-        digester: SeqColDigester::new(),
+        digester: engine.seqcol_digester(),
         data_error: None,
         rejected: None,
     })
 }
 
 /// `fh_seqcol_stream_feed`: `{"progress": "need-more" | "rejected"}`. The
-/// whole chunk is consumed: the stripped payload goes to the digester as it
-/// is released (at most about 2 MiB at a time), so memory does not grow with
-/// the chunk's compression ratio. After a rejection later feeds consume
+/// whole chunk is consumed, synchronously: the stripped payload goes to the
+/// digester as it is released (at most the strip stage's budget plus
+/// `MAX_STEP_OUTPUT`, about 2 MiB, at a time), so memory does not grow with
+/// the chunk's compression ratio, but the call's time does. After a rejection later feeds consume
 /// nothing and answer `"rejected"` again; `finish` returns the document.
 pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<String, Failure> {
     let progress = |p: &str| json!({ "progress": p }).to_string();
@@ -777,7 +823,8 @@ pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<Str
                 stream.digest(&out);
             }
             Err(StripError::Framing { diagnostic, .. }) => {
-                stream.digest(&out);
+                // What the strip stage released before the rejection is not
+                // digested: the rejection wins over anything it could find.
                 stream.stripper = None;
                 stream.rejected = Some(*diagnostic);
             }
@@ -819,9 +866,9 @@ pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
         Err(StripError::Engine(e)) => return Err(e.into()),
     }
     if let Some(e) = data_error {
-        return seqcol_json(Err(SeqColError::Data(e)));
+        return seqcol_json(Err(e));
     }
-    seqcol_json(digester.finish().map_err(SeqColError::Data))
+    seqcol_json(digester.finish())
 }
 
 /// `fh_engine_vital_stats_bytes`: `vitalStats` of a FASTA held whole (the

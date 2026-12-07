@@ -43,11 +43,18 @@
 //! (see `specs/012-w6-seqcol-digest/research.md` R3). The whole input is
 //! framed even after a data error, so a framing error anywhere wins over
 //! bytes that are not UTF-8. Memory grows with the number of
-//! records and the length of their names, and with the longest run of
-//! whitespace inside a sequence line, never with the sequence.
+//! records and the length of their names, never with the sequence (a run of
+//! whitespace inside a sequence line is hashed as it is read, not held).
+//! What the collection holds is bounded by the engine's
+//! `in_memory_decompressed_bytes` limit: each record counts
+//! [`RECORD_BYTES`] plus its name's bytes as JSON writes them, and a
+//! collection that would hold more stops with [`SeqColError::Limit`] (diagnostic
+//! `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one huge name
+//! or of millions of records fails cleanly instead of exhausting memory.
 
 use crate::Container;
-use crate::engine::Engine;
+use crate::diagnostics::Code;
+use crate::engine::{Engine, LimitKind};
 use crate::report::Diagnostic;
 use crate::strip::StripError;
 use data_encoding::BASE64URL_NOPAD;
@@ -194,6 +201,10 @@ pub enum SeqColError {
     /// The FASTA is not UTF-8 (the reference's `stream did not contain
     /// valid UTF-8`).
     Data(String),
+    /// The collection would hold more than the engine's
+    /// `in_memory_decompressed_bytes` limit (see [`RECORD_BYTES`]). The
+    /// bindings report it as a rejection with this diagnostic.
+    Limit(Box<Diagnostic>),
     /// A call-level failure.
     Engine(crate::EngineError),
 }
@@ -224,6 +235,36 @@ pub const LONE_CR: &str = "line endings of CR alone: the SeqCol reference (gtars
 /// The message for input that is not UTF-8: the text of the I/O error
 /// gtars's `read_line` reports.
 pub const NOT_UTF8: &str = "stream did not contain valid UTF-8";
+
+/// The bytes each record is counted as holding besides its name, against
+/// the `in_memory_decompressed_bytes` limit: its sequence identifier, its
+/// length and their bookkeeping in the collection, and their share of the
+/// JSON or binding objects the result is returned as.
+pub const RECORD_BYTES: u64 = 128;
+
+/// The bytes of a name's characters as JSON writes them (`"` and `\\` as
+/// two bytes, the other controls as up to six), so the limit also bounds the
+/// result document.
+fn json_bytes(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            b'"' | b'\\' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn limit_error(max: u64) -> SeqColError {
+    SeqColError::Limit(Box::new(Diagnostic::new(
+        Code::LimitDecompressed,
+        format!(
+            "the sequence collection needs more than the in-memory limit of {max} bytes \
+             (each record counts {RECORD_BYTES} bytes and its name's bytes as JSON)"
+        ),
+    )))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Line {
@@ -256,14 +297,20 @@ pub struct SeqColDigester {
     name: Vec<u8>,
     hasher: Sha512,
     length: u64,
-    /// Whitespace seen in a sequence line since its last other character:
+    /// Whitespace seen in a sequence line since its last other character is
     /// part of the sequence only if another character follows on the line.
-    pending: Vec<u8>,
+    /// It is hashed as it comes; this is the hasher and length from before
+    /// it, restored if the line ends first. Nothing is buffered.
+    pending: Option<(Sha512, u64)>,
     /// An incomplete multi-byte character and its expected length.
     partial: [u8; 4],
     partial_len: usize,
     partial_need: usize,
-    failed: bool,
+    /// The error that stopped the reading (not UTF-8, or the limit).
+    failed: Option<SeqColError>,
+    /// What the collection holds, as the limit counts it, and the limit.
+    held: u64,
+    max_held: u64,
     /// The last character was CR (a lone CR if the next is not LF).
     after_cr: bool,
     lone_cr: bool,
@@ -277,8 +324,19 @@ impl Default for SeqColDigester {
 }
 
 impl SeqColDigester {
-    /// A computer with no input yet.
+    /// A computer with no input yet, under the default
+    /// `in_memory_decompressed_bytes` limit.
     pub fn new() -> SeqColDigester {
+        SeqColDigester::with_memory_limit(
+            LimitKind::InMemoryDecompressedBytes
+                .default_value()
+                .unwrap_or(u64::MAX),
+        )
+    }
+
+    /// A computer whose collection may hold at most `max` bytes, as
+    /// [`RECORD_BYTES`] counts them.
+    pub fn with_memory_limit(max: u64) -> SeqColDigester {
         SeqColDigester {
             collection: SeqCol::default(),
             line: Line::Start,
@@ -286,26 +344,41 @@ impl SeqColDigester {
             name: Vec::new(),
             hasher: Sha512::new(),
             length: 0,
-            pending: Vec::new(),
+            pending: None,
             partial: [0; 4],
             partial_len: 0,
             partial_need: 0,
-            failed: false,
+            failed: None,
+            held: 0,
+            max_held: max,
             after_cr: false,
             lone_cr: false,
             upper: Vec::new(),
         }
     }
 
-    fn fail(&mut self) -> Result<(), String> {
-        self.failed = true;
-        Err(NOT_UTF8.to_owned())
+    fn fail(&mut self) -> Result<(), SeqColError> {
+        self.stop(SeqColError::Data(NOT_UTF8.to_owned()))
     }
 
-    /// Feed the next bytes.
-    pub fn feed(&mut self, mut data: &[u8]) -> Result<(), String> {
-        if self.failed {
-            return Err(NOT_UTF8.to_owned());
+    fn stop(&mut self, error: SeqColError) -> Result<(), SeqColError> {
+        self.failed = Some(error.clone());
+        Err(error)
+    }
+
+    /// Count `bytes` more against the limit.
+    fn hold(&mut self, bytes: u64) -> Result<(), SeqColError> {
+        self.held = self.held.saturating_add(bytes);
+        if self.held > self.max_held {
+            return self.stop(limit_error(self.max_held));
+        }
+        Ok(())
+    }
+
+    /// Feed the next bytes. After an error every call returns it again.
+    pub fn feed(&mut self, mut data: &[u8]) -> Result<(), SeqColError> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
         }
         // Complete a character split by the previous chunk.
         while self.partial_need > 0 && !data.is_empty() {
@@ -365,11 +438,8 @@ impl SeqColDigester {
     }
 
     fn sequence_bytes(&mut self, bytes: &[u8]) {
-        if !self.pending.is_empty() {
-            self.hasher.update(&self.pending);
-            self.length += self.pending.len() as u64;
-            self.pending.clear();
-        }
+        // The whitespace before is sequence after all: it is hashed already.
+        self.pending = None;
         self.upper.clear();
         self.upper.extend_from_slice(bytes);
         self.upper.make_ascii_uppercase();
@@ -378,7 +448,7 @@ impl SeqColDigester {
     }
 
     /// One complete character, `bytes` its UTF-8 encoding (validated here).
-    fn character(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn character(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
         let Some(character) = std::str::from_utf8(bytes)
             .ok()
             .and_then(|s| s.chars().next())
@@ -393,7 +463,7 @@ impl SeqColDigester {
         if character == '\n' {
             if self.line == Line::Sequence {
                 // Trailing whitespace is not sequence.
-                self.pending.clear();
+                self.drop_pending();
             }
             self.line = Line::Start;
             return Ok(());
@@ -402,6 +472,7 @@ impl SeqColDigester {
             self.line = if character == '>' {
                 self.end_record();
                 self.in_record = true;
+                self.hold(RECORD_BYTES)?;
                 Line::BeforeName
             } else if self.in_record {
                 Line::Sequence
@@ -415,19 +486,38 @@ impl SeqColDigester {
         match self.line {
             Line::Start => unreachable!("handled above"),
             Line::BeforeName if !whitespace => {
+                self.hold(json_bytes(bytes))?;
                 self.name.extend_from_slice(bytes);
                 self.line = Line::Name;
             }
             Line::Name if whitespace => self.line = Line::AfterName,
-            Line::Name => self.name.extend_from_slice(bytes),
+            Line::Name => {
+                self.hold(json_bytes(bytes))?;
+                self.name.extend_from_slice(bytes);
+            }
             Line::BeforeName | Line::AfterName | Line::Ignored => {}
-            Line::Sequence if whitespace => self.pending.extend_from_slice(bytes),
+            Line::Sequence if whitespace => {
+                if self.pending.is_none() {
+                    self.pending = Some((self.hasher.clone(), self.length));
+                }
+                self.hasher.update(bytes);
+                self.length += bytes.len() as u64;
+            }
             Line::Sequence => self.sequence_bytes(bytes),
         }
         Ok(())
     }
 
+    /// Undo the whitespace hashed since the line's last other character.
+    fn drop_pending(&mut self) {
+        if let Some((hasher, length)) = self.pending.take() {
+            self.hasher = hasher;
+            self.length = length;
+        }
+    }
+
     fn end_record(&mut self) {
+        self.drop_pending();
         if !self.in_record {
             return;
         }
@@ -440,13 +530,15 @@ impl SeqColDigester {
             .sequences
             .push(format!("SQ.{}", BASE64URL_NOPAD.encode(&hash[..24])));
         self.length = 0;
-        self.pending.clear();
     }
 
     /// The collection after the last chunk.
-    pub fn finish(mut self) -> Result<SeqCol, String> {
-        if self.failed || self.partial_need > 0 {
-            return Err(NOT_UTF8.to_owned());
+    pub fn finish(mut self) -> Result<SeqCol, SeqColError> {
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
+        if self.partial_need > 0 {
+            return Err(SeqColError::Data(NOT_UTF8.to_owned()));
         }
         self.end_record();
         if self.lone_cr || self.after_cr {
@@ -461,7 +553,7 @@ impl SeqColDigester {
 /// error anywhere wins, however the input is read.
 struct Sink {
     digester: SeqColDigester,
-    error: Option<String>,
+    error: Option<SeqColError>,
 }
 
 impl Write for Sink {
@@ -486,16 +578,26 @@ impl Engine {
     pub fn seqcol_reader<R: Read>(&self, reader: R) -> Result<SeqCol, SeqColError> {
         crate::engine::guard(|| {
             let mut sink = Sink {
-                digester: SeqColDigester::new(),
+                digester: self.seqcol_digester(),
                 error: None,
             };
-            // Framing (and call) errors first, wherever they are; then data.
+            // Framing (and call) errors first, wherever they are; then the
+            // first data or limit error.
             self.strip_reader(Container::Fasta, reader, &mut sink)?;
             if let Some(e) = sink.error.take() {
-                return Err(SeqColError::Data(e));
+                return Err(e);
             }
-            sink.digester.finish().map_err(SeqColError::Data)
+            sink.digester.finish()
         })
+    }
+
+    /// A [`SeqColDigester`] under this engine's
+    /// `in_memory_decompressed_bytes` limit.
+    pub fn seqcol_digester(&self) -> SeqColDigester {
+        SeqColDigester::with_memory_limit(
+            self.limit(LimitKind::InMemoryDecompressedBytes)
+                .unwrap_or(u64::MAX),
+        )
     }
 
     /// [`Engine::seqcol_reader`] over bytes.
@@ -508,10 +610,18 @@ impl Engine {
 mod tests {
     use super::*;
 
+    fn message(error: SeqColError) -> String {
+        match error {
+            SeqColError::Data(m) => m,
+            SeqColError::Limit(d) | SeqColError::Framing(d) => d.code.to_owned(),
+            SeqColError::Engine(e) => e.to_string(),
+        }
+    }
+
     fn collect(data: &[u8]) -> Result<SeqCol, String> {
         let mut digester = SeqColDigester::new();
-        digester.feed(data)?;
-        digester.finish()
+        digester.feed(data).map_err(message)?;
+        digester.finish().map_err(message)
     }
 
     #[test]
@@ -560,6 +670,72 @@ mod tests {
         d.feed(b">a\nAC\r").unwrap();
         d.feed(b"\n").unwrap();
         assert!(d.finish().unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn whitespace_runs_are_hashed_not_held() {
+        // Inner whitespace is sequence, trailing whitespace is not, however
+        // the line is split; the digester holds no copy of either.
+        let run = " \t".repeat(50_000);
+        let data = format!(">a\nA{run}C{run}\n>b\n{run}G{run}");
+        let c = collect(data.as_bytes()).unwrap();
+        let inner = format!("A{run}C");
+        assert_eq!(c.lengths, [inner.len() as u64, run.len() as u64 + 1]);
+        assert_eq!(
+            c.sequences[0],
+            format!("SQ.{}", sha512t24u(inner.as_bytes()))
+        );
+        assert_eq!(
+            c.sequences[1],
+            format!("SQ.{}", sha512t24u(format!("{run}G").as_bytes()))
+        );
+        for size in [1, 7, 4096] {
+            let mut d = SeqColDigester::new();
+            for chunk in data.as_bytes().chunks(size) {
+                d.feed(chunk).unwrap();
+            }
+            assert_eq!(d.finish().unwrap(), c, "chunks of {size}");
+        }
+    }
+
+    fn limited(data: &[u8], max: u64, size: usize) -> Result<SeqCol, SeqColError> {
+        let mut d = SeqColDigester::with_memory_limit(max);
+        for chunk in data.chunks(size) {
+            if let Err(e) = d.feed(chunk) {
+                // Every later call repeats the error.
+                assert!(matches!(d.feed(b">x\n"), Err(SeqColError::Limit(_))));
+                return Err(e);
+            }
+        }
+        d.finish()
+    }
+
+    #[test]
+    fn the_collection_is_bounded_by_the_limit() {
+        // One huge name.
+        let name = [b">".as_slice(), &[b'a'; 10_000], b"\nACGT\n"].concat();
+        // Many records.
+        let records = b">r\nA\n".repeat(1_000);
+        for size in [1, 61, 1 << 20] {
+            for (data, max) in [(&name, 5_000), (&records, 1_000 * RECORD_BYTES)] {
+                match limited(data, max, size) {
+                    Err(SeqColError::Limit(d)) => {
+                        assert_eq!(d.code, "LIMIT.in-memory-decompressed-bytes");
+                        assert!(d.message.contains(&format!("limit of {max} bytes")));
+                    }
+                    other => panic!("{size}: {other:?}"),
+                }
+            }
+            // Within the limit: computed.
+            assert_eq!(
+                limited(&records, 1_000 * (RECORD_BYTES + 1), size)
+                    .unwrap()
+                    .names
+                    .len(),
+                1_000
+            );
+            assert!(limited(&name, 10_000 + RECORD_BYTES, size).is_ok());
+        }
     }
 
     #[test]

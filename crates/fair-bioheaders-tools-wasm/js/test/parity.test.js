@@ -117,10 +117,24 @@ function run(core, engines, c) {
       if (s.rc !== 0) return s;
       try {
         const data = input(c.data);
-        for (let i = 0; i < data.length; i += c.chunk) {
-          const f = core.raw("fh_seqcol_stream_feed", s.handle, data.subarray(i, i + c.chunk));
+        // Pieces of `chunk` bytes, or of the listed sizes (`chunks`); with
+        // `after_rejected`, feeding goes on after a rejection, and every
+        // later feed must answer "rejected" too.
+        const sizes = c.chunks ?? [];
+        let rejected = false;
+        for (let i = 0, k = 0; i < data.length; k++) {
+          const n = c.chunks ? sizes[k] ?? data.length - i : c.chunk;
+          const f = core.raw("fh_seqcol_stream_feed", s.handle, data.subarray(i, i + n));
+          i += n;
           if (f.rc !== 0) return f;
-          if (JSON.parse(f.json).progress === "rejected") break;
+          const progress = JSON.parse(f.json).progress;
+          if (rejected && progress !== "rejected") {
+            return { rc: -1, json: `a feed after the rejection answered ${progress}`, data: new Uint8Array(0) };
+          }
+          if (progress === "rejected") {
+            rejected = true;
+            if (!c.after_rejected) break;
+          }
         }
         return core.raw("fh_seqcol_stream_finish", s.handle);
       } finally {
