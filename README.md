@@ -1105,6 +1105,15 @@ as the FHR File Converter. For an archived Rust release, cite the version DOI
 that matches its full `core-v*` tag. Releases from the separate Tools-Python
 repository have their [own concept DOI](https://doi.org/10.5281/zenodo.24576019).
 
+| GitHub release | Zenodo version DOI |
+| --- | --- |
+| [core-v0.6.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.6.0) | [10.5281/zenodo.24943486](https://doi.org/10.5281/zenodo.24943486) |
+| [core-v0.5.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.5.0) | [10.5281/zenodo.24943472](https://doi.org/10.5281/zenodo.24943472) |
+| [core-v0.4.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.4.0) | [10.5281/zenodo.24943451](https://doi.org/10.5281/zenodo.24943451) |
+| [core-v0.3.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.3.0) | [10.5281/zenodo.24943433](https://doi.org/10.5281/zenodo.24943433) |
+| [core-v0.2.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.2.0) | [10.5281/zenodo.24943366](https://doi.org/10.5281/zenodo.24943366) |
+| [core-v0.1.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.1.0) | [10.5281/zenodo.24943126](https://doi.org/10.5281/zenodo.24943126) |
+
 Molik, David, and Adam Wright. *FHR File Converter*. Computer software. 2024. https://doi.org/10.5281/zenodo.6762547.
 
 Machine-readable entries are maintained in
