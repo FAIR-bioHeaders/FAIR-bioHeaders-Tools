@@ -208,8 +208,8 @@
       ]
     },
     {
-      "package_name": "jsonschema-macros",
-      "package_version": "0.63.2",
+      "package_name": "jsonschema-graph",
+      "package_version": "0.65.0",
       "repository": "https://github.com/Stranger6667/jsonschema",
       "license": "MIT",
       "licenses": [
@@ -217,14 +217,29 @@
           "license": "MIT",
           "text": "MIT License\n\nCopyright (c) 2020-2026 Dmitry Dygalo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
           "text_sources": [
-            "https://raw.githubusercontent.com/Stranger6667/jsonschema/4e9ce220e6f0213bd05489663bbdc355037be6e6/LICENSE"
+            "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
+          ]
+        }
+      ]
+    },
+    {
+      "package_name": "jsonschema-macros",
+      "package_version": "0.65.0",
+      "repository": "https://github.com/Stranger6667/jsonschema",
+      "license": "MIT",
+      "licenses": [
+        {
+          "license": "MIT",
+          "text": "MIT License\n\nCopyright (c) 2020-2026 Dmitry Dygalo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+          "text_sources": [
+            "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
           ]
         }
       ]
     },
     {
       "package_name": "jsonschema-macros-core",
-      "package_version": "0.63.2",
+      "package_version": "0.65.0",
       "repository": "https://github.com/Stranger6667/jsonschema",
       "license": "MIT",
       "licenses": [
@@ -232,14 +247,14 @@
           "license": "MIT",
           "text": "MIT License\n\nCopyright (c) 2020-2026 Dmitry Dygalo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
           "text_sources": [
-            "https://raw.githubusercontent.com/Stranger6667/jsonschema/4e9ce220e6f0213bd05489663bbdc355037be6e6/LICENSE"
+            "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
           ]
         }
       ]
     },
     {
       "package_name": "jsonschema-regex",
-      "package_version": "0.63.2",
+      "package_version": "0.65.0",
       "repository": "https://github.com/Stranger6667/jsonschema",
       "license": "MIT",
       "licenses": [
@@ -247,14 +262,14 @@
           "license": "MIT",
           "text": "MIT License\n\nCopyright (c) 2020-2026 Dmitry Dygalo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
           "text_sources": [
-            "https://raw.githubusercontent.com/Stranger6667/jsonschema/4e9ce220e6f0213bd05489663bbdc355037be6e6/LICENSE"
+            "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
           ]
         }
       ]
     },
     {
       "package_name": "jsonschema-value",
-      "package_version": "0.63.2",
+      "package_version": "0.65.0",
       "repository": "https://github.com/Stranger6667/jsonschema",
       "license": "MIT",
       "licenses": [
@@ -262,7 +277,7 @@
           "license": "MIT",
           "text": "MIT License\n\nCopyright (c) 2020-2026 Dmitry Dygalo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
           "text_sources": [
-            "https://raw.githubusercontent.com/Stranger6667/jsonschema/4e9ce220e6f0213bd05489663bbdc355037be6e6/LICENSE"
+            "https://raw.githubusercontent.com/Stranger6667/jsonschema/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE"
           ]
         }
       ]
