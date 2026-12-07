@@ -31,6 +31,8 @@ enum Object {
     Stream(Box<Verifier>),
     /// A chunked strip (`fh_strip_stream_*`).
     StripStream(Box<api::StripStream>),
+    /// A chunked SeqCol (`fh_seqcol_stream_*`).
+    SeqColStream(Box<api::SeqColStream>),
     /// A stream (either kind) that finish or a failed feed consumed: later
     /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
@@ -320,14 +322,19 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream of either kind (verify or strip), open or finished.
+/// Release a stream of any kind (verify, strip or SeqCol), open or finished.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
         if matches!(
             t.get(&s),
-            Some(Object::Stream(_) | Object::StripStream(_) | Object::Finished)
+            Some(
+                Object::Stream(_)
+                    | Object::StripStream(_)
+                    | Object::SeqColStream(_)
+                    | Object::Finished
+            )
         ) {
             t.remove(&s);
         }
@@ -467,6 +474,83 @@ pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) ->
 pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
     let result = take_strip_stream(s).and_then(|stream| api::strip_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+// ------------------------------------------------------- SeqCol, vitalStats
+
+/// The GA4GH sequence collection of a FASTA held whole (its FHR header
+/// skipped, gzip/BGZF decoded); the JSON is the SeqCol document.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 {
+    json_only(engine(e).and_then(|engine| api::seqcol_bytes(&engine, unsafe { bytes(p, n) }?)))
+}
+
+/// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_seqcol_stream_new(e: u32) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::seqcol_stream_new(&engine))
+        .map(|stream| {
+            let handle = insert(Object::SeqColStream(Box::new(stream)));
+            (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+fn take_seqcol_stream(s: u32) -> Result<Box<api::SeqColStream>, Failure> {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::SeqColStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::SeqColStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid SeqCol stream handle",
+            )),
+        }
+    })
+}
+
+/// Feed a chunk to a chunked SeqCol (all of it is consumed):
+/// `{"progress": "need-more" | "rejected"}`. A call failure finishes the
+/// stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_seqcol_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_seqcol_stream(s).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::seqcol_stream_feed(&mut stream, chunk));
+        if fed.is_ok() {
+            TABLE.with(|t| t.borrow_mut().insert(s, Object::SeqColStream(stream)));
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// Finish a chunked SeqCol: the SeqCol document. The stream is then
+/// finished but must still be freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
+    json_only(take_seqcol_stream(s).and_then(|stream| api::seqcol_stream_finish(*stream)))
+}
+
+/// `vitalStats` of a FASTA held whole (its FHR header skipped, gzip/BGZF
+/// decoded); the JSON is the vitalStats document.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_vital_stats_bytes(e: u32, p: *const u8, n: usize) -> u32 {
+    json_only(engine(e).and_then(|engine| api::vital_stats_bytes(&engine, unsafe { bytes(p, n) }?)))
 }
 
 // ------------------------------------------------------------- testing

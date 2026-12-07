@@ -7,6 +7,14 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Wasm interface 0.3: SeqCol and vitalStats (specs/017, T013a).** New
+  exports `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` and
+  `fh_vital_stats_bytes`, with the PyO3 dicts' shapes; the chunked SeqCol
+  digests a genome of any size in bounded memory. JS `engine.seqcol`,
+  `engine.seqcolChunks`, `engine.vitalStats`; Java `FhEngine.seqcol`,
+  `FhEngine.vitalStats`. The hosts refuse a 0.2 module. The engine, the C
+  ABI and PyO3 are unchanged.
+
 ## 0.6.0 — 2026-12-06
 
 C ABI 0.6 (additive over 0.5: streaming path APIs), `validate-whole`, and

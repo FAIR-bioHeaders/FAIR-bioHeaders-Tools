@@ -21,7 +21,8 @@
 //!   its genome;
 //! - every `strip-parity.json` entry: strip;
 //! - every input of `seqcol-parity.json` and `vitalstats-parity.json`
-//!   (files, inline and repeat recipes): verify;
+//!   (files, inline and repeat recipes): verify, SeqCol (whole and chunked)
+//!   and vitalStats;
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -298,6 +299,42 @@ impl Cases {
         self.emit("strip_stream", case, rc, json, Some(&payload));
     }
 
+    fn seqcol(&mut self, id: &str, input: &Input) {
+        let bytes = input.bytes();
+        let (rc, json) = outcome(api::seqcol_bytes(self.engine(DEFAULT), &bytes));
+        let case = json!({"id": id, "engine": DEFAULT, "data": input.json()});
+        self.emit("seqcol", case, rc, json, None);
+    }
+
+    /// The host's chunked SeqCol: feed `chunk`-byte pieces until the end or
+    /// a rejection, then finish. Natively it must equal the whole-input
+    /// SeqCol (`seqcol_bytes`, the engine's pull-mode `seqcol_reader`).
+    fn seqcol_stream(&mut self, id: &str, chunk: usize, input: &Input) {
+        let bytes = input.bytes();
+        let result = (|| {
+            let mut stream = api::seqcol_stream_new(self.engine(DEFAULT))?;
+            for piece in bytes.chunks(chunk) {
+                let progress = api::seqcol_stream_feed(&mut stream, piece)?;
+                if progress.contains("\"rejected\"") {
+                    break;
+                }
+            }
+            api::seqcol_stream_finish(stream)
+        })();
+        let (rc, json) = outcome(result);
+        let whole = outcome(api::seqcol_bytes(self.engine(DEFAULT), &bytes));
+        assert_eq!((rc, &json), (whole.0, &whole.1), "{id}: stream != bytes");
+        let case = json!({"id": id, "engine": DEFAULT, "chunk": chunk, "data": input.json()});
+        self.emit("seqcol_stream", case, rc, json, None);
+    }
+
+    fn vital_stats(&mut self, id: &str, input: &Input) {
+        let bytes = input.bytes();
+        let (rc, json) = outcome(api::vital_stats_bytes(self.engine(DEFAULT), &bytes));
+        let case = json!({"id": id, "engine": DEFAULT, "data": input.json()});
+        self.emit("vital_stats", case, rc, json, None);
+    }
+
     fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
         json!({
             "harness": "fair-bioheaders-tools-wasm tests/parity_cases.rs (native)",
@@ -554,10 +591,13 @@ fn wasm_parity_cases() {
     }
     corpora.push(("strip-parity", entries.len()));
 
-    // --- SeqCol and vitalStats inputs: verify (their own exports come
-    // later). Every entry's input runs once (deduplicated by content): files,
-    // inline `input_base64` and `input_repeat` recipes (gzip and BGZF built
-    // as the engine's seqcol tests build them).
+    // --- SeqCol and vitalStats inputs: verify, SeqCol (whole, and chunked
+    // at 61 bytes and 64 KiB, and byte by byte for inputs under 2 KiB) and
+    // vitalStats. Every entry's input runs once per manifest (deduplicated
+    // by content): files, inline `input_base64` and `input_repeat` recipes
+    // (gzip and BGZF built as the engine's seqcol tests build them). The
+    // manifests' expected values are the engine tests' (seqcol_parity.rs,
+    // vitalstats_parity.rs); here the module must give the native bytes.
     for name in ["seqcol-parity.json", "vitalstats-parity.json"] {
         let manifest = load(name);
         let mut seen = BTreeSet::new();
@@ -594,6 +634,20 @@ fn wasm_parity_cases() {
             let sha = corpus::sha256_hex(&input.bytes());
             if seen.insert(sha.clone()) {
                 cases.verify(&format!("{name}/{sha}"), DEFAULT, 1, 0, &input);
+                cases.seqcol(&format!("seqcol/{name}/{sha}"), &input);
+                cases.vital_stats(&format!("vital-stats/{name}/{sha}"), &input);
+                let len = input.bytes().len();
+                let mut chunks = vec![61, 65_536];
+                if len < 2048 {
+                    chunks.insert(0, 1);
+                }
+                for chunk in chunks {
+                    cases.seqcol_stream(
+                        &format!("seqcol-stream/{name}/{sha}/c{chunk}"),
+                        chunk,
+                        &input,
+                    );
+                }
             }
         }
         corpora.push((name, seen.len()));
@@ -701,6 +755,29 @@ fn wasm_parity_cases() {
         Some(("g.txt", -1, &sample)),
     );
     cases.verify("empty/verify", DEFAULT, 1, 0, &Input::Bytes(Vec::new()));
+    cases.seqcol("empty/seqcol", &Input::Bytes(Vec::new()));
+    cases.seqcol_stream("empty/seqcol-stream", 61, &Input::Bytes(Vec::new()));
+    cases.vital_stats("empty/vital-stats", &Input::Bytes(Vec::new()));
+    // A late header line after a data error: the framing rejection wins,
+    // however the input is split; a highly compressible gzip, fed as one
+    // chunk, digests in bounded steps.
+    let late_after_bad = b";~a: b\n>s\nAC\xff\n;~late: x\n".to_vec();
+    cases.seqcol(
+        "seqcol/late-after-non-utf8",
+        &Input::Bytes(late_after_bad.clone()),
+    );
+    for chunk in [1, 9, 4096] {
+        cases.seqcol_stream(
+            &format!("seqcol-stream/late-after-non-utf8/c{chunk}"),
+            chunk,
+            &Input::Bytes(late_after_bad.clone()),
+        );
+    }
+    cases.seqcol_stream(
+        "seqcol-stream/high-ratio/gzip",
+        ns.len(),
+        &Input::Bytes(ns.clone()),
+    );
     cases.strip("empty/strip", 1, &Input::Bytes(Vec::new()));
     for (i, name) in [
         "a.fa",
@@ -798,4 +875,4 @@ fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
 /// `vitalstats-parity.json`, and the total case count (see `pins`).
 const SEQCOL_INPUTS: usize = 755;
 const VITALSTATS_INPUTS: usize = 608;
-const CASES: u64 = 14391;
+const CASES: u64 = 21167;

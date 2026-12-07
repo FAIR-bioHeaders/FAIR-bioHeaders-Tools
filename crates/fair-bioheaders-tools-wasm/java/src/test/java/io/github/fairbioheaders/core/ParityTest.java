@@ -137,6 +137,33 @@ class ParityTest {
                     core.call("fh_stream_free", s.handle());
                 }
             }
+            case "seqcol":
+                return core.raw("fh_seqcol_bytes", engine.get(), input(c.get("data")));
+            case "vital_stats":
+                return core.raw("fh_vital_stats_bytes", engine.get(), input(c.get("data")));
+            case "seqcol_stream": {
+                FhCore.Result s = core.raw("fh_seqcol_stream_new", engine.get());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    int chunk = c.get("chunk").asInt();
+                    for (int i = 0; i < data.length; i += chunk) {
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + chunk));
+                        FhCore.Result f = core.raw("fh_seqcol_stream_feed", s.handle(), piece);
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        if (f.json().contains("\"rejected\"")) {
+                            break;
+                        }
+                    }
+                    return core.raw("fh_seqcol_stream_finish", s.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
             case "engine_new": {
                 FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
                 if (r.rc() != 0) {

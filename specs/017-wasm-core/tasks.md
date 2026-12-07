@@ -31,9 +31,21 @@
 - [x] T024 Open the PR with the receipt block (#290); CI green; independent review (7 findings).
 - [x] T025 Review fixes: feeds stop after a 1 MiB output budget and report `consumed`, the hosts loop on one copy of the chunk (high-ratio gzip memory tests under Node and Chicory); backpressure in `stripChunks` and the README; typed rejection errors from the wrappers and the temp-file pattern; positive chunk sizes in Java; doc corrections (stripped-only equality, the 0.1 hosts' major-only check, `payload` always a Uint8Array); mock-module minor tests in JS and Java; pinned counts in `strip_stream.rs`; the handle budget note.
 
+## Phase 4: PR 4, slice 2a: SeqCol and vitalStats (T013a)
+
+- [x] T031 `src/api.rs`: `seqcol_bytes` and `vital_stats_bytes` in the PyO3 dicts' shapes (exhaustive destructuring); `SeqColStream` (the strip pump feeding `SeqColDigester`, framing errors winning, bounded memory per feed).
+- [x] T032 `src/abi.rs`: `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`; interface 0.3 (hosts refuse 0.2).
+- [x] T033 Parity: every distinct input of `seqcol-parity.json` and `vitalstats-parity.json` through `seqcol`, `vital_stats` and `seqcol_stream` (21,167 cases in all; 61 bytes, 64 KiB and 1 byte under 2 KiB, each checked natively against `seqcol_bytes`), empty inputs, a late header after non-UTF-8 data at three chunk sizes, an 8 MiB gzip of N lines as one chunk; `tests/shapes.rs` against PyO3 `seqcol_to_py` and `stats_to_py`.
+- [x] T034 Hosts: JS `engine.seqcol`, `seqcolStream`, `seqcolChunks`, `vitalStats`, `SeqColStream` and types; Java `FhEngine.seqcol(byte[])`, `seqcol(InputStream, int)`, `seqcolStream`, `vitalStats`, `FhSeqColStream`; API tests; both parity replays.
+- [x] T035 Docs: contract 0.3, spec, research R3, README, CHANGELOG.
+
 ## Later (not in this PR)
 
-- [ ] T013 Slice 2 exports (the chunked strip is done: Phase 2): SeqCol, vitalStats, combine/convert, parent links on bytes, FHGM.
+- [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
+- [ ] T013b Combine/convert on bytes.
+- [ ] T013c Parent links on bytes.
+- [ ] T013d FHGM.
+- [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
 - [ ] T014 Release: build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11), and publish to npm and Maven once the names are decided.
 - [ ] T017 Byte-reproducible builds across checkout paths once cargo `trim-paths` is stable (the engine path dependency's absolute path reaches symbol hashes today).
 - [ ] T015 Tools-Java and Tools-JavaScript: route their rules through the packages.

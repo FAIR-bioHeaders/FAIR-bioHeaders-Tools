@@ -108,6 +108,25 @@ function run(core, engines, c) {
         core.rawVoid("fh_stream_free", s.handle);
       }
     }
+    case "seqcol":
+      return core.raw("fh_seqcol_bytes", engine(), input(c.data));
+    case "vital_stats":
+      return core.raw("fh_vital_stats_bytes", engine(), input(c.data));
+    case "seqcol_stream": {
+      const s = core.raw("fh_seqcol_stream_new", engine());
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        for (let i = 0; i < data.length; i += c.chunk) {
+          const f = core.raw("fh_seqcol_stream_feed", s.handle, data.subarray(i, i + c.chunk));
+          if (f.rc !== 0) return f;
+          if (JSON.parse(f.json).progress === "rejected") break;
+        }
+        return core.raw("fh_seqcol_stream_finish", s.handle);
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;

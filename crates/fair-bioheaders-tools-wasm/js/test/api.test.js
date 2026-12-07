@@ -36,7 +36,7 @@ test("a host input-copy failure frees the allocation and leaves the instance usa
     memory,
     _initialize() {},
     fh_wasm_interface_major: () => 0,
-    fh_wasm_interface_minor: () => 2,
+    fh_wasm_interface_minor: () => WASM_INTERFACE.minor,
     fh_alloc: () => end,
     fh_free: (ptr, len) => freed.push([ptr, len]),
     fh_container_for_name: () => ++calls,
@@ -83,7 +83,7 @@ test("info, verify, validate and a stream", { skip }, async () => {
   const core = load();
   const engine = core.engine();
   const info = engine.info();
-  assert.equal(info.wasm_interface, "0.2");
+  assert.equal(info.wasm_interface, `${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`);
   assert.equal(info.abi_version, info.provenance.abi_version);
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const report = engine.verify(file);
@@ -110,6 +110,35 @@ test("header report and strip", { skip }, () => {
   assert.equal(stripped.status, "stripped");
   assert.equal(stripped.payload.length, stripped.payload_bytes);
   assert.ok(!new TextDecoder().decode(stripped.payload).includes(";~"));
+});
+
+test("SeqCol (whole and chunked) and vitalStats", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = readFileSync(join(SPEC, "conformance/valid/fasta-lf.fhr.fasta"));
+  const whole = engine.seqcol(file);
+  assert.equal(whole.status, "computed");
+  assert.match(whole.digest, /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(whole.names.length, whole.lengths.length);
+  assert.ok(whole.sequences.every((s) => s.startsWith("SQ.")));
+  const pieces = [];
+  for (let i = 0; i < file.length; i += 7) pieces.push(file.subarray(i, i + 7));
+  assert.equal((await engine.seqcolChunks(pieces)).json, whole.json);
+  const gz = engine.seqcol(gzipSync(file));
+  assert.equal(gz.digest, whole.digest);
+  const late = engine.seqcol(new TextEncoder().encode(";~a: b\n>s\nA\n;~late: x\n"));
+  assert.equal(late.status, "rejected");
+  assert.ok(late.diagnostic.code);
+  const s = engine.seqcolStream();
+  assert.equal(s.feed(new TextEncoder().encode(";~a: b\n>s\nA\n;~late: x\n")), "rejected");
+  assert.equal(s.finish().json, late.json);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 5);
+  s.free();
+  const stats = engine.vitalStats(file);
+  assert.equal(stats.status, "computed");
+  assert.equal(stats.total_base_pairs, whole.lengths.reduce((a, b) => a + b, 0));
+  assert.equal(stats.scaffold_nx.length, 4);
+  assert.equal(engine.vitalStats(new TextEncoder().encode(">s\n")).status, "no-stats");
 });
 
 test("call failures are FhError with the C ABI codes", { skip }, () => {

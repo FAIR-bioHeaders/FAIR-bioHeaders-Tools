@@ -80,6 +80,23 @@ Claim: Tools#214 comment 7432243768.
 - Q: Interface version? → A: 0.2: new exports only, but the hosts refuse
   another minor while the major is 0.
 
+### Session 2026-12-07 (slice 2a: SeqCol and vitalStats, T013)
+
+- Q: What does slice 2a export? → A: SeqCol and vitalStats on bytes, in the
+  PyO3 dicts' shapes (`seqcol_bytes`, `vital_stats_bytes`), and a chunked
+  SeqCol, so a genome past a runtime's single-call limit gets its
+  collection. Interface 0.3 (new exports only; the hosts refuse 0.2).
+- Q: Does the chunked SeqCol need an engine change? → A: No. It is the
+  strip stream's pump (`Engine::stripper`, FASTA) feeding the public
+  `SeqColDigester`, exactly what `Engine::seqcol_reader` does in pull
+  form, including "framing errors win over data errors". The native case
+  generator checks it equals `seqcol_bytes` at every chunk size it uses.
+- Q: A chunked vitalStats? → A: Not in 0.3. The engine feeds its
+  statistics in the reference's fixed windows inside
+  `vital_stats_reader`; a push form needs an engine addition of its own.
+- Q: Combine/convert, parent links on bytes and FHGM? → A: Later slices
+  (T013b-d), each with its own parity corpus.
+
 ## User Scenarios & Testing
 
 ### User Story 1: a JavaScript program verifies a file (P1)
@@ -149,7 +166,7 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.2, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.3, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.
@@ -162,6 +179,6 @@ input's.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (14,391 after slice 1b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (21,167 after slice 2a, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.

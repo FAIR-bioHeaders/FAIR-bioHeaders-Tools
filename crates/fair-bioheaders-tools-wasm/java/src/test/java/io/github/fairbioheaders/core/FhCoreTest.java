@@ -44,7 +44,7 @@ class FhCoreTest {
         FhCore core = FhCore.load();
         try (FhEngine engine = core.engine()) {
             JsonNode info = JSON.readTree(engine.info());
-            assertEquals("0.2", info.get("wasm_interface").asText());
+            assertEquals(FhCore.WASM_INTERFACE_MAJOR + "." + FhCore.WASM_INTERFACE_MINOR, info.get("wasm_interface").asText());
             byte[] file = corpus("valid/fasta-lf.fhr.fasta");
             JsonNode report = JSON.readTree(engine.verify(file));
             assertEquals("valid", report.get("outcome").asText());
@@ -66,6 +66,33 @@ class FhCoreTest {
             assertEquals("stripped", s.get("status").asText());
             assertEquals(s.get("payload_bytes").asInt(), stripped.data().length);
             assertTrue(!new String(stripped.data(), StandardCharsets.UTF_8).contains(";~"));
+        }
+    }
+
+    @Test
+    void seqcolWholeAndChunkedAndVitalStats() throws Exception {
+        try (FhEngine engine = FhCore.load().engine()) {
+            byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+            String whole = engine.seqcol(file);
+            JsonNode w = JSON.readTree(whole);
+            assertEquals("computed", w.get("status").asText());
+            assertEquals(32, w.get("digest").asText().length());
+            assertEquals(whole, engine.seqcol(new ByteArrayInputStream(file), 7));
+            byte[] late = ";~a: b\n>s\nA\n;~late: x\n".getBytes(StandardCharsets.UTF_8);
+            assertEquals("rejected", JSON.readTree(engine.seqcol(late)).get("status").asText());
+            try (FhSeqColStream s = engine.seqcolStream()) {
+                assertTrue(s.feed(late));
+                assertEquals(engine.seqcol(late), s.finish());
+                assertEquals(5, assertThrows(FhException.class, s::finish).code());
+            }
+            JsonNode stats = JSON.readTree(engine.vitalStats(file));
+            assertEquals("computed", stats.get("status").asText());
+            long total = 0;
+            for (JsonNode n : w.get("lengths")) {
+                total += n.asLong();
+            }
+            assertEquals(total, stats.get("total_base_pairs").asLong());
+            assertEquals("no-stats", JSON.readTree(engine.vitalStats(">s\n".getBytes(StandardCharsets.UTF_8))).get("status").asText());
         }
     }
 

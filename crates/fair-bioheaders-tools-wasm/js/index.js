@@ -69,7 +69,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 2 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 3 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -546,9 +546,80 @@ export class Engine {
     return value;
   }
 
+  /**
+   * The GA4GH sequence collection of a FASTA held whole (its FHR header
+   * skipped, gzip/BGZF decoded): `{ status, digest, level1, names, lengths,
+   * sequences, warnings, message, diagnostic }`. `status` is `computed`,
+   * `rejected` (a framing `diagnostic`) or `not-utf8` (`message`).
+   */
+  seqcol(data) {
+    return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_seqcol_bytes(this.handle, p, n))));
+  }
+
+  /** A chunked SeqCol: `feed(chunk)` returns "need-more" or "rejected", `finish()` the SeqCol result. */
+  seqcolStream() {
+    const out = this.#ops.result(() => this.#ops.x.fh_seqcol_stream_new(this.handle));
+    return new SeqColStream(out.handle, this.#ops);
+  }
+
+  /**
+   * The SeqCol of an async (or sync) iterable of chunks: the same result as
+   * `seqcol` on their concatenation, in memory bounded by the chunk size
+   * and the collection's arrays.
+   */
+  async seqcolChunks(chunks) {
+    const stream = this.seqcolStream();
+    try {
+      for await (const chunk of chunks) {
+        if (stream.feed(chunk) === "rejected") break;
+      }
+      return stream.finish();
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
+   * `vitalStats` of a FASTA held whole: `{ status, total_base_pairs,
+   * number_contigs, number_scaffolds, contig_nx, scaffold_nx,
+   * gc_hundredths, warnings, message, diagnostic }`. `status` is `computed`,
+   * `rejected` (a framing `diagnostic`) or `no-stats` (`message`).
+   */
+  vitalStats(data) {
+    return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_vital_stats_bytes(this.handle, p, n))));
+  }
+
   /** Release the engine (streams made from it stay usable). */
   free() {
     if (!this.core.poisoned) this.#ops.call(() => this.#ops.x.fh_engine_free(this.handle));
+  }
+}
+
+/** A chunked SeqCol. `feed()` consumes the whole chunk and returns "need-more" or "rejected". */
+export class SeqColStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_seqcol_stream_feed(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  finish() {
+    return parse(this.#ops.result(() => this.#ops.x.fh_seqcol_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
   }
 }
 
