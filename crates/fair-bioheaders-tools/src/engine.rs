@@ -308,7 +308,7 @@ impl LimitKind {
         }
     }
 
-    fn default_value(self) -> Option<u64> {
+    pub(crate) fn default_value(self) -> Option<u64> {
         Some(match self {
             LimitKind::HeaderBytes => 1 << 20,
             LimitKind::HeaderLines => 10_000,

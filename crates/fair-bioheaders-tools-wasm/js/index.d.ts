@@ -17,6 +17,8 @@ export declare const ERROR_NAMES: readonly string[];
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 /** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
 export declare const MAX_INPUT_BYTES: number;
+/** The largest result document decoded (V8's longest string); a larger one is an `FhError` with code 4 (range). */
+export declare const MAX_RESULT_JSON_BYTES: number;
 
 /**
  * A call failure: `code` is an `FH_E_*` code. 4 (`range`): an input too large for one call, or
@@ -161,6 +163,57 @@ export declare class Engine {
     onPayload: (piece: Uint8Array) => void | Promise<void>,
     options?: { container?: ContainerName | number },
   ): Promise<Omit<StripResult, "payload">>;
+  /** The GA4GH sequence collection of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
+  seqcol(data: Bytes): SeqColResult;
+  /** A chunked SeqCol. Each feed digests its whole chunk synchronously: feed modest chunks (64 KiB to a few MiB). */
+  seqcolStream(): SeqColStream;
+  /** The SeqCol of chunks: `seqcol` of their concatenation, in bounded memory (each chunk digested synchronously). */
+  seqcolChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<SeqColResult>;
+  /** `vitalStats` of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
+  vitalStats(data: Bytes): VitalStatsResult;
+  free(): void;
+}
+
+/** The SeqCol document (the PyO3 `seqcol_bytes` dict). */
+export interface SeqColResult extends WithJson {
+  status: "computed" | "rejected" | "not-utf8";
+  /** The level-0 digest (computed only). */
+  digest: string | null;
+  level1: { names: string; lengths: string; sequences: string } | null;
+  names: string[];
+  lengths: number[];
+  sequences: string[];
+  warnings: string[];
+  /** The reference's message (not-utf8). */
+  message: string | null;
+  /** The framing diagnostic (rejected). */
+  diagnostic: Diagnostic | null;
+}
+
+/** The vitalStats document (the PyO3 `vital_stats_bytes` dict). */
+export interface VitalStatsResult extends WithJson {
+  status: "computed" | "rejected" | "no-stats";
+  total_base_pairs: number | null;
+  number_contigs: number | null;
+  number_scaffolds: number | null;
+  /** Contig [N50, L50, N90, L90]; null when every base is N. */
+  contig_nx: [number, number, number, number] | null;
+  /** Scaffold [N50, L50, N90, L90]. */
+  scaffold_nx: [number, number, number, number] | null;
+  /** GC content in hundredths of a percent; null without A/C/G/T/U. */
+  gc_hundredths: number | null;
+  warnings: string[];
+  /** The reference's message (no-stats). */
+  message: string | null;
+  /** The framing diagnostic (rejected). */
+  diagnostic: Diagnostic | null;
+}
+
+/** A chunked SeqCol: each feed consumes its whole chunk. */
+export declare class SeqColStream {
+  readonly handle: number;
+  feed(chunk: Bytes): "need-more" | "rejected";
+  finish(): SeqColResult;
   free(): void;
 }
 

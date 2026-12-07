@@ -134,6 +134,59 @@ public final class FhEngine implements AutoCloseable {
         return result.json();
     }
 
+    /**
+     * The GA4GH sequence collection of a FASTA held whole (its FHR header skipped, gzip/BGZF
+     * decoded), as JSON: {@code status} ({@code computed}, {@code rejected} with the framing
+     * {@code diagnostic} or, when the collection would hold more than the engine's {@code
+     * in_memory_decompressed_bytes}, a {@code LIMIT.in-memory-decompressed-bytes} one, or {@code
+     * not-utf8} with the reference's {@code message}), {@code
+     * digest}, {@code level1}, {@code names}, {@code lengths}, {@code sequences} and {@code
+     * warnings}.
+     */
+    public String seqcol(byte[] data) {
+        return core.checked("fh_seqcol_bytes", handle, data).json();
+    }
+
+    /** A chunked SeqCol (see {@link FhSeqColStream}). */
+    public FhSeqColStream seqcolStream() {
+        return new FhSeqColStream(core, core.checked("fh_seqcol_stream_new", handle).handle());
+    }
+
+    /**
+     * The SeqCol of {@code in}, read in chunks of {@code chunkSize} bytes: {@link #seqcol(byte[])}
+     * of the whole input, in memory bounded by the chunk size and the collection's arrays. Each
+     * chunk is digested synchronously, which for a highly compressed chunk can take a while: use
+     * modest chunks (64 KiB to a few MiB).
+     *
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String seqcol(InputStream in, int chunkSize) throws IOException {
+        checkChunkSize(chunkSize);
+        try (FhSeqColStream s = seqcolStream()) {
+            byte[] buffer = new byte[chunkSize];
+            int n;
+            while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                byte[] chunk = n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n);
+                if (s.feed(chunk)) {
+                    break;
+                }
+            }
+            return s.finish();
+        }
+    }
+
+    /**
+     * {@code vitalStats} of a FASTA held whole (its FHR header skipped, gzip/BGZF decoded), as
+     * JSON: {@code status} ({@code computed}, {@code rejected} with the framing {@code
+     * diagnostic}, or {@code no-stats} with the reference's {@code message}), {@code
+     * total_base_pairs}, {@code number_contigs}, {@code number_scaffolds}, {@code contig_nx} and
+     * {@code scaffold_nx} ({@code [N50, L50, N90, L90]}), {@code gc_hundredths} and {@code
+     * warnings}.
+     */
+    public String vitalStats(byte[] data) {
+        return core.checked("fh_vital_stats_bytes", handle, data).json();
+    }
+
     private static void checkChunkSize(int chunkSize) {
         if (chunkSize <= 0) {
             throw new IllegalArgumentException("chunkSize must be positive, not " + chunkSize);

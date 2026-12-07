@@ -1,7 +1,9 @@
-# Contract: Wasm interface 0.2
+# Contract: Wasm interface 0.3
 
-0.2 (slice 1b) adds the strip stream (`fh_strip_stream_new/feed/finish`);
-nothing else changed from 0.1.
+0.3 (slice 2a, T013) adds SeqCol (`fh_seqcol_bytes`,
+`fh_seqcol_stream_new/feed/finish`) and vitalStats (`fh_vital_stats_bytes`).
+0.2 (slice 1b) added the strip stream (`fh_strip_stream_new/feed/finish`).
+Nothing else changed from 0.1.
 
 The module `fhcore_wasm.wasm` (`wasm32-wasip1`). All integers are i32 unless
 marked. Pointers, lengths and handles are **unsigned** 32-bit values (byte
@@ -71,12 +73,17 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - (verify or strip stream) |
+| `fh_stream_free(s)` | - | - (verify, strip or SeqCol stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
 | `fh_strip_stream_feed(s, p, n)` | result; data = payload released by this call | `{"progress": "need-more" \| "rejected", "consumed": k}` |
 | `fh_strip_stream_finish(s)` | result; data = the rest of the payload | strip result (the stream is then finished: `FH_E_STATE`) |
+| `fh_seqcol_bytes(e, p, n)` | result | SeqCol result |
+| `fh_seqcol_stream_new(e)` | result; handle = SeqCol stream | `{"stream": h}` |
+| `fh_seqcol_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "rejected"}` (the whole chunk is consumed) |
+| `fh_seqcol_stream_finish(s)` | result | SeqCol result (the stream is then finished: `FH_E_STATE`) |
+| `fh_vital_stats_bytes(e, p, n)` | result | vitalStats result |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
@@ -109,6 +116,32 @@ A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
 A verify stream handle passed to a strip stream export, or the reverse, is
 `FH_E_INVALID_HANDLE`.
 
+SeqCol and vitalStats read a FASTA (`Engine::seqcol_bytes`,
+`Engine::vital_stats_bytes`): its FHR header skipped, gzip/BGZF decoded.
+The SeqCol stream is the push form of `Engine::seqcol_reader`: the strip
+stream's pump (the FASTA container) feeding the same digester. Each feed
+consumes its whole chunk, synchronously, handing the released payload to
+the digester as it goes: less than 2.1 MiB at a time (the strip stage's
+1 MiB budget plus one input step's output, `Stripper::MAX_STEP_OUTPUT`),
+whatever the compression ratio, so a feed's memory is bounded but its time
+grows with how much its chunk decompresses to; hosts should feed modest
+chunks (64 KiB to a few MiB). The digester holds no sequence and no
+whitespace (a whitespace run inside a sequence line is hashed as it is
+read). What it holds, the names and one sequence identifier and length per
+record, is bounded by the engine's `in_memory_decompressed_bytes` limit
+(default 1 GiB): each record counts `seqcol::RECORD_BYTES` (128) bytes plus
+its name's bytes as JSON writes them, and a collection over the limit
+stops with a `rejected` result whose diagnostic is
+`LIMIT.in-memory-decompressed-bytes` (the same in the PyO3 and C
+bindings), not a trap. The limit also bounds the result document, which
+is written without an intermediate JSON tree. As in the engine, the whole
+input is framed even after a data or limit error, so a framing rejection
+anywhere wins over input that is not UTF-8 and over the limit; after a
+rejection later feeds consume nothing and answer `rejected`. `finish`
+equals `fh_seqcol_bytes` on the concatenated
+chunks. vitalStats takes whole inputs only in 0.3 (its reference reads in
+fixed windows; a stream is a later addition).
+
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
 to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
@@ -136,6 +169,21 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
 - **Strip** (PyO3 `strip_bytes` without the payload): `status` (`stripped`,
   `rejected`), `header_lines`, `header_bytes`, `payload_bytes`,
   `written_bytes`, `diagnostic`.
+- **SeqCol** (PyO3 `seqcol_bytes`): `status` (`computed`, `rejected`,
+  `not-utf8`), `digest` (level 0) or null, `level1` ({`names`, `lengths`,
+  `sequences`}) or null, `names[]`, `lengths[]`, `sequences[]` (`SQ.`
+  refget identifiers), `warnings[]`, `message` (the reference's, for
+  `not-utf8`) or null, `diagnostic` (for `rejected`: the framing
+  diagnostic, or `LIMIT.in-memory-decompressed-bytes` for a collection over
+  the limit) or null. A JS host refuses a document over V8's longest string
+  (`MAX_RESULT_JSON_BYTES`, 536,870,888 bytes) with `FH_E_RANGE`, and the
+  instance stays usable.
+- **vitalStats** (PyO3 `vital_stats_bytes`): `status` (`computed`,
+  `rejected`, `no-stats`), `total_base_pairs`, `number_contigs`,
+  `number_scaffolds`, `contig_nx` (`[N50, L50, N90, L90]`, null when every
+  base is N), `scaffold_nx`, `gc_hundredths` (null without A/C/G/T/U), each
+  null unless computed, `warnings[]`, `message` (for `no-stats`) or null,
+  `diagnostic` (for `rejected`) or null.
 
 Every field of the engine structs is projected (`src/api.rs` destructures
 them without `..`), and `tests/shapes.rs` pins each object's keys to the PyO3
@@ -168,3 +216,5 @@ JSON reader sees the same shape.
 - 0.2 added exports only. The 0.1 hosts checked only the major, so they
   would load a 0.2 module (they never call the new exports); the 0.2 hosts
   also check the minor and refuse 0.1 and 0.3.
+- 0.3 added exports only; the 0.3 hosts refuse 0.2 (whose module lacks
+  them) and 0.4. A 0.2 host refuses a 0.3 module by the same rule.

@@ -10,14 +10,14 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.2**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.3**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.2)
+## Exports (0.3)
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
   (`fh_stream_new/feed/finish`).
@@ -27,6 +27,18 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   payload it released and how much input it consumed: a feed stops once it
   has released about 1 MiB (less than 2.1 MiB in all, whatever the
   compression ratio), and the host feeds the rest of the chunk again.
+- SeqCol (new in 0.3): the GA4GH sequence collection of a FASTA, on whole
+  inputs (`fh_seqcol_bytes`) or chunked (`fh_seqcol_stream_new/feed/finish`;
+  each feed consumes its whole chunk synchronously, handing the digester
+  less than 2.1 MiB of payload at a time, so feed modest chunks). The
+  collection (names, identifiers, lengths) and the result document are
+  bounded by `in_memory_decompressed_bytes` (default 1 GiB; 128 bytes per
+  record plus its name): over it, the result is `rejected` with
+  `LIMIT.in-memory-decompressed-bytes`, not a trap. JS
+  `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
+  `FhEngine.seqcol(InputStream, chunkSize)`.
+- vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS
+  `engine.vitalStats`; Java `FhEngine.vitalStats`.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -292,7 +304,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 14,391 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 21,210 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

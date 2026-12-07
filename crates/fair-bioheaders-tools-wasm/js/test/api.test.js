@@ -38,7 +38,7 @@ test("a host input-copy failure frees the allocation and leaves the instance usa
     memory,
     _initialize() {},
     fh_wasm_interface_major: () => 0,
-    fh_wasm_interface_minor: () => 2,
+    fh_wasm_interface_minor: () => WASM_INTERFACE.minor,
     fh_alloc: () => end,
     fh_free: (ptr, len) => freed.push([ptr, len]),
     fh_container_for_name: () => ++calls,
@@ -100,7 +100,7 @@ test("info, verify, validate and a stream", { skip }, async () => {
   const core = load();
   const engine = core.engine();
   const info = engine.info();
-  assert.equal(info.wasm_interface, "0.2");
+  assert.equal(info.wasm_interface, `${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`);
   assert.equal(info.abi_version, info.provenance.abi_version);
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const report = engine.verify(file);
@@ -127,6 +127,68 @@ test("header report and strip", { skip }, () => {
   assert.equal(stripped.status, "stripped");
   assert.equal(stripped.payload.length, stripped.payload_bytes);
   assert.ok(!new TextDecoder().decode(stripped.payload).includes(";~"));
+});
+
+test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const base = core.memoryBytes;
+  // A 1 MiB in_memory_decompressed_bytes: a small gzip of one 64 MiB name, or
+  // of 20,000 records, is a limit rejection, not a trap, whole or chunked.
+  const engine = core.engine({ limits: { in_memory_decompressed_bytes: 2 ** 20 } });
+  const name = Buffer.alloc(64 * 2 ** 20, 0x61);
+  name[0] = 0x3e; // ">"
+  const bombs = [gzipSync(Buffer.concat([name, Buffer.from("\nACGT\n")])), gzipSync(Buffer.from(">r\nA\n".repeat(20000)))];
+  for (const bomb of bombs) {
+    assert.ok(bomb.length < 2 ** 20, `${bomb.length} compressed bytes`);
+    const pieces = [];
+    for (let i = 0; i < bomb.length; i += 4096) pieces.push(bomb.subarray(i, i + 4096));
+    for (const r of [engine.seqcol(bomb), await engine.seqcolChunks(pieces)]) {
+      assert.equal(r.status, "rejected");
+      assert.equal(r.diagnostic.code, "LIMIT.in-memory-decompressed-bytes");
+      assert.match(r.diagnostic.message, /in-memory limit of 1048576 bytes/);
+    }
+  }
+  assert.ok(core.memoryBytes - base <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - base} bytes`);
+  // 256 MiB of spaces inside a sequence line (a 256 KiB gzip), default
+  // limits: computed, and the run is hashed as it is read, not held.
+  const spaces = Buffer.alloc(256 * 2 ** 20, 0x20);
+  const seq = gzipSync(Buffer.concat([Buffer.from(">r\nA"), spaces, Buffer.from("C\n")]));
+  const before = core.memoryBytes;
+  const r = core.engine().seqcol(seq);
+  assert.equal(r.status, "computed");
+  assert.deepEqual(r.lengths, [spaces.length + 2]);
+  assert.ok(core.memoryBytes - before <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - before} bytes`);
+  // The instance is still usable.
+  assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
+});
+
+test("SeqCol (whole and chunked) and vitalStats", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = readFileSync(join(SPEC, "conformance/valid/fasta-lf.fhr.fasta"));
+  const whole = engine.seqcol(file);
+  assert.equal(whole.status, "computed");
+  assert.match(whole.digest, /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(whole.names.length, whole.lengths.length);
+  assert.ok(whole.sequences.every((s) => s.startsWith("SQ.")));
+  const pieces = [];
+  for (let i = 0; i < file.length; i += 7) pieces.push(file.subarray(i, i + 7));
+  assert.equal((await engine.seqcolChunks(pieces)).json, whole.json);
+  const gz = engine.seqcol(gzipSync(file));
+  assert.equal(gz.digest, whole.digest);
+  const late = engine.seqcol(new TextEncoder().encode(";~a: b\n>s\nA\n;~late: x\n"));
+  assert.equal(late.status, "rejected");
+  assert.ok(late.diagnostic.code);
+  const s = engine.seqcolStream();
+  assert.equal(s.feed(new TextEncoder().encode(";~a: b\n>s\nA\n;~late: x\n")), "rejected");
+  assert.equal(s.finish().json, late.json);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 5);
+  s.free();
+  const stats = engine.vitalStats(file);
+  assert.equal(stats.status, "computed");
+  assert.equal(stats.total_base_pairs, whole.lengths.reduce((a, b) => a + b, 0));
+  assert.equal(stats.scaffold_nx.length, 4);
+  assert.equal(engine.vitalStats(new TextEncoder().encode(">s\n")).status, "no-stats");
 });
 
 test("call failures are FhError with the C ABI codes", { skip }, () => {

@@ -311,7 +311,7 @@ fn rust_seqcol(result: &Result<SeqCol, SeqColError>) -> Json {
                 .collect();
             out["warnings"] = json!(c.warnings);
         }
-        Err(SeqColError::Framing(d)) => {
+        Err(SeqColError::Framing(d) | SeqColError::Limit(d)) => {
             out["status"] = "rejected".into();
             out["diagnostic"] = rust_diag(d);
         }

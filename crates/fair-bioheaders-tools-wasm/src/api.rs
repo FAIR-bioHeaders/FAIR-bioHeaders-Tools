@@ -19,13 +19,14 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
     ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
     HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
-    Provenance, Report, Selection, StripError, StripSummary, Stripper, Value, Verifier,
+    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, StripError, StripSummary,
+    Stripper, Value, Verifier, VitalStats, VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 2);
+pub const WASM_INTERFACE: (u32, u32) = (0, 3);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -656,4 +657,266 @@ pub fn strip_stream_finish(stream: StripStream) -> Result<(String, Vec<u8>), Fai
         }) => Ok((rejected_json(&diagnostic, written_bytes), out)),
         Err(StripError::Engine(e)) => Err(e.into()),
     }
+}
+
+/// The SeqCol document (the PyO3 `seqcol_bytes` dict): `status`
+/// (`computed`, `rejected` with the framing `diagnostic`, or `not-utf8`
+/// with the reference's `message`), the level-0 `digest`, the `level1`
+/// digests, the level-2 arrays `names`, `lengths` and `sequences`, and the
+/// reading's `warnings`. A call failure is a [`Failure`].
+fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
+    let collection = match result {
+        Ok(c) => c,
+        Err(error) => {
+            let mut out = json!({
+                "status": "computed",
+                "digest": null,
+                "level1": null,
+                "names": [],
+                "lengths": [],
+                "sequences": [],
+                "warnings": [],
+                "message": null,
+                "diagnostic": null,
+            });
+            match error {
+                // A limit stop is reported as the in-memory limit's rejection,
+                // as in the PyO3 and C bindings.
+                SeqColError::Framing(d) | SeqColError::Limit(d) => {
+                    out["status"] = json!("rejected");
+                    out["diagnostic"] = diagnostic(&d);
+                }
+                SeqColError::Data(m) => {
+                    out["status"] = json!("not-utf8");
+                    out["message"] = json!(m);
+                }
+                SeqColError::Engine(e) => return Err(e.into()),
+            }
+            return Ok(out.to_string());
+        }
+    };
+    Ok(computed_json(collection))
+}
+
+/// The `computed` document, written straight from the collection (the bytes
+/// `json!` would give, keys in the same order) with no JSON tree: each array
+/// is dropped as it is written, so a collection of millions of records needs
+/// little more than itself and the document. The engine's
+/// `in_memory_decompressed_bytes` limit bounds both (`seqcol::RECORD_BYTES`).
+fn computed_json(collection: SeqCol) -> String {
+    let level1 = collection.level1();
+    let digest = level1.digest();
+    let SeqCol {
+        names,
+        lengths,
+        sequences,
+        warnings,
+    } = collection;
+    let size = 256
+        + names.iter().map(|n| n.len() + 3).sum::<usize>()
+        + lengths.len() * 21
+        + sequences.iter().map(|s| s.len() + 3).sum::<usize>()
+        + warnings.iter().map(|w| w.len() + 3).sum::<usize>();
+    let mut out = Vec::with_capacity(size);
+    let string = |out: &mut Vec<u8>, s: &str| {
+        serde_json::to_writer(out, s).expect("a string serializes");
+    };
+    let strings = |out: &mut Vec<u8>, items: Vec<String>| {
+        out.push(b'[');
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            string(out, &item);
+        }
+        out.push(b']');
+    };
+    out.extend_from_slice(b"{\"status\":\"computed\",\"digest\":");
+    string(&mut out, &digest);
+    out.extend_from_slice(b",\"level1\":{\"names\":");
+    string(&mut out, &level1.names);
+    out.extend_from_slice(b",\"lengths\":");
+    string(&mut out, &level1.lengths);
+    out.extend_from_slice(b",\"sequences\":");
+    string(&mut out, &level1.sequences);
+    out.extend_from_slice(b"},\"names\":");
+    strings(&mut out, names);
+    out.extend_from_slice(b",\"lengths\":[");
+    for (i, length) in lengths.into_iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(length.to_string().as_bytes());
+    }
+    out.extend_from_slice(b"],\"sequences\":");
+    strings(&mut out, sequences);
+    out.extend_from_slice(b",\"warnings\":");
+    strings(&mut out, warnings);
+    out.extend_from_slice(b",\"message\":null,\"diagnostic\":null}");
+    String::from_utf8(out).expect("JSON is UTF-8")
+}
+
+/// `fh_engine_seqcol_bytes`: the GA4GH sequence collection of a FASTA held
+/// whole (its FHR header skipped, gzip/BGZF decoded).
+pub fn seqcol_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure> {
+    seqcol_json(engine.seqcol_bytes(data))
+}
+
+/// A chunked SeqCol (`fh_seqcol_stream_*`): the push-mode [`Stripper`]
+/// (the FASTA container) feeding a [`SeqColDigester`], as
+/// `Engine::seqcol_reader` pulls the same pump into the same digester.
+pub struct SeqColStream {
+    stripper: Option<Stripper>,
+    digester: SeqColDigester,
+    /// The first data error (the input is not UTF-8); framing still runs
+    /// to the end, because a framing error anywhere wins.
+    data_error: Option<SeqColError>,
+    /// The rejection's diagnostic, once one happened.
+    rejected: Option<Diagnostic>,
+}
+
+impl SeqColStream {
+    fn digest(&mut self, payload: &[u8]) {
+        if self.data_error.is_none() {
+            if let Err(e) = self.digester.feed(payload) {
+                self.data_error = Some(e);
+            }
+        }
+    }
+}
+
+/// `fh_seqcol_stream_new`.
+pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
+    let stripper = engine.stripper(Container::Fasta).map_err(|e| match e {
+        StripError::Engine(e) => Failure::from(e),
+        StripError::Framing { diagnostic, .. } => Failure::new(
+            rc::INTERNAL,
+            format!("unexpected rejection: {}", diagnostic.message),
+        ),
+    })?;
+    Ok(SeqColStream {
+        stripper: Some(stripper),
+        digester: engine.seqcol_digester(),
+        data_error: None,
+        rejected: None,
+    })
+}
+
+/// `fh_seqcol_stream_feed`: `{"progress": "need-more" | "rejected"}`. The
+/// whole chunk is consumed, synchronously: the stripped payload goes to the
+/// digester as it is released (at most the strip stage's budget plus
+/// `MAX_STEP_OUTPUT`, about 2 MiB, at a time), so memory does not grow with
+/// the chunk's compression ratio, but the call's time does. After a rejection later feeds consume
+/// nothing and answer `"rejected"` again; `finish` returns the document.
+pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<String, Failure> {
+    let progress = |p: &str| json!({ "progress": p }).to_string();
+    let mut rest = chunk;
+    let mut out = Vec::new();
+    while stream.rejected.is_none() && !rest.is_empty() {
+        let Some(stripper) = stream.stripper.as_mut() else {
+            break;
+        };
+        out.clear();
+        match stripper.feed(rest, &mut out) {
+            Ok(n) => {
+                rest = &rest[n..];
+                stream.digest(&out);
+            }
+            Err(StripError::Framing { diagnostic, .. }) => {
+                // What the strip stage released before the rejection is not
+                // digested: the rejection wins over anything it could find.
+                stream.stripper = None;
+                stream.rejected = Some(*diagnostic);
+            }
+            Err(StripError::Engine(e)) => return Err(e.into()),
+        }
+    }
+    Ok(progress(if stream.rejected.is_some() {
+        "rejected"
+    } else {
+        "need-more"
+    }))
+}
+
+/// `fh_seqcol_stream_finish`: the SeqCol document, as [`seqcol_bytes`] gives
+/// for the concatenated chunks.
+pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
+    let SeqColStream {
+        stripper,
+        mut digester,
+        mut data_error,
+        rejected,
+    } = stream;
+    if let Some(d) = rejected {
+        return seqcol_json(Err(SeqColError::Framing(Box::new(d))));
+    }
+    let stripper = stripper.expect("a stream without a rejection has its stripper");
+    let mut out = Vec::new();
+    let finished = stripper.finish(&mut out);
+    if data_error.is_none() {
+        if let Err(e) = digester.feed(&out) {
+            data_error = Some(e);
+        }
+    }
+    match finished {
+        Ok(_) => {}
+        Err(StripError::Framing { diagnostic, .. }) => {
+            return seqcol_json(Err(SeqColError::Framing(diagnostic)));
+        }
+        Err(StripError::Engine(e)) => return Err(e.into()),
+    }
+    if let Some(e) = data_error {
+        return seqcol_json(Err(e));
+    }
+    seqcol_json(digester.finish())
+}
+
+/// `fh_engine_vital_stats_bytes`: `vitalStats` of a FASTA held whole (the
+/// PyO3 `vital_stats_bytes` dict): `status` (`computed`, `rejected` with the
+/// framing `diagnostic`, or `no-stats` with the reference's `message`), the
+/// statistics (`contig_nx` and `scaffold_nx` as `[N50, L50, N90, L90]`;
+/// `contig_nx` null when every base is N; `gc_hundredths` null without
+/// A/C/G/T/U) and the reference's `warnings`.
+pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure> {
+    let mut out = json!({
+        "status": "computed",
+        "total_base_pairs": null,
+        "number_contigs": null,
+        "number_scaffolds": null,
+        "contig_nx": null,
+        "scaffold_nx": null,
+        "gc_hundredths": null,
+        "warnings": [],
+        "message": null,
+        "diagnostic": null,
+    });
+    match engine.vital_stats_bytes(data) {
+        Ok((v, warnings)) => {
+            let VitalStats {
+                total_base_pairs,
+                number_contigs,
+                number_scaffolds,
+                contig_nx,
+                scaffold_nx,
+                gc_hundredths,
+            } = v;
+            out["total_base_pairs"] = json!(total_base_pairs);
+            out["number_contigs"] = json!(number_contigs);
+            out["number_scaffolds"] = json!(number_scaffolds);
+            out["contig_nx"] = json!(contig_nx);
+            out["scaffold_nx"] = json!(scaffold_nx);
+            out["gc_hundredths"] = json!(gc_hundredths);
+            out["warnings"] = json!(warnings);
+        }
+        Err(VitalStatsError::Framing(d)) => {
+            out["status"] = json!("rejected");
+            out["diagnostic"] = diagnostic(&d);
+        }
+        Err(VitalStatsError::Data(m)) => {
+            out["status"] = json!("no-stats");
+            out["message"] = json!(m);
+        }
+        Err(VitalStatsError::Engine(e)) => return Err(e.into()),
+    }
+    Ok(out.to_string())
 }

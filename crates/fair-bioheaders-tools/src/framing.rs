@@ -442,9 +442,11 @@ impl Framer {
                 if retained > self.max_retained_bytes {
                     return Err(FramingError::new(
                         Code::LimitDecompressed,
+                        // The limit, not the bytes counted so far: those depend
+                        // on where the input was split when the check failed.
                         format!(
-                            "FHR header lines need {retained} bytes in memory, over the \
-                             in-memory limit of {} bytes",
+                            "FHR header lines held in memory ({HEADER_COPIES} copies) \
+                             exceed the in-memory limit of {} bytes",
                             self.max_retained_bytes
                         ),
                         Some(self.header_line_number),

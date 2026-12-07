@@ -66,8 +66,12 @@ returns `complete`, as `verify_reader` does. The generator asserts natively
 that a chunked read equals the whole-input read for every case.
 
 The header report takes whole inputs, as its engine API does. Strip takes a
-whole input or, since slice 1b, a stream of chunks (R9). Chunked SeqCol and
-vitalStats (which have push digesters) are cheap later additions. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
+whole input or, since slice 1b, a stream of chunks (R9). Slice 2a (0.3)
+adds a chunked SeqCol: the strip pump of R9 feeding the engine's public
+`SeqColDigester`, as `seqcol_reader` does in pull form, with no engine
+change. A chunked vitalStats is not as cheap: `vital_stats_reader` feeds the
+statistics in the reference's fixed windows from inside the pull loop, so a
+push form needs an engine addition (T013e). Wasm memory is at most 4 GiB and never shrinks: hosts should stream
 large files, and may discard an instance after a large whole-input call.
 
 ## R4. Dependencies: bytecount's SIMD and a separate workspace

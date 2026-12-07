@@ -49,6 +49,13 @@ const INVALID_NAME = -3;
 // `isize::MAX` on wasm32 (2^31 - 1 bytes).
 export const MAX_INPUT_BYTES = 0x7fffffff;
 
+// The largest result document this host decodes: V8's longest string
+// (2^29 - 24 UTF-16 units; one UTF-8 byte gives at most one unit, so a
+// document of at most this many bytes always fits). A larger one is a
+// range error (FH_E_RANGE), freed in the module, and the instance stays
+// usable. Only a SeqCol of millions of records comes near it.
+export const MAX_RESULT_JSON_BYTES = 536870888;
+
 const u32 = (x) => x >>> 0;
 // Exports whose i32 result is signed (codes); every other number an export
 // returns is a pointer, a length, a handle or a version (unsigned).
@@ -69,7 +76,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 2 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 3 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -348,7 +355,14 @@ export class FhCore {
         const rc = x.fh_result_rc(r);
         const mem = () => new Uint8Array(x.memory.buffer);
         const jp = u32(x.fh_result_json_ptr(r));
-        const json = utf8.decode(mem().slice(jp, jp + u32(x.fh_result_json_len(r))));
+        const jn = u32(x.fh_result_json_len(r));
+        if (jn > MAX_RESULT_JSON_BYTES) {
+          throw new FhError(
+            4,
+            `the result document is ${jn} bytes, over the ${MAX_RESULT_JSON_BYTES}-byte limit of a JavaScript string`,
+          );
+        }
+        const json = utf8.decode(mem().subarray(jp, jp + jn));
         const dp = u32(x.fh_result_data_ptr(r));
         const data = mem().slice(dp, dp + u32(x.fh_result_data_len(r)));
         return { rc, json, data, handle: u32(x.fh_result_handle(r)) };
@@ -583,9 +597,88 @@ export class Engine {
     return value;
   }
 
+  /**
+   * The GA4GH sequence collection of a FASTA held whole (its FHR header
+   * skipped, gzip/BGZF decoded): `{ status, digest, level1, names, lengths,
+   * sequences, warnings, message, diagnostic }`. `status` is `computed`,
+   * `rejected` (a framing `diagnostic`, or `LIMIT.in-memory-decompressed-bytes`
+   * when the collection would hold more than the engine's
+   * `in_memory_decompressed_bytes`) or `not-utf8` (`message`).
+   */
+  seqcol(data) {
+    return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_seqcol_bytes(this.handle, p, n))));
+  }
+
+  /**
+   * A chunked SeqCol: `feed(chunk)` returns "need-more" or "rejected",
+   * `finish()` the SeqCol result. Each feed runs synchronously until its
+   * whole chunk is digested, which for a highly compressed chunk can take a
+   * while: feed modest chunks (64 KiB to a few MiB).
+   */
+  seqcolStream() {
+    const out = this.#ops.result(() => this.#ops.x.fh_seqcol_stream_new(this.handle));
+    return new SeqColStream(out.handle, this.#ops);
+  }
+
+  /**
+   * The SeqCol of an async (or sync) iterable of chunks: the same result as
+   * `seqcol` on their concatenation, in memory bounded by the chunk size
+   * and the collection's arrays. Each chunk is digested synchronously (see
+   * `seqcolStream`): use modest chunks.
+   */
+  async seqcolChunks(chunks) {
+    const stream = this.seqcolStream();
+    try {
+      for await (const chunk of chunks) {
+        if (stream.feed(chunk) === "rejected") break;
+      }
+      return stream.finish();
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
+   * `vitalStats` of a FASTA held whole: `{ status, total_base_pairs,
+   * number_contigs, number_scaffolds, contig_nx, scaffold_nx,
+   * gc_hundredths, warnings, message, diagnostic }`. `status` is `computed`,
+   * `rejected` (a framing `diagnostic`) or `no-stats` (`message`).
+   */
+  vitalStats(data) {
+    return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_vital_stats_bytes(this.handle, p, n))));
+  }
+
   /** Release the engine (streams made from it stay usable). */
   free() {
     if (!this.core.poisoned) this.#ops.call(() => this.#ops.x.fh_engine_free(this.handle));
+  }
+}
+
+/** A chunked SeqCol. `feed()` consumes the whole chunk and returns "need-more" or "rejected". */
+export class SeqColStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_seqcol_stream_feed(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  finish() {
+    return parse(this.#ops.result(() => this.#ops.x.fh_seqcol_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
   }
 }
 

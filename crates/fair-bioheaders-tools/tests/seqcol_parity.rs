@@ -177,6 +177,7 @@ fn outcome_key(outcome: &Result<SeqCol, SeqColError>) -> String {
         Ok(c) => format!("ok {} {:?}", result_json(c, true), c.warnings),
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
+        Err(SeqColError::Limit(d)) => format!("limit {}", d.code),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     }
 }
@@ -694,6 +695,7 @@ fn error_precedence_and_lone_cr() {
         Ok(c) => format!("ok {} {:?}", c.names.len(), c.warnings),
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
+        Err(SeqColError::Limit(d)) => format!("limit {}", d.code),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     };
     let not_utf8 = format!("data {}", fair_bioheaders_tools::seqcol::NOT_UTF8);
@@ -721,4 +723,57 @@ fn error_precedence_and_lone_cr() {
             }
         }
     }
+}
+
+/// A small gzip of a huge name, or of many records, or of a long
+/// whitespace run inside a sequence line, does not exhaust memory: the
+/// first two stop at the `in_memory_decompressed_bytes` limit (a limit
+/// rejection, however the input is split), the third is hashed as it is
+/// read. A framing error later in the input still wins.
+#[test]
+fn decompression_bombs_stop_at_the_limit() {
+    use fair_bioheaders_tools::LimitKind;
+    let max = 1 << 20;
+    let engine = fair_bioheaders_tools::EngineBuilder::new()
+        .limit(LimitKind::InMemoryDecompressedBytes, max)
+        .build()
+        .unwrap();
+    let mut name = b">".to_vec();
+    name.resize(64 << 20, b'a');
+    name.extend_from_slice(b"\nACGT\n");
+    let records = b">r\nA\n".repeat(20_000);
+    let mut late = records.clone();
+    late.extend_from_slice(b";~late: 1\n");
+    let kind = |input: &[u8], size: Option<usize>| match observed(&engine, input, size) {
+        Ok(c) => format!("ok {}", c.names.len()),
+        Err(SeqColError::Limit(d)) => {
+            assert!(
+                d.message.contains(&format!("limit of {max} bytes")),
+                "{}",
+                d.message
+            );
+            format!("limit {}", d.code)
+        }
+        Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
+        Err(SeqColError::Data(m)) => format!("data {m}"),
+        Err(SeqColError::Engine(e)) => format!("engine {e}"),
+    };
+    let limit = "limit LIMIT.in-memory-decompressed-bytes";
+    for (input, expected) in [
+        (&name, limit),
+        (&records, limit),
+        (&late, "framing R10.late-header"),
+    ] {
+        let data = gzip(input);
+        assert!(data.len() < input.len() / 50, "a high-ratio gzip");
+        for size in [None, Some(65_536), Some(1 << 20)] {
+            assert_eq!(kind(&data, size), expected, "{size:?}");
+        }
+    }
+    // 64 MiB of spaces inside a sequence line under a 1 MiB limit.
+    let mut spaces = b">r\nA".to_vec();
+    spaces.resize(64 << 20, b' ');
+    spaces.extend_from_slice(b"C\n");
+    let c = engine.seqcol_bytes(&gzip(&spaces)).unwrap();
+    assert_eq!(c.lengths, [spaces.len() as u64 - 4]);
 }

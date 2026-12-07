@@ -297,4 +297,53 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
             .filter_map(|p| hr.get(*p)),
     );
     assert_eq!(wasm_raised, py_hr["raised"], "raised keys vs PyO3");
+
+    // --- SeqCol and vitalStats: computed, rejected and data-error documents
+    // (whole and chunked SeqCol), against the PyO3 dicts.
+    let fasta_inputs: [&[u8]; 3] = [
+        fasta.as_slice(),
+        b";~a: b\n>s\nA\n;~late: x\n",
+        b">s\nAC\xff\n",
+    ];
+    let mut seqcol = BTreeMap::new();
+    let mut seqcol_statuses = BTreeSet::new();
+    let mut stats = BTreeMap::new();
+    let mut stats_statuses = BTreeSet::new();
+    for input in fasta_inputs.into_iter().chain([b"\n>s\n\n".as_slice()]) {
+        let json: Json = serde_json::from_str(&api::seqcol_bytes(&engine, input).unwrap()).unwrap();
+        seqcol_statuses.insert(json["status"].as_str().unwrap().to_owned());
+        collect(&json, "", &mut seqcol);
+        let mut stream = api::seqcol_stream_new(&engine).unwrap();
+        api::seqcol_stream_feed(&mut stream, input).unwrap();
+        let streamed: Json =
+            serde_json::from_str(&api::seqcol_stream_finish(stream).unwrap()).unwrap();
+        assert_eq!(streamed, json, "chunked SeqCol");
+        let json: Json =
+            serde_json::from_str(&api::vital_stats_bytes(&engine, input).unwrap()).unwrap();
+        stats_statuses.insert(json["status"].as_str().unwrap().to_owned());
+        collect(&json, "", &mut stats);
+    }
+    assert_eq!(
+        seqcol_statuses,
+        keys(&["computed", "rejected", "not-utf8"]),
+        "SeqCol statuses"
+    );
+    assert!(
+        stats_statuses.contains("computed") && stats_statuses.contains("rejected"),
+        "{stats_statuses:?}"
+    );
+    let py_seqcol = set_items(body(&py, "seqcol_to_py"));
+    assert_eq!(
+        seqcol[""], py_seqcol["out"],
+        "SeqCol keys vs PyO3 seqcol_to_py"
+    );
+    assert_eq!(
+        seqcol["level1"], py_seqcol["l1"],
+        "SeqCol level1 keys vs PyO3"
+    );
+    let py_stats = set_items(body(&py, "stats_to_py"));
+    assert_eq!(
+        stats[""], py_stats["out"],
+        "vitalStats keys vs PyO3 stats_to_py"
+    );
 }

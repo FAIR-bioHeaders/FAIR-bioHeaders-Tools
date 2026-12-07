@@ -108,6 +108,39 @@ function run(core, engines, c) {
         core.rawVoid("fh_stream_free", s.handle);
       }
     }
+    case "seqcol":
+      return core.raw("fh_seqcol_bytes", engine(), input(c.data));
+    case "vital_stats":
+      return core.raw("fh_vital_stats_bytes", engine(), input(c.data));
+    case "seqcol_stream": {
+      const s = core.raw("fh_seqcol_stream_new", engine());
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        // Pieces of `chunk` bytes, or of the listed sizes (`chunks`); with
+        // `after_rejected`, feeding goes on after a rejection, and every
+        // later feed must answer "rejected" too.
+        const sizes = c.chunks ?? [];
+        let rejected = false;
+        for (let i = 0, k = 0; i < data.length; k++) {
+          const n = c.chunks ? sizes[k] ?? data.length - i : c.chunk;
+          const f = core.raw("fh_seqcol_stream_feed", s.handle, data.subarray(i, i + n));
+          i += n;
+          if (f.rc !== 0) return f;
+          const progress = JSON.parse(f.json).progress;
+          if (rejected && progress !== "rejected") {
+            return { rc: -1, json: `a feed after the rejection answered ${progress}`, data: new Uint8Array(0) };
+          }
+          if (progress === "rejected") {
+            rejected = true;
+            if (!c.after_rejected) break;
+          }
+        }
+        return core.raw("fh_seqcol_stream_finish", s.handle);
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;

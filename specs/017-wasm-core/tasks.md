@@ -39,9 +39,22 @@
 - [x] T029 `wasm.yml` job `packages`: build, check, install and run the npm tarball (`packaging/smoke.mjs`) and dry-run `npm publish`; run the jar on Java 17 and 21 (`packaging/Smoke.java`); upload. `wasm.yml` is callable; `release.yml` calls it for the tag and attaches and attests the six artifacts and the Wasm SBOM.
 - [x] T030 JVM compiled mode (David, 2026-12-07): the Chicory Maven plugin translates the module at build time and `FhCore.load()` uses it; `FhCore.loadInterpreted()`; the run-time compiler stays (`new FhCore(module, true)`); `-Dfhcore.mode` for the parity replay and an API test that the three agree; `Throughput` measures cold start and warm throughput; research R10 records Java 17 and 21 (SC-004); a report-only throughput step in the Chicory CI jobs.
 
+## Phase 4: PR 4, slice 2a: SeqCol and vitalStats (T013a)
+
+- [x] T031 `src/api.rs`: `seqcol_bytes` and `vital_stats_bytes` in the PyO3 dicts' shapes (exhaustive destructuring); `SeqColStream` (the strip pump feeding `SeqColDigester`, framing errors winning, bounded memory per feed).
+- [x] T032 `src/abi.rs`: `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`; interface 0.3 (hosts refuse 0.2).
+- [x] T033 Parity: every distinct input of `seqcol-parity.json` and `vitalstats-parity.json` through `seqcol`, `vital_stats` and `seqcol_stream` (21,210 cases in all; 61 bytes, 64 KiB and 1 byte under 2 KiB, each checked natively against `seqcol_bytes`), empty inputs, a late header after non-UTF-8 data at three chunk sizes, an 8 MiB gzip of N lines as one chunk, splits at seeded random offsets, feeding on after a rejection, and a 64 KiB `in_memory_decompressed_bytes` engine (a gzip of one huge name, many records, header lines over the framer limit; verify, stream and SeqCol); `tests/shapes.rs` against PyO3 `seqcol_to_py` and `stats_to_py`.
+- [x] T034 Hosts: JS `engine.seqcol`, `seqcolStream`, `seqcolChunks`, `vitalStats`, `SeqColStream` and types; Java `FhEngine.seqcol(byte[])`, `seqcol(InputStream, int)`, `seqcolStream`, `vitalStats`, `FhSeqColStream`; API tests; both parity replays.
+- [x] T035 Docs: contract 0.3, spec, research R3, README, CHANGELOG.
+- [x] T036 Review of #299: the SeqCol digester holds no whitespace run (hashed as read) and its collection is bounded by `in_memory_decompressed_bytes` (128 bytes per record plus the name as JSON; over it a `rejected` result with `LIMIT.in-memory-decompressed-bytes` in every binding, not a trap); the Wasm SeqCol document is written without a JSON tree; the JS host refuses a result document over V8's longest string with `FH_E_RANGE`; the framer's retained-header message names the limit, not the bytes counted when the input was split; engine tests in `seqcol.rs` and `tests/seqcol_parity.rs`, host tests in `api.test.js` and `FhCoreTest`.
+
 ## Later (not in this PR)
 
-- [ ] T013 Slice 2 exports (the chunked strip is done: Phase 2): SeqCol, vitalStats, combine/convert, parent links on bytes, FHGM.
+- [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
+- [ ] T013b Combine/convert on bytes.
+- [ ] T013c Parent links on bytes.
+- [ ] T013d FHGM.
+- [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
 - [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).
 - [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).
 - [ ] T017 Byte-reproducible builds across checkout paths once cargo `trim-paths` is stable (the engine path dependency's absolute path reaches symbol hashes today).
