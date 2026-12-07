@@ -150,14 +150,29 @@ public final class FhCore {
         return m;
     }
 
-    /** An instance of the bundled module, compiled to JVM bytecode. */
+    /**
+     * An instance of the bundled module, compiled to JVM bytecode: the mode for production-sized
+     * inputs (research R6, R10). The jar carries the module already translated (Chicory's
+     * build-time compiler, the {@code FhcoreModule} classes), so nothing is translated at run
+     * time.
+     */
     public static FhCore load() {
-        return new FhCore(bundledModule(), true);
+        return new FhCore(FhcoreModule.load(), FhcoreModule::create, DEFAULT_STACK_BYTES);
     }
 
     /**
-     * An instance of {@code module}. {@code compiled}: translate the module to JVM bytecode
-     * (much faster for checksums) rather than interpreting it.
+     * An instance of the bundled module run by Chicory's interpreter. Checksums run at about 1
+     * MiB/s, so it suits small inputs and compatibility tests; it is no faster to start than
+     * {@link #load()}.
+     */
+    public static FhCore loadInterpreted() {
+        return new FhCore(bundledModule(), false);
+    }
+
+    /**
+     * An instance of {@code module}. {@code compiled}: translate the module to JVM bytecode at
+     * run time (much faster for checksums; the first instance of a module in a JVM takes a few
+     * seconds to translate it, later ones reuse the translation) rather than interpreting it.
      */
     public FhCore(WasmModule module, boolean compiled) {
         this(module, compiled, DEFAULT_STACK_BYTES);
@@ -168,6 +183,11 @@ public final class FhCore {
      * stack (the JVM may round it).
      */
     public FhCore(WasmModule module, boolean compiled, long stackBytes) {
+        this(module, compiled ? compiledFactory(module) : null, stackBytes);
+    }
+
+    /** {@code factory}: the machine (null: the interpreter). */
+    private FhCore(WasmModule module, Function<Instance, Machine> factory, long stackBytes) {
         if (stackBytes <= 0) {
             throw new IllegalArgumentException("stackBytes must be positive");
         }
@@ -179,8 +199,8 @@ public final class FhCore {
         worker.allowCoreThreadTimeOut(true);
         Instance.Builder builder =
                 Instance.builder(module).withImportValues(wasiImports()).withStart(false);
-        if (compiled) {
-            builder = builder.withMachineFactory(compiledFactory(module));
+        if (factory != null) {
+            builder = builder.withMachineFactory(factory);
         }
         this.instance = builder.build();
         this.memory = instance.memory();

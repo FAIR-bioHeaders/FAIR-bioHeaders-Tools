@@ -31,6 +31,14 @@
 - [x] T024 Open the PR with the receipt block (#290); CI green; independent review (7 findings).
 - [x] T025 Review fixes: feeds stop after a 1 MiB output budget and report `consumed`, the hosts loop on one copy of the chunk (high-ratio gzip memory tests under Node and Chicory); backpressure in `stripChunks` and the README; typed rejection errors from the wrappers and the temp-file pattern; positive chunk sizes in Java; doc corrections (stripped-only equality, the 0.1 hosts' major-only check, `payload` always a Uint8Array); mock-module minor tests in JS and Java; pinned counts in `strip_stream.rs`; the handle budget note.
 
+## Phase 3: PR 3, release packaging (T014) and the JVM's compiled mode
+
+- [x] T026 Notices for the Wasm workspace: `THIRD-PARTY-LICENSES.yaml` from cargo-bundle-licenses 5.0.0 with the Python crate's supplement (the same 26 crates lack licence files); `engine_release.py notices --supplement-root`; `wasm.yml` job `notices` regenerates and compares it.
+- [x] T027 `packaging/build.sh`: the module, the npm tarball (`private` dropped, every file listed, `LICENSE`, notices, supplement, CPython licence, README) and the Maven jar, sources jar, javadoc jar and pom (licence files in `META-INF/`, Central's required POM fields); `--release` builds the jar as the tagged version. JS `FhCore.load()` with no argument reads the packaged `fhcore.wasm` (Node) or fetches it (browsers).
+- [x] T028 `engine_release.py check-wasm` and `check-dist --wasm` (exact files, the same module in both packages, versions, licence files, no `NOT FOUND`), with tests; `stage-release.sh --wasm` adds the Wasm SBOM.
+- [x] T029 `wasm.yml` job `packages`: build, check, install and run the npm tarball (`packaging/smoke.mjs`) and dry-run `npm publish`; run the jar on Java 17 and 21 (`packaging/Smoke.java`); upload. `wasm.yml` is callable; `release.yml` calls it for the tag and attaches and attests the six artifacts and the Wasm SBOM.
+- [x] T030 JVM compiled mode (David, 2026-12-07): the Chicory Maven plugin translates the module at build time and `FhCore.load()` uses it; `FhCore.loadInterpreted()`; the run-time compiler stays (`new FhCore(module, true)`); `-Dfhcore.mode` for the parity replay and an API test that the three agree; `Throughput` measures cold start and warm throughput; research R10 records Java 17 and 21 (SC-004); a report-only throughput step in the Chicory CI jobs.
+
 ## Phase 4: PR 4, slice 2a: SeqCol and vitalStats (T013a)
 
 - [x] T031 `src/api.rs`: `seqcol_bytes` and `vital_stats_bytes` in the PyO3 dicts' shapes (exhaustive destructuring); `SeqColStream` (the strip pump feeding `SeqColDigester`, framing errors winning, bounded memory per feed).
@@ -47,7 +55,8 @@
 - [ ] T013c Parent links on bytes.
 - [ ] T013d FHGM.
 - [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
-- [ ] T014 Release: build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11), and publish to npm and Maven once the names are decided.
+- [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).
+- [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).
 - [ ] T017 Byte-reproducible builds across checkout paths once cargo `trim-paths` is stable (the engine path dependency's absolute path reaches symbol hashes today).
 - [ ] T015 Tools-Java and Tools-JavaScript: route their rules through the packages.
 - [ ] T016 Drop `vendor/bytecount` once upstream gates its wasm SIMD.

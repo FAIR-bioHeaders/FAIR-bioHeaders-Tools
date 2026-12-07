@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/actions/workflows/pytest.yaml/badge.svg?branch=main)](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/actions/workflows/pytest.yaml)
 [![Specification DOI](https://img.shields.io/badge/Specification_DOI-10.5281%2Fzenodo.6762549-blue)](https://doi.org/10.5281/zenodo.6762549)
-[![File Converter DOI](https://img.shields.io/badge/File_Converter_DOI-10.5281%2Fzenodo.6762547-blue)](https://doi.org/10.5281/zenodo.6762547)
+[![Tools concept DOI](https://img.shields.io/badge/Tools_concept_DOI-10.5281%2Fzenodo.6762547-blue)](https://doi.org/10.5281/zenodo.6762547)
 
 *Current development is refactoring this repository/package towards a Rust package released on crates.io, continued Python support will be in [FAIR-bioHeaders-Tools-Python](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python)*
 
@@ -1099,6 +1099,20 @@ Wright, Adam, Mark D. Wilkinson, Christopher Mungall, Scott Cain, Stephen Richar
 Molik, David. *FHR Specification*. Data set. 2022. https://doi.org/10.5281/zenodo.6762549.
 
 ### Converter
+
+The Rust core continues the [same toolkit DOI series](https://doi.org/10.5281/zenodo.6762547)
+as the FHR File Converter. For an archived Rust release, cite the version DOI
+that matches its full `core-v*` tag. Releases from the separate Tools-Python
+repository have their [own concept DOI](https://doi.org/10.5281/zenodo.24576019).
+
+| GitHub release | Zenodo version DOI |
+| --- | --- |
+| [core-v0.6.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.6.0) | [10.5281/zenodo.24943486](https://doi.org/10.5281/zenodo.24943486) |
+| [core-v0.5.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.5.0) | [10.5281/zenodo.24943472](https://doi.org/10.5281/zenodo.24943472) |
+| [core-v0.4.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.4.0) | [10.5281/zenodo.24943451](https://doi.org/10.5281/zenodo.24943451) |
+| [core-v0.3.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.3.0) | [10.5281/zenodo.24943433](https://doi.org/10.5281/zenodo.24943433) |
+| [core-v0.2.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.2.0) | [10.5281/zenodo.24943366](https://doi.org/10.5281/zenodo.24943366) |
+| [core-v0.1.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.1.0) | [10.5281/zenodo.24943126](https://doi.org/10.5281/zenodo.24943126) |
 
 Molik, David, and Adam Wright. *FHR File Converter*. Computer software. 2024. https://doi.org/10.5281/zenodo.6762547.
 

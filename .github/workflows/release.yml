@@ -9,6 +9,14 @@ name: Release
 # upload to PyPI through trusted publishing, after a maintainer approves the
 # `pypi` environment.
 #
+# The same release carries the Wasm artifacts (specs/017; wasm.yml, which
+# runs every Wasm check on them first): the module fhcore-X.Y.Z.wasm, the npm
+# package @fair-bioheaders/core (fair-bioheaders-core-X.Y.Z.tgz), the Maven
+# jars and pom of io.github.fair-bioheaders:fair-bioheaders-core-wasm, and
+# their SBOM, under the same SHA256SUMS and attestations. Nothing here
+# publishes them to npm or Maven Central; maintainers do that from these
+# attested files (release/ENGINE-RELEASE.md).
+#
 # Why this file and these triggers (recorded decision, specs/007):
 # - PyPI's pending publisher for fair-bioheaders-tools names this repository,
 #   this filename (release.yml) and the `pypi` environment, so the engine must
@@ -70,8 +78,14 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/engine-wheels.yml
 
+  wasm:
+    needs: preflight
+    uses: ./.github/workflows/wasm.yml
+    with:
+      release-version: ${{ needs.preflight.outputs.version }}
+
   assemble:
-    needs: [preflight, wheels]
+    needs: [preflight, wheels, wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -95,17 +109,37 @@ jobs:
           pattern: engine-{wheel-*,sdist}
           path: ${{ runner.temp }}/release-dist
           merge-multiple: true
-      - name: Check the release set, add the source SBOM, write SHA256SUMS
-        run: bash release/stage-release.sh "$RUNNER_TEMP/release-dist" "$VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-packages
+          path: ${{ runner.temp }}/release-dist
+      - name: Toolchain and the wasm32-wasip1 target (the Wasm SBOM)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-wasip1
+      - name: Check the release set, add the source SBOMs, write SHA256SUMS
+        run: bash release/stage-release.sh "$RUNNER_TEMP/release-dist" "$VERSION" --wasm
       - name: Build-provenance attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release-dist/SHA256SUMS
-      - name: SBOM attestation
+      # The Python SBOM describes the wheels and the sdist only (SHA256SUMS also
+      # lists the Wasm artifacts, which have their own SBOM below).
+      - name: SBOM attestation (the wheels and the sdist)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: ${{ runner.temp }}/release-dist/SHA256SUMS
+          subject-path: |
+            ${{ runner.temp }}/release-dist/fair_bioheaders_tools-*.whl
+            ${{ runner.temp }}/release-dist/fair_bioheaders_tools-*.tar.gz
           sbom-path: ${{ runner.temp }}/release-dist/fair-bioheaders-tools-${{ needs.preflight.outputs.version }}.cdx.json
+      - name: SBOM attestation (the Wasm artifacts)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release-dist/fhcore-*.wasm
+            ${{ runner.temp }}/release-dist/fair-bioheaders-core-*.tgz
+            ${{ runner.temp }}/release-dist/fair-bioheaders-core-wasm-*
+          sbom-path: ${{ runner.temp }}/release-dist/fhcore-${{ needs.preflight.outputs.version }}.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files

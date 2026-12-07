@@ -12,9 +12,14 @@ import com.dylibso.chicory.wasm.Parser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +58,51 @@ class FhCoreTest {
             assertEquals("valid", validated.get("outcome").asText());
             String streamed = engine.verify(new ByteArrayInputStream(file), FhCore.OP_VERIFY, FhCore.C_FASTA, 7);
             assertEquals(engine.verify(file, FhCore.OP_VERIFY, FhCore.C_FASTA), streamed);
+        }
+    }
+
+    @Test
+    void theThreeMachinesGiveTheSameResults() throws Exception {
+        // load(): the jar's build-time translation; the run-time compiler; the interpreter.
+        byte[] fasta = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] gff = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        List<String> results = new ArrayList<>();
+        for (FhCore core : List.of(
+                FhCore.load(), new FhCore(FhCore.bundledModule(), true), FhCore.loadInterpreted())) {
+            try (FhEngine engine = core.engine()) {
+                results.add(engine.info() + engine.verify(fasta) + engine.headerReport("in.gff3", gff)
+                        + engine.strip(fasta, FhCore.C_AUTO).json());
+            }
+        }
+        assertEquals(results.get(0), results.get(1));
+        assertEquals(results.get(0), results.get(2));
+    }
+
+    @Test
+    void theJarCarriesTheLicenceFilesAndTheTranslatedModule() throws Exception {
+        for (String name : List.of(
+                "META-INF/LICENSE", "META-INF/THIRD-PARTY-LICENSES.yaml",
+                "META-INF/THIRD-PARTY-LICENSES-SUPPLEMENT.json", "META-INF/CPYTHON-3.13.16-LICENSE.txt",
+                "io/github/fairbioheaders/core/fhcore.wasm", "io/github/fairbioheaders/core/FhcoreModule.meta")) {
+            try (InputStream in = FhCore.class.getClassLoader().getResourceAsStream(name)) {
+                assertTrue(in != null && in.read() >= 0, name + " is not on the class path");
+            }
+        }
+        try (InputStream in = FhCore.class.getClassLoader().getResourceAsStream("META-INF/THIRD-PARTY-LICENSES.yaml")) {
+            String notices = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(notices.startsWith("root_name: fair-bioheaders-tools-wasm\n"), "Wasm workspace notices");
+            assertTrue(!notices.contains("NOT FOUND"), "notices with NOT FOUND licence texts");
+        }
+        // The translated classes (FhCore.load()) and fhcore.wasm (the interpreter and the
+        // run-time compiler) are of the same module: the build records the SHA-256 of the module
+        // it translated, and it is fhcore.wasm's.
+        ClassLoader loader = FhCore.class.getClassLoader();
+        try (InputStream wasm = loader.getResourceAsStream("io/github/fairbioheaders/core/fhcore.wasm");
+                InputStream recorded = loader.getResourceAsStream("io/github/fairbioheaders/core/FhcoreModule.wasm.sha256")) {
+            assertTrue(recorded != null, "FhcoreModule.wasm.sha256 is not on the class path");
+            String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wasm.readAllBytes()));
+            assertEquals(sha, new String(recorded.readAllBytes(), StandardCharsets.US_ASCII).strip(),
+                    "the Chicory classes were translated from another module than fhcore.wasm");
         }
     }
 

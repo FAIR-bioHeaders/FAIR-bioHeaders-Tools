@@ -122,7 +122,12 @@ export interface Info extends WithJson {
 export interface RawResult { rc: number; json: string; data: Uint8Array; handle: number }
 
 export declare class FhCore {
-  static load(source: WebAssembly.Module | Bytes): Promise<FhCore>;
+  /**
+   * Instantiate from a module or its bytes; with no argument, the `fhcore.wasm` beside
+   * `index.js` (read from disk under Node, fetched in a browser). A module that cannot be read
+   * is `FhError` 6 (`io`).
+   */
+  static load(source?: WebAssembly.Module | Bytes): Promise<FhCore>;
   static fromModule(module: WebAssembly.Module): FhCore;
   readonly poisoned: boolean;
   /** The module's linear memory in bytes (it grows, and never shrinks). */
