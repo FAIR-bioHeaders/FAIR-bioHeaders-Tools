@@ -145,6 +145,14 @@ jobs:
         run: |
           cargo install cargo-deny --locked
           cargo deny --all-features check
+      - name: serde_json raw_value stays disabled (deny.toml RUSTSEC-2026-0649/0650 exceptions)
+        working-directory: ${{ env.CRATE }}
+        run: |
+          features=$(cargo tree --locked --all-features -e features -i serde_json)
+          if grep -q 'serde_json feature "raw_value"' <<<"$features"; then
+            echo "serde_json's raw_value feature is enabled; the deny.toml exceptions for RUSTSEC-2026-0649/0650 no longer hold" >&2
+            exit 1
+          fi
 
   node:
     name: node ${{ matrix.node }}

@@ -7,6 +7,20 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# Each exception says why the advisory cannot reach this build and when it goes.
+ignore = [
+    # Two serde_json advisories, both about `serde_json::value::RawValue`:
+    # 0650 (stack overflow via "$serde_json::private::RawValue") and 0649
+    # (RawValue from a Map skips validation). RawValue and its code paths exist
+    # only with serde_json's `raw_value` feature, which no crate in either
+    # workspace enables (`cargo tree -e features -i serde_json`). The patched
+    # 1.0.157 made `Number::from_string_unchecked` private; jsonschema 0.63.2 and
+    # the latest 0.64.1 still call it under `arbitrary-precision`, so 1.0.157 does
+    # not build here. Remove both entries and update serde_json once jsonschema
+    # builds with >= 1.0.157.
+    { id = "RUSTSEC-2026-0650", reason = "needs serde_json raw_value, not enabled; 1.0.157 breaks jsonschema arbitrary-precision; remove when jsonschema is compatible" },
+    { id = "RUSTSEC-2026-0649", reason = "needs serde_json raw_value, not enabled; 1.0.157 breaks jsonschema arbitrary-precision; remove when jsonschema is compatible" },
+]
 
 [licenses]
 version = 2
