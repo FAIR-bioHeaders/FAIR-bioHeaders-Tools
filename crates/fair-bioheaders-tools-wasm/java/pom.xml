@@ -109,7 +109,17 @@
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-clean-plugin</artifactId><version>3.5.0</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.4.2</version>
+          <configuration>
+            <archive>
+              <!-- A stable JPMS name for module-path users (the jar has no module-info). -->
+              <manifestEntries><Automatic-Module-Name>io.github.fairbioheaders.core</Automatic-Module-Name></manifestEntries>
+            </archive>
+          </configuration>
+        </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-install-plugin</artifactId><version>3.1.4</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-deploy-plugin</artifactId><version>3.1.4</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-site-plugin</artifactId><version>3.21.0</version></plugin>
@@ -150,8 +160,15 @@
             <goals><goal>run</goal></goals>
             <configuration>
               <target>
-                <copy file="${fhcore.wasm}" tofile="${project.build.directory}/wasm/io/github/fairbioheaders/core/fhcore.wasm" failonerror="true"/>
-                <copy todir="${project.build.directory}/licenses" failonerror="true">
+                <!-- overwrite: Ant skips a destination newer than its source, which would pair a
+                     stale module with a fresh translation when -Dfhcore.wasm changes. -->
+                <copy file="${fhcore.wasm}" tofile="${project.build.directory}/wasm/io/github/fairbioheaders/core/fhcore.wasm" failonerror="true" overwrite="true"/>
+                <!-- The SHA-256 of the module the Chicory plugin translates (the same file), so
+                     the jar's translation can be checked against its fhcore.wasm
+                     (FhCoreTest, release/engine_release.py check-wasm). -->
+                <checksum file="${fhcore.wasm}" algorithm="SHA-256" property="fhcore.wasm.sha256"/>
+                <echo file="${project.build.directory}/wasm/io/github/fairbioheaders/core/FhcoreModule.wasm.sha256" message="${fhcore.wasm.sha256}&#10;"/>
+                <copy todir="${project.build.directory}/licenses" failonerror="true" overwrite="true">
                   <fileset file="${fhcore.repo}/LICENSE"/>
                   <fileset file="${fhcore.repo}/crates/fair-bioheaders-tools-wasm/THIRD-PARTY-LICENSES.yaml"/>
                   <fileset file="${fhcore.repo}/crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json"/>
@@ -190,6 +207,27 @@
               <!-- A function too large for the compiler is interpreted; say which. -->
               <interpreterFallback>WARN</interpreterFallback>
             </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- The published pom (target/.flattened-pom.xml, which build.sh ships): the coordinates,
+             the metadata Maven Central requires and the runtime dependencies with their versions
+             resolved; no build section, properties or test dependencies, which consumers do not
+             need. The checkout's pom.xml stays the build file. -->
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>flatten-maven-plugin</artifactId>
+        <version>1.10.1</version>
+        <configuration>
+          <flattenMode>ossrh</flattenMode>
+          <outputDirectory>${project.build.directory}</outputDirectory>
+          <updatePomFile>true</updatePomFile>
+        </configuration>
+        <executions>
+          <execution>
+            <id>flatten</id>
+            <phase>process-resources</phase>
+            <goals><goal>flatten</goal></goals>
           </execution>
         </executions>
       </plugin>

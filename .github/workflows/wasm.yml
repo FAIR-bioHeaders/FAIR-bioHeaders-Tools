@@ -218,7 +218,9 @@ jobs:
           java-version: |
             21
             17
-          cache: maven
+          # No dependency cache when release.yml calls this: a release build resolves
+          # everything afresh rather than restoring what an earlier run saved.
+          cache: ${{ inputs.release-version == '' && 'maven' || '' }}
           cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
       - name: Build the artifacts
         id: build
@@ -323,7 +325,9 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
-          cache: maven
+          # No dependency cache when release.yml calls this: a release build resolves
+          # everything afresh rather than restoring what an earlier run saved.
+          cache: ${{ inputs.release-version == '' && 'maven' || '' }}
           cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
       - name: Parity and API tests (Chicory compiler)
         working-directory: ${{ env.CRATE }}/java

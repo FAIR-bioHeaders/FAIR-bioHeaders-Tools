@@ -17,7 +17,7 @@
 #   fair-bioheaders-core-wasm-V.jar           the Maven artifact
 #   fair-bioheaders-core-wasm-V-sources.jar   io.github.fair-bioheaders:fair-bioheaders-core-wasm
 #   fair-bioheaders-core-wasm-V-javadoc.jar
-#   fair-bioheaders-core-wasm-V.pom
+#   fair-bioheaders-core-wasm-V.pom           its consumer pom (flattened)
 #
 # V is java/pom.xml's version (X.Y.Z-SNAPSHOT between releases); --release
 # builds V = X.Y.Z (release.yml). Both packages carry the module, LICENSE, the
@@ -104,5 +104,6 @@ jv=$(sed -n 's/^version=//p' "$java_stage/target/maven-archiver/pom.properties")
 for suffix in "" -sources -javadoc; do
   cp "$java_stage/target/fair-bioheaders-core-wasm-$jv$suffix.jar" "$out/"
 done
-cp "$java_stage/pom.xml" "$out/fair-bioheaders-core-wasm-$jv.pom"
+# The consumer pom (flatten-maven-plugin): no build section, no test dependencies.
+cp "$java_stage/target/.flattened-pom.xml" "$out/fair-bioheaders-core-wasm-$jv.pom"
 ls -l "$out"

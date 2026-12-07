@@ -201,14 +201,21 @@ Nothing in CI publishes them. The names are decided (Tools#249,
 the attested files of the GitHub Release, never a local rebuild:
 
 ```bash
-gh release download core-vX.Y.Z -R FAIR-bioHeaders/FAIR-bioHeaders-Tools -D /tmp/fh-wasm \
-  -p SHA256SUMS -p 'fhcore-*' -p 'fair-bioheaders-core-*'
-(cd /tmp/fh-wasm && sha256sum --ignore-missing -c SHA256SUMS)
-gh attestation verify /tmp/fh-wasm/fair-bioheaders-core-X.Y.Z.tgz -R FAIR-bioHeaders/FAIR-bioHeaders-Tools
-python3 release/engine_release.py check-wasm <a directory with only the six Wasm artifacts> --version X.Y.Z
+d=$(mktemp -d)   # SHA256SUMS in $d, the six Wasm artifacts (and nothing else) in $d/wasm
+gh release download core-vX.Y.Z -R FAIR-bioHeaders/FAIR-bioHeaders-Tools -D "$d" -p SHA256SUMS
+gh release download core-vX.Y.Z -R FAIR-bioHeaders/FAIR-bioHeaders-Tools -D "$d/wasm" \
+  -p 'fhcore-*.wasm' -p 'fair-bioheaders-core-*'
+(cd "$d/wasm" && sha256sum --ignore-missing -c ../SHA256SUMS)
+for f in "$d"/wasm/*; do gh attestation verify "$f" -R FAIR-bioHeaders/FAIR-bioHeaders-Tools; done
+python3 release/engine_release.py check-wasm "$d/wasm" --version X.Y.Z
 ```
 
-- **npm**: `npm publish /tmp/fh-wasm/fair-bioheaders-core-X.Y.Z.tgz` from an
+The patterns leave out the Wasm SBOM (`fhcore-X.Y.Z.cdx.json`), which
+`check-wasm` would refuse as an unexpected file; `check-wasm` also checks that
+the jar's Chicory classes were translated from the module it carries, and that
+the pom is the consumer pom (no build section or test dependencies).
+
+- **npm**: `npm publish "$d/wasm/fair-bioheaders-core-X.Y.Z.tgz"` from an
   account in the `fair-bioheaders` npm organisation (the package declares
   public access). `wasm.yml` runs `npm publish --dry-run` on every build.
 - **Maven Central**: the `io.github.fair-bioheaders` namespace must be
@@ -216,7 +223,8 @@ python3 release/engine_release.py check-wasm <a directory with only the six Wasm
   jar, sources jar, javadoc jar and pom with the release key (`gpg -ab`), add
   their `.md5`/`.sha1` files, and upload them under
   `io/github/fair-bioheaders/fair-bioheaders-core-wasm/X.Y.Z/` as one Central
-  Portal bundle.
+  Portal bundle. The pom is the flattened consumer pom that `build.sh` writes
+  (flatten-maven-plugin), not `java/pom.xml`.
 
 Record what was published, with the hashes, on Tools#249.
 

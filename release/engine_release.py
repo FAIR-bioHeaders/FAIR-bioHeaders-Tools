@@ -111,6 +111,13 @@ MAVEN_ARTIFACT = "fair-bioheaders-core-wasm"
 #: Where the jar keeps the module and its build-time translation.
 JAR_PACKAGE = "io/github/fairbioheaders/core/"
 WASM_MAGIC = b"\0asm\x01\0\0\0"
+#: The jar's record of the SHA-256 of the module its Chicory classes were translated from.
+JAR_MODULE_SHA = "FhcoreModule.wasm.sha256"
+#: The jar's JPMS name (Automatic-Module-Name).
+JAR_MODULE_NAME = "io.github.fairbioheaders.core"
+#: Elements Maven Central requires in a published pom.
+POM_REQUIRED = ("name", "description", "url", "licenses", "developers", "scm")
+WASM_CRATE = Path("crates") / "fair-bioheaders-tools-wasm"
 #: cargo-bundle-licenses 5.0.0 writes this when a crate ships no licence text.
 NOT_FOUND = "NOT FOUND"
 #: A licence text whose scalar value is NOT FOUND: plain or quoted, on the
@@ -222,7 +229,36 @@ def preflight(tag, root=ROOT):
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
     toolkit_transition(root)
+    for where, found in wasm_versions(root).items():
+        if found != version:
+            raise CheckError(
+                f"{where} version {found!r} does not match workspace version {version}"
+            )
     return version, changelog_entry(version, root)
+
+
+def wasm_versions(root=ROOT):
+    """The engine version each Wasm package is built at: the Wasm crate, the
+    npm package and the Maven artifact (without -SNAPSHOT, which build.sh
+    --release drops). preflight requires them all to be the tagged version,
+    so a mismatch stops a release before the wheels are built."""
+    crate = root / WASM_CRATE
+    found = {}
+    cargo = re.search(
+        r'(?ms)^\[package\]$.*?^version = "([^"]+)"',
+        (crate / "Cargo.toml").read_text(encoding="utf-8"),
+    )
+    found[f"{WASM_CRATE.as_posix()}/Cargo.toml"] = cargo.group(1) if cargo else None
+    package = json.loads((crate / "js" / "package.json").read_text(encoding="utf-8"))
+    found[f"{WASM_CRATE.as_posix()}/js/package.json"] = package.get("version")
+    pom = re.search(
+        rf"<artifactId>{re.escape(MAVEN_ARTIFACT)}</artifactId>\s*<version>([^<]+)</version>",
+        (crate / "java" / "pom.xml").read_text(encoding="utf-8"),
+    )
+    found[f"{WASM_CRATE.as_posix()}/java/pom.xml"] = (
+        re.sub(r"-SNAPSHOT$", "", pom.group(1)) if pom else None
+    )
+    return found
 
 
 def expected_files(version):
@@ -315,6 +351,9 @@ def check_wasm(directory, version, maven_version=None, exact=True):
             problems.append(
                 f"{tgz}: package.json licence is {manifest.get('license')!r}"
             )
+        exports = manifest.get("exports")
+        if not isinstance(exports, dict) or "./fhcore.wasm" not in exports:
+            problems.append(f"{tgz}: package.json does not export ./fhcore.wasm")
         wasm = read("fhcore.wasm")
         if wasm is None or hashlib.sha256(wasm).hexdigest() != module_sha:
             problems.append(f"{tgz}: fhcore.wasm is not fhcore-{version}.wasm")
@@ -342,6 +381,26 @@ def check_wasm(directory, version, maven_version=None, exact=True):
                 != module_sha
             ):
                 problems.append(f"{jar}: fhcore.wasm is not fhcore-{version}.wasm")
+        # The translated classes are from the module whose SHA-256 the build recorded.
+        if JAR_PACKAGE + JAR_MODULE_SHA not in names:
+            problems.append(f"{jar}: no {JAR_PACKAGE}{JAR_MODULE_SHA}")
+        else:
+            recorded = archive.read(JAR_PACKAGE + JAR_MODULE_SHA).decode().strip()
+            if recorded != module_sha:
+                problems.append(
+                    f"{jar}: the Chicory classes were translated from another module "
+                    f"({JAR_MODULE_SHA} {recorded[:12]}..., fhcore-{version}.wasm {module_sha[:12]}...)"
+                )
+        manifest_entries = {}
+        if "META-INF/MANIFEST.MF" in names:
+            for line in archive.read("META-INF/MANIFEST.MF").decode().splitlines():
+                key, _, value = line.partition(":")
+                manifest_entries[key.strip()] = value.strip()
+        if manifest_entries.get("Automatic-Module-Name") != JAR_MODULE_NAME:
+            problems.append(
+                f"{jar}: Automatic-Module-Name is "
+                f"{manifest_entries.get('Automatic-Module-Name')!r}, not {JAR_MODULE_NAME!r}"
+            )
         if f"META-INF/{NOTICES}" in names:
             problems.extend(
                 notices_problems(
@@ -373,6 +432,17 @@ def check_wasm(directory, version, maven_version=None, exact=True):
     )
     if not coordinates or coordinates.group(1) != mv:
         problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom does not declare version {mv}")
+    # The consumer pom: what Central requires, nothing only the build needs.
+    for element in POM_REQUIRED:
+        if not re.search(rf"<{element}>", pom):
+            problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom has no <{element}>")
+    for pattern, what in (
+        (r"<build>", "a <build> section"),
+        (r"\$\{", "unresolved ${...} properties"),
+        (r"<scope>test</scope>", "test dependencies"),
+    ):
+        if re.search(pattern, pom):
+            problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom has {what}")
     if problems:
         raise CheckError("; ".join(problems))
     return expected

@@ -257,7 +257,7 @@ of the module:
 | --- | --- |
 | `fhcore-X.Y.Z.wasm` | the module |
 | `fair-bioheaders-core-X.Y.Z.tgz` | npm `@fair-bioheaders/core`: `index.js`, `index.d.ts`, `fhcore.wasm`, a README and the licence files |
-| `fair-bioheaders-core-wasm-V.jar`, `-sources.jar`, `-javadoc.jar`, `.pom` | Maven `io.github.fair-bioheaders:fair-bioheaders-core-wasm` |
+| `fair-bioheaders-core-wasm-V.jar`, `-sources.jar`, `-javadoc.jar`, `.pom` | Maven `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (JPMS name `io.github.fairbioheaders.core`); the `.pom` is the consumer pom from flatten-maven-plugin, without the build section or test dependencies |
 
 `V` is `X.Y.Z-SNAPSHOT` between releases and `X.Y.Z` with `--release`. Both
 packages carry the licence files: the repository's MPL-2.0 `LICENSE`, this
@@ -266,7 +266,11 @@ module; regenerated and compared by CI, see release/ENGINE-RELEASE.md), the
 licence-text supplement it was generated with and the CPython licence of the
 HTML entity table. The jar has them in `META-INF/`. `release/engine_release.py
 check-wasm` checks the set (exact files, the same module in both packages, the
-versions, the licence files, no `NOT FOUND` text).
+jar's Chicory classes translated from that module (`FhcoreModule.wasm.sha256`,
+recorded by the build), the versions, the npm exports, the jar's
+`Automatic-Module-Name`, a consumer pom, the licence files, no `NOT FOUND`
+text). `engine_release.py preflight` refuses a tag when the Wasm crate,
+`js/package.json` or `java/pom.xml` is at another version.
 
 In CI (`wasm.yml`, job `packages`) the artifacts are built and checked, the npm
 tarball is installed in an empty project and run (`packaging/smoke.mjs`) and

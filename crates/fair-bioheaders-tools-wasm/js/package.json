@@ -13,7 +13,9 @@
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
-    ".": { "types": "./index.d.ts", "default": "./index.js" }
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./fhcore.wasm": "./fhcore.wasm",
+    "./package.json": "./package.json"
   },
   "files": ["index.js", "index.d.ts"],
   "engines": { "node": ">=20" },

@@ -18,8 +18,10 @@ are released together from `core-vX.Y.Z` tags; see
   `crates/fair-bioheaders-tools-wasm/THIRD-PARTY-LICENSES.yaml`, generated
   with the existing supplement), the supplement and the CPython licence.
   `release/engine_release.py` gains `check-wasm`, `check-dist --wasm` and
-  `notices --supplement-root`; `stage-release.sh` gains `--wasm`. The wheels,
-  the sdist, their notices and the C ABI are unchanged.
+  `notices --supplement-root`; `stage-release.sh` gains `--wasm`, and
+  `preflight` requires the Wasm packages to be at the tagged version. The
+  Python SBOM attestation now covers only the wheels and the sdist. The
+  wheels, the sdist, their notices and the C ABI are unchanged.
 - **JVM host: the module translated at build time.** `FhCore.load()` runs
   the module that Chicory's Maven plugin translated to JVM bytecode when the
   jar was built, so the first instance in a JVM starts in about 1.3-1.8 s

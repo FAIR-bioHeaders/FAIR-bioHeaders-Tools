@@ -123,10 +123,14 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release-dist/SHA256SUMS
-      - name: SBOM attestation
+      # The Python SBOM describes the wheels and the sdist only (SHA256SUMS also
+      # lists the Wasm artifacts, which have their own SBOM below).
+      - name: SBOM attestation (the wheels and the sdist)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: ${{ runner.temp }}/release-dist/SHA256SUMS
+          subject-path: |
+            ${{ runner.temp }}/release-dist/fair_bioheaders_tools-*.whl
+            ${{ runner.temp }}/release-dist/fair_bioheaders_tools-*.tar.gz
           sbom-path: ${{ runner.temp }}/release-dist/fair-bioheaders-tools-${{ needs.preflight.outputs.version }}.cdx.json
       - name: SBOM attestation (the Wasm artifacts)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

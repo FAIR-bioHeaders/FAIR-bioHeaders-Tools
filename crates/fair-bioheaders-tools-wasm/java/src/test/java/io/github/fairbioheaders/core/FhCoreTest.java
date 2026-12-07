@@ -16,7 +16,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -90,6 +92,17 @@ class FhCoreTest {
             String notices = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(notices.startsWith("root_name: fair-bioheaders-tools-wasm\n"), "Wasm workspace notices");
             assertTrue(!notices.contains("NOT FOUND"), "notices with NOT FOUND licence texts");
+        }
+        // The translated classes (FhCore.load()) and fhcore.wasm (the interpreter and the
+        // run-time compiler) are of the same module: the build records the SHA-256 of the module
+        // it translated, and it is fhcore.wasm's.
+        ClassLoader loader = FhCore.class.getClassLoader();
+        try (InputStream wasm = loader.getResourceAsStream("io/github/fairbioheaders/core/fhcore.wasm");
+                InputStream recorded = loader.getResourceAsStream("io/github/fairbioheaders/core/FhcoreModule.wasm.sha256")) {
+            assertTrue(recorded != null, "FhcoreModule.wasm.sha256 is not on the class path");
+            String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wasm.readAllBytes()));
+            assertEquals(sha, new String(recorded.readAllBytes(), StandardCharsets.US_ASCII).strip(),
+                    "the Chicory classes were translated from another module than fhcore.wasm");
         }
     }
 
