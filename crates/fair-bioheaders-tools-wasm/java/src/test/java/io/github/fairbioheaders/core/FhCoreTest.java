@@ -194,6 +194,61 @@ class FhCoreTest {
     }
 
     @Test
+    void seqcolNearTheLimitWithManyLongNamesStaysWithinIt() throws Exception {
+        // A 64 MiB in_memory_decompressed_bytes; names of 2^16 and 2^16 + 1, 2^20 and 2^20 + 1
+        // bytes (a buffer that doubled as the name grew). Near the limit the collection is
+        // computed, past it rejected, and the module's memory (collection and result document)
+        // stays within the limit.
+        final long limit = 64L << 20;
+        final int recordBytes = 256;
+        for (int n : new int[] {1 << 16, (1 << 16) + 1, 1 << 20, (1 << 20) + 1}) {
+            long fits = limit / (recordBytes + 2L * n);
+            byte[] record = new byte[1 + n + 6];
+            java.util.Arrays.fill(record, (byte) 'a');
+            record[0] = '>';
+            System.arraycopy("\nACGT\n".getBytes(StandardCharsets.UTF_8), 0, record, 1 + n, 6);
+            byte[] member = gzip(record, 9);
+            for (long[] c : new long[][] {{fits * 9 / 10, 1}, {fits + (fits + 9) / 10, 0}}) {
+                int count = (int) c[0];
+                java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
+                for (int i = 0; i < count; i++) {
+                    input.write(member);
+                }
+                FhCore core = FhCore.load();
+                try (FhEngine engine = core.engine("{\"limits\":{\"in_memory_decompressed_bytes\":" + limit + "}}")) {
+                    long base = core.memoryBytes();
+                    JsonNode r = JSON.readTree(engine.seqcol(input.toByteArray()));
+                    if (c[1] == 1) {
+                        assertEquals("computed", r.get("status").asText(), n + " x " + count);
+                        assertEquals(count, r.get("names").size());
+                    } else {
+                        assertEquals("rejected", r.get("status").asText(), n + " x " + count);
+                        assertTrue(r.get("diagnostic").get("message").asText()
+                                .contains("raise the in_memory_decompressed_bytes limit"));
+                    }
+                    long grew = core.memoryBytes() - base;
+                    assertTrue(grew <= limit, n + " x " + count + ": linear memory grew " + grew + " > " + limit);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aResultDocumentOverTheHostsBoundIsARangeErrorAndDoesNotPoison() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            byte[] file = ">a\nACGT\n>b\nACGT\n".getBytes(StandardCharsets.UTF_8);
+            String whole = engine.seqcol(file);
+            core.maxResultJsonBytes = whole.length() - 1;
+            FhException e = assertThrows(FhException.class, () -> engine.seqcol(file));
+            assertEquals(4, e.code());
+            assertTrue(!core.poisoned());
+            core.maxResultJsonBytes = FhCore.MAX_RESULT_JSON_BYTES;
+            assertEquals(whole, engine.seqcol(file));
+        }
+    }
+
+    @Test
     void callFailuresCarryTheCAbiCodes() {
         FhCore core = FhCore.load();
         assertEquals(8, assertThrows(FhException.class, () -> core.engine("{\"profile\":\"nope\"}")).code());

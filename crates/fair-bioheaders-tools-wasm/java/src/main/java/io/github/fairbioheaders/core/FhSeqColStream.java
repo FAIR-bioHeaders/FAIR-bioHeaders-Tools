@@ -8,7 +8,8 @@ package io.github.fairbioheaders.core;
  * A chunked SeqCol: each {@link #feed} consumes its whole chunk, synchronously (a highly
  * compressed chunk can take a while: feed modest chunks, 64 KiB to a few MiB); {@link #finish}
  * returns the SeqCol document, as {@link FhEngine#seqcol(byte[])} gives for the concatenated
- * chunks.
+ * chunks. A feed reports only a framing rejection; a collection over the in-memory limit keeps
+ * answering need-more and is rejected by {@link #finish}, so that a later framing error wins.
  */
 public final class FhSeqColStream implements AutoCloseable {
     private final FhCore core;

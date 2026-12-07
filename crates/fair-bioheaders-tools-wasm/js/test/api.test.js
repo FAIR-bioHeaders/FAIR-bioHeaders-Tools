@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { FhCore, FhError, FhStripRejected, CONTAINER, MAX_INPUT_BYTES, WASM_INTERFACE } from "../index.js";
+import { FhCore, FhError, FhStripRejected, CONTAINER, MAX_INPUT_BYTES, MAX_RESULT_JSON_BYTES, WASM_INTERFACE } from "../index.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -160,6 +160,45 @@ test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", {
   assert.ok(core.memoryBytes - before <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - before} bytes`);
   // The instance is still usable.
   assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
+});
+
+test("SeqCol near the in-memory limit: many long names, measured", { skip }, async () => {
+  // A 64 MiB in_memory_decompressed_bytes; names of 2^16 and 2^16 + 1, 2^20
+  // and 2^20 + 1 bytes (a buffer that doubled as the name grew). Near the
+  // limit the collection is computed, past it rejected, and the module's
+  // memory (collection and result document) stays within the limit.
+  const LIMIT = 64 * 2 ** 20;
+  const RECORD_BYTES = 256;
+  const bytes = readFileSync(MODULE);
+  for (const n of [2 ** 16, 2 ** 16 + 1, 2 ** 20, 2 ** 20 + 1]) {
+    const fits = Math.floor(LIMIT / (RECORD_BYTES + 2 * n));
+    const record = Buffer.alloc(1 + n + 6, 0x61);
+    record[0] = 0x3e;
+    record.write("\nACGT\n", 1 + n);
+    const member = gzipSync(record, { level: 9 });
+    for (const [count, status] of [[Math.floor(fits * 0.9), "computed"], [fits + Math.ceil(fits / 10), "rejected"]]) {
+      const core = await FhCore.load(bytes);
+      const engine = core.engine({ limits: { in_memory_decompressed_bytes: LIMIT } });
+      const base = core.memoryBytes;
+      const r = engine.seqcol(Buffer.concat(Array(count).fill(member)));
+      assert.equal(r.status, status, `${n} x ${count}`);
+      if (status === "computed") assert.equal(r.names.length, count);
+      else assert.match(r.diagnostic.message, /raise the in_memory_decompressed_bytes limit/);
+      assert.ok(core.memoryBytes - base <= LIMIT, `${n} x ${count}: linear memory grew ${core.memoryBytes - base} > ${LIMIT}`);
+    }
+  }
+});
+
+test("a result document over the host's bound is FH_E_RANGE and does not poison", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = new TextEncoder().encode(">a\nACGT\n>b\nACGT\n");
+  const whole = engine.seqcol(file);
+  core.maxResultJsonBytes = whole.json.length - 1;
+  assert.throws(() => engine.seqcol(file), (e) => e instanceof FhError && e.code === 4 && /over the/.test(e.message));
+  assert.equal(core.poisoned, false);
+  core.maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
+  assert.equal(engine.seqcol(file).json, whole.json);
 });
 
 test("SeqCol (whole and chunked) and vitalStats", { skip }, async () => {

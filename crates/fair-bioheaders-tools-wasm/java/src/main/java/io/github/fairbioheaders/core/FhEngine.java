@@ -138,7 +138,10 @@ public final class FhEngine implements AutoCloseable {
      * The GA4GH sequence collection of a FASTA held whole (its FHR header skipped, gzip/BGZF
      * decoded), as JSON: {@code status} ({@code computed}, {@code rejected} with the framing
      * {@code diagnostic} or, when the collection would hold more than the engine's {@code
-     * in_memory_decompressed_bytes}, a {@code LIMIT.in-memory-decompressed-bytes} one, or {@code
+     * in_memory_decompressed_bytes} (256 bytes per record plus twice its name; default 1 GiB, about
+     * 4.1 million short-named records; raise it with the engine option {@code raise_limits}, below
+     * the module's 2 GiB memory), a {@code LIMIT.in-memory-decompressed-bytes} one, reported once
+     * the whole input was read so that a later framing error wins, or {@code
      * not-utf8} with the reference's {@code message}), {@code
      * digest}, {@code level1}, {@code names}, {@code lengths}, {@code sequences} and {@code
      * warnings}.
@@ -154,7 +157,8 @@ public final class FhEngine implements AutoCloseable {
 
     /**
      * The SeqCol of {@code in}, read in chunks of {@code chunkSize} bytes: {@link #seqcol(byte[])}
-     * of the whole input, in memory bounded by the chunk size and the collection's arrays. Each
+     * of the whole input, in memory proportional to the chunk size and the collection's records and
+     * names. Each
      * chunk is digested synchronously, which for a highly compressed chunk can take a while: use
      * modest chunks (64 KiB to a few MiB).
      *

@@ -32,9 +32,14 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   each feed consumes its whole chunk synchronously, handing the digester
   less than 2.1 MiB of payload at a time, so feed modest chunks). The
   collection (names, identifiers, lengths) and the result document are
-  bounded by `in_memory_decompressed_bytes` (default 1 GiB; 128 bytes per
-  record plus its name): over it, the result is `rejected` with
-  `LIMIT.in-memory-decompressed-bytes`, not a trap. JS
+  bounded by `in_memory_decompressed_bytes` (default 1 GiB, about 4.1
+  million records with 1-character names; 256 bytes per record plus twice
+  its name): over it, the result is `rejected` with
+  `LIMIT.in-memory-decompressed-bytes`, not a trap, reported by the
+  finishing call once the whole input was read (feeds answer `need-more`
+  until then). Raise it with `{"raise_limits":
+  {"in_memory_decompressed_bytes": n}}`, up to what the host's memory
+  holds (under 2 GiB on Chicory). JS
   `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
   `FhEngine.seqcol(InputStream, chunkSize)`.
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS

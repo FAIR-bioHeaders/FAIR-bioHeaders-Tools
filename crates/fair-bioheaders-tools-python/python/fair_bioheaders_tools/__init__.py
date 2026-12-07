@@ -1568,8 +1568,10 @@ class Engine:
         GIL) or a readable binary file
         object (streamed, holding the GIL). Memory grows with the number of
         records and the length of their names, never with the sequence, and
-        is bounded by the ``in_memory_decompressed_bytes`` limit (128 bytes
-        per record plus its name; over it the result is ``"rejected"``). A
+        is proportional to the ``in_memory_decompressed_bytes`` limit (each
+        record counts 256 bytes plus twice its name; over it the result is
+        ``"rejected"``, after the whole input was read; raise it with
+        ``Engine(raise_limits={"in_memory_decompressed_bytes": n})``). A
         path that cannot be opened or read raises the ``OSError`` subclass
         ``open()``/``read()`` would (``IsADirectoryError`` for a directory),
         with ``errno`` and ``filename``."""

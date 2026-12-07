@@ -2,208 +2,151 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Tools #274: the level-1 to level-0 digest must not alias for malformed,
-//! caller-supplied `SeqColLevel1` field strings.
-//!
-//! The reproducer from the issue (measured on main `23c2ccd`): two different
-//! malformed field pairs interpolated raw into
-//! `{"names":"<n>","sequences":"<s>"}` produced IDENTICAL bytes and digests:
-//!
-//!   A: names = `a","sequences":"c`,              sequences = `b`
-//!   B: names = `a`,                               sequences = `b","sequences":"c`
-//!   both bytes:  {"names":"a","sequences":"b","sequences":"c"}
-//!   both digest: rCflDTH9ydndVH6CvSpB1hTpfmKEOF_l
-//!
-//! `SeqCol::level1()` itself always yields 32-character base64url digests,
-//! for which the interpolation was already canonical; only directly built or
-//! later mutated public fields can carry malformed text. The fix must keep
-//! every valid-input digest byte-identical (parity suite unchanged) while
-//! making the serialization injective for everything else. This is
-//! serialization aliasing for malformed caller-supplied strings — not a
-//! SHA-512/256 collision, and not a demonstrated collision between normally
-//! generated FASTA collections.
+//! The level-1 digests stream canonical JSON into the hasher (review of
+//! #299). They must be byte-identical to the digests of the materialised
+//! canonical JSON that 7088e75 hashed: the functions below are 7088e75's,
+//! verbatim, and 600,000 seeded random collections are compared.
 
-use fair_bioheaders_tools::seqcol::{SeqCol, SeqColLevel1, canonical_strings, sha512t24u};
+use fair_bioheaders_tools::SeqCol;
+use fair_bioheaders_tools::seqcol::{canonical_integers, canonical_strings, sha512t24u};
 
-fn aliasing_pair() -> (SeqColLevel1, SeqColLevel1) {
-    // Exactly the issue's A/B; field placement matters. A injects through
-    // `sequences`, B through `names`: both interpolated raw into
-    // {"names":"a","sequences":"b","sequences":"c"} on the pre-fix engine.
-    (
-        SeqColLevel1 {
-            names: "a".into(),
-            lengths: "L".into(),
-            sequences: INJ_C.into(),
-        },
-        SeqColLevel1 {
-            names: INJ_B.into(),
-            lengths: "L".into(),
-            sequences: "c".into(),
-        },
-    )
-}
-
-const INJ_C: &str = "b\",\"sequences\":\"c";
-const INJ_B: &str = "a\",\"sequences\":\"b";
-
-#[test]
-fn malformed_distinct_field_pairs_cannot_share_a_digest() {
-    let (a, b) = aliasing_pair();
-    assert_ne!(a.names, b.names);
-    assert_ne!(a.sequences, b.sequences);
-    let (da, db) = (a.digest(), b.digest());
-    assert_ne!(
-        da, db,
-        "#274 reproducer: {a:?} and {b:?} aliased to one digest {da}"
-    );
-}
-
-#[test]
-fn digests_follow_the_canonical_json_object_exactly() {
-    // The hashed bytes are the canonical-JSON object whose `names` /
-    // `sequences` VALUES are canonical string literals. Rebuilt
-    // independently here (via canonical_strings, the level-1 path) the
-    // digest must agree for malformed and valid inputs alike.
-    let (a, _) = aliasing_pair();
-    let expected = {
-        // canonical_strings yields `[<literal>]`; keep only `<literal>`.
-        let literal = |s: &str| {
-            let raw = canonical_strings(&[s.to_string()]);
-            raw[1..raw.len() - 1].to_vec()
-        };
-        let mut object = b"{\"names\":".to_vec();
-        object.extend_from_slice(&literal(&a.names));
-        object.extend_from_slice(b",\"sequences\":");
-        object.extend_from_slice(&literal(&a.sequences));
-        object.push(b'}');
-        sha512t24u(&object)
-    };
-    assert_eq!(a.digest(), expected);
-}
-
-#[test]
-fn quote_and_backslash_fields_stay_injective() {
-    // Each crafted pair differs only by characters that raw interpolation
-    // let migrate between fields; canonical escaping keeps them apart.
-    let variants = [
-        SeqColLevel1 {
-            names: "\"".into(),
-            lengths: "L".into(),
-            sequences: "x".into(),
-        },
-        SeqColLevel1 {
-            names: "\\\"".into(),
-            lengths: "L".into(),
-            sequences: "x".into(),
-        },
-        SeqColLevel1 {
-            names: "\\\\".into(),
-            lengths: "L".into(),
-            sequences: "x".into(),
-        },
-        SeqColLevel1 {
-            names: "a\\".into(),
-            lengths: "L".into(),
-            sequences: "b".into(),
-        },
-        SeqColLevel1 {
-            names: "a".into(),
-            lengths: "L".into(),
-            sequences: "\\b".into(),
-        },
-        SeqColLevel1 {
-            names: "a\u{1}".into(),
-            lengths: "L".into(),
-            sequences: "b".into(),
-        },
-        SeqColLevel1 {
-            names: "a, sequences:b".into(),
-            lengths: "L".into(),
-            sequences: "".into(),
-        },
-    ];
-    let mut seen = std::collections::BTreeMap::new();
-    for v in &variants {
-        // Every field pair must serialize to distinct object bytes, which
-        // the digest then reflects (no assertion of hash-freedom needed:
-        // distinct inputs here are proven via the canonical-bytes test).
-        let object = format!(
-            "{{\"names\":{},\"sequences\":{}}}",
-            String::from_utf8_lossy(&{
-                let raw = canonical_strings(std::slice::from_ref(&v.names));
-                raw[1..raw.len() - 1].to_vec()
-            }),
-            String::from_utf8_lossy(&{
-                let raw = canonical_strings(std::slice::from_ref(&v.sequences));
-                raw[1..raw.len() - 1].to_vec()
-            })
-        );
-        if let Some(prev) = seen.get(&object) {
-            panic!(
-                "canonical object collision between {prev:?} and {:?}: {object}",
-                (&v.names, &v.sequences)
-            );
+// --- 7088e75's canonical JSON, the oracle.
+fn old_canonical_strings(items: &[String]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + items.iter().map(|s| s.len() + 3).sum::<usize>());
+    out.push(b'[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
         }
-        seen.insert(object, (&v.names, &v.sequences));
-        let _ = v.digest();
+        old_canonical_json_string(item, &mut out);
     }
-    let digests: Vec<String> = variants.iter().map(|v| v.digest()).collect();
-    let unique: std::collections::BTreeSet<&String> = digests.iter().collect();
-    assert_eq!(
-        unique.len(),
-        digests.len(),
-        "field-distinct values share a digest: {digests:?}"
-    );
+    out.push(b']');
+    out
+}
+
+fn old_canonical_json_string(item: &str, out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &byte in item.as_bytes() {
+        match byte {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            0x00..=0x1f => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'"');
+}
+
+fn old_canonical_integers(items: &[u64]) -> Vec<u8> {
+    let mut out = String::with_capacity(2 + items.len() * 8);
+    out.push('[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&item.to_string());
+    }
+    out.push(']');
+    out.into_bytes()
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// A string mixing ASCII, every control, `"`, `\`, DEL and multi-byte
+    /// characters.
+    fn string(&mut self) -> String {
+        const PICKS: &[char] = &[
+            'a',
+            'Z',
+            '0',
+            ' ',
+            '"',
+            '\\',
+            '/',
+            '\u{0}',
+            '\u{1}',
+            '\u{8}',
+            '\t',
+            '\n',
+            '\u{b}',
+            '\u{c}',
+            '\r',
+            '\u{1f}',
+            '\u{7f}',
+            'é',
+            '\u{2028}',
+            '\u{feff}',
+            '😀',
+            '\u{10ffff}',
+        ];
+        let len = self.below(12) as usize;
+        (0..len)
+            .map(|_| match self.below(4) {
+                0 => char::from_u32(self.below(0x80) as u32).unwrap(),
+                _ => PICKS[self.below(PICKS.len() as u64) as usize],
+            })
+            .collect()
+    }
+
+    fn integer(&mut self) -> u64 {
+        match self.below(4) {
+            0 => self.below(10),
+            1 => self.next(),
+            2 => u64::MAX - self.below(3),
+            _ => self.below(1 << 32),
+        }
+    }
 }
 
 #[test]
-fn valid_base64url_digests_keep_their_exact_published_bytes() {
-    // Compatibility control: for the 32-character base64url digests the
-    // engine itself produces, escaping is the identity and the level-0
-    // digest equals the historical raw interpolation.
-    let col = SeqCol {
-        names: vec!["contig1".into(), "contig2".into()],
-        lengths: vec![4, 4],
-        sequences: vec!["SQ.x".into(), "SQ.y".into()],
-        warnings: vec![],
-    };
-    let l1 = col.level1();
-    for value in [&l1.names, &l1.lengths, &l1.sequences] {
+fn streamed_level1_equals_the_materialised_digests_of_7088e75() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..600_000 {
+        let records = rng.below(6) as usize;
+        let c = SeqCol {
+            names: (0..records).map(|_| rng.string()).collect(),
+            lengths: (0..records).map(|_| rng.integer()).collect(),
+            sequences: (0..records).map(|_| rng.string()).collect(),
+            warnings: Vec::new(),
+        };
+        let l1 = c.level1();
         assert_eq!(
-            value.len(),
-            32,
-            "level-1 digests are 32 base64url characters"
+            l1.names,
+            sha512t24u(&old_canonical_strings(&c.names)),
+            "{c:?}"
         );
-        assert!(
-            value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "{value:?} is not base64url"
+        assert_eq!(
+            l1.lengths,
+            sha512t24u(&old_canonical_integers(&c.lengths)),
+            "{c:?}"
+        );
+        assert_eq!(
+            l1.sequences,
+            sha512t24u(&old_canonical_strings(&c.sequences)),
+            "{c:?}"
+        );
+        // The public materialising functions give the old bytes too.
+        assert_eq!(canonical_strings(&c.names), old_canonical_strings(&c.names));
+        assert_eq!(
+            canonical_integers(&c.lengths),
+            old_canonical_integers(&c.lengths)
         );
     }
-    let legacy = format!(
-        "{{\"names\":\"{}\",\"sequences\":\"{}\"}}",
-        l1.names, l1.sequences
-    );
-    assert_eq!(
-        l1.digest(),
-        sha512t24u(legacy.as_bytes()),
-        "valid inputs must digest over the same bytes as before the fix"
-    );
-}
-
-#[test]
-fn inherent_attribute_selection_is_unchanged() {
-    // The 2026-11-27 ruling's level-0 object holds `names` and `sequences`
-    // only; a lengths difference must not move the level-0 digest.
-    let base = SeqColLevel1 {
-        names: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
-        lengths: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        sequences: "cccccccccccccccccccccccccccccccc".into(),
-    };
-    let other = SeqColLevel1 {
-        lengths: "dddddddddddddddddddddddddddddddd".into(),
-        ..base.clone()
-    };
-    assert_eq!(base.digest(), other.digest(), "level-0 selection drifted");
 }

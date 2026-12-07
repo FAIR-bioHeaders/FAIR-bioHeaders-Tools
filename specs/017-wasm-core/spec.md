@@ -118,10 +118,16 @@ Claim: Tools#214 comment 7432243768.
   (T013b-d), each with its own parity corpus.
 - Q: (Review of #299) What bounds the chunked SeqCol's memory? → A: The
   engine's `in_memory_decompressed_bytes`, in every binding: the digester
-  hashes whitespace runs as it reads them and counts each record (128
-  bytes plus its name as JSON, and a growing name's buffers); over the
-  limit the result is `rejected` with `LIMIT.in-memory-decompressed-bytes`,
-  never a trap. This is the one engine change of the slice.
+  hashes whitespace runs as it reads them and counts each record (256
+  bytes plus twice its name as JSON, and a growing name's buffers); names
+  keep no spare capacity, the level-1 digests are streamed into the hasher
+  and the Wasm document is written at its exact size, so the measured peak
+  stays below the limit. Over the limit the result is `rejected` with
+  `LIMIT.in-memory-decompressed-bytes`, never a trap, reported once the
+  whole input was read (a later framing error wins; feeds answer
+  need-more until then). The default holds about 4.1 million short-named
+  records; `raise_limits` raises it, in a Wasm host only as far as its
+  memory goes. This is the one engine change of the slice.
 
 ## User Scenarios & Testing
 

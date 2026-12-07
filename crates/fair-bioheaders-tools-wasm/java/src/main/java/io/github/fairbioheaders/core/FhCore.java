@@ -85,6 +85,15 @@ public final class FhCore {
     /** {@code fh_container_for_name}'s result for a name that is not UTF-8. */
     public static final int C_INVALID_NAME = -3;
     /**
+     * The largest result document this host decodes into a {@code String} (as the JS host:
+     * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
+     * module, and the instance stays usable. Only a SeqCol of millions of records comes near it.
+     */
+    public static final int MAX_RESULT_JSON_BYTES = 536_870_888;
+
+    /** {@link #MAX_RESULT_JSON_BYTES}, lowered by tests to exercise the refusal. */
+    int maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
+    /**
      * The stack of the thread module calls run on: enough for every input under the default
      * limits, with a wide margin (see the crate README). Raising depth limits may need more.
      */
@@ -438,8 +447,12 @@ public final class FhCore {
         try {
             int rc = (int) call(resultRc, r)[0];
             int jp = (int) call(resultJsonPtr, r)[0];
-            int jn = (int) call(resultJsonLen, r)[0];
-            String json = new String(memory.readBytes(jp, jn), StandardCharsets.UTF_8);
+            long jn = call(resultJsonLen, r)[0] & 0xffffffffL;
+            if (jn > maxResultJsonBytes) {
+                throw new FhException(4, "the result document is " + jn + " bytes, over the "
+                        + maxResultJsonBytes + "-byte limit of this host");
+            }
+            String json = new String(memory.readBytes(jp, (int) jn), StandardCharsets.UTF_8);
             int dp = (int) call(resultDataPtr, r)[0];
             int dn = (int) call(resultDataLen, r)[0];
             byte[] data = dn == 0 ? new byte[0] : memory.readBytes(dp, dn);

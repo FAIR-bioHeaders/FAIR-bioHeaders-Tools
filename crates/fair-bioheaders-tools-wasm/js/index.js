@@ -274,6 +274,8 @@ export class FhCore {
     this.#state = state;
     state.memory = this.#x.memory;
     this.poisoned = false;
+    /** The largest result document decoded (`MAX_RESULT_JSON_BYTES`; tests lower it). */
+    this.maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
     this.#call(() => this.#x._initialize());
     const major = this.#call(() => this.#x.fh_wasm_interface_major());
     const minor = this.#call(() => this.#x.fh_wasm_interface_minor());
@@ -356,10 +358,10 @@ export class FhCore {
         const mem = () => new Uint8Array(x.memory.buffer);
         const jp = u32(x.fh_result_json_ptr(r));
         const jn = u32(x.fh_result_json_len(r));
-        if (jn > MAX_RESULT_JSON_BYTES) {
+        if (jn > this.maxResultJsonBytes) {
           throw new FhError(
             4,
-            `the result document is ${jn} bytes, over the ${MAX_RESULT_JSON_BYTES}-byte limit of a JavaScript string`,
+            `the result document is ${jn} bytes, over the ${this.maxResultJsonBytes}-byte limit of a JavaScript string`,
           );
         }
         const json = utf8.decode(mem().subarray(jp, jp + jn));
