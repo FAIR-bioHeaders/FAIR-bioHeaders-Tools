@@ -54,10 +54,15 @@
 //! collection that would hold more stops with [`SeqColError::Limit`]
 //! (diagnostic `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one
 //! huge name, of many long names or of millions of records fails cleanly
-//! instead of exhausting memory. Measured (`tests/seqcol_memory.rs`, the
-//! Wasm hosts' API tests), the peak stays below the limit: natively about
-//! 0.4-0.5 of it, in the Wasm module, with the result document, at most
-//! about 0.9. The default 1 GiB holds about 4.1 million records with
+//! instead of exhausting memory. Measured at the largest record count the
+//! limit accepts (`tests/seqcol_memory.rs`, the Wasm hosts' API tests),
+//! the heap requested natively is about 0.36-0.5 of the limit; a Wasm
+//! module, with its result document, grows to about the limit, plus up to
+//! about 20% for its allocator's fragmentation, plus the input when the
+//! input is passed whole. A name's buffer and the arrays grow with fallible
+//! allocations, so memory that runs out below the limit stops the reading
+//! with a [`SeqColError::Limit`] saying so, not an abort. The default 1 GiB
+//! holds about 4.16 million records with
 //! 1-character names and about 3.6 million with 16-25-byte names. The
 //! rejection is reported once the whole input was read, because a framing
 //! error later in the input still wins.
@@ -315,10 +320,17 @@ pub const NOT_UTF8: &str = "stream did not contain valid UTF-8";
 /// once in the result.
 pub const RECORD_BYTES: u64 = 256;
 
+/// The bytes a collection is counted as holding before its first record:
+/// the result document's fixed part (its keys, the digests and a warning)
+/// with room to spare. With each name and record counted twice their share
+/// of the document, a collection within the default limit of 1 GiB always
+/// has a document within the hosts' result bound (2^29 - 24 bytes).
+pub const DOCUMENT_BYTES: u64 = 1024;
+
 /// The bytes of a name's characters as JSON writes them (`"` and `\\` as
 /// two bytes, the other controls as up to six), so the limit also bounds the
 /// result document.
-pub fn json_bytes(bytes: &[u8]) -> u64 {
+fn json_bytes(bytes: &[u8]) -> u64 {
     bytes
         .iter()
         .map(|&b| match b {
@@ -327,6 +339,21 @@ pub fn json_bytes(bytes: &[u8]) -> u64 {
             _ => 1,
         })
         .sum()
+}
+
+/// The diagnostic when the host could not allocate what the collection
+/// needs although the limit allowed it (a Wasm module whose memory is full,
+/// for instance with the whole input held beside it): an error, not an
+/// abort, reported as the limit's rejection.
+fn allocation_error(max: u64, records: usize) -> SeqColError {
+    SeqColError::Limit(Box::new(Diagnostic::new(
+        Code::LimitDecompressed,
+        format!(
+            "the sequence collection could not be allocated at record {records}: memory ran \
+             out below the in-memory limit of {max} bytes; read the input in chunks rather \
+             than whole, or use a host with more memory"
+        ),
+    )))
 }
 
 /// The limit diagnostic: the limit, the records read when it was reached
@@ -426,7 +453,7 @@ impl SeqColDigester {
             partial_len: 0,
             partial_need: 0,
             failed: None,
-            held: 0,
+            held: DOCUMENT_BYTES,
             max_held: max,
             after_cr: false,
             lone_cr: false,
@@ -452,10 +479,28 @@ impl SeqColDigester {
         Ok(())
     }
 
+    /// The records read, counting the current one.
+    fn records(&self) -> usize {
+        self.collection.names.len() + usize::from(self.in_record)
+    }
+
+    /// Stop with `error`, dropping the collection: nothing reads it again.
+    fn stop_holding(&mut self, error: SeqColError) -> Result<(), SeqColError> {
+        self.collection = SeqCol::default();
+        self.name = Vec::new();
+        self.stop(error)
+    }
+
     /// The limit is reached in the current record.
     fn over(&mut self) -> Result<(), SeqColError> {
-        let records = self.collection.names.len() + usize::from(self.in_record);
-        self.stop(limit_error(self.max_held, records))
+        let error = limit_error(self.max_held, self.records());
+        self.stop_holding(error)
+    }
+
+    /// Memory ran out before the limit was reached.
+    fn out_of_memory(&mut self) -> Result<(), SeqColError> {
+        let error = allocation_error(self.max_held, self.records());
+        self.stop_holding(error)
     }
 
     /// Feed the next bytes. After an error every call returns it again.
@@ -553,7 +598,7 @@ impl SeqColDigester {
         }
         if self.line == Line::Start {
             self.line = if character == '>' {
-                self.end_record();
+                self.end_record()?;
                 self.in_record = true;
                 self.hold(RECORD_BYTES)?;
                 Line::BeforeName
@@ -596,7 +641,11 @@ impl SeqColDigester {
     /// limit too (with what is held already): otherwise one huge name would
     /// need about twice the limit (a trap on a 2 GiB Wasm host). The growth
     /// steps depend only on the bytes, so the error does not depend on the
-    /// split.
+    /// split. The check counts the name's bytes twice (as `held` charges
+    /// them) and its old and new buffers as well, so one name can be at most
+    /// about 0.4 of the limit when its length is a power of 2, and only
+    /// about 0.2 of it just past a power of 2 (the step to the next power
+    /// needs 5 times the old capacity).
     fn push_name(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
         let needed = self.name.len() + bytes.len();
         let capacity = self.name.capacity();
@@ -609,7 +658,13 @@ impl SeqColDigester {
             if peak > self.max_held {
                 return self.over();
             }
-            self.name.reserve_exact(target - self.name.len());
+            if self
+                .name
+                .try_reserve_exact(target - self.name.len())
+                .is_err()
+            {
+                return self.out_of_memory();
+            }
         }
         self.name.extend_from_slice(bytes);
         Ok(())
@@ -623,22 +678,36 @@ impl SeqColDigester {
         }
     }
 
-    fn end_record(&mut self) {
+    /// Add the current record to the collection. The arrays grow with
+    /// fallible allocations, so a host whose memory runs out below the limit
+    /// gets an error, not an abort.
+    fn end_record(&mut self) -> Result<(), SeqColError> {
         self.drop_pending();
         if !self.in_record {
-            return;
+            return Ok(());
+        }
+        let c = &mut self.collection;
+        let mut sequence = String::new();
+        if c.names.try_reserve(1).is_err()
+            || c.lengths.try_reserve(1).is_err()
+            || c.sequences.try_reserve(1).is_err()
+            || sequence.try_reserve_exact(35).is_err()
+        {
+            return self.out_of_memory();
         }
         let mut name = String::from_utf8(std::mem::take(&mut self.name))
             .expect("name bytes are validated UTF-8 characters");
         // The buffer doubled as the name grew: keep only the name.
         name.shrink_to_fit();
         let hash = std::mem::replace(&mut self.hasher, Sha512::new()).finalize();
-        self.collection.names.push(name);
-        self.collection.lengths.push(self.length);
-        self.collection
-            .sequences
-            .push(format!("SQ.{}", BASE64URL_NOPAD.encode(&hash[..24])));
+        sequence.push_str("SQ.");
+        BASE64URL_NOPAD.encode_append(&hash[..24], &mut sequence);
+        let c = &mut self.collection;
+        c.names.push(name);
+        c.lengths.push(self.length);
+        c.sequences.push(sequence);
         self.length = 0;
+        Ok(())
     }
 
     /// The collection after the last chunk.
@@ -649,7 +718,7 @@ impl SeqColDigester {
         if self.partial_need > 0 {
             return Err(SeqColError::Data(NOT_UTF8.to_owned()));
         }
-        self.end_record();
+        self.end_record()?;
         if self.lone_cr || self.after_cr {
             self.collection.warnings.push(LONE_CR.to_owned());
         }
@@ -836,18 +905,23 @@ mod tests {
                     other => panic!("{size}: {other:?}"),
                 }
             }
-            // Within the limit (each 1-byte name counted twice, and room for
-            // the last name's 8-byte buffer):
-            // computed.
-            assert_eq!(
-                limited(&records, 1_000 * (RECORD_BYTES + 2) + 8, size)
-                    .unwrap()
-                    .names
-                    .len(),
-                1_000
-            );
-            // A name counts twice, and needs room for its buffer to grow.
-            assert!(limited(&name, 64_000 + RECORD_BYTES, size).is_ok());
+            // Exactly within the limit (the document's fixed part, each
+            // 1-byte name counted twice, and room for the last name's 8-byte
+            // buffer): computed; one byte less is over.
+            let fits = DOCUMENT_BYTES + 1_000 * (RECORD_BYTES + 2) + 8;
+            assert_eq!(limited(&records, fits, size).unwrap().names.len(), 1_000);
+            assert!(matches!(
+                limited(&records, fits - 1, size),
+                Err(SeqColError::Limit(_))
+            ));
+            // A name counts twice, and its buffer's last step (8,192 to
+            // 16,384 bytes, at the 8,193rd byte) needs both buffers.
+            let fits = DOCUMENT_BYTES + RECORD_BYTES + 2 * 8_193 + 8_192 + 16_384;
+            assert!(limited(&name, fits, size).is_ok());
+            assert!(matches!(
+                limited(&name, fits - 1, size),
+                Err(SeqColError::Limit(_))
+            ));
         }
     }
 

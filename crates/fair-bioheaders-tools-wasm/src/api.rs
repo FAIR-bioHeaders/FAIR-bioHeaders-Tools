@@ -695,7 +695,7 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
             return Ok(out.to_string());
         }
     };
-    Ok(computed_json(collection))
+    computed_json(collection)
 }
 
 /// The `computed` document, written straight from the collection (the bytes
@@ -703,13 +703,25 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
 /// pass counts its bytes, the second writes them into one allocation of
 /// exactly that size, so the peak is the collection plus the document. The
 /// engine's `in_memory_decompressed_bytes` limit counts both
-/// (`seqcol::RECORD_BYTES`, each name twice).
-fn computed_json(collection: SeqCol) -> String {
+/// (`seqcol::RECORD_BYTES`, each name twice). When the module's memory
+/// cannot hold the document (the whole input held beside a collection near
+/// the limit), the call fails with `FH_E_RANGE` instead of aborting.
+fn computed_json(collection: SeqCol) -> Result<String, Failure> {
     let level1 = collection.level1();
     let digest = level1.digest();
     let mut count = Count(0);
     write_computed(&mut count, &collection, &level1, &digest).expect("counting cannot fail");
-    let mut out = Vec::with_capacity(count.0);
+    let mut out = Vec::new();
+    if out.try_reserve_exact(count.0).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the SeqCol document of {} bytes does not fit in the module's memory: \
+                 read the input in chunks rather than whole",
+                count.0
+            ),
+        ));
+    }
     write_computed(&mut out, &collection, &level1, &digest).expect("a Vec takes the bytes");
     debug_assert_eq!(
         out.len(),
@@ -717,7 +729,7 @@ fn computed_json(collection: SeqCol) -> String {
         "the document's size was counted exactly"
     );
     drop(collection);
-    String::from_utf8(out).expect("JSON is UTF-8")
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
 }
 
 /// A writer that only counts.

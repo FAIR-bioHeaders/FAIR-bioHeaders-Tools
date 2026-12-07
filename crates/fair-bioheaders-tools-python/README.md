@@ -147,7 +147,7 @@ plain; gzip/BGZF input is decoded.
 - `"rejected"`, with a `diagnostic`: the FHR framing was refused, or the
   collection would hold more than `in_memory_decompressed_bytes`
   (`LIMIT.in-memory-decompressed-bytes`: each record counts 256 bytes plus
-  twice its name's bytes as JSON, so the default 1 GiB holds about 4.1
+  twice its name's bytes as JSON, so the default 1 GiB holds about 4.16
   million records with 1-character names and about 3.6 million with typical
   16-25-byte names; raise it with
   `Engine(raise_limits={"in_memory_decompressed_bytes": n})`). The limit

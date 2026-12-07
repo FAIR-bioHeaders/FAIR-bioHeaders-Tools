@@ -139,12 +139,17 @@ public final class FhEngine implements AutoCloseable {
      * decoded), as JSON: {@code status} ({@code computed}, {@code rejected} with the framing
      * {@code diagnostic} or, when the collection would hold more than the engine's {@code
      * in_memory_decompressed_bytes} (256 bytes per record plus twice its name; default 1 GiB, about
-     * 4.1 million short-named records; raise it with the engine option {@code raise_limits}, below
-     * the module's 2 GiB memory), a {@code LIMIT.in-memory-decompressed-bytes} one, reported once
-     * the whole input was read so that a later framing error wins, or {@code
-     * not-utf8} with the reference's {@code message}), {@code
-     * digest}, {@code level1}, {@code names}, {@code lengths}, {@code sequences} and {@code
-     * warnings}.
+     * 4.16 million short-named records; raise it with the engine option {@code raise_limits}, to
+     * at most about 1.5 GiB on this host), a {@code LIMIT.in-memory-decompressed-bytes} one,
+     * reported once the whole input was read so that a later framing error wins, or {@code
+     * not-utf8} with the reference's {@code message}), {@code digest}, {@code level1}, {@code
+     * names}, {@code lengths}, {@code sequences} and {@code warnings}.
+     *
+     * <p>The module's memory (under 2 GiB) holds the input beside the collection, which grows to
+     * about the limit plus the allocator's fragmentation: read a large FASTA with {@link
+     * #seqcol(InputStream, int)} instead. If memory runs out first, the result is {@code rejected}
+     * saying so, or the call throws an {@link FhException} with code 4 (range) for the document;
+     * the instance stays usable.
      */
     public String seqcol(byte[] data) {
         return core.checked("fh_seqcol_bytes", handle, data).json();

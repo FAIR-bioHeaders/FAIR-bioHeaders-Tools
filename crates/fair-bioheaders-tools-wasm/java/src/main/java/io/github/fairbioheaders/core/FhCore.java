@@ -87,7 +87,15 @@ public final class FhCore {
     /**
      * The largest result document this host decodes into a {@code String} (as the JS host:
      * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
-     * module, and the instance stays usable. Only a SeqCol of millions of records comes near it.
+     * module, and the instance stays usable. A SeqCol within the default {@code
+     * in_memory_decompressed_bytes} limit always fits (its names and records are counted at least
+     * twice their share of the document); near that limit a collection of long names comes within
+     * a fraction of a percent of it, and over a raised limit a SeqCol document can pass it.
+     *
+     * <p>A document near this bound becomes a {@code String} of about as many UTF-16 characters
+     * (with the decoding's own buffers, about 1.5 GiB of heap), so a JVM with a smaller heap can
+     * still throw {@link OutOfMemoryError} under it. That error escapes the call but does not
+     * poison the instance: the result is freed in the module first.
      */
     public static final int MAX_RESULT_JSON_BYTES = 536_870_888;
 

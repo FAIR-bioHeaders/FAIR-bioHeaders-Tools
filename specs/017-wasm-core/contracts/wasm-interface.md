@@ -136,15 +136,28 @@ collection over the limit stops with a `rejected` result whose diagnostic
 is `LIMIT.in-memory-decompressed-bytes` (the same in the PyO3 and C
 bindings), not a trap. The level-1 digests stream their canonical JSON
 into the hasher, and the result document is counted first and written
-into one allocation of its exact size, so the module's memory for a SeqCol
-stays below the limit (measured at most about 0.9 of it, with names of
-2^16, 2^16 + 1, 2^20 and 2^20 + 1 bytes and with short names). The default
-holds about 4.1 million records with 1-character names and about 3.6
-million with 16-25-byte names; raise it with the engine option
-`{"raise_limits": {"in_memory_decompressed_bytes": n}}`, though a Wasm host
-cannot usefully go past its memory (about 1.8 GiB on Chicory, whose linear
-memory is under 2 GiB; under 4 GiB on Node, where a result document is also
-bounded by the longest JavaScript string). As in the engine, the whole
+into one allocation of its exact size. The module's memory for a SeqCol
+grows to about the limit (measured at the largest record count the limit
+accepts, with names of 2^16, 2^16 + 1, 2^20 and 2^20 + 1 bytes, mixed
+lengths and short names: up to about 1.0 of it on a fresh instance), plus
+up to about 20% for the allocator's fragmentation (mixed name lengths, a
+small limit read in chunks, or one instance reused for many such calls),
+plus the input of a whole-input call. If the module's memory runs out
+first, a name's buffer, the arrays and the document are allocated
+fallibly: the result is `rejected` with the same diagnostic code and a
+message saying memory ran out, or for the document the call fails with
+`FH_E_RANGE`, and the instance stays usable; only a small allocation that
+meets full memory can still trap. The default holds about 4.16 million
+records with 1-character names and about 3.6 million with 16-25-byte
+names, and a collection within it always has a document within the
+hosts' result bound (`seqcol::DOCUMENT_BYTES` is charged for its fixed
+part). Raise the limit with the engine option
+`{"raise_limits": {"in_memory_decompressed_bytes": n}}`, as far as the
+host's memory goes: on Chicory (linear memory under 2 GiB) read large
+FASTAs in chunks and raise it to at most about 1.5 GiB. Above about 1 GiB
+a collection of long names has a document (about half the limit) over the
+hosts' result bound (2^29 - 24 bytes), so it ends in `FH_E_RANGE` on both
+hosts. As in the engine, the whole
 input is framed even after a data or limit error, so a framing rejection
 anywhere wins over input that is not UTF-8 and over the limit: a limit
 stop is reported only by `finish` (or the whole-input call), and the feeds

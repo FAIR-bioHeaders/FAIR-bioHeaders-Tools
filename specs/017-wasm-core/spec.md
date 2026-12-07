@@ -121,11 +121,15 @@ Claim: Tools#214 comment 7432243768.
   hashes whitespace runs as it reads them and counts each record (256
   bytes plus twice its name as JSON, and a growing name's buffers); names
   keep no spare capacity, the level-1 digests are streamed into the hasher
-  and the Wasm document is written at its exact size, so the measured peak
-  stays below the limit. Over the limit the result is `rejected` with
-  `LIMIT.in-memory-decompressed-bytes`, never a trap, reported once the
+  and the Wasm document is written at its exact size, so the module's
+  memory grows to about the limit, plus up to about 20% for fragmentation,
+  plus the input of a whole-input call. Over the limit the result is
+  `rejected` with `LIMIT.in-memory-decompressed-bytes`, not a trap; memory
+  that runs out first fails the large allocations cleanly (a rejection
+  saying so, or `FH_E_RANGE` for the document), so only a small
+  allocation meeting full memory can still trap. It is reported once the
   whole input was read (a later framing error wins; feeds answer
-  need-more until then). The default holds about 4.1 million short-named
+  need-more until then). The default holds about 4.16 million short-named
   records; `raise_limits` raises it, in a Wasm host only as far as its
   memory goes. This is the one engine change of the slice.
 
