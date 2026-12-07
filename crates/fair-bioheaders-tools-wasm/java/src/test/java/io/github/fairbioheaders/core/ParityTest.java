@@ -28,7 +28,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Wasm == native parity under Chicory (specs/017-wasm-core, FR-008): replay every line of the
  * native case file ({@code tests/parity_cases.rs}) through the module bundled in the jar and
- * require the identical rc, JSON bytes and binary output. {@code -Dfhcore.cases=PATH}.
+ * require the identical rc, JSON bytes and binary output. {@code -Dfhcore.cases=PATH}; {@code
+ * -Dfhcore.mode} picks the machine: {@code precompiled} (the default, {@link FhCore#load()}),
+ * {@code compiled} (translated at run time) or {@code interpreted}.
  */
 class ParityTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -160,8 +162,14 @@ class ParityTest {
         FhCoreTest.need(!cases.isEmpty(), "set -Dfhcore.cases to the native case file");
         String nativeReceipt = System.getProperty("fhcore.nativeReceipt", "");
         FhCoreTest.need(!nativeReceipt.isEmpty(), "set -Dfhcore.nativeReceipt to the native receipt");
+        String mode = System.getProperty("fhcore.mode", "precompiled");
         long t0 = System.nanoTime();
-        FhCore core = FhCore.load();
+        FhCore core = switch (mode) {
+            case "precompiled" -> FhCore.load();
+            case "compiled" -> new FhCore(FhCore.bundledModule(), true);
+            case "interpreted" -> FhCore.loadInterpreted();
+            default -> throw new IllegalArgumentException("-Dfhcore.mode: precompiled, compiled or interpreted, not " + mode);
+        };
         long t1 = System.nanoTime();
         Map<String, Integer> engines = new HashMap<>();
         Map<String, Integer> byCall = new TreeMap<>();
@@ -186,7 +194,8 @@ class ParityTest {
             }
         }
         ObjectNode receipt = JSON.createObjectNode();
-        receipt.put("harness", "mvn test (java/.../ParityTest.java), Chicory compiler");
+        receipt.put("harness", "mvn test (java/.../ParityTest.java), Chicory " + mode);
+        receipt.put("mode", mode);
         receipt.put("java", System.getProperty("java.version"));
         receipt.put("chicory", System.getProperty("chicory.version", "see pom.xml"));
         receipt.put("cases", n);

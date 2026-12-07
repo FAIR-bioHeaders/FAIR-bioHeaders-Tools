@@ -5,8 +5,11 @@ name: Wasm
 # native parity cases; Node and Chicory (Java 17 and 21) replay every case and
 # require identical bytes and the native per-call counts. A missing corpus,
 # case file or module fails (FH_REQUIRE_CORPUS, FH_WASM_REQUIRE,
-# -Dfhcore.require), never skips.
-# Nothing is published.
+# -Dfhcore.require), never skips. The packages job builds the release
+# artifacts from the same module (the module, the npm package and the Maven
+# jars, with their notices; packaging/build.sh), checks them and runs each
+# installed. release.yml calls this workflow for core-v* tags and attests and
+# attaches those artifacts. Nothing is published to npm or Maven Central.
 
 on:
   push:
@@ -14,6 +17,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-version:
+        description: The tagged engine version (release.yml); the jar is built as that version, not X.Y.Z-SNAPSHOT
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -146,6 +155,112 @@ jobs:
           cargo install cargo-deny --locked
           cargo deny --all-features check
 
+  notices:
+    # THIRD-PARTY-LICENSES.yaml of the Wasm workspace must match its
+    # Cargo.lock, with the texts the crates do not ship filled in from the
+    # Python crate's supplement (the same crates; release/ENGINE-RELEASE.md).
+    name: notices (Wasm workspace)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install cargo-bundle-licenses
+        run: cargo install --locked cargo-bundle-licenses@5.0.0
+      - name: Regenerate and compare
+        working-directory: ${{ env.CRATE }}
+        run: |
+          cargo bundle-licenses --format yaml \
+            --previous ../fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+            --output "$RUNNER_TEMP/notices.yaml"
+          if ! cmp -s THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml"; then
+            diff -u THIRD-PARTY-LICENSES.yaml "$RUNNER_TEMP/notices.yaml" | head -100
+            echo "THIRD-PARTY-LICENSES.yaml is stale; regenerate it (release/ENGINE-RELEASE.md, Third-party notices)" >&2
+            exit 1
+          fi
+      - name: The supplement covers exactly the missing licence texts
+        working-directory: ${{ env.CRATE }}
+        run: |
+          cargo bundle-licenses --format json --output "$RUNNER_TEMP/generated.json"
+          python3 ../../release/engine_release.py notices --generated "$RUNNER_TEMP/generated.json" \
+            --supplement ../fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+            --supplement-root fair-bioheaders-tools-python --notices THIRD-PARTY-LICENSES.yaml
+
+  packages:
+    # The release artifacts (packaging/build.sh) from the module the parity
+    # jobs test: checked (engine_release.py check-wasm), then each package is
+    # installed outside the checkout and run on a corpus file. npm publish
+    # runs as a dry run only.
+    name: packages (npm and Maven, not published)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ inputs.release-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out the pinned specification corpora
+        run: *corpora
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-build
+          path: target
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          # The last is the default (the build); both run the jar.
+          java-version: |
+            21
+            17
+          cache: maven
+          cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
+      - name: Build the artifacts
+        id: build
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$CRATE/Cargo.toml" | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$RELEASE_VERSION" ]; then
+            test "$RELEASE_VERSION" = "$version" || { echo "tag $RELEASE_VERSION, Wasm crate $version" >&2; exit 1; }
+            bash "$CRATE/packaging/build.sh" target/wasm-out/fhcore_wasm.wasm "$RUNNER_TEMP/wasm-packages" --release
+            python3 release/engine_release.py check-wasm "$RUNNER_TEMP/wasm-packages" --version "$version"
+          else
+            bash "$CRATE/packaging/build.sh" target/wasm-out/fhcore_wasm.wasm "$RUNNER_TEMP/wasm-packages"
+            python3 release/engine_release.py check-wasm "$RUNNER_TEMP/wasm-packages" --version "$version" --maven-version "$version-SNAPSHOT"
+          fi
+          (cd "$RUNNER_TEMP/wasm-packages" && sha256sum -- * | tee -a "$GITHUB_STEP_SUMMARY")
+      - name: The npm package, installed in an empty project
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/npm-smoke"
+          cp "$CRATE/packaging/smoke.mjs" "$RUNNER_TEMP/npm-smoke/"
+          cd "$RUNNER_TEMP/npm-smoke"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP/wasm-packages/fair-bioheaders-core-$VERSION.tgz"
+          node smoke.mjs "$VERSION" "$FH_SPEC_34BBE21A/conformance/valid/fasta-lf.fhr.fasta"
+          npm publish --dry-run "$RUNNER_TEMP/wasm-packages/fair-bioheaders-core-$VERSION.tgz"
+      - name: The jar on Java 17 and 21 (precompiled and interpreted)
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          (cd "$CRATE/java" && mvn -B -ntp -q dependency:build-classpath -Dmdep.includeScope=runtime -Dmdep.outputFile="$RUNNER_TEMP/cp.txt")
+          jar=$(ls "$RUNNER_TEMP"/wasm-packages/fair-bioheaders-core-wasm-*.jar | grep -v -e -sources -e -javadoc)
+          for home in "$JAVA_HOME_17_X64" "$JAVA_HOME_21_X64"; do
+            "$home/bin/java" -cp "$jar:$(cat "$RUNNER_TEMP/cp.txt")" "$CRATE/packaging/Smoke.java" \
+              "$VERSION" "$FH_SPEC_34BBE21A/conformance/valid/fasta-lf.fhr.fasta"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-packages
+          path: ${{ runner.temp }}/wasm-packages/
+          if-no-files-found: error
+
   node:
     name: node ${{ matrix.node }}
     needs: build
@@ -220,9 +335,29 @@ jobs:
           -Dfhcore.receipt="$GITHUB_WORKSPACE/target/receipts/wasm-chicory-java-${{ matrix.java }}.json"
           -Dfhcore.nativeReceipt="$GITHUB_WORKSPACE/target/receipts/wasm-native-cases.json"
           -Dfhcore.require=true
-      - name: The jar carries the module
+      - name: The jar carries the module and its build-time translation
         working-directory: ${{ env.CRATE }}/java
-        run: unzip -l target/fair-bioheaders-core-wasm-*.jar | grep -q 'io/github/fairbioheaders/core/fhcore.wasm'
+        run: |
+          unzip -l target/fair-bioheaders-core-wasm-*-SNAPSHOT.jar > "$RUNNER_TEMP/jar.txt"
+          grep -q 'io/github/fairbioheaders/core/fhcore.wasm' "$RUNNER_TEMP/jar.txt"
+          grep -q 'io/github/fairbioheaders/core/FhcoreModule.meta' "$RUNNER_TEMP/jar.txt"
+      - name: Cold start and warm verify throughput (report only; shared runners vary)
+        working-directory: ${{ env.CRATE }}/java
+        run: |
+          # A 64 MiB FASTA: a corpus file's header and 80-column sequence lines.
+          python3 - "$FH_SPEC_34BBE21A/conformance/valid/fasta-lf.fhr.fasta" "$RUNNER_TEMP/bench.fa" <<'PY'
+          import sys
+          head = open(sys.argv[1], "rb").read()
+          line = b"ACGTTGCAAC" * 8 + b"\n"
+          with open(sys.argv[2], "wb") as out:
+              out.write(head)
+              out.write(line * (64 * 1024 * 1024 // len(line)))
+          PY
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/cp.txt"
+          for mode in precompiled compiled; do
+            java -cp "target/classes:target/test-classes:$(cat "$RUNNER_TEMP/cp.txt")" \
+              io.github.fairbioheaders.core.Throughput "$RUNNER_TEMP/bench.fa" "$mode" 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

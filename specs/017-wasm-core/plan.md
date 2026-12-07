@@ -28,9 +28,12 @@ Later work, each its own PR:
   bounded-memory test past each runtime's single-call limit (research R9).
 - **Slice 2 (Tools):** SeqCol, vitalStats, combine/convert,
   parent links on bytes, and FHGM, all through the same parity pattern.
-- **Release (Tools):** build, attest and generate notices for the module in
-  `release.yml`, and publish the npm and Maven packages once David settles
-  the names.
+- **Release (Tools, T014):** notices for the Wasm workspace; the module, the
+  npm package and the Maven jars built by `packaging/build.sh`, checked
+  (`engine_release.py check-wasm`) and run installed in `wasm.yml`, and
+  attached and attested by `release.yml`; `FhCore.load()` on the module
+  translated at build time (research R10). Publishing to npm and Maven
+  Central stays with the maintainers.
 - **Tools-Java and Tools-JavaScript:** depend on the packages and replace their
   rule implementations, keeping their CLIs and conformance suites.
 

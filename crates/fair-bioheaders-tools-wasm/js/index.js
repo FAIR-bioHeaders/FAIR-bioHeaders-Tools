@@ -178,6 +178,36 @@ function wasiImports(state) {
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+/**
+ * The packaged module. The literal `new URL("./fhcore.wasm", import.meta.url)`
+ * is the form bundlers recognise and copy as an asset.
+ */
+async function bundledModule() {
+  const url = new URL("./fhcore.wasm", import.meta.url);
+  if (url.protocol === "file:") {
+    const { readFile } = await import("node:fs/promises");
+    let bytes;
+    try {
+      bytes = await readFile(url);
+    } catch (e) {
+      throw new FhError(6, `cannot read the bundled module ${url.href}: ${e.message}`);
+    }
+    return WebAssembly.compile(bytes);
+  }
+  const response = await fetch(url);
+  if (!response.ok) throw new FhError(6, `cannot fetch the bundled module ${url.href}: HTTP ${response.status}`);
+  if (typeof WebAssembly.compileStreaming === "function") {
+    // compileStreaming needs the application/wasm content type; fall back to
+    // the bytes when the server sends another.
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch {
+      // fall through
+    }
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
 function asBytes(data) {
   if (data instanceof Uint8Array) return data;
   if (typeof data === "string") return encoder.encode(data);
@@ -212,9 +242,16 @@ function opCode(op) {
  * entered and do not poison it.
  */
 export class FhCore {
-  /** Instantiate from a `WebAssembly.Module`, or the module's bytes. */
+  /**
+   * Instantiate from a `WebAssembly.Module` or the module's bytes; with no
+   * argument, the `fhcore.wasm` beside this file (the npm package ships it):
+   * read from disk under Node, fetched in a browser.
+   */
   static async load(source) {
-    const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(asBytes(source));
+    let module;
+    if (source === undefined) module = await bundledModule();
+    else if (source instanceof WebAssembly.Module) module = source;
+    else module = await WebAssembly.compile(asBytes(source));
     return FhCore.fromModule(module);
   }
 

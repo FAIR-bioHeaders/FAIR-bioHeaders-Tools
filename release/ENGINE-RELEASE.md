@@ -45,12 +45,11 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    `crates/fair-bioheaders-tools-wasm/js/package.json` (`X.Y.Z`) and the
    project `<version>` in `crates/fair-bioheaders-tools-wasm/java/pom.xml`
    (`X.Y.Z-SNAPSHOT` until the Maven artifact is released). The Wasm crate's
-   `tests/lockfile.rs` fails if any of the three drifts from the engine. The
-   Wasm module is not a release artifact yet (specs/017); when it becomes
-   one, it is built in CI with the `--remap-path-prefix` flags of
-   `.github/workflows/wasm.yml` (no absolute paths in the module), and the
-   publication gates in the crate README (third-party notices, licence files)
-   are met first.
+   `tests/lockfile.rs` fails if any of the three drifts from the engine.
+   `release.yml` builds the jar as `X.Y.Z` from the tag (the checkout keeps
+   `X.Y.Z-SNAPSHOT`). The Wasm artifacts are built by `wasm.yml`, with the
+   `--remap-path-prefix` flags (no absolute paths in the module), and
+   checked, before they are attached (specs/017, T014).
 5. If the release changes the ABI (`ABI_VERSION` in
    `crates/fair-bioheaders-tools/src/engine.rs`, for example 0.1 → 0.2),
    the sequence in "Changing the ABI" below is complete: `TOOLKIT_ABI_TRANSITION`
@@ -143,6 +142,31 @@ option (Tools#237). Whenever `Cargo.lock` changes:
 `check-dist` refuses a wheel or sdist without the four licence files, or
 whose notices still hold `NOT FOUND`.
 
+The Wasm workspace (`crates/fair-bioheaders-tools-wasm`) has its own lockfile
+and so its own notices, `crates/fair-bioheaders-tools-wasm/THIRD-PARTY-LICENSES.yaml`,
+generated with the same tool and the same supplement (the crates without
+licence files are the same; `tests/lockfile.rs` keeps the shared versions
+equal). `Wasm` → `notices` regenerates and compares it. Whenever the Wasm
+`Cargo.lock` changes:
+
+```bash
+cd crates/fair-bioheaders-tools-wasm
+cargo bundle-licenses --format json --output /tmp/generated-wasm.json
+python3 ../../release/engine_release.py notices --generated /tmp/generated-wasm.json \
+  --supplement ../fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+  --supplement-root fair-bioheaders-tools-python --notices THIRD-PARTY-LICENSES.yaml
+cargo bundle-licenses --format yaml \
+  --previous ../fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json \
+  --output THIRD-PARTY-LICENSES.yaml
+```
+
+A crate only the Wasm workspace has that ships no licence text gets its entry
+in the same supplement (step 2 above); the Python crate's check then reports
+it as stale, so such an entry needs the `notices` check to learn about the
+second workspace first. The npm package and the jar (`META-INF/`) carry
+`LICENSE`, these notices, the supplement and the CPython licence;
+`check-wasm` refuses them otherwise.
+
 The published `core-v0.1.0` files predate this: their notices still hold
 `NOT FOUND` for the 26 crates (46 licence texts) and they carry no supplement.
 Engine 0.2.0 is the first release with complete notices, and 0.3.0 the
@@ -158,13 +182,43 @@ first with the CPython licence.
    ```
 
 2. Watch **Actions → Release**. `preflight`, `wheels` (every build, installed
-   suite and sdist job), `assemble` and `github-release` must all pass. Any
+   suite and sdist job), `wasm` (the module, its parity on Node and Chicory,
+   the packages), `assemble` and `github-release` must all pass. Any
    failure stops the run before anything is published; fix forward with a new
    PR and a new patch version. Never move or delete a pushed tag.
-3. Check the new GitHub Release: eight distribution files, `SHA256SUMS` and the
-   SBOM are attached.
+3. Check the new GitHub Release: eight distribution files, the six Wasm
+   artifacts (`fhcore-X.Y.Z.wasm`, `fair-bioheaders-core-X.Y.Z.tgz`, and the
+   jar, sources jar, javadoc jar and pom of `fair-bioheaders-core-wasm`
+   `X.Y.Z`), `SHA256SUMS` and the two SBOMs are attached.
 4. The `pypi` job waits for approval. Review the run, then **Approve** the
    `pypi` deployment.
+
+## The Wasm packages (npm and Maven Central)
+
+Nothing in CI publishes them. The names are decided (Tools#249,
+2026-12-07): npm `@fair-bioheaders/core` and Maven
+`io.github.fair-bioheaders:fair-bioheaders-core-wasm`. A maintainer publishes
+the attested files of the GitHub Release, never a local rebuild:
+
+```bash
+gh release download core-vX.Y.Z -R FAIR-bioHeaders/FAIR-bioHeaders-Tools -D /tmp/fh-wasm \
+  -p SHA256SUMS -p 'fhcore-*' -p 'fair-bioheaders-core-*'
+(cd /tmp/fh-wasm && sha256sum --ignore-missing -c SHA256SUMS)
+gh attestation verify /tmp/fh-wasm/fair-bioheaders-core-X.Y.Z.tgz -R FAIR-bioHeaders/FAIR-bioHeaders-Tools
+python3 release/engine_release.py check-wasm <a directory with only the six Wasm artifacts> --version X.Y.Z
+```
+
+- **npm**: `npm publish /tmp/fh-wasm/fair-bioheaders-core-X.Y.Z.tgz` from an
+  account in the `fair-bioheaders` npm organisation (the package declares
+  public access). `wasm.yml` runs `npm publish --dry-run` on every build.
+- **Maven Central**: the `io.github.fair-bioheaders` namespace must be
+  verified on the Central Portal for the GitHub organisation first. Sign the
+  jar, sources jar, javadoc jar and pom with the release key (`gpg -ab`), add
+  their `.md5`/`.sha1` files, and upload them under
+  `io/github/fair-bioheaders/fair-bioheaders-core-wasm/X.Y.Z/` as one Central
+  Portal bundle.
+
+Record what was published, with the hashes, on Tools#249.
 
 ## Verify after upload
 

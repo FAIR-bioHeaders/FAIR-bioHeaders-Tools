@@ -9,7 +9,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -77,6 +79,21 @@ test("the module imports only the documented WASI functions", { skip: !MODULE },
     "proc_exit", "random_get", "sched_yield",
   ].map((n) => `wasi_snapshot_preview1.${n}`);
   for (const n of names) assert.ok(allowed.includes(n), `unexpected import ${n}`);
+});
+
+test("load() with no argument reads the fhcore.wasm beside index.js (the package layout)", { skip: !MODULE }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fhcore-pkg-"));
+  try {
+    copyFileSync(new URL("../index.js", import.meta.url), join(dir, "index.js"));
+    const host = await import(pathToFileURL(join(dir, "index.js")).href);
+    // No module there yet: an io error, not a crash.
+    await assert.rejects(host.FhCore.load(), (e) => e instanceof host.FhError && e.code === 6 && /fhcore\.wasm/.test(e.message));
+    copyFileSync(MODULE, join(dir, "fhcore.wasm"));
+    const core = await host.FhCore.load();
+    assert.equal(core.engine().info().wasm_interface, `${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("info, verify, validate and a stream", { skip }, async () => {

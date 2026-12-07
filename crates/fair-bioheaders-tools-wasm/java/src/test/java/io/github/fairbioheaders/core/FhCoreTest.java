@@ -12,9 +12,12 @@ import com.dylibso.chicory.wasm.Parser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +56,40 @@ class FhCoreTest {
             assertEquals("valid", validated.get("outcome").asText());
             String streamed = engine.verify(new ByteArrayInputStream(file), FhCore.OP_VERIFY, FhCore.C_FASTA, 7);
             assertEquals(engine.verify(file, FhCore.OP_VERIFY, FhCore.C_FASTA), streamed);
+        }
+    }
+
+    @Test
+    void theThreeMachinesGiveTheSameResults() throws Exception {
+        // load(): the jar's build-time translation; the run-time compiler; the interpreter.
+        byte[] fasta = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] gff = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        List<String> results = new ArrayList<>();
+        for (FhCore core : List.of(
+                FhCore.load(), new FhCore(FhCore.bundledModule(), true), FhCore.loadInterpreted())) {
+            try (FhEngine engine = core.engine()) {
+                results.add(engine.info() + engine.verify(fasta) + engine.headerReport("in.gff3", gff)
+                        + engine.strip(fasta, FhCore.C_AUTO).json());
+            }
+        }
+        assertEquals(results.get(0), results.get(1));
+        assertEquals(results.get(0), results.get(2));
+    }
+
+    @Test
+    void theJarCarriesTheLicenceFilesAndTheTranslatedModule() throws Exception {
+        for (String name : List.of(
+                "META-INF/LICENSE", "META-INF/THIRD-PARTY-LICENSES.yaml",
+                "META-INF/THIRD-PARTY-LICENSES-SUPPLEMENT.json", "META-INF/CPYTHON-3.13.16-LICENSE.txt",
+                "io/github/fairbioheaders/core/fhcore.wasm", "io/github/fairbioheaders/core/FhcoreModule.meta")) {
+            try (InputStream in = FhCore.class.getClassLoader().getResourceAsStream(name)) {
+                assertTrue(in != null && in.read() >= 0, name + " is not on the class path");
+            }
+        }
+        try (InputStream in = FhCore.class.getClassLoader().getResourceAsStream("META-INF/THIRD-PARTY-LICENSES.yaml")) {
+            String notices = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(notices.startsWith("root_name: fair-bioheaders-tools-wasm\n"), "Wasm workspace notices");
+            assertTrue(!notices.contains("NOT FOUND"), "notices with NOT FOUND licence texts");
         }
     }
 
