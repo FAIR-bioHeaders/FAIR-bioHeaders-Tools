@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Make one Zenodo API request. Credentials stay inside the process."""
+
 import argparse
 import http.client
 import os
@@ -35,7 +36,9 @@ def main():
     if args.auth:
         token = os.environ.get("Zenodo_Token", "")
         if not token:
-            parser.error("--auth requires an exported Zenodo_Token environment variable")
+            parser.error(
+                "--auth requires an exported Zenodo_Token environment variable"
+            )
     elif args.sandbox_token_file:
         try:
             token = args.sandbox_token_file.read_text(encoding="utf-8").strip()
@@ -53,7 +56,9 @@ def main():
         path = args.json or args.upload
         if path:
             body = stack.enter_context(path.open("rb"))
-            headers["Content-Type"] = "application/json" if args.json else "application/octet-stream"
+            headers["Content-Type"] = (
+                "application/json" if args.json else "application/octet-stream"
+            )
             headers["Content-Length"] = str(path.stat().st_size)
         conn = http.client.HTTPSConnection(host, timeout=120)
         stack.callback(conn.close)
@@ -64,7 +69,9 @@ def main():
             for key in ("Retry-After", "X-RateLimit-Reset"):
                 if response.getheader(key):
                     print(key, response.getheader(key), file=sys.stderr)
-            if response.status == 400 and response.getheader("Content-Type", "").startswith("application/json"):
+            if response.status == 400 and response.getheader(
+                "Content-Type", ""
+            ).startswith("application/json"):
                 detail = response.read(8192).decode(errors="replace")
                 if token:
                     detail = detail.replace(token, "[redacted]")

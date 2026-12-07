@@ -17,8 +17,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("method", choices=("GET", "POST", "PUT", "DELETE"))
     parser.add_argument("path", help="URL-encoded path rooted at /api/")
-    parser.add_argument("--auth", action="store_true", help="Use the selected instance's token")
-    parser.add_argument("--test", action="store_true", help="Use data.caltechlibrary.dev")
+    parser.add_argument(
+        "--auth", action="store_true", help="Use the selected instance's token"
+    )
+    parser.add_argument(
+        "--test", action="store_true", help="Use data.caltechlibrary.dev"
+    )
     payload = parser.add_mutually_exclusive_group()
     payload.add_argument("--json", type=Path, help="JSON request body file")
     payload.add_argument("--upload", type=Path, help="File to stream by PUT")
@@ -50,7 +54,9 @@ def main():
     if args.auth:
         token = os.environ.get(token_name, "")
         if not token:
-            parser.error(f"--auth requires an exported {token_name} environment variable")
+            parser.error(
+                f"--auth requires an exported {token_name} environment variable"
+            )
         if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
             parser.error(f"{token_name} must contain a single valid bearer token")
         headers["Authorization"] = f"Bearer {token}"
@@ -62,7 +68,9 @@ def main():
             if body_path:
                 body = stack.enter_context(body_path.open("rb"))
                 headers["Content-Length"] = str(os.fstat(body.fileno()).st_size)
-                headers["Content-Type"] = "application/json" if args.json else "application/octet-stream"
+                headers["Content-Type"] = (
+                    "application/json" if args.json else "application/octet-stream"
+                )
             conn = http.client.HTTPSConnection(host, timeout=60)
             stack.callback(conn.close)
             conn.request(args.method, args.path, body=body, headers=headers)
@@ -72,10 +80,19 @@ def main():
                 print(f"CaltechDATA HTTP {response.status}", file=sys.stderr)
                 retry = response.getheader("Retry-After")
                 if retry:
-                    print("Retry-After:", retry.replace(token, "[redacted]") if token else retry, file=sys.stderr)
-                if response.status in (400, 409, 422) and "json" in response.getheader("Content-Type", ""):
+                    print(
+                        "Retry-After:",
+                        retry.replace(token, "[redacted]") if token else retry,
+                        file=sys.stderr,
+                    )
+                if response.status in (400, 409, 422) and "json" in response.getheader(
+                    "Content-Type", ""
+                ):
                     detail = response.read(8192).decode("utf-8", errors="replace")
-                    print(detail.replace(token, "[redacted]") if token else detail, file=sys.stderr)
+                    print(
+                        detail.replace(token, "[redacted]") if token else detail,
+                        file=sys.stderr,
+                    )
                 return 1
             shutil.copyfileobj(response, sys.stdout.buffer)
             if response.length:
