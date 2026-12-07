@@ -3,9 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Release checks for the engine distribution (release/engine_release.py, specs/007)."""
 
+import hashlib
 import importlib.util
 import io
 import json
+import re
 import tarfile
 import zipfile
 from pathlib import Path
@@ -32,11 +34,30 @@ pyo3 = {{ version = "0.30" }}
 """
 
 
-def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True):
+def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True, wasm=None):
+    """WASM maps "crate", "npm" and "maven" to the Wasm packages' versions
+    (default: the workspace version, the Maven one with -SNAPSHOT)."""
     (tmp_path / "Cargo.toml").write_text(
         CARGO.format(version=version, bundles=bundles or version)
     )
     (tmp_path / "crates").mkdir()
+    wasm = {"crate": version, "npm": version, "maven": f"{version}-SNAPSHOT"} | (
+        wasm or {}
+    )
+    crate = tmp_path / er.WASM_CRATE
+    (crate / "js").mkdir(parents=True)
+    (crate / "java").mkdir()
+    (crate / "Cargo.toml").write_text(
+        f'[package]\nname = "fhcore-wasm"\nversion = "{wasm["crate"]}"\n'
+    )
+    (crate / "js" / "package.json").write_text(
+        json.dumps({"name": er.NPM_NAME, "version": wasm["npm"]})
+    )
+    (crate / "java" / "pom.xml").write_text(
+        f"<project><groupId>{er.MAVEN_GROUP}</groupId>\n"
+        f"  <artifactId>{er.MAVEN_ARTIFACT}</artifactId>\n"
+        f"  <version>{wasm['maven']}</version></project>\n"
+    )
     if changelog:
         (tmp_path / "crates" / "CHANGELOG.md").write_text(
             "# Core\n\n## 0.2.0\n\nLater.\n\n## 0.1.0\n\nFirst release.\n- item\n\n## 0.0.9\n\nOld.\n"
@@ -135,6 +156,24 @@ def test_preflight_refuses_bundles_mismatch(tmp_path):
         er.preflight("core-v0.1.0", make_root(tmp_path, bundles="0.1.0-dev"))
 
 
+@pytest.mark.parametrize(
+    "wasm, where",
+    [
+        (dict(crate="0.0.9"), "fair-bioheaders-tools-wasm/Cargo.toml"),
+        (dict(npm="0.0.9"), "js/package.json"),
+        (dict(maven="0.0.9-SNAPSHOT"), "java/pom.xml"),
+    ],
+)
+def test_preflight_refuses_wasm_version_mismatch(tmp_path, wasm, where):
+    with pytest.raises(er.CheckError, match=f"{re.escape(where)} version '0.0.9'"):
+        er.preflight("core-v0.1.0", make_root(tmp_path, wasm=wasm))
+
+
+def test_preflight_accepts_a_released_maven_version(tmp_path):
+    root = make_root(tmp_path, wasm=dict(maven="0.1.0"))
+    assert er.preflight("core-v0.1.0", root)[0] == "0.1.0"
+
+
 def test_preflight_refuses_missing_changelog_entry(tmp_path):
     root = make_root(tmp_path)
     (root / "crates" / "CHANGELOG.md").write_text("# Core\n\n## 0.0.9\n\nOld.\n")
@@ -198,6 +237,7 @@ def test_pep440_mapping(cargo, python):
 def test_repository_versions_are_consistent():
     version, bundles = er.workspace_versions()
     assert bundles == version
+    assert set(er.wasm_versions().values()) == {version}
 
 
 def test_check_dist_accepts_exact_set(tmp_path):
@@ -618,3 +658,217 @@ def test_workflow_stages_outside_the_checkout():
     assert "release-dist" in workflow
     for bad in ("check-dist release ", "sums release", "path: release\n", "release/*"):
         assert bad not in workflow, bad
+
+
+def test_notices_shared_supplement_root():
+    """The Wasm workspace's notices use the Python crate's supplement."""
+    generated = dict(GENERATED, root_name=er.WASM_ROOT_NAME)
+    with pytest.raises(er.CheckError, match="supplement root_name"):
+        er.check_notices(generated, SUPPLEMENTED)
+    assert er.check_notices(
+        generated, SUPPLEMENTED, supplement_root="fair-bioheaders-tools-python"
+    )
+
+
+WASM_MODULE = er.WASM_MAGIC + b"module"
+WASM_NOTICES = f"root_name: {er.WASM_ROOT_NAME}\n" + FILLED_NOTICES
+
+
+def wasm_pom(mv, extra=""):
+    """A consumer pom as flatten-maven-plugin writes it (ossrh mode)."""
+    metadata = "".join(f"  <{e}>x</{e}>\n" for e in er.POM_REQUIRED)
+    return (
+        f"<project><groupId>{er.MAVEN_GROUP}</groupId>\n  <artifactId>{er.MAVEN_ARTIFACT}</artifactId>\n"
+        f"  <version>{mv}</version>\n{metadata}{extra}</project>\n"
+    )
+
+
+def make_wasm(
+    directory,
+    version="0.1.0",
+    maven_version=None,
+    npm=None,
+    jar=None,
+    module=WASM_MODULE,
+    pom=None,
+):
+    """The Wasm release artifacts as packaging/build.sh writes them. NPM and
+    JAR map member names to bytes (None: leave the member out)."""
+    mv = maven_version or version
+    directory.mkdir(exist_ok=True)
+    (directory / f"fhcore-{version}.wasm").write_bytes(module)
+    manifest = {
+        "name": er.NPM_NAME,
+        "version": version,
+        "license": "MPL-2.0",
+        "exports": {".": "./index.js", "./fhcore.wasm": "./fhcore.wasm"},
+    }
+    members = {name: b"text\n" for name in er.NPM_FILES}
+    members.update(
+        {
+            "package.json": json.dumps(manifest).encode(),
+            "fhcore.wasm": module,
+            er.NOTICES: WASM_NOTICES.encode(),
+        }
+    )
+    members.update(npm or {})
+    with tarfile.open(directory / f"fair-bioheaders-core-{version}.tgz", "w:gz") as tgz:
+        for name, data in members.items():
+            if data is None:
+                continue
+            info = tarfile.TarInfo(f"package/{name}")
+            info.size = len(data)
+            tgz.addfile(info, io.BytesIO(data))
+    base = f"{er.MAVEN_ARTIFACT}-{mv}"
+    entries = {f"META-INF/{name}": b"text\n" for name in er.LICENSE_FILES}
+    entries[f"META-INF/{er.NOTICES}"] = WASM_NOTICES.encode()
+    for name in ("FhcoreModule.meta", "FhcoreModule.class", "FhCore.class"):
+        entries[er.JAR_PACKAGE + name] = b"x"
+    entries[er.JAR_PACKAGE + "fhcore.wasm"] = module
+    entries[er.JAR_PACKAGE + er.JAR_MODULE_SHA] = (
+        hashlib.sha256(module).hexdigest() + "\n"
+    ).encode()
+    entries["META-INF/MANIFEST.MF"] = (
+        f"Manifest-Version: 1.0\r\nAutomatic-Module-Name: {er.JAR_MODULE_NAME}\r\n"
+    ).encode()
+    entries[f"META-INF/maven/{er.MAVEN_GROUP}/{er.MAVEN_ARTIFACT}/pom.properties"] = (
+        f"artifactId={er.MAVEN_ARTIFACT}\nversion={mv}\n".encode()
+    )
+    entries.update(jar or {})
+    with zipfile.ZipFile(directory / f"{base}.jar", "w") as archive:
+        for name, data in entries.items():
+            if data is not None:
+                archive.writestr(name, data)
+    with zipfile.ZipFile(directory / f"{base}-sources.jar", "w") as archive:
+        archive.writestr(er.JAR_PACKAGE + "FhCore.java", "class FhCore {}")
+    with zipfile.ZipFile(directory / f"{base}-javadoc.jar", "w") as archive:
+        archive.writestr("index.html", "<html></html>")
+    (directory / f"{base}.pom").write_text(pom or wasm_pom(mv))
+    return directory
+
+
+def test_check_wasm_accepts_the_packaged_set(tmp_path):
+    assert er.check_wasm(make_wasm(tmp_path / "w"), "0.1.0") == er.wasm_files("0.1.0")
+    snapshot = make_wasm(tmp_path / "s", maven_version="0.1.0-SNAPSHOT")
+    assert er.check_wasm(snapshot, "0.1.0", "0.1.0-SNAPSHOT")
+    with pytest.raises(er.CheckError, match="missing files"):
+        er.check_wasm(snapshot, "0.1.0")
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (dict(npm={"LICENSE": None}), "are not"),
+        (dict(npm={"extra.js": b"x"}), "are not"),
+        (
+            dict(
+                npm={
+                    "package.json": b'{"name": "@fair-bioheaders/core", "version": "0.1.0", "license": "MPL-2.0", "private": true}'
+                }
+            ),
+            "is private",
+        ),
+        (
+            dict(
+                npm={
+                    "package.json": b'{"name": "other", "version": "0.1.0", "license": "MPL-2.0"}'
+                }
+            ),
+            "package.json says other",
+        ),
+        (dict(npm={"fhcore.wasm": WASM_MODULE + b"!"}), "fhcore.wasm is not"),
+        (dict(npm={er.NOTICES: FILLED_NOTICES.encode()}), "not the Wasm workspace"),
+        (
+            dict(
+                npm={
+                    er.NOTICES: (
+                        WASM_NOTICES + "  - license: X\n    text: NOT FOUND\n"
+                    ).encode()
+                }
+            ),
+            "NOT FOUND",
+        ),
+        (dict(jar={"META-INF/LICENSE": None}), "no META-INF/LICENSE"),
+        (
+            dict(jar={er.JAR_PACKAGE + "FhcoreModule.meta": None}),
+            "no io/github/fairbioheaders/core/FhcoreModule.meta",
+        ),
+        (dict(jar={er.JAR_PACKAGE + "fhcore.wasm": b"other"}), "fhcore.wasm is not"),
+        (dict(module=b"not wasm"), "not a Wasm 1.0 module"),
+        (
+            dict(jar={er.JAR_PACKAGE + er.JAR_MODULE_SHA: b"0" * 64 + b"\n"}),
+            "translated from another module",
+        ),
+        (
+            dict(jar={er.JAR_PACKAGE + er.JAR_MODULE_SHA: None}),
+            "no io/github/fairbioheaders/core/FhcoreModule.wasm.sha256",
+        ),
+        (
+            dict(jar={"META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\r\n"}),
+            "Automatic-Module-Name is None",
+        ),
+        (
+            dict(
+                npm={
+                    "package.json": b'{"name": "@fair-bioheaders/core", "version": "0.1.0", "license": "MPL-2.0", "exports": {".": "./index.js"}}'
+                }
+            ),
+            "does not export ./fhcore.wasm",
+        ),
+        (
+            dict(pom=wasm_pom("0.1.0", "  <build><plugins/></build>\n")),
+            "a <build> section",
+        ),
+        (
+            dict(
+                pom=wasm_pom("0.1.0", "  <version.x>${chicory.version}</version.x>\n")
+            ),
+            "unresolved",
+        ),
+        (dict(pom=wasm_pom("0.1.0", "  <scope>test</scope>\n")), "test dependencies"),
+        (dict(pom=wasm_pom("0.1.0").replace("<scm>x</scm>", "")), "has no <scm>"),
+    ],
+)
+def test_check_wasm_refuses(tmp_path, change, message):
+    with pytest.raises(er.CheckError, match=message):
+        er.check_wasm(make_wasm(tmp_path / "w", **change), "0.1.0")
+
+
+def test_check_wasm_refuses_extra_files_and_wrong_pom(tmp_path):
+    w = make_wasm(tmp_path / "w")
+    (w / "notes.txt").write_text("x")
+    with pytest.raises(er.CheckError, match="unexpected files: notes.txt"):
+        er.check_wasm(w, "0.1.0")
+    (w / "notes.txt").unlink()
+    pom = w / f"{er.MAVEN_ARTIFACT}-0.1.0.pom"
+    pom.write_text(pom.read_text().replace("<version>0.1.0<", "<version>0.2.0<"))
+    with pytest.raises(er.CheckError, match="does not declare version 0.1.0"):
+        er.check_wasm(w, "0.1.0")
+
+
+def test_check_dist_with_wasm(tmp_path, capsys):
+    dist = make_dist(tmp_path / "dist")
+    with pytest.raises(er.CheckError, match="missing files: fair-bioheaders-core"):
+        er.check_dist(dist, "0.1.0", wasm=True)
+    make_wasm(dist)
+    with pytest.raises(er.CheckError, match="unexpected files: fair-bioheaders-core"):
+        er.check_dist(dist, "0.1.0")
+    names = er.check_dist(dist, "0.1.0", wasm=True)
+    assert names == sorted(er.expected_files("0.1.0") + er.wasm_files("0.1.0"))
+    assert er.main(["check-dist", str(dist), "--version", "0.1.0", "--wasm"]) == 0
+    assert (
+        er.main(["check-wasm", str(make_wasm(tmp_path / "w")), "--version", "0.1.0"])
+        == 0
+    )
+    (dist / "fhcore-0.1.0.wasm").write_bytes(b"x")
+    assert er.main(["check-dist", str(dist), "--version", "0.1.0", "--wasm"]) == 1
+    assert "not a Wasm 1.0 module" in capsys.readouterr().err
+
+
+def test_repository_wasm_notices_are_complete():
+    """The committed Wasm notices are the Wasm workspace's, with every text
+    filled (wasm.yml regenerates and compares them)."""
+    notices = (er.ROOT / "crates" / er.WASM_ROOT_NAME / er.NOTICES).read_text(
+        encoding="utf-8"
+    )
+    assert not er.notices_problems("Wasm notices", notices)

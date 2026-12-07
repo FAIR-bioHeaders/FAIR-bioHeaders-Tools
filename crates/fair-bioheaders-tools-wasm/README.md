@@ -11,8 +11,11 @@ a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
 follow the PyO3 dictionaries. **Wasm interface 0.2**, which is separate from the
-C ABI version. Nothing is published yet; the npm and Maven names below are
-provisional.
+C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
+`io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
+Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
+engine release; publishing them to npm and Maven Central is a maintainer step
+(see Packaging).
 
 ## Exports (0.2)
 
@@ -145,8 +148,8 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 types.
 
 ```js
-import { FhCore } from "./index.js";
-const core = await FhCore.load(await (await fetch("fhcore.wasm")).arrayBuffer());
+import { FhCore } from "@fair-bioheaders/core";  // or "./index.js" in this directory
+const core = await FhCore.load();           // the package's fhcore.wasm; or FhCore.load(moduleOrBytes)
 const engine = core.engine();               // or core.engine({ profile, limits, raise_limits, draft_lanes })
 const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
 const streamed = await engine.verifyChunks(fs.createReadStream(path));
@@ -194,10 +197,12 @@ with a lossless JSON reader when either matters.
 ## JVM (`java/`)
 
 A Maven project for Java 17+, with Chicory 1.7.5 (runtime and compiler). The
-jar carries the module as a resource.
+jar carries the module as a resource, and the same module already translated
+to JVM bytecode by Chicory's build-time compiler (its Maven plugin: the
+`FhcoreModule*` classes and `FhcoreModule.meta`).
 
 ```java
-FhCore core = FhCore.load();                  // the bundled module, compiled to JVM bytecode (cached per JVM)
+FhCore core = FhCore.load();                  // the jar's translated module: compiled mode
 try (FhEngine engine = core.engine()) {
     String report = engine.verify(bytes);     // JSON
     String streamed = engine.verify(inputStream, FhCore.OP_VERIFY, FhCore.C_AUTO, 1 << 20);
@@ -219,24 +224,64 @@ try (FhEngine engine = core.engine();
 Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
 ```
 
+Three ways to run the module (research R10: one workstation, a 253 MiB
+FASTA, Java 17 and 21 alike):
+
+| | Start (first instance in a JVM) | Warm verify |
+| --- | --- | --- |
+| `FhCore.load()`: translated at build time (the default) | about 1.3-1.8 s | 50-74 MiB/s |
+| `new FhCore(module, true)`: translated at run time | about 3-7 s (later instances reuse it) | the same |
+| `FhCore.loadInterpreted()`: Chicory's interpreter | about 4.5 s | about 1 MiB/s |
+
+Use `load()` for production-sized files. The interpreter is there for small
+checks and compatibility testing; it is no faster to start. Java 17 and 21
+behave alike. `Throughput` (in the test sources) measures a file:
+
+```bash
+mvn -q test-compile dependency:build-classpath -Dmdep.outputFile=target/cp.txt
+java -cp target/classes:target/test-classes:$(cat target/cp.txt) \
+  io.github.fairbioheaders.core.Throughput FILE [precompiled|compiled|interpreted] [RUNS] [BYTES]
+```
+
 An instance is single-threaded, so use one per thread. Module calls run on a
 thread the instance owns, with a fixed 16 MiB stack, so results do not depend
 on the calling thread or on `-Xss` (see Limits); the caller waits, and the
 thread exits after a few idle seconds.
 
-## Packaging (not published)
+## Packaging
 
-Both packages are marked unpublishable (`"private": true`; no Maven
-distribution), and these gaps are **gated before the first publication**,
-not fixed in this slice (Tools#249 follow-up):
+`packaging/build.sh MODULE OUTDIR [--release]` builds, from one release build
+of the module:
 
-- third-party notices for the Rust crates compiled into `fhcore.wasm` (the
-  module is a combined work: it needs the same kind of notices file the
-  wheels carry, generated from this workspace's lockfile), shipped in the npm
-  package and in the jar's `META-INF`;
-- the MPL-2.0 `LICENSE` in the npm package and the jar;
-- `fhcore.wasm` copied into `js/` by the packaging step (`package.json`
-  `files` lists only what is in the repository today).
+| File | What |
+| --- | --- |
+| `fhcore-X.Y.Z.wasm` | the module |
+| `fair-bioheaders-core-X.Y.Z.tgz` | npm `@fair-bioheaders/core`: `index.js`, `index.d.ts`, `fhcore.wasm`, a README and the licence files |
+| `fair-bioheaders-core-wasm-V.jar`, `-sources.jar`, `-javadoc.jar`, `.pom` | Maven `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (JPMS name `io.github.fairbioheaders.core`); the `.pom` is the consumer pom from flatten-maven-plugin, without the build section or test dependencies |
+
+`V` is `X.Y.Z-SNAPSHOT` between releases and `X.Y.Z` with `--release`. Both
+packages carry the licence files: the repository's MPL-2.0 `LICENSE`, this
+workspace's `THIRD-PARTY-LICENSES.yaml` (the Rust crates compiled into the
+module; regenerated and compared by CI, see release/ENGINE-RELEASE.md), the
+licence-text supplement it was generated with and the CPython licence of the
+HTML entity table. The jar has them in `META-INF/`. `release/engine_release.py
+check-wasm` checks the set (exact files, the same module in both packages, the
+jar's Chicory classes translated from that module (`FhcoreModule.wasm.sha256`,
+recorded by the build), the versions, the npm exports, the jar's
+`Automatic-Module-Name`, a consumer pom, the licence files, no `NOT FOUND`
+text). `engine_release.py preflight` refuses a tag when the Wasm crate,
+`js/package.json` or `java/pom.xml` is at another version.
+
+In CI (`wasm.yml`, job `packages`) the artifacts are built and checked, the npm
+tarball is installed in an empty project and run (`packaging/smoke.mjs`) and
+dry-run published, and the jar is run on Java 17 and 21
+(`packaging/Smoke.java`). `release.yml` calls `wasm.yml` for a `core-v*` tag
+and attaches the artifacts to the GitHub Release under its SHA256SUMS,
+attestations and an SBOM of this workspace. Publishing to npm and Maven
+Central is done by a maintainer from those attested files
+(release/ENGINE-RELEASE.md); nothing here publishes. `js/package.json` stays
+`"private"` so the development directory cannot be published by mistake; the
+packed `package.json` drops it.
 
 The vendored bytecount is Apache-2.0/MIT; its changed files carry a change
 notice (`vendor/README.md`).
@@ -262,6 +307,9 @@ notice (`vendor/README.md`).
 3. **Chicory.** In `java/`, run `mvn verify -Dfhcore.wasm=... -Dfhcore.cases=...`.
    - `-Dfhcore.faultModule` enables the trap test; `-Dfhcore.nativeReceipt`
      compares the per-call counts.
+   - `-Dfhcore.mode=precompiled|compiled|interpreted` picks how the parity
+     replay runs the module (default `precompiled`, as `FhCore.load()`); an
+     API test checks that the three agree.
 
 Without those inputs a harness skips. CI sets `FH_WASM_REQUIRE=1` and
 `-Dfhcore.require=true`, so a missing input fails there. Each harness replays

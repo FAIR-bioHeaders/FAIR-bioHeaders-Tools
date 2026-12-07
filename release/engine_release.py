@@ -13,7 +13,7 @@ Commands:
       "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
-  check-dist DIR --version V [--recovery]
+  check-dist DIR --version V [--recovery] [--wasm]
       DIR holds exactly the seven release wheels and one sdist of
       fair-bioheaders-tools V, and nothing else; each wheel's METADATA names
       that distribution and version; every wheel and the sdist carry
@@ -23,12 +23,26 @@ Commands:
       CPython licence are each required only if the release's files carry it:
       releases cut before Tools#237 (core-v0.1.0) need only LICENSE and the
       notices, and releases cut before engine 0.3.0 no CPython licence.
-  notices --generated JSON [--supplement JSON] [--notices YAML]
+      With --wasm, DIR also holds the Wasm release artifacts (check-wasm).
+  check-wasm DIR --version V [--maven-version MV]
+      DIR holds exactly the Wasm release artifacts of engine V
+      (crates/fair-bioheaders-tools-wasm/packaging/build.sh): the module
+      fhcore-V.wasm, the npm package fair-bioheaders-core-V.tgz
+      (@fair-bioheaders/core V, not private, exactly its files) and the jar,
+      sources jar, javadoc jar and pom of
+      io.github.fair-bioheaders:fair-bioheaders-core-wasm MV (default V). Both
+      packages carry that module byte for byte and the four licence files
+      (THIRD-PARTY-LICENSES.yaml the Wasm workspace's, with no NOT FOUND
+      text); the jar also carries the build-time translation (FhcoreModule).
+  notices --generated JSON [--supplement JSON] [--notices YAML] [--supplement-root NAME]
       JSON is `cargo bundle-licenses --format json` output without --previous.
       Every crate licence it records as NOT FOUND has an entry (same name,
       version, licence expression and licence) in the supplement, with a text
       and its source URLs; the supplement has no stale entries; the committed
-      notices hold no NOT FOUND text (Tools#237).
+      notices hold no NOT FOUND text (Tools#237). --supplement-root is the
+      supplement's root_name when it is shared with another workspace (the
+      Wasm workspace uses the Python crate's); by default it must be the
+      generated notices' root_name.
   sums DIR [--verify]
       Writes DIR/SHA256SUMS over the release files, or verifies DIR against it.
 
@@ -78,6 +92,32 @@ LICENSE_FILES = ("LICENSE", NOTICES, SUPPLEMENT, CPYTHON_LICENSE)
 #: Licence files added after the first release: --recovery requires each only
 #: when the release's files carry it (the rule that release was built under).
 LATER_LICENSE_FILES = (SUPPLEMENT, CPYTHON_LICENSE)
+#: The Wasm workspace's notices root (crates/fair-bioheaders-tools-wasm).
+WASM_ROOT_NAME = "fair-bioheaders-tools-wasm"
+#: The npm package (specs/017-wasm-core; name decided on Tools#249, 2026-12-07).
+NPM_NAME = "@fair-bioheaders/core"
+#: Files of the npm package, under package/ in its tarball.
+NPM_FILES = (
+    "package.json",
+    "README.md",
+    "index.js",
+    "index.d.ts",
+    "fhcore.wasm",
+    *LICENSE_FILES,
+)
+#: The Maven artifact io.github.fair-bioheaders:fair-bioheaders-core-wasm.
+MAVEN_GROUP = "io.github.fair-bioheaders"
+MAVEN_ARTIFACT = "fair-bioheaders-core-wasm"
+#: Where the jar keeps the module and its build-time translation.
+JAR_PACKAGE = "io/github/fairbioheaders/core/"
+WASM_MAGIC = b"\0asm\x01\0\0\0"
+#: The jar's record of the SHA-256 of the module its Chicory classes were translated from.
+JAR_MODULE_SHA = "FhcoreModule.wasm.sha256"
+#: The jar's JPMS name (Automatic-Module-Name).
+JAR_MODULE_NAME = "io.github.fairbioheaders.core"
+#: Elements Maven Central requires in a published pom.
+POM_REQUIRED = ("name", "description", "url", "licenses", "developers", "scm")
+WASM_CRATE = Path("crates") / "fair-bioheaders-tools-wasm"
 #: cargo-bundle-licenses 5.0.0 writes this when a crate ships no licence text.
 NOT_FOUND = "NOT FOUND"
 #: A licence text whose scalar value is NOT FOUND: plain or quoted, on the
@@ -189,12 +229,223 @@ def preflight(tag, root=ROOT):
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
     toolkit_transition(root)
+    for where, found in wasm_versions(root).items():
+        if found != version:
+            raise CheckError(
+                f"{where} version {found!r} does not match workspace version {version}"
+            )
     return version, changelog_entry(version, root)
+
+
+def wasm_versions(root=ROOT):
+    """The engine version each Wasm package is built at: the Wasm crate, the
+    npm package and the Maven artifact (without -SNAPSHOT, which build.sh
+    --release drops). preflight requires them all to be the tagged version,
+    so a mismatch stops a release before the wheels are built."""
+    crate = root / WASM_CRATE
+    found = {}
+    cargo = re.search(
+        r'(?ms)^\[package\]$.*?^version = "([^"]+)"',
+        (crate / "Cargo.toml").read_text(encoding="utf-8"),
+    )
+    found[f"{WASM_CRATE.as_posix()}/Cargo.toml"] = cargo.group(1) if cargo else None
+    package = json.loads((crate / "js" / "package.json").read_text(encoding="utf-8"))
+    found[f"{WASM_CRATE.as_posix()}/js/package.json"] = package.get("version")
+    pom = re.search(
+        rf"<artifactId>{re.escape(MAVEN_ARTIFACT)}</artifactId>\s*<version>([^<]+)</version>",
+        (crate / "java" / "pom.xml").read_text(encoding="utf-8"),
+    )
+    found[f"{WASM_CRATE.as_posix()}/java/pom.xml"] = (
+        re.sub(r"-SNAPSHOT$", "", pom.group(1)) if pom else None
+    )
+    return found
 
 
 def expected_files(version):
     wheels = [f"{FILE_STEM}-{version}-cp39-abi3-{p}.whl" for p in PLATFORMS]
     return sorted(wheels + [f"{FILE_STEM}-{version}.tar.gz"])
+
+
+def wasm_files(version, maven_version=None):
+    """The Wasm release artifacts of engine VERSION (Maven MAVEN_VERSION)."""
+    mv = maven_version or version
+    jar = f"{MAVEN_ARTIFACT}-{mv}"
+    return sorted(
+        [
+            f"fhcore-{version}.wasm",
+            f"fair-bioheaders-core-{version}.tgz",
+            f"{jar}.jar",
+            f"{jar}-sources.jar",
+            f"{jar}-javadoc.jar",
+            f"{jar}.pom",
+        ]
+    )
+
+
+def notices_problems(where, notices):
+    """Problems of a Wasm package's THIRD-PARTY-LICENSES.yaml text."""
+    problems = []
+    if not notices.startswith(f"root_name: {WASM_ROOT_NAME}\n"):
+        problems.append(
+            f"{where}: {NOTICES} is not the Wasm workspace's ({WASM_ROOT_NAME})"
+        )
+    if NOT_FOUND_RE.search(notices):
+        problems.append(f"{where}: {NOTICES} has NOT FOUND licence texts")
+    return problems
+
+
+def check_wasm(directory, version, maven_version=None, exact=True):
+    """Check the Wasm release artifacts (packaging/build.sh) in DIRECTORY.
+
+    EXACT: DIRECTORY holds nothing else (check-wasm); check-dist --wasm
+    checks the whole set itself.
+    """
+    directory = Path(directory)
+    mv = maven_version or version
+    expected = wasm_files(version, mv)
+    present = sorted(p.name for p in directory.iterdir() if p.is_file())
+    problems = []
+    missing = sorted(set(expected) - set(present))
+    if missing:
+        raise CheckError("missing files: " + ", ".join(missing))
+    extra = sorted(set(present) - set(expected))
+    if exact and extra:
+        problems.append("unexpected files: " + ", ".join(extra))
+    module = (directory / f"fhcore-{version}.wasm").read_bytes()
+    if not module.startswith(WASM_MAGIC):
+        problems.append(f"fhcore-{version}.wasm is not a Wasm 1.0 module")
+    module_sha = hashlib.sha256(module).hexdigest()
+
+    tgz = f"fair-bioheaders-core-{version}.tgz"
+    with tarfile.open(directory / tgz, "r:gz") as package:
+        members = {m.name: m for m in package.getmembers()}
+        names = sorted(n for n, m in members.items() if m.isfile())
+        want = sorted(f"package/{n}" for n in NPM_FILES)
+        if names != want:
+            problems.append(
+                f"{tgz}: files {', '.join(names)} are not {', '.join(want)}"
+            )
+
+        def read(name):
+            member = members.get(f"package/{name}")
+            return (
+                package.extractfile(member).read()
+                if member and member.isfile()
+                else None
+            )
+
+        manifest = read("package.json")
+        try:
+            manifest = json.loads(manifest) if manifest is not None else {}
+        except ValueError:
+            problems.append(f"{tgz}: package.json is not JSON")
+            manifest = {}
+        if manifest.get("name") != NPM_NAME or manifest.get("version") != version:
+            problems.append(
+                f"{tgz}: package.json says {manifest.get('name')} {manifest.get('version')}, "
+                f"not {NPM_NAME} {version}"
+            )
+        if manifest.get("private"):
+            problems.append(f"{tgz}: package.json is private")
+        if manifest.get("license") != "MPL-2.0":
+            problems.append(
+                f"{tgz}: package.json licence is {manifest.get('license')!r}"
+            )
+        exports = manifest.get("exports")
+        if not isinstance(exports, dict) or "./fhcore.wasm" not in exports:
+            problems.append(f"{tgz}: package.json does not export ./fhcore.wasm")
+        wasm = read("fhcore.wasm")
+        if wasm is None or hashlib.sha256(wasm).hexdigest() != module_sha:
+            problems.append(f"{tgz}: fhcore.wasm is not fhcore-{version}.wasm")
+        notices = read(NOTICES)
+        if notices is not None:
+            problems.extend(notices_problems(tgz, notices.decode("utf-8")))
+
+    jar = f"{MAVEN_ARTIFACT}-{mv}.jar"
+    with zipfile.ZipFile(directory / jar) as archive:
+        names = set(archive.namelist())
+        for licence in LICENSE_FILES:
+            if f"META-INF/{licence}" not in names:
+                problems.append(f"{jar}: no META-INF/{licence}")
+        for name in (
+            "fhcore.wasm",
+            "FhcoreModule.meta",
+            "FhcoreModule.class",
+            "FhCore.class",
+        ):
+            if JAR_PACKAGE + name not in names:
+                problems.append(f"{jar}: no {JAR_PACKAGE}{name}")
+        if JAR_PACKAGE + "fhcore.wasm" in names:
+            if (
+                hashlib.sha256(archive.read(JAR_PACKAGE + "fhcore.wasm")).hexdigest()
+                != module_sha
+            ):
+                problems.append(f"{jar}: fhcore.wasm is not fhcore-{version}.wasm")
+        # The translated classes are from the module whose SHA-256 the build recorded.
+        if JAR_PACKAGE + JAR_MODULE_SHA not in names:
+            problems.append(f"{jar}: no {JAR_PACKAGE}{JAR_MODULE_SHA}")
+        else:
+            recorded = archive.read(JAR_PACKAGE + JAR_MODULE_SHA).decode().strip()
+            if recorded != module_sha:
+                problems.append(
+                    f"{jar}: the Chicory classes were translated from another module "
+                    f"({JAR_MODULE_SHA} {recorded[:12]}..., fhcore-{version}.wasm {module_sha[:12]}...)"
+                )
+        manifest_entries = {}
+        if "META-INF/MANIFEST.MF" in names:
+            for line in archive.read("META-INF/MANIFEST.MF").decode().splitlines():
+                key, _, value = line.partition(":")
+                manifest_entries[key.strip()] = value.strip()
+        if manifest_entries.get("Automatic-Module-Name") != JAR_MODULE_NAME:
+            problems.append(
+                f"{jar}: Automatic-Module-Name is "
+                f"{manifest_entries.get('Automatic-Module-Name')!r}, not {JAR_MODULE_NAME!r}"
+            )
+        if f"META-INF/{NOTICES}" in names:
+            problems.extend(
+                notices_problems(
+                    jar, archive.read(f"META-INF/{NOTICES}").decode("utf-8")
+                )
+            )
+        properties = f"META-INF/maven/{MAVEN_GROUP}/{MAVEN_ARTIFACT}/pom.properties"
+        found = None
+        if properties in names:
+            for line in archive.read(properties).decode("utf-8").splitlines():
+                if line.startswith("version="):
+                    found = line.partition("=")[2].strip()
+        if found != mv:
+            problems.append(f"{jar}: pom.properties version {found!r} is not {mv!r}")
+    sources = f"{MAVEN_ARTIFACT}-{mv}-sources.jar"
+    with zipfile.ZipFile(directory / sources) as archive:
+        if JAR_PACKAGE + "FhCore.java" not in archive.namelist():
+            problems.append(f"{sources}: no {JAR_PACKAGE}FhCore.java")
+    javadoc = f"{MAVEN_ARTIFACT}-{mv}-javadoc.jar"
+    with zipfile.ZipFile(directory / javadoc) as archive:
+        if "index.html" not in archive.namelist():
+            problems.append(f"{javadoc}: no index.html")
+    pom = (directory / f"{MAVEN_ARTIFACT}-{mv}.pom").read_text(encoding="utf-8")
+    coordinates = re.search(
+        rf"<groupId>{re.escape(MAVEN_GROUP)}</groupId>\s*"
+        rf"<artifactId>{re.escape(MAVEN_ARTIFACT)}</artifactId>\s*"
+        rf"<version>([^<]+)</version>",
+        pom,
+    )
+    if not coordinates or coordinates.group(1) != mv:
+        problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom does not declare version {mv}")
+    # The consumer pom: what Central requires, nothing only the build needs.
+    for element in POM_REQUIRED:
+        if not re.search(rf"<{element}>", pom):
+            problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom has no <{element}>")
+    for pattern, what in (
+        (r"<build>", "a <build> section"),
+        (r"\$\{", "unresolved ${...} properties"),
+        (r"<scope>test</scope>", "test dependencies"),
+    ):
+        if re.search(pattern, pom):
+            problems.append(f"{MAVEN_ARTIFACT}-{mv}.pom has {what}")
+    if problems:
+        raise CheckError("; ".join(problems))
+    return expected
 
 
 def wheel_metadata(path):
@@ -277,7 +528,7 @@ def refuse_tracked(directory):
         )
 
 
-def check_dist(directory, version, recovery=False):
+def check_dist(directory, version, recovery=False, wasm=False):
     """Check a release's distribution files.
 
     RECOVERY (pypi-recovery on an existing tag) requires each later licence
@@ -285,12 +536,15 @@ def check_dist(directory, version, recovery=False):
     releases cut before it are checked against the rule they were built under:
     the complete-notices rule (Tools#237: the supplement in every artifact, no
     NOT FOUND text) and the CPython licence (engine 0.3.0). A file some
-    artifacts carry is required in all of them.
+    artifacts carry is required in all of them. WASM: the directory also
+    holds the Wasm release artifacts (check_wasm).
     """
     directory = Path(directory)
     refuse_tracked(directory)
     present = sorted(p.name for p in directory.iterdir() if p.is_file())
     expected = expected_files(version)
+    if wasm:
+        expected = sorted(expected + wasm_files(version))
     problems = []
     extra = sorted(set(present) - set(expected))
     missing = sorted(set(expected) - set(present))
@@ -298,7 +552,8 @@ def check_dist(directory, version, recovery=False):
         problems.append("unexpected files: " + ", ".join(extra))
     if missing:
         problems.append("missing files: " + ", ".join(missing))
-    artifacts = sorted(set(present) & set(expected))
+    # The wheels and the sdist; the Wasm artifacts are check_wasm's.
+    artifacts = sorted(set(present) & set(expected_files(version)))
     licences = {name: artifact_licences(directory / name) for name in artifacts}
     required = tuple(
         licence
@@ -307,6 +562,11 @@ def check_dist(directory, version, recovery=False):
         or licence not in LATER_LICENSE_FILES
         or any(licence in found for found, _ in licences.values())
     )
+    if wasm and not missing:
+        try:
+            check_wasm(directory, version, exact=False)
+        except CheckError as error:
+            problems.append(str(error))
     for name in artifacts:
         problems.extend(licence_problems(name, *licences[name], required=required))
         if not name.endswith(".whl"):
@@ -321,12 +581,15 @@ def check_dist(directory, version, recovery=False):
     return expected
 
 
-def check_notices(generated, supplement, notices_text=None):
+def check_notices(generated, supplement, notices_text=None, supplement_root=None):
     """Check the licence-text supplement against the generated notices.
 
     GENERATED and SUPPLEMENT are cargo-bundle-licenses bundles (dicts): the
     tool's own output without --previous, and the hand-maintained supplement
-    passed to it as --previous. Returns the (name, version) keys supplemented.
+    passed to it as --previous. SUPPLEMENT_ROOT is the supplement's
+    root_name when it is shared with another workspace (default: the
+    generated notices' root_name). Returns the (name, version) keys
+    supplemented.
     """
 
     def libraries(bundle, what):
@@ -336,10 +599,10 @@ def check_notices(generated, supplement, notices_text=None):
         return libs
 
     problems = []
-    if supplement.get("root_name") != generated.get("root_name"):
+    root = supplement_root or generated.get("root_name")
+    if supplement.get("root_name") != root:
         problems.append(
-            f"supplement root_name {supplement.get('root_name')!r} is not "
-            f"{generated.get('root_name')!r}"
+            f"supplement root_name {supplement.get('root_name')!r} is not {root!r}"
         )
     missing = {}
     for lib in libraries(generated, "generated notices"):
@@ -465,6 +728,11 @@ def main(argv=None):
     p.add_argument("directory", type=Path)
     p.add_argument("--version", required=True)
     p.add_argument("--recovery", action="store_true")
+    p.add_argument("--wasm", action="store_true")
+    p = sub.add_parser("check-wasm")
+    p.add_argument("directory", type=Path)
+    p.add_argument("--version", required=True)
+    p.add_argument("--maven-version")
     p = sub.add_parser("sums")
     p.add_argument("directory", type=Path)
     p.add_argument("--verify", action="store_true")
@@ -472,6 +740,7 @@ def main(argv=None):
     p.add_argument("--generated", type=Path, required=True)
     p.add_argument("--supplement", type=Path, default=CRATE / SUPPLEMENT)
     p.add_argument("--notices", type=Path, default=CRATE / NOTICES)
+    p.add_argument("--supplement-root")
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -482,7 +751,12 @@ def main(argv=None):
         elif args.command == "version":
             print(pep440(workspace_versions()[0]))
         elif args.command == "check-dist":
-            for name in check_dist(args.directory, args.version, args.recovery):
+            for name in check_dist(
+                args.directory, args.version, args.recovery, args.wasm
+            ):
+                print(name)
+        elif args.command == "check-wasm":
+            for name in check_wasm(args.directory, args.version, args.maven_version):
                 print(name)
         elif args.command == "sums":
             names = (
@@ -498,7 +772,10 @@ def main(argv=None):
             except OSError as error:
                 raise CheckError(f"cannot read {args.notices}: {error}") from error
             keys = check_notices(
-                load_json(args.generated), load_json(args.supplement), notices_text
+                load_json(args.generated),
+                load_json(args.supplement),
+                notices_text,
+                args.supplement_root,
             )
             print(f"{len(keys)} crates supplemented")
     except CheckError as error:

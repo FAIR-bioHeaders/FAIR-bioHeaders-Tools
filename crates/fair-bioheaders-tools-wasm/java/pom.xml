@@ -5,8 +5,9 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
   JVM host for the FAIR-bioHeaders Wasm module (specs/017-wasm-core), over
-  Chicory (pure Java; no native library). Packaging design only: nothing is
-  published from here, and the coordinates are provisional (Tools#249).
+  Chicory (pure Java; no native library). The coordinates are decided
+  (Tools#249, 2026-12-07); nothing is published from here: maintainers
+  publish the jars that release.yml builds and attests (release/ENGINE-RELEASE.md).
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -26,6 +27,22 @@
       <url>https://mozilla.org/MPL/2.0/</url>
     </license>
   </licenses>
+  <developers>
+    <developer>
+      <name>FAIR-bioHeaders contributors</name>
+      <organization>FAIR-bioHeaders</organization>
+      <organizationUrl>https://github.com/FAIR-bioHeaders</organizationUrl>
+    </developer>
+  </developers>
+  <scm>
+    <connection>scm:git:https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools.git</connection>
+    <developerConnection>scm:git:https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools.git</developerConnection>
+    <url>https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/tree/main/crates/fair-bioheaders-tools-wasm/java</url>
+  </scm>
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/issues</url>
+  </issueManagement>
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
@@ -38,6 +55,15 @@
     <fhcore.faultModule></fhcore.faultModule>
     <fhcore.nativeReceipt></fhcore.nativeReceipt>
     <fhcore.require>false</fhcore.require>
+    <!-- How ParityTest runs the module: precompiled (the jar's build-time translation, as
+         FhCore.load()), compiled (translated at run time) or interpreted. -->
+    <fhcore.mode>precompiled</fhcore.mode>
+    <!-- The licence files the jar carries in META-INF (the module is a combined work of the
+         Rust crates its notices list): the repository's LICENSE, the Wasm workspace's notices,
+         the licence-text supplement they were generated with, and the CPython licence of the
+         HTML entity data. -->
+    <fhcore.repo>${project.basedir}/../../..</fhcore.repo>
+    <project.build.outputTimestamp>2026-12-07T00:00:00Z</project.build.outputTimestamp>
   </properties>
 
   <dependencies>
@@ -71,6 +97,10 @@
       <resource>
         <directory>${project.build.directory}/wasm</directory>
       </resource>
+      <resource>
+        <directory>${project.build.directory}/licenses</directory>
+        <targetPath>META-INF</targetPath>
+      </resource>
     </resources>
     <!-- Every plugin the build runs is pinned (the enforcer's requirePluginVersions checks it), so
          the build does not change with the Maven version on the machine. -->
@@ -79,10 +109,23 @@
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-clean-plugin</artifactId><version>3.5.0</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.4.2</version>
+          <configuration>
+            <archive>
+              <!-- A stable JPMS name for module-path users (the jar has no module-info). -->
+              <manifestEntries><Automatic-Module-Name>io.github.fairbioheaders.core</Automatic-Module-Name></manifestEntries>
+            </archive>
+          </configuration>
+        </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-install-plugin</artifactId><version>3.1.4</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-deploy-plugin</artifactId><version>3.1.4</version></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-site-plugin</artifactId><version>3.21.0</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-source-plugin</artifactId><version>3.3.1</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-javadoc-plugin</artifactId><version>3.12.0</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.11.0</version></plugin>
       </plugins>
     </pluginManagement>
     <plugins>
@@ -117,9 +160,105 @@
             <goals><goal>run</goal></goals>
             <configuration>
               <target>
-                <copy file="${fhcore.wasm}" tofile="${project.build.directory}/wasm/io/github/fairbioheaders/core/fhcore.wasm" failonerror="true"/>
+                <!-- overwrite: Ant skips a destination newer than its source, which would pair a
+                     stale module with a fresh translation when -Dfhcore.wasm changes. -->
+                <copy file="${fhcore.wasm}" tofile="${project.build.directory}/wasm/io/github/fairbioheaders/core/fhcore.wasm" failonerror="true" overwrite="true"/>
+                <!-- The SHA-256 of the module the Chicory plugin translates (the same file), so
+                     the jar's translation can be checked against its fhcore.wasm
+                     (FhCoreTest, release/engine_release.py check-wasm). -->
+                <checksum file="${fhcore.wasm}" algorithm="SHA-256" property="fhcore.wasm.sha256"/>
+                <echo file="${project.build.directory}/wasm/io/github/fairbioheaders/core/FhcoreModule.wasm.sha256" message="${fhcore.wasm.sha256}&#10;"/>
+                <copy todir="${project.build.directory}/licenses" failonerror="true" overwrite="true">
+                  <fileset file="${fhcore.repo}/LICENSE"/>
+                  <fileset file="${fhcore.repo}/crates/fair-bioheaders-tools-wasm/THIRD-PARTY-LICENSES.yaml"/>
+                  <fileset file="${fhcore.repo}/crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES-SUPPLEMENT.json"/>
+                  <fileset file="${fhcore.repo}/crates/fair-bioheaders-tools/licenses/CPYTHON-3.13.16-LICENSE.txt"/>
+                </copy>
+                <!-- A missing file would leave the jar without it: fail instead. -->
+                <fail message="a licence file is missing from META-INF">
+                  <condition>
+                    <not>
+                      <resourcecount count="4">
+                        <fileset dir="${project.build.directory}/licenses" includes="LICENSE,THIRD-PARTY-LICENSES.yaml,THIRD-PARTY-LICENSES-SUPPLEMENT.json,CPYTHON-3.13.16-LICENSE.txt"/>
+                      </resourcecount>
+                    </not>
+                  </condition>
+                </fail>
               </target>
             </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- Translate the module to JVM bytecode at build time (research R10): FhCore.load()
+             then starts without the seconds of run-time translation. The generated classes
+             (FhcoreModule*) and the module's metadata (FhcoreModule.meta) go into the jar
+             beside fhcore.wasm, which the interpreter and the run-time compiler still use. -->
+        <groupId>com.dylibso.chicory</groupId>
+        <artifactId>chicory-compiler-maven-plugin</artifactId>
+        <version>${chicory.version}</version>
+        <executions>
+          <execution>
+            <id>fhcore-compile</id>
+            <goals><goal>compile</goal></goals>
+            <configuration>
+              <name>io.github.fairbioheaders.core.FhcoreModule</name>
+              <wasmFile>${fhcore.wasm}</wasmFile>
+              <!-- A function too large for the compiler is interpreted; say which. -->
+              <interpreterFallback>WARN</interpreterFallback>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- The published pom (target/.flattened-pom.xml, which build.sh ships): the coordinates,
+             the metadata Maven Central requires and the runtime dependencies with their versions
+             resolved; no build section, properties or test dependencies, which consumers do not
+             need. The checkout's pom.xml stays the build file. -->
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>flatten-maven-plugin</artifactId>
+        <version>1.10.1</version>
+        <configuration>
+          <flattenMode>ossrh</flattenMode>
+          <outputDirectory>${project.build.directory}</outputDirectory>
+          <updatePomFile>true</updatePomFile>
+        </configuration>
+        <executions>
+          <execution>
+            <id>flatten</id>
+            <phase>process-resources</phase>
+            <goals><goal>flatten</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- Maven Central requires a sources jar and a javadoc jar beside the jar. -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-source-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>attach-sources</id>
+            <goals><goal>jar-no-fork</goal></goals>
+            <configuration>
+              <!-- Sources only: not the module, nor the translated classes the build generates. -->
+              <excludeResources>true</excludeResources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-javadoc-plugin</artifactId>
+        <configuration>
+          <!-- The hand-written API only, not the generated FhcoreModule classes. -->
+          <sourcepath>${project.basedir}/src/main/java</sourcepath>
+          <doclint>all,-missing</doclint>
+          <failOnWarnings>true</failOnWarnings>
+        </configuration>
+        <executions>
+          <execution>
+            <id>attach-javadocs</id>
+            <goals><goal>jar</goal></goals>
           </execution>
         </executions>
       </plugin>
@@ -134,6 +273,7 @@
             <fhcore.faultModule>${fhcore.faultModule}</fhcore.faultModule>
             <fhcore.nativeReceipt>${fhcore.nativeReceipt}</fhcore.nativeReceipt>
             <fhcore.require>${fhcore.require}</fhcore.require>
+            <fhcore.mode>${fhcore.mode}</fhcore.mode>
             <chicory.version>${chicory.version}</chicory.version>
           </systemPropertyVariables>
         </configuration>

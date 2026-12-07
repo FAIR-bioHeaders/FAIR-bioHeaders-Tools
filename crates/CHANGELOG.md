@@ -7,6 +7,29 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Wasm release packaging (specs/017, T014; Tools#249).** Each `core-v*`
+  release now also carries the Wasm module (`fhcore-X.Y.Z.wasm`), the npm
+  package `@fair-bioheaders/core` (`fair-bioheaders-core-X.Y.Z.tgz`) and the
+  Maven jars and pom of `io.github.fair-bioheaders:fair-bioheaders-core-wasm`,
+  built and checked by `wasm.yml` and attached under the release's
+  SHA256SUMS, attestations and a second SBOM. Nothing is published to npm or
+  Maven Central by CI. Both packages carry `LICENSE`, the Wasm workspace's
+  own third-party notices (new:
+  `crates/fair-bioheaders-tools-wasm/THIRD-PARTY-LICENSES.yaml`, generated
+  with the existing supplement), the supplement and the CPython licence.
+  `release/engine_release.py` gains `check-wasm`, `check-dist --wasm` and
+  `notices --supplement-root`; `stage-release.sh` gains `--wasm`, and
+  `preflight` requires the Wasm packages to be at the tagged version. The
+  Python SBOM attestation now covers only the wheels and the sdist. The
+  wheels, the sdist, their notices and the C ABI are unchanged.
+- **JVM host: the module translated at build time.** `FhCore.load()` runs
+  the module that Chicory's Maven plugin translated to JVM bytecode when the
+  jar was built, so the first instance in a JVM starts in about 1.3-1.8 s
+  rather than 3-7 s; warm verify throughput is unchanged (research R10).
+  `FhCore.loadInterpreted()` runs the interpreter; `new FhCore(module,
+  true)` still translates at run time. JS: `FhCore.load()` with no argument
+  loads the packaged `fhcore.wasm`. Wasm interface 0.2 is unchanged.
+
 ## 0.6.0 — 2026-12-06
 
 C ABI 0.6 (additive over 0.5: streaming path APIs), `validate-whole`, and
