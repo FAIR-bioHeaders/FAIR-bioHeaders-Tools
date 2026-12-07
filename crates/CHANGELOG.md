@@ -18,7 +18,8 @@ are released together from `core-vX.Y.Z` tags; see
   buffers a whitespace run inside a sequence line (it is hashed as read),
   and the collection it holds is bounded by `in_memory_decompressed_bytes`
   (default 1 GiB): each record counts `seqcol::RECORD_BYTES` (128) bytes
-  plus its name's bytes as JSON. A FASTA over it (a small gzip of one huge
+  plus its name's bytes as JSON, and a growing name's buffer counts while
+  it grows, so one huge name never needs more than the limit. A FASTA over it (a small gzip of one huge
   name, or millions of records) now gives a `rejected` result with the
   diagnostic `LIMIT.in-memory-decompressed-bytes` (new
   `SeqColError::Limit`; PyO3 status `rejected`, C `FH_SEQCOL_REJECTED`)

@@ -47,8 +47,9 @@
 //! whitespace inside a sequence line is hashed as it is read, not held).
 //! What the collection holds is bounded by the engine's
 //! `in_memory_decompressed_bytes` limit: each record counts
-//! [`RECORD_BYTES`] plus its name's bytes as JSON writes them, and a
-//! collection that would hold more stops with [`SeqColError::Limit`] (diagnostic
+//! [`RECORD_BYTES`] plus its name's bytes as JSON writes them (and, while a
+//! name's buffer grows, the old and the new buffer), and a collection that
+//! would hold more stops with [`SeqColError::Limit`] (diagnostic
 //! `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one huge name
 //! or of millions of records fails cleanly instead of exhausting memory.
 
@@ -487,13 +488,13 @@ impl SeqColDigester {
             Line::Start => unreachable!("handled above"),
             Line::BeforeName if !whitespace => {
                 self.hold(json_bytes(bytes))?;
-                self.name.extend_from_slice(bytes);
+                self.push_name(bytes)?;
                 self.line = Line::Name;
             }
             Line::Name if whitespace => self.line = Line::AfterName,
             Line::Name => {
                 self.hold(json_bytes(bytes))?;
-                self.name.extend_from_slice(bytes);
+                self.push_name(bytes)?;
             }
             Line::BeforeName | Line::AfterName | Line::Ignored => {}
             Line::Sequence if whitespace => {
@@ -505,6 +506,30 @@ impl SeqColDigester {
             }
             Line::Sequence => self.sequence_bytes(bytes),
         }
+        Ok(())
+    }
+
+    /// Append to the name. Growing its buffer allocates the new capacity
+    /// while the old one is still held, so the growth itself must fit the
+    /// limit too (with what is held already): otherwise one huge name would
+    /// need about twice the limit (a trap on a 2 GiB Wasm host). The growth
+    /// steps depend only on the bytes, so the error does not depend on the
+    /// split.
+    fn push_name(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
+        let needed = self.name.len() + bytes.len();
+        let capacity = self.name.capacity();
+        if needed > capacity {
+            let target = needed.max(capacity.saturating_mul(2)).max(8);
+            let peak = self
+                .held
+                .saturating_add(capacity as u64)
+                .saturating_add(target as u64);
+            if peak > self.max_held {
+                return self.stop(limit_error(self.max_held));
+            }
+            self.name.reserve_exact(target - self.name.len());
+        }
+        self.name.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -726,15 +751,17 @@ mod tests {
                     other => panic!("{size}: {other:?}"),
                 }
             }
-            // Within the limit: computed.
+            // Within the limit (and room for the last name's 8-byte buffer):
+            // computed.
             assert_eq!(
-                limited(&records, 1_000 * (RECORD_BYTES + 1), size)
+                limited(&records, 1_000 * (RECORD_BYTES + 1) + 8, size)
                     .unwrap()
                     .names
                     .len(),
                 1_000
             );
-            assert!(limited(&name, 10_000 + RECORD_BYTES, size).is_ok());
+            // A name needs room for its buffer to grow: about three times its size.
+            assert!(limited(&name, 40_000 + RECORD_BYTES, size).is_ok());
         }
     }
 
