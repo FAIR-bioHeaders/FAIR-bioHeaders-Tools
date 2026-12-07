@@ -16,8 +16,9 @@ ignore = [
     # workspace enables (`cargo tree -e features -i serde_json`). The patched
     # 1.0.157 made `Number::from_string_unchecked` private; jsonschema 0.63.2 and
     # the latest 0.64.1 still call it under `arbitrary-precision`, so 1.0.157 does
-    # not build here. Remove both entries and update serde_json once jsonschema
-    # builds with >= 1.0.157.
+    # not build here. Fixed upstream in Stranger6667/jsonschema#2088 (merged
+    # 2026-12-06, not yet released). Remove both entries and update serde_json
+    # (and jsonschema) once a jsonschema release includes that fix.
     { id = "RUSTSEC-2026-0650", reason = "needs serde_json raw_value, not enabled; 1.0.157 breaks jsonschema arbitrary-precision; remove when jsonschema is compatible" },
     { id = "RUSTSEC-2026-0649", reason = "needs serde_json raw_value, not enabled; 1.0.157 breaks jsonschema arbitrary-precision; remove when jsonschema is compatible" },
 ]
