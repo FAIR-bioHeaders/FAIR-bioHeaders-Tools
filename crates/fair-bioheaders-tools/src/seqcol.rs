@@ -47,11 +47,25 @@
 //! whitespace inside a sequence line is hashed as it is read, not held).
 //! What the collection holds is bounded by the engine's
 //! `in_memory_decompressed_bytes` limit: each record counts
-//! [`RECORD_BYTES`] plus its name's bytes as JSON writes them (and, while a
-//! name's buffer grows, the old and the new buffer), and a collection that
-//! would hold more stops with [`SeqColError::Limit`] (diagnostic
-//! `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one huge name
-//! or of millions of records fails cleanly instead of exhausting memory.
+//! [`RECORD_BYTES`] plus twice its name's bytes as JSON writes them (the
+//! collection and the result), and while a name's buffer grows the old and
+//! the new buffer count too; a finished name keeps no spare capacity, and
+//! the level-1 digests stream their canonical JSON into the hasher. A
+//! collection that would hold more stops with [`SeqColError::Limit`]
+//! (diagnostic `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one
+//! huge name, of many long names or of millions of records fails cleanly
+//! instead of exhausting memory. Measured at the largest record count the
+//! limit accepts (`tests/seqcol_memory.rs`, the Wasm hosts' API tests),
+//! the heap requested natively is about 0.36-0.5 of the limit; a Wasm
+//! module, with its result document, grows to about the limit, plus up to
+//! about 20% for its allocator's fragmentation, plus the input when the
+//! input is passed whole. A name's buffer and the arrays grow with fallible
+//! allocations, so memory that runs out below the limit stops the reading
+//! with a [`SeqColError::Limit`] saying so, not an abort. The default 1 GiB
+//! holds about 4.16 million records with
+//! 1-character names and about 3.6 million with 16-25-byte names. The
+//! rejection is reported once the whole input was read, because a framing
+//! error later in the input still wins.
 
 use crate::Container;
 use crate::diagnostics::Code;
@@ -89,11 +103,20 @@ pub struct SeqColLevel1 {
 
 impl SeqCol {
     /// The level-1 digests.
+    ///
+    /// Each canonical JSON array is streamed into the hasher, never held:
+    /// the same bytes as [`canonical_strings`] and [`canonical_integers`]
+    /// give, without a copy of the collection.
     pub fn level1(&self) -> SeqColLevel1 {
+        let digest = |write: &dyn Fn(&mut Sha512)| {
+            let mut hasher = Sha512::new();
+            write(&mut hasher);
+            BASE64URL_NOPAD.encode(&hasher.finalize()[..24])
+        };
         SeqColLevel1 {
-            names: sha512t24u(&canonical_strings(&self.names)),
-            lengths: sha512t24u(&canonical_integers(&self.lengths)),
-            sequences: sha512t24u(&canonical_strings(&self.sequences)),
+            names: digest(&|h| write_strings(&self.names, h)),
+            lengths: digest(&|h| write_integers(&self.lengths, h)),
+            sequences: digest(&|h| write_strings(&self.sequences, h)),
         }
     }
 
@@ -138,59 +161,109 @@ pub fn sha512t24u(data: &[u8]) -> String {
     BASE64URL_NOPAD.encode(&hash[..24])
 }
 
+/// Where canonical JSON is written: a buffer, or a hasher (the level-1
+/// digests stream it, so the bytes hashed are exactly the bytes a buffer
+/// would hold).
+trait Out {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Out for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+impl Out for Sha512 {
+    fn put(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
 /// Canonical JSON of an array of strings: Python's `json.dumps` with
 /// `ensure_ascii=False` (RFC 8785 for strings): `"` and `\` escaped, the
 /// controls U+0000..U+001F as `\b \t \n \f \r` or `\u00xx`, every other
 /// character as itself in UTF-8.
 pub fn canonical_strings(items: &[String]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + items.iter().map(|s| s.len() + 3).sum::<usize>());
-    out.push(b'[');
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.push(b',');
-        }
-        canonical_json_string(item, &mut out);
-    }
-    out.push(b']');
+    write_strings(items, &mut out);
     out
 }
 
-/// One canonical JSON string literal appended to `out`: `"` and `\`
+fn write_strings(items: &[String], out: &mut impl Out) {
+    out.put(b"[");
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.put(b",");
+        }
+        canonical_json_string(item, out);
+    }
+    out.put(b"]");
+}
+
+/// One canonical JSON string literal written to `out`: `"` and `\`
 /// escaped, the controls U+0000..U+001F as `\b \t \n \f \r` or
 /// `\u00xx`, every other byte as itself (refget's `ensure_ascii=False`,
-/// RFC 8785 for these characters). Extracted from [`canonical_strings`]
-/// and reused by [`SeqColLevel1::digest`] (Tools #274); the encoding is
-/// injective, so distinct inputs never share literal bytes.
-fn canonical_json_string(item: &str, out: &mut Vec<u8>) {
-    out.push(b'"');
-    for &byte in item.as_bytes() {
-        match byte {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            0x08 => out.extend_from_slice(b"\\b"),
-            b'\t' => out.extend_from_slice(b"\\t"),
-            b'\n' => out.extend_from_slice(b"\\n"),
-            0x0c => out.extend_from_slice(b"\\f"),
-            b'\r' => out.extend_from_slice(b"\\r"),
-            0x00..=0x1f => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
-            _ => out.push(byte),
-        }
+/// RFC 8785 for these characters). Reused by [`SeqColLevel1::digest`]
+/// (Tools #274); the encoding is injective, so distinct inputs never share
+/// literal bytes. Runs of bytes that need no escape are written whole.
+fn canonical_json_string(item: &str, out: &mut impl Out) {
+    out.put(b"\"");
+    let bytes = item.as_bytes();
+    let mut start = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        let escaped: &[u8] = match byte {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            0x08 => b"\\b",
+            b'\t' => b"\\t",
+            b'\n' => b"\\n",
+            0x0c => b"\\f",
+            b'\r' => b"\\r",
+            0x00..=0x1f => {
+                out.put(&bytes[start..i]);
+                out.put(format!("\\u{byte:04x}").as_bytes());
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        out.put(&bytes[start..i]);
+        out.put(escaped);
+        start = i + 1;
     }
-    out.push(b'"');
+    out.put(&bytes[start..]);
+    out.put(b"\"");
 }
 
 /// Canonical JSON of an array of non-negative integers.
 pub fn canonical_integers(items: &[u64]) -> Vec<u8> {
-    let mut out = String::with_capacity(2 + items.len() * 8);
-    out.push('[');
-    for (index, item) in items.iter().enumerate() {
+    let mut out = Vec::with_capacity(2 + items.len() * 8);
+    write_integers(items, &mut out);
+    out
+}
+
+fn write_integers(items: &[u64], out: &mut impl Out) {
+    out.put(b"[");
+    let mut digits = [0u8; 20];
+    for (index, &item) in items.iter().enumerate() {
         if index > 0 {
-            out.push(',');
+            out.put(b",");
         }
-        out.push_str(&item.to_string());
+        // The decimal digits, most significant first.
+        let mut at = digits.len();
+        let mut n = item;
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        out.put(&digits[at..]);
     }
-    out.push(']');
-    out.into_bytes()
+    out.put(b"]");
 }
 
 /// Why a collection could not be computed.
@@ -238,10 +311,21 @@ pub const LONE_CR: &str = "line endings of CR alone: the SeqCol reference (gtars
 pub const NOT_UTF8: &str = "stream did not contain valid UTF-8";
 
 /// The bytes each record is counted as holding besides its name, against
-/// the `in_memory_decompressed_bytes` limit: its sequence identifier, its
-/// length and their bookkeeping in the collection, and their share of the
-/// JSON or binding objects the result is returned as.
-pub const RECORD_BYTES: u64 = 128;
+/// the `in_memory_decompressed_bytes` limit: its sequence identifier and
+/// length with their allocations, the three arrays' slots (which double as
+/// they grow, the old and the new array held while they are copied) and
+/// its share of the result document (the Wasm module's JSON). Measured
+/// natively and in the module (`tests/seqcol_memory.rs`, the hosts' API
+/// tests). A name counts twice its bytes as JSON: once in the collection,
+/// once in the result.
+pub const RECORD_BYTES: u64 = 256;
+
+/// The bytes a collection is counted as holding before its first record:
+/// the result document's fixed part (its keys, the digests and a warning)
+/// with room to spare. With each name and record counted twice their share
+/// of the document, a collection within the default limit of 1 GiB always
+/// has a document within the hosts' result bound (2^29 - 24 bytes).
+pub const DOCUMENT_BYTES: u64 = 1024;
 
 /// The bytes of a name's characters as JSON writes them (`"` and `\\` as
 /// two bytes, the other controls as up to six), so the limit also bounds the
@@ -257,12 +341,31 @@ fn json_bytes(bytes: &[u8]) -> u64 {
         .sum()
 }
 
-fn limit_error(max: u64) -> SeqColError {
+/// The diagnostic when the host could not allocate what the collection
+/// needs although the limit allowed it (a Wasm module whose memory is full,
+/// for instance with the whole input held beside it): an error, not an
+/// abort, reported as the limit's rejection.
+fn allocation_error(max: u64, records: usize) -> SeqColError {
+    SeqColError::Limit(Box::new(Diagnostic::new(
+        Code::LimitDecompressed,
+        format!(
+            "the sequence collection could not be allocated at record {records}: memory ran \
+             out below the in-memory limit of {max} bytes; read the input in chunks rather \
+             than whole, or use a host with more memory"
+        ),
+    )))
+}
+
+/// The limit diagnostic: the limit, the records read when it was reached
+/// (the same however the input is split) and the remedy.
+fn limit_error(max: u64, records: usize) -> SeqColError {
     SeqColError::Limit(Box::new(Diagnostic::new(
         Code::LimitDecompressed,
         format!(
             "the sequence collection needs more than the in-memory limit of {max} bytes \
-             (each record counts {RECORD_BYTES} bytes and its name's bytes as JSON)"
+             at record {records} (each record counts {RECORD_BYTES} bytes and twice its \
+             name's bytes as JSON); raise the in_memory_decompressed_bytes limit to \
+             compute it"
         ),
     )))
 }
@@ -350,7 +453,7 @@ impl SeqColDigester {
             partial_len: 0,
             partial_need: 0,
             failed: None,
-            held: 0,
+            held: DOCUMENT_BYTES,
             max_held: max,
             after_cr: false,
             lone_cr: false,
@@ -371,9 +474,33 @@ impl SeqColDigester {
     fn hold(&mut self, bytes: u64) -> Result<(), SeqColError> {
         self.held = self.held.saturating_add(bytes);
         if self.held > self.max_held {
-            return self.stop(limit_error(self.max_held));
+            return self.over();
         }
         Ok(())
+    }
+
+    /// The records read, counting the current one.
+    fn records(&self) -> usize {
+        self.collection.names.len() + usize::from(self.in_record)
+    }
+
+    /// Stop with `error`, dropping the collection: nothing reads it again.
+    fn stop_holding(&mut self, error: SeqColError) -> Result<(), SeqColError> {
+        self.collection = SeqCol::default();
+        self.name = Vec::new();
+        self.stop(error)
+    }
+
+    /// The limit is reached in the current record.
+    fn over(&mut self) -> Result<(), SeqColError> {
+        let error = limit_error(self.max_held, self.records());
+        self.stop_holding(error)
+    }
+
+    /// Memory ran out before the limit was reached.
+    fn out_of_memory(&mut self) -> Result<(), SeqColError> {
+        let error = allocation_error(self.max_held, self.records());
+        self.stop_holding(error)
     }
 
     /// Feed the next bytes. After an error every call returns it again.
@@ -471,7 +598,7 @@ impl SeqColDigester {
         }
         if self.line == Line::Start {
             self.line = if character == '>' {
-                self.end_record();
+                self.end_record()?;
                 self.in_record = true;
                 self.hold(RECORD_BYTES)?;
                 Line::BeforeName
@@ -487,13 +614,13 @@ impl SeqColDigester {
         match self.line {
             Line::Start => unreachable!("handled above"),
             Line::BeforeName if !whitespace => {
-                self.hold(json_bytes(bytes))?;
+                self.hold(2 * json_bytes(bytes))?;
                 self.push_name(bytes)?;
                 self.line = Line::Name;
             }
             Line::Name if whitespace => self.line = Line::AfterName,
             Line::Name => {
-                self.hold(json_bytes(bytes))?;
+                self.hold(2 * json_bytes(bytes))?;
                 self.push_name(bytes)?;
             }
             Line::BeforeName | Line::AfterName | Line::Ignored => {}
@@ -514,7 +641,11 @@ impl SeqColDigester {
     /// limit too (with what is held already): otherwise one huge name would
     /// need about twice the limit (a trap on a 2 GiB Wasm host). The growth
     /// steps depend only on the bytes, so the error does not depend on the
-    /// split.
+    /// split. The check counts the name's bytes twice (as `held` charges
+    /// them) and its old and new buffers as well, so one name can be at most
+    /// about 0.4 of the limit when its length is a power of 2, and only
+    /// about 0.2 of it just past a power of 2 (the step to the next power
+    /// needs 5 times the old capacity).
     fn push_name(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
         let needed = self.name.len() + bytes.len();
         let capacity = self.name.capacity();
@@ -525,9 +656,15 @@ impl SeqColDigester {
                 .saturating_add(capacity as u64)
                 .saturating_add(target as u64);
             if peak > self.max_held {
-                return self.stop(limit_error(self.max_held));
+                return self.over();
             }
-            self.name.reserve_exact(target - self.name.len());
+            if self
+                .name
+                .try_reserve_exact(target - self.name.len())
+                .is_err()
+            {
+                return self.out_of_memory();
+            }
         }
         self.name.extend_from_slice(bytes);
         Ok(())
@@ -541,20 +678,36 @@ impl SeqColDigester {
         }
     }
 
-    fn end_record(&mut self) {
+    /// Add the current record to the collection. The arrays grow with
+    /// fallible allocations, so a host whose memory runs out below the limit
+    /// gets an error, not an abort.
+    fn end_record(&mut self) -> Result<(), SeqColError> {
         self.drop_pending();
         if !self.in_record {
-            return;
+            return Ok(());
         }
-        let name = String::from_utf8(std::mem::take(&mut self.name))
+        let c = &mut self.collection;
+        let mut sequence = String::new();
+        if c.names.try_reserve(1).is_err()
+            || c.lengths.try_reserve(1).is_err()
+            || c.sequences.try_reserve(1).is_err()
+            || sequence.try_reserve_exact(35).is_err()
+        {
+            return self.out_of_memory();
+        }
+        let mut name = String::from_utf8(std::mem::take(&mut self.name))
             .expect("name bytes are validated UTF-8 characters");
+        // The buffer doubled as the name grew: keep only the name.
+        name.shrink_to_fit();
         let hash = std::mem::replace(&mut self.hasher, Sha512::new()).finalize();
-        self.collection.names.push(name);
-        self.collection.lengths.push(self.length);
-        self.collection
-            .sequences
-            .push(format!("SQ.{}", BASE64URL_NOPAD.encode(&hash[..24])));
+        sequence.push_str("SQ.");
+        BASE64URL_NOPAD.encode_append(&hash[..24], &mut sequence);
+        let c = &mut self.collection;
+        c.names.push(name);
+        c.lengths.push(self.length);
+        c.sequences.push(sequence);
         self.length = 0;
+        Ok(())
     }
 
     /// The collection after the last chunk.
@@ -565,7 +718,7 @@ impl SeqColDigester {
         if self.partial_need > 0 {
             return Err(SeqColError::Data(NOT_UTF8.to_owned()));
         }
-        self.end_record();
+        self.end_record()?;
         if self.lone_cr || self.after_cr {
             self.collection.warnings.push(LONE_CR.to_owned());
         }
@@ -747,21 +900,28 @@ mod tests {
                     Err(SeqColError::Limit(d)) => {
                         assert_eq!(d.code, "LIMIT.in-memory-decompressed-bytes");
                         assert!(d.message.contains(&format!("limit of {max} bytes")));
+                        assert!(d.message.contains("raise the in_memory_decompressed_bytes"));
                     }
                     other => panic!("{size}: {other:?}"),
                 }
             }
-            // Within the limit (and room for the last name's 8-byte buffer):
-            // computed.
-            assert_eq!(
-                limited(&records, 1_000 * (RECORD_BYTES + 1) + 8, size)
-                    .unwrap()
-                    .names
-                    .len(),
-                1_000
-            );
-            // A name needs room for its buffer to grow: about three times its size.
-            assert!(limited(&name, 40_000 + RECORD_BYTES, size).is_ok());
+            // Exactly within the limit (the document's fixed part, each
+            // 1-byte name counted twice, and room for the last name's 8-byte
+            // buffer): computed; one byte less is over.
+            let fits = DOCUMENT_BYTES + 1_000 * (RECORD_BYTES + 2) + 8;
+            assert_eq!(limited(&records, fits, size).unwrap().names.len(), 1_000);
+            assert!(matches!(
+                limited(&records, fits - 1, size),
+                Err(SeqColError::Limit(_))
+            ));
+            // A name counts twice, and its buffer's last step (8,192 to
+            // 16,384 bytes, at the 8,193rd byte) needs both buffers.
+            let fits = DOCUMENT_BYTES + RECORD_BYTES + 2 * 8_193 + 8_192 + 16_384;
+            assert!(limited(&name, fits, size).is_ok());
+            assert!(matches!(
+                limited(&name, fits - 1, size),
+                Err(SeqColError::Limit(_))
+            ));
         }
     }
 

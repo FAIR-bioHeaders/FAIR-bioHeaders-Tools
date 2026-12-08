@@ -4123,9 +4123,10 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
 /// (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
 /// length and sequence digest: memory grows with the number of records and
 /// the length of their names, never with the sequence, and is bounded by the
-/// engine's in_memory_decompressed_bytes limit (128 bytes per record plus
-/// its name); a collection over it is FH_SEQCOL_REJECTED with the diagnostic
-/// LIMIT.in-memory-decompressed-bytes.
+/// engine's in_memory_decompressed_bytes limit (256 bytes per record plus
+/// twice its name; raise it with fh_options_raise_limit); a collection over
+/// it is FH_SEQCOL_REJECTED with the diagnostic
+/// LIMIT.in-memory-decompressed-bytes, once the whole input was read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_seqcol_bytes(
     e: *const fh_engine,

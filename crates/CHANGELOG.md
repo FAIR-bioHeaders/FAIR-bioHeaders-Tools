@@ -32,24 +32,54 @@ are released together from `core-vX.Y.Z` tags; see
 - **Wasm interface 0.3: SeqCol and vitalStats (specs/017, T013a).** New
   exports `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` and
   `fh_vital_stats_bytes`, with the PyO3 dicts' shapes; the chunked SeqCol
-  digests a genome of any size in bounded memory. JS `engine.seqcol`,
-  `engine.seqcolChunks`, `engine.vitalStats`; Java `FhEngine.seqcol`,
-  `FhEngine.vitalStats`. The hosts refuse a 0.2 module. The C ABI and the
-  PyO3 shapes are unchanged.
+  takes a genome past a runtime's single-call limit, in memory proportional
+  to its records and names (not its sequence bytes), up to the limit
+  below. JS `engine.seqcol`, `engine.seqcolChunks`, `engine.vitalStats`;
+  Java `FhEngine.seqcol`, `FhEngine.vitalStats`. The hosts refuse a 0.2
+  module. The C ABI and the PyO3 shapes are unchanged.
 - **SeqCol memory is bounded (all bindings).** The digester no longer
   buffers a whitespace run inside a sequence line (it is hashed as read),
-  and the collection it holds is bounded by `in_memory_decompressed_bytes`
-  (default 1 GiB): each record counts `seqcol::RECORD_BYTES` (128) bytes
-  plus its name's bytes as JSON, and a growing name's buffer counts while
-  it grows, so one huge name never needs more than the limit. A FASTA over
-  it (a small gzip of one huge name, or millions of records) now gives a `rejected` result with the
-  diagnostic `LIMIT.in-memory-decompressed-bytes` (new
-  `SeqColError::Limit`; PyO3 status `rejected`, C `FH_SEQCOL_REJECTED`)
-  instead of exhausting memory; raise the limit for larger collections
-  (about 8 million records with short names at the default). A framing
-  rejection later in the input still wins. `SeqColDigester::feed` and
-  `finish` return `SeqColError`; `Engine::seqcol_digester` gives one under
-  the engine's limit.
+  and what a SeqCol holds is bounded by `in_memory_decompressed_bytes`
+  (default 1 GiB): each record counts `seqcol::RECORD_BYTES` (256) bytes
+  plus twice its name's bytes as JSON (the collection and the result), and
+  a growing name's old and new buffers count while it grows. A finished
+  name keeps no spare capacity, and the level-1 digests stream their
+  canonical JSON into the hasher instead of copying the arrays (the
+  digests are unchanged); the result document's fixed part is charged
+  (`seqcol::DOCUMENT_BYTES`, 1024), so a collection within the default
+  limit always has a document within the hosts' result bound. Measured at
+  the largest record count the limit accepts, the heap requested natively
+  is about 0.36-0.5 of the limit; a Wasm module, with its result
+  document, grows to about the limit, plus up to about 20% for its
+  allocator's fragmentation, plus the input of a whole-input call. A
+  name's buffer and the arrays grow with fallible allocations (and the
+  Wasm document too), so memory that runs out below the limit gives a
+  rejection saying so (or `FH_E_RANGE` for the Wasm document), not an
+  abort; only a small allocation meeting full memory can still trap. On
+  Chicory, read large FASTAs in chunks and raise the limit to at most
+  about 1.5 GiB. A FASTA over the limit (a small gzip of
+  one huge name, of many long names or of millions of records) gives a
+  `rejected` result with the diagnostic
+  `LIMIT.in-memory-decompressed-bytes` (new `SeqColError::Limit`; PyO3
+  status `rejected`, C `FH_SEQCOL_REJECTED`) instead of exhausting memory.
+  The message gives the record reached and says to raise
+  `in_memory_decompressed_bytes`. The default holds about 4.16 million
+  records with 1-character names and about 3.6 million with 16-25-byte
+  names; raise it with `raise_limits` (Python), `fh_options_raise_limit`
+  (C) or the engine options' `raise_limits` (Wasm hosts, up to what their
+  memory holds; above about 1 GiB a collection of long names has a
+  document over the hosts' result bound, `FH_E_RANGE`). The rejection is
+  reported once the whole input was read, so a framing rejection later in
+  the input still wins; a stream's feeds answer need-more until its
+  finish. `SeqColDigester::feed` and `finish`
+  return `SeqColError`; `Engine::seqcol_digester` gives one under the
+  engine's limit.
+- **Hosts bound the result document.** The JS host refuses a result
+  document over V8's longest string, and the JVM host one over
+  `FhCore.MAX_RESULT_JSON_BYTES` (536,870,888 bytes), with `FH_E_RANGE`
+  (`FhException`), and stay usable. The JS bound can be lowered, not
+  raised. The Wasm SeqCol document is counted first and written into one
+  allocation of its exact size.
 - **The framer's in-memory limit message no longer depends on the split.**
   `FHR header lines held in memory (3 copies) exceed the in-memory limit of
   N bytes` replaces a message that counted the bytes buffered when the

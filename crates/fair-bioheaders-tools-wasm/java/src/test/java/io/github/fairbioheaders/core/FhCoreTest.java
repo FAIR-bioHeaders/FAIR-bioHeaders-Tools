@@ -193,6 +193,148 @@ class FhCoreTest {
         assertTrue(!core.poisoned());
     }
 
+    // What the digester counts against in_memory_decompressed_bytes (seqcol.rs): the document's
+    // fixed part, then per record RECORD_BYTES and twice each (ASCII) name byte, and at each step
+    // of a name's buffer (0 to 8 bytes, then doubling) the old and the new buffer too.
+    private static final long DOCUMENT_BYTES = 1024;
+    private static final long RECORD_BYTES = 256;
+
+    private static int[] cycled(int[] cycle, int n) {
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = cycle[i % cycle.length];
+        }
+        return out;
+    }
+
+    private static boolean accepted(long max, int[] lengths) {
+        long held = DOCUMENT_BYTES;
+        for (int len : lengths) {
+            held += RECORD_BYTES;
+            if (held > max) {
+                return false;
+            }
+            long capacity = 0;
+            while (capacity < len) {
+                long at = capacity + 1;
+                long target = Math.max(Math.max(2 * capacity, 8), at);
+                if (held + 2 * at + capacity + target > max) {
+                    return false;
+                }
+                capacity = target;
+            }
+            held += 2L * len;
+            if (held > max) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The largest count of records cycling through {@code cycle} that {@code max} accepts. */
+    private static int largest(long max, int[] cycle) {
+        int lo = 0;
+        int hi = 1;
+        while (accepted(max, cycled(cycle, hi))) {
+            lo = hi;
+            hi *= 2;
+        }
+        while (hi - lo > 1) {
+            int mid = (lo + hi) >>> 1;
+            if (accepted(max, cycled(cycle, mid))) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    private static byte[] seqcolGzip(int[] lengths) throws Exception {
+        java.util.Map<Integer, byte[]> members = new java.util.HashMap<>();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (int n : lengths) {
+            byte[] member = members.get(n);
+            if (member == null) {
+                byte[] record = new byte[1 + n + 6];
+                java.util.Arrays.fill(record, (byte) 'a');
+                record[0] = '>';
+                System.arraycopy("\nACGT\n".getBytes(StandardCharsets.UTF_8), 0, record, 1 + n, 6);
+                member = gzip(record, 9);
+                members.put(n, member);
+            }
+            out.write(member);
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void seqcolAtTheLimitStaysNearItAtTheLargestAcceptedCount() throws Exception {
+        // A 64 MiB in_memory_decompressed_bytes; names of 2^16 and 2^16 + 1, 2^20 and 2^20 + 1
+        // bytes (a buffer that doubled as the name grew) and mixed lengths, whole and chunked.
+        // The largest count the limit accepts is computed and one more record is rejected. The
+        // module's memory grows to about the limit: the allocator's fragmentation comes on top,
+        // and a whole call holds its input too.
+        final long limit = 64L << 20;
+        final long slack = 4L << 20;
+        int[] mixed = {1, (1 << 12) + 1, 300, (1 << 16) + 1, 17, 1 << 14};
+        Object[][] cases = {
+            {new int[] {1 << 16}, false},
+            {new int[] {(1 << 16) + 1}, false},
+            {new int[] {1 << 20}, false},
+            {new int[] {(1 << 20) + 1}, false},
+            {mixed, false},
+            {new int[] {(1 << 16) + 1}, true},
+            {mixed, true},
+        };
+        for (Object[] k : cases) {
+            int[] cycle = (int[]) k[0];
+            boolean chunked = (Boolean) k[1];
+            int fits = largest(limit, cycle);
+            for (int count : new int[] {fits, fits + 1}) {
+                boolean computed = count == fits;
+                byte[] input = seqcolGzip(cycled(cycle, count));
+                String what = java.util.Arrays.toString(cycle) + " x " + count + (chunked ? " (chunked)" : "");
+                FhCore core = FhCore.load();
+                try (FhEngine engine = core.engine("{\"limits\":{\"in_memory_decompressed_bytes\":" + limit + "}}")) {
+                    long base = core.memoryBytes();
+                    String json = chunked
+                            ? engine.seqcol(new ByteArrayInputStream(input), 64 << 10)
+                            : engine.seqcol(input);
+                    JsonNode r = JSON.readTree(json);
+                    if (computed) {
+                        assertEquals("computed", r.get("status").asText(), what);
+                        assertEquals(count, r.get("names").size());
+                    } else {
+                        assertEquals("rejected", r.get("status").asText(), what);
+                        assertTrue(r.get("diagnostic").get("message").asText()
+                                .contains("raise the in_memory_decompressed_bytes limit"));
+                    }
+                    long grew = core.memoryBytes() - base;
+                    double bound = 1.25 * limit + slack + (chunked ? 0 : input.length);
+                    System.out.printf("SeqCol %s %s: linear memory grew %d bytes (%.3f of the limit)%n",
+                            what, computed ? "computed" : "rejected", grew, (double) grew / limit);
+                    assertTrue(grew <= bound, what + ": linear memory grew " + grew + " > " + bound);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aResultDocumentOverTheHostsBoundIsARangeErrorAndDoesNotPoison() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            byte[] file = ">a\nACGT\n>b\nACGT\n".getBytes(StandardCharsets.UTF_8);
+            String whole = engine.seqcol(file);
+            core.maxResultJsonBytes = whole.length() - 1;
+            FhException e = assertThrows(FhException.class, () -> engine.seqcol(file));
+            assertEquals(4, e.code());
+            assertTrue(!core.poisoned());
+            core.maxResultJsonBytes = FhCore.MAX_RESULT_JSON_BYTES;
+            assertEquals(whole, engine.seqcol(file));
+        }
+    }
+
     @Test
     void callFailuresCarryTheCAbiCodes() {
         FhCore core = FhCore.load();

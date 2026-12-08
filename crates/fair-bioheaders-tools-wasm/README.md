@@ -32,9 +32,22 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   each feed consumes its whole chunk synchronously, handing the digester
   less than 2.1 MiB of payload at a time, so feed modest chunks). The
   collection (names, identifiers, lengths) and the result document are
-  bounded by `in_memory_decompressed_bytes` (default 1 GiB; 128 bytes per
-  record plus its name): over it, the result is `rejected` with
-  `LIMIT.in-memory-decompressed-bytes`, not a trap. JS
+  bounded by `in_memory_decompressed_bytes` (default 1 GiB, about 4.16
+  million records with 1-character names; 256 bytes per record plus twice
+  its name): over it, the result is `rejected` with
+  `LIMIT.in-memory-decompressed-bytes`, reported by the finishing call
+  once the whole input was read (feeds answer `need-more` until then).
+  The module's memory for a SeqCol grows to about the limit, plus up to
+  about 20% for the allocator's fragmentation, plus the input in a
+  whole-input call. If memory runs out first, the large allocations fail
+  cleanly (a `rejected` result saying memory ran out, or `FH_E_RANGE` for
+  the document) and the instance stays usable; only a small allocation
+  meeting full memory can still trap. On Chicory (memory under 2 GiB),
+  read large FASTAs in chunks, and raise the limit with `{"raise_limits":
+  {"in_memory_decompressed_bytes": n}}` to at most about 1.5 GiB. Above
+  about 1 GiB a collection of long names has a document (about half the
+  limit) over the hosts' result bound, so it ends in `FH_E_RANGE` on both
+  hosts. JS
   `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
   `FhEngine.seqcol(InputStream, chunkSize)`.
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS

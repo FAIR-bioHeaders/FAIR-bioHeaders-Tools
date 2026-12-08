@@ -85,6 +85,23 @@ public final class FhCore {
     /** {@code fh_container_for_name}'s result for a name that is not UTF-8. */
     public static final int C_INVALID_NAME = -3;
     /**
+     * The largest result document this host decodes into a {@code String} (as the JS host:
+     * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
+     * module, and the instance stays usable. A SeqCol within the default {@code
+     * in_memory_decompressed_bytes} limit always fits (its names and records are counted at least
+     * twice their share of the document); near that limit a collection of long names comes within
+     * a fraction of a percent of it, and over a raised limit a SeqCol document can pass it.
+     *
+     * <p>A document near this bound becomes a {@code String} of about as many UTF-16 characters
+     * (with the decoding's own buffers, about 1.5 GiB of heap), so a JVM with a smaller heap can
+     * still throw {@link OutOfMemoryError} under it. That error escapes the call but does not
+     * poison the instance: the result is freed in the module first.
+     */
+    public static final int MAX_RESULT_JSON_BYTES = 536_870_888;
+
+    /** {@link #MAX_RESULT_JSON_BYTES}, lowered by tests to exercise the refusal. */
+    int maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
+    /**
      * The stack of the thread module calls run on: enough for every input under the default
      * limits, with a wide margin (see the crate README). Raising depth limits may need more.
      */
@@ -438,8 +455,12 @@ public final class FhCore {
         try {
             int rc = (int) call(resultRc, r)[0];
             int jp = (int) call(resultJsonPtr, r)[0];
-            int jn = (int) call(resultJsonLen, r)[0];
-            String json = new String(memory.readBytes(jp, jn), StandardCharsets.UTF_8);
+            long jn = call(resultJsonLen, r)[0] & 0xffffffffL;
+            if (jn > maxResultJsonBytes) {
+                throw new FhException(4, "the result document is " + jn + " bytes, over the "
+                        + maxResultJsonBytes + "-byte limit of this host");
+            }
+            String json = new String(memory.readBytes(jp, (int) jn), StandardCharsets.UTF_8);
             int dp = (int) call(resultDataPtr, r)[0];
             int dn = (int) call(resultDataLen, r)[0];
             byte[] data = dn == 0 ? new byte[0] : memory.readBytes(dp, dn);

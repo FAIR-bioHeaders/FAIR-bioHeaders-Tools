@@ -129,6 +129,12 @@ export declare class FhCore {
    */
   static load(source?: WebAssembly.Module | Bytes): Promise<FhCore>;
   static fromModule(module: WebAssembly.Module): FhCore;
+  /**
+   * The largest result document decoded (`MAX_RESULT_JSON_BYTES`); a larger one is `FhError` code 4.
+   * It can only be lowered: a value that is not an integer from 0 to `MAX_RESULT_JSON_BYTES` is a
+   * `RangeError`.
+   */
+  maxResultJsonBytes: number;
   readonly poisoned: boolean;
   /** The module's linear memory in bytes (it grows, and never shrinks). */
   readonly memoryBytes: number;
@@ -163,11 +169,23 @@ export declare class Engine {
     onPayload: (piece: Uint8Array) => void | Promise<void>,
     options?: { container?: ContainerName | number },
   ): Promise<Omit<StripResult, "payload">>;
-  /** The GA4GH sequence collection of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
+  /**
+   * The GA4GH sequence collection of a FASTA (its FHR header skipped, gzip/BGZF decoded). A
+   * collection over the engine's `in_memory_decompressed_bytes` (256 bytes per record plus twice
+   * its name; default 1 GiB, about 4.16 million short-named records; raise it with the engine
+   * option `raise_limits`, as far as the module's memory goes) is `rejected` with
+   * `LIMIT.in-memory-decompressed-bytes`, once the whole input was read (a later framing error wins).
+   * The module's memory holds the input beside the collection, which grows to about the limit plus
+   * the allocator's fragmentation: read a large FASTA with `seqcolChunks`. If memory runs out first,
+   * the result is `rejected` saying so, or the call throws `FhError` code 4 for the document.
+   */
   seqcol(data: Bytes): SeqColResult;
-  /** A chunked SeqCol. Each feed digests its whole chunk synchronously: feed modest chunks (64 KiB to a few MiB). */
+  /**
+   * A chunked SeqCol. Each feed digests its whole chunk synchronously: feed modest chunks (64 KiB
+   * to a few MiB). Feeds answer need-more until `finish`, which reports a limit rejection.
+   */
   seqcolStream(): SeqColStream;
-  /** The SeqCol of chunks: `seqcol` of their concatenation, in bounded memory (each chunk digested synchronously). */
+  /** The SeqCol of chunks: `seqcol` of their concatenation, in memory proportional to the records and names (each chunk digested synchronously). */
   seqcolChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<SeqColResult>;
   /** `vitalStats` of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
   vitalStats(data: Bytes): VitalStatsResult;
@@ -209,7 +227,11 @@ export interface VitalStatsResult extends WithJson {
   diagnostic: Diagnostic | null;
 }
 
-/** A chunked SeqCol: each feed consumes its whole chunk. */
+/**
+ * A chunked SeqCol: each feed consumes its whole chunk. A feed answers `rejected` only for a
+ * framing error; a collection over the in-memory limit keeps answering `need-more` and is
+ * rejected by `finish`, so that a later framing error wins.
+ */
 export declare class SeqColStream {
   readonly handle: number;
   feed(chunk: Bytes): "need-more" | "rejected";

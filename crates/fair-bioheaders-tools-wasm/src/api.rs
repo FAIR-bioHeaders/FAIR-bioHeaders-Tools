@@ -19,8 +19,8 @@ use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
     ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
     HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
-    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, StripError, StripSummary,
-    Stripper, Value, Verifier, VitalStats, VitalStatsError,
+    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripError,
+    StripSummary, Stripper, Value, Verifier, VitalStats, VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
@@ -695,65 +695,95 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
             return Ok(out.to_string());
         }
     };
-    Ok(computed_json(collection))
+    computed_json(collection)
 }
 
 /// The `computed` document, written straight from the collection (the bytes
-/// `json!` would give, keys in the same order) with no JSON tree: each array
-/// is dropped as it is written, so a collection of millions of records needs
-/// little more than itself and the document. The engine's
-/// `in_memory_decompressed_bytes` limit bounds both (`seqcol::RECORD_BYTES`).
-fn computed_json(collection: SeqCol) -> String {
+/// `json!` would give, keys in the same order) with no JSON tree: a first
+/// pass counts its bytes, the second writes them into one allocation of
+/// exactly that size, so the peak is the collection plus the document. The
+/// engine's `in_memory_decompressed_bytes` limit counts both
+/// (`seqcol::RECORD_BYTES`, each name twice). When the module's memory
+/// cannot hold the document (the whole input held beside a collection near
+/// the limit), the call fails with `FH_E_RANGE` instead of aborting.
+fn computed_json(collection: SeqCol) -> Result<String, Failure> {
     let level1 = collection.level1();
     let digest = level1.digest();
-    let SeqCol {
-        names,
-        lengths,
-        sequences,
-        warnings,
-    } = collection;
-    let size = 256
-        + names.iter().map(|n| n.len() + 3).sum::<usize>()
-        + lengths.len() * 21
-        + sequences.iter().map(|s| s.len() + 3).sum::<usize>()
-        + warnings.iter().map(|w| w.len() + 3).sum::<usize>();
-    let mut out = Vec::with_capacity(size);
-    let string = |out: &mut Vec<u8>, s: &str| {
-        serde_json::to_writer(out, s).expect("a string serializes");
-    };
-    let strings = |out: &mut Vec<u8>, items: Vec<String>| {
-        out.push(b'[');
-        for (i, item) in items.into_iter().enumerate() {
-            if i > 0 {
-                out.push(b',');
-            }
-            string(out, &item);
-        }
-        out.push(b']');
-    };
-    out.extend_from_slice(b"{\"status\":\"computed\",\"digest\":");
-    string(&mut out, &digest);
-    out.extend_from_slice(b",\"level1\":{\"names\":");
-    string(&mut out, &level1.names);
-    out.extend_from_slice(b",\"lengths\":");
-    string(&mut out, &level1.lengths);
-    out.extend_from_slice(b",\"sequences\":");
-    string(&mut out, &level1.sequences);
-    out.extend_from_slice(b"},\"names\":");
-    strings(&mut out, names);
-    out.extend_from_slice(b",\"lengths\":[");
-    for (i, length) in lengths.into_iter().enumerate() {
-        if i > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(length.to_string().as_bytes());
+    let mut count = Count(0);
+    write_computed(&mut count, &collection, &level1, &digest).expect("counting cannot fail");
+    let mut out = Vec::new();
+    if out.try_reserve_exact(count.0).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the SeqCol document of {} bytes does not fit in the module's memory: \
+                 read the input in chunks rather than whole",
+                count.0
+            ),
+        ));
     }
-    out.extend_from_slice(b"],\"sequences\":");
-    strings(&mut out, sequences);
-    out.extend_from_slice(b",\"warnings\":");
-    strings(&mut out, warnings);
-    out.extend_from_slice(b",\"message\":null,\"diagnostic\":null}");
-    String::from_utf8(out).expect("JSON is UTF-8")
+    write_computed(&mut out, &collection, &level1, &digest).expect("a Vec takes the bytes");
+    debug_assert_eq!(
+        out.len(),
+        count.0,
+        "the document's size was counted exactly"
+    );
+    drop(collection);
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+}
+
+/// A writer that only counts.
+struct Count(usize);
+
+impl std::io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_computed(
+    out: &mut impl std::io::Write,
+    c: &SeqCol,
+    level1: &SeqColLevel1,
+    digest: &str,
+) -> std::io::Result<()> {
+    fn strings(out: &mut impl std::io::Write, items: &[String]) -> std::io::Result<()> {
+        out.write_all(b"[")?;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.write_all(b",")?;
+            }
+            serde_json::to_writer(&mut *out, item)?;
+        }
+        out.write_all(b"]")
+    }
+    out.write_all(b"{\"status\":\"computed\",\"digest\":")?;
+    serde_json::to_writer(&mut *out, digest)?;
+    out.write_all(b",\"level1\":{\"names\":")?;
+    serde_json::to_writer(&mut *out, &level1.names)?;
+    out.write_all(b",\"lengths\":")?;
+    serde_json::to_writer(&mut *out, &level1.lengths)?;
+    out.write_all(b",\"sequences\":")?;
+    serde_json::to_writer(&mut *out, &level1.sequences)?;
+    out.write_all(b"},\"names\":")?;
+    strings(out, &c.names)?;
+    out.write_all(b",\"lengths\":[")?;
+    for (i, length) in c.lengths.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        write!(out, "{length}")?;
+    }
+    out.write_all(b"],\"sequences\":")?;
+    strings(out, &c.sequences)?;
+    out.write_all(b",\"warnings\":")?;
+    strings(out, &c.warnings)?;
+    out.write_all(b",\"message\":null,\"diagnostic\":null}")
 }
 
 /// `fh_engine_seqcol_bytes`: the GA4GH sequence collection of a FASTA held

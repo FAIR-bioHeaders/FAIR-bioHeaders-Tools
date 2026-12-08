@@ -53,7 +53,11 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 // (2^29 - 24 UTF-16 units; one UTF-8 byte gives at most one unit, so a
 // document of at most this many bytes always fits). A larger one is a
 // range error (FH_E_RANGE), freed in the module, and the instance stays
-// usable. Only a SeqCol of millions of records comes near it.
+// usable. A SeqCol within the default in_memory_decompressed_bytes limit
+// always fits (its names and records are counted at least twice their share
+// of the document); near that limit a collection of long names comes within
+// a fraction of a percent of it, and over a raised limit a SeqCol document
+// can pass it.
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
 const u32 = (x) => x >>> 0;
@@ -288,12 +292,26 @@ export class FhCore {
   }
 
   /** The module's linear memory in bytes (it grows, and never shrinks). */
+  /** The largest result document decoded: `MAX_RESULT_JSON_BYTES` unless lowered. */
+  get maxResultJsonBytes() {
+    return this.#maxResultJsonBytes;
+  }
+
+  /** Lower the result bound (tests do); it cannot be raised past `MAX_RESULT_JSON_BYTES`. */
+  set maxResultJsonBytes(n) {
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_RESULT_JSON_BYTES) {
+      throw new RangeError(`maxResultJsonBytes must be an integer from 0 to ${MAX_RESULT_JSON_BYTES}`);
+    }
+    this.#maxResultJsonBytes = n;
+  }
+
   get memoryBytes() {
     return this.#x.memory.buffer.byteLength;
   }
 
   #x;
   #state;
+  #maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
 
   // Run `f`, which enters the module. Whatever escapes it poisons the
   // instance: the module may have been left mid-call. (`FhError`s thrown
@@ -356,10 +374,14 @@ export class FhCore {
         const mem = () => new Uint8Array(x.memory.buffer);
         const jp = u32(x.fh_result_json_ptr(r));
         const jn = u32(x.fh_result_json_len(r));
-        if (jn > MAX_RESULT_JSON_BYTES) {
+        if (jn > this.#maxResultJsonBytes) {
+          const bound =
+            this.#maxResultJsonBytes === MAX_RESULT_JSON_BYTES
+              ? "the longest JavaScript string"
+              : "this host's lowered result bound";
           throw new FhError(
             4,
-            `the result document is ${jn} bytes, over the ${MAX_RESULT_JSON_BYTES}-byte limit of a JavaScript string`,
+            `the result document is ${jn} bytes, over the ${this.#maxResultJsonBytes}-byte limit of ${bound}`,
           );
         }
         const json = utf8.decode(mem().subarray(jp, jp + jn));
