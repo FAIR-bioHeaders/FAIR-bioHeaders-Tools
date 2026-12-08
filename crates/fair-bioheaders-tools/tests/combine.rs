@@ -143,6 +143,17 @@ fn family_is_checked_before_the_sequence_is_read() {
 /// engine that allows that depth in JSON, with a bad sequence.
 #[test]
 fn sequence_errors_come_before_the_header_s() {
+    // The 1,100-deep record needs more stack than a test thread has in a
+    // debug build.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(sequence_errors_come_before_the_header_s_on_a_big_stack)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn sequence_errors_come_before_the_header_s_on_a_big_stack() {
     use fair_bioheaders_tools::{EngineBuilder, LimitKind};
     let engine = EngineBuilder::new()
         .raise_limit(LimitKind::YamlDepth, 5000)
