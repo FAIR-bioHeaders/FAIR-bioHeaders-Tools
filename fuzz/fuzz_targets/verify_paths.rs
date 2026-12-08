@@ -13,13 +13,14 @@
 //! - bytes 1-3: with the selector, the 32-bit seed of the split points and
 //!   read lengths (so the same three bytes give other splits under another
 //!   selector);
-//! - byte 4, `rep`, and byte 5, `split`: the input is `data[..at]` then
-//!   `data[at..]` repeated `1 << (rep % 21)` times, where
-//!   `at = split * data.len() / 256`, capped near 3 MiB. `rep = 0` reads the
-//!   data as it is. This takes small inputs past the engine's 64 KiB feed
-//!   and sniff limits and its 1 MiB read buffer, which mutation alone
-//!   reaches slowly (a 256-byte tail needs 4096 copies for 1 MiB, so the
-//!   exponent goes past 12);
+//! - byte 4, `rep`, and byte 5, `split`: when `rep >= 0xe0`, the input is
+//!   `data[..at]` then `data[at..]` repeated `1 << ((rep & 0x1f) % 21)`
+//!   times, where `at = split * data.len() / 256`, capped near 3 MiB; any
+//!   smaller `rep` reads the data as it is. This takes small inputs past
+//!   the engine's 64 KiB feed and sniff limits and its 1 MiB read buffer,
+//!   which mutation alone reaches slowly (a 256-byte tail needs 4096 copies
+//!   for 1 MiB, so the exponent goes past 12). Only one `rep` in eight
+//!   amplifies: a large input runs about 30 times slower;
 //! - the data from byte 6.
 //!
 //! Each run writes its input to a scratch file in the temporary directory
@@ -43,7 +44,10 @@ const CAP: usize = 3 << 20;
 
 /// `data[..at]`, then `data[at..]` repeated (at most `CAP` bytes of it).
 fn amplify(data: &[u8], rep: u8, split: u8) -> Cow<'_, [u8]> {
-    let copies = 1usize << (rep % 21);
+    if rep < 0xe0 {
+        return Cow::Borrowed(data);
+    }
+    let copies = 1usize << ((rep & 0x1f) % 21);
     let at = usize::from(split) * data.len() / 256;
     let (head, tail) = data.split_at(at);
     if copies == 1 || tail.is_empty() {
