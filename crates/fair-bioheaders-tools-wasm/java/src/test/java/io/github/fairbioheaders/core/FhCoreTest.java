@@ -405,19 +405,16 @@ class FhCoreTest {
     }
 
     @Test
-    void combineHoldsItsInputAndOutputAndRunningOutOfMemoryIsRange() throws Exception {
+    void combineHoldsItsInputAndOutput() throws Exception {
         // A 160 MiB FASTA, plain and gzip (about 290:1). Measured on a fresh instance: the module
         // holds the input and one output buffer (for gzip, sized by counting the decompressed
-        // bytes first). Then with Chicory's memory (under 2 GiB) held but for about 250 MB (plain)
-        // or 150 MB (gzip), the sequence fits and its output does not: FH_E_RANGE naming the
-        // remedy (the host's condition, not the files'), and the instance stays usable.
+        // bytes first).
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] big = fastaBody(160 << 20);
         byte[] packed = gzip(big, 9);
-        for (Object[] c : new Object[][] {{"plain", big, 1_900_000_000}, {"gzip", packed, 2_000_000_000}}) {
+        for (Object[] c : new Object[][] {{"plain", big}, {"gzip", packed}}) {
             String what = (String) c[0];
             byte[] seq = (byte[]) c[1];
-            int hold = (int) c[2];
             FhCore core = FhCore.load();
             FhEngine engine = core.engine();
             long base = core.memoryBytes();
@@ -428,21 +425,78 @@ class FhCoreTest {
             assertTrue(grew <= seq.length + r.data().length + (16L << 20), what + ": grew " + grew);
             assertTrue(java.util.Arrays.equals(big, 0, 1000, r.data(), r.data().length - big.length,
                     r.data().length - big.length + 1000), what);
+        }
+    }
 
-            core = FhCore.load();
-            FhEngine fresh = core.engine();
-            long held = core.call("fh_alloc", hold)[0];
-            assertTrue(held != 0, "could not hold " + hold + " bytes");
-            FhException e = assertThrows(FhException.class,
-                    () -> fresh.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq));
-            assertEquals(4, e.code(), e.getMessage());
-            assertTrue(e.getMessage().contains("memory ran out holding the combined output in memory")
-                    && e.getMessage().contains("use a host with more memory"), e.getMessage());
-            assertTrue(!core.poisoned(), what);
-            assertEquals("valid", JSON.readTree(fresh.verify(file)).get("outcome").asText());
-            core.call("fh_free", held, hold);
-            FhCore.Result again = fresh.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
-            assertTrue(java.util.Arrays.equals(r.data(), again.data()), what);
+    // The extension-fields vector's record with `keys` more extension keys of `width` bytes each.
+    private static byte[] extensionMetadata(int keys, int width) throws Exception {
+        StringBuilder s = new StringBuilder();
+        for (String line : new String(corpus("valid/fasta-extension-fields.fhr.fasta"), StandardCharsets.ISO_8859_1)
+                .split("\n")) {
+            if (line.startsWith(";~") && !line.startsWith(";~checksum")) {
+                s.append(line.substring(2)).append('\n');
+            }
+        }
+        for (int i = 0; i < keys; i++) {
+            s.append("x-k").append(i).append(": ").append("v".repeat(width)).append('\n');
+        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void combineAcrossThePointWhereMemoryRunsOutIsRangeOrWrittenNeverATrap() throws Exception {
+        // Review of #305 (M1): free memory swept in 64 KiB steps from where the inputs just fit
+        // to 1 MiB past where the combine is first written (each step holds the rest of Chicory's
+        // 2 GiB, so the sweep is smaller than the JS host's, which also covers gzip). Every step is FH_E_RANGE (the host's
+        // condition, naming the remedy) or written, and the instance stays usable: the output
+        // buffer and the working room for the rest of the call are reserved fallibly. The same
+        // array as both inputs (a restamp) is copied in once.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] body = fastaBody(1 << 20);
+        byte[] restamp = new byte[file.length + body.length];
+        System.arraycopy(file, 0, restamp, 0, file.length);
+        System.arraycopy(body, 0, restamp, file.length, body.length);
+        Object[][] cases = {
+            {"plain", file, FhCore.C_FASTA, body},
+            {"large metadata", extensionMetadata(500, 100), FhCore.C_METADATA_YAML, body},
+            {"restamp", restamp, FhCore.C_FASTA, restamp},
+        };
+        long max = 32767L * 65536;
+        long step = 1 << 16;
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] metadata = (byte[]) c[1];
+            int metadataContainer = (int) c[2];
+            byte[] seq = (byte[]) c[3];
+            byte[] reference = FhCore.load().engine().combine(metadataContainer, metadata, FhCore.C_FASTA, seq).data();
+            int range = 0;
+            long fits = Long.MAX_VALUE;
+            for (long free = metadata == seq ? seq.length : seq.length + metadata.length;
+                    fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                long toHold = max - core.memoryBytes() - free;
+                while (toHold > step) {
+                    long before = core.memoryBytes();
+                    assertTrue(core.call("fh_alloc", Math.min(Integer.MAX_VALUE - 131072, toHold - 32))[0] != 0, what);
+                    toHold -= core.memoryBytes() - before;
+                }
+                String where = what + ", " + free + " bytes free";
+                try {
+                    FhCore.Result r = engine.combine(metadataContainer, metadata, FhCore.C_FASTA, seq);
+                    assertTrue(java.util.Arrays.equals(reference, r.data()), where);
+                    fits = Math.min(fits, free);
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
+                            e.getMessage());
+                    assertEquals(Long.MAX_VALUE, fits, where + ": written with " + fits);
+                    range++;
+                }
+                assertTrue(!core.poisoned(), where);
+                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
+            }
+            assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
         }
     }
 

@@ -466,11 +466,19 @@ impl Engine {
     /// it is copied). Running out of memory is
     /// [`ReservingStripError::OutOfMemory`], never an abort. `fail`
     /// simulates it (fault injection).
+    ///
+    /// `headroom` more bytes are reserved with the buffer and released at
+    /// once, before the strip: a host whose memory only grows (Wasm) keeps
+    /// them free, so the smaller allocations that follow (the inflater,
+    /// the caller's work after the strip) find room where the buffer only
+    /// just fitted, instead of running out where they cannot fail
+    /// gracefully (review of #305).
     pub(crate) fn strip_bytes_reserving(
         &self,
         container: Container,
         input: &[u8],
         spare: usize,
+        headroom: usize,
         fail: bool,
     ) -> Result<(Vec<u8>, StripSummary), ReservingStripError> {
         let payload_bound = if input.starts_with(&gzip::MAGIC) {
@@ -486,8 +494,18 @@ impl Engine {
         let wanted = payload_bound.saturating_add(spare);
         let mut bytes = Vec::new();
         if fail || bytes.try_reserve_exact(wanted).is_err() {
-            return Err(ReservingStripError::OutOfMemory(wanted));
+            return Err(ReservingStripError::OutOfMemory(
+                wanted.saturating_add(headroom),
+            ));
         }
+        let mut room = Vec::<u8>::new();
+        if room.try_reserve_exact(headroom).is_err() {
+            drop(bytes);
+            return Err(ReservingStripError::OutOfMemory(
+                wanted.saturating_add(headroom),
+            ));
+        }
+        drop(room);
         let writer = ReservingVec {
             bytes,
             out_of_memory: false,

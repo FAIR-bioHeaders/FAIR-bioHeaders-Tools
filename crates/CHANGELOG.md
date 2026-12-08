@@ -39,6 +39,9 @@ are released together from `core-vX.Y.Z` tags; see
   `FhEngine.convert`. Both hosts bound a result's binary output
   (`MAX_RESULT_DATA_BYTES`, lowerable): a larger one, or (JS) one the
   heap cannot copy, is `FH_E_RANGE` and the instance stays usable. The
+  same buffer passed as both inputs (a restamp) is copied into the module
+  once. Convert's memory, about 8 times the metadata (about 0.5 GiB at the
+  default `metadata_bytes`), is not reserved: running out there traps. The
   hosts refuse a 0.3 module. Whole-input only: the engine has no push form
   of combine (it reads the sequence twice: hash, then write); a chunked
   combine is task T013f.
@@ -51,14 +54,38 @@ are released together from `core-vX.Y.Z` tags; see
   it. For a gzip/BGZF sequence the buffer is sized by a first inflating
   pass that counts the decompressed bytes (it held up to about 3.5 times
   the output while it doubled). Measured in the Wasm module: a 256 MiB
-  plain FASTA grows linear memory by input + output (2.000 of the output),
-  its gzip by 1.004 of the output. The allocation is fallible: memory that
+  plain FASTA grows linear memory by input + output (2.002 of the output,
+  with the working room below), its gzip by 1.005 of the output. The allocation is fallible: memory that
   runs out is new `CombineError::OutOfMemory`, a call failure rather than
   an abort or a verdict (`FH_E_RANGE` in C and Wasm, `MemoryError` in
-  Python, also when the output's copy into `bytes` cannot be made). The
-  outputs are unchanged. A C fault-injection test
-  (`combine::fault::fail_output_allocation`) and a Python test under
-  `RLIMIT_AS` cover the mapping.
+  Python, also when the output's copy into `bytes` cannot be made).
+  Working room for the rest of the call (reading the metadata, writing and
+  validating the header, inflating, hashing, the binding's result), which
+  does not allocate fallibly, is reserved and released at once, before
+  the metadata is read (512 KiB plus 12 times the metadata read) and with
+  the output buffer (512 KiB plus 16 times the header), so a Wasm module's
+  memory, which only grows, keeps it free: swept across the point where
+  the output fits, every combine is `FH_E_RANGE` or written, in Node and
+  Chicory (it trapped in a window up to a few MiB wide just above the
+  output's reservation). The room is measured, not a bound. Every
+  successful output is byte-identical to before (an old-versus-new
+  differential over every container, gzip/BGZF variant and convert pair),
+  and so is every rejection's code: the sequence's errors still come
+  before the header's when the header cannot be written (a record nested
+  past the YAML depth limit read as JSON by an engine that raised it, with
+  a late header in the sequence, is `R10.late-header`, as in the
+  reference). The counting pass costs time: a gzip combine is about 26%
+  slower natively; a plain one slightly faster. An export whose combine
+  runs out of memory no longer labels it "metadata contract". A C
+  fault-injection test (`combine::fault::fail_output_allocation`), a
+  Python test under `RLIMIT_AS` and sweeps in both Wasm hosts cover the
+  mapping.
+- **A GFF3 whose first line is far longer than the header limit is not
+  copied (all bindings).** The framer kept the whole first line while it
+  decided whether it was a `##gff-version` line; it now keeps only the
+  first `header_bytes + 2` bytes, which settle it, and notes whether the
+  rest holds text. A 700 MiB input that is one line no longer traps a
+  Chicory instance (it held a second copy). Verdicts are unchanged.
 - **Wasm interface 0.3: SeqCol and vitalStats (specs/017, T013a).** New
   exports `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` and
   `fh_vital_stats_bytes`, with the PyO3 dicts' shapes; the chunked SeqCol

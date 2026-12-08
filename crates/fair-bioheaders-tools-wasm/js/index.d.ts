@@ -205,8 +205,10 @@ export declare class Engine {
    * stamped; PyO3 `combine_bytes`). `metadataContainer`: `metadata-yaml`, `metadata-json` or a
    * sequence container whose header is read; `container`: `fasta`, `fhp-fasta`, `gfa` or `gff3`
    * (neither `auto`). The sequence may be gzip/BGZF; the output is plain. The module holds both
-   * inputs and the output at once; memory that runs out is `FhError` code 4 (range), and the
-   * instance stays usable.
+   * inputs and the output at once (the same buffer as both inputs, a restamp, is copied in once);
+   * memory that runs out holding the output or the working room reserved beside it is `FhError`
+   * code 4 (range), and the instance stays usable. The room is measured, not a bound: metadata of
+   * an unusual shape can still run out where it traps (see the README's memory section).
    */
   combine(
     metadata: Bytes,

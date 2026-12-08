@@ -463,33 +463,74 @@ test("combine holds about its inputs and its output, measured", { skip }, () => 
   }
 });
 
-test("combine when the module's memory runs out is FH_E_RANGE, not a trap", { skip }, () => {
-  // Hold all but about 384 MiB (plain) or 128 MiB (gzip) of the module's
-  // 4 GiB: the sequence fits but its 256 MiB output does not. Running out
-  // of memory is the host's condition, not the files': a call failure,
-  // FH_E_RANGE, naming the remedy; the instance stays usable.
+// The extension-fields vector's record with `keys` more extension keys of
+// `width` bytes each: valid metadata of about keys * (width + 10) bytes.
+function extensionMetadata(keys, width) {
+  const head = Buffer.from(corpus("valid/fasta-extension-fields.fhr.fasta"))
+    .toString("latin1")
+    .split("\n")
+    .filter((l) => l.startsWith(";~") && !l.startsWith(";~checksum"))
+    .map((l) => l.slice(2));
+  for (let i = 0; i < keys; i++) head.push(`x-k${i}: ${"v".repeat(width)}`);
+  return utf8(head.join("\n") + "\n");
+}
+
+test("combine across the point where memory runs out: FH_E_RANGE or written, never a trap", { skip }, () => {
+  // Review of #305 (M1): free memory swept in 64 KiB steps from where the
+  // inputs just fit to where the combine is written. Every step is
+  // FH_E_RANGE (the host's condition, naming the remedy) or written, and
+  // the instance stays usable: the output buffer and the working room for
+  // the rest of the call are reserved fallibly.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const file = corpus("valid/fasta-lf.fhr.fasta");
-  const big = fastaBody(256 * 2 ** 20);
-  const opts = { metadataContainer: "fasta", container: "fasta" };
-  for (const [what, seq, free] of [["plain", big, 384 * 2 ** 20], ["gzip", gzipSync(big, { level: 9 }), 128 * 2 ** 20]]) {
-    const core = load();
-    const engine = core.engine();
-    const HOLD = 2 ** 31 - 2 ** 17;
-    const a = core.rawNumber("fh_alloc", HOLD);
-    const b = core.rawNumber("fh_alloc", HOLD - free);
-    assert.ok(a > 0 && b > 0, "could not hold the memory");
-    assert.throws(
-      () => engine.combine(file, seq, opts),
-      (e) => e instanceof FhError && e.code === 4 && /memory ran out holding the combined output in memory \(\d+ bytes or more\); use a host with more memory/.test(e.message),
-      what,
-    );
-    assert.equal(core.poisoned, false, what);
-    assert.equal(engine.verify(file).outcome, "valid");
-    core.rawVoid("fh_free", b, HOLD - free);
-    core.rawVoid("fh_free", a, HOLD);
-    const r = engine.combine(file, seq, opts);
-    assert.equal(r.status, "written", what);
-    assert.equal(r.output.length, r.output_bytes);
+  const body = fastaBody(2 * 2 ** 20);
+  const restamp = new Uint8Array(file.length + body.length);
+  restamp.set(file);
+  restamp.set(body, file.length);
+  const cases = [
+    ["plain", file, "fasta", body],
+    ["gzip", file, "fasta", gzipSync(body, { level: 9 })],
+    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body],
+    ["restamp", restamp, "fasta", restamp],
+  ];
+  const MAX = 2 ** 32;
+  const STEP = 2 ** 16;
+  for (const [what, metadata, metadataContainer, seq] of cases) {
+    const opts = { metadataContainer, container: "fasta" };
+    const seen = { range: 0, written: 0 };
+    let fits = Infinity;
+    const reference = load().engine().combine(metadata, seq, opts);
+    assert.equal(reference.status, "written", what);
+    // From where the inputs just fit to 2 MiB past the first written.
+    for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      let toHold = MAX - core.memoryBytes - free;
+      while (toHold > STEP) {
+        const before = core.memoryBytes;
+        assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0, what);
+        toHold -= core.memoryBytes - before;
+      }
+      let r;
+      try {
+        r = engine.combine(metadata, seq, opts);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate/, what);
+        seen.range += 1;
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r !== undefined) {
+        assert.equal(r.status, "written", what);
+        assert.deepEqual(r.output, reference.output, what);
+        seen.written += 1;
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, written with ${fits}`);
+      }
+    }
+    assert.ok(seen.range > 0 && seen.written > 0, `${what}: ${JSON.stringify(seen)}`);
   }
 });
 

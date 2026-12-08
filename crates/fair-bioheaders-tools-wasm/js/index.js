@@ -61,8 +61,8 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
 // The largest binary output (a strip payload, a combine or convert output)
-// this host copies out of the module: 2^32 bytes, Node's longest buffer and
-// more than a 4 GiB linear memory can hold, so by default only a lowered
+// this host copies out of the module: 2^32 bytes, the whole of a 4 GiB
+// linear memory (no output can be larger), so by default only a lowered
 // bound (`maxResultDataBytes`) refuses one. A larger one is a range error
 // (FH_E_RANGE), freed in the module, and the instance stays usable; so is
 // an output the JavaScript heap cannot allocate a copy of.
@@ -720,16 +720,26 @@ export class Engine {
    * is `written`, or `rejected` with one `diagnostic` (the metadata did not
    * read, its family does not fit the container, the sequence's framing
    * failed, or the stamped record is invalid). The module holds both inputs
-   * and the output (about the stripped sequence) at once; memory that runs
-   * out is `FhError` 4 (range), and the instance stays usable.
+   * and the output (about the stripped sequence) at once, one copy of an
+   * input passed as both (restamping holds the file and its output).
+   * Memory that runs out holding the output is `FhError` 4 (range), and the
+   * instance stays usable; the metadata's own working memory (several
+   * times its size, within the engine's limits) is not fallible, and
+   * running out there traps (see the README's memory section).
    */
   combine(metadata, sequence, { metadataContainer, container } = {}) {
     const ops = this.#ops;
     const mc = containerCode(metadataContainer);
     const sc = containerCode(container);
-    const out = ops.withBytes(metadata, (mp, mn) =>
-      ops.withBytes(sequence, (sp, sn) => ops.result(() => ops.x.fh_combine_bytes(this.handle, mc, mp, mn, sc, sp, sn))),
-    );
+    const m = metadata === sequence ? null : asBytes(metadata);
+    const s = asBytes(sequence);
+    const same =
+      m === null || (m.buffer === s.buffer && m.byteOffset === s.byteOffset && m.byteLength === s.byteLength);
+    const out = same
+      ? ops.withBytes(s, (p, n) => ops.result(() => ops.x.fh_combine_bytes(this.handle, mc, p, n, sc, p, n)))
+      : ops.withBytes(m, (mp, mn) =>
+          ops.withBytes(s, (sp, sn) => ops.result(() => ops.x.fh_combine_bytes(this.handle, mc, mp, mn, sc, sp, sn))),
+        );
     return written(out);
   }
 

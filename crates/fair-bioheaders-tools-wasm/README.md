@@ -66,9 +66,11 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   sequence's framing fails, the record is invalid) is `status: rejected`
   with no output. The module holds both inputs and one output buffer (the
   stripped sequence with room for the header; for a gzip sequence, sized by
-  counting its decompressed bytes first), allocated fallibly: memory that
-  runs out is `FH_E_RANGE` (the host's condition, not a verdict) and the
-  instance stays usable. There is no chunked combine (the engine reads the
+  counting its decompressed bytes first), allocated fallibly with working
+  room for the rest of the call: memory that runs out is `FH_E_RANGE` (the
+  host's condition, not a verdict) and the instance stays usable (see
+  *Memory* for what can still trap). The same buffer passed as both inputs
+  (a restamp) is copied in once. There is no chunked combine (the engine reads the
   sequence twice, to hash and then to write, and has no push form; task
   T013f). JS `engine.combine(metadata, sequence, { metadataContainer,
   container })` and `engine.convert(data, { from, to })`, each result with
@@ -157,20 +159,32 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 
 Combine (0.4) holds what strip does, the input and its output, plus the
 metadata: measured on a fresh instance, a 256 MiB plain FASTA grows linear
-memory by the input plus 1.000 times the output under Node (160 MiB under
-Chicory, the same), and its gzip (about 290:1) by 1.004 times the output.
+memory by the input plus 1.002 times the output under Node (160 MiB under
+Chicory, 1.003), and its gzip (about 290:1) by 1.005 times the output
+(Chicory 1.007).
 So about the strip column's sizes for a plain sequence; for a gzip
-sequence, the compressed input plus the decompressed output. Convert reads
-metadata, whose size the engine's limits bound (`metadata_bytes`, 64 MiB
-by default; a sequence file's header, `header_bytes`), not the file's.
+sequence, the compressed input plus the decompressed output. A restamp
+(the same buffer as both inputs) holds the file once, plus its output.
+Beside the output buffer a combine reserves working room for the rest of
+the call and releases it at once (512 KiB plus 12 times the metadata
+read, and 512 KiB plus 16 times the header), so near the point where the
+output fits it is `FH_E_RANGE`, not a trap; combine with large metadata
+needs about 8 to 9 times the metadata. Convert reads metadata, whose size
+the engine's limits bound (`metadata_bytes`, 64 MiB by default; a
+sequence file's header, `header_bytes`), not the file's: about 8 times
+the metadata, so about 0.5 GiB at the default limit.
 
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
-  call and leaves the instance usable. So does a combine whose output does
-  not fit (its buffer is allocated fallibly), and a SeqCol whose collection
-  does not. Running out of memory elsewhere *inside* a call (a whole-input
-  strip whose payload no longer fits, a convert of metadata near the
-  limits on a nearly full instance) traps: `FH_E_INTERNAL`, and the
-  instance is poisoned.
+  call and leaves the instance usable. So does a combine whose output, or
+  the working room reserved beside it, does not fit (swept across that
+  point in 64 KiB steps in both hosts: `FH_E_RANGE` or written at every
+  step), and a SeqCol whose collection does not. Running out of memory
+  elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
+  poisoned. That is: a whole-input strip whose payload no longer fits
+  (task T013g); a convert of metadata near the limits on a nearly full
+  instance (it reserves no room); a combine whose metadata needs more than
+  the measured room (metadata of an unusual shape); and any small
+  allocation of another call that meets full memory.
 - Both hosts bound a result's binary output, as they bound its document
   (`MAX_RESULT_JSON_BYTES`): `MAX_RESULT_DATA_BYTES` (JS 2^32, more than
   the module can hold; Java `Integer.MAX_VALUE - 8`, the longest array),

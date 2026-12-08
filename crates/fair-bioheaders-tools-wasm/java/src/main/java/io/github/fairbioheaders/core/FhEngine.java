@@ -210,8 +210,11 @@ public final class FhEngine implements AutoCloseable {
      * sequence's framing failed, or the stamped record is invalid), {@code header_type}, {@code
      * checksum}, {@code output_bytes} and {@code warnings}; the output is {@link
      * FhCore.Result#data} (empty when rejected). The module holds both inputs and the output (about
-     * the stripped sequence) at once, in a linear memory under 2 GiB: memory that runs out is an
-     * {@link FhException} with code 4 (range), and the instance stays usable.
+     * the stripped sequence) at once, in a linear memory under 2 GiB; the same array passed as both
+     * inputs (a restamp) is copied in once. Memory that runs out holding the output is an {@link
+     * FhException} with code 4 (range), and the instance stays usable; the metadata's own working
+     * memory (several times its size, within the engine's limits) is not fallible, and running out
+     * there traps (see the README's memory section).
      */
     public FhCore.Result combine(int metadataContainer, byte[] metadata, int container, byte[] sequence) {
         return core.checked("fh_combine_bytes", handle, metadataContainer, metadata, container, sequence);

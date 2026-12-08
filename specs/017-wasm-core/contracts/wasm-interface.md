@@ -199,18 +199,36 @@ the stripped sequence with room for the header (the placeholder checksum
 fixes the header's length), into which the header is inserted in place;
 for a gzip/BGZF sequence the buffer is sized by a first pass that counts
 the decompressed bytes. Measured on a fresh instance: a plain FASTA grows
-linear memory by the input plus 1.000 times the output, its gzip by 1.004
-times the output (Node, 256 MiB; Chicory, 160 MiB). The buffer is
+linear memory by the input plus 1.002 to 1.003 times the output, its gzip
+by 1.005 to 1.007 times the output (Node, 256 MiB; Chicory, 160 MiB; the
+excess is the working room below). The buffer is
 allocated fallibly: when memory runs out the call fails with `FH_E_RANGE`
 ("memory ran out holding the combined output in memory (n bytes or more);
 use a host with more memory, or combine file to file where the binding
-can"), the buffer is dropped first, and the instance stays usable. Running
-out of memory is the host's condition, not a verdict about the inputs, so
-it is never a `rejected` result. Convert's memory is bounded by the
-metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
-`scalar_bytes`), not by its input's size: a sequence file's header is
-read by the verify path, which streams the rest; running out of memory
-within those bounds can still trap.
+can"), the buffer is dropped first, and the instance stays usable. The
+rest of the call (reading the metadata, writing and validating the header,
+inflating, hashing, the result) does not allocate fallibly, so the call
+reserves working room for it and releases it at once, which leaves it
+free in a memory that only grows: before reading the metadata, 512 KiB
+plus 12 times the metadata read (a metadata file up to `metadata_bytes`,
+or a sequence file's header up to `header_bytes`; "memory ran out
+reserving room to read the metadata"), and with the output buffer 512 KiB
+plus 16 times the header. Both are `FH_E_RANGE` when they cannot be had.
+Swept across the point where the output fits, in 64 KiB steps, every
+combine is `FH_E_RANGE` or written in both hosts. The room is measured,
+not a bound: metadata of an unusual shape can need more and then traps.
+Combine with large metadata needs about 8 to 9 times the metadata before
+the record is accepted or rejected. A restamp's file passed as both
+inputs (the same `Uint8Array` view in JS, the same `byte[]` in Java) is
+copied into the module once, so it holds the file and its output, not
+the file twice. Running out of memory is the host's condition, not a
+verdict about the inputs, so it is never a `rejected` result. Convert's
+memory is bounded by the metadata limits (`metadata_bytes`,
+`header_bytes`, `yaml_nodes`, `scalar_bytes`), not by its input's size:
+about 8 times the metadata it reads, so about 0.5 GiB at the default
+64 MiB `metadata_bytes`; a sequence file's header is read by the verify
+path, which streams the rest. Convert reserves no room: running out of
+memory within those bounds traps.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names

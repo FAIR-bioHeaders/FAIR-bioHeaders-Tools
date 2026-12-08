@@ -137,6 +137,50 @@ fn family_is_checked_before_the_sequence_is_read() {
     }
 }
 
+/// Review of #305 (L1): the sequence's errors come before the header's,
+/// as in the reference (which strips first), even when the header cannot
+/// be written: a record nested past the YAML depth limit, read by an
+/// engine that allows that depth in JSON, with a bad sequence.
+#[test]
+fn sequence_errors_come_before_the_header_s() {
+    use fair_bioheaders_tools::{EngineBuilder, LimitKind};
+    let engine = EngineBuilder::new()
+        .raise_limit(LimitKind::YamlDepth, 5000)
+        .build()
+        .unwrap();
+    let json = format!(
+        "{{\"schema\":\"x\",\"d\":{}{}}}",
+        "[".repeat(1100),
+        "]".repeat(1100)
+    );
+    let combine = |sequence: &[u8], container| {
+        engine.combine_bytes(
+            json.as_bytes(),
+            Container::MetadataJson,
+            sequence,
+            container,
+        )
+    };
+    for (sequence, container, code) in [
+        (
+            &b">a\nAC\n;~late: 1\n"[..],
+            Container::Fasta,
+            "R10.late-header",
+        ),
+        (
+            b"\xef\xbb\xbf>a\nAC\n",
+            Container::Fasta,
+            "R7.byte-order-mark",
+        ),
+        (b"\x1f\x8b\x08\x00", Container::Fasta, "R1.gzip-truncated"),
+    ] {
+        assert_eq!(rejected(combine(sequence, container)), code, "{sequence:?}");
+    }
+    // A clean sequence gets the header's own error.
+    let header_error = rejected(combine(b">a\nAC\n", Container::Fasta));
+    assert!(header_error.starts_with("LIMIT."), "{header_error}");
+}
+
 #[test]
 fn invalid_once_stamped_is_rejected() {
     let engine = Engine::new().unwrap();

@@ -33,7 +33,7 @@
 
 use crate::Container;
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, Operation};
+use crate::engine::{Engine, EngineError, LimitKind, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
@@ -343,6 +343,20 @@ impl<'a> Stamp<'a> {
     }
 }
 
+/// Memory kept free beside a combine's output buffer for the work after
+/// the strip (inflating, hashing, writing and validating the header, and
+/// the binding's result), which does not allocate fallibly: a fixed
+/// allowance, and a multiple of the header for its copies and its parse.
+/// Reserved with the buffer and released at once (see
+/// [`Engine::strip_bytes_reserving`]), so a combine that just fits returns
+/// [`CombineError::OutOfMemory`] rather than running out where it cannot
+/// recover (review of #305).
+fn working_room(header_len: usize) -> usize {
+    const FIXED: usize = 512 << 10;
+    const PER_HEADER_BYTE: usize = 16;
+    FIXED.saturating_add(header_len.saturating_mul(PER_HEADER_BYTE))
+}
+
 impl Engine {
     /// Read a metadata record the way the reference's `read_metadata` does:
     /// a YAML or JSON file, or the header of a FASTA/GFA/GFF3 file (which is
@@ -368,8 +382,15 @@ impl Engine {
     /// placeholder checksum fixes), and the header is inserted in place; so
     /// beside the input the call holds about the output (for a gzip/BGZF
     /// sequence, its decompressed size plus the header, counted by a first
-    /// inflating pass). That allocation is fallible: when memory runs out
-    /// the call returns [`CombineError::OutOfMemory`] instead of aborting.
+    /// inflating pass). That allocation is fallible, together with working
+    /// room for what follows it (released at once, so it stays free): when
+    /// memory runs out there the call returns [`CombineError::OutOfMemory`]
+    /// instead of aborting. What comes before it is not fallible: reading
+    /// the record and writing its header (several times the metadata's
+    /// size, bounded by the engine's metadata limits).
+    ///
+    /// Errors keep the reference's order: the sequence's (its framing and,
+    /// for GFF3, its version line) before the header's.
     pub fn combine_value(
         &self,
         record: &Value,
@@ -378,9 +399,19 @@ impl Engine {
     ) -> Result<Combined, CombineError> {
         crate::engine::guard(|| {
             let stamp = Stamp::new(self, record, container)?;
-            let placeholder = stamp.header(PLACEHOLDER)?;
+            // The header's length, fixed by the placeholder checksum, sizes
+            // the buffer. If it cannot be written, the sequence's errors
+            // still come first, as in the reference (which strips first).
+            let placeholder = stamp.header(PLACEHOLDER);
+            let header_len = placeholder.as_ref().map_or(0, Vec::len);
             let (mut output, _) = self
-                .strip_bytes_reserving(container, sequence, placeholder.len(), fault::fails())
+                .strip_bytes_reserving(
+                    container,
+                    sequence,
+                    header_len,
+                    working_room(header_len),
+                    fault::fails(),
+                )
                 .map_err(|e| match e {
                     ReservingStripError::Strip(e) => CombineError::from(e),
                     ReservingStripError::OutOfMemory(n) => out_of_memory(n),
@@ -390,6 +421,7 @@ impl Engine {
             } else {
                 0
             };
+            let placeholder = placeholder?;
             let (lead, rest) = output.split_at(split);
             let mut hasher = stamp.hasher_with(lead, &placeholder)?;
             hasher.feed(rest)?;
@@ -425,8 +457,46 @@ impl Engine {
         sequence: &[u8],
         container: Container,
     ) -> Result<Combined, CombineError> {
-        let record = crate::engine::guard(|| self.read_metadata(metadata_container, metadata))?;
+        let record = crate::engine::guard(|| {
+            self.reserve_metadata_room(metadata_container, metadata)?;
+            self.read_metadata(metadata_container, metadata)
+        })?;
         self.combine_value(&record, sequence, container)
+    }
+
+    /// Reserve and release at once room for reading `metadata` and writing
+    /// its header, which do not allocate fallibly: a fixed allowance and a
+    /// multiple of the metadata that is read (a metadata file within its
+    /// size limit, or a header within its), so a host whose memory only
+    /// grows (Wasm) keeps it free for them, and a combine that cannot have
+    /// it returns [`CombineError::OutOfMemory`] instead of running out
+    /// where it cannot recover (review of #305). The multiple is measured,
+    /// not a bound: metadata of an unusual shape can need more.
+    fn reserve_metadata_room(
+        &self,
+        container: Container,
+        metadata: &[u8],
+    ) -> Result<(), CombineError> {
+        const FIXED: usize = 512 << 10;
+        const PER_METADATA_BYTE: usize = 12;
+        let limit = if container.kind().is_some() {
+            LimitKind::HeaderBytes
+        } else {
+            LimitKind::MetadataBytes
+        };
+        let read = self
+            .limit(limit)
+            .and_then(|l| usize::try_from(l).ok())
+            .map_or(metadata.len(), |l| metadata.len().min(l));
+        let room = FIXED.saturating_add(read.saturating_mul(PER_METADATA_BYTE));
+        let mut reserved = Vec::<u8>::new();
+        if reserved.try_reserve_exact(room).is_err() {
+            return Err(CombineError::OutOfMemory(format!(
+                "memory ran out reserving room to read the metadata ({room} bytes); use a host \
+                 with more memory"
+            )));
+        }
+        Ok(())
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).

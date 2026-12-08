@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -501,12 +502,22 @@ public final class FhCore {
 
     private Result rawOnWorker(String name, Object... args) {
         List<long[]> copies = new ArrayList<>();
+        // The same array passed twice (a restamp's file as both inputs) is
+        // copied in once: the module reads it through both pointers.
+        IdentityHashMap<byte[], Integer> copied = new IdentityHashMap<>();
         List<Long> flat = new ArrayList<>();
         try {
             for (Object a : args) {
                 if (a instanceof byte[] b) {
-                    int p = copyIn(b);
-                    copies.add(new long[] {p, b.length});
+                    Integer seen = copied.get(b);
+                    int p;
+                    if (seen != null) {
+                        p = seen;
+                    } else {
+                        p = copyIn(b);
+                        copies.add(new long[] {p, b.length});
+                        copied.put(b, p);
+                    }
                     flat.add((long) p);
                     flat.add((long) b.length);
                 } else {
