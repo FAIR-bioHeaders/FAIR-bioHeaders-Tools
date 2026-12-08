@@ -1994,9 +1994,18 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         fair_bioheaders_tools::yaml::PY_UNICODE_VERSION,
     )?;
     m.add("FAULT_INJECTION", cfg!(feature = "fault-injection"))?;
-    // Intern the SeqCol result's keys now, so converting a collection
-    // creates no key when memory may be short.
+    // Intern the SeqCol result's keys and statuses now (every status's
+    // path), so converting a collection creates none when memory may be
+    // short.
     seqcol_to_py(m.py(), Ok(SeqCol::default()))?;
+    seqcol_to_py(m.py(), Err(SeqColError::Data(String::new())))?;
+    seqcol_to_py(
+        m.py(),
+        Err(SeqColError::Limit(Box::new(Diagnostic::new(
+            fair_bioheaders_tools::diagnostics::Code::LimitDecompressed,
+            "",
+        )))),
+    )?;
     m.add_class::<NativeEngine>()?;
     m.add_function(wrap_pyfunction!(container_for_name, m)?)?;
     m.add_function(wrap_pyfunction!(fhgm_bundle, m)?)?;

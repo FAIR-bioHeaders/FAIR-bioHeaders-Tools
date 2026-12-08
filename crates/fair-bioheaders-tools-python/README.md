@@ -158,7 +158,7 @@ plain; gzip/BGZF input is decoded.
 If memory runs out below the limit, `seqcol` raises `MemoryError`: that is a
 condition of the machine, not a verdict about the file. This covers the
 engine's collection and its conversion to Python objects (which frees the
-engine's arrays as it goes); under a hard address-space limit
+engine's arrays as it goes; raised there, its message can be empty); under a hard address-space limit
 (`RLIMIT_AS`), a small allocation elsewhere in the engine can still abort
 the process.
 
