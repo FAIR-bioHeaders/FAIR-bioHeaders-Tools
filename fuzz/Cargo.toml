@@ -51,3 +51,9 @@ name = "seqcol"
 path = "fuzz_targets/seqcol.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "verify_paths"
+path = "fuzz_targets/verify_paths.rs"
+test = false
+doc = false
