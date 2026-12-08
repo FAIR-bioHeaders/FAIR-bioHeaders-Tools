@@ -29,6 +29,10 @@ fn panic_becomes_internal_and_process_survives() {
     unsafe { fh_engine_free(e) };
 }
 
+// The SeqCol allocation hook (`seqcol::fault::fail_allocation_at_record`)
+// is process-wide: while it is set, every digester in this test binary fails
+// at that record. Any SeqCol test added here must run one at a time with this
+// one (a shared lock, or `--test-threads=1`).
 #[test]
 fn seqcol_out_of_memory_is_range_and_engine_survives() {
     // The collection's allocation fails at the second record, as when

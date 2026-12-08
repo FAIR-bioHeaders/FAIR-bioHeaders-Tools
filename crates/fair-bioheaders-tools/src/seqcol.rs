@@ -362,7 +362,9 @@ fn allocation_error(max: u64, records: usize) -> SeqColError {
 /// Test-only fault injection: make the collection's allocation fail at a
 /// given record, as when memory runs out, so the bindings' mapping of
 /// [`SeqColError::OutOfMemory`] can be tested without exhausting memory.
-/// Without the `fault-injection` feature it is never set.
+/// Without the `fault-injection` feature it is never set, and the module
+/// has nothing public.
+#[doc(hidden)]
 pub mod fault {
     #[cfg(feature = "fault-injection")]
     static FAIL_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

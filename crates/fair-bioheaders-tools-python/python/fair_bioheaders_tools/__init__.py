@@ -1574,7 +1574,8 @@ class Engine:
         ``Engine(raise_limits={"in_memory_decompressed_bytes": n})``). If
         memory runs out below that limit, in the engine or while the
         collection becomes Python objects, it raises ``MemoryError`` (a
-        condition of the machine, not a verdict about the file). A path
+        condition of the machine, not a verdict about the file); raised
+        while the Python objects are built, its message can be empty. A path
         that cannot be opened or read raises the ``OSError`` subclass
         ``open()``/``read()`` would (``IsADirectoryError`` for a directory),
         with ``errno`` and ``filename``."""
