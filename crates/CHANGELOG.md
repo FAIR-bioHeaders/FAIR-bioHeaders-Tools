@@ -22,8 +22,9 @@ are released together from `core-vX.Y.Z` tags; see
   included). A reader failing part way gives the same `EngineError::Io`
   through both reader entry points. `large_inputs_agree` crosses the 64 KiB
   feed and sniff limits and the 1 MiB read buffer (FASTA, stored gzip, GFF3
-  with `##FASTA`, JSON after blank lines); the fuzz target amplifies its
-  inputs up to about 3 MiB and runs with `-max_len=2097152`. Valid,
+  with `##FASTA`, compressed multi-member gzip, GFA, FHP, JSON after blank
+  lines); the fuzz target amplifies one input in eight, up to about
+  1.25 MiB, and runs with `-max_len=2097152 -timeout=60`. Valid,
   checksummed seeds for every container are checked in as
   `fuzz/corpus/verify_paths/seed-*`. Test-only; the engine is unchanged.
 - **Wasm release packaging (specs/017, T014; Tools#249).** Each `core-v*`

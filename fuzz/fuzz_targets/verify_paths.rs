@@ -15,17 +15,20 @@
 //!   selector);
 //! - byte 4, `rep`, and byte 5, `split`: when `rep >= 0xe0`, the input is
 //!   `data[..at]` then `data[at..]` repeated `1 << ((rep & 0x1f) % 21)`
-//!   times, where `at = split * data.len() / 256`, capped near 3 MiB; any
+//!   times, where `at = split * data.len() / 256`, capped near 1.25 MiB; any
 //!   smaller `rep` reads the data as it is. This takes small inputs past
 //!   the engine's 64 KiB feed and sniff limits and its 1 MiB read buffer,
 //!   which mutation alone reaches slowly (a 256-byte tail needs 4096 copies
 //!   for 1 MiB, so the exponent goes past 12). Only one `rep` in eight
-//!   amplifies: a large input runs about 30 times slower;
+//!   amplifies: a large input runs about 10 times slower. An amplified
+//!   input repeats covered bytes, so its checksum no longer matches and
+//!   Verify never finds it Valid (large Valid Verify inputs are in the
+//!   engine's `large_inputs_agree` test);
 //! - the data from byte 6.
 //!
 //! Each run writes its input to a scratch file in the temporary directory
 //! and removes it; keep `TMPDIR` on a disk, not a small RAM disk, since a
-//! crash (an abort) leaves the file of up to about 3 MiB behind.
+//! crash (an abort) leaves the file of up to about 1.25 MiB behind.
 #[path = "../../crates/fair-bioheaders-tools/tests/differential/mod.rs"]
 mod differential;
 
@@ -39,8 +42,9 @@ use std::sync::OnceLock;
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
-/// The largest amplified input, about 3 MiB.
-const CAP: usize = 3 << 20;
+/// The largest amplified input, about 1.25 MiB: past the 1 MiB read
+/// buffer (the engine's tests cover 3 MiB).
+const CAP: usize = 5 << 18;
 
 /// `data[..at]`, then `data[at..]` repeated (at most `CAP` bytes of it).
 fn amplify(data: &[u8], rep: u8, split: u8) -> Cow<'_, [u8]> {

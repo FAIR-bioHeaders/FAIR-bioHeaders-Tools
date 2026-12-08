@@ -206,7 +206,9 @@ fn every_entry_point_gives_the_same_report() {
         let report = check(&engine, mode, CONTAINERS[c], &input, rng.next(), &path);
         valid[c] |= report.is_ok_and(|r| r.is_valid());
     }
-    // The valid path of every container was compared too.
+    // The valid path of every container was compared too. Checked only at
+    // the default round count or more: fewer rounds (a quick local
+    // FH_DIFFERENTIAL_ROUNDS run) may miss a container's valid seed.
     if rounds >= 3000 {
         for (c, valid) in CONTAINERS.iter().zip(valid) {
             assert!(valid, "{c:?} never reached Valid");
@@ -216,22 +218,54 @@ fn every_entry_point_gives_the_same_report() {
 
 /// Exactly `n` bytes of FASTA records (`n` at least 4), 60 bases a line.
 fn fasta_body(n: usize, rng: &mut Rng) -> String {
+    residues(n, rng, b"ACGT")
+}
+
+/// Exactly `n` bytes of one FASTA record of `alphabet`, 60 a line.
+fn residues(n: usize, rng: &mut Rng, alphabet: &[u8]) -> String {
     let mut s = String::from(">s\n");
     while s.len() < n - 1 {
         if (s.len() - 3) % 61 == 60 {
             s.push('\n');
         } else {
-            s.push(['A', 'C', 'G', 'T'][rng.below(4)]);
+            s.push(char::from(alphabet[rng.below(alphabet.len())]));
         }
     }
     s.push('\n');
     s
 }
 
+/// IUPAC nucleotide codes: random ones compress poorly at the fast level
+/// (to about 0.9), so a compressed gzip of a few MiB is still over 1 MiB.
+const IUPAC: &[u8] = b"ACGTURYKMSWBDHVN";
+
 /// A FASTA file of exactly `n` bytes.
 fn fasta_of(n: usize, rng: &mut Rng) -> Vec<u8> {
     let header = file(";~", "", FHR, "").len();
     file(";~", "", FHR, &fasta_body(n - header, rng))
+}
+
+/// A GFA file with one segment, of exactly `n` bytes.
+fn gfa_of(n: usize, rng: &mut Rng) -> Vec<u8> {
+    let header = file("#~", "", FHR, "S\ts1\t\n").len();
+    let sequence: String = (0..n - header)
+        .map(|_| char::from(b"ACGT"[rng.below(4)]))
+        .collect();
+    file("#~", "", FHR, &format!("S\ts1\t{sequence}\n"))
+}
+
+/// An FHP protein FASTA file (the fixture's header) of exactly `n` bytes.
+fn fhp_of(n: usize, rng: &mut Rng) -> Vec<u8> {
+    let metadata: String = std::str::from_utf8(FHP_FASTA)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix(";~"))
+        .filter(|l| !l.starts_with("checksum:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let header = file(";~", "", &metadata, "").len();
+    let body = residues(n - header, rng, b"ACDEFGHIKLMNPQRSTVWY");
+    file(";~", "", &metadata, &body)
 }
 
 /// A GFF3 file with an `##FASTA` tail, of exactly `n` bytes.
@@ -267,9 +301,27 @@ fn large_inputs_agree() {
         let data = gz_stored(&fasta_of(n, &mut rng));
         inputs.push((format!("gzip fasta {n}"), data, Container::Fasta));
     }
+    // Compressed multi-member gzip, both its compressed and its decoded
+    // bytes crossing 64 KiB and 1 MiB: 2.5 MiB of IUPAC codes compress to
+    // about 2.2 MiB, in members of 384 KiB of input each.
+    let header = file(";~", "", FHR, "").len();
+    let plain = file(
+        ";~",
+        "",
+        FHR,
+        &residues((5 << 19) - header, &mut rng, IUPAC),
+    );
+    let members: Vec<u8> = plain.chunks(384 << 10).flat_map(gz).collect();
+    assert!(members.len() > M1 + K64, "{}", members.len());
+    inputs.push(("gzip members".into(), members, Container::Fasta));
     for n in [K64 - 1, K64 + 1, M1 + 1] {
         inputs.push((format!("gff3 {n}"), gff3_of(n, &mut rng), Container::Gff3));
     }
+    for n in [K64 + 1, M1 + 1] {
+        inputs.push((format!("gfa {n}"), gfa_of(n, &mut rng), Container::Gfa));
+    }
+    let fhp = fhp_of(K64 + 1, &mut rng);
+    inputs.push(("fhp 64 KiB + 1".into(), fhp, Container::FhpFasta));
     // Leading blank lines around the sniff limit before a JSON record.
     for n in [K64 - 1, K64, K64 + 1] {
         let data = format!("{}{}", "\n".repeat(n), json_record()).into_bytes();
