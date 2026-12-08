@@ -320,10 +320,14 @@ def test_combine_out_of_memory_is_memory_error(tmp_path, headroom, engine_ran_ou
         assert outcome.get("written") is True, outcome
     elif engine_ran_out:
         assert outcome.get("error") == "MemoryError", outcome
-        assert "memory ran out holding the combined output in memory" in outcome["message"]
+        assert (
+            "memory ran out holding the combined output in memory" in outcome["message"]
+        )
         assert "use a host with more memory" in outcome["message"]
     else:
-        assert outcome.get("error") == "MemoryError" or outcome.get("written") is True, outcome
+        assert (
+            outcome.get("error") == "MemoryError" or outcome.get("written") is True
+        ), outcome
 
 
 def test_combine_rejection_and_call_errors(engine, tmp_path):
