@@ -191,7 +191,10 @@ jobs:
           case "$FUZZ_SECONDS" in ''|*[!0-9]*) echo "fuzz_seconds must be an integer" >&2; exit 1;; esac
           cd fuzz
           cargo +nightly fuzz build "$FUZZ_TARGET"
-          cargo +nightly fuzz run "$FUZZ_TARGET" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -print_final_stats=1
+          # verify_paths compares large inputs (64 KiB feed and 1 MiB read boundaries).
+          max_len=""
+          if [ "$FUZZ_TARGET" = verify_paths ]; then max_len="-max_len=2097152"; fi
+          cargo +nightly fuzz run "$FUZZ_TARGET" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -print_final_stats=1 $max_len
           echo "corpus files: $(find "corpus/$FUZZ_TARGET" -type f | wc -l)"
           echo "commit: $GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

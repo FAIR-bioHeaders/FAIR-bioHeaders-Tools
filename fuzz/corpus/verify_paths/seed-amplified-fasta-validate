@@ -1,0 +1,16 @@
+^íÝ;~schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0
+;~schemaVersion: '2.1'
+;~genome: Synthetic genome
+;~taxon:
+;~  name: Homo sapiens
+;~  uri: https://identifiers.org/taxonomy:9606
+;~version: '0.0.1'
+;~metadataAuthor:
+;~- name: A
+;~assemblyAuthor:
+;~- name: B
+;~dateCreated: '2022-03-21'
+;~masking: soft-masked
+;~checksum: sWhNVMPb/0Ue7cA0YYZbppNQ868sFvOwBdgC/9ntsIU=
+>s
+ACGTACGTACACGTACGTACACGTACGTACACGTACGTACACGTACGTACACGTACGTAC

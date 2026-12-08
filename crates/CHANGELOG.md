@@ -18,8 +18,14 @@ are released together from `core-vX.Y.Z` tags; see
   container selector. The whole-input Validate entry points
   (`validate_whole` of bytes and of a path, `validate_whole_path`,
   `validate_whole_reader`, `validate_whole_stream`) are checked against
-  each other and against Verify outside the checksum layer. Test-only; the
-  engine is unchanged.
+  each other and against Verify outside the checksum layer (outcome
+  included). A reader failing part way gives the same `EngineError::Io`
+  through both reader entry points. `large_inputs_agree` crosses the 64 KiB
+  feed and sniff limits and the 1 MiB read buffer (FASTA, stored gzip, GFF3
+  with `##FASTA`, JSON after blank lines); the fuzz target amplifies its
+  inputs up to about 3 MiB and runs with `-max_len=2097152`. Valid,
+  checksummed seeds for every container are checked in as
+  `fuzz/corpus/verify_paths/seed-*`. Test-only; the engine is unchanged.
 - **Wasm release packaging (specs/017, T014; Tools#249).** Each `core-v*`
   release now also carries the Wasm module (`fhcore-X.Y.Z.wasm`), the npm
   package `@fair-bioheaders/core` (`fair-bioheaders-core-X.Y.Z.tgz`) and the

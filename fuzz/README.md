@@ -13,12 +13,14 @@ CI runs them on a schedule, or when dispatched by hand. See `supplemental-fuzz` 
 
 ## Regression seeds
 
-Local corpora (`corpus/<target>/`) are git-ignored. The exceptions are `corpus/<target>/regression-*` files, which are checked in: these are minimised inputs from fixed bugs (Tools#214). `cargo fuzz cmin` rewrites a corpus directory and deletes those seeds. If you minimise a corpus, restore them afterwards with `git checkout -- corpus`.
+Local corpora (`corpus/<target>/`) are git-ignored. The exceptions are `corpus/<target>/regression-*` files, which are checked in: these are minimised inputs from fixed bugs (Tools#214); and `corpus/<target>/seed-*` files, hand-made seeds (see `verify_paths` below). `cargo fuzz cmin` rewrites a corpus directory and deletes those seeds. If you minimise a corpus, restore them afterwards with `git checkout -- corpus`.
 
-Some targets read selector bytes before the input:
+Some targets read selector bytes before the input (offsets are 0-based):
 
-- `seqcol` uses its first byte as the chunk size.
-- `gzip` and `verify` use their first two bytes as the chunk size; the data starts at byte 3.
-- `verify_paths` uses its first byte as the container (byte % 7) and the mode (byte / 7 % 3: Verify, Validate, whole-input Validate), and the next three bytes as the seed of its split points and short-read lengths; the data starts at byte 5. Its property (every entry point gives the same report) is in `crates/fair-bioheaders-tools/tests/differential/mod.rs`, shared with the engine's `tests/entry_points.rs`. It writes each input to a scratch file in the temporary directory (`TMPDIR`) for the path entry points. Its regression seeds are the `verify` ones, one per mode.
+- `seqcol` uses byte 0 as the chunk size; the data starts at offset 1.
+- `gzip` and `verify` use bytes 0-1 as the chunk size; the data starts at offset 2.
+- `verify_paths` uses byte 0 as the container (byte % 7) and the mode (byte / 7 % 3: Verify, Validate, whole-input Validate); bytes 1-3, with byte 0, as the 32-bit seed of its split points and read lengths; and bytes 4-5 (`rep`, `split`) to amplify the data, which starts at offset 6: `data[..at]` then `data[at..]` repeated `1 << (rep % 21)` times, with `at = split * len / 256`, capped near 3 MiB (`rep = 0` leaves it as it is). The scheduled job runs it with `-max_len=2097152`. Its property (every entry point gives the same report) is in `crates/fair-bioheaders-tools/tests/differential/mod.rs`, shared with the engine's `tests/entry_points.rs`. Each run writes its input to a scratch file in the temporary directory, so point `TMPDIR` at a disk rather than a small RAM disk.
 
 A seed for these targets starts with those bytes.
+
+`corpus/verify_paths/` also has checked-in `seed-*` files: valid inputs with correct checksums for every container and mode (gzipped too for FASTA, GFA and GFF3), which mutation cannot produce, and amplified FASTA. Its `regression-*` files are the `verify` ones in its layout, one per mode.
