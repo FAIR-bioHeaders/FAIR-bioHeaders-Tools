@@ -7,6 +7,19 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Entry-point differential testing (Tools#212 G1 follow-up; Tools#215).**
+  A new fuzz target `verify_paths`, in the scheduled fuzz job, and a seeded
+  test, `tests/entry_points.rs` (3000 cases per run;
+  `FH_DIFFERENTIAL_ROUNDS` raises it), check that the same bytes give the
+  same report or call error through `verify_bytes`, the push stream split at
+  random points (1-byte and empty feeds included), `verify_reader` over the
+  buffer and over a reader returning short reads and `Interrupted`, and
+  `verify_path` over a real file, for Verify and Validate and every
+  container selector. The whole-input Validate entry points
+  (`validate_whole` of bytes and of a path, `validate_whole_path`,
+  `validate_whole_reader`, `validate_whole_stream`) are checked against
+  each other and against Verify outside the checksum layer. Test-only; the
+  engine is unchanged.
 - **Wasm release packaging (specs/017, T014; Tools#249).** Each `core-v*`
   release now also carries the Wasm module (`fhcore-X.Y.Z.wasm`), the npm
   package `@fair-bioheaders/core` (`fair-bioheaders-core-X.Y.Z.tgz`) and the

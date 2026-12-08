@@ -19,5 +19,6 @@ Some targets read selector bytes before the input:
 
 - `seqcol` uses its first byte as the chunk size.
 - `gzip` and `verify` use their first two bytes as the chunk size; the data starts at byte 3.
+- `verify_paths` uses its first byte as the container (byte % 7) and the mode (byte / 7 % 3: Verify, Validate, whole-input Validate), and the next three bytes as the seed of its split points and short-read lengths; the data starts at byte 5. Its property (every entry point gives the same report) is in `crates/fair-bioheaders-tools/tests/differential/mod.rs`, shared with the engine's `tests/entry_points.rs`. It writes each input to a scratch file in the temporary directory (`TMPDIR`) for the path entry points. Its regression seeds are the `verify` ones, one per mode.
 
 A seed for these targets starts with those bytes.
