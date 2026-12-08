@@ -18,6 +18,7 @@ use fair_bioheaders_tools::{
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use std::collections::BTreeMap;
@@ -643,43 +644,102 @@ fn header_report_to_py<'py>(
     Ok(out)
 }
 
+/// A Python object from a new reference, or the error Python set
+/// (`MemoryError` when memory ran out) instead of a panic.
+fn owned<'py>(py: Python<'py>, ptr: *mut pyo3::ffi::PyObject) -> PyResult<Bound<'py, PyAny>> {
+    // SAFETY: `ptr` is a new reference or NULL with a Python error set.
+    unsafe { Bound::from_owned_ptr_or_err(py, ptr) }
+}
+
+/// A `str`, fallibly.
+fn py_text<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyString::from_bytes(py, text.as_bytes())?.into_any())
+}
+
+/// A `list` of `items`, each converted (and dropped) in turn, fallibly: a
+/// conversion that runs out of memory raises `MemoryError` rather than
+/// panicking, and what was converted already is freed.
+fn py_list<'py, T>(
+    py: Python<'py>,
+    items: Vec<T>,
+    convert: impl Fn(Python<'py>, T) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let len = pyo3::ffi::Py_ssize_t::try_from(items.len())
+        .map_err(|_| pyo3::exceptions::PyMemoryError::new_err("too many items for a list"))?;
+    // SAFETY: PyList_New returns a new reference or NULL with an error set.
+    let list = owned(py, unsafe { pyo3::ffi::PyList_New(len) })?;
+    for (i, item) in items.into_iter().enumerate() {
+        let object = convert(py, item)?;
+        // SAFETY: `list` is a list of `len` slots and `i < len`;
+        // PyList_SetItem steals the reference, also when it fails.
+        if unsafe {
+            pyo3::ffi::PyList_SetItem(list.as_ptr(), i as pyo3::ffi::Py_ssize_t, object.into_ptr())
+        } != 0
+        {
+            return Err(PyErr::fetch(py));
+        }
+    }
+    Ok(list)
+}
+
 /// A SeqCol result: "computed", "rejected" (a framing diagnostic) or
-/// "not-utf8" (the reference's message); call failures raise.
+/// "not-utf8" (the reference's message); call failures raise. Every object
+/// of a computed collection is created fallibly and the arrays are dropped
+/// as they are converted, so memory that runs out here raises
+/// `MemoryError`, as it does in the engine. The keys are interned (once,
+/// when the module is loaded).
 fn seqcol_to_py<'py>(
     py: Python<'py>,
     result: Result<SeqCol, SeqColError>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    out.set_item("status", "computed")?;
-    out.set_item("digest", py.None())?;
-    out.set_item("level1", py.None())?;
-    out.set_item("names", PyList::empty(py))?;
-    out.set_item("lengths", PyList::empty(py))?;
-    out.set_item("sequences", PyList::empty(py))?;
-    out.set_item("warnings", PyList::empty(py))?;
-    out.set_item("message", py.None())?;
-    out.set_item("diagnostic", py.None())?;
+    // SAFETY: PyDict_New returns a new reference or NULL with an error set.
+    let out = owned(py, unsafe { pyo3::ffi::PyDict_New() })?.cast_into::<PyDict>()?;
+    let none = || py.None().into_bound(py);
+    let empty = || py_list(py, Vec::<u8>::new(), |py, _| Ok(py.None().into_bound(py)));
+    out.set_item(intern!(py, "status"), intern!(py, "computed"))?;
+    out.set_item(intern!(py, "digest"), none())?;
+    out.set_item(intern!(py, "level1"), none())?;
+    out.set_item(intern!(py, "names"), empty()?)?;
+    out.set_item(intern!(py, "lengths"), empty()?)?;
+    out.set_item(intern!(py, "sequences"), empty()?)?;
+    out.set_item(intern!(py, "warnings"), empty()?)?;
+    out.set_item(intern!(py, "message"), none())?;
+    out.set_item(intern!(py, "diagnostic"), none())?;
     match result {
         Ok(c) => {
             let level1 = c.level1();
-            out.set_item("digest", level1.digest())?;
-            let l1 = PyDict::new(py);
-            l1.set_item("names", &level1.names)?;
-            l1.set_item("lengths", &level1.lengths)?;
-            l1.set_item("sequences", &level1.sequences)?;
-            out.set_item("level1", l1)?;
-            out.set_item("names", &c.names)?;
-            out.set_item("lengths", &c.lengths)?;
-            out.set_item("sequences", &c.sequences)?;
-            out.set_item("warnings", &c.warnings)?;
+            out.set_item(intern!(py, "digest"), py_text(py, &level1.digest())?)?;
+            // SAFETY: as above.
+            let l1 = owned(py, unsafe { pyo3::ffi::PyDict_New() })?.cast_into::<PyDict>()?;
+            l1.set_item(intern!(py, "names"), py_text(py, &level1.names)?)?;
+            l1.set_item(intern!(py, "lengths"), py_text(py, &level1.lengths)?)?;
+            l1.set_item(intern!(py, "sequences"), py_text(py, &level1.sequences)?)?;
+            out.set_item(intern!(py, "level1"), l1)?;
+            let SeqCol {
+                names,
+                lengths,
+                sequences,
+                warnings,
+            } = c;
+            let text = |py, s: String| py_text(py, &s);
+            out.set_item(intern!(py, "names"), py_list(py, names, text)?)?;
+            out.set_item(intern!(py, "sequences"), py_list(py, sequences, text)?)?;
+            out.set_item(
+                intern!(py, "lengths"),
+                py_list(py, lengths, |py, n: u64| {
+                    // SAFETY: a new reference or NULL with an error set.
+                    owned(py, unsafe { pyo3::ffi::PyLong_FromUnsignedLongLong(n) })
+                })?,
+            )?;
+            out.set_item(intern!(py, "warnings"), py_list(py, warnings, text)?)?;
         }
         Err(SeqColError::Framing(d) | SeqColError::Limit(d)) => {
-            out.set_item("status", "rejected")?;
-            out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
+            out.set_item(intern!(py, "status"), intern!(py, "rejected"))?;
+            out.set_item(intern!(py, "diagnostic"), diagnostic_to_py(py, &d)?)?;
         }
         Err(SeqColError::Data(m)) => {
-            out.set_item("status", "not-utf8")?;
-            out.set_item("message", m)?;
+            out.set_item(intern!(py, "status"), intern!(py, "not-utf8"))?;
+            out.set_item(intern!(py, "message"), py_text(py, &m)?)?;
         }
         // Running out of memory is the host's condition, not the file's.
         Err(SeqColError::OutOfMemory(m)) => {
@@ -1934,6 +1994,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         fair_bioheaders_tools::yaml::PY_UNICODE_VERSION,
     )?;
     m.add("FAULT_INJECTION", cfg!(feature = "fault-injection"))?;
+    // Intern the SeqCol result's keys now, so converting a collection
+    // creates no key when memory may be short.
+    seqcol_to_py(m.py(), Ok(SeqCol::default()))?;
     m.add_class::<NativeEngine>()?;
     m.add_function(wrap_pyfunction!(container_for_name, m)?)?;
     m.add_function(wrap_pyfunction!(fhgm_bundle, m)?)?;

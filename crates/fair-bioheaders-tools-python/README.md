@@ -156,7 +156,11 @@ plain; gzip/BGZF input is decoded.
 - `"not-utf8"`: `message` is the reference's text.
 
 If memory runs out below the limit, `seqcol` raises `MemoryError`: that is a
-condition of the machine, not a verdict about the file.
+condition of the machine, not a verdict about the file. This covers the
+engine's collection and its conversion to Python objects (which frees the
+engine's arrays as it goes); under a hard address-space limit
+(`RLIMIT_AS`), a small allocation elsewhere in the engine can still abort
+the process.
 
 `source` is a buffer, a path (`str` or `PathLike`, streamed without the GIL) or a readable binary file object. A path that cannot be opened or read raises the `OSError` subclass Python's `open()` and `read()` would, with `errno` and `filename`. For example, a directory raises `IsADirectoryError`.
 

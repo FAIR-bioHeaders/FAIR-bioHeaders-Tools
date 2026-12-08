@@ -410,7 +410,7 @@ class FhCoreTest {
         FhException e = assertThrows(FhException.class, () -> engine.seqcol(input.toByteArray()));
         assertEquals(4, e.code(), e.getMessage());
         assertTrue(e.getMessage().contains("memory ran out computing the sequence collection")
-                && e.getMessage().contains("read the input in chunks"), e.getMessage());
+                && e.getMessage().contains("use a host with more memory, or read the input in chunks if it was passed whole"), e.getMessage());
         assertTrue(!core.poisoned());
         core.call("fh_free", held, 1_900_000_000);
         JsonNode r = JSON.readTree(engine.seqcol(">s\nACGT\n".getBytes(StandardCharsets.UTF_8)));

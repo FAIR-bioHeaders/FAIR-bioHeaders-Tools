@@ -56,9 +56,12 @@ are released together from `core-vX.Y.Z` tags; see
   Wasm document too), and a sequence run is upper-cased on the stack, so
   memory that runs out below the limit is a call failure, not an abort or
   a verdict about the file: new `SeqColError::OutOfMemory`, `FH_E_RANGE`
-  in C and Wasm, `MemoryError` in Python, with a message saying to read
-  the input in chunks; only a small allocation outside the collection
-  meeting full memory can still trap. On
+  in C and Wasm, `MemoryError` in Python (raised too if memory runs out
+  while the collection becomes Python objects, which is fallible and
+  frees the Rust arrays as it goes), with a message suggesting more
+  memory, or reading the input in chunks if it was passed whole; only a
+  small allocation outside the collection meeting full memory can still
+  trap. On
   Chicory, read large FASTAs in chunks and raise the limit to at most
   about 1.5 GiB. A FASTA over the limit (a small gzip of
   one huge name, of many long names or of millions of records) gives a

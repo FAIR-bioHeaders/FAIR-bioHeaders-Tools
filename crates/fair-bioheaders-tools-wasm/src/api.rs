@@ -719,8 +719,8 @@ fn computed_json(collection: SeqCol) -> Result<String, Failure> {
         return Err(Failure::new(
             rc::RANGE,
             format!(
-                "the SeqCol document of {} bytes does not fit in the module's memory: \
-                 read the input in chunks rather than whole",
+                "the SeqCol document of {} bytes does not fit in the module's memory: use \
+                 a host with more memory, or read the input in chunks if it was passed whole",
                 count.0
             ),
         ));

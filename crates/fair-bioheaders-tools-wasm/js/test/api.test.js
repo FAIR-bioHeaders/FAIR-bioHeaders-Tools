@@ -280,7 +280,7 @@ test("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, no
       (e) =>
         e instanceof FhError &&
         e.code === 4 &&
-        /memory ran out computing the sequence collection at record \d+.*read the input in chunks|does not fit in the module's memory/.test(e.message),
+        /memory ran out computing the sequence collection at record \d+.*use a host with more memory, or read the input in chunks if it was passed whole|does not fit in the module's memory/.test(e.message),
       what,
     );
     // The stream reports it from finish.

@@ -354,9 +354,36 @@ fn json_bytes(bytes: &[u8]) -> u64 {
 fn allocation_error(max: u64, records: usize) -> SeqColError {
     SeqColError::OutOfMemory(format!(
         "memory ran out computing the sequence collection at record {records}, below the \
-         in-memory limit of {max} bytes; read the input in chunks rather than whole, or use a \
-         host with more memory"
+         in-memory limit of {max} bytes; use a host with more memory, or read the input in \
+         chunks if it was passed whole"
     ))
+}
+
+/// Test-only fault injection: make the collection's allocation fail at a
+/// given record, as when memory runs out, so the bindings' mapping of
+/// [`SeqColError::OutOfMemory`] can be tested without exhausting memory.
+/// Without the `fault-injection` feature it is never set.
+pub mod fault {
+    #[cfg(feature = "fault-injection")]
+    static FAIL_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Make every digester's allocation fail when it ends record `record`
+    /// (counted from 1; 0 turns it off). Process-wide.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_allocation_at_record(record: usize) {
+        FAIL_AT.store(record, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn fails_at(record: usize) -> bool {
+        record == FAIL_AT.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[inline(always)]
+    pub(super) fn fails_at(_: usize) -> bool {
+        false
+    }
 }
 
 /// The limit diagnostic: the limit, the records read when it was reached
@@ -695,7 +722,8 @@ impl SeqColDigester {
         }
         let c = &mut self.collection;
         let mut sequence = String::new();
-        if c.names.try_reserve(1).is_err()
+        if fault::fails_at(c.names.len() + 1)
+            || c.names.try_reserve(1).is_err()
             || c.lengths.try_reserve(1).is_err()
             || c.sequences.try_reserve(1).is_err()
             || sequence.try_reserve_exact(35).is_err()

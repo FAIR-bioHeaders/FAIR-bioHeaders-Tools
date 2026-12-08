@@ -147,8 +147,9 @@ first, a name's buffer, the arrays, the document and a stream's feed
 buffer (reserved once, at `fh_seqcol_stream_new`) are allocated fallibly,
 and the collection is dropped before the error is built: the call fails
 with `FH_E_RANGE` (from the whole-input call or `finish`; at
-`fh_seqcol_stream_new` for the feed buffer), with a message saying to read
-the input in chunks, and the instance stays usable. Running out of memory
+`fh_seqcol_stream_new` for the feed buffer), with a message suggesting a
+host with more memory, or reading the input in chunks if it was passed
+whole, and the instance stays usable. Running out of memory
 is the host's condition, not a verdict about the file, so it is never a
 `rejected` result. Only a small allocation outside these that meets full
 memory can still trap. The default holds about 4.16 million

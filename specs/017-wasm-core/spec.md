@@ -126,8 +126,8 @@ Claim: Tools#214 comment 7432243768.
   plus the input of a whole-input call. Over the limit the result is
   `rejected` with `LIMIT.in-memory-decompressed-bytes`, not a trap. Memory
   that runs out first is the host's condition, not the file's: the call
-  fails with `FH_E_RANGE` (Python `MemoryError`), naming the remedy (read
-  in chunks); only a small allocation outside the collection meeting full
+  fails with `FH_E_RANGE` (Python `MemoryError`), naming the remedies
+  (more memory, or reading in chunks if the input was passed whole); only a small allocation outside the collection meeting full
   memory can still trap. Both are reported once the
   whole input was read (a later framing error wins; feeds answer
   need-more until then). The default holds about 4.16 million short-named

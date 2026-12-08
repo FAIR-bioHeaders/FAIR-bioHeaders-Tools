@@ -41,7 +41,8 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   about 20% for the allocator's fragmentation, plus the input in a
   whole-input call. If memory runs out first, the call fails with
   `FH_E_RANGE` (a condition of the host, not a verdict about the file;
-  the message says to read the input in chunks) and the instance stays
+  the message suggests more memory, or reading the input in chunks if it
+  was passed whole) and the instance stays
   usable: the collection's allocations are fallible and the collection is
   dropped before the error is built. Only a small allocation elsewhere
   meeting full memory can still trap. On Chicory (memory under 2 GiB),
