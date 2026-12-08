@@ -38,8 +38,8 @@ use crate::framing::{Kind, is_gff3_version_line};
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
 use crate::strip::{
-    Cleanup, StripError, descriptor_path, open_descriptor, resolve_symlinks, same_file,
-    temporary_beside,
+    Cleanup, ReservingStripError, StripError, descriptor_path, open_descriptor, resolve_symlinks,
+    same_file, temporary_beside,
 };
 use crate::value::Value;
 use std::io::Write;
@@ -81,6 +81,12 @@ pub enum CombineError {
     /// not fit the container, the sequence's framing failed, or the stamped
     /// record is invalid. The diagnostic carries the registry code.
     Rejected(Box<Diagnostic>),
+    /// Memory ran out holding the combined output in memory
+    /// ([`Engine::combine_value`], [`Engine::combine_bytes`]): a condition
+    /// of the host, not of the inputs (with more memory, or combined file
+    /// to file, the same inputs may succeed). The bindings report it as a
+    /// call failure (`FH_E_RANGE`, Python `MemoryError`) with this message.
+    OutOfMemory(String),
     /// A call-level failure (I/O, invalid argument, internal).
     Engine(EngineError),
 }
@@ -108,6 +114,45 @@ impl From<StripError> for CombineError {
 
 fn rejected(diagnostic: Diagnostic) -> CombineError {
     CombineError::Rejected(Box::new(diagnostic))
+}
+
+/// The error when the combined output cannot be held in memory (a Wasm
+/// module whose memory is full, for instance, with both inputs held beside
+/// it): an error, not an abort. `bytes` is what was needed, at least.
+fn out_of_memory(bytes: usize) -> CombineError {
+    CombineError::OutOfMemory(format!(
+        "memory ran out holding the combined output in memory ({bytes} bytes or more); use a \
+         host with more memory, or combine file to file where the binding can"
+    ))
+}
+
+/// Test-only fault injection: make the in-memory combine's output buffer
+/// fail to allocate, as when memory runs out, so the bindings' mapping of
+/// [`CombineError::OutOfMemory`] can be tested without exhausting memory.
+/// Without the `fault-injection` feature it is never set, and the module
+/// has nothing public.
+#[doc(hidden)]
+pub mod fault {
+    #[cfg(feature = "fault-injection")]
+    static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Make every in-memory combine's output allocation fail (`true`) or
+    /// not. Process-wide.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_output_allocation(fail: bool) {
+        FAIL.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn fails() -> bool {
+        FAIL.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[inline(always)]
+    pub(super) fn fails() -> bool {
+        false
+    }
 }
 
 fn sequence_kind(container: Container) -> Result<Kind, CombineError> {
@@ -238,9 +283,18 @@ impl<'a> Stamp<'a> {
 
     /// A checksum stream already fed `lead` and the placeholder header.
     fn hasher(&self, lead: &[u8]) -> Result<crate::Verifier, CombineError> {
+        self.hasher_with(lead, &self.header(PLACEHOLDER)?)
+    }
+
+    /// [`Stamp::hasher`] with the placeholder header already written.
+    fn hasher_with(
+        &self,
+        lead: &[u8],
+        placeholder: &[u8],
+    ) -> Result<crate::Verifier, CombineError> {
         let mut verifier = self.engine.stream(Operation::Verify, self.container);
         verifier.feed(lead)?;
-        verifier.feed(&self.header(PLACEHOLDER)?)?;
+        verifier.feed(placeholder)?;
         Ok(verifier)
     }
 
@@ -308,6 +362,14 @@ impl Engine {
     /// stamping the checksum. `sequence` may be gzip/BGZF; the output is
     /// plain. `container` is the sequence's: `Fasta`, `FhpFasta`, `Gfa` or
     /// `Gff3` (no sniffing: the reference takes it from the command).
+    ///
+    /// Memory: the output is built in one buffer, allocated once, the
+    /// stripped sequence with room for the header (whose length the
+    /// placeholder checksum fixes), and the header is inserted in place; so
+    /// beside the input the call holds about the output (for a gzip/BGZF
+    /// sequence, its decompressed size plus the header, counted by a first
+    /// inflating pass). That allocation is fallible: when memory runs out
+    /// the call returns [`CombineError::OutOfMemory`] instead of aborting.
     pub fn combine_value(
         &self,
         record: &Value,
@@ -316,21 +378,35 @@ impl Engine {
     ) -> Result<Combined, CombineError> {
         crate::engine::guard(|| {
             let stamp = Stamp::new(self, record, container)?;
-            let (body, _) = self.strip_bytes(container, sequence)?;
+            let placeholder = stamp.header(PLACEHOLDER)?;
+            let (mut output, _) = self
+                .strip_bytes_reserving(container, sequence, placeholder.len(), fault::fails())
+                .map_err(|e| match e {
+                    ReservingStripError::Strip(e) => CombineError::from(e),
+                    ReservingStripError::OutOfMemory(n) => out_of_memory(n),
+                })?;
             let split = if stamp.kind == Kind::Gff3 {
-                split_lead(&body)?
+                split_lead(&output)?
             } else {
                 0
             };
-            let (lead, rest) = body.split_at(split);
-            let mut hasher = stamp.hasher(lead)?;
+            let (lead, rest) = output.split_at(split);
+            let mut hasher = stamp.hasher_with(lead, &placeholder)?;
             hasher.feed(rest)?;
             let checksum = stamp.checksum(hasher)?;
             let (header, warnings) = stamp.finish(lead, &checksum)?;
-            let mut output = Vec::with_capacity(body.len() + header.len());
-            output.extend_from_slice(lead);
-            output.extend_from_slice(&header);
-            output.extend_from_slice(rest);
+            // The header goes in after the lead. The room was reserved for
+            // the placeholder header, the same length, so this reserves
+            // nothing unless the lengths differ.
+            let end = output.len();
+            if output.try_reserve_exact(header.len()).is_err() {
+                let needed = end.saturating_add(header.len());
+                drop(output);
+                return Err(out_of_memory(needed));
+            }
+            output.resize(end + header.len(), 0);
+            output.copy_within(split..end, split + header.len());
+            output[split..split + header.len()].copy_from_slice(&header);
             Ok(Combined {
                 output,
                 checksum,

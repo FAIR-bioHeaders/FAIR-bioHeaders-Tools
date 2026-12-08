@@ -141,6 +141,10 @@ function run(core, engines, c) {
         core.rawVoid("fh_stream_free", s.handle);
       }
     }
+    case "combine":
+      return core.raw("fh_combine_bytes", engine(), c.meta_c, input(c.metadata), c.seq_c, input(c.sequence));
+    case "convert":
+      return core.raw("fh_convert_bytes", engine(), c.from_c, input(c.data), c.to_c);
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;

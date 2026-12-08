@@ -423,6 +423,93 @@ impl<W: Write> StripPump<W> {
     }
 }
 
+/// A `Vec` writer that grows fallibly: when memory cannot be reserved it
+/// records that and fails the write, so an in-memory strip can report
+/// running out of memory instead of aborting.
+struct ReservingVec {
+    bytes: Vec<u8>,
+    out_of_memory: bool,
+}
+
+impl Write for ReservingVec {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.try_reserve(data.len()).is_err() {
+            self.out_of_memory = true;
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why [`Engine::strip_bytes_reserving`] returned no payload.
+pub(crate) enum ReservingStripError {
+    /// The strip failed (a rejection or a call failure).
+    Strip(StripError),
+    /// Memory ran out holding the payload: at least this many bytes were
+    /// needed.
+    OutOfMemory(usize),
+}
+
+impl Engine {
+    /// [`Engine::strip_bytes`] into one buffer allocated fallibly, with
+    /// `spare` bytes of room beyond the payload (so a caller can insert
+    /// that much without reallocating). The buffer is reserved once, at a
+    /// bound of the payload plus `spare`: the input's size for a plain
+    /// input, and for a gzip/BGZF input its decompressed size, counted by
+    /// a first inflating pass that holds nothing (so the buffer never grows
+    /// by doubling, which would hold up to three times the payload while
+    /// it is copied). Running out of memory is
+    /// [`ReservingStripError::OutOfMemory`], never an abort. `fail`
+    /// simulates it (fault injection).
+    pub(crate) fn strip_bytes_reserving(
+        &self,
+        container: Container,
+        input: &[u8],
+        spare: usize,
+        fail: bool,
+    ) -> Result<(Vec<u8>, StripSummary), ReservingStripError> {
+        let payload_bound = if input.starts_with(&gzip::MAGIC) {
+            // What the main pass will decompress, at most: an invalid
+            // stream stops both passes at the same byte, and the main pass
+            // reports its error.
+            let mut decoder = gzip::Decoder::new();
+            let _ = decoder.push(input, &mut |_: &[u8]| Ok::<(), ()>(()));
+            usize::try_from(decoder.decompressed()).unwrap_or(usize::MAX)
+        } else {
+            input.len()
+        };
+        let wanted = payload_bound.saturating_add(spare);
+        let mut bytes = Vec::new();
+        if fail || bytes.try_reserve_exact(wanted).is_err() {
+            return Err(ReservingStripError::OutOfMemory(wanted));
+        }
+        let writer = ReservingVec {
+            bytes,
+            out_of_memory: false,
+        };
+        let mut pump =
+            StripPump::new(self, container, writer).map_err(ReservingStripError::Strip)?;
+        let pushed = pump
+            .push_input(Some(input))
+            .and_then(|()| pump.push_input(None));
+        if pump.writer.out_of_memory {
+            // The payload so far is dropped with the pump before the caller
+            // builds its error.
+            let needed = pump.writer.bytes.len().saturating_add(1);
+            drop(pump);
+            return Err(ReservingStripError::OutOfMemory(needed));
+        }
+        pushed.map_err(ReservingStripError::Strip)?;
+        let summary = pump.summary();
+        Ok((pump.into_writer().bytes, summary))
+    }
+}
+
 impl Engine {
     /// Strip the header block from `input`, all-or-nothing: on framing
     /// rejection no payload is returned. The input may be gzip/BGZF; the

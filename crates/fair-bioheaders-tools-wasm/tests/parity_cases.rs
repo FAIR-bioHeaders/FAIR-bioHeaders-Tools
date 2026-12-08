@@ -23,6 +23,10 @@
 //! - every input of `seqcol-parity.json` and `vitalstats-parity.json`
 //!   (files, inline and repeat recipes): verify, SeqCol (whole and chunked)
 //!   and vitalStats;
+//! - every `combine-parity.json` entry (combine; the plain sequences also
+//!   gzip- and BGZF-compressed; the successes also under narrow limits) and
+//!   every `convert-parity.json` entry (convert; the successes also under
+//!   narrow limits, the metadata files also under a small `metadata_bytes`);
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -58,6 +62,8 @@ const TEST_NARROW: &str = r#"{"profile":"test-narrow"}"#;
 /// A 64 KiB `in_memory_decompressed_bytes`: the SeqCol collection limit and
 /// the framer's retained-header limit.
 const SMALL_MEMORY: &str = r#"{"limits":{"in_memory_decompressed_bytes":65536}}"#;
+/// A 512-byte `metadata_bytes`: metadata files over it are a limit rejection.
+const SMALL_METADATA: &str = r#"{"limits":{"metadata_bytes":512}}"#;
 
 /// Where an input comes from: a file the harness reads, or inline bytes.
 #[derive(Clone)]
@@ -107,7 +113,14 @@ impl Cases {
             std::io::BufWriter::new(std::fs::File::create(&path).expect("FH_WASM_CASES"))
         });
         let mut engines = BTreeMap::new();
-        for options in [DEFAULT, NARROW, FHT_LANE, TEST_NARROW, SMALL_MEMORY] {
+        for options in [
+            DEFAULT,
+            NARROW,
+            FHT_LANE,
+            TEST_NARROW,
+            SMALL_MEMORY,
+            SMALL_METADATA,
+        ] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
         }
         Cases {
@@ -376,6 +389,54 @@ impl Cases {
         let (rc, json) = outcome(api::vital_stats_bytes(self.engine(DEFAULT), &bytes));
         let case = json!({"id": id, "engine": DEFAULT, "data": input.json()});
         self.emit("vital_stats", case, rc, json, None);
+    }
+
+    /// Combine, as the host calls it; returns the native result (rc, JSON,
+    /// output) for the caller's checks.
+    #[allow(clippy::too_many_arguments)]
+    fn combine(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        meta_c: i32,
+        metadata: &Input,
+        seq_c: i32,
+        sequence: &Input,
+    ) -> (i32, Json, Vec<u8>) {
+        let (rc, json, data) = match api::combine_bytes(
+            self.engine(options),
+            meta_c,
+            &metadata.bytes(),
+            seq_c,
+            &sequence.bytes(),
+        ) {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        let case = json!({"id": id, "engine": options, "meta_c": meta_c, "metadata": metadata.json(), "seq_c": seq_c, "sequence": sequence.json()});
+        let parsed = serde_json::from_str(&json).unwrap();
+        self.emit("combine", case, rc, json, data.as_deref());
+        (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// Convert, as the host calls it; returns the native result.
+    fn convert(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        from_c: i32,
+        input: &Input,
+        to_c: i32,
+    ) -> (i32, Json, Vec<u8>) {
+        let (rc, json, data) =
+            match api::convert_bytes(self.engine(options), from_c, &input.bytes(), to_c) {
+                Ok((json, data)) => (api::rc::OK, json, Some(data)),
+                Err(f) => (f.code, f.to_json(), None),
+            };
+        let case = json!({"id": id, "engine": options, "from_c": from_c, "data": input.json(), "to_c": to_c});
+        let parsed = serde_json::from_str(&json).unwrap();
+        self.emit("convert", case, rc, json, data.as_deref());
+        (rc, parsed, data.unwrap_or_default())
     }
 
     fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
@@ -750,6 +811,112 @@ fn wasm_parity_cases() {
         corpora.push((name, seen.len()));
     }
 
+    // --- every combine and convert entry. Each success must give the
+    // reference's output (its SHA-256 and the stamped checksum) natively
+    // before it is written, and each error a rejection. A plain sequence is
+    // also combined gzip- and BGZF-compressed (the output is plain, so it is
+    // the same), and the successes run again under narrow limits; the
+    // metadata files are converted again under a 512-byte metadata_bytes.
+    let writer_c = |format: &str| match format {
+        "yaml" => 5,
+        "json" => 6,
+        "fasta" => 1,
+        "gfa" => 3,
+        "gff3" => 4,
+        other => panic!("unknown format {other}"),
+    };
+    let corpus_input = |rel: &str, digest: &str| {
+        let path = resolve(rel).unwrap_or_else(|| panic!("unresolvable {rel}"));
+        let input = Input::Path(path);
+        assert_eq!(corpus::sha256_hex(&input.bytes()), digest, "{rel}: drift");
+        input
+    };
+    let manifest = load("combine-parity.json");
+    let entries = manifest["entries"].as_array().unwrap();
+    let mut written = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        let s = |k: &str| entry[k].as_str().unwrap();
+        let metadata = corpus_input(s("metadata"), s("metadata_sha256"));
+        let sequence = corpus_input(s("sequence"), s("sequence_sha256"));
+        let (meta_c, seq_c) = (writer_c(s("metadata_format")), writer_c(s("kind")));
+        let id = format!("combine/{i}");
+        let (rc, json, data) = cases.combine(&id, DEFAULT, meta_c, &metadata, seq_c, &sequence);
+        assert_eq!(rc, api::rc::OK, "{id}: {json}");
+        if entry.get("error").is_some() {
+            assert_eq!(json["status"], "rejected", "{id}: expected a rejection");
+            continue;
+        }
+        assert_eq!(json["status"], "written", "{id}: {json}");
+        assert_eq!(
+            corpus::sha256_hex(&data),
+            s("output_sha256"),
+            "{id}: output"
+        );
+        assert_eq!(json["checksum"], s("checksum"), "{id}: checksum");
+        assert_eq!(json["output_bytes"], data.len(), "{id}: output_bytes");
+        written += 1;
+        let plain = sequence.bytes();
+        if !plain.starts_with(&[0x1f, 0x8b]) {
+            for (kind, packed) in [("gzip", gzip(&plain)), ("bgzf", bgzf(&plain, 4096))] {
+                let id = format!("combine/{i}/{kind}");
+                let (rc, json2, data2) = cases.combine(
+                    &id,
+                    DEFAULT,
+                    meta_c,
+                    &metadata,
+                    seq_c,
+                    &Input::Bytes(packed),
+                );
+                assert_eq!((rc, &json2, &data2), (rc, &json, &data), "{id}");
+            }
+        }
+        cases.combine(
+            &format!("combine/{i}/narrow"),
+            NARROW,
+            meta_c,
+            &metadata,
+            seq_c,
+            &sequence,
+        );
+    }
+    assert_eq!(written, COMBINE_WRITTEN, "combine successes");
+    corpora.push(("combine-parity", entries.len()));
+    let manifest = load("convert-parity.json");
+    let entries = manifest["entries"].as_array().unwrap();
+    let mut written = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        let s = |k: &str| entry[k].as_str().unwrap();
+        let input = corpus_input(s("input"), s("input_sha256"));
+        let (from_c, to_c) = (writer_c(s("input_format")), writer_c(s("output_format")));
+        let id = format!("convert/{i}");
+        let (rc, json, data) = cases.convert(&id, DEFAULT, from_c, &input, to_c);
+        assert_eq!(rc, api::rc::OK, "{id}: {json}");
+        if from_c >= 5 {
+            cases.convert(
+                &format!("convert/{i}/small-metadata"),
+                SMALL_METADATA,
+                from_c,
+                &input,
+                to_c,
+            );
+        }
+        if entry.get("error").is_some() {
+            assert_eq!(json["status"], "rejected", "{id}: expected a rejection");
+            continue;
+        }
+        assert_eq!(json["status"], "written", "{id}: {json}");
+        assert_eq!(
+            corpus::sha256_hex(&data),
+            s("output_sha256"),
+            "{id}: output"
+        );
+        assert_eq!(json["checksum"], Json::Null, "{id}: checksum");
+        written += 1;
+        cases.convert(&format!("convert/{i}/narrow"), NARROW, from_c, &input, to_c);
+    }
+    assert_eq!(written, CONVERT_WRITTEN, "convert successes");
+    corpora.push(("convert-parity", entries.len()));
+
     // --- engine options, argument failures and genome names.
     for (i, options) in [
         "",
@@ -972,6 +1139,141 @@ fn wasm_parity_cases() {
         }
     }
     cases.strip("empty/strip", 1, &Input::Bytes(Vec::new()));
+    // Combine and convert: argument failures (the containers are checked
+    // before anything is read), empty inputs, a high-ratio gzip sequence
+    // (8 MiB of N lines, held whole), gzip sequences that are truncated,
+    // corrupt or have a late header line, and metadata that is not UTF-8,
+    // not an object or not YAML.
+    // A YAML record that combines with a FASTA (the first such success of
+    // combine-parity.json).
+    let yaml = load("combine-parity.json")["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["metadata_format"] == "yaml" && e["kind"] == "fasta" && e.get("error").is_none()
+        })
+        .map(|e| {
+            Input::Bytes(Input::Path(resolve(e["metadata"].as_str().unwrap()).unwrap()).bytes())
+        })
+        .unwrap();
+    let fasta = Input::Bytes(b";~a: b\n>s\nACGT\n".to_vec());
+    let empty = Input::Bytes(Vec::new());
+    for (i, (meta_c, seq_c)) in [
+        (0, 1),
+        (-1, 1),
+        (7, 1),
+        (5, 0),
+        (5, 5),
+        (5, 6),
+        (5, 42),
+        (5, -1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cases.combine(
+            &format!("bad-args/combine/{i}"),
+            DEFAULT,
+            meta_c,
+            &yaml,
+            seq_c,
+            &fasta,
+        );
+    }
+    for (i, (from_c, to_c)) in [(0, 6), (5, 0), (42, 6), (5, 42), (-1, 6), (5, -1)]
+        .into_iter()
+        .enumerate()
+    {
+        cases.convert(
+            &format!("bad-args/convert/{i}"),
+            DEFAULT,
+            from_c,
+            &yaml,
+            to_c,
+        );
+    }
+    for (meta_c, seq_c) in [(5, 1), (6, 3), (1, 1), (4, 4)] {
+        let id = format!("empty/combine/{meta_c}-{seq_c}");
+        cases.combine(&id, DEFAULT, meta_c, &empty, seq_c, &empty);
+        cases.combine(
+            &format!("{id}/metadata"),
+            DEFAULT,
+            meta_c,
+            &yaml,
+            seq_c,
+            &empty,
+        );
+    }
+    for (from_c, to_c) in [(5, 6), (6, 5), (1, 3), (4, 1)] {
+        cases.convert(
+            &format!("empty/convert/{from_c}-{to_c}"),
+            DEFAULT,
+            from_c,
+            &empty,
+            to_c,
+        );
+    }
+    let good = cases.combine("combine/inline/plain", DEFAULT, 5, &yaml, 1, &fasta);
+    for (label, data) in [
+        ("high-ratio", ns.clone()),
+        ("late-header", late.clone()),
+        ("truncated", body[..body.len() - 4].to_vec()),
+        ("bad-crc", {
+            let mut b = body.clone();
+            let at = b.len() - 8;
+            b[at..at + 4].copy_from_slice(&[0; 4]);
+            b
+        }),
+    ] {
+        cases.combine(
+            &format!("combine/gzip/{label}"),
+            DEFAULT,
+            5,
+            &yaml,
+            1,
+            &Input::Bytes(data),
+        );
+    }
+    // A stamped file restamps to itself, from the module's own output.
+    let stamped = Input::Bytes(good.2.clone());
+    let (_, again, data) =
+        cases.combine("combine/inline/restamp", DEFAULT, 1, &stamped, 1, &stamped);
+    assert_eq!(
+        (again["status"].as_str(), data),
+        (Some("written"), good.2.clone())
+    );
+    for (label, meta) in [
+        ("not-utf8", b"schema: \xff\n".to_vec()),
+        ("not-object", b"- a\n- b\n".to_vec()),
+        ("not-yaml", b"a: [\n".to_vec()),
+    ] {
+        let meta = Input::Bytes(meta);
+        cases.combine(
+            &format!("combine/metadata/{label}"),
+            DEFAULT,
+            5,
+            &meta,
+            1,
+            &fasta,
+        );
+        cases.convert(&format!("convert/metadata/{label}"), DEFAULT, 5, &meta, 6);
+    }
+    cases.convert(
+        "convert/gzip/high-ratio",
+        DEFAULT,
+        1,
+        &Input::Bytes(ns.clone()),
+        5,
+    );
+    cases.convert(
+        "convert/gzip/late-header",
+        DEFAULT,
+        1,
+        &Input::Bytes(late.clone()),
+        5,
+    );
+    cases.convert("convert/inline/stamped", DEFAULT, 1, &stamped, 6);
     for (i, name) in [
         "a.fa",
         "a.FASTA.gz",
@@ -999,7 +1301,7 @@ fn wasm_parity_cases() {
     // Every corpus contributes exactly its pinned number of inputs: a
     // shrinking (or silently skipped) corpus is a failure. Update the pins
     // with the manifests.
-    let pins: [(&str, usize); 8] = [
+    let pins: [(&str, usize); 10] = [
         ("C-FROZEN", 291),
         ("C-SOURCE", 319),
         ("C-FHT", 93),
@@ -1008,6 +1310,8 @@ fn wasm_parity_cases() {
         ("strip-parity", 577),
         ("seqcol-parity.json", SEQCOL_INPUTS),
         ("vitalstats-parity.json", VITALSTATS_INPUTS),
+        ("combine-parity", 1057),
+        ("convert-parity", 3021),
     ];
     assert_eq!(corpora, pins, "corpus input counts differ from the pins");
 
@@ -1068,4 +1372,7 @@ fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
 /// `vitalstats-parity.json`, and the total case count (see `pins`).
 const SEQCOL_INPUTS: usize = 755;
 const VITALSTATS_INPUTS: usize = 608;
-const CASES: u64 = 21210;
+/// The successes of `combine-parity.json` and `convert-parity.json`.
+const COMBINE_WRITTEN: usize = 403;
+const CONVERT_WRITTEN: usize = 1129;
+const CASES: u64 = 28223;

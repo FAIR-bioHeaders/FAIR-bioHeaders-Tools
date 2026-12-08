@@ -1292,6 +1292,10 @@ class Engine:
         A buffer ``sequence`` is combined in memory; an ``output`` then
         receives the result only after validation. An output path must not
         alias the metadata path. A binary stream must accept the entire result.
+        In memory the engine holds one output buffer (about the stripped,
+        decompressed sequence) beside the inputs: memory that runs out there,
+        or while the output becomes ``bytes``, raises :class:`MemoryError`
+        (whose message may be empty in the second case).
         """
         if isinstance(sequence, mmap.mmap):
             sequence = memoryview(sequence)

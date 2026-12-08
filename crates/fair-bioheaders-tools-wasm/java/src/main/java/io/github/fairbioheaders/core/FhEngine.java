@@ -196,6 +196,39 @@ public final class FhEngine implements AutoCloseable {
         return core.checked("fh_vital_stats_bytes", handle, data).json();
     }
 
+    /**
+     * Combine FHR metadata with a sequence held whole, as the C ABI's {@code
+     * fh_engine_combine_bytes} and PyO3 {@code combine_bytes}: any existing header is replaced and
+     * the checksum stamped. {@code metadataContainer} is {@link FhCore#C_METADATA_YAML}, {@link
+     * FhCore#C_METADATA_JSON} or a sequence container whose header is read; {@code container} is
+     * the sequence's ({@link FhCore#C_FASTA}, {@link FhCore#C_FHP_FASTA}, {@link FhCore#C_GFA} or
+     * {@link FhCore#C_GFF3}); neither may be {@link FhCore#C_AUTO}. The sequence may be gzip/BGZF;
+     * the output is plain. Restamping a file is this call with the file as both inputs.
+     *
+     * <p>The result's JSON is {@code status} ({@code written}, or {@code rejected} with one {@code
+     * diagnostic}: the metadata did not read, its family does not fit the container, the
+     * sequence's framing failed, or the stamped record is invalid), {@code header_type}, {@code
+     * checksum}, {@code output_bytes} and {@code warnings}; the output is {@link
+     * FhCore.Result#data} (empty when rejected). The module holds both inputs and the output (about
+     * the stripped sequence) at once, in a linear memory under 2 GiB: memory that runs out is an
+     * {@link FhException} with code 4 (range), and the instance stays usable.
+     */
+    public FhCore.Result combine(int metadataContainer, byte[] metadata, int container, byte[] sequence) {
+        return core.checked("fh_combine_bytes", handle, metadataContainer, metadata, container, sequence);
+    }
+
+    /**
+     * Convert FHR metadata held whole, as the C ABI's {@code fh_engine_convert_bytes} and PyO3
+     * {@code convert_bytes}: {@code from} is any container but {@link FhCore#C_AUTO} (a sequence
+     * container reads that file's header), {@code to} is {@link FhCore#C_METADATA_YAML}, {@link
+     * FhCore#C_METADATA_JSON} or a sequence container (a header block, after {@code ##gff-version
+     * 3} for GFF3). The record is validated, not stamped: the JSON is as {@link #combine}'s with
+     * {@code checksum} null, and the converted document is {@link FhCore.Result#data}.
+     */
+    public FhCore.Result convert(int from, byte[] data, int to) {
+        return core.checked("fh_convert_bytes", handle, from, data, to);
+    }
+
     private static void checkChunkSize(int chunkSize) {
         if (chunkSize <= 0) {
             throw new IllegalArgumentException("chunkSize must be positive, not " + chunkSize);

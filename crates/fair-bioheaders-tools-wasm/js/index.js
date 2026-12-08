@@ -60,6 +60,14 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 // can pass it.
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
+// The largest binary output (a strip payload, a combine or convert output)
+// this host copies out of the module: 2^32 bytes, Node's longest buffer and
+// more than a 4 GiB linear memory can hold, so by default only a lowered
+// bound (`maxResultDataBytes`) refuses one. A larger one is a range error
+// (FH_E_RANGE), freed in the module, and the instance stays usable; so is
+// an output the JavaScript heap cannot allocate a copy of.
+export const MAX_RESULT_DATA_BYTES = 2 ** 32;
+
 const u32 = (x) => x >>> 0;
 // Exports whose i32 result is signed (codes); every other number an export
 // returns is a pointer, a length, a handle or a version (unsigned).
@@ -80,7 +88,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 3 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 4 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -304,6 +312,19 @@ export class FhCore {
     this.#maxResultJsonBytes = n;
   }
 
+  /** The largest binary output copied out: `MAX_RESULT_DATA_BYTES` unless lowered. */
+  get maxResultDataBytes() {
+    return this.#maxResultDataBytes;
+  }
+
+  /** Lower the output bound (tests do); it cannot be raised past `MAX_RESULT_DATA_BYTES`. */
+  set maxResultDataBytes(n) {
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_RESULT_DATA_BYTES) {
+      throw new RangeError(`maxResultDataBytes must be an integer from 0 to ${MAX_RESULT_DATA_BYTES}`);
+    }
+    this.#maxResultDataBytes = n;
+  }
+
   /** The module's linear memory in bytes (it grows, and never shrinks). */
   get memoryBytes() {
     return this.#x.memory.buffer.byteLength;
@@ -312,6 +333,7 @@ export class FhCore {
   #x;
   #state;
   #maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
+  #maxResultDataBytes = MAX_RESULT_DATA_BYTES;
 
   // Run `f`, which enters the module. Whatever escapes it poisons the
   // instance: the module may have been left mid-call. (`FhError`s thrown
@@ -386,7 +408,19 @@ export class FhCore {
         }
         const json = utf8.decode(mem().subarray(jp, jp + jn));
         const dp = u32(x.fh_result_data_ptr(r));
-        const data = mem().slice(dp, dp + u32(x.fh_result_data_len(r)));
+        const dn = u32(x.fh_result_data_len(r));
+        if (dn > this.#maxResultDataBytes) {
+          throw new FhError(4, `the result's output is ${dn} bytes, over the ${this.#maxResultDataBytes}-byte limit of this host`);
+        }
+        let data;
+        try {
+          data = mem().slice(dp, dp + dn);
+        } catch (e) {
+          // The copy could not be allocated: the host's condition, raised
+          // after the module returned, so the instance is not mid-call.
+          if (!(e instanceof RangeError)) throw e;
+          throw new FhError(4, `the result's output of ${dn} bytes cannot be copied out of the module: ${e.message}`);
+        }
         return { rc, json, data, handle: u32(x.fh_result_handle(r)) };
       } finally {
         x.fh_result_free(r);
@@ -670,10 +704,63 @@ export class Engine {
     return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_vital_stats_bytes(this.handle, p, n))));
   }
 
+  /**
+   * Combine FHR metadata with a sequence file held whole (any existing
+   * header is replaced and the checksum stamped), as the C ABI's
+   * `fh_engine_combine_bytes` and PyO3 `combine_bytes`:
+   * `combine(metadata, sequence, { metadataContainer, container })`.
+   * `metadataContainer` is `metadata-yaml`, `metadata-json` or a sequence
+   * container whose header is read; `container` is the sequence's (`fasta`,
+   * `fhp-fasta`, `gfa` or `gff3`); neither may be `auto`. The sequence may
+   * be gzip/BGZF; the output is plain. Restamping a file is this call with
+   * the file as both inputs.
+   *
+   * Returns `{ status, header_type, checksum, output_bytes, warnings,
+   * diagnostic }` plus `output`, a Uint8Array (null when rejected). `status`
+   * is `written`, or `rejected` with one `diagnostic` (the metadata did not
+   * read, its family does not fit the container, the sequence's framing
+   * failed, or the stamped record is invalid). The module holds both inputs
+   * and the output (about the stripped sequence) at once; memory that runs
+   * out is `FhError` 4 (range), and the instance stays usable.
+   */
+  combine(metadata, sequence, { metadataContainer, container } = {}) {
+    const ops = this.#ops;
+    const mc = containerCode(metadataContainer);
+    const sc = containerCode(container);
+    const out = ops.withBytes(metadata, (mp, mn) =>
+      ops.withBytes(sequence, (sp, sn) => ops.result(() => ops.x.fh_combine_bytes(this.handle, mc, mp, mn, sc, sp, sn))),
+    );
+    return written(out);
+  }
+
+  /**
+   * Convert FHR metadata held whole to another form, as the C ABI's
+   * `fh_engine_convert_bytes` and PyO3 `convert_bytes`:
+   * `convert(data, { from, to })`. `from` is any container but `auto` (a
+   * sequence container reads that file's header); `to` is `metadata-yaml`,
+   * `metadata-json`, `fasta`, `fhp-fasta`, `gfa` or `gff3` (a header block,
+   * after `##gff-version 3` for GFF3). The record is validated, not
+   * stamped. Returns the same shape as `combine` (`checksum` null).
+   */
+  convert(data, { from, to } = {}) {
+    const ops = this.#ops;
+    const fc = containerCode(from);
+    const tc = containerCode(to);
+    return written(ops.withBytes(data, (p, n) => ops.result(() => ops.x.fh_convert_bytes(this.handle, fc, p, n, tc))));
+  }
+
   /** Release the engine (streams made from it stay usable). */
   free() {
     if (!this.core.poisoned) this.#ops.call(() => this.#ops.x.fh_engine_free(this.handle));
   }
+}
+
+// A combine/convert result with its output (null when rejected), as the
+// PyO3 dict's `output`.
+function written(out) {
+  const value = parse(out);
+  value.output = value.status === "written" ? out.data : null;
+  return value;
 }
 
 /** A chunked SeqCol. `feed()` consumes the whole chunk and returns "need-more" or "rejected". */

@@ -102,6 +102,19 @@ public final class FhCore {
     /** {@link #MAX_RESULT_JSON_BYTES}, lowered by tests to exercise the refusal. */
     int maxResultJsonBytes = MAX_RESULT_JSON_BYTES;
     /**
+     * The largest binary output (a strip payload, a combine or convert output) this host copies
+     * into a {@code byte[]}: the longest array a JVM reliably allocates. Chicory's linear memory
+     * is under 2 GiB, so the module cannot make a larger one; a larger one would be an {@link
+     * FhException} with code 4 (range), freed in the module, and the instance stays usable. An
+     * output near this size needs as much heap again for its copy: a JVM whose heap cannot hold it
+     * throws {@link OutOfMemoryError}, which escapes the call but does not poison the instance
+     * (the result is freed in the module first).
+     */
+    public static final int MAX_RESULT_DATA_BYTES = Integer.MAX_VALUE - 8;
+
+    /** {@link #MAX_RESULT_DATA_BYTES}, lowered by tests to exercise the refusal. */
+    int maxResultDataBytes = MAX_RESULT_DATA_BYTES;
+    /**
      * The stack of the thread module calls run on: enough for every input under the default
      * limits, with a wide margin (see the crate README). Raising depth limits may need more.
      */
@@ -109,7 +122,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 3;
+    public static final int WASM_INTERFACE_MINOR = 4;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;
@@ -462,8 +475,12 @@ public final class FhCore {
             }
             String json = new String(memory.readBytes(jp, (int) jn), StandardCharsets.UTF_8);
             int dp = (int) call(resultDataPtr, r)[0];
-            int dn = (int) call(resultDataLen, r)[0];
-            byte[] data = dn == 0 ? new byte[0] : memory.readBytes(dp, dn);
+            long dn = call(resultDataLen, r)[0] & 0xffffffffL;
+            if (dn > maxResultDataBytes) {
+                throw new FhException(4, "the result's output is " + dn + " bytes, over the "
+                        + maxResultDataBytes + "-byte limit of this host");
+            }
+            byte[] data = dn == 0 ? new byte[0] : memory.readBytes(dp, (int) dn);
             int handle = (int) call(resultHandle, r)[0];
             return new Result(rc, json, data, handle);
         } finally {

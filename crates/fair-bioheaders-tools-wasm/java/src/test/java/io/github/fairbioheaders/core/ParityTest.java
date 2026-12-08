@@ -182,6 +182,12 @@ class ParityTest {
                     core.call("fh_stream_free", s.handle());
                 }
             }
+            case "combine":
+                return core.raw("fh_combine_bytes", engine.get(), c.get("meta_c").asInt(),
+                        input(c.get("metadata")), c.get("seq_c").asInt(), input(c.get("sequence")));
+            case "convert":
+                return core.raw("fh_convert_bytes", engine.get(), c.get("from_c").asInt(),
+                        input(c.get("data")), c.get("to_c").asInt());
             case "engine_new": {
                 FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
                 if (r.rc() != 0) {

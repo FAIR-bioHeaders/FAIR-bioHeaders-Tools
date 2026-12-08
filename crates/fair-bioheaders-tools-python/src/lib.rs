@@ -92,6 +92,9 @@ fn to_py_err_export(e: fair_bioheaders_tools::ExportError) -> PyErr {
             fair_bioheaders_tools::combine::CombineError::Rejected(d) => {
                 PyValueError::new_err(format!("metadata contract: {} {}", d.code, d.message))
             }
+            fair_bioheaders_tools::combine::CombineError::OutOfMemory(m) => {
+                pyo3::exceptions::PyMemoryError::new_err(m)
+            }
             fair_bioheaders_tools::combine::CombineError::Engine(ee) => to_py_err(ee),
         },
     }
@@ -502,7 +505,8 @@ impl Metadata {
 }
 
 /// A combine/convert result. A rejection is a verdict (status "rejected"
-/// with one diagnostic); call failures raise.
+/// with one diagnostic); call failures raise (`MemoryError` when memory runs
+/// out holding the output).
 fn written_to_py<'py>(
     py: Python<'py>,
     output: Option<&[u8]>,
@@ -513,7 +517,11 @@ fn written_to_py<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("status", "written")?;
-    out.set_item("output", output.map(|o| PyBytes::new(py, o)))?;
+    let output = match output {
+        Some(o) => py_bytes(py, o)?,
+        None => py.None().into_bound(py),
+    };
+    out.set_item("output", output)?;
     out.set_item("header_type", header_type)?;
     out.set_item("checksum", checksum)?;
     out.set_item("output_bytes", output_bytes)?;
@@ -539,6 +547,8 @@ fn rejected_to_py<'py>(py: Python<'py>, error: CombineError) -> PyResult<Bound<'
             out.set_item("diagnostic", diagnostic_to_py(py, &d)?)?;
             Ok(out)
         }
+        // Running out of memory is the host's condition, not a verdict.
+        CombineError::OutOfMemory(m) => Err(pyo3::exceptions::PyMemoryError::new_err(m)),
         CombineError::Engine(e) => Err(to_py_err(e)),
     }
 }
@@ -649,6 +659,19 @@ fn header_report_to_py<'py>(
 fn owned<'py>(py: Python<'py>, ptr: *mut pyo3::ffi::PyObject) -> PyResult<Bound<'py, PyAny>> {
     // SAFETY: `ptr` is a new reference or NULL with a Python error set.
     unsafe { Bound::from_owned_ptr_or_err(py, ptr) }
+}
+
+/// A `bytes` copy of `data`, fallibly: memory that runs out raises
+/// `MemoryError` (possibly with an empty message) rather than panicking.
+fn py_bytes<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+    let len = pyo3::ffi::Py_ssize_t::try_from(data.len()).map_err(|_| {
+        pyo3::exceptions::PyMemoryError::new_err("too many bytes for a bytes object")
+    })?;
+    // SAFETY: `data` is valid for `len` bytes; PyBytes_FromStringAndSize
+    // copies them and returns a new reference or NULL with an error set.
+    owned(py, unsafe {
+        pyo3::ffi::PyBytes_FromStringAndSize(data.as_ptr().cast(), len)
+    })
 }
 
 /// A `str`, fallibly.

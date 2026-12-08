@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -247,6 +248,82 @@ def test_combine_buffers_and_restamp(engine, wrap):
     )
     assert again.output == result.output
     assert engine.verify(result.output, container="fasta").valid
+
+
+#: Whether an address-space limit (RLIMIT_AS) is enforced here: Linux. It is
+#: missing on Windows and not enforced on macOS.
+ADDRESS_SPACE_LIMIT = sys.platform.startswith("linux")
+
+#: A child that combines a 512 MiB FASTA in memory under an address-space
+#: limit of its current size plus a headroom in MiB (none for a negative
+#: headroom), then lifts the limit and combines a small one; it prints the
+#: outcome as JSON.
+OUT_OF_MEMORY_CHILD = r"""
+import json, sys
+import fair_bioheaders_tools as fht
+example, headroom = sys.argv[1], int(sys.argv[2])
+meta = open(example, "rb").read()
+line = b"A" * 80 + b"\n"
+seq = b">s\n" + line * ((512 << 20) // len(line))
+engine = fht.Engine()
+args = dict(metadata_container="fasta", container="fasta")
+assert engine.combine(meta, b">s\nACGT\n", **args).written
+if headroom >= 0:
+    import resource
+    size = next(int(l.split()[1]) * 1024 for l in open("/proc/self/status") if l.startswith("VmSize"))
+    resource.setrlimit(resource.RLIMIT_AS, (size + (headroom << 20), resource.RLIM_INFINITY))
+try:
+    result = engine.combine(meta, seq, **args)
+    outcome = {"written": result.written, "output_bytes": result.output_bytes}
+    del result
+except MemoryError as e:
+    outcome = {"error": "MemoryError", "message": str(e)}
+if headroom >= 0:
+    resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+outcome["after"] = engine.combine(meta, b">s\nACGT\n", **args).written
+print(json.dumps(outcome))
+"""
+
+
+@pytest.mark.parametrize(
+    "headroom, engine_ran_out",
+    [
+        # The engine's output buffer cannot be allocated.
+        (200, True),
+        # The engine's buffer fits but its copy into a Python bytes object
+        # may not: MemoryError or written, never an abort.
+        (800, False),
+    ],
+)
+def test_combine_out_of_memory_is_memory_error(tmp_path, headroom, engine_ran_out):
+    """Memory that runs out holding a combined output raises MemoryError (a
+    condition of the machine, not a verdict about the inputs), in the engine
+    or while the output becomes a bytes object; the engine still works.
+    Where no address-space limit is enforced (not Linux), the same child
+    combines without one."""
+    import subprocess
+
+    if not ADDRESS_SPACE_LIMIT:
+        headroom, engine_ran_out = -1, None
+
+    child = subprocess.run(
+        [sys.executable, "-c", OUT_OF_MEMORY_CHILD, str(EXAMPLE), str(headroom)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+    outcome = json.loads(child.stdout.strip().splitlines()[-1])
+    assert outcome["after"] is True, outcome
+    if engine_ran_out is None:
+        assert outcome.get("written") is True, outcome
+    elif engine_ran_out:
+        assert outcome.get("error") == "MemoryError", outcome
+        assert "memory ran out holding the combined output in memory" in outcome["message"]
+        assert "use a host with more memory" in outcome["message"]
+    else:
+        assert outcome.get("error") == "MemoryError" or outcome.get("written") is True, outcome
 
 
 def test_combine_rejection_and_call_errors(engine, tmp_path):

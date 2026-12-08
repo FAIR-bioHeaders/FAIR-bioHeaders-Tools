@@ -29,6 +29,36 @@ are released together from `core-vX.Y.Z` tags; see
   `FhCore.loadInterpreted()` runs the interpreter; `new FhCore(module,
   true)` still translates at run time. JS: `FhCore.load()` with no argument
   loads the packaged `fhcore.wasm`.
+- **Wasm interface 0.4: combine and convert on bytes (specs/017, T013b).**
+  New exports `fh_combine_bytes` (add or replace the FHR header of a
+  sequence file held whole and stamp its checksum; restamping is the file
+  as both inputs) and `fh_convert_bytes` (metadata between YAML, JSON and
+  the FASTA/GFA/GFF3 header forms), with the C ABI's arguments and the
+  PyO3 dicts' shapes (the output is the result's binary data). JS
+  `engine.combine` and `engine.convert`; Java `FhEngine.combine` and
+  `FhEngine.convert`. Both hosts bound a result's binary output
+  (`MAX_RESULT_DATA_BYTES`, lowerable): a larger one, or (JS) one the
+  heap cannot copy, is `FH_E_RANGE` and the instance stays usable. The
+  hosts refuse a 0.3 module. Whole-input only: the engine has no push form
+  of combine (it reads the sequence twice: hash, then write); a chunked
+  combine is task T013f.
+- **In-memory combine holds one output buffer, allocated fallibly (all
+  bindings).** `Engine::combine_value` (and `combine_bytes`, PyO3
+  `combine_bytes`, C `fh_engine_combine_bytes`) strips the sequence into
+  one buffer with room for the header, whose length the placeholder
+  checksum fixes, and inserts the header in place, instead of building a
+  second copy: beside the inputs it now holds about the output, not twice
+  it. For a gzip/BGZF sequence the buffer is sized by a first inflating
+  pass that counts the decompressed bytes (it held up to about 3.5 times
+  the output while it doubled). Measured in the Wasm module: a 256 MiB
+  plain FASTA grows linear memory by input + output (2.000 of the output),
+  its gzip by 1.004 of the output. The allocation is fallible: memory that
+  runs out is new `CombineError::OutOfMemory`, a call failure rather than
+  an abort or a verdict (`FH_E_RANGE` in C and Wasm, `MemoryError` in
+  Python, also when the output's copy into `bytes` cannot be made). The
+  outputs are unchanged. A C fault-injection test
+  (`combine::fault::fail_output_allocation`) and a Python test under
+  `RLIMIT_AS` cover the mapping.
 - **Wasm interface 0.3: SeqCol and vitalStats (specs/017, T013a).** New
   exports `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` and
   `fh_vital_stats_bytes`, with the PyO3 dicts' shapes; the chunked SeqCol

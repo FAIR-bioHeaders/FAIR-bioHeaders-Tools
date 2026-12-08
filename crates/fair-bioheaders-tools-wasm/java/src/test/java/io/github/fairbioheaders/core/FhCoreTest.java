@@ -335,6 +335,135 @@ class FhCoreTest {
         }
     }
 
+    // A FASTA body (no header) of `size` bytes: one record of 80-column lines.
+    private static byte[] fastaBody(int size) {
+        byte[] body = new byte[size];
+        java.util.Arrays.fill(body, (byte) 'A');
+        body[0] = '>';
+        body[1] = 's';
+        body[2] = '\n';
+        for (int i = 3 + 80; i < size; i += 81) {
+            body[i] = '\n';
+        }
+        body[size - 1] = '\n';
+        return body;
+    }
+
+    @Test
+    void combineAndConvert() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+            int start = new String(file, StandardCharsets.ISO_8859_1).indexOf('>');
+            byte[] body = java.util.Arrays.copyOfRange(file, start, file.length);
+            FhCore.Result c = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, body);
+            JsonNode doc = JSON.readTree(c.json());
+            assertEquals("written", doc.get("status").asText());
+            assertEquals("FHR", doc.get("header_type").asText());
+            assertEquals(c.data().length, doc.get("output_bytes").asInt());
+            assertTrue(doc.get("diagnostic").isNull());
+            JsonNode v = JSON.readTree(engine.verify(c.data()));
+            assertEquals("valid", v.get("outcome").asText());
+            assertEquals(doc.get("checksum").asText(), v.get("checksum").get("computed").asText());
+            // Restamping (the file as both inputs) and a gzip sequence give the same plain output.
+            assertTrue(java.util.Arrays.equals(c.data(),
+                    engine.combine(FhCore.C_FASTA, c.data(), FhCore.C_FASTA, c.data()).data()));
+            assertTrue(java.util.Arrays.equals(c.data(),
+                    engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, gzip(body, 6)).data()));
+            // A rejection is a verdict: no output.
+            FhCore.Result late = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                    ">s\nA\n;~late: x\n".getBytes(StandardCharsets.UTF_8));
+            JsonNode rejected = JSON.readTree(late.json());
+            assertEquals("rejected", rejected.get("status").asText());
+            assertEquals("R10.late-header", rejected.get("diagnostic").get("code").asText());
+            assertEquals(0, late.data().length);
+            // The containers are checked before anything is read.
+            for (int[] bad : new int[][] {{FhCore.C_AUTO, FhCore.C_FASTA}, {FhCore.C_FASTA, FhCore.C_AUTO},
+                    {FhCore.C_FASTA, FhCore.C_METADATA_YAML}, {42, FhCore.C_FASTA}}) {
+                assertEquals(3, assertThrows(FhException.class,
+                        () -> engine.combine(bad[0], file, bad[1], body)).code());
+            }
+            FhCore.Result y = engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_YAML);
+            JsonNode ydoc = JSON.readTree(y.json());
+            assertEquals("written", ydoc.get("status").asText());
+            assertTrue(ydoc.get("checksum").isNull());
+            assertEquals(y.data().length, ydoc.get("output_bytes").asInt());
+            FhCore.Result j = engine.convert(FhCore.C_METADATA_YAML, y.data(), FhCore.C_METADATA_JSON);
+            assertTrue(JSON.readTree(j.data()).isObject());
+            FhCore.Result header = engine.convert(FhCore.C_METADATA_JSON, j.data(), FhCore.C_FASTA);
+            assertTrue(new String(header.data(), StandardCharsets.UTF_8).startsWith(";~"));
+            assertTrue(java.util.Arrays.equals(y.data(),
+                    engine.convert(FhCore.C_FASTA, header.data(), FhCore.C_METADATA_YAML).data()));
+            FhCore.Result list = engine.convert(FhCore.C_METADATA_YAML, "- a\n".getBytes(StandardCharsets.UTF_8),
+                    FhCore.C_METADATA_JSON);
+            assertEquals("rejected", JSON.readTree(list.json()).get("status").asText());
+            assertEquals(0, list.data().length);
+            assertEquals(3, assertThrows(FhException.class,
+                    () -> engine.convert(FhCore.C_FASTA, file, FhCore.C_AUTO)).code());
+        }
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
+    void combineHoldsItsInputAndOutputAndRunningOutOfMemoryIsRange() throws Exception {
+        // A 160 MiB FASTA, plain and gzip (about 290:1). Measured on a fresh instance: the module
+        // holds the input and one output buffer (for gzip, sized by counting the decompressed
+        // bytes first). Then with Chicory's memory (under 2 GiB) held but for about 250 MB (plain)
+        // or 150 MB (gzip), the sequence fits and its output does not: FH_E_RANGE naming the
+        // remedy (the host's condition, not the files'), and the instance stays usable.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] big = fastaBody(160 << 20);
+        byte[] packed = gzip(big, 9);
+        for (Object[] c : new Object[][] {{"plain", big, 1_900_000_000}, {"gzip", packed, 2_000_000_000}}) {
+            String what = (String) c[0];
+            byte[] seq = (byte[]) c[1];
+            int hold = (int) c[2];
+            FhCore core = FhCore.load();
+            FhEngine engine = core.engine();
+            long base = core.memoryBytes();
+            FhCore.Result r = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
+            long grew = core.memoryBytes() - base;
+            System.out.printf("combine %s (%d bytes in, %d out): linear memory grew %d bytes (%.3f of the output)%n",
+                    what, seq.length, r.data().length, grew, (double) grew / r.data().length);
+            assertTrue(grew <= seq.length + r.data().length + (16L << 20), what + ": grew " + grew);
+            assertTrue(java.util.Arrays.equals(big, 0, 1000, r.data(), r.data().length - big.length,
+                    r.data().length - big.length + 1000), what);
+
+            core = FhCore.load();
+            FhEngine fresh = core.engine();
+            long held = core.call("fh_alloc", hold)[0];
+            assertTrue(held != 0, "could not hold " + hold + " bytes");
+            FhException e = assertThrows(FhException.class,
+                    () -> fresh.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq));
+            assertEquals(4, e.code(), e.getMessage());
+            assertTrue(e.getMessage().contains("memory ran out holding the combined output in memory")
+                    && e.getMessage().contains("use a host with more memory"), e.getMessage());
+            assertTrue(!core.poisoned(), what);
+            assertEquals("valid", JSON.readTree(fresh.verify(file)).get("outcome").asText());
+            core.call("fh_free", held, hold);
+            FhCore.Result again = fresh.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
+            assertTrue(java.util.Arrays.equals(r.data(), again.data()), what);
+        }
+    }
+
+    @Test
+    void anOutputOverTheHostsBoundIsARangeErrorAndDoesNotPoison() throws Exception {
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+            FhCore.Result whole = engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_JSON);
+            core.maxResultDataBytes = whole.data().length - 1;
+            FhException e = assertThrows(FhException.class,
+                    () -> engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_JSON));
+            assertEquals(4, e.code());
+            assertTrue(e.getMessage().contains("over the"), e.getMessage());
+            assertTrue(!core.poisoned());
+            core.maxResultDataBytes = FhCore.MAX_RESULT_DATA_BYTES;
+            assertTrue(java.util.Arrays.equals(whole.data(),
+                    engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_JSON).data()));
+        }
+    }
+
     @Test
     void callFailuresCarryTheCAbiCodes() {
         FhCore core = FhCore.load();
