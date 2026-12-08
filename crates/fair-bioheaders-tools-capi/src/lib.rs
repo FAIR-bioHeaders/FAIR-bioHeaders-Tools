@@ -4111,6 +4111,8 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
             out.status = FH_SEQCOL_NOT_UTF8;
             out.message = Some(Bytes::of(&message));
         }
+        // Running out of memory is the host's condition, not the file's.
+        Err(SeqColError::OutOfMemory(message)) => return Err((FH_E_RANGE, message)),
         Err(SeqColError::Engine(e)) => return Err(engine_failure(e)),
     }
     Ok(out)
@@ -4126,7 +4128,9 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
 /// engine's in_memory_decompressed_bytes limit (256 bytes per record plus
 /// twice its name; raise it with fh_options_raise_limit); a collection over
 /// it is FH_SEQCOL_REJECTED with the diagnostic
-/// LIMIT.in-memory-decompressed-bytes, once the whole input was read.
+/// LIMIT.in-memory-decompressed-bytes, once the whole input was read. If
+/// memory runs out below the limit, the call fails with FH_E_RANGE (a
+/// condition of the host, not a verdict about the file).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_seqcol_bytes(
     e: *const fh_engine,

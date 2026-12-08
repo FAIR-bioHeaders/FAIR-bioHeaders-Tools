@@ -388,6 +388,36 @@ class FhCoreTest {
     }
 
     @Test
+    void seqcolWhenTheModulesMemoryRunsOutIsRangeAndDoesNotPoison() throws Exception {
+        // Fill Chicory's linear memory (under 2 GiB) but for about 240 MB, raise the limit past
+        // what is left and compute 3 million records with 20-byte names: the arrays and the small
+        // per-record strings run out. Running out of memory is the host's condition, not the
+        // file's: FH_E_RANGE naming the remedy, and the instance stays usable.
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine("{\"raise_limits\":{\"in_memory_decompressed_bytes\":1610612736}}");
+        byte[] record = ">aaaaaaaaaaaaaaaaaaaa\nACGT\n".getBytes(StandardCharsets.UTF_8);
+        java.io.ByteArrayOutputStream plain = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < 100_000; i++) {
+            plain.write(record);
+        }
+        byte[] block = gzip(plain.toByteArray(), 9);
+        java.io.ByteArrayOutputStream input = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < 30; i++) {
+            input.write(block);
+        }
+        long held = core.call("fh_alloc", 1_900_000_000)[0];
+        assertTrue(held != 0, "could not hold 1.9 GB");
+        FhException e = assertThrows(FhException.class, () -> engine.seqcol(input.toByteArray()));
+        assertEquals(4, e.code(), e.getMessage());
+        assertTrue(e.getMessage().contains("memory ran out computing the sequence collection")
+                && e.getMessage().contains("read the input in chunks"), e.getMessage());
+        assertTrue(!core.poisoned());
+        core.call("fh_free", held, 1_900_000_000);
+        JsonNode r = JSON.readTree(engine.seqcol(">s\nACGT\n".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("computed", r.get("status").asText());
+    }
+
+    @Test
     void resultsDoNotDependOnTheCallersStack() throws Exception {
         // Depth raised past the defaults: deep enough to need more than a small thread stack.
         String options = "{\"raise_limits\":{\"yaml_depth\":100000,\"yaml_nodes\":10000000}}";

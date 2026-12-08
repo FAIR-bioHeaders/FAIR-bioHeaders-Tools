@@ -291,7 +291,6 @@ export class FhCore {
     }
   }
 
-  /** The module's linear memory in bytes (it grows, and never shrinks). */
   /** The largest result document decoded: `MAX_RESULT_JSON_BYTES` unless lowered. */
   get maxResultJsonBytes() {
     return this.#maxResultJsonBytes;
@@ -305,6 +304,7 @@ export class FhCore {
     this.#maxResultJsonBytes = n;
   }
 
+  /** The module's linear memory in bytes (it grows, and never shrinks). */
   get memoryBytes() {
     return this.#x.memory.buffer.byteLength;
   }

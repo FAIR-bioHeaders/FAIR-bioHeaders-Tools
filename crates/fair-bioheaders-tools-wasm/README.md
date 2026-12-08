@@ -39,9 +39,11 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   once the whole input was read (feeds answer `need-more` until then).
   The module's memory for a SeqCol grows to about the limit, plus up to
   about 20% for the allocator's fragmentation, plus the input in a
-  whole-input call. If memory runs out first, the large allocations fail
-  cleanly (a `rejected` result saying memory ran out, or `FH_E_RANGE` for
-  the document) and the instance stays usable; only a small allocation
+  whole-input call. If memory runs out first, the call fails with
+  `FH_E_RANGE` (a condition of the host, not a verdict about the file;
+  the message says to read the input in chunks) and the instance stays
+  usable: the collection's allocations are fallible and the collection is
+  dropped before the error is built. Only a small allocation elsewhere
   meeting full memory can still trap. On Chicory (memory under 2 GiB),
   read large FASTAs in chunks, and raise the limit with `{"raise_limits":
   {"in_memory_decompressed_bytes": n}}` to at most about 1.5 GiB. Above

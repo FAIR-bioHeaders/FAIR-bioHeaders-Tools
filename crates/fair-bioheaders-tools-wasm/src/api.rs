@@ -690,6 +690,9 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
                     out["status"] = json!("not-utf8");
                     out["message"] = json!(m);
                 }
+                // Running out of memory is the host's condition, not the
+                // file's: a call failure, as for a document that does not fit.
+                SeqColError::OutOfMemory(m) => return Err(Failure::new(rc::RANGE, m)),
                 SeqColError::Engine(e) => return Err(e.into()),
             }
             return Ok(out.to_string());
@@ -803,6 +806,11 @@ pub struct SeqColStream {
     data_error: Option<SeqColError>,
     /// The rejection's diagnostic, once one happened.
     rejected: Option<Diagnostic>,
+    /// The strip stage's released payload: one of two buffers reserved
+    /// (fallibly) at the start for the most one strip step releases, which
+    /// the strip stage and the digester swap, so a feed allocates nothing
+    /// large.
+    buffer: Vec<u8>,
 }
 
 impl SeqColStream {
@@ -824,11 +832,39 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
             format!("unexpected rejection: {}", diagnostic.message),
         ),
     })?;
+    // Two buffers of the most one strip step releases, reserved fallibly:
+    // the strip stage fills one while the digester reads the other, and
+    // they are swapped at each step (`Stripper::feed` with an empty `out`),
+    // so no feed allocates anything large.
+    let reserve = || {
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(Stripper::DEFAULT_OUTPUT_BUDGET + Stripper::MAX_STEP_OUTPUT)
+            .map(|()| buffer)
+            .map_err(|_| {
+                Failure::new(
+                    rc::RANGE,
+                    "the SeqCol stream's buffers do not fit in the module's memory",
+                )
+            })
+    };
+    let buffer = reserve()?;
+    let mut stripper = stripper;
+    let mut primed = reserve()?;
+    // An empty feed hands `primed` to the strip stage.
+    stripper.feed(&[], &mut primed).map_err(|e| match e {
+        StripError::Engine(e) => Failure::from(e),
+        StripError::Framing { diagnostic, .. } => Failure::new(
+            rc::INTERNAL,
+            format!("unexpected rejection: {}", diagnostic.message),
+        ),
+    })?;
     Ok(SeqColStream {
         stripper: Some(stripper),
         digester: engine.seqcol_digester(),
         data_error: None,
         rejected: None,
+        buffer,
     })
 }
 
@@ -841,7 +877,7 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
 pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<String, Failure> {
     let progress = |p: &str| json!({ "progress": p }).to_string();
     let mut rest = chunk;
-    let mut out = Vec::new();
+    let mut out = std::mem::take(&mut stream.buffer);
     while stream.rejected.is_none() && !rest.is_empty() {
         let Some(stripper) = stream.stripper.as_mut() else {
             break;
@@ -858,9 +894,14 @@ pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<Str
                 stream.stripper = None;
                 stream.rejected = Some(*diagnostic);
             }
-            Err(StripError::Engine(e)) => return Err(e.into()),
+            Err(StripError::Engine(e)) => {
+                stream.buffer = out;
+                return Err(e.into());
+            }
         }
     }
+    out.clear();
+    stream.buffer = out;
     Ok(progress(if stream.rejected.is_some() {
         "rejected"
     } else {
@@ -876,12 +917,13 @@ pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
         mut digester,
         mut data_error,
         rejected,
+        buffer: mut out,
     } = stream;
     if let Some(d) = rejected {
         return seqcol_json(Err(SeqColError::Framing(Box::new(d))));
     }
     let stripper = stripper.expect("a stream without a rejection has its stripper");
-    let mut out = Vec::new();
+    out.clear();
     let finished = stripper.finish(&mut out);
     if data_error.is_none() {
         if let Err(e) = digester.feed(&out) {

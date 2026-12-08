@@ -177,7 +177,7 @@ export declare class Engine {
    * `LIMIT.in-memory-decompressed-bytes`, once the whole input was read (a later framing error wins).
    * The module's memory holds the input beside the collection, which grows to about the limit plus
    * the allocator's fragmentation: read a large FASTA with `seqcolChunks`. If memory runs out first,
-   * the result is `rejected` saying so, or the call throws `FhError` code 4 for the document.
+   * the call throws `FhError` code 4 (range) saying so: a condition of the host, not of the file.
    */
   seqcol(data: Bytes): SeqColResult;
   /**

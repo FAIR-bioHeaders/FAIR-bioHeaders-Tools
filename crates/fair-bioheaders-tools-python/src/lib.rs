@@ -681,6 +681,10 @@ fn seqcol_to_py<'py>(
             out.set_item("status", "not-utf8")?;
             out.set_item("message", m)?;
         }
+        // Running out of memory is the host's condition, not the file's.
+        Err(SeqColError::OutOfMemory(m)) => {
+            return Err(pyo3::exceptions::PyMemoryError::new_err(m));
+        }
         Err(SeqColError::Engine(e)) => return Err(to_py_err(e)),
     }
     Ok(out)

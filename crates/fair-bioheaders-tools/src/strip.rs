@@ -901,14 +901,17 @@ const PLAIN_STEP: usize = 1 << 16;
 /// Compressed input per step.
 const GZIP_STEP: usize = 1 << 10;
 
-/// Move what the pump released into `out`, leaving the pump's buffer empty
-/// and without capacity, so a large release is not retained.
+/// Move what the pump released into `out`. When `out` is empty the two
+/// buffers are swapped: the pump keeps `out`'s capacity and no more (none
+/// for a new `Vec`, so a large release is not retained), and a caller that
+/// passes the same reserved buffers in turn makes a feed allocate nothing.
 fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) {
-    let taken = std::mem::take(released);
     if out.is_empty() {
-        *out = taken;
+        std::mem::swap(released, out);
+        released.clear();
     } else {
-        out.extend_from_slice(&taken);
+        out.extend_from_slice(released);
+        *released = Vec::new();
     }
 }
 

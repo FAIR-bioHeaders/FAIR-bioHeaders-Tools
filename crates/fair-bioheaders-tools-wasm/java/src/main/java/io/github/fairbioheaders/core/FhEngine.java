@@ -147,9 +147,9 @@ public final class FhEngine implements AutoCloseable {
      *
      * <p>The module's memory (under 2 GiB) holds the input beside the collection, which grows to
      * about the limit plus the allocator's fragmentation: read a large FASTA with {@link
-     * #seqcol(InputStream, int)} instead. If memory runs out first, the result is {@code rejected}
-     * saying so, or the call throws an {@link FhException} with code 4 (range) for the document;
-     * the instance stays usable.
+     * #seqcol(InputStream, int)} instead. If memory runs out first, the call throws an {@link
+     * FhException} with code 4 (range) saying so (a condition of the host, not a verdict about the
+     * file); the instance stays usable.
      */
     public String seqcol(byte[] data) {
         return core.checked("fh_seqcol_bytes", handle, data).json();

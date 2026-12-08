@@ -256,36 +256,45 @@ test("SeqCol at the in-memory limit: the largest accepted count, measured", { sk
   }
 });
 
-test("SeqCol when the module's memory runs out below the limit is an error, not a trap", { skip }, () => {
+test("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, not a trap", { skip }, () => {
   // Hold all but about 256 MiB of the module's 4 GiB, raise the limit past
-  // what is left and compute a collection of 300 names of 2^20 bytes: the
-  // collection (or its document) cannot be allocated. The call reports it
-  // (a rejection naming the remedy, or FH_E_RANGE for the document) and the
-  // instance stays usable.
-  const core = load();
-  const engine = core.engine({ raise_limits: { in_memory_decompressed_bytes: 3 * 2 ** 30 } });
-  const HOLD = 2 ** 31 - 2 ** 17;
-  const a = core.rawNumber("fh_alloc", HOLD);
-  const b = core.rawNumber("fh_alloc", HOLD - 2 ** 28);
-  assert.ok(a > 0 && b > 0, "could not hold the memory");
-  const input = seqcolGzip(Array(300).fill(2 ** 20));
-  let outcome;
-  try {
+  // what is left and compute a collection that cannot be allocated: 300
+  // names of 2^20 bytes (a name's buffer runs out), and 3 million records
+  // with 20-byte names (the arrays and the small per-record strings run
+  // out). Running out of memory is the host's condition, not the file's: a
+  // call failure, FH_E_RANGE, naming the remedy; the instance stays usable.
+  const record = Buffer.from(">aaaaaaaaaaaaaaaaaaaa\nACGT\n");
+  const block = gzipSync(Buffer.concat(Array(100_000).fill(record)), { level: 9 });
+  for (const [what, input, count] of [
+    ["long names", seqcolGzip(Array(300).fill(2 ** 20)), 300],
+    ["many records", Buffer.concat(Array(30).fill(block)), 3_000_000],
+  ]) {
+    const core = load();
+    const engine = core.engine({ raise_limits: { in_memory_decompressed_bytes: 3 * 2 ** 30 } });
+    const HOLD = 2 ** 31 - 2 ** 17;
+    const a = core.rawNumber("fh_alloc", HOLD);
+    const b = core.rawNumber("fh_alloc", HOLD - 2 ** 28);
+    assert.ok(a > 0 && b > 0, "could not hold the memory");
+    assert.throws(
+      () => engine.seqcol(input),
+      (e) =>
+        e instanceof FhError &&
+        e.code === 4 &&
+        /memory ran out computing the sequence collection at record \d+.*read the input in chunks|does not fit in the module's memory/.test(e.message),
+      what,
+    );
+    // The stream reports it from finish.
+    const s = engine.seqcolStream();
+    for (let i = 0; i < input.length; i += 2 ** 20) assert.equal(s.feed(input.subarray(i, i + 2 ** 20)), "need-more");
+    assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 4, `${what} (stream)`);
+    s.free();
+    assert.equal(core.poisoned, false, what);
+    core.rawVoid("fh_free", b, HOLD - 2 ** 28);
+    core.rawVoid("fh_free", a, HOLD);
     const r = engine.seqcol(input);
-    assert.equal(r.status, "rejected");
-    assert.match(r.diagnostic.message, /could not be allocated at record \d+: memory ran out/);
-    outcome = r.diagnostic.message;
-  } catch (e) {
-    assert.ok(e instanceof FhError && e.code === 4 && /does not fit in the module's memory/.test(e.message), String(e));
-    outcome = e.message;
+    assert.equal(r.status, "computed", what);
+    assert.equal(r.names.length, count);
   }
-  console.log(`SeqCol with the memory held: ${outcome}`);
-  assert.equal(core.poisoned, false);
-  core.rawVoid("fh_free", b, HOLD - 2 ** 28);
-  core.rawVoid("fh_free", a, HOLD);
-  const r = engine.seqcol(input);
-  assert.equal(r.status, "computed");
-  assert.equal(r.names.length, 300);
 });
 
 test("maxResultJsonBytes can only be lowered", { skip }, () => {

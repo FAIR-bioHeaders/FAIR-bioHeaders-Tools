@@ -319,6 +319,7 @@ fn rust_seqcol(result: &Result<SeqCol, SeqColError>) -> Json {
             out["status"] = "not-utf8".into();
             out["message"] = m.as_str().into();
         }
+        Err(SeqColError::OutOfMemory(m)) => panic!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => panic!("engine error {e}"),
     }
     out
