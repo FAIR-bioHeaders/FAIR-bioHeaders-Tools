@@ -60,12 +60,14 @@
 //! module, with its result document, grows to about the limit, plus up to
 //! about 20% for its allocator's fragmentation, plus the input when the
 //! input is passed whole. A name's buffer and the arrays grow with fallible
-//! allocations, so memory that runs out below the limit stops the reading
-//! with a [`SeqColError::Limit`] saying so, not an abort. The default 1 GiB
-//! holds about 4.16 million records with
-//! 1-character names and about 3.6 million with 16-25-byte names. The
-//! rejection is reported once the whole input was read, because a framing
-//! error later in the input still wins.
+//! allocations (and a sequence run is upper-cased on the stack), so memory
+//! that runs out below the limit stops the reading with
+//! [`SeqColError::OutOfMemory`], a call failure in the bindings rather than
+//! a verdict about the file, not an abort. The default 1 GiB holds about
+//! 4.16 million records with 1-character names and about 3.6 million with
+//! 16-25-byte names. The limit's rejection (and running out of memory) is
+//! reported once the whole input was read, because a framing error later
+//! in the input still wins.
 
 use crate::Container;
 use crate::diagnostics::Code;
@@ -279,6 +281,11 @@ pub enum SeqColError {
     /// `in_memory_decompressed_bytes` limit (see [`RECORD_BYTES`]). The
     /// bindings report it as a rejection with this diagnostic.
     Limit(Box<Diagnostic>),
+    /// Memory ran out below the limit: a condition of the host, not of the
+    /// FASTA (read in chunks, or with more memory, the same input may be
+    /// computed). The bindings report it as a call failure (`FH_E_RANGE`,
+    /// Python `MemoryError`) with this message.
+    OutOfMemory(String),
     /// A call-level failure.
     Engine(crate::EngineError),
 }
@@ -341,19 +348,42 @@ fn json_bytes(bytes: &[u8]) -> u64 {
         .sum()
 }
 
-/// The diagnostic when the host could not allocate what the collection
-/// needs although the limit allowed it (a Wasm module whose memory is full,
-/// for instance with the whole input held beside it): an error, not an
-/// abort, reported as the limit's rejection.
+/// The error when the host could not allocate what the collection needs
+/// although the limit allowed it (a Wasm module whose memory is full, for
+/// instance with the whole input held beside it): an error, not an abort.
 fn allocation_error(max: u64, records: usize) -> SeqColError {
-    SeqColError::Limit(Box::new(Diagnostic::new(
-        Code::LimitDecompressed,
-        format!(
-            "the sequence collection could not be allocated at record {records}: memory ran \
-             out below the in-memory limit of {max} bytes; read the input in chunks rather \
-             than whole, or use a host with more memory"
-        ),
-    )))
+    SeqColError::OutOfMemory(format!(
+        "memory ran out computing the sequence collection at record {records}, below the \
+         in-memory limit of {max} bytes; use a host with more memory, or read the input in \
+         chunks if it was passed whole"
+    ))
+}
+
+/// Test-only fault injection: make the collection's allocation fail at a
+/// given record, as when memory runs out, so the bindings' mapping of
+/// [`SeqColError::OutOfMemory`] can be tested without exhausting memory.
+/// Without the `fault-injection` feature it is never set.
+pub mod fault {
+    #[cfg(feature = "fault-injection")]
+    static FAIL_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Make every digester's allocation fail when it ends record `record`
+    /// (counted from 1; 0 turns it off). Process-wide.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_allocation_at_record(record: usize) {
+        FAIL_AT.store(record, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn fails_at(record: usize) -> bool {
+        record == FAIL_AT.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[inline(always)]
+    pub(super) fn fails_at(_: usize) -> bool {
+        false
+    }
 }
 
 /// The limit diagnostic: the limit, the records read when it was reached
@@ -418,7 +448,6 @@ pub struct SeqColDigester {
     /// The last character was CR (a lone CR if the next is not LF).
     after_cr: bool,
     lone_cr: bool,
-    upper: Vec<u8>,
 }
 
 impl Default for SeqColDigester {
@@ -457,7 +486,6 @@ impl SeqColDigester {
             max_held: max,
             after_cr: false,
             lone_cr: false,
-            upper: Vec::new(),
         }
     }
 
@@ -484,23 +512,24 @@ impl SeqColDigester {
         self.collection.names.len() + usize::from(self.in_record)
     }
 
-    /// Stop with `error`, dropping the collection: nothing reads it again.
-    fn stop_holding(&mut self, error: SeqColError) -> Result<(), SeqColError> {
+    /// Stop with the error `make` builds from the records read, dropping
+    /// the collection first (nothing reads it again): when memory ran out,
+    /// building the error's message needs memory too.
+    fn stop_holding(&mut self, make: fn(u64, usize) -> SeqColError) -> Result<(), SeqColError> {
+        let records = self.records();
         self.collection = SeqCol::default();
         self.name = Vec::new();
-        self.stop(error)
+        self.stop(make(self.max_held, records))
     }
 
     /// The limit is reached in the current record.
     fn over(&mut self) -> Result<(), SeqColError> {
-        let error = limit_error(self.max_held, self.records());
-        self.stop_holding(error)
+        self.stop_holding(limit_error)
     }
 
     /// Memory ran out before the limit was reached.
     fn out_of_memory(&mut self) -> Result<(), SeqColError> {
-        let error = allocation_error(self.max_held, self.records());
-        self.stop_holding(error)
+        self.stop_holding(allocation_error)
     }
 
     /// Feed the next bytes. After an error every call returns it again.
@@ -568,10 +597,15 @@ impl SeqColDigester {
     fn sequence_bytes(&mut self, bytes: &[u8]) {
         // The whitespace before is sequence after all: it is hashed already.
         self.pending = None;
-        self.upper.clear();
-        self.upper.extend_from_slice(bytes);
-        self.upper.make_ascii_uppercase();
-        self.hasher.update(&self.upper);
+        // Upper-cased through a buffer on the stack: no allocation, however
+        // long the run.
+        let mut upper = [0u8; 4096];
+        for piece in bytes.chunks(upper.len()) {
+            let upper = &mut upper[..piece.len()];
+            upper.copy_from_slice(piece);
+            upper.make_ascii_uppercase();
+            self.hasher.update(&*upper);
+        }
         self.length += bytes.len() as u64;
     }
 
@@ -688,7 +722,8 @@ impl SeqColDigester {
         }
         let c = &mut self.collection;
         let mut sequence = String::new();
-        if c.names.try_reserve(1).is_err()
+        if fault::fails_at(c.names.len() + 1)
+            || c.names.try_reserve(1).is_err()
             || c.lengths.try_reserve(1).is_err()
             || c.sequences.try_reserve(1).is_err()
             || sequence.try_reserve_exact(35).is_err()
@@ -790,7 +825,7 @@ mod tests {
 
     fn message(error: SeqColError) -> String {
         match error {
-            SeqColError::Data(m) => m,
+            SeqColError::Data(m) | SeqColError::OutOfMemory(m) => m,
             SeqColError::Limit(d) | SeqColError::Framing(d) => d.code.to_owned(),
             SeqColError::Engine(e) => e.to_string(),
         }

@@ -25,6 +25,8 @@ fn key(outcome: Result<fair_bioheaders_tools::SeqCol, SeqColError>) -> String {
         Ok(c) => format!("ok {c:?}"),
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
+        Err(SeqColError::Limit(d)) => format!("limit {}", d.code),
+        Err(SeqColError::OutOfMemory(m)) => format!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     }
 }
@@ -46,5 +48,5 @@ fuzz_target!(|input: &[u8]| {
         .chunks(size)
         .try_for_each(|chunk| many.feed(chunk))
         .and_then(|()| many.finish());
-    assert_eq!(one, many, "digester, chunk size {size}");
+    assert_eq!(key(one), key(many), "digester, chunk size {size}");
 });

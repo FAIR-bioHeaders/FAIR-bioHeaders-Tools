@@ -124,10 +124,11 @@ Claim: Tools#214 comment 7432243768.
   and the Wasm document is written at its exact size, so the module's
   memory grows to about the limit, plus up to about 20% for fragmentation,
   plus the input of a whole-input call. Over the limit the result is
-  `rejected` with `LIMIT.in-memory-decompressed-bytes`, not a trap; memory
-  that runs out first fails the large allocations cleanly (a rejection
-  saying so, or `FH_E_RANGE` for the document), so only a small
-  allocation meeting full memory can still trap. It is reported once the
+  `rejected` with `LIMIT.in-memory-decompressed-bytes`, not a trap. Memory
+  that runs out first is the host's condition, not the file's: the call
+  fails with `FH_E_RANGE` (Python `MemoryError`), naming the remedies
+  (more memory, or reading in chunks if the input was passed whole); only a small allocation outside the collection meeting full
+  memory can still trap. Both are reported once the
   whole input was read (a later framing error wins; feeds answer
   need-more until then). The default holds about 4.16 million short-named
   records; `raise_limits` raises it, in a Wasm host only as far as its

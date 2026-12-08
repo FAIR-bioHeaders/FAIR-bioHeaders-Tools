@@ -194,6 +194,85 @@ def test_seqcol_stops_at_the_in_memory_limit():
     assert spaced.lengths == ((64 << 20) + 2,)
 
 
+#: Whether an address-space limit (RLIMIT_AS) is enforced here: Linux. It is
+#: missing on Windows and not enforced on macOS.
+ADDRESS_SPACE_LIMIT = sys.platform.startswith("linux")
+
+#: A child that computes a SeqCol under an address-space limit of its current
+#: size plus a headroom in MiB (none for a negative headroom), then lifts the
+#: limit and computes again; it prints the outcome as JSON.
+OUT_OF_MEMORY_CHILD = r"""
+import json, sys
+import fair_bioheaders_tools as fht
+shape, headroom = sys.argv[1], int(sys.argv[2])
+if shape == "records":
+    data = b">aaaaaaaaaaaaaaaaaaaa\nACGT\n" * 3_500_000
+else:
+    data = (b">" + b"a" * (1 << 20) + b"\nACGT\n") * 400
+engine = fht.Engine()
+assert engine.seqcol(b">s\nACGT\n").status == "computed"
+if headroom >= 0:
+    import resource
+    size = next(int(l.split()[1]) * 1024 for l in open("/proc/self/status") if l.startswith("VmSize"))
+    resource.setrlimit(resource.RLIMIT_AS, (size + (headroom << 20), resource.RLIM_INFINITY))
+try:
+    outcome = {"status": engine.seqcol(data).status}
+except MemoryError as e:
+    outcome = {"error": "MemoryError", "message": str(e)}
+if headroom >= 0:
+    resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+outcome["after"] = engine.seqcol(b">s\nACGT\n").status
+print(json.dumps(outcome))
+"""
+
+
+@pytest.mark.parametrize(
+    "shape, headroom, engine_ran_out",
+    [
+        # The engine's collection runs out: many records, long names.
+        ("records", 150, True),
+        ("names", 150, True),
+        # Near where the collection fits but its conversion to Python
+        # objects may not: MemoryError or computed, never an abort.
+        ("records", 600, False),
+        ("names", 450, False),
+    ],
+)
+def test_seqcol_out_of_memory_is_memory_error(
+    tmp_path, shape, headroom, engine_ran_out
+):
+    """Memory that runs out below the in-memory limit raises MemoryError (a
+    condition of the machine, not a verdict about the file), in the engine
+    or while the collection becomes Python objects; the engine still works.
+    Where no address-space limit is enforced (not Linux), the same child
+    computes the collection without one."""
+    import subprocess
+
+    if not ADDRESS_SPACE_LIMIT:
+        headroom, engine_ran_out = -1, None
+
+    child = subprocess.run(
+        [sys.executable, "-c", OUT_OF_MEMORY_CHILD, shape, str(headroom)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+    outcome = json.loads(child.stdout.strip().splitlines()[-1])
+    assert outcome["after"] == "computed", outcome
+    if engine_ran_out is None:
+        assert outcome.get("status") == "computed", outcome
+    elif engine_ran_out:
+        assert outcome.get("error") == "MemoryError", outcome
+        assert "memory ran out computing the sequence collection" in outcome["message"]
+        assert "use a host with more memory" in outcome["message"]
+    else:
+        assert (
+            outcome.get("error") == "MemoryError" or outcome.get("status") == "computed"
+        ), outcome
+
+
 def test_seqcol_paths_and_arguments(engine, tmp_path):
     fasta = b";~a: 1\n>chr1 desc\nacgt\n>chr2\nNN\n"
     expected = _seqcol(engine.seqcol(fasta))

@@ -53,9 +53,15 @@ are released together from `core-vX.Y.Z` tags; see
   document, grows to about the limit, plus up to about 20% for its
   allocator's fragmentation, plus the input of a whole-input call. A
   name's buffer and the arrays grow with fallible allocations (and the
-  Wasm document too), so memory that runs out below the limit gives a
-  rejection saying so (or `FH_E_RANGE` for the Wasm document), not an
-  abort; only a small allocation meeting full memory can still trap. On
+  Wasm document too), and a sequence run is upper-cased on the stack, so
+  memory that runs out below the limit is a call failure, not an abort or
+  a verdict about the file: new `SeqColError::OutOfMemory`, `FH_E_RANGE`
+  in C and Wasm, `MemoryError` in Python (raised too if memory runs out
+  while the collection becomes Python objects, which is fallible and
+  frees the Rust arrays as it goes), with a message suggesting more
+  memory, or reading the input in chunks if it was passed whole; only a
+  small allocation outside the collection meeting full memory can still
+  trap. On
   Chicory, read large FASTAs in chunks and raise the limit to at most
   about 1.5 GiB. A FASTA over the limit (a small gzip of
   one huge name, of many long names or of millions of records) gives a

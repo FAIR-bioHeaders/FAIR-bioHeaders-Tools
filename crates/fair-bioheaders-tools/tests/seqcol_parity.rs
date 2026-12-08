@@ -178,6 +178,7 @@ fn outcome_key(outcome: &Result<SeqCol, SeqColError>) -> String {
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
         Err(SeqColError::Limit(d)) => format!("limit {}", d.code),
+        Err(SeqColError::OutOfMemory(m)) => format!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     }
 }
@@ -696,6 +697,7 @@ fn error_precedence_and_lone_cr() {
         Err(SeqColError::Data(m)) => format!("data {m}"),
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
         Err(SeqColError::Limit(d)) => format!("limit {}", d.code),
+        Err(SeqColError::OutOfMemory(m)) => format!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     };
     let not_utf8 = format!("data {}", fair_bioheaders_tools::seqcol::NOT_UTF8);
@@ -756,6 +758,7 @@ fn decompression_bombs_stop_at_the_limit() {
         }
         Err(SeqColError::Framing(d)) => format!("framing {}", d.code),
         Err(SeqColError::Data(m)) => format!("data {m}"),
+        Err(SeqColError::OutOfMemory(m)) => format!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     };
     let limit = "limit LIMIT.in-memory-decompressed-bytes";

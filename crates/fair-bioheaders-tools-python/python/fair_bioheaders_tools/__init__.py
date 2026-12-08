@@ -1571,8 +1571,11 @@ class Engine:
         is proportional to the ``in_memory_decompressed_bytes`` limit (each
         record counts 256 bytes plus twice its name; over it the result is
         ``"rejected"``, after the whole input was read; raise it with
-        ``Engine(raise_limits={"in_memory_decompressed_bytes": n})``). A
-        path that cannot be opened or read raises the ``OSError`` subclass
+        ``Engine(raise_limits={"in_memory_decompressed_bytes": n})``). If
+        memory runs out below that limit, in the engine or while the
+        collection becomes Python objects, it raises ``MemoryError`` (a
+        condition of the machine, not a verdict about the file). A path
+        that cannot be opened or read raises the ``OSError`` subclass
         ``open()``/``read()`` would (``IsADirectoryError`` for a directory),
         with ``errno`` and ``filename``."""
         if isinstance(source, (str, os.PathLike)):

@@ -143,11 +143,16 @@ lengths and short names: up to about 1.0 of it on a fresh instance), plus
 up to about 20% for the allocator's fragmentation (mixed name lengths, a
 small limit read in chunks, or one instance reused for many such calls),
 plus the input of a whole-input call. If the module's memory runs out
-first, a name's buffer, the arrays and the document are allocated
-fallibly: the result is `rejected` with the same diagnostic code and a
-message saying memory ran out, or for the document the call fails with
-`FH_E_RANGE`, and the instance stays usable; only a small allocation that
-meets full memory can still trap. The default holds about 4.16 million
+first, a name's buffer, the arrays, the document and a stream's feed
+buffer (reserved once, at `fh_seqcol_stream_new`) are allocated fallibly,
+and the collection is dropped before the error is built: the call fails
+with `FH_E_RANGE` (from the whole-input call or `finish`; at
+`fh_seqcol_stream_new` for the feed buffer), with a message suggesting a
+host with more memory, or reading the input in chunks if it was passed
+whole, and the instance stays usable. Running out of memory
+is the host's condition, not a verdict about the file, so it is never a
+`rejected` result. Only a small allocation outside these that meets full
+memory can still trap. The default holds about 4.16 million
 records with 1-character names and about 3.6 million with 16-25-byte
 names, and a collection within it always has a document within the
 hosts' result bound (`seqcol::DOCUMENT_BYTES` is charged for its fixed

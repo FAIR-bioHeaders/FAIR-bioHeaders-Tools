@@ -52,8 +52,10 @@ fn body<'a>(src: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
-/// The literal keys `var.set_item("key", ...)` sets in `body`, by `var`.
+/// The literal keys `var.set_item("key", ...)` (or
+/// `var.set_item(intern!(py, "key"), ...)`) sets in `body`, by `var`.
 fn set_items(body: &str) -> BTreeMap<String, Keys> {
+    let body = &body.replace(".set_item(intern!(py, \"", ".set_item(\"");
     let mut out: BTreeMap<String, Keys> = BTreeMap::new();
     let pattern = ".set_item(\"";
     let mut from = 0;

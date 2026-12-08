@@ -155,6 +155,13 @@ plain; gzip/BGZF input is decoded.
   framing error later in the input still wins;
 - `"not-utf8"`: `message` is the reference's text.
 
+If memory runs out below the limit, `seqcol` raises `MemoryError`: that is a
+condition of the machine, not a verdict about the file. This covers the
+engine's collection and its conversion to Python objects (which frees the
+engine's arrays as it goes); under a hard address-space limit
+(`RLIMIT_AS`), a small allocation elsewhere in the engine can still abort
+the process.
+
 `source` is a buffer, a path (`str` or `PathLike`, streamed without the GIL) or a readable binary file object. A path that cannot be opened or read raises the `OSError` subclass Python's `open()` and `read()` would, with `errno` and `filename`. For example, a directory raises `IsADirectoryError`.
 
 `Engine.genome_reference_result(reference, genomes)` (ABI 0.5) returns a `GenomeReferenceResult`. This is the `genomeReference` check of `verify-links` (spec 007 D-08): `match`, the reference's `detail` and the `matched` genome indices, or a `"raised"` or `"limit"` status.
