@@ -88,10 +88,11 @@ are released together from `core-vX.Y.Z` tags; see
   the output buffer (512 KiB, 16 times the header up to `header_bytes`,
   512 bytes per node of the record, and the framer's room: three times
   the sequence's header block, twice a GFF3's line 1). Swept across the
-  point where the result fits, every combine is `FH_E_RANGE` or its
-  result, in Node and Chicory, for plain, gzip, BGZF, restamp, GFF3 one
-  line, dense and large metadata (it trapped in windows up to a few MiB
-  wide). The room is measured, not a bound, and raises the least memory a
+  point where the result fits, the combines swept were `FH_E_RANGE` or
+  their result, in Node and Chicory, for plain, gzip, BGZF, restamp, GFF3
+  one line, dense and large metadata (they trapped in windows up to a few
+  MiB wide); other metadata shapes still trapped (see the third review's
+  entry below). The room is measured, not a bound, and raises the least memory a
   combine needs in the module (about 0.5 MiB for small metadata, 3.4 MiB
   more for gzip, about 23 MiB for a gzip restamp's metadata, up to 12
   times large metadata's text plus 10 MiB for 20,000 nodes). Natively no room is reserved: a freed block goes back to
@@ -109,6 +110,33 @@ are released together from `core-vX.Y.Z` tags; see
   fault-injection test (`combine::fault::fail_output_allocation`), a
   Python test under `RLIMIT_AS` and sweeps in both Wasm hosts cover the
   mapping.
+- **Combine's working room, third review of #305 (all bindings; the room
+  itself only in Wasm).** A gzip metadata file is charged by its
+  decompressed size and text, measured by an inflating pass that keeps
+  nothing (512 KiB reserved for the inflater first), not by its compressed
+  bytes, in which a `*` byte charged the whole `yaml_nodes` limit; a gzip
+  sequence file read as metadata (a gzip restamp) is scanned the same way
+  for its header block, instead of being charged both header limits
+  (about 23 MiB). A number with an exponent is charged 3 bytes per digit
+  it expands to (the record is checked against the schema in exact
+  positional notation: 19,000 numbers like `1.5e300` needed about 15 MiB
+  to read where the room counted 12 MiB). A metadata file past `metadata_bytes` is charged only the reader's buffer
+  at the limit, so its rejection needs no more memory than before the
+  room. A FASTA's header block is scanned as the framer reads it: a stray
+  first line no longer hides the `;~` lines after it. The header is
+  written only as far as the header limits (`serialize::header_within`,
+  internal): past `header_bytes` or `header_lines` writing stops and
+  combine is rejected with the same `LIMIT.header-bytes` or
+  `LIMIT.header-lines` diagnostic, at the same line, as the whole header
+  gives, so a record that expands when written (a scalar of line breaks,
+  many large numbers) no longer needs memory the room did not count. The
+  header framing no longer collects its lines first. The out-of-memory
+  message's size is the output's; when the working room beside it is what
+  did not fit, it says so and gives the room separately. Verdicts and
+  outputs are unchanged (old-versus-new differential). The earlier claim
+  that every swept combine is `FH_E_RANGE` or its result covered the
+  shapes swept; the third review found metadata shapes that trapped, now
+  swept too, and the docs say what the sweeps are evidence of.
 - **A GFF3 whose first line is far longer than the header limit is not
   copied (all bindings).** The framer kept the whole first line while it
   decided whether it was a `##gff-version` line; it now keeps only the

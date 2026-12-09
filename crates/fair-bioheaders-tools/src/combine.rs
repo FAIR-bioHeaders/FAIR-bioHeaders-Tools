@@ -118,11 +118,18 @@ fn rejected(diagnostic: Diagnostic) -> CombineError {
 
 /// The error when the combined output cannot be held in memory (a Wasm
 /// module whose memory is full, for instance, with both inputs held beside
-/// it): an error, not an abort. `bytes` is what was needed, at least.
-fn out_of_memory(bytes: usize) -> CombineError {
+/// it): an error, not an abort. `bytes` is the output's size, at least;
+/// `room` the working room that did not fit beside it (0 when the output
+/// itself did not fit).
+fn out_of_memory(bytes: usize, room: usize) -> CombineError {
+    let beside = if room > 0 {
+        format!(", with {room} bytes of working room beside it")
+    } else {
+        String::new()
+    };
     CombineError::OutOfMemory(format!(
-        "memory ran out holding the combined output in memory ({bytes} bytes or more); use a \
-         host with more memory, or combine file to file where the binding can"
+        "memory ran out holding the combined output in memory ({bytes} bytes or more{beside}); \
+         use a host with more memory, or combine file to file where the binding can"
     ))
 }
 
@@ -274,11 +281,20 @@ impl<'a> Stamp<'a> {
         })
     }
 
+    /// The header for `checksum`. Past the header limits only its start is
+    /// written ([`serialize::header_within`]): the checksum pass then fails
+    /// with the limit error the whole header would have, and writing it
+    /// never needs more memory than the limits allow for.
     fn header(&self, checksum: &str) -> Result<Vec<u8>, CombineError> {
         let record = with_checksum(&self.record, checksum);
-        serialize::header(&record, self.kind)
-            .map(String::into_bytes)
-            .map_err(|e| serialize_error(self.engine, &record, e))
+        serialize::header_within(
+            &record,
+            self.kind,
+            self.engine.size_limit(LimitKind::HeaderBytes),
+            self.engine.size_limit(LimitKind::HeaderLines),
+        )
+        .map(String::into_bytes)
+        .map_err(|e| serialize_error(self.engine, &record, e))
     }
 
     /// A checksum stream already fed `lead` and the placeholder header.
@@ -371,16 +387,24 @@ mod room {
     /// validator's state); measured at up to about 400 bytes for a flow
     /// list of small mappings.
     pub(super) const PER_NODE: usize = 512;
+    /// Per digit a number's exponent expands to: the record is checked
+    /// against the schema with each number in exact positional notation
+    /// (up to 1,000 digits); measured at about 1.7 bytes per digit for many
+    /// numbers like `1.5e300` (review of #305).
+    pub(super) const PER_EXPONENT_DIGIT: usize = 3;
 }
 
 /// The number of YAML nodes in `value` (each scalar, sequence and mapping,
-/// and each mapping key).
-fn count_nodes(value: &Value) -> usize {
+/// and each mapping key), and the digits its numbers' exponents expand to
+/// ([`room::PER_EXPONENT_DIGIT`]).
+fn count_nodes(value: &Value) -> (usize, usize) {
     let mut count = 0usize;
+    let mut expansion = 0usize;
     let mut stack = vec![value];
     while let Some(v) = stack.pop() {
         count += 1;
         match v {
+            Value::Number(n) => expansion = expansion.saturating_add(n.expanded_digits()),
             Value::Array(items) => stack.extend(items.iter()),
             Value::Object(entries) => {
                 count += entries.len();
@@ -389,7 +413,7 @@ fn count_nodes(value: &Value) -> usize {
             _ => {}
         }
     }
-    count
+    (count, expansion)
 }
 
 /// An upper estimate of the YAML nodes in `text`, without parsing: each
@@ -397,45 +421,257 @@ fn count_nodes(value: &Value) -> usize {
 /// `[` or `{` (a mapping key and its value by one `:`), so at most twice
 /// their count plus two. An alias (`*`) can repeat a subtree, so text with
 /// one is charged `limit`.
-fn node_estimate(text: &[u8], limit: usize) -> usize {
-    let mut delimiters = 0usize;
-    for b in text {
-        match b {
-            b'\n' | b'\r' | b',' | b':' | b'-' | b'?' | b'[' | b'{' => delimiters += 1,
-            b'*' => return limit,
-            _ => {}
+///
+/// Also the digits its numbers' exponents expand to ([`NodeCount`]).
+fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
+    let mut count = NodeCount::default();
+    count.feed(text);
+    (count.estimate(limit), count.expansion())
+}
+
+/// [`text_estimate`] over text that arrives in pieces (an inflating pass),
+/// and the expansion of exponent numbers: a number written with an
+/// exponent (`1.5e300`) is held in exact positional notation while the
+/// record is checked against the schema (up to 1,000 digits), so it is
+/// charged for those digits ([`room::PER_EXPONENT_DIGIT`] each), however
+/// short its text (review of #305).
+#[derive(Default)]
+struct NodeCount {
+    delimiters: usize,
+    alias: bool,
+    /// Digits that exponents expand to.
+    expansion: usize,
+    exponent: Exponent,
+}
+
+/// Where the scan is in a possible `<digit>e[+-]<digits>`.
+#[derive(Default, Clone, Copy)]
+enum Exponent {
+    #[default]
+    None,
+    Digit,
+    Marker,
+    Sign,
+    Digits(usize),
+}
+
+/// The most digits a number's exact text is written with (`Number::canonical`).
+const CANONICAL_DIGITS: usize = 1000;
+
+impl NodeCount {
+    fn feed(&mut self, text: &[u8]) {
+        for &b in text {
+            self.exponent = match (self.exponent, b) {
+                (Exponent::Digits(e), b'0'..=b'9') => {
+                    Exponent::Digits((e * 10 + usize::from(b - b'0')).min(CANONICAL_DIGITS))
+                }
+                (Exponent::Digit, b'e' | b'E') => Exponent::Marker,
+                (Exponent::Marker, b'+' | b'-') => Exponent::Sign,
+                (Exponent::Marker | Exponent::Sign, b'0'..=b'9') => {
+                    Exponent::Digits(usize::from(b - b'0'))
+                }
+                (state, _) => {
+                    if let Exponent::Digits(e) = state {
+                        self.expansion = self.expansion.saturating_add(e);
+                    }
+                    if b.is_ascii_digit() {
+                        Exponent::Digit
+                    } else {
+                        Exponent::None
+                    }
+                }
+            };
+            match b {
+                b'\n' | b'\r' | b',' | b':' | b'-' | b'?' | b'[' | b'{' => self.delimiters += 1,
+                b'*' => self.alias = true,
+                _ => {}
+            }
         }
     }
-    delimiters.saturating_mul(2).saturating_add(2).min(limit)
+
+    fn estimate(&self, limit: usize) -> usize {
+        if self.alias {
+            return limit;
+        }
+        self.delimiters
+            .saturating_mul(2)
+            .saturating_add(2)
+            .min(limit)
+    }
+
+    /// The exponents' digits, the one the text may end in included.
+    fn expansion(&self) -> usize {
+        match self.exponent {
+            Exponent::Digits(e) => self.expansion.saturating_add(e),
+            _ => self.expansion,
+        }
+    }
+}
+
+/// The size of gzip `input` decompressed, counted up to one byte past
+/// `limit`, and the [`text_estimate`] and exponent expansion
+/// ([`NodeCount`]) of the text up to `limit`, by an
+/// inflating pass that keeps nothing (review of #305: the compressed bytes
+/// say nothing of either). An invalid stream is counted to where it fails,
+/// where reading it fails too.
+fn inflated_estimate(input: &[u8], limit: usize, node_limit: usize) -> (usize, usize, usize) {
+    let mut seen = 0usize;
+    let mut count = NodeCount::default();
+    let mut decoder = crate::gzip::Decoder::new();
+    let _ = decoder.push(input, &mut |piece: &[u8]| {
+        let within = piece.len().min(limit.saturating_sub(seen));
+        count.feed(&piece[..within]);
+        seen = seen.saturating_add(piece.len());
+        if seen > limit {
+            // Past the limit, reading stops: no need to inflate the rest.
+            return Err(());
+        }
+        Ok(())
+    });
+    (seen, count.estimate(node_limit), count.expansion())
 }
 
 /// An upper estimate of the FHR header block in a plain sequence file,
-/// without allocating: the prefixed lines among the leading comment and
-/// blank lines (and GFF3's line 1), up to `cap` bytes; their size and
-/// their [`node_estimate`].
-fn header_estimate(kind: Kind, input: &[u8], cap: usize, node_limit: usize) -> (usize, usize) {
-    let prefix = kind.prefix();
-    let lead = prefix[0];
-    let mut total = 0usize;
-    let mut nodes = 0usize;
-    let mut at = 0usize;
-    let mut line = 0usize;
-    while at < input.len() && total < cap {
-        let end = memchr::memchr2(b'\n', b'\r', &input[at..]).map_or(input.len(), |i| at + i + 1);
-        let text = &input[at..end];
-        if text.starts_with(prefix) {
-            total = total.saturating_add(text.len());
-            nodes = nodes.saturating_add(node_estimate(&text[prefix.len()..], node_limit));
-        } else if !(text.first() == Some(&lead)
-            || text.iter().all(|b| b.is_ascii_whitespace())
-            || (kind == Kind::Gff3 && line == 0))
-        {
-            break;
+/// without allocating: the prefixed lines in the framer's header phase, up
+/// to `cap` bytes; their size, their [`text_estimate`] and their exponent
+/// expansion ([`NodeCount`]). See [`HeaderScan`].
+fn header_estimate(
+    kind: Kind,
+    input: &[u8],
+    cap: usize,
+    node_limit: usize,
+) -> (usize, usize, usize) {
+    let mut scan = HeaderScan::new(kind, cap, node_limit);
+    scan.feed(input);
+    scan.finish()
+}
+
+/// [`header_estimate`] of a gzip sequence file, by an inflating pass that
+/// keeps nothing and stops where the header phase ends.
+fn inflated_header_estimate(
+    kind: Kind,
+    input: &[u8],
+    cap: usize,
+    node_limit: usize,
+) -> (usize, usize, usize) {
+    let mut scan = HeaderScan::new(kind, cap, node_limit);
+    let mut decoder = crate::gzip::Decoder::new();
+    let _ = decoder.push(input, &mut |piece: &[u8]| {
+        if scan.feed(piece) { Ok(()) } else { Err(()) }
+    });
+    scan.finish()
+}
+
+/// The scan of [`header_estimate`], fed in pieces. The phase ends as the
+/// framer ends it: in FASTA at the first `>` line (any other line, a stray
+/// first line included, keeps it open; review of #305), in GFA and GFF3 at
+/// the first line that is neither a comment nor blank (GFF3's line 1
+/// aside). Lines end at a CR or an LF.
+struct HeaderScan {
+    kind: Kind,
+    cap: usize,
+    node_limit: usize,
+    total: usize,
+    nodes: usize,
+    expansion: usize,
+    /// Lines ended so far.
+    lines: usize,
+    /// The current line's first bytes (up to the prefix's length).
+    head: [u8; 2],
+    head_len: usize,
+    /// The current line's length so far.
+    length: usize,
+    /// Whether the current line holds anything but ASCII whitespace.
+    text: bool,
+    /// The current line's count, from after its prefix, when it is a
+    /// header line.
+    count: NodeCount,
+    done: bool,
+}
+
+impl HeaderScan {
+    fn new(kind: Kind, cap: usize, node_limit: usize) -> HeaderScan {
+        HeaderScan {
+            kind,
+            cap,
+            node_limit,
+            total: 0,
+            nodes: 0,
+            expansion: 0,
+            lines: 0,
+            head: [0; 2],
+            head_len: 0,
+            length: 0,
+            text: false,
+            count: NodeCount::default(),
+            done: false,
         }
-        at = end;
-        line += 1;
     }
-    (total.min(cap), nodes.min(node_limit))
+
+    /// Whether the line so far starts with the prefix.
+    fn is_header(&self) -> bool {
+        self.head_len == 2 && self.head == *self.kind.prefix()
+    }
+
+    /// Feed `data`; false once the scan has ended.
+    fn feed(&mut self, data: &[u8]) -> bool {
+        for &b in data {
+            if self.done {
+                return false;
+            }
+            if self.head_len < 2 && b != b'\n' && b != b'\r' {
+                self.head[self.head_len] = b;
+                self.head_len += 1;
+                if self.head_len == 1 && self.kind == Kind::Fasta && b == b'>' {
+                    self.done = true;
+                    return false;
+                }
+            } else if self.is_header() {
+                self.count.feed(&[b]);
+            }
+            self.length += 1;
+            self.text |= !b.is_ascii_whitespace();
+            if b == b'\n' || b == b'\r' {
+                self.end_line();
+            }
+        }
+        !self.done
+    }
+
+    fn end_line(&mut self) {
+        if self.is_header() {
+            self.total = self.total.saturating_add(self.length);
+            self.nodes = self
+                .nodes
+                .saturating_add(self.count.estimate(self.node_limit));
+            self.expansion = self.expansion.saturating_add(self.count.expansion());
+            if self.total >= self.cap {
+                self.done = true;
+            }
+        } else if self.kind != Kind::Fasta
+            && !(self.head_len > 0 && self.head[0] == self.kind.prefix()[0]
+                || !self.text
+                || (self.kind == Kind::Gff3 && self.lines == 0))
+        {
+            self.done = true;
+        }
+        self.lines += 1;
+        self.head_len = 0;
+        self.length = 0;
+        self.text = false;
+        self.count = NodeCount::default();
+    }
+
+    fn finish(mut self) -> (usize, usize, usize) {
+        if !self.done && self.length > 0 {
+            self.end_line();
+        }
+        (
+            self.total.min(self.cap),
+            self.nodes.min(self.node_limit),
+            self.expansion,
+        )
+    }
 }
 
 /// Reserve `bytes` and release them at once (see [`room`]).
@@ -509,7 +745,9 @@ impl Engine {
                 )
                 .map_err(|e| match e {
                     ReservingStripError::Strip(e) => CombineError::from(e),
-                    ReservingStripError::OutOfMemory(n) => out_of_memory(n),
+                    ReservingStripError::OutOfMemory { output, room } => {
+                        out_of_memory(output, room)
+                    }
                 })?;
             let split = if stamp.kind == Kind::Gff3 {
                 split_lead(&output)?
@@ -529,7 +767,7 @@ impl Engine {
             if output.try_reserve_exact(header.len()).is_err() {
                 let needed = end.saturating_add(header.len());
                 drop(output);
-                return Err(out_of_memory(needed));
+                return Err(out_of_memory(needed, 0));
             }
             output.resize(end + header.len(), 0);
             output.copy_within(split..end, split + header.len());
@@ -592,20 +830,26 @@ impl Engine {
             return 0;
         }
         let header = header_len.min(self.size_limit(LimitKind::HeaderBytes));
-        let nodes = count_nodes(&stamp.record).min(self.size_limit(LimitKind::YamlNodes));
+        let (nodes, expansion) = count_nodes(&stamp.record);
+        let nodes = nodes.min(self.size_limit(LimitKind::YamlNodes));
         room::FIXED
             .saturating_add(header.saturating_mul(room::PER_HEADER_BYTE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
             .saturating_add(self.framer_room(stamp.kind, sequence))
     }
 
     /// Reserve and release at once room for reading `metadata` and writing
     /// its header (see [`room`]), before they start. What is read is the
-    /// file (up to `metadata_bytes`; past it the file is rejected) or a
-    /// sequence file's header block, estimated without allocating for a
-    /// plain file (up to `header_bytes`); its nodes are estimated from its
-    /// delimiters ([`node_estimate`]), up to `yaml_nodes`. A gzip file is
-    /// charged both limits.
+    /// file, decompressed (up to `metadata_bytes`), or a sequence file's
+    /// header block (up to `header_bytes`); its nodes are estimated from its
+    /// delimiters ([`text_estimate`]), up to `yaml_nodes`, and its numbers'
+    /// exponents from their digits ([`NodeCount`]). A plain file is
+    /// scanned without allocating, a gzip one by an inflating pass that
+    /// keeps nothing (room for the inflater is reserved first; review of
+    /// #305: the compressed bytes say nothing of the text). A metadata file past `metadata_bytes` is rejected once that
+    /// many bytes are read, so it is charged only the reader's buffer at the
+    /// limit (review of #305).
     fn reserve_metadata_room(
         &self,
         container: Container,
@@ -615,26 +859,47 @@ impl Engine {
             return Ok(());
         }
         let node_limit = self.size_limit(LimitKind::YamlNodes);
-        let (read, nodes, framer) = match container.kind() {
+        let gzip = metadata.starts_with(&crate::gzip::MAGIC);
+        if gzip {
+            // The inflating pass below holds an inflater.
+            reserve_room(room::FIXED, "read the metadata")?;
+        }
+        let (read, nodes, expansion, framer) = match container.kind() {
             Some(kind) => {
                 let cap = self.size_limit(LimitKind::HeaderBytes);
-                let (header, nodes) = if metadata.starts_with(&crate::gzip::MAGIC) {
-                    (cap, node_limit)
+                let (header, nodes, expansion) = if gzip {
+                    inflated_header_estimate(kind, metadata, cap, node_limit)
                 } else {
                     header_estimate(kind, metadata, cap, node_limit)
                 };
-                (header, nodes, self.framer_room(kind, metadata))
+                (header, nodes, expansion, self.framer_room(kind, metadata))
             }
             None => {
-                let read = metadata
-                    .len()
-                    .min(self.size_limit(LimitKind::MetadataBytes));
-                (read, node_estimate(&metadata[..read], node_limit), 0)
+                let limit = self.size_limit(LimitKind::MetadataBytes);
+                let (size, nodes, expansion) = if gzip {
+                    inflated_estimate(metadata, limit, node_limit)
+                } else if metadata.len() > limit {
+                    (metadata.len(), 0, 0)
+                } else {
+                    let (nodes, expansion) = text_estimate(metadata, node_limit);
+                    (metadata.len(), nodes, expansion)
+                };
+                if size > limit {
+                    // The buffer grows by doubling past the limit: the old
+                    // block and the new one, twice its size, at once.
+                    let buffer = limit.saturating_add(crate::engine::FEED_CHUNK);
+                    return reserve_room(
+                        room::FIXED.saturating_add(buffer.saturating_mul(3)),
+                        "read the metadata",
+                    );
+                }
+                (size, nodes, expansion, 0)
             }
         };
         let bytes = room::FIXED
             .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
             .saturating_add(framer);
         reserve_room(bytes, "read the metadata")
     }
@@ -1264,5 +1529,235 @@ mod tests {
             assert_eq!(names, ["out.fasta", "seq.fasta"]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// `record` with `key` set to `value` (last).
+    fn with(record: &Value, key: &str, value: Value) -> Value {
+        let Value::Object(items) = record else {
+            unreachable!()
+        };
+        let mut items = items.clone();
+        items.push((key.to_owned(), value));
+        Value::Object(items)
+    }
+
+    /// Review of #305 (round 3, L-1): a FASTA whose first line is neither
+    /// `;` nor `>` keeps the framer's header phase open, so the `;~` lines
+    /// after it are header lines and are estimated as such.
+    #[test]
+    fn fasta_header_estimate_reads_past_a_stray_first_line() {
+        let header = ";~a: 1\n;~b: [1, 2]\n";
+        let plain = format!("{header}>s\nACGT\n");
+        let junk = format!("ACGT junk first line\n{header}>s\nACGT\n");
+        let (bytes, nodes, _) = header_estimate(Kind::Fasta, plain.as_bytes(), 1 << 20, 1000);
+        assert_eq!(bytes, header.len());
+        assert!(nodes > 0);
+        assert_eq!(
+            header_estimate(Kind::Fasta, junk.as_bytes(), 1 << 20, 1000),
+            (bytes, nodes, 0)
+        );
+        // The same, inflated.
+        assert_eq!(
+            inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1 << 20, 1000),
+            (bytes, nodes, 0)
+        );
+        // The framer agrees: the stray line is data, the rest the header.
+        let engine = Engine::new().unwrap();
+        let (payload, _) = engine
+            .strip_bytes(Container::Fasta, junk.as_bytes())
+            .unwrap();
+        assert_eq!(payload, b"ACGT junk first line\n>s\nACGT\n");
+        // A `>` line still ends it.
+        let late = format!(">s\nACGT\n{header}");
+        assert_eq!(
+            header_estimate(Kind::Fasta, late.as_bytes(), 1 << 20, 1000),
+            (0, 0, 0)
+        );
+    }
+
+    /// Review of #305 (round 3, M-1): gzip metadata is measured by its
+    /// decompressed text, not its compressed bytes: the size, the nodes,
+    /// and an alias only when the text has one (a `*` byte in the
+    /// compressed stream is not one).
+    #[test]
+    fn gzip_metadata_is_measured_decompressed() {
+        let mut text = String::from("{");
+        for i in 0..20_000 {
+            text.push_str(&format!("\"k{i}\":{{\"a\":[1,2]}},"));
+        }
+        text.push_str("\"z\":0}");
+        let limit = 1 << 30;
+        let compressed = gzip(text.as_bytes());
+        assert!(compressed.len() * 5 < text.len());
+        assert_eq!(
+            inflated_estimate(&compressed, limit, usize::MAX),
+            (text.len(), text_estimate(text.as_bytes(), usize::MAX).0, 0)
+        );
+        // A `*` among the compressed bytes alone does not charge the limit.
+        let mut seed = 0u32;
+        let found = (0..2000).find_map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let small = format!("{{\"a\": \"{seed:x}{seed:o}\", \"b\": [1, 2, 3]}}");
+            let z = gzip(small.as_bytes());
+            z[10..].contains(&b'*').then_some((small, z))
+        });
+        let (small, z) = found.expect("some stream has a `*` byte");
+        assert!(!small.contains('*'));
+        assert_eq!(
+            inflated_estimate(&z, limit, 20_000).1,
+            text_estimate(small.as_bytes(), 20_000).0
+        );
+        assert!(inflated_estimate(&z, limit, 20_000).1 < 20_000);
+        // An alias in the text does.
+        let alias = "a: &x [1]\nb: *x\n";
+        assert_eq!(
+            inflated_estimate(&gzip(alias.as_bytes()), limit, 777).1,
+            777
+        );
+        // Counting stops past the limit.
+        let (seen, _, _) = inflated_estimate(&compressed, 1000, usize::MAX);
+        assert!(seen > 1000 && seen < text.len(), "{seen}");
+    }
+
+    /// Review of #305 (round 3): a number with an exponent is checked in
+    /// exact positional notation, so it is charged for the digits its
+    /// exponent expands to, from the text and from the record alike.
+    #[test]
+    fn exponents_are_charged_for_their_expansion() {
+        let text = b"{\"x\": [1.5e300, 2E-12, 3e+7, 1e99999, 7, \"e5\", 0x1e5]}";
+        // 300 + 12 + 7 + 1000 (capped) + 5 (the hex digits `1e5`).
+        assert_eq!(text_estimate(text, 1000).1, 300 + 12 + 7 + 1000 + 5);
+        // Split anywhere, the same.
+        for at in 0..text.len() {
+            let mut count = NodeCount::default();
+            count.feed(&text[..at]);
+            count.feed(&text[at..]);
+            assert_eq!(count.expansion(), 1324, "{at}");
+        }
+        // Ending in an exponent.
+        assert_eq!(text_estimate(b"x: 1e30", 1000).1, 30);
+        let engine = Engine::new().unwrap();
+        let record = engine
+            .read_metadata(
+                Container::MetadataJson,
+                br#"{"x": [1.5e300, 2E-12, 3e+7, 7]}"#,
+            )
+            .unwrap();
+        let (_, expansion) = count_nodes(&record);
+        // `1.5e300` is held as 15e299.
+        assert!(expansion >= 299 + 12 + 7, "{expansion}");
+    }
+
+    /// Review of #305 (round 3, M-2): a header past its limits is written
+    /// only so far, with memory bounded by the limits, and combine fails
+    /// with the very diagnostic the whole header gives: the same code,
+    /// message and line, in each container.
+    #[test]
+    fn a_header_past_its_limits_is_written_only_so_far() {
+        let engine = Engine::new().unwrap();
+        let base = record(&engine);
+        let gff3_base = engine
+            .read_metadata(
+                Container::Gff3,
+                &std::fs::read(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../examples/fhgff3/annotation.fhgff3.gff3"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let max_bytes = engine.size_limit(LimitKind::HeaderBytes);
+        let max_lines = engine.size_limit(LimitKind::HeaderLines);
+        let cases = [
+            // Line breaks: two lines per character pair (the line limit
+            // first), and long lines (the byte limit first).
+            ("newlines", Value::String("a\n".repeat(60_000))),
+            (
+                "long lines",
+                Value::String(format!("{}\n", "a".repeat(500)).repeat(3000)),
+            ),
+            // Escaped in FASTA (`@` -> `\x40`), and wrapped.
+            ("escapes", Value::String("@\n".repeat(200_000))),
+            // Many short lines, under the byte limit.
+            (
+                "lines",
+                Value::Array(vec![Value::String("x".to_owned()); 12_000]),
+            ),
+        ];
+        let mut codes = std::collections::BTreeSet::new();
+        for (name, value) in cases {
+            let gff3_record = with(&gff3_base, "x", value.clone());
+            let record = with(&base, "x", value);
+            for (container, lead) in [
+                (Container::Fasta, &b""[..]),
+                (Container::Gfa, b""),
+                (Container::Gff3, b"##gff-version 3\n"),
+            ] {
+                let kind = container.kind().unwrap();
+                let record = if kind == Kind::Gff3 {
+                    &gff3_record
+                } else {
+                    &record
+                };
+                let stamped = with_checksum(record, PLACEHOLDER);
+                let whole = serialize::header(&stamped, kind).unwrap();
+                let part = serialize::header_within(&stamped, kind, max_bytes, max_lines).unwrap();
+                assert!(part.len() < whole.len(), "{name} {container:?}");
+                assert!(
+                    part.len() < 2 * max_bytes,
+                    "{name} {container:?}: {}",
+                    part.len()
+                );
+                let cut = part.rfind(";~").or_else(|| part.rfind("#~")).unwrap();
+                assert_eq!(&part[..cut], &whole[..cut], "{name} {container:?}");
+                let data = match kind {
+                    Kind::Fasta => &b">s\nACGT\n"[..],
+                    Kind::Gfa => b"S\t1\tACGT\n",
+                    Kind::Gff3 => b"chr1\t.\tgene\t1\t4\t.\t+\t.\tID=g\n",
+                };
+                let mut file = lead.to_vec();
+                file.extend_from_slice(whole.as_bytes());
+                file.extend_from_slice(data);
+                let report = engine
+                    .verify_bytes(Operation::Verify, container, &file)
+                    .unwrap();
+                let expected = first_error(&report, &[Layer::Framing]).unwrap();
+                let mut sequence = lead.to_vec();
+                sequence.extend_from_slice(data);
+                match engine.combine_value(record, &sequence, container) {
+                    Err(CombineError::Rejected(d)) => {
+                        assert_eq!(*d, expected, "{name} {container:?}")
+                    }
+                    other => panic!("{name} {container:?}: {other:?}"),
+                }
+                codes.insert(expected.code);
+            }
+        }
+        assert_eq!(
+            codes.into_iter().collect::<Vec<_>>(),
+            ["LIMIT.header-bytes", "LIMIT.header-lines"]
+        );
+    }
+
+    /// A header within the limits is written whole.
+    #[test]
+    fn a_header_within_its_limits_is_written_whole() {
+        let engine = Engine::new().unwrap();
+        let record = with(&record(&engine), "x", Value::String("a>@\n".repeat(1000)));
+        for kind in [Kind::Fasta, Kind::Gfa, Kind::Gff3] {
+            let whole = serialize::header(&record, kind).unwrap();
+            assert_eq!(
+                serialize::header_within(&record, kind, whole.len(), whole.lines().count())
+                    .unwrap(),
+                whole
+            );
+        }
     }
 }

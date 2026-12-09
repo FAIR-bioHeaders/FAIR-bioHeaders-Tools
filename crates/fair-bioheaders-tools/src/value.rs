@@ -337,6 +337,14 @@ impl Number {
         }
     }
 
+    /// About how many digits [`Number::canonical`] adds to the mantissa's
+    /// (the zeros an exponent expands to), at most 1,000; no allocation.
+    pub(crate) fn expanded_digits(&self) -> usize {
+        usize::try_from(self.exponent.unsigned_abs())
+            .unwrap_or(usize::MAX)
+            .min(1000)
+    }
+
     /// JSON text of the exact value, valid for `serde_json` with
     /// `arbitrary_precision`: integers as digits, decimals as the canonical
     /// text, keeping a `.0` on integral decimals so JSON Schema sees the

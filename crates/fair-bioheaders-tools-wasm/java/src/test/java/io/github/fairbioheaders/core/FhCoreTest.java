@@ -451,8 +451,8 @@ class FhCoreTest {
         // the instance stays usable: the output buffer and the working room for the rest of the
         // call are reserved fallibly. Each step holds the rest of Chicory's 2 GiB, so the cases
         // are fewer and smaller than the JS host's: plain, dense metadata (many small nodes), a
-        // restamp (the same array as both inputs is copied in once) and a gzip GFF3 that is one
-        // line (its line 1 is held up to the header limit).
+        // restamp (the same array as both inputs is copied in once), a gzip GFF3 that is one
+        // line (its line 1 is held up to the header limit), and the third review's metadata.
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] body = fastaBody(1 << 20);
         byte[] restamp = new byte[file.length + body.length];
@@ -464,15 +464,33 @@ class FhCoreTest {
         System.arraycopy(version, 0, oneLine, 0, version.length);
         byte[] dense = ("{\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.4.0\",\"schemaVersion\":\"2.0\",\"x\":["
                 + "{\"a\":1},".repeat(2000) + "1]}").getBytes(StandardCharsets.UTF_8);
+        // Third review of #305: metadata whose room was misjudged (gzip charged by its compressed
+        // bytes, a header that expands when written or read, a FASTA header after a stray first
+        // line), each with a tiny sequence.
+        byte[] tiny = fastaBody(1024);
+        String b = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\n";
+        String j = "\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.4.0\",\"schemaVersion\":\"2.0\"";
+        byte[] denseGzip = gzip(("{" + j + ",\"x\":[" + "{\"a\":1},".repeat(6500) + "1]}")
+                .getBytes(StandardCharsets.UTF_8), 9);
+        byte[] lineBreaks = (b + "x: \"" + "a\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8);
+        byte[] floats = ("{" + j + ",\"x\":[" + "1.5e300,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8);
+        byte[] strayLine = ("ACGT junk first line\n;~" + b.replace("\n", "\n;~") + "x:\n" + ";~- a\n".repeat(9000)
+                + ">s\nACGT\n").getBytes(StandardCharsets.UTF_8);
         Object[][] cases = {
             {"plain", file, FhCore.C_FASTA, body, FhCore.C_FASTA},
             {"dense metadata", dense, FhCore.C_METADATA_JSON, body, FhCore.C_FASTA},
             {"restamp", restamp, FhCore.C_FASTA, restamp, FhCore.C_FASTA},
             {"gff3 one line gzip", corpus("valid/fhgff3-crlf.fhgff3.gff3"), FhCore.C_GFF3, gzip(oneLine, 9), FhCore.C_GFF3},
+            // These need tens of MiB to fit, so they are swept in 256 KiB steps (the windows
+            // where they trapped were 1.5 MiB wide or more).
+            {"gzip dense metadata", denseGzip, FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a scalar of line breaks", lineBreaks, FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18},
+            {"many large floats", floats, FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a FASTA header after a stray line", strayLine, FhCore.C_FASTA, tiny, FhCore.C_FASTA, 1L << 18},
         };
         long max = 32767L * 65536;
-        long step = 1 << 16;
         for (Object[] c : cases) {
+            long step = c.length > 5 ? (long) c[5] : 1 << 16;
             String what = (String) c[0];
             byte[] metadata = (byte[]) c[1];
             int metadataContainer = (int) c[2];
@@ -488,7 +506,7 @@ class FhCoreTest {
                 FhEngine engine = core.engine();
                 long toHold = max - core.memoryBytes() - free;
                 List<long[]> held = new ArrayList<>();
-                while (toHold > step) {
+                while (toHold > (1 << 16)) {
                     long before = core.memoryBytes();
                     long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
                     long p = core.call("fh_alloc", n)[0];

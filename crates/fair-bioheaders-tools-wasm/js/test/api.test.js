@@ -482,9 +482,9 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   // condition, naming the remedy) or that result, and the instance stays
   // usable: the output buffer and the working room for the rest of the call
   // are reserved fallibly. The cases are the reviews' shapes: plain, gzip,
-  // large metadata, dense metadata (many small nodes), restamp, and a GFF3
-  // that is one line (its line 1 is held up to the header limit), plain and
-  // gzip.
+  // large metadata, dense metadata (many small nodes), restamp, a GFF3 that
+  // is one line (its line 1 is held up to the header limit), plain and gzip,
+  // and the third review's metadata.
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
@@ -495,6 +495,15 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
   oneLine.set(utf8("##gff-version 3"));
   const dense = utf8(`{"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0","x":[${'{"a":1},'.repeat(6500)}1]}`);
+  // Third review of #305: metadata whose room was misjudged (gzip charged by
+  // its compressed bytes, a header that expands when written or read, a
+  // FASTA header after a stray first line), each with a tiny sequence.
+  const tiny = fastaBody(1024);
+  const B = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\n";
+  const J = '"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0"';
+  const lineBreaks = utf8(B + 'x: "' + "a\\n".repeat(60000) + '"\n');
+  const floats = utf8(`{${J},"x":[${"1.5e300,".repeat(19000)}1]}`);
+  const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
     ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
@@ -503,6 +512,10 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     ["restamp", restamp, "fasta", restamp, "fasta"],
     ["gff3 one line", gff3Meta, "gff3", oneLine, "gff3"],
     ["gff3 one line gzip", gff3Meta, "gff3", gzipSync(oneLine, { level: 9 }), "gff3"],
+    ["gzip dense metadata", gzipSync(dense, { level: 9 }), "metadata-json", tiny, "fasta"],
+    ["a scalar of line breaks", lineBreaks, "metadata-yaml", tiny, "fasta"],
+    ["many large floats", floats, "metadata-json", tiny, "fasta"],
+    ["a FASTA header after a stray line", strayLine, "fasta", tiny, "fasta"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;

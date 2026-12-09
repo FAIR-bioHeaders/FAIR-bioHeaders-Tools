@@ -173,10 +173,19 @@ Claim: Tools#214 comment 7432243768.
   times the header (at most `header_bytes`) plus 512 bytes per node of
   the record plus the framer's room (three times the sequence's header
   block, twice a GFF3's line 1, which is held up to `header_bytes` + 2
-  bytes and grown once to that cap). A sweep of free memory in 64 KiB
-  steps across the point where the result fits is `FH_E_RANGE` or the
-  result at every step in both hosts, across the reviews' shapes (gzip,
-  restamp, GFF3 one line, dense metadata among them). The room is
+  bytes and grown once to that cap). Third review of #305: a gzip metadata
+  file, and a gzip sequence file's header block, is measured decompressed
+  (an inflating pass that keeps nothing), not by its compressed bytes; a
+  number's exponent is charged for the digits it expands to; metadata past `metadata_bytes` is charged
+  only the reader's buffer at the limit; a FASTA's header block is scanned
+  as the framer reads it (a stray first line does not end it); and the
+  header is written only as far as the header limits, so a record that
+  expands past them is rejected with the limit's diagnostic in memory the
+  limits bound. A sweep of free memory in 64 KiB steps across the point
+  where the result fits was `FH_E_RANGE` or the result at every step in
+  both hosts, for the reviews' shapes (gzip, restamp, GFF3 one line, dense
+  metadata, and the third review's metadata shapes, plain and gzip, among
+  them): evidence for those shapes, not a guarantee. The room is
   measured, not a bound, and raises the least memory a combine needs
   (contract: about 0.5 MiB for small metadata, more for gzip and large
   metadata). A restamp's file passed as both inputs is

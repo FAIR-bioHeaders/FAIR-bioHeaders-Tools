@@ -575,11 +575,35 @@ struct Emitter {
     mapping_context: bool,
     simple_key_context: bool,
     fasta: bool,
+    /// Where to stop (see [`Bound`]); `None` writes everything.
+    bound: Option<Bound>,
+    /// The line feeds written, and in FASTA the `>`/`@` written (each
+    /// grows by three bytes when escaped).
+    newlines: usize,
+    escaped: usize,
+    /// Whether the bound was passed: nothing more is written.
+    full: bool,
+}
+
+/// A limit on the framed header: writing stops once what was written,
+/// framed, is certainly past `bytes` or holds more than `lines` lines. What
+/// was written is then the start of the whole header, so a reader finds the
+/// same limit error in it that it would in the whole header.
+#[derive(Clone, Copy)]
+struct Bound {
+    bytes: usize,
+    lines: usize,
+    /// The line prefix's length (`;~`, `#~`).
+    prefix: usize,
 }
 
 impl Emitter {
-    fn new(fasta: bool) -> Emitter {
+    fn new(fasta: bool, bound: Option<Bound>) -> Emitter {
         Emitter {
+            bound,
+            newlines: 0,
+            escaped: 0,
+            full: false,
             out: String::new(),
             column: 0,
             whitespace: true,
@@ -608,12 +632,41 @@ impl Emitter {
 
     fn write(&mut self, data: &str) {
         self.column += data.chars().count();
-        self.out.push_str(data);
+        self.put(data.chars());
     }
 
     fn write_chars(&mut self, data: &[char]) {
         self.column += data.len();
-        self.out.extend(data.iter());
+        self.put(data.iter().copied());
+    }
+
+    /// Append `data` unless the bound was passed, and check the bound.
+    fn put(&mut self, data: impl Iterator<Item = char>) {
+        if self.full {
+            return;
+        }
+        let Some(bound) = self.bound else {
+            self.out.extend(data);
+            return;
+        };
+        for c in data {
+            self.out.push(c);
+            match c {
+                '\n' => self.newlines += 1,
+                '>' | '@' if self.fasta => self.escaped += 1,
+                _ => {}
+            }
+        }
+        // At least what this much YAML frames to: each `>`/`@` escaped to
+        // four bytes and each line behind the prefix.
+        let framed = self
+            .out
+            .len()
+            .saturating_add(self.escaped.saturating_mul(3))
+            .saturating_add(self.newlines.saturating_mul(bound.prefix));
+        if framed > bound.bytes || self.newlines > bound.lines {
+            self.full = true;
+        }
     }
 
     fn write_indicator(
@@ -640,8 +693,7 @@ impl Emitter {
         }
         if self.column < indent {
             self.whitespace = true;
-            let pad = " ".repeat(indent - self.column);
-            self.out.push_str(&pad);
+            self.put(std::iter::repeat_n(' ', indent - self.column));
             self.column = indent;
         }
     }
@@ -650,11 +702,14 @@ impl Emitter {
         self.whitespace = true;
         self.indention = true;
         self.column = 0;
-        self.out.push(data.unwrap_or('\n'));
+        self.put(std::iter::once(data.unwrap_or('\n')));
     }
 
     /// `expect_node` for one value.
     fn node(&mut self, value: &Value, mapping: bool, simple_key: bool) {
+        if self.full {
+            return;
+        }
         self.mapping_context = mapping;
         self.simple_key_context = simple_key;
         match value {
@@ -664,6 +719,9 @@ impl Emitter {
                 let indentless = self.mapping_context && !self.indention;
                 self.increase_indent(false, indentless);
                 for item in items {
+                    if self.full {
+                        break;
+                    }
                     self.write_indent();
                     self.write_indicator("-", true, false, true);
                     self.node(item, false, false);
@@ -673,6 +731,9 @@ impl Emitter {
             Value::Object(items) => {
                 self.increase_indent(false, false);
                 for (key, item) in items {
+                    if self.full {
+                        break;
+                    }
                     self.write_indent();
                     let key = self.string_scalar(key);
                     let analysis = analyze(&key.text);
@@ -946,9 +1007,9 @@ impl Emitter {
     }
 }
 
-fn emit(value: &Value, fasta: bool) -> Result<String, SerializeError> {
+fn emit(value: &Value, fasta: bool, bound: Option<Bound>) -> Result<String, SerializeError> {
     check_numbers(value, "")?;
-    let mut emitter = Emitter::new(fasta);
+    let mut emitter = Emitter::new(fasta, bound);
     // An implicit document: no `---`, no `...` (the root is a collection or
     // a non-plain-root scalar here).
     emitter.node(value, false, false);
@@ -961,24 +1022,31 @@ fn emit(value: &Value, fasta: bool) -> Result<String, SerializeError> {
 /// `fhr.output_yaml`: `yaml.dump(metadata, Dumper=_Dumper, sort_keys=False,
 /// allow_unicode=True)`.
 pub fn yaml(value: &Value) -> Result<String, SerializeError> {
-    emit(value, false)
+    emit(value, false, None)
 }
 
 /// The FASTA YAML of `fhr.output_fasta` before framing: `_FastaDumper`, then
 /// every `>`/`@` written as `\x3E`/`\x40` (R11).
-fn fasta_yaml(value: &Value) -> Result<String, SerializeError> {
-    let text = emit(value, true)?;
+fn fasta_yaml(value: &Value, bound: Option<Bound>) -> Result<String, SerializeError> {
+    let text = emit(value, true, bound)?;
+    if !text.contains(['>', '@']) {
+        return Ok(text);
+    }
     Ok(text.replace('>', "\\x3E").replace('@', "\\x40"))
 }
 
 /// `fhr._output_header`: each YAML line behind `prefix`, LF-terminated.
+/// The lines are not collected first: a header of many short lines would
+/// hold a slice per line beside it.
 fn frame(prefix: &str, text: &str) -> String {
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
+    if text.is_empty() {
+        return String::new();
     }
-    let mut out = String::with_capacity(text.len() + lines.len() * (prefix.len() + 1));
-    for line in lines {
+    // A last line feed ends the last line; it does not start another.
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
+    let mut out = String::with_capacity(text.len() + lines * (prefix.len() + 1));
+    for line in text.split('\n') {
         out.push_str(prefix);
         out.push_str(line);
         out.push('\n');
@@ -991,9 +1059,38 @@ fn frame(prefix: &str, text: &str) -> String {
 /// is the header only; the `##gff-version` line before it is the caller's
 /// (combine keeps the input's line, convert writes `##gff-version 3`).
 pub fn header(value: &Value, kind: Kind) -> Result<String, SerializeError> {
+    header_bounded(value, kind, None)
+}
+
+/// [`header`], stopped once it is past `max_bytes` or `max_lines` (FHR
+/// header lines): then only its start is written, enough for a reader to
+/// find there the limit error the whole header has. Its memory is bounded by
+/// the limits, not by how far the record expands (review of #305).
+pub(crate) fn header_within(
+    value: &Value,
+    kind: Kind,
+    max_bytes: usize,
+    max_lines: usize,
+) -> Result<String, SerializeError> {
+    header_bounded(
+        value,
+        kind,
+        Some(Bound {
+            bytes: max_bytes,
+            lines: max_lines,
+            prefix: 2,
+        }),
+    )
+}
+
+fn header_bounded(
+    value: &Value,
+    kind: Kind,
+    bound: Option<Bound>,
+) -> Result<String, SerializeError> {
     match kind {
-        Kind::Fasta => Ok(frame(";~", &fasta_yaml(value)?)),
-        Kind::Gfa | Kind::Gff3 => Ok(frame("#~", &yaml(value)?)),
+        Kind::Fasta => Ok(frame(";~", &fasta_yaml(value, bound)?)),
+        Kind::Gfa | Kind::Gff3 => Ok(frame("#~", &emit(value, false, bound)?)),
     }
 }
 

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The piece size in-memory inputs are fed in: framing then never holds a
 /// whole multi-gigabyte input as one line buffer.
-const FEED_CHUNK: usize = 64 << 10;
+pub(crate) const FEED_CHUNK: usize = 64 << 10;
 
 /// The read size for an input given by path ([`InputSource::Path`]): the
 /// file is never held whole, only this much of it at a time.
