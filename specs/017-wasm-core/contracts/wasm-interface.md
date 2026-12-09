@@ -273,8 +273,13 @@ CR, dense JSON and YAML metadata of 20,000 nodes (plain and gzip), 220 KB
 to 62 MB metadata, comment-heavy metadata, and the third review's
 metadata shapes, each plain and gzip (deep nesting, many keys, block and
 flow collections, scalars of line breaks, many large numbers, escapes,
-anchors and aliases, FASTA and GFA headers after a stray first line).
-That is evidence, not a guarantee: the allowances are measured, not
+anchors and aliases, FASTA and GFA headers after a stray first line),
+and the fourth review's (text that only looks like exponents in quoted
+names, comments and hex digests; many `1e999`, `1e-999`, `1e308`,
+`1e5000` and `1.e+300`; FASTA and GFA headers after a line of a vertical
+tab), plain and gzip; and, with raised header limits (64 MiB, 10 million
+lines), scalars of line breaks, many items, deep items. That is evidence,
+not a guarantee: the allowances are measured, not
 bounds, and metadata of a shape they did not cover can need more and then
 traps. They raise the least memory a combine needs (measured, Node):
 about 0.5 MiB more for small metadata and for a plain restamp (charged for
@@ -284,7 +289,11 @@ decompressed (a comment-heavy file is charged for its comments: 8 MB of
 comments need about 105 MiB where 24 MiB once sufficed) plus up to 10 MiB
 for 20,000 nodes (dense metadata of 52 KB: 16 MiB, against 7.4 MiB); for
 numbers with large exponents, 3 bytes per digit they expand to (19,000
-copies of `1.5e300`, 152 KB, need about 42 MiB; they read in about 16 MiB).
+copies of `1.5e300`, 152 KB, need about 42 MiB; they read in about 16 MiB;
+2 million copies of `1e999`, rejected at `yaml_nodes`, about 220 MiB, of
+which 57 MiB is the exponent charge at its cap). With raised header limits
+the room grows with the header: a scalar of 300,000 line breaks, whose
+header is about 600,000 lines, needs about 126 MiB.
 A gzip restamp is charged for its header block, as a plain one is (an
 8 MiB gzip restamp gives its result from about 11.6 MiB free).
 Combine with large metadata needs about 8 to 14 times the metadata before
