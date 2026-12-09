@@ -22,6 +22,8 @@
 //!   `{kind, value, raised}`.
 //! - strip: the PyO3 dict carries `payload`; Wasm returns the payload as the
 //!   result's binary data instead.
+//! - combine and convert: the PyO3 dict carries `output`; Wasm returns the
+//!   output as the result's binary data instead.
 
 #[path = "../../fair-bioheaders-tools/tests/corpus/mod.rs"]
 mod corpus;
@@ -347,5 +349,50 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     assert_eq!(
         stats[""], py_stats["out"],
         "vitalStats keys vs PyO3 stats_to_py"
+    );
+
+    // --- combine and convert: written (with and without a checksum) and
+    // rejected documents, against the PyO3 dicts less `output` and the C
+    // accessors (`FH_WRITTEN_*` text fields, `fh_written_output_bytes`).
+    let mut written = BTreeMap::new();
+    let mut written_statuses = BTreeSet::new();
+    let late = b";~a: b\n>s\nA\n;~late: x\n".as_slice();
+    for (json, data) in [
+        api::combine_bytes(&engine, 1, &fasta, 1, &fasta).unwrap(),
+        api::combine_bytes(&engine, 1, &fasta, 1, late).unwrap(),
+        api::convert_bytes(&engine, 1, &fasta, 5).unwrap(),
+        api::convert_bytes(&engine, 5, b"- a\n", 6).unwrap(),
+    ] {
+        let json: Json = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            json["output_bytes"],
+            data.len(),
+            "output_bytes is the data's length"
+        );
+        written_statuses.insert(json["status"].as_str().unwrap().to_owned());
+        collect(&json, "", &mut written);
+    }
+    assert_eq!(
+        written_statuses,
+        keys(&["written", "rejected"]),
+        "combine/convert statuses"
+    );
+    for name in ["written_to_py", "rejected_to_py"] {
+        let mut py_written = set_items(body(&py, name)).remove("out").unwrap();
+        assert!(py_written.remove("output"), "PyO3 {name} sets output");
+        assert_eq!(
+            written[""], py_written,
+            "combine/convert keys vs PyO3 {name} (less output)"
+        );
+    }
+    assert_eq!(
+        written["diagnostic"], py_diag["item"],
+        "combine/convert diagnostic keys vs PyO3"
+    );
+    // FH_WRITTEN_OK and FH_WRITTEN_REJECTED are the status values.
+    check_c("FH_WRITTEN_", &written[""], &[], &["ok", "rejected"]);
+    assert!(
+        capi.contains("pub unsafe extern \"C\" fn fh_written_output_bytes("),
+        "C fh_written_output_bytes"
     );
 }

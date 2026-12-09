@@ -208,6 +208,7 @@ fn rust_combined(result: &Result<Combined, CombineError>) -> String {
         Err(CombineError::Rejected(d)) => {
             written_projection("rejected", None, None, None, 0, &[rust_diag(d)])
         }
+        Err(CombineError::OutOfMemory(m)) => format!("out-of-memory={m}\n"),
         Err(CombineError::Engine(e)) => format!("engine-error={e}\n"),
     }
 }
@@ -225,6 +226,7 @@ fn rust_converted(result: &Result<fair_bioheaders_tools::Converted, CombineError
         Err(CombineError::Rejected(d)) => {
             written_projection("rejected", None, None, None, 0, &[rust_diag(d)])
         }
+        Err(CombineError::OutOfMemory(m)) => format!("out-of-memory={m}\n"),
         Err(CombineError::Engine(e)) => format!("engine-error={e}\n"),
     }
 }

@@ -17,16 +17,17 @@
 
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
-    ChecksumResult, Container, Diagnostic, Engine, EngineBuilder, EngineError, GenomeInput,
-    HeaderReport, HeaderReportError, LayerResult, LimitKind, Location, Operation, Progress,
-    Provenance, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripError,
-    StripSummary, Stripper, Value, Verifier, VitalStats, VitalStatsError,
+    ChecksumResult, CombineError, Combined, Container, Converted, Diagnostic, Engine,
+    EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
+    LimitKind, Location, Operation, Progress, Provenance, Report, Selection, SeqCol,
+    SeqColDigester, SeqColError, SeqColLevel1, StripError, StripSummary, Stripper, Value, Verifier,
+    VitalStats, VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 3);
+pub const WASM_INTERFACE: (u32, u32) = (0, 4);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -991,4 +992,130 @@ pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure
         Err(VitalStatsError::Engine(e)) => return Err(e.into()),
     }
     Ok(out.to_string())
+}
+
+/// `explicit_container` of the C ABI: any container but `FH_C_AUTO`.
+fn explicit_container(c: i32, what: &str) -> Result<Container, Failure> {
+    match container(c) {
+        Ok(c) if c != Container::Auto => Ok(c),
+        _ => Err(Failure::new(
+            rc::INVALID_ARGUMENT,
+            format!("{what} must be an explicit container (not FH_C_AUTO)"),
+        )),
+    }
+}
+
+/// `sequence_container` of the C ABI: a container combine writes.
+fn sequence_container(c: i32) -> Result<Container, Failure> {
+    match container(c) {
+        Ok(c) if is_sequence(c) => Ok(c),
+        _ => Err(Failure::new(
+            rc::INVALID_ARGUMENT,
+            "the sequence container must be FH_C_FASTA, FH_C_FHP_FASTA, FH_C_GFA or FH_C_GFF3",
+        )),
+    }
+}
+
+/// The combine/convert document (the PyO3 `combine_bytes` /
+/// `convert_bytes` dict without `output`, which is the result's binary
+/// data): `status` `written` with the stamped record's `header_type`, the
+/// stamped `checksum` (null for convert), `output_bytes` and the
+/// validation `warnings`.
+fn written_json(
+    header_type: &str,
+    checksum: Option<&str>,
+    output_bytes: usize,
+    warnings: &[Diagnostic],
+) -> String {
+    json!({
+        "status": "written",
+        "header_type": header_type,
+        "checksum": checksum,
+        "output_bytes": output_bytes,
+        "warnings": warnings.iter().map(diagnostic).collect::<Vec<_>>(),
+        "diagnostic": null,
+    })
+    .to_string()
+}
+
+/// A combine/convert error: a rejection is a verdict (status `rejected`,
+/// one `diagnostic`, no output); running out of memory holding the output
+/// is the host's condition (`FH_E_RANGE`), and an engine error is a call
+/// failure.
+fn written_error(error: CombineError) -> Result<(String, Vec<u8>), Failure> {
+    match error {
+        CombineError::Rejected(d) => Ok((
+            json!({
+                "status": "rejected",
+                "header_type": null,
+                "checksum": null,
+                "output_bytes": 0,
+                "warnings": [],
+                "diagnostic": diagnostic(&d),
+            })
+            .to_string(),
+            Vec::new(),
+        )),
+        CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
+        CombineError::Engine(e) => Err(e.into()),
+    }
+}
+
+/// `fh_engine_combine_bytes`: `metadata` (read from `meta_c`, a metadata
+/// container or a sequence container whose header is read) combined with
+/// `sequence` (`seq_c`: FASTA, FHP-FASTA, GFA or GFF3; gzip/BGZF allowed),
+/// its existing header replaced and the checksum stamped. The JSON is the
+/// combine document; the output (plain) is returned beside it, empty on a
+/// rejection. Restamping a file is this call with the file as both inputs.
+/// The containers are checked before anything is read, as in the C ABI.
+pub fn combine_bytes(
+    engine: &Engine,
+    meta_c: i32,
+    metadata: &[u8],
+    seq_c: i32,
+    sequence: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let meta_c = explicit_container(meta_c, "the metadata container")?;
+    let seq_c = sequence_container(seq_c)?;
+    match engine.combine_bytes(metadata, meta_c, sequence, seq_c) {
+        Ok(combined) => {
+            let Combined {
+                output,
+                checksum,
+                header_type,
+                warnings,
+            } = combined;
+            let json = written_json(&header_type, Some(&checksum), output.len(), &warnings);
+            Ok((json, output))
+        }
+        Err(e) => written_error(e),
+    }
+}
+
+/// `fh_engine_convert_bytes`: the record read from `data` (`from_c`, any
+/// container but auto; a sequence container's header is read) validated
+/// and written in `to_c` (metadata YAML or JSON, or a FASTA, FHP-FASTA, GFA
+/// or GFF3 header). The JSON is the convert document (`checksum` null: the
+/// record is not stamped); the output is returned beside it, empty on a
+/// rejection.
+pub fn convert_bytes(
+    engine: &Engine,
+    from_c: i32,
+    data: &[u8],
+    to_c: i32,
+) -> Result<(String, Vec<u8>), Failure> {
+    let from_c = explicit_container(from_c, "the input container")?;
+    let to_c = explicit_container(to_c, "the output container")?;
+    match engine.convert_bytes(data, from_c, to_c) {
+        Ok(converted) => {
+            let Converted {
+                output,
+                header_type,
+                warnings,
+            } = converted;
+            let json = written_json(&header_type, None, output.len(), &warnings);
+            Ok((json, output))
+        }
+        Err(e) => written_error(e),
+    }
 }

@@ -14,7 +14,8 @@
 //! - Every call that can fail returns a result handle (never 0). Its `rc` is
 //!   `FH_OK` or an `FH_E_*` code; its JSON is the result document, or the
 //!   failure (`{"error", "code", "message"}`); its data is a binary output
-//!   (the stripped payload); its handle is a created engine or stream.
+//!   (a stripped payload, or a combine or convert output); its handle is a
+//!   created engine or stream.
 //!   Pointers returned by the result accessors stay valid until the result
 //!   is freed.
 //! - A panic traps (Wasm aborts on panic) after writing its message to
@@ -191,8 +192,8 @@ pub extern "C" fn fh_result_json_len(r: u32) -> usize {
     with_output(r, |o| o.json.len(), 0)
 }
 
-/// The result's binary output (the stripped payload), valid until the
-/// result is freed.
+/// The result's binary output (a stripped payload, or a combine or convert
+/// output), valid until the result is freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_result_data_ptr(r: u32) -> *const u8 {
     with_output(r, |o| o.data.as_ptr(), std::ptr::null())
@@ -551,6 +552,58 @@ pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_vital_stats_bytes(e: u32, p: *const u8, n: usize) -> u32 {
     json_only(engine(e).and_then(|engine| api::vital_stats_bytes(&engine, unsafe { bytes(p, n) }?)))
+}
+
+// ------------------------------------------------------ combine, convert
+
+/// Combine metadata with a sequence held whole (`fh_engine_combine_bytes`):
+/// `meta_c` is a metadata container or a sequence container whose header
+/// is read, `seq_c` the sequence's (`FH_C_FASTA`, `FH_C_FHP_FASTA`,
+/// `FH_C_GFA` or `FH_C_GFF3`; gzip/BGZF allowed). The JSON is the combine
+/// document and the output (plain) is the result's data, empty on a
+/// rejection. Memory that runs out holding the output is `FH_E_RANGE`.
+///
+/// # Safety
+/// Both `(p, n)` pairs must be host-written buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_combine_bytes(
+    e: u32,
+    meta_c: i32,
+    meta_p: *const u8,
+    meta_n: usize,
+    seq_c: i32,
+    seq_p: *const u8,
+    seq_n: usize,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let meta = unsafe { bytes(meta_p, meta_n) }?;
+        let seq = unsafe { bytes(seq_p, seq_n) }?;
+        api::combine_bytes(&engine, meta_c, meta, seq_c, seq)
+    })();
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// Convert metadata held whole (`fh_engine_convert_bytes`): `from_c` is any
+/// container but `FH_C_AUTO` (a sequence container's header is read),
+/// `to_c` a metadata or sequence container. The JSON is the convert
+/// document and the converted document is the result's data, empty on a
+/// rejection.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_convert_bytes(
+    e: u32,
+    from_c: i32,
+    p: *const u8,
+    n: usize,
+    to_c: i32,
+) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::convert_bytes(&engine, from_c, unsafe { bytes(p, n) }?, to_c))
+        .map(|(json, data)| (json, data, 0));
+    emit(result)
 }
 
 // ------------------------------------------------------------- testing

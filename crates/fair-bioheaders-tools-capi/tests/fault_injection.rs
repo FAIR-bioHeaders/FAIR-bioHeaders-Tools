@@ -70,3 +70,60 @@ fn seqcol_out_of_memory_is_range_and_engine_survives() {
     unsafe { fh_seqcol_free(r) };
     unsafe { fh_engine_free(e) };
 }
+
+// The combine output hook (`combine::fault::fail_output_allocation`) is
+// process-wide too: while it is set, every in-memory combine in this test
+// binary fails. No other test here combines.
+#[test]
+fn combine_out_of_memory_is_range_and_engine_survives() {
+    // The output buffer cannot be allocated, as when memory runs out: a
+    // call failure (FH_E_RANGE), not a verdict about the inputs, and the
+    // engine works afterwards.
+    let meta = b"schema: https://example.org/x.json\nschemaVersion: 1.0\n";
+    let seq = b">s\nACGT\n";
+    let mut e = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+        FH_OK
+    );
+    let combine = |out: &mut *mut fh_written, err: &mut *mut fh_error| unsafe {
+        fh_engine_combine_bytes(
+            e,
+            FH_C_METADATA_YAML,
+            meta.as_ptr(),
+            meta.len(),
+            FH_C_FASTA,
+            seq.as_ptr(),
+            seq.len(),
+            out,
+            err,
+        )
+    };
+    fair_bioheaders_tools::combine::fault::fail_output_allocation(true);
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = combine(&mut r, &mut err);
+    fair_bioheaders_tools::combine::fault::fail_output_allocation(false);
+    assert_eq!(rc, FH_E_RANGE);
+    assert!(r.is_null());
+    assert_eq!(unsafe { fh_error_code(err) }, FH_E_RANGE);
+    let (mut p, mut n) = (ptr::null(), 0);
+    unsafe { fh_error_message(err, &mut p, &mut n) };
+    let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned();
+    assert!(
+        text.contains("memory ran out holding the combined output in memory"),
+        "{text}"
+    );
+    assert!(text.contains("use a host with more memory"), "{text}");
+    unsafe { fh_error_free(err) };
+    // Afterwards the same call gets past the allocation: a verdict (this
+    // record is rejected by validation) rather than a call failure.
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    assert_eq!(combine(&mut r, &mut err), FH_OK);
+    assert!(err.is_null());
+    assert!(matches!(
+        unsafe { fh_written_status(r) },
+        FH_WRITTEN_OK | FH_WRITTEN_REJECTED
+    ));
+    unsafe { fh_written_free(r) };
+    unsafe { fh_engine_free(e) };
+}

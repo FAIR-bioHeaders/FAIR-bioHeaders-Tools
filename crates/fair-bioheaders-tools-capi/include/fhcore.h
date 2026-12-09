@@ -1249,6 +1249,8 @@ void fh_parentlinks_free(fh_parentlinks *r);
  FH_C_GFA or FH_C_GFF3. The sequence may be gzip/BGZF; the output is
  plain. A rejection is FH_OK with status FH_WRITTEN_REJECTED and one
  diagnostic. Restamping a file is this call with the file as both inputs.
+ Memory that runs out holding the output is FH_E_RANGE (a call failure,
+ not a verdict).
  */
 fh_rc fh_engine_combine_bytes(const fh_engine *e,
                               int32_t meta_c,

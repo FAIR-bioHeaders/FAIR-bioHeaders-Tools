@@ -364,14 +364,6 @@ impl Framer {
                         Some(1),
                     ));
                 }
-                self.first_line.extend_from_slice(piece);
-                self.first_line_text |= piece.iter().any(|b| !is_py_space(*b));
-                // Leading blanks, counted once as line 1 grows.
-                self.first_blank += self.first_line[self.first_blank..]
-                    .iter()
-                    .take_while(|b| matches!(b, b' ' | b'\t'))
-                    .count();
-                let line_done = complete || is_final || held_cr;
                 // Line 1 is too long only when its first `max_header_bytes + 1`
                 // bytes cannot settle whether it is a version line: judged
                 // by position, never by how much one piece holds, so a long
@@ -380,6 +372,30 @@ impl Framer {
                 let limit = usize::try_from(self.max_header_bytes)
                     .unwrap_or(usize::MAX)
                     .saturating_add(1);
+                // Only the first `limit + 1` bytes are kept: they settle it
+                // (one past the limit tells a line longer than the limit from
+                // one exactly at it), and the rest of the line only counts
+                // for whether it holds text. Copying it all would hold a
+                // second copy of an input that is one long line (review of
+                // #305).
+                let cap = limit.saturating_add(1);
+                let take = &piece[..piece.len().min(cap.saturating_sub(self.first_line.len()))];
+                // Grown once, straight to the cap, when a later piece does
+                // not fit: never by doubling (each step would leave a freed
+                // block behind and peak at three times the line).
+                if !self.first_line.is_empty()
+                    && self.first_line.len() + take.len() > self.first_line.capacity()
+                {
+                    self.first_line.reserve_exact(cap - self.first_line.len());
+                }
+                self.first_line.extend_from_slice(take);
+                self.first_line_text |= piece.iter().any(|b| !is_py_space(*b));
+                // Leading blanks, counted once as line 1 grows.
+                self.first_blank += self.first_line[self.first_blank..]
+                    .iter()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
+                let line_done = complete || is_final || held_cr;
                 if self.first_line.len() >= limit && !(self.first_line.len() == limit && line_done)
                 {
                     let text = rstrip(&self.first_line[..limit], b"\r\n");
@@ -692,6 +708,48 @@ mod tests {
                 );
             }
             assert!(frame_at(&exact, size).is_ok(), "exact chunk {size}");
+        }
+    }
+
+    /// Review of #305 (M2): a line 1 far longer than the limit is judged
+    /// from its first `limit + 1` bytes, and only those are kept: a whole
+    /// input that is one long line is not copied.
+    #[test]
+    fn gff3_long_line_one_keeps_only_what_settles_it() {
+        let limit = 64u64;
+        let long = 1 << 20;
+        for (head, ok) in [
+            (b"chr1\t".as_slice(), true),
+            (b"##gff-version 3", false),
+            (b"  ", true),
+        ] {
+            for size in [1000, long + head.len()] {
+                let input = [head, &vec![b'A'; long][..]].concat();
+                let mut framer = Framer::new(Kind::Gff3, limit, 10_000);
+                let mut sink = |_part: Part<'_>| {};
+                let mut result = Ok(());
+                for piece in input.chunks(size) {
+                    result = framer.push(Some(piece), &mut sink);
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                if result.is_ok() {
+                    result = framer.push(None, &mut sink);
+                }
+                assert!(
+                    framer.first_line.capacity() <= 4 * (limit as usize + 2),
+                    "{head:?} chunk {size}: kept {}",
+                    framer.first_line.capacity()
+                );
+                match result {
+                    Ok(()) => assert!(ok, "{head:?} chunk {size}"),
+                    Err(e) => {
+                        assert!(!ok, "{head:?} chunk {size}: {e:?}");
+                        assert_eq!(e.code, Code::G1BadVersionLine);
+                    }
+                }
+            }
         }
     }
 

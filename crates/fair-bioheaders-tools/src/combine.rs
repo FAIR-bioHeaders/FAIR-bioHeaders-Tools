@@ -33,13 +33,13 @@
 
 use crate::Container;
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, Operation};
+use crate::engine::{Engine, EngineError, LimitKind, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
 use crate::strip::{
-    Cleanup, StripError, descriptor_path, open_descriptor, resolve_symlinks, same_file,
-    temporary_beside,
+    Cleanup, ReservingStripError, StripError, descriptor_path, open_descriptor, resolve_symlinks,
+    same_file, temporary_beside,
 };
 use crate::value::Value;
 use std::io::Write;
@@ -81,6 +81,12 @@ pub enum CombineError {
     /// not fit the container, the sequence's framing failed, or the stamped
     /// record is invalid. The diagnostic carries the registry code.
     Rejected(Box<Diagnostic>),
+    /// Memory ran out holding the combined output in memory
+    /// ([`Engine::combine_value`], [`Engine::combine_bytes`]): a condition
+    /// of the host, not of the inputs (with more memory, or combined file
+    /// to file, the same inputs may succeed). The bindings report it as a
+    /// call failure (`FH_E_RANGE`, Python `MemoryError`) with this message.
+    OutOfMemory(String),
     /// A call-level failure (I/O, invalid argument, internal).
     Engine(EngineError),
 }
@@ -108,6 +114,45 @@ impl From<StripError> for CombineError {
 
 fn rejected(diagnostic: Diagnostic) -> CombineError {
     CombineError::Rejected(Box::new(diagnostic))
+}
+
+/// The error when the combined output cannot be held in memory (a Wasm
+/// module whose memory is full, for instance, with both inputs held beside
+/// it): an error, not an abort. `bytes` is what was needed, at least.
+fn out_of_memory(bytes: usize) -> CombineError {
+    CombineError::OutOfMemory(format!(
+        "memory ran out holding the combined output in memory ({bytes} bytes or more); use a \
+         host with more memory, or combine file to file where the binding can"
+    ))
+}
+
+/// Test-only fault injection: make the in-memory combine's output buffer
+/// fail to allocate, as when memory runs out, so the bindings' mapping of
+/// [`CombineError::OutOfMemory`] can be tested without exhausting memory.
+/// Without the `fault-injection` feature it is never set, and the module
+/// has nothing public.
+#[doc(hidden)]
+pub mod fault {
+    #[cfg(feature = "fault-injection")]
+    static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Make every in-memory combine's output allocation fail (`true`) or
+    /// not. Process-wide.
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_output_allocation(fail: bool) {
+        FAIL.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn fails() -> bool {
+        FAIL.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(not(feature = "fault-injection"))]
+    #[inline(always)]
+    pub(super) fn fails() -> bool {
+        false
+    }
 }
 
 fn sequence_kind(container: Container) -> Result<Kind, CombineError> {
@@ -238,9 +283,18 @@ impl<'a> Stamp<'a> {
 
     /// A checksum stream already fed `lead` and the placeholder header.
     fn hasher(&self, lead: &[u8]) -> Result<crate::Verifier, CombineError> {
+        self.hasher_with(lead, &self.header(PLACEHOLDER)?)
+    }
+
+    /// [`Stamp::hasher`] with the placeholder header already written.
+    fn hasher_with(
+        &self,
+        lead: &[u8],
+        placeholder: &[u8],
+    ) -> Result<crate::Verifier, CombineError> {
         let mut verifier = self.engine.stream(Operation::Verify, self.container);
         verifier.feed(lead)?;
-        verifier.feed(&self.header(PLACEHOLDER)?)?;
+        verifier.feed(placeholder)?;
         Ok(verifier)
     }
 
@@ -289,6 +343,115 @@ impl<'a> Stamp<'a> {
     }
 }
 
+/// Working room for the parts of an in-memory combine that do not
+/// allocate fallibly (reading the metadata, writing and validating the
+/// header, framing and inflating the sequence, hashing, the binding's
+/// result). It is reserved and released at once: where memory only grows
+/// (Wasm), what was released stays free for that work, so a combine that
+/// cannot have it returns [`CombineError::OutOfMemory`] instead of running
+/// out where it cannot recover (review of #305). Natively a freed large
+/// block goes back to the system and a reservation proves nothing (it could
+/// only fail a combine that fits), so none is made there.
+///
+/// The allowances are measured, not bounds: metadata of a shape the
+/// measurements did not cover can need more.
+mod room {
+    /// Whether the room is reserved at all: only where memory only grows.
+    pub(super) const RESERVED: bool = cfg!(target_arch = "wasm32");
+    /// Fixed allowance (the inflater, the hasher, small buffers, the
+    /// binding's result).
+    pub(super) const FIXED: usize = 512 << 10;
+    /// Per byte of metadata read (its text, the decoded scalars, the record,
+    /// the header written from it); measured at up to about 14 times for
+    /// long scalars, with the input itself counted.
+    pub(super) const PER_METADATA_BYTE: usize = 12;
+    /// Per byte of the header, for its copies, its validation and its parse.
+    pub(super) const PER_HEADER_BYTE: usize = 16;
+    /// Per YAML node of the record (its tree, the parser's events, the
+    /// validator's state); measured at up to about 400 bytes for a flow
+    /// list of small mappings.
+    pub(super) const PER_NODE: usize = 512;
+}
+
+/// The number of YAML nodes in `value` (each scalar, sequence and mapping,
+/// and each mapping key).
+fn count_nodes(value: &Value) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        count += 1;
+        match v {
+            Value::Array(items) => stack.extend(items.iter()),
+            Value::Object(entries) => {
+                count += entries.len();
+                stack.extend(entries.iter().map(|(_, v)| v));
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// An upper estimate of the YAML nodes in `text`, without parsing: each
+/// node but the first is introduced by a line break, `,`, `:`, `-`, `?`,
+/// `[` or `{` (a mapping key and its value by one `:`), so at most twice
+/// their count plus two. An alias (`*`) can repeat a subtree, so text with
+/// one is charged `limit`.
+fn node_estimate(text: &[u8], limit: usize) -> usize {
+    let mut delimiters = 0usize;
+    for b in text {
+        match b {
+            b'\n' | b'\r' | b',' | b':' | b'-' | b'?' | b'[' | b'{' => delimiters += 1,
+            b'*' => return limit,
+            _ => {}
+        }
+    }
+    delimiters.saturating_mul(2).saturating_add(2).min(limit)
+}
+
+/// An upper estimate of the FHR header block in a plain sequence file,
+/// without allocating: the prefixed lines among the leading comment and
+/// blank lines (and GFF3's line 1), up to `cap` bytes; their size and
+/// their [`node_estimate`].
+fn header_estimate(kind: Kind, input: &[u8], cap: usize, node_limit: usize) -> (usize, usize) {
+    let prefix = kind.prefix();
+    let lead = prefix[0];
+    let mut total = 0usize;
+    let mut nodes = 0usize;
+    let mut at = 0usize;
+    let mut line = 0usize;
+    while at < input.len() && total < cap {
+        let end = memchr::memchr2(b'\n', b'\r', &input[at..]).map_or(input.len(), |i| at + i + 1);
+        let text = &input[at..end];
+        if text.starts_with(prefix) {
+            total = total.saturating_add(text.len());
+            nodes = nodes.saturating_add(node_estimate(&text[prefix.len()..], node_limit));
+        } else if !(text.first() == Some(&lead)
+            || text.iter().all(|b| b.is_ascii_whitespace())
+            || (kind == Kind::Gff3 && line == 0))
+        {
+            break;
+        }
+        at = end;
+        line += 1;
+    }
+    (total.min(cap), nodes.min(node_limit))
+}
+
+/// Reserve `bytes` and release them at once (see [`room`]).
+fn reserve_room(bytes: usize, what: &str) -> Result<(), CombineError> {
+    if !room::RESERVED {
+        return Ok(());
+    }
+    let mut reserved = Vec::<u8>::new();
+    if reserved.try_reserve_exact(bytes).is_err() {
+        return Err(CombineError::OutOfMemory(format!(
+            "memory ran out reserving room to {what} ({bytes} bytes); use a host with more memory"
+        )));
+    }
+    Ok(())
+}
+
 impl Engine {
     /// Read a metadata record the way the reference's `read_metadata` does:
     /// a YAML or JSON file, or the header of a FASTA/GFA/GFF3 file (which is
@@ -308,6 +471,21 @@ impl Engine {
     /// stamping the checksum. `sequence` may be gzip/BGZF; the output is
     /// plain. `container` is the sequence's: `Fasta`, `FhpFasta`, `Gfa` or
     /// `Gff3` (no sniffing: the reference takes it from the command).
+    ///
+    /// Memory: the output is built in one buffer, allocated once, the
+    /// stripped sequence with room for the header (whose length the
+    /// placeholder checksum fixes), and the header is inserted in place; so
+    /// beside the input the call holds about the output (for a gzip/BGZF
+    /// sequence, its decompressed size plus the header, counted by a first
+    /// inflating pass). That allocation is fallible, together with working
+    /// room for what follows it (released at once, so it stays free): when
+    /// memory runs out there the call returns [`CombineError::OutOfMemory`]
+    /// instead of aborting. What comes before it is not fallible: reading
+    /// the record and writing its header (several times the metadata's
+    /// size, bounded by the engine's metadata limits).
+    ///
+    /// Errors keep the reference's order: the sequence's (its framing and,
+    /// for GFF3, its version line) before the header's.
     pub fn combine_value(
         &self,
         record: &Value,
@@ -316,21 +494,46 @@ impl Engine {
     ) -> Result<Combined, CombineError> {
         crate::engine::guard(|| {
             let stamp = Stamp::new(self, record, container)?;
-            let (body, _) = self.strip_bytes(container, sequence)?;
+            // The header's length, fixed by the placeholder checksum, sizes
+            // the buffer. If it cannot be written, the sequence's errors
+            // still come first, as in the reference (which strips first).
+            let placeholder = stamp.header(PLACEHOLDER);
+            let header_len = placeholder.as_ref().map_or(0, Vec::len);
+            let (mut output, _) = self
+                .strip_bytes_reserving(
+                    container,
+                    sequence,
+                    header_len,
+                    self.working_room(&stamp, header_len, sequence),
+                    fault::fails(),
+                )
+                .map_err(|e| match e {
+                    ReservingStripError::Strip(e) => CombineError::from(e),
+                    ReservingStripError::OutOfMemory(n) => out_of_memory(n),
+                })?;
             let split = if stamp.kind == Kind::Gff3 {
-                split_lead(&body)?
+                split_lead(&output)?
             } else {
                 0
             };
-            let (lead, rest) = body.split_at(split);
-            let mut hasher = stamp.hasher(lead)?;
+            let placeholder = placeholder?;
+            let (lead, rest) = output.split_at(split);
+            let mut hasher = stamp.hasher_with(lead, &placeholder)?;
             hasher.feed(rest)?;
             let checksum = stamp.checksum(hasher)?;
             let (header, warnings) = stamp.finish(lead, &checksum)?;
-            let mut output = Vec::with_capacity(body.len() + header.len());
-            output.extend_from_slice(lead);
-            output.extend_from_slice(&header);
-            output.extend_from_slice(rest);
+            // The header goes in after the lead. The room was reserved for
+            // the placeholder header, the same length, so this reserves
+            // nothing unless the lengths differ.
+            let end = output.len();
+            if output.try_reserve_exact(header.len()).is_err() {
+                let needed = end.saturating_add(header.len());
+                drop(output);
+                return Err(out_of_memory(needed));
+            }
+            output.resize(end + header.len(), 0);
+            output.copy_within(split..end, split + header.len());
+            output[split..split + header.len()].copy_from_slice(&header);
             Ok(Combined {
                 output,
                 checksum,
@@ -349,8 +552,91 @@ impl Engine {
         sequence: &[u8],
         container: Container,
     ) -> Result<Combined, CombineError> {
-        let record = crate::engine::guard(|| self.read_metadata(metadata_container, metadata))?;
+        let record = crate::engine::guard(|| {
+            self.reserve_metadata_room(metadata_container, metadata)?;
+            self.read_metadata(metadata_container, metadata)
+        })?;
         self.combine_value(&record, sequence, container)
+    }
+
+    /// A limit as a size (`usize::MAX` when there is none).
+    fn size_limit(&self, kind: LimitKind) -> usize {
+        self.limit(kind)
+            .map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX))
+    }
+
+    /// Memory a framer holds for a sequence file of `kind` (`input`, plain
+    /// or gzip): one header line at a time, grown by doubling (up to three
+    /// times the header block), and GFF3's line 1 (its first piece and the
+    /// buffer, capped at the header limit). A plain input is scanned for
+    /// both without allocating; a gzip input is charged the limit.
+    fn framer_room(&self, kind: Kind, input: &[u8]) -> usize {
+        let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
+        let (header, first) = if input.starts_with(&crate::gzip::MAGIC) {
+            (cap, cap)
+        } else {
+            let first = memchr::memchr2(b'\n', b'\r', input).map_or(input.len(), |i| i + 1);
+            (header_estimate(kind, input, cap, 0).0, first.min(cap))
+        };
+        let first = if kind == Kind::Gff3 { first } else { 0 };
+        header
+            .saturating_mul(3)
+            .saturating_add(first.saturating_mul(2))
+    }
+
+    /// The room beside the output buffer (see [`room`]): the header (at most
+    /// its limit; past it the record is rejected), the record's nodes, the
+    /// strip's framer.
+    fn working_room(&self, stamp: &Stamp<'_>, header_len: usize, sequence: &[u8]) -> usize {
+        if !room::RESERVED {
+            return 0;
+        }
+        let header = header_len.min(self.size_limit(LimitKind::HeaderBytes));
+        let nodes = count_nodes(&stamp.record).min(self.size_limit(LimitKind::YamlNodes));
+        room::FIXED
+            .saturating_add(header.saturating_mul(room::PER_HEADER_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(self.framer_room(stamp.kind, sequence))
+    }
+
+    /// Reserve and release at once room for reading `metadata` and writing
+    /// its header (see [`room`]), before they start. What is read is the
+    /// file (up to `metadata_bytes`; past it the file is rejected) or a
+    /// sequence file's header block, estimated without allocating for a
+    /// plain file (up to `header_bytes`); its nodes are estimated from its
+    /// delimiters ([`node_estimate`]), up to `yaml_nodes`. A gzip file is
+    /// charged both limits.
+    fn reserve_metadata_room(
+        &self,
+        container: Container,
+        metadata: &[u8],
+    ) -> Result<(), CombineError> {
+        if !room::RESERVED {
+            return Ok(());
+        }
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let (read, nodes, framer) = match container.kind() {
+            Some(kind) => {
+                let cap = self.size_limit(LimitKind::HeaderBytes);
+                let (header, nodes) = if metadata.starts_with(&crate::gzip::MAGIC) {
+                    (cap, node_limit)
+                } else {
+                    header_estimate(kind, metadata, cap, node_limit)
+                };
+                (header, nodes, self.framer_room(kind, metadata))
+            }
+            None => {
+                let read = metadata
+                    .len()
+                    .min(self.size_limit(LimitKind::MetadataBytes));
+                (read, node_estimate(&metadata[..read], node_limit), 0)
+            }
+        };
+        let bytes = room::FIXED
+            .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(framer);
+        reserve_room(bytes, "read the metadata")
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).

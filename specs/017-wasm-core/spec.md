@@ -134,6 +134,61 @@ Claim: Tools#214 comment 7432243768.
   records; `raise_limits` raises it, in a Wasm host only as far as its
   memory goes. This is the one engine change of the slice.
 
+### Session 2026-12-08 (slice 2b: combine and convert, T013b)
+
+- Q: What does slice 2b export? → A: Combine and convert on bytes, with the
+  C ABI's arguments (`fh_engine_combine_bytes`: metadata container,
+  metadata, sequence container, sequence; `fh_engine_convert_bytes`: from,
+  data, to) and the PyO3 dicts' shapes (`combine_bytes`, `convert_bytes`),
+  the output as the result's binary data, as strip's payload. Interface 0.4
+  (new exports only; the hosts refuse 0.3).
+- Q: A chunked combine or convert? → A: Not in 0.4. Combine reads the
+  sequence twice, once to hash it with the placeholder header and again to
+  write it after the stamped header (`combine_path` reopens the file); the
+  engine has no push form of that, so a chunked combine needs an engine
+  addition of its own (T013f: a two-pass push API, the host feeding the
+  sequence twice). Convert reads metadata, whose size the limits bound, or
+  a sequence file's header, which needs the whole file read for framing;
+  a chunked convert from a sequence file would be the verify stream plus
+  the writer, and is part of T013f if wanted.
+- Q: What bounds combine's memory? → A: In every binding the in-memory
+  combine now holds one output buffer, the stripped sequence with room for
+  the header (the placeholder checksum fixes its length), with the header
+  inserted in place; a gzip/BGZF sequence's buffer is sized by a first
+  pass that counts the decompressed bytes. Measured in the module: input
+  plus 1.002 times the output for a plain FASTA, 1.017 times the output
+  for its gzip (before, a second copy of the output and, for gzip, a
+  doubling buffer: up to about 3.5 times the output). The buffer is
+  allocated fallibly: memory that runs out is a call failure
+  (`CombineError::OutOfMemory`; `FH_E_RANGE` in C and Wasm, `MemoryError`
+  in Python), not an abort or a verdict, and the instance stays usable.
+  Review of #305: the work around that buffer (reading the metadata,
+  writing and validating the header, inflating, hashing, the binding's
+  result) does not allocate fallibly, so in the module the call reserves
+  working room for it and releases it at once (linear memory only grows,
+  so it stays free; natively nothing is reserved, since a freed block goes
+  back to the system): before reading the metadata, 512 KiB plus 12 times
+  the metadata read plus 512 bytes per YAML node (estimated from its
+  delimiters, up to `yaml_nodes`); with the output buffer, 512 KiB plus 16
+  times the header (at most `header_bytes`) plus 512 bytes per node of
+  the record plus the framer's room (three times the sequence's header
+  block, twice a GFF3's line 1, which is held up to `header_bytes` + 2
+  bytes and grown once to that cap). A sweep of free memory in 64 KiB
+  steps across the point where the result fits is `FH_E_RANGE` or the
+  result at every step in both hosts, across the reviews' shapes (gzip,
+  restamp, GFF3 one line, dense metadata among them). The room is
+  measured, not a bound, and raises the least memory a combine needs
+  (contract: about 0.5 MiB for small metadata, more for gzip and large
+  metadata). A restamp's file passed as both inputs is
+  copied in once. Convert's memory is bounded by the metadata limits, not
+  by the input: about 8 times the metadata (about 0.5 GiB at the default
+  64 MiB `metadata_bytes`); it is not reserved, and running out there
+  traps.
+- Q: Result-size guards? → A: Both hosts bound a result's binary output
+  (`MAX_RESULT_DATA_BYTES`, lowerable for tests) as they bound its
+  document: over it, or (JS) a copy the heap cannot allocate, is
+  `FH_E_RANGE` without poisoning the instance.
+
 ## User Scenarios & Testing
 
 ### User Story 1: a JavaScript program verifies a file (P1)
@@ -203,22 +258,23 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.3, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.4, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.
 - **FR-007**: A JVM host (`java/`, Maven, Java 17+, Chicory 1.7.5 runtime and compiler) with the module in the jar.
 - **FR-008**: Parity: a native generator writes every case and its native result; Node and Chicory (Java 17 and 21) replay all of them and require identical bytes. Receipts record the counts.
-- **FR-009**: The C ABI and PyO3 are unchanged; the main lockfile and notices are unchanged. The engine crate changes only by the additive `Engine::stripper` (slice 1b).
+- **FR-009**: The C ABI's symbols and the PyO3 API are unchanged; the main lockfile and notices are unchanged. The engine crate changes by the additive `Engine::stripper` (slice 1b), the bounded SeqCol (`SeqColError::Limit`, `SeqColError::OutOfMemory`; slice 2a) and the in-memory combine's single, fallibly allocated buffer (`CombineError::OutOfMemory`; slice 2b), which the C ABI reports as `FH_E_RANGE` and PyO3 as `MemoryError`.
 - **FR-012**: A chunked strip (`fh_strip_stream_*`) whose concatenated output, when stripped, equals the whole-input strip; whose rejections carry the truthful `written_bytes`; whose feeds each release less than 2.1 MiB and report what they consumed, so memory grows with neither the input nor its compression ratio; and whose host wrappers throw on a rejection.
 - **FR-010**: Binary size and checksum throughput (native, Node, Chicory) are measured and reported in the PR.
 - **FR-011**: Nothing is published to npm or Maven Central by CI. The names are decided (Session 2026-12-07).
 - **FR-013**: `packaging/build.sh` builds the module, the npm package and the Maven jar, sources jar, javadoc jar and pom from one module; both packages carry that module, `LICENSE`, the Wasm workspace's third-party notices (generated by cargo-bundle-licenses and kept current by CI), the supplement and the CPython licence; `engine_release.py check-wasm` checks the set; CI installs and runs each package; `release.yml` attaches and attests the set with each release.
 - **FR-014**: `FhCore.load()` runs the module translated to JVM bytecode at build time; the run-time compiler and the interpreter stay available (`new FhCore(module, true)`, `FhCore.loadInterpreted()`), and the parity replay can run any of the three.
+- **FR-015**: Combine and convert on whole inputs (`fh_combine_bytes`, `fh_convert_bytes`) with the C ABI's arguments and the PyO3 dicts' shapes; every entry of `combine-parity.json` and `convert-parity.json` gives the reference's output natively and byte-identical results in both hosts; memory that runs out holding the combined output, or the working room reserved for the rest of the call, is `FH_E_RANGE`, never a verdict, and the instance stays usable (the room is a measured allowance, so metadata of an unusual shape can still run out where a trap is possible; convert's memory is not reserved and can trap); both hosts bound a result's binary output.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (21,210 after slice 2a, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (28,223 after slice 2b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.
 - **SC-004**: Warm verify under Chicory's compiled mode is at least 50 MiB/s on the research R6 fixture and host, on Java 17 and 21; cold start is reported separately (research R10).

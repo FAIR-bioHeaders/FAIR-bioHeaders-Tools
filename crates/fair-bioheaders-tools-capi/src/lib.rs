@@ -2931,6 +2931,8 @@ fn combined_result(result: Result<Combined, CombineError>) -> Result<fh_written,
             &c.warnings,
         )),
         Err(CombineError::Rejected(d)) => Ok(written_rejected(&d)),
+        // Running out of memory is the host's condition, not a verdict.
+        Err(CombineError::OutOfMemory(m)) => Err((FH_E_RANGE, m)),
         Err(CombineError::Engine(e)) => Err(engine_failure(e)),
     }
 }
@@ -2972,6 +2974,8 @@ unsafe fn path_arg(
 /// FH_C_GFA or FH_C_GFF3. The sequence may be gzip/BGZF; the output is
 /// plain. A rejection is FH_OK with status FH_WRITTEN_REJECTED and one
 /// diagnostic. Restamping a file is this call with the file as both inputs.
+/// Memory that runs out holding the output is FH_E_RANGE (a call failure,
+/// not a verdict).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_combine_bytes(
     e: *const fh_engine,
@@ -3066,6 +3070,7 @@ pub unsafe extern "C" fn fh_engine_combine_file(
                     &s.warnings,
                 ),
                 Err(CombineError::Rejected(d)) => written_rejected(&d),
+                Err(CombineError::OutOfMemory(m)) => return Err((FH_E_RANGE, m)),
                 Err(CombineError::Engine(e)) => return Err(engine_failure(e)),
             };
             *out = Box::into_raw(Box::new(written));
@@ -3110,6 +3115,7 @@ pub unsafe extern "C" fn fh_engine_convert_bytes(
                     &c.warnings,
                 ),
                 Err(CombineError::Rejected(d)) => written_rejected(&d),
+                Err(CombineError::OutOfMemory(m)) => return Err((FH_E_RANGE, m)),
                 Err(CombineError::Engine(e)) => return Err(engine_failure(e)),
             };
             *out = Box::into_raw(Box::new(written));

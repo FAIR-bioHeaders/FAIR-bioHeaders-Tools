@@ -80,7 +80,7 @@ Later work, each its own PR:
 - **Fail closed.** The module has no file, network or environment access, and
   bad handles and arguments are codes. **Pass.**
 - **Small and tested.** There are no new runtime crates; the patch is three
-  `cfg`s. 21,210 parity cases (after slice 2a) run in three runtimes. **Pass.**
+  `cfg`s. 28,223 parity cases (after slice 2b) run in three runtimes. **Pass.**
 - **The agent never merges, tags, releases or publishes.** **Pass.**
 
 ## Project Structure

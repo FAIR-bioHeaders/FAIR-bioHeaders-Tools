@@ -1,6 +1,8 @@
-# Contract: Wasm interface 0.3
+# Contract: Wasm interface 0.4
 
-0.3 (slice 2a, T013) adds SeqCol (`fh_seqcol_bytes`,
+0.4 (slice 2b, T013b) adds combine (`fh_combine_bytes`) and convert
+(`fh_convert_bytes`).
+0.3 (slice 2a, T013) added SeqCol (`fh_seqcol_bytes`,
 `fh_seqcol_stream_new/feed/finish`) and vitalStats (`fh_vital_stats_bytes`).
 0.2 (slice 1b) added the strip stream (`fh_strip_stream_new/feed/finish`).
 Nothing else changed from 0.1.
@@ -37,7 +39,9 @@ After instantiation the host calls `_initialize()` once.
   an empty input. Calls never keep an input pointer. `fh_alloc` returns 0 for
   `n = 0` and when it cannot allocate (`n` above 2^31 - 1, or linear memory
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
-  Running out of memory inside a call traps (below).
+  Running out of memory inside a call traps (below), except where an export
+  says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
+  output).
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -84,6 +88,8 @@ After instantiation the host calls `_initialize()` once.
 | `fh_seqcol_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "rejected"}` (the whole chunk is consumed) |
 | `fh_seqcol_stream_finish(s)` | result | SeqCol result (the stream is then finished: `FH_E_STATE`) |
 | `fh_vital_stats_bytes(e, p, n)` | result | vitalStats result |
+| `fh_combine_bytes(e, meta_c, meta_p, meta_n, seq_c, seq_p, seq_n)` | result; data = the combined output | written result |
+| `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
@@ -169,8 +175,87 @@ stop is reported only by `finish` (or the whole-input call), and the feeds
 before it keep answering `need-more`. After a framing rejection later
 feeds consume nothing and answer `rejected`. `finish`
 equals `fh_seqcol_bytes` on the concatenated
-chunks. vitalStats takes whole inputs only in 0.3 (its reference reads in
+chunks. vitalStats takes whole inputs only (0.3, 0.4: its reference reads in
 fixed windows; a stream is a later addition).
+
+Combine and convert are `fh_engine_combine_bytes` and
+`fh_engine_convert_bytes` of the C ABI, arguments in the same order, and
+check the containers first, as it does: `meta_c` is any container but
+`FH_C_AUTO` (a sequence container reads that file's header), `seq_c` is
+`FH_C_FASTA`, `FH_C_FHP_FASTA`, `FH_C_GFA` or `FH_C_GFF3`; `from_c` and
+`to_c` are any container but `FH_C_AUTO`. Anything else is
+`FH_E_INVALID_ARGUMENT` before an input is read. The sequence may be
+gzip/BGZF; the output is plain. Restamping a file is a combine with the
+file as both inputs. A rejection (the metadata does not read, its family
+does not fit the container, the sequence's framing fails, the stamped or
+converted record is invalid, a limit) is a successful call with status
+`rejected`, one diagnostic and no data. Both take whole inputs only in
+0.4: combine reads the sequence twice (to hash it behind the placeholder
+header, then to write it behind the stamped one), and the engine has no
+push form of either pass; a chunked combine is a later addition.
+
+Combine's memory: the module holds both inputs and one output buffer,
+the stripped sequence with room for the header (the placeholder checksum
+fixes the header's length), into which the header is inserted in place;
+for a gzip/BGZF sequence the buffer is sized by a first pass that counts
+the decompressed bytes. Measured on a fresh instance: a plain FASTA grows
+linear memory by the input plus 1.002 to 1.004 times the output, its gzip
+by 1.017 to 1.025 times the output (Node, 256 MiB; Chicory, 160 MiB; the
+excess is the working room below, for gzip mostly the framer's charge). The buffer is
+allocated fallibly: when memory runs out the call fails with `FH_E_RANGE`
+("memory ran out holding the combined output in memory (n bytes or more);
+use a host with more memory, or combine file to file where the binding
+can"), the buffer is dropped first, and the instance stays usable. The
+rest of the call (reading the metadata, writing and validating the header,
+framing and inflating the sequence, hashing, the result) does not
+allocate fallibly, so in the module the call reserves working room for it
+and releases it at once, which leaves it free in a memory that only grows
+(natively a freed large block goes back to the system, so no room is
+reserved there). Both reservations are `FH_E_RANGE` when they cannot be
+had:
+
+- before reading the metadata ("memory ran out reserving room to read the
+  metadata"): 512 KiB, plus 12 times the metadata read (a metadata file up
+  to `metadata_bytes`, or a sequence file's header block up to
+  `header_bytes`, found by scanning a plain file's leading lines without
+  allocating; a gzip file is charged the limit), plus 512 bytes per YAML
+  node, estimated from the delimiters (at most two nodes per line break,
+  `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the text has
+  an alias), plus the framer's room for a sequence file;
+- with the output buffer: 512 KiB, plus 16 times the header (at most
+  `header_bytes`; past it the record is rejected), plus 512 bytes per node
+  of the record, plus the framer's room for the sequence: three times its
+  header block (one header line at a time, grown by doubling) and, for
+  GFF3, twice its line 1 (held up to `header_bytes` + 2 bytes while it may
+  still be a version line, grown once to that cap); a plain sequence is
+  scanned for both, a gzip one is charged `header_bytes`.
+
+Swept across the point where the call's result first fits, in 64 KiB
+steps, every combine is `FH_E_RANGE` or its result in both hosts (plain,
+gzip, BGZF, restamp, GFF3 one line plain and gzip, GFA, CR, dense JSON and
+YAML metadata of 20,000 nodes, 220 KB to 62 MB metadata, comment-heavy
+metadata). The allowances are measured, not bounds: metadata of a shape
+they did not cover can need more and then traps. They raise the least
+memory a combine needs (measured, Node): about 0.5 MiB more for small
+metadata and for a plain restamp (charged for its header block, not the
+file); about 3.4 MiB more for a gzip sequence (the framer's charge, 5 MiB
+for a gzip GFF3); a gzip file read as metadata (a gzip restamp) is
+charged both header limits, about 23 MiB in all at the defaults; for large
+metadata, up to 12 times its text (a comment-heavy file is charged for
+its comments: 8 MB of comments need about 105 MiB where 24 MiB once
+sufficed) plus up to 10 MiB for 20,000 nodes (dense metadata of 52 KB:
+16 MiB, against 7.4 MiB). Combine
+with large metadata needs about 8 to 14 times the metadata before the
+record is written or rejected. A restamp's file passed as both inputs (the
+same `Uint8Array` view in JS, the same `byte[]` in Java) is copied into
+the module once, so it holds the file and its output, not the file twice.
+Running out of memory is the host's condition, not a verdict about the
+inputs, so it is never a `rejected` result. Convert's memory is bounded by
+the metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
+`scalar_bytes`), not by its input's size: about 8 times the metadata it
+reads, so about 0.5 GiB at the default 64 MiB `metadata_bytes`; a sequence
+file's header is read by the verify path, which streams the rest. Convert
+reserves no room: running out of memory within those bounds traps.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
@@ -209,6 +294,13 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   (`MAX_RESULT_JSON_BYTES`, 536,870,888 bytes) with `FH_E_RANGE`, and the
   instance stays usable; the JVM host refuses the same size
   (`FhCore.MAX_RESULT_JSON_BYTES`) rather than run out of heap.
+- **Written** (PyO3 `combine_bytes` / `convert_bytes` without `output`,
+  which is the result's data): `status` (`written`, `rejected`),
+  `header_type` (`FHR`, `FHP`, `FHGFF3`, `FHT`) or null, `checksum` (the
+  stamped checksum; null for convert and when rejected), `output_bytes`
+  (the data's length; 0 when rejected), `warnings[]` (diagnostics: the
+  selection and R14 warnings, which the reference CLI prints as `TYPE:
+  warning: message`) and `diagnostic` (the rejection) or null.
 - **vitalStats** (PyO3 `vital_stats_bytes`): `status` (`computed`,
   `rejected`, `no-stats`), `total_base_pairs`, `number_contigs`,
   `number_scaffolds`, `contig_nx` (`[N50, L50, N90, L90]`, null when every
@@ -225,9 +317,20 @@ dicts and the C accessor fields. Where the shapes differ, it is by design:
 | `layers[]` | objects `{layer, status, not_run_reason}` | tuples `(layer, status, not_run_reason)` | `fh_result_layer_status` |
 | `provenance.limits_applied` | `{name: {value, raised}}` | `{name: (value, raised)}` | `FH_PROV_LIMITS_APPLIED`: JSON array of `{kind, value, raised}` |
 | strip payload | the result's binary data | `payload` key | the caller's writer |
+| combine/convert output | the result's binary data | `output` key | `fh_written_output` |
 
 JSON objects are named-key objects throughout (no tuples), so every host's
 JSON reader sees the same shape.
+
+Both hosts bound what they copy out of a result: the document
+(`MAX_RESULT_JSON_BYTES`, above) and the binary data
+(`MAX_RESULT_DATA_BYTES`: JS 2^32 bytes, more than the module can hold;
+Java `Integer.MAX_VALUE - 8`, the longest array). Either bound can be
+lowered (`maxResultJsonBytes`, `maxResultDataBytes`). Data over it, or (JS)
+data whose copy the JavaScript heap cannot allocate, is `FH_E_RANGE`; the
+result is freed in the module and the instance stays usable. On the JVM a
+heap too small for the copy throws `OutOfMemoryError`, which escapes the
+call without poisoning the instance.
 
 ## Versioning
 
@@ -249,3 +352,5 @@ JSON reader sees the same shape.
   also check the minor and refuse 0.1 and 0.3.
 - 0.3 added exports only; the 0.3 hosts refuse 0.2 (whose module lacks
   them) and 0.4. A 0.2 host refuses a 0.3 module by the same rule.
+- 0.4 added exports only; the 0.4 hosts refuse 0.3 (whose module lacks
+  them) and 0.5. A 0.3 host refuses a 0.4 module by the same rule.

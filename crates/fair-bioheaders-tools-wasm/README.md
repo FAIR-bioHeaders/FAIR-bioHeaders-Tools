@@ -10,14 +10,14 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.3**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.4**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.3)
+## Exports (0.4)
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
   (`fh_stream_new/feed/finish`).
@@ -55,6 +55,28 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   `FhEngine.seqcol(InputStream, chunkSize)`.
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS
   `engine.vitalStats`; Java `FhEngine.vitalStats`.
+- Combine and convert (new in 0.4), on whole inputs, with the C ABI's
+  arguments and the PyO3 dicts' shapes; the output is the result's binary
+  data. `fh_combine_bytes` adds or replaces the FHR header of a sequence
+  file (FASTA, FHP-FASTA, GFA, GFF3; gzip/BGZF allowed, the output plain)
+  from metadata (YAML, JSON, or another file's header) and stamps its
+  checksum; restamping is the file as both inputs. `fh_convert_bytes`
+  writes metadata as YAML, JSON or a FASTA/FHP-FASTA/GFA/GFF3 header. A
+  rejection (the metadata does not read, its family does not fit, the
+  sequence's framing fails, the record is invalid) is `status: rejected`
+  with no output. The module holds both inputs and one output buffer (the
+  stripped sequence with room for the header; for a gzip sequence, sized by
+  counting its decompressed bytes first), allocated fallibly with working
+  room for the rest of the call: memory that runs out is `FH_E_RANGE` (the
+  host's condition, not a verdict) and the instance stays usable (see
+  *Memory* for what can still trap). The same buffer passed as both inputs
+  (a restamp) is copied in once. There is no chunked combine (the engine reads the
+  sequence twice, to hash and then to write, and has no push form; task
+  T013f). JS `engine.combine(metadata, sequence, { metadataContainer,
+  container })` and `engine.convert(data, { from, to })`, each result with
+  `output` (null when rejected); Java `FhEngine.combine(metadataContainer,
+  metadata, container, sequence)` and `FhEngine.convert(from, data, to)`,
+  returning an `FhCore.Result` whose `data` is the output.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -135,10 +157,57 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 | Node 20+ | 4 GiB | ~2.1 GB (one input below 2^31 bytes) | ~2.1 GB (input + payload) | GFF3 + genome below ~4 GB together |
 | Chicory 1.7 | 32,767 pages (just under 2 GiB) | ~2.0 GB | ~1.05 GB (input + payload) | GFF3 + genome below ~2 GB together |
 
+Combine (0.4) holds what strip does, the input and its output, plus the
+metadata: measured on a fresh instance, a 256 MiB plain FASTA grows linear
+memory by the input plus 1.002 times the output under Node (160 MiB under
+Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
+(Chicory 1.025; most of the excess is the working room's charge for a gzip
+sequence's header).
+So about the strip column's sizes for a plain sequence; for a gzip
+sequence, the compressed input plus the decompressed output. A restamp
+(the same buffer as both inputs) holds the file once, plus its output.
+In the module a combine reserves working room for the rest of the call
+and releases it at once (memory only grows, so it stays free): before
+reading the metadata, 512 KiB plus 12 times the metadata read plus 512
+bytes per YAML node (estimated from its delimiters, up to `yaml_nodes`);
+with the output buffer, 512 KiB plus 16 times the header (at most
+`header_bytes`) plus 512 bytes per node plus the framer's room (three
+times the sequence's header block, and twice a GFF3's line 1, up to
+`header_bytes`; a gzip sequence is charged `header_bytes`). So near the
+point where its result fits a combine is `FH_E_RANGE`, not a trap (the
+contract lists the swept shapes). The room raises the least memory a
+combine needs: about 0.5 MiB more for small metadata, about 3.4 MiB more
+for a gzip sequence (5 MiB charged for a gzip GFF3), about 23 MiB for a
+gzip restamp's metadata (charged both header limits), and for large
+metadata up to 12 times its text (comments included) plus up to 10 MiB for
+20,000 nodes. A plain restamp is charged for its header block, not the
+file. Natively no room is
+reserved (a freed block goes back to the system, so it would prove
+nothing). Combine with large metadata needs about 8 to 14 times the
+metadata. Convert reads metadata, whose size
+the engine's limits bound (`metadata_bytes`, 64 MiB by default; a
+sequence file's header, `header_bytes`), not the file's: about 8 times
+the metadata, so about 0.5 GiB at the default limit.
+
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
-  call and leaves the instance usable. Running out of memory *inside* a call
-  (a strip whose payload no longer fits) traps: `FH_E_INTERNAL`, and the
-  instance is poisoned.
+  call and leaves the instance usable. So does a combine whose output, or
+  the working room reserved beside it, does not fit (swept across that
+  point in 64 KiB steps in both hosts: `FH_E_RANGE` or written at every
+  step), and a SeqCol whose collection does not. Running out of memory
+  elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
+  poisoned. That is: a whole-input strip whose payload no longer fits
+  (task T013g); a convert of metadata near the limits on a nearly full
+  instance (it reserves no room); a combine whose metadata needs more than
+  the measured room (metadata of an unusual shape); and any small
+  allocation of another call that meets full memory.
+- Both hosts bound a result's binary output, as they bound its document
+  (`MAX_RESULT_JSON_BYTES`): `MAX_RESULT_DATA_BYTES` (JS 2^32, more than
+  the module can hold; Java `Integer.MAX_VALUE - 8`, the longest array),
+  lowerable for tests (`maxResultDataBytes`). An output over it, or (JS) one
+  whose copy the JavaScript heap cannot allocate, is `FH_E_RANGE`, freed in
+  the module, and the instance stays usable; on the JVM a heap too small for
+  the copy throws `OutOfMemoryError`, which does not poison the instance
+  either.
 - Larger files: verify and validate stream (`fh_stream_*`, `verifyChunks`,
   `FhEngine.verify(InputStream, ...)`) in constant memory, and so does strip
   (`fh_strip_stream_*`, `stripStream`/`stripChunks`, `FhEngine.stripStream`
@@ -182,6 +251,9 @@ const engine = core.engine();               // or core.engine({ profile, limits,
 const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
 const streamed = await engine.verifyChunks(fs.createReadStream(path));
 const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: genome });
+const combined = engine.combine(yaml, fasta, { metadataContainer: "metadata-yaml", container: "fasta" });
+// combined.status === "written": combined.output (a Uint8Array), combined.checksum, combined.warnings
+const json = engine.convert(fasta, { from: "fasta", to: "metadata-json" }).output;
 ```
 
 Stripping a file of any size, all-or-nothing, with backpressure (`onPayload`
@@ -234,6 +306,9 @@ FhCore core = FhCore.load();                  // the jar's translated module: co
 try (FhEngine engine = core.engine()) {
     String report = engine.verify(bytes);     // JSON
     String streamed = engine.verify(inputStream, FhCore.OP_VERIFY, FhCore.C_AUTO, 1 << 20);
+    FhCore.Result combined = engine.combine(FhCore.C_METADATA_YAML, yaml, FhCore.C_FASTA, fasta);
+    // combined.json(): {"status": "written", "checksum": ..., ...}; combined.data(): the output
+    byte[] json = engine.convert(FhCore.C_FASTA, fasta, FhCore.C_METADATA_JSON).data();
 }
 ```
 
@@ -320,7 +395,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 21,210 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 28,223 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

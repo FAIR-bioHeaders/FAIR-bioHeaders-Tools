@@ -15,7 +15,16 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { FhCore, FhError, FhStripRejected, CONTAINER, MAX_INPUT_BYTES, MAX_RESULT_JSON_BYTES, WASM_INTERFACE } from "../index.js";
+import {
+  FhCore,
+  FhError,
+  FhStripRejected,
+  CONTAINER,
+  MAX_INPUT_BYTES,
+  MAX_RESULT_DATA_BYTES,
+  MAX_RESULT_JSON_BYTES,
+  WASM_INTERFACE,
+} from "../index.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -374,6 +383,193 @@ test("call failures are FhError with the C ABI codes", { skip }, () => {
 });
 
 const utf8 = (s) => new TextEncoder().encode(s);
+
+// A FASTA body (no header) of `size` bytes: one record of 80-column lines.
+function fastaBody(size) {
+  const body = new Uint8Array(size).fill(0x41);
+  body.set(utf8(">s\n"));
+  for (let i = 3 + 80; i < size; i += 81) body[i] = 0x0a;
+  body[size - 1] = 0x0a;
+  return body;
+}
+
+test("combine and convert", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const body = file.subarray(file.indexOf(">".charCodeAt(0)));
+  const opts = { metadataContainer: "fasta", container: "fasta" };
+  const c = engine.combine(file, body, opts);
+  assert.equal(c.status, "written");
+  assert.equal(c.header_type, "FHR");
+  assert.equal(c.diagnostic, null);
+  assert.ok(c.output instanceof Uint8Array);
+  assert.equal(c.output.length, c.output_bytes);
+  assert.deepEqual(c.output.subarray(c.output.length - body.length), body);
+  const v = engine.verify(c.output);
+  assert.equal(v.outcome, "valid");
+  assert.equal(v.checksum.matches, true);
+  assert.equal(v.checksum.computed, c.checksum);
+  // Restamping (the file as both inputs) and a gzip or BGZF-like sequence
+  // give the same plain output; numeric container codes work too.
+  assert.deepEqual(engine.combine(c.output, c.output, opts).output, c.output);
+  assert.deepEqual(engine.combine(file, gzipSync(body), { metadataContainer: CONTAINER.FASTA, container: CONTAINER.FASTA }).output, c.output);
+  // A rejection is a verdict: no output.
+  const late = engine.combine(file, utf8(">s\nA\n;~late: x\n"), opts);
+  assert.equal(late.status, "rejected");
+  assert.equal(late.output, null);
+  assert.equal(late.output_bytes, 0);
+  assert.equal(late.diagnostic.code, "R10.late-header");
+  // The containers are required and checked before anything is read.
+  for (const bad of [{}, { metadataContainer: "fasta" }, { metadataContainer: "fasta", container: "metadata-yaml" }, { metadataContainer: "auto", container: "fasta" }]) {
+    assert.throws(() => engine.combine(file, body, bad), (e) => e instanceof FhError && e.code === 3, JSON.stringify(bad));
+  }
+  const y = engine.convert(file, { from: "fasta", to: "metadata-yaml" });
+  assert.equal(y.status, "written");
+  assert.equal(y.checksum, null);
+  assert.equal(y.header_type, "FHR");
+  assert.equal(y.output.length, y.output_bytes);
+  const j = engine.convert(y.output, { from: "metadata-yaml", to: "metadata-json" });
+  assert.equal(typeof JSON.parse(new TextDecoder().decode(j.output)), "object");
+  const header = engine.convert(j.output, { from: "metadata-json", to: "fasta" });
+  assert.ok(new TextDecoder().decode(header.output).startsWith(";~"));
+  assert.deepEqual(engine.convert(header.output, { from: "fasta", to: "metadata-yaml" }).output, y.output);
+  const list = engine.convert(utf8("- a\n"), { from: "metadata-yaml", to: "metadata-json" });
+  assert.equal(list.status, "rejected");
+  assert.equal(list.output, null);
+  assert.throws(() => engine.convert(file, { from: "fasta" }), (e) => e instanceof FhError && e.code === 3);
+  assert.equal(core.poisoned, false);
+});
+
+test("combine holds about its inputs and its output, measured", { skip }, () => {
+  // A 256 MiB FASTA, plain and gzip (about 290:1): the module holds the
+  // input and one output buffer (the stripped sequence with room for the
+  // header; for gzip, sized by counting the decompressed bytes first).
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const big = fastaBody(256 * 2 ** 20);
+  const opts = { metadataContainer: "fasta", container: "fasta" };
+  for (const [what, seq] of [["plain", big], ["gzip", gzipSync(big, { level: 9 })]]) {
+    const core = load();
+    const engine = core.engine();
+    const base = core.memoryBytes;
+    const r = engine.combine(file, seq, opts);
+    assert.equal(r.status, "written", what);
+    assert.equal(r.output.length, r.output_bytes);
+    assert.deepEqual(r.output.subarray(r.output.length - 1000), big.subarray(big.length - 1000));
+    const grew = core.memoryBytes - base;
+    const bound = seq.length + r.output_bytes + 16 * 2 ** 20;
+    console.log(`combine ${what} (${seq.length} bytes in, ${r.output_bytes} out): linear memory grew ${grew} bytes (${(grew / r.output_bytes).toFixed(3)} of the output)`);
+    assert.ok(grew <= bound, `${what}: linear memory grew ${grew} > ${bound}`);
+  }
+});
+
+// The extension-fields vector's record with `keys` more extension keys of
+// `width` bytes each: valid metadata of about keys * (width + 10) bytes.
+function extensionMetadata(keys, width) {
+  const head = Buffer.from(corpus("valid/fasta-extension-fields.fhr.fasta"))
+    .toString("latin1")
+    .split("\n")
+    .filter((l) => l.startsWith(";~") && !l.startsWith(";~checksum"))
+    .map((l) => l.slice(2));
+  for (let i = 0; i < keys; i++) head.push(`x-k${i}: ${"v".repeat(width)}`);
+  return utf8(head.join("\n") + "\n");
+}
+
+test("combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Review of #305 (M1): free memory swept in 64 KiB steps from where the
+  // inputs just fit to 2 MiB past where the combine first gives its result
+  // (written, or its rejection). Every step is FH_E_RANGE (the host's
+  // condition, naming the remedy) or that result, and the instance stays
+  // usable: the output buffer and the working room for the rest of the call
+  // are reserved fallibly. The cases are the reviews' shapes: plain, gzip,
+  // large metadata, dense metadata (many small nodes), restamp, and a GFF3
+  // that is one line (its line 1 is held up to the header limit), plain and
+  // gzip.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+  const body = fastaBody(2 * 2 ** 20);
+  const restamp = new Uint8Array(file.length + body.length);
+  restamp.set(file);
+  restamp.set(body, file.length);
+  const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
+  oneLine.set(utf8("##gff-version 3"));
+  const dense = utf8(`{"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0","x":[${'{"a":1},'.repeat(6500)}1]}`);
+  const cases = [
+    ["plain", file, "fasta", body, "fasta"],
+    ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
+    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body, "fasta"],
+    ["dense metadata", dense, "metadata-json", body, "fasta"],
+    ["restamp", restamp, "fasta", restamp, "fasta"],
+    ["gff3 one line", gff3Meta, "gff3", oneLine, "gff3"],
+    ["gff3 one line gzip", gff3Meta, "gff3", gzipSync(oneLine, { level: 9 }), "gff3"],
+  ];
+  const MAX = 2 ** 32;
+  const STEP = 2 ** 16;
+  const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
+  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+    const opts = { metadataContainer, container };
+    const seen = { range: 0, result: 0 };
+    let fits = Infinity;
+    const reference = load().engine().combine(metadata, seq, opts);
+    for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      let toHold = MAX - core.memoryBytes - free;
+      const held = [];
+      while (toHold > STEP) {
+        const before = core.memoryBytes;
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        const p = core.rawNumber("fh_alloc", n);
+        assert.ok(p > 0, what);
+        held.push([p, n]);
+        toHold -= core.memoryBytes - before;
+      }
+      let r;
+      try {
+        r = engine.combine(metadata, seq, opts);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate/, what);
+        seen.range += 1;
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      // Usable: with the held memory released, the instance verifies.
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r !== undefined) {
+        assert.equal(outcome(r), outcome(reference), `${what}, ${free} bytes free`);
+        assert.deepEqual(r.output, reference.output, what);
+        seen.result += 1;
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      }
+    }
+    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+  }
+});
+
+test("maxResultDataBytes can only be lowered; an output over it is FH_E_RANGE and does not poison", { skip }, () => {
+  const core = load();
+  for (const bad of [MAX_RESULT_DATA_BYTES + 1, NaN, -1, 1.5, Infinity]) {
+    assert.throws(() => {
+      core.maxResultDataBytes = bad;
+    }, RangeError);
+  }
+  assert.equal(core.maxResultDataBytes, MAX_RESULT_DATA_BYTES);
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const whole = engine.convert(file, { from: "fasta", to: "metadata-json" });
+  core.maxResultDataBytes = whole.output.length - 1;
+  assert.throws(() => engine.convert(file, { from: "fasta", to: "metadata-json" }), (e) => e instanceof FhError && e.code === 4 && /output is \d+ bytes, over/.test(e.message));
+  const stripped = engine.strip(file, { container: "fasta" });
+  core.maxResultDataBytes = stripped.payload.length - 1;
+  assert.throws(() => engine.strip(file, { container: "fasta" }), (e) => e instanceof FhError && e.code === 4);
+  assert.equal(core.poisoned, false);
+  core.maxResultDataBytes = MAX_RESULT_DATA_BYTES;
+  assert.deepEqual(engine.convert(file, { from: "fasta", to: "metadata-json" }).output, whole.output);
+});
 
 test("pointers and lengths past 2 GiB are unsigned (the heap above 2^31)", { skip }, () => {
   // An 8 MiB FASTA: too big for the free space below the held block, so its

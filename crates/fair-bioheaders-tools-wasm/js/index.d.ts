@@ -19,6 +19,12 @@ export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 export declare const MAX_INPUT_BYTES: number;
 /** The largest result document decoded (V8's longest string); a larger one is an `FhError` with code 4 (range). */
 export declare const MAX_RESULT_JSON_BYTES: number;
+/**
+ * The largest binary output copied out of the module (2^32 bytes: more than a 4 GiB linear memory
+ * holds); only a lowered `maxResultDataBytes` refuses one, as `FhError` code 4 (range), as is an
+ * output the JavaScript heap cannot allocate a copy of. The instance stays usable.
+ */
+export declare const MAX_RESULT_DATA_BYTES: number;
 
 /**
  * A call failure: `code` is an `FH_E_*` code. 4 (`range`): an input too large for one call, or
@@ -135,6 +141,11 @@ export declare class FhCore {
    * `RangeError`.
    */
   maxResultJsonBytes: number;
+  /**
+   * The largest binary output copied out (`MAX_RESULT_DATA_BYTES`); a larger one is `FhError` code
+   * 4. It can only be lowered, like `maxResultJsonBytes`.
+   */
+  maxResultDataBytes: number;
   readonly poisoned: boolean;
   /** The module's linear memory in bytes (it grows, and never shrinks). */
   readonly memoryBytes: number;
@@ -189,7 +200,47 @@ export declare class Engine {
   seqcolChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<SeqColResult>;
   /** `vitalStats` of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
   vitalStats(data: Bytes): VitalStatsResult;
+  /**
+   * Combine FHR metadata with a sequence held whole (any existing header replaced, the checksum
+   * stamped; PyO3 `combine_bytes`). `metadataContainer`: `metadata-yaml`, `metadata-json` or a
+   * sequence container whose header is read; `container`: `fasta`, `fhp-fasta`, `gfa` or `gff3`
+   * (neither `auto`). The sequence may be gzip/BGZF; the output is plain. The module holds both
+   * inputs and the output at once (the same buffer as both inputs, a restamp, is copied in once);
+   * memory that runs out holding the output or the working room reserved beside it is `FhError`
+   * code 4 (range), and the instance stays usable. The room is measured, not a bound: metadata of
+   * an unusual shape can still run out where it traps (see the README's memory section).
+   */
+  combine(
+    metadata: Bytes,
+    sequence: Bytes,
+    options: { metadataContainer: ContainerName | number; container: ContainerName | number },
+  ): WrittenResult;
+  /**
+   * Convert FHR metadata held whole (PyO3 `convert_bytes`): `from` any container but `auto` (a
+   * sequence container's header is read), `to` a metadata form or a sequence header. Validated,
+   * not stamped (`checksum` null).
+   */
+  convert(data: Bytes, options: { from: ContainerName | number; to: ContainerName | number }): WrittenResult;
   free(): void;
+}
+
+/**
+ * The combine/convert document (the PyO3 `combine_bytes` / `convert_bytes` dict), with `output`
+ * from the result's binary data.
+ */
+export interface WrittenResult extends WithJson {
+  status: "written" | "rejected";
+  /** The record's header type (`FHR`, `FHP`, `FHGFF3`, `FHT`); null when rejected. */
+  header_type: string | null;
+  /** The stamped checksum (combine); null for convert and when rejected. */
+  checksum: string | null;
+  output_bytes: number;
+  /** Validation warnings (V5-V7, R14); the reference CLI prints each as `TYPE: warning: message`. */
+  warnings: Diagnostic[];
+  /** The rejection's diagnostic. */
+  diagnostic: Diagnostic | null;
+  /** The output (plain bytes); null when rejected. */
+  output: Uint8Array | null;
 }
 
 /** The SeqCol document (the PyO3 `seqcol_bytes` dict). */

@@ -71,7 +71,12 @@ adds a chunked SeqCol: the strip pump of R9 feeding the engine's public
 `SeqColDigester`, as `seqcol_reader` does in pull form, with no engine
 change. A chunked vitalStats is not as cheap: `vital_stats_reader` feeds the
 statistics in the reference's fixed windows from inside the pull loop, so a
-push form needs an engine addition (T013e). Wasm memory is at most 4 GiB and never shrinks: hosts should stream
+push form needs an engine addition (T013e). Slice 2b (0.4) adds combine and
+convert on whole inputs only: combine hashes the stripped sequence behind
+the placeholder header and then writes it behind the stamped one, two
+passes over the sequence that `combine_path` makes by reading the file
+twice, and the engine has no push form of either pass; a chunked combine
+(the host feeding the sequence twice) is T013f. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
 large files, and may discard an instance after a large whole-input call.
 
 ## R4. Dependencies: bytecount's SIMD and a separate workspace

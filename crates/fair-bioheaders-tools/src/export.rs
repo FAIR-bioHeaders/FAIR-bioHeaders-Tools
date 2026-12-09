@@ -105,6 +105,10 @@ impl std::fmt::Display for ExportError {
             ExportError::Metadata(CombineError::Engine(error)) => {
                 write!(f, "metadata contract: {error}")
             }
+            // Not a verdict on the record: memory ran out writing it out.
+            ExportError::Metadata(CombineError::OutOfMemory(message)) => {
+                write!(f, "{message}")
+            }
         }
     }
 }
