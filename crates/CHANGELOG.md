@@ -120,7 +120,21 @@ are released together from `core-vX.Y.Z` tags; see
   (about 23 MiB). A number with an exponent is charged 3 bytes per digit
   it expands to (the record is checked against the schema in exact
   positional notation: 19,000 numbers like `1.5e300` needed about 15 MiB
-  to read where the room counted 12 MiB). A metadata file past `metadata_bytes` is charged only the reader's buffer
+  to read where the room counted 12 MiB). Only a whole token that reads
+  as a number where a value can start is charged (`1.e+300` included):
+  text in quotes or comments, tokens such as `1e999x` and hex digests
+  cost nothing; an exponent past the 1,000 digits the exact text writes
+  out costs nothing; and the charge is at most 1,000 digits per
+  estimated node (review of #308, which found a valid 600 KB file
+  charged about 350 MiB). Room for writing the header, 512 KiB plus 6
+  times its size counted first without keeping it, is reserved before it
+  is written, and the room with the output buffer adds 128 bytes per
+  header line (a header of 300,000 short lines, which raised limits
+  allow, needed a 12 MiB table after the room), so raised header limits
+  are covered too. The header scan
+  judges a blank line as the framer does (a vertical tab is blank) and
+  stops, charging both header limits, after twice `header_bytes` plus
+  64 KiB (a gzip FASTA of stray lines is not inflated to its end). A metadata file past `metadata_bytes` is charged only the reader's buffer
   at the limit, so its rejection needs no more memory than before the
   room. A FASTA's header block is scanned as the framer reads it: a stray
   first line no longer hides the `;~` lines after it. The header is

@@ -213,7 +213,7 @@ framing and inflating the sequence, hashing, the result) does not
 allocate fallibly, so in the module the call reserves working room for it
 and releases it at once, which leaves it free in a memory that only grows
 (natively a freed large block goes back to the system, so no room is
-reserved there). Both reservations are `FH_E_RANGE` when they cannot be
+reserved there). Each reservation is `FH_E_RANGE` when it cannot be
 had:
 
 - before reading the metadata ("memory ran out reserving room to read the
@@ -222,8 +222,14 @@ had:
   break, `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the
   text has an alias), plus 3 bytes per digit a number's exponent expands
   to (the record is checked against the schema with each number in exact
-  positional notation, up to 1,000 digits, so `1.5e300` holds about 300),
-  plus the framer's room for a sequence file. What is
+  positional notation, up to 1,000 digits, so `1.5e300` holds about 300;
+  an exponent past that is kept and costs nothing). Only a whole token
+  that reads as a number where a value can start is charged (at a line's
+  start or after `:`, `,`, `[`, `{`, `-` or `?`): text in quotes or a
+  comment, and tokens such as `1e999x` or a hex digest, cost nothing; and
+  the charge is at most 1,000 digits per estimated node (about 57 MiB at
+  the default `yaml_nodes`, for 20,000 numbers like `1e999`). Plus the
+  framer's room for a sequence file. What is
   read is a metadata file up to `metadata_bytes`, decompressed: a gzip
   metadata file is measured (its size and its delimiters) by an inflating
   pass that keeps nothing, after 512 KiB is reserved for the inflater. A
@@ -232,11 +238,20 @@ had:
   times the limit and 64 KiB. A sequence file read as metadata is charged
   its header block up to `header_bytes`, found by scanning its lines as
   the framer does (in FASTA up to the first `>` line, a stray first line
-  included): a plain file without allocating, a gzip one by an inflating
-  pass that keeps nothing and stops where the header phase ends;
+  included; a blank line is one of Python's whitespace bytes, a vertical
+  tab included): a plain file without allocating, a gzip one by an
+  inflating pass that keeps nothing and stops where the header phase
+  ends. A scan that has not ended after twice `header_bytes` plus 64 KiB
+  (a FASTA of stray lines with no `>`) stops there and charges both
+  limits;
+- before writing the header ("memory ran out reserving room to write the
+  header"): 512 KiB plus 6 times the header's size, counted by emitting it
+  without keeping it (up to the header limits);
 - with the output buffer: 512 KiB, plus 16 times the header (at most
-  `header_bytes`; past it the record is rejected), plus 512 bytes per node
-  of the record, plus 3 bytes per digit its numbers' exponents expand to,
+  `header_bytes`; past it the record is rejected), plus 128 bytes per
+  header line (its validation keeps a table of the lines), plus 512 bytes
+  per node of the record, plus 3 bytes per digit its numbers' exponents
+  expand to,
   plus the framer's room for the sequence: three times its
   header block (one header line at a time, grown by doubling) and, for
   GFF3, twice its line 1 (held up to `header_bytes` + 2 bytes while it may

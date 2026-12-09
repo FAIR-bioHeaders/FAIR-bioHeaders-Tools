@@ -173,16 +173,19 @@ metadata file measured decompressed, by an inflating pass that keeps
 nothing; one past `metadata_bytes` only the reader's buffer at the limit)
 plus 512 bytes per YAML node (estimated from its delimiters, up to
 `yaml_nodes`) plus 3 bytes per digit a number's exponent expands to
-(`1.5e300` is checked as 300 digits);
-with the output buffer, 512 KiB plus 16 times the header (at most
-`header_bytes`) plus 512 bytes per node plus the framer's room (three
+(`1.5e300` is checked as 300 digits; only number tokens where a value
+starts count, not text in quotes or comments, at most 1,000 digits per
+node, about 57 MiB at the default `yaml_nodes`); before writing the
+header, 512 KiB plus 6 times its size (counted first, without keeping
+it); with the output buffer, 512 KiB plus 16 times the header (at most
+`header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
 times the sequence's header block, and twice a GFF3's line 1, up to
 `header_bytes`; a gzip sequence is charged `header_bytes`). The header is
 written only as far as the header limits (past them the call is rejected
 with the limit's diagnostic), so its memory is bounded by them. So near
 the point where its result fits, every combine swept was `FH_E_RANGE`,
-not a trap (the contract lists the swept shapes; the room is measured,
-not a bound). The room raises the least memory a
+not a trap (the contract lists the swept shapes, at the default header
+limits and at raised ones; the room is measured, not a bound). The room raises the least memory a
 combine needs: about 0.5 MiB more for small metadata, about 3.4 MiB more
 for a gzip sequence (5 MiB charged for a gzip GFF3), and for large
 metadata up to 12 times its text, decompressed (comments included), plus up to 10 MiB for

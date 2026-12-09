@@ -338,11 +338,27 @@ impl Number {
     }
 
     /// About how many digits [`Number::canonical`] adds to the mantissa's
-    /// (the zeros an exponent expands to), at most 1,000; no allocation.
+    /// (the zeros an exponent expands to): the exponent's size, or 0 when
+    /// the canonical text keeps the exponent (past 1,000 digits). No
+    /// allocation: the mantissa's digits are counted from its bits, at most
+    /// one too many.
     pub(crate) fn expanded_digits(&self) -> usize {
-        usize::try_from(self.exponent.unsigned_abs())
-            .unwrap_or(usize::MAX)
-            .min(1000)
+        if self.mantissa.is_zero() {
+            return 0;
+        }
+        let length = (self.mantissa.magnitude().bits() as f64 * std::f64::consts::LOG10_2).floor()
+            as i64
+            + 1;
+        let expanded = if self.exponent >= 0 {
+            length.saturating_add(self.exponent) <= 1000
+        } else {
+            -self.exponent <= 1000
+        };
+        if expanded {
+            usize::try_from(self.exponent.unsigned_abs()).unwrap_or(0)
+        } else {
+            0
+        }
     }
 
     /// JSON text of the exact value, valid for `serde_json` with

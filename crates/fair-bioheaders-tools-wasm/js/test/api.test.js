@@ -503,6 +503,8 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   const J = '"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0"';
   const lineBreaks = utf8(B + 'x: "' + "a\\n".repeat(60000) + '"\n');
   const floats = utf8(`{${J},"x":[${"1.5e300,".repeat(19000)}1]}`);
+  const dotExp = utf8(B + "x: [" + "1.e+300,".repeat(19000) + "1]\n");
+  const gfaVt = utf8("\x0b\n#~" + B.replace(/\n/g, "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n");
   const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
@@ -516,18 +518,25 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     ["a scalar of line breaks", lineBreaks, "metadata-yaml", tiny, "fasta"],
     ["many large floats", floats, "metadata-json", tiny, "fasta"],
     ["a FASTA header after a stray line", strayLine, "fasta", tiny, "fasta"],
+    // Review of #308: `1.e+300` is a number too; a GFA whose first line is a
+    // vertical tab (blank to the framer) keeps its header phase open.
+    ["exponents after a bare point", dotExp, "metadata-yaml", tiny, "fasta"],
+    ["a GFA header after a blank line of a vertical tab", gfaVt, "gfa", tiny, "fasta"],
+    // Review of #308: raised header limits let a header of 120,000 short
+    // lines through; room for writing it and for its lines is reserved.
+    ["raised header limits, many lines", utf8(B + 'x: "' + "\\n".repeat(60000) + '"\n'), "metadata-yaml", tiny, "fasta", { raise_limits: { header_bytes: 2 ** 26, header_lines: 10000000 } }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
-  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+  for (const [what, metadata, metadataContainer, seq, container, engineOptions] of cases) {
     const opts = { metadataContainer, container };
     const seen = { range: 0, result: 0 };
     let fits = Infinity;
-    const reference = load().engine().combine(metadata, seq, opts);
+    const reference = load().engine(engineOptions).combine(metadata, seq, opts);
     for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
       const core = FhCore.fromModule(module_);
-      const engine = core.engine();
+      const engine = core.engine(engineOptions);
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
       while (toHold > STEP) {
@@ -560,6 +569,38 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
       }
     }
     assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+  }
+});
+
+test("text that only looks like exponents is not charged room (review of #308)", { skip }, () => {
+  // A record whose author's name, a comment or hex digests look like
+  // exponent numbers gives its result with 32 MiB free: only number tokens where a
+  // value starts are charged for their expansion.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const BV = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\ngenome: Synthetic\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 1.0.0\nassemblyAuthor:\n- name: A\ndateCreated: '2026-10-08'\nmasking: not-masked\n";
+  const hex = Array.from({ length: 4500 }, (_, i) => `- name: ${createHash("sha256").update(String(i)).digest("hex")}\n`).join("");
+  const cases = [
+    ["a quoted name", BV + 'metadataAuthor:\n- name: "' + "1e999x".repeat(100000) + '"\n'],
+    ["a comment", BV + "metadataAuthor:\n- name: B\n# " + "1e999 ".repeat(100000) + "\n"],
+    ["hex names", BV + "metadataAuthor:\n" + hex],
+  ];
+  const free = 32 * 2 ** 20;
+  const STEP = 2 ** 16;
+  for (const [what, text] of cases) {
+    const metadata = utf8(text);
+    const seq = fastaBody(1024);
+    const reference = load().engine().combine(metadata, seq, { metadataContainer: "metadata-yaml", container: "fasta" });
+    const core = FhCore.fromModule(module_);
+    let toHold = 2 ** 32 - core.memoryBytes - free;
+    while (toHold > STEP) {
+      const before = core.memoryBytes;
+      assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0, what);
+      toHold -= core.memoryBytes - before;
+    }
+    const r = core.engine().combine(metadata, seq, { metadataContainer: "metadata-yaml", container: "fasta" });
+    assert.equal(r.status, reference.status, what);
+    assert.equal(r.diagnostic?.code, reference.diagnostic?.code, what);
+    assert.deepEqual(r.output, reference.output, what);
   }
 });
 

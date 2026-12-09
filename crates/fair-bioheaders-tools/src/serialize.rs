@@ -583,6 +583,9 @@ struct Emitter {
     escaped: usize,
     /// Whether the bound was passed: nothing more is written.
     full: bool,
+    /// Whether output is only counted ([`Emitter::counted`] bytes), not kept.
+    count_only: bool,
+    counted: usize,
 }
 
 /// A limit on the framed header: writing stops once what was written,
@@ -604,6 +607,8 @@ impl Emitter {
             newlines: 0,
             escaped: 0,
             full: false,
+            count_only: false,
+            counted: 0,
             out: String::new(),
             column: 0,
             whitespace: true,
@@ -632,6 +637,10 @@ impl Emitter {
 
     fn write(&mut self, data: &str) {
         self.column += data.chars().count();
+        if self.bound.is_none() {
+            self.out.push_str(data);
+            return;
+        }
         self.put(data.chars());
     }
 
@@ -640,7 +649,8 @@ impl Emitter {
         self.put(data.iter().copied());
     }
 
-    /// Append `data` unless the bound was passed, and check the bound.
+    /// Append `data` unless the bound was passed (only count it when
+    /// counting), and check the bound.
     fn put(&mut self, data: impl Iterator<Item = char>) {
         if self.full {
             return;
@@ -650,7 +660,11 @@ impl Emitter {
             return;
         };
         for c in data {
-            self.out.push(c);
+            if self.count_only {
+                self.counted += c.len_utf8();
+            } else {
+                self.out.push(c);
+            }
             match c {
                 '\n' => self.newlines += 1,
                 '>' | '@' if self.fasta => self.escaped += 1,
@@ -659,9 +673,7 @@ impl Emitter {
         }
         // At least what this much YAML frames to: each `>`/`@` escaped to
         // four bytes and each line behind the prefix.
-        let framed = self
-            .out
-            .len()
+        let framed = (self.out.len() + self.counted)
             .saturating_add(self.escaped.saturating_mul(3))
             .saturating_add(self.newlines.saturating_mul(bound.prefix));
         if framed > bound.bytes || self.newlines > bound.lines {
@@ -1081,6 +1093,38 @@ pub(crate) fn header_within(
             prefix: 2,
         }),
     )
+}
+
+/// About the size of [`header_within`]'s output (at most a line's prefix
+/// and terminator more), without writing it: the header is emitted and
+/// only counted. Its memory is the emitter's transient scalars, not the
+/// header (review of #308: room for writing the header is reserved by
+/// this size before it is written).
+pub(crate) fn header_size_within(
+    value: &Value,
+    kind: Kind,
+    max_bytes: usize,
+    max_lines: usize,
+) -> Result<usize, SerializeError> {
+    check_numbers(value, "")?;
+    let fasta = kind == Kind::Fasta;
+    let mut emitter = Emitter::new(
+        fasta,
+        Some(Bound {
+            bytes: max_bytes,
+            lines: max_lines,
+            prefix: 2,
+        }),
+    );
+    emitter.count_only = true;
+    emitter.node(value, false, false);
+    emitter.indent = None;
+    emitter.write_indent();
+    Ok(emitter
+        .counted
+        .saturating_add(emitter.escaped.saturating_mul(3))
+        .saturating_add(emitter.newlines.saturating_add(1).saturating_mul(2))
+        .saturating_add(1))
 }
 
 fn header_bounded(

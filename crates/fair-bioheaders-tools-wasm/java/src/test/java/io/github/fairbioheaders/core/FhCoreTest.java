@@ -474,6 +474,9 @@ class FhCoreTest {
                 .getBytes(StandardCharsets.UTF_8), 9);
         byte[] lineBreaks = (b + "x: \"" + "a\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8);
         byte[] floats = ("{" + j + ",\"x\":[" + "1.5e300,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8);
+        byte[] dotExp = (b + "x: [" + "1.e+300,".repeat(19000) + "1]\n").getBytes(StandardCharsets.UTF_8);
+        byte[] gfaVt = ("\u000b\n#~" + b.replace("\n", "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n")
+                .getBytes(StandardCharsets.UTF_8);
         byte[] strayLine = ("ACGT junk first line\n;~" + b.replace("\n", "\n;~") + "x:\n" + ";~- a\n".repeat(9000)
                 + ">s\nACGT\n").getBytes(StandardCharsets.UTF_8);
         Object[][] cases = {
@@ -487,23 +490,35 @@ class FhCoreTest {
             {"a scalar of line breaks", lineBreaks, FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18},
             {"many large floats", floats, FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
             {"a FASTA header after a stray line", strayLine, FhCore.C_FASTA, tiny, FhCore.C_FASTA, 1L << 18},
+            // Review of #308: `1.e+300` is a number too; a GFA whose first line is a vertical tab
+            // (blank to the framer) keeps its header phase open.
+            {"exponents after a bare point", dotExp, FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a GFA header after a vertical tab", gfaVt, FhCore.C_GFA, tiny, FhCore.C_FASTA, 1L << 18},
+            // Raised header limits let a header of 120,000 short lines through; room for writing
+            // it and for its lines is reserved.
+            {"raised header limits, many lines",
+                (b + "x: \"" + "\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8),
+                FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18,
+                "{\"raise_limits\":{\"header_bytes\":67108864,\"header_lines\":10000000}}"},
         };
         long max = 32767L * 65536;
         for (Object[] c : cases) {
             long step = c.length > 5 ? (long) c[5] : 1 << 16;
+            String options = c.length > 6 ? (String) c[6] : null;
             String what = (String) c[0];
             byte[] metadata = (byte[]) c[1];
             int metadataContainer = (int) c[2];
             byte[] seq = (byte[]) c[3];
             int container = (int) c[4];
-            FhCore.Result reference = FhCore.load().engine().combine(metadataContainer, metadata, container, seq);
+            FhCore.Result reference = (options == null ? FhCore.load().engine() : FhCore.load().engine(options))
+                    .combine(metadataContainer, metadata, container, seq);
             String expected = outcome(reference);
             int range = 0;
             long fits = Long.MAX_VALUE;
             for (long free = metadata == seq ? seq.length : seq.length + metadata.length;
                     fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
                 FhCore core = FhCore.load();
-                FhEngine engine = core.engine();
+                FhEngine engine = options == null ? core.engine() : core.engine(options);
                 long toHold = max - core.memoryBytes() - free;
                 List<long[]> held = new ArrayList<>();
                 while (toHold > (1 << 16)) {
