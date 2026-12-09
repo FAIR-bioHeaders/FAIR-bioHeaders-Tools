@@ -174,8 +174,11 @@ nothing; one past `metadata_bytes` only the reader's buffer at the limit)
 plus 512 bytes per YAML node (estimated from its delimiters, up to
 `yaml_nodes`) plus 3 bytes per digit a number's exponent expands to
 (`1.5e300` is checked as 300 digits; only number tokens where a value
-starts count, not text in quotes or comments, at most 1,000 digits per
-node, about 57 MiB at the default `yaml_nodes`); before writing the
+starts count, not text in quotes or comments, each its exponent plus its
+mantissa digits up to 1,000, at most 1,000 digits per node, about 57 MiB
+at the default `yaml_nodes`; a gzip sequence file whose header phase
+holds over 64 MiB of comment or stray lines is charged the header limits
+and that most, about 85 MiB); before writing the
 header, 512 KiB plus 6 times its size (counted first, without keeping
 it); with the output buffer, 512 KiB plus 16 times the header (at most
 `header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three

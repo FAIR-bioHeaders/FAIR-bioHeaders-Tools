@@ -177,8 +177,9 @@ Claim: Tools#214 comment 7432243768.
   file, and a gzip sequence file's header block, is measured decompressed
   (an inflating pass that keeps nothing), not by its compressed bytes; a
   number's exponent is charged for the digits it expands to (review of
-  #308: only number tokens where a value starts, nothing past the
-  1,000-digit cutoff, at most 1,000 digits per node); room for writing
+  #308: only number tokens where a value starts, each its exponent plus
+  its mantissa digits up to 1,000, nothing past that cutoff, at most
+  1,000 digits per node); room for writing
   the header, by its size counted first, is reserved before it is written; metadata past `metadata_bytes` is charged
   only the reader's buffer at the limit; a FASTA's header block is scanned
   as the framer reads it (a stray first line does not end it); and the

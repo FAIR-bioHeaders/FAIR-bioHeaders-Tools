@@ -222,8 +222,12 @@ had:
   break, `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the
   text has an alias), plus 3 bytes per digit a number's exponent expands
   to (the record is checked against the schema with each number in exact
-  positional notation, up to 1,000 digits, so `1.5e300` holds about 300;
-  an exponent past that is kept and costs nothing). Only a whole token
+  positional notation, up to 1,000 digits, so `1.5e300` holds about 300).
+  A number is charged its written exponent plus its mantissa digits, at
+  most 1,000 (normalizing it moves the exponent by up to that many:
+  `10000e-1004` is held as `1e-1000` and expanded), and nothing only when
+  the written exponent is past 1,000 by more than its mantissa digits
+  (then the exact text keeps the exponent). Only a whole token
   that reads as a number where a value can start is charged (at a line's
   start or after `:`, `,`, `[`, `{`, `-` or `?`): text in quotes or a
   comment, and tokens such as `1e999x` or a hex digest, cost nothing; and
@@ -241,9 +245,12 @@ had:
   included; a blank line is one of Python's whitespace bytes, a vertical
   tab included): a plain file without allocating, a gzip one by an
   inflating pass that keeps nothing and stops where the header phase
-  ends. A scan that has not ended after twice `header_bytes` plus 64 KiB
-  (a FASTA of stray lines with no `>`) stops there and charges both
-  limits;
+  ends. Comment, pragma and stray lines in the header phase cost nothing.
+  Only the inflating pass has a bound: after 64 MiB of lines in the
+  header phase that are not header lines (a gzip FASTA of stray lines
+  with no `>`) it stops, and since what follows is unknown it charges
+  both header limits and the most exponent expansion, about 85 MiB at
+  the default limits;
 - before writing the header ("memory ran out reserving room to write the
   header"): 512 KiB plus 6 times the header's size, counted by emitting it
   without keeping it (up to the header limits);

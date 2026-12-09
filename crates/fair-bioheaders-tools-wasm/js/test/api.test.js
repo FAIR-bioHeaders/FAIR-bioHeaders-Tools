@@ -525,6 +525,8 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     // Review of #308: raised header limits let a header of 120,000 short
     // lines through; room for writing it and for its lines is reserved.
     ["raised header limits, many lines", utf8(B + 'x: "' + "\\n".repeat(60000) + '"\n'), "metadata-yaml", tiny, "fasta", { raise_limits: { header_bytes: 2 ** 26, header_lines: 10000000 } }],
+    // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
+    ["normalized exponents", utf8(`{${J},"x":[${"10000e-1004,".repeat(19000)}1]}`), "metadata-json", tiny, "fasta"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -572,24 +574,40 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   }
 });
 
-test("text that only looks like exponents is not charged room (review of #308)", { skip }, () => {
+test("text that only looks like exponents, and comments in a header phase, are not charged room (review of #308)", { skip }, () => {
   // A record whose author's name, a comment or hex digests look like
   // exponent numbers gives its result with 32 MiB free: only number tokens where a
-  // value starts are charged for their expansion.
+  // value starts are charged for their expansion. So does a restamp of a
+  // file with megabytes of comment, pragma or stray lines in its header
+  // phase (re-review of #308: they cost nothing in a plain file).
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const BV = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\ngenome: Synthetic\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 1.0.0\nassemblyAuthor:\n- name: A\ndateCreated: '2026-10-08'\nmasking: not-masked\n";
   const hex = Array.from({ length: 4500 }, (_, i) => `- name: ${createHash("sha256").update(String(i)).digest("hex")}\n`).join("");
+  const yaml = (text) => [utf8(text), "metadata-yaml", fastaBody(1024), "fasta"];
+  const latin1 = (bytes) => Buffer.from(bytes).toString("latin1");
+  // A file with `count` lines after its last header line (or before its
+  // first `>`), restamped.
+  const padded = (bytes, container, line, count, at) => {
+    const text = latin1(bytes);
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const j = at === ">" ? text.indexOf(">") : text.indexOf("\n", text.lastIndexOf("\n#~") + 1) + 1;
+    const file = new Uint8Array(Buffer.from(text.slice(0, j) + (line + eol).repeat(count) + text.slice(j), "latin1"));
+    return [file, container, file, container];
+  };
   const cases = [
-    ["a quoted name", BV + 'metadataAuthor:\n- name: "' + "1e999x".repeat(100000) + '"\n'],
-    ["a comment", BV + "metadataAuthor:\n- name: B\n# " + "1e999 ".repeat(100000) + "\n"],
-    ["hex names", BV + "metadataAuthor:\n" + hex],
+    ["a quoted name", ...yaml(BV + 'metadataAuthor:\n- name: "' + "1e999x".repeat(100000) + '"\n')],
+    ["a comment", ...yaml(BV + "metadataAuthor:\n- name: B\n# " + "1e999 ".repeat(100000) + "\n")],
+    ["hex names", ...yaml(BV + "metadataAuthor:\n" + hex)],
+    ["GFF3 pragmas", ...padded(readFileSync(new URL("../../../../examples/fhgff3/annotation.fhgff3.gff3", import.meta.url)), "gff3", "##sequence-region scaffold_000001 1 1234567", 60000)],
+    ["FASTA stray lines", ...padded(corpus("valid/fasta-lf.fhr.fasta"), "fasta", "ACGT".repeat(16), 50000, ">")],
+    ["GFA comments", ...padded(corpus("valid/gfa-checksum-first.fhr.gfa"), "gfa", "# a comment line of about sixty-four bytes " + ".".repeat(20), 50000)],
   ];
   const free = 32 * 2 ** 20;
   const STEP = 2 ** 16;
-  for (const [what, text] of cases) {
-    const metadata = utf8(text);
-    const seq = fastaBody(1024);
-    const reference = load().engine().combine(metadata, seq, { metadataContainer: "metadata-yaml", container: "fasta" });
+  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+    const opts = { metadataContainer, container };
+    const reference = load().engine().combine(metadata, seq, opts);
+    if (metadataContainer !== "metadata-yaml") assert.equal(reference.status, "written", what);
     const core = FhCore.fromModule(module_);
     let toHold = 2 ** 32 - core.memoryBytes - free;
     while (toHold > STEP) {
@@ -597,7 +615,7 @@ test("text that only looks like exponents is not charged room (review of #308)",
       assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0, what);
       toHold -= core.memoryBytes - before;
     }
-    const r = core.engine().combine(metadata, seq, { metadataContainer: "metadata-yaml", container: "fasta" });
+    const r = core.engine().combine(metadata, seq, opts);
     assert.equal(r.status, reference.status, what);
     assert.equal(r.diagnostic?.code, reference.diagnostic?.code, what);
     assert.deepEqual(r.output, reference.output, what);

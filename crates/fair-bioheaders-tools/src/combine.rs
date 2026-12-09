@@ -453,10 +453,15 @@ fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
 /// or a line's start or after `:`, `,`, `[`, `{`, `-` or `?` (blanks
 /// between). So text in a quoted scalar or a comment (`"1e999x"`,
 /// `# 1e999 1e999`) and tokens such as `1e999x` or `0x1e5` cost nothing,
-/// with no quote tracking that a stray quote could throw off. An exponent
-/// past the 1,000 digits `Number::canonical` writes out is not expanded
-/// and costs nothing. Each number is a node, so the expansion is at most
-/// 1,000 digits per node of [`NodeCount::estimate`].
+/// with no quote tracking that a stray quote could throw off. The number
+/// is normalized (its fraction's length taken from the exponent, trailing
+/// zeros stripped), which moves the exponent by at most the token's
+/// mantissa digits. So a number is charged its written exponent's size
+/// plus those digits, at most 1,000 (all `Number::canonical` writes out),
+/// and costs nothing only when the written exponent is past 1,000 by more
+/// than those digits: `10000e-1004`, held as `1e-1000`, is charged
+/// (re-review of #308). Each number is a node, so the expansion is at most 1,000 digits
+/// per node of [`NodeCount::estimate`].
 #[derive(Default)]
 struct NodeCount {
     delimiters: usize,
@@ -464,6 +469,8 @@ struct NodeCount {
     /// Digits that exponents expand to.
     expansion: usize,
     token: Token,
+    /// The current token's mantissa digits (integer and fraction).
+    mantissa: usize,
     /// The last byte other than a blank (space or tab), if any.
     last: Option<u8>,
 }
@@ -476,7 +483,7 @@ enum Token {
     Between,
     /// A number so far: its sign, integer digits, point (after digits or
     /// alone), fraction digits, exponent marker, exponent sign, exponent
-    /// value (capped one past the cutoff).
+    /// value (saturating).
     Sign,
     Integer,
     Point,
@@ -522,9 +529,10 @@ impl NodeCount {
             if let Token::Exponent(e) = self.token {
                 self.charge(e);
             }
+            self.mantissa = 0;
             return Token::Between;
         }
-        match (self.token, b) {
+        let next = match (self.token, b) {
             (Token::Between, _)
                 if !matches!(
                     self.last,
@@ -544,17 +552,27 @@ impl NodeCount {
                 Token::Exponent(usize::from(b - b'0'))
             }
             (Token::Exponent(e), _) if digit => {
-                // Past the cutoff it stays past it.
-                Token::Exponent((e * 10 + usize::from(b - b'0')).min(CANONICAL_DIGITS + 1))
+                Token::Exponent(e.saturating_mul(10).saturating_add(usize::from(b - b'0')))
             }
             _ => Token::Other,
+        };
+        if digit && matches!(next, Token::Integer | Token::Fraction) {
+            self.mantissa = self.mantissa.saturating_add(1);
+        }
+        next
+    }
+
+    /// The digits a number with this written exponent may expand to.
+    fn digits(&self, exponent: usize) -> usize {
+        if exponent > CANONICAL_DIGITS.saturating_add(self.mantissa) {
+            0
+        } else {
+            exponent.saturating_add(self.mantissa).min(CANONICAL_DIGITS)
         }
     }
 
     fn charge(&mut self, exponent: usize) {
-        if exponent <= CANONICAL_DIGITS {
-            self.expansion = self.expansion.saturating_add(exponent);
-        }
+        self.expansion = self.expansion.saturating_add(self.digits(exponent));
     }
 
     fn estimate(&self, limit: usize) -> usize {
@@ -571,7 +589,7 @@ impl NodeCount {
     /// most 1,000 per node of [`NodeCount::estimate`] up to `limit`.
     fn expansion(&self, limit: usize) -> usize {
         let pending = match self.token {
-            Token::Exponent(e) if e <= CANONICAL_DIGITS => e,
+            Token::Exponent(e) => self.digits(e),
             _ => 0,
         };
         self.expansion
@@ -617,20 +635,21 @@ fn header_estimate(
     cap: usize,
     node_limit: usize,
 ) -> (usize, usize, usize) {
-    let mut scan = HeaderScan::new(kind, cap, node_limit);
+    let mut scan = HeaderScan::new(kind, cap, node_limit, None);
     scan.feed(input);
     scan.finish()
 }
 
 /// [`header_estimate`] of a gzip sequence file, by an inflating pass that
-/// keeps nothing and stops where the header phase ends.
+/// keeps nothing and stops where the header phase ends, or past
+/// [`INFLATED_SCAN_BOUND`] bytes of other lines in it.
 fn inflated_header_estimate(
     kind: Kind,
     input: &[u8],
     cap: usize,
     node_limit: usize,
 ) -> (usize, usize, usize) {
-    let mut scan = HeaderScan::new(kind, cap, node_limit);
+    let mut scan = HeaderScan::new(kind, cap, node_limit, Some(INFLATED_SCAN_BOUND));
     let mut decoder = crate::gzip::Decoder::new();
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         if scan.feed(piece) { Ok(()) } else { Err(()) }
@@ -645,11 +664,13 @@ fn inflated_header_estimate(
 /// aside; a blank line is one of Python's whitespace bytes only, as the
 /// framer judges it). Lines end at a CR or an LF.
 ///
-/// The scan stops after `2 * cap` + 64 KiB bytes if the header phase has not
-/// ended by then (lines that are not header lines, such as a FASTA's stray
-/// lines, can go on without end): then both limits are charged, and an
-/// inflating pass does not decompress the rest of a large file (review of
-/// #308).
+/// An inflating pass stops after `bound` bytes of lines in the header phase
+/// that are not header lines (comments, pragmas, a FASTA's stray lines,
+/// which can go on without end), so that it does not decompress the rest
+/// of a large file (review of #308). Then what is past it is unknown, and
+/// both limits and the most exponent expansion are charged. A plain scan
+/// keeps nothing and has no bound (re-review of #308: comments do not
+/// raise its cost).
 struct HeaderScan {
     kind: Kind,
     cap: usize,
@@ -670,13 +691,19 @@ struct HeaderScan {
     /// header line.
     count: NodeCount,
     done: bool,
-    /// Bytes scanned, and whether the scan stopped at its bound.
-    scanned: usize,
+    /// The most bytes of other lines to scan, the bytes of other lines
+    /// scanned, and whether the scan stopped at the bound.
+    bound: Option<usize>,
+    other: usize,
     bounded: bool,
 }
 
+/// The bytes of lines other than header lines that an inflating header
+/// scan reads in the header phase before it stops ([`HeaderScan`]).
+const INFLATED_SCAN_BOUND: usize = 64 << 20;
+
 impl HeaderScan {
-    fn new(kind: Kind, cap: usize, node_limit: usize) -> HeaderScan {
+    fn new(kind: Kind, cap: usize, node_limit: usize, bound: Option<usize>) -> HeaderScan {
         HeaderScan {
             kind,
             cap,
@@ -691,7 +718,8 @@ impl HeaderScan {
             text: false,
             count: NodeCount::default(),
             done: false,
-            scanned: 0,
+            bound,
+            other: 0,
             bounded: false,
         }
     }
@@ -707,16 +735,16 @@ impl HeaderScan {
             if self.done {
                 return false;
             }
-            self.scanned += 1;
-            if self.scanned
-                > self
-                    .cap
-                    .saturating_mul(2)
-                    .saturating_add(crate::engine::FEED_CHUNK)
-            {
-                self.bounded = true;
-                self.done = true;
-                return false;
+            if let Some(bound) = self.bound {
+                // A line is counted as other until its prefix is seen.
+                if !self.is_header() {
+                    self.other += 1;
+                    if self.other > bound {
+                        self.bounded = true;
+                        self.done = true;
+                        return false;
+                    }
+                }
             }
             if self.head_len < 2 && b != b'\n' && b != b'\r' {
                 self.head[self.head_len] = b;
@@ -1777,9 +1805,10 @@ mod tests {
     #[test]
     fn exponents_are_charged_for_their_expansion() {
         let text = b"{\"x\": [1.5e300, 2E-12, 3e+7, 1e99999, 7, \"e5\", 0x1e5, 1.e+20, -.5E3]}";
-        // 300 + 12 + 7; past the cutoff, in quotes and in hex nothing;
-        // `1.e+20` and `-.5E3` (review of #308) 20 + 3.
-        let want = 300 + 12 + 7 + 20 + 3;
+        // Each exponent plus its mantissa digits: 302 + 13 + 8; past the
+        // cutoff, in quotes and in hex nothing; `1.e+20` and `-.5E3`
+        // (review of #308) 21 + 4.
+        let want = 302 + 13 + 8 + 21 + 4;
         assert_eq!(text_estimate(text, 1000).1, want);
         // Split anywhere, the same.
         for at in 0..text.len() {
@@ -1789,9 +1818,9 @@ mod tests {
             assert_eq!(count.expansion(1000), want, "{at}");
         }
         // Ending in an exponent; a block sequence item; a key.
-        assert_eq!(text_estimate(b"x: 1e30", 1000).1, 30);
-        assert_eq!(text_estimate(b"x:\n- 1e30\n- -1e-40\n", 1000).1, 70);
-        assert_eq!(text_estimate(b"{1e30: a}", 1000).1, 30);
+        assert_eq!(text_estimate(b"x: 1e30", 1000).1, 31);
+        assert_eq!(text_estimate(b"x:\n- 1e30\n- -1e-40\n", 1000).1, 72);
+        assert_eq!(text_estimate(b"{1e30: a}", 1000).1, 31);
         // Review of #308: text that is not a number where a value starts
         // costs nothing: in a quoted scalar, a comment, a longer token, a
         // plain scalar's later words, a hex digest.
@@ -1830,6 +1859,37 @@ mod tests {
             (299 + 12 + 7..=300 + 12 + 7).contains(&expansion),
             "{expansion}"
         );
+        // Re-review of #308 (N-2): the cutoff allows for normalization,
+        // which moves the exponent by up to the mantissa's digits:
+        // `10000e-1004` is held as 1e-1000 and expanded, so it is charged;
+        // `1e-1002` is past the cutoff by more than its one digit.
+        assert_eq!(text_estimate(b"[10000e-1004]", 1000).1, 1000);
+        assert_eq!(text_estimate(b"x: 10000.0e-1004\n", 1000).1, 1000);
+        assert_eq!(text_estimate(b"[1e-1002]", 1000).1, 0);
+        assert_eq!(text_estimate(b"[1e1002]", 1000).1, 0);
+        // The text's charge is never below what the number is expanded to
+        // (these are R13 rejections as records, but expanded before that).
+        for number in [
+            "10000e-1004",
+            "10000.0e-1004",
+            "1.0000e-996",
+            "123.456e-997",
+            "0.001e-998",
+            "1e-1000",
+            "1e-1001",
+            "12345e-1003",
+            "100e996",
+            "1e999",
+            "1.5e300",
+            "-25.00e-1001",
+        ] {
+            let text = format!("[{number}]");
+            let held = crate::value::Number::parse_json(number)
+                .unwrap()
+                .expanded_digits();
+            let charged = text_estimate(text.as_bytes(), 1000).1;
+            assert!(charged >= held, "{number}: {charged} < {held}");
+        }
     }
 
     /// Review of #308 (L-C): a line of Python whitespace (a vertical tab)
@@ -1845,16 +1905,35 @@ mod tests {
         let engine = Engine::new().unwrap();
         let (payload, _) = engine.strip_bytes(Container::Gfa, gfa.as_bytes()).unwrap();
         assert_eq!(payload, b"\x0b\x0c\nS\t1\tACGT\n");
-        // A FASTA of stray lines with no `>`: the scan stops at its bound.
-        let junk = "ACGT\n".repeat(100_000);
-        assert_eq!(
-            header_estimate(Kind::Fasta, junk.as_bytes(), 1000, 77),
-            (1000, 77, 77_000)
-        );
+        // A FASTA of stray lines with no `>`: a plain scan reads them all
+        // (re-review of #308: comments and stray lines cost nothing), and
+        // so does an inflating one within its bound.
+        let junk = format!("{}{header}", "ACGT\n".repeat(100_000)).replace("#~", ";~");
+        let found = header_estimate(Kind::Fasta, junk.as_bytes(), 1000, 77);
+        assert_eq!(found.0, header.len());
+        assert!(found.1 < 77 && found.2 == 0, "{found:?}");
         assert_eq!(
             inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1000, 77),
-            (1000, 77, 77_000)
+            found
         );
+        // Past its bound, an inflating scan stops and charges the limits.
+        let mut scan = HeaderScan::new(Kind::Fasta, 1000, 77, Some(4096));
+        assert!(!scan.feed(junk.as_bytes()));
+        assert_eq!(scan.finish(), (1000, 77, 77_000));
+        // Header lines do not count toward the bound.
+        let headers = format!(";~a: 1\n{}>s\nACGT\n", ";~b: 2\n".repeat(1000));
+        // (Only each line's prefix, 2 bytes, is counted before it is seen.)
+        let mut scan = HeaderScan::new(Kind::Fasta, 1 << 20, 1 << 20, Some(4096));
+        assert!(!scan.feed(headers.as_bytes()));
+        assert_eq!(scan.finish().0, headers.find('>').unwrap());
+        // GFF3 pragmas and GFA comments in a plain scan: what was found.
+        let gff3 = format!(
+            "##gff-version 3\n{header}{}chr1\t.\tgene\t1\t2\t.\t+\t.\tID=a\n",
+            "##sequence-region chr1 1 1000\n".repeat(60_000)
+        );
+        let (bytes, nodes, expansion) = header_estimate(Kind::Gff3, gff3.as_bytes(), 1000, 77);
+        assert_eq!((bytes, expansion), (header.len(), 0));
+        assert!(nodes < 77);
     }
 
     /// Review of #308 (L-D): the header's size is counted without writing

@@ -500,6 +500,10 @@ class FhCoreTest {
                 (b + "x: \"" + "\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8),
                 FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18,
                 "{\"raise_limits\":{\"header_bytes\":67108864,\"header_lines\":10000000}}"},
+            // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
+            {"normalized exponents",
+                ("{" + j + ",\"x\":[" + "10000e-1004,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8),
+                FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
         };
         long max = 32767L * 65536;
         for (Object[] c : cases) {
@@ -551,6 +555,30 @@ class FhCoreTest {
             }
             assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
         }
+    }
+
+    @Test
+    void strayLinesInAHeaderPhaseAreNotChargedRoom() throws Exception {
+        // Re-review of #308: a restamp of a FASTA with 3 MB of stray lines before its first `>`
+        // is written with 32 MiB free (a plain scan of the header phase charges only its header
+        // lines; a bound on it charged both header limits, about 85 MiB).
+        String text = new String(corpus("valid/fasta-lf.fhr.fasta"), StandardCharsets.ISO_8859_1);
+        int at = text.indexOf('>');
+        byte[] file = (text.substring(0, at) + ("ACGT".repeat(16) + "\n").repeat(50000) + text.substring(at))
+                .getBytes(StandardCharsets.ISO_8859_1);
+        FhCore.Result reference = FhCore.load().engine().combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
+        assertEquals("written", outcome(reference));
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        long toHold = 32767L * 65536 - core.memoryBytes() - (32L << 20);
+        while (toHold > (1 << 16)) {
+            long before = core.memoryBytes();
+            assertTrue(core.call("fh_alloc", Math.min(Integer.MAX_VALUE - 131072, toHold - 32))[0] != 0);
+            toHold -= core.memoryBytes() - before;
+        }
+        FhCore.Result r = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
+        assertEquals("written", outcome(r));
+        assertTrue(java.util.Arrays.equals(reference.data(), r.data()));
     }
 
     // "written", or "rejected:" and the diagnostic's code.

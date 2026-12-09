@@ -123,18 +123,24 @@ are released together from `core-vX.Y.Z` tags; see
   to read where the room counted 12 MiB). Only a whole token that reads
   as a number where a value can start is charged (`1.e+300` included):
   text in quotes or comments, tokens such as `1e999x` and hex digests
-  cost nothing; an exponent past the 1,000 digits the exact text writes
-  out costs nothing; and the charge is at most 1,000 digits per
-  estimated node (review of #308, which found a valid 600 KB file
+  cost nothing; a number is charged its exponent plus its mantissa digits
+  (normalizing moves the exponent by up to that many, so `10000e-1004`,
+  held as `1e-1000`, is charged; re-review of #308), up to 1,000, and
+  nothing only past that cutoff; and the charge is at most 1,000 digits
+  per estimated node (review of #308, which found a valid 600 KB file
   charged about 350 MiB). Room for writing the header, 512 KiB plus 6
   times its size counted first without keeping it, is reserved before it
   is written, and the room with the output buffer adds 128 bytes per
   header line (a header of 300,000 short lines, which raised limits
   allow, needed a 12 MiB table after the room), so raised header limits
   are covered too. The header scan
-  judges a blank line as the framer does (a vertical tab is blank) and
-  stops, charging both header limits, after twice `header_bytes` plus
-  64 KiB (a gzip FASTA of stray lines is not inflated to its end). A metadata file past `metadata_bytes` is charged only the reader's buffer
+  judges a blank line as the framer does (a vertical tab is blank).
+  Comment, pragma and stray lines in the header phase cost nothing; only
+  the inflating pass over a gzip file stops, after 64 MiB of them (a gzip
+  FASTA of stray lines is not inflated to its end), charging the header
+  limits and the most exponent expansion (re-review of #308: a bound on
+  every scan charged a GFF3 of 60,000 `##sequence-region` lines about
+  85 MiB). A metadata file past `metadata_bytes` is charged only the reader's buffer
   at the limit, so its rejection needs no more memory than before the
   room. A FASTA's header block is scanned as the framer reads it: a stray
   first line no longer hides the `;~` lines after it. The header is
