@@ -475,40 +475,54 @@ function extensionMetadata(keys, width) {
   return utf8(head.join("\n") + "\n");
 }
 
-test("combine across the point where memory runs out: FH_E_RANGE or written, never a trap", { skip }, () => {
+test("combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Review of #305 (M1): free memory swept in 64 KiB steps from where the
-  // inputs just fit to where the combine is written. Every step is
-  // FH_E_RANGE (the host's condition, naming the remedy) or written, and
-  // the instance stays usable: the output buffer and the working room for
-  // the rest of the call are reserved fallibly.
+  // inputs just fit to 2 MiB past where the combine first gives its result
+  // (written, or its rejection). Every step is FH_E_RANGE (the host's
+  // condition, naming the remedy) or that result, and the instance stays
+  // usable: the output buffer and the working room for the rest of the call
+  // are reserved fallibly. The cases are the reviews' shapes: plain, gzip,
+  // large metadata, dense metadata (many small nodes), restamp, and a GFF3
+  // that is one line (its line 1 is held up to the header limit), plain and
+  // gzip.
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const file = corpus("valid/fasta-lf.fhr.fasta");
+  const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
   const body = fastaBody(2 * 2 ** 20);
   const restamp = new Uint8Array(file.length + body.length);
   restamp.set(file);
   restamp.set(body, file.length);
+  const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
+  oneLine.set(utf8("##gff-version 3"));
+  const dense = utf8(`{"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0","x":[${'{"a":1},'.repeat(6500)}1]}`);
   const cases = [
-    ["plain", file, "fasta", body],
-    ["gzip", file, "fasta", gzipSync(body, { level: 9 })],
-    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body],
-    ["restamp", restamp, "fasta", restamp],
+    ["plain", file, "fasta", body, "fasta"],
+    ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
+    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body, "fasta"],
+    ["dense metadata", dense, "metadata-json", body, "fasta"],
+    ["restamp", restamp, "fasta", restamp, "fasta"],
+    ["gff3 one line", gff3Meta, "gff3", oneLine, "gff3"],
+    ["gff3 one line gzip", gff3Meta, "gff3", gzipSync(oneLine, { level: 9 }), "gff3"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
-  for (const [what, metadata, metadataContainer, seq] of cases) {
-    const opts = { metadataContainer, container: "fasta" };
-    const seen = { range: 0, written: 0 };
+  const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
+  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+    const opts = { metadataContainer, container };
+    const seen = { range: 0, result: 0 };
     let fits = Infinity;
     const reference = load().engine().combine(metadata, seq, opts);
-    assert.equal(reference.status, "written", what);
-    // From where the inputs just fit to 2 MiB past the first written.
     for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
       const core = FhCore.fromModule(module_);
       const engine = core.engine();
       let toHold = MAX - core.memoryBytes - free;
+      const held = [];
       while (toHold > STEP) {
         const before = core.memoryBytes;
-        assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0, what);
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        const p = core.rawNumber("fh_alloc", n);
+        assert.ok(p > 0, what);
+        held.push([p, n]);
         toHold -= core.memoryBytes - before;
       }
       let r;
@@ -520,17 +534,19 @@ test("combine across the point where memory runs out: FH_E_RANGE or written, nev
         seen.range += 1;
       }
       assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      // Usable: with the held memory released, the instance verifies.
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
       assert.equal(engine.verify(file).outcome, "valid", what);
       if (r !== undefined) {
-        assert.equal(r.status, "written", what);
+        assert.equal(outcome(r), outcome(reference), `${what}, ${free} bytes free`);
         assert.deepEqual(r.output, reference.output, what);
-        seen.written += 1;
+        seen.result += 1;
         fits = Math.min(fits, free);
       } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, written with ${fits}`);
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
       }
     }
-    assert.ok(seen.range > 0 && seen.written > 0, `${what}: ${JSON.stringify(seen)}`);
+    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
   }
 });
 

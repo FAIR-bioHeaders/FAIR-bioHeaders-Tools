@@ -378,11 +378,17 @@ impl Framer {
                 // for whether it holds text. Copying it all would hold a
                 // second copy of an input that is one long line (review of
                 // #305).
-                let room = limit
-                    .saturating_add(1)
-                    .saturating_sub(self.first_line.len());
-                self.first_line
-                    .extend_from_slice(&piece[..piece.len().min(room)]);
+                let cap = limit.saturating_add(1);
+                let take = &piece[..piece.len().min(cap.saturating_sub(self.first_line.len()))];
+                // Grown once, straight to the cap, when a later piece does
+                // not fit: never by doubling (each step would leave a freed
+                // block behind and peak at three times the line).
+                if !self.first_line.is_empty()
+                    && self.first_line.len() + take.len() > self.first_line.capacity()
+                {
+                    self.first_line.reserve_exact(cap - self.first_line.len());
+                }
+                self.first_line.extend_from_slice(take);
                 self.first_line_text |= piece.iter().any(|b| !is_py_space(*b));
                 // Leading blanks, counted once as line 1 grows.
                 self.first_blank += self.first_line[self.first_blank..]

@@ -444,22 +444,31 @@ class FhCoreTest {
     }
 
     @Test
-    void combineAcrossThePointWhereMemoryRunsOutIsRangeOrWrittenNeverATrap() throws Exception {
+    void combineAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
         // Review of #305 (M1): free memory swept in 64 KiB steps from where the inputs just fit
-        // to 1 MiB past where the combine is first written (each step holds the rest of Chicory's
-        // 2 GiB, so the sweep is smaller than the JS host's, which also covers gzip). Every step is FH_E_RANGE (the host's
-        // condition, naming the remedy) or written, and the instance stays usable: the output
-        // buffer and the working room for the rest of the call are reserved fallibly. The same
-        // array as both inputs (a restamp) is copied in once.
+        // to 1 MiB past where the combine first gives its result (written, or its rejection).
+        // Every step is FH_E_RANGE (the host's condition, naming the remedy) or that result, and
+        // the instance stays usable: the output buffer and the working room for the rest of the
+        // call are reserved fallibly. Each step holds the rest of Chicory's 2 GiB, so the cases
+        // are fewer and smaller than the JS host's: plain, dense metadata (many small nodes), a
+        // restamp (the same array as both inputs is copied in once) and a gzip GFF3 that is one
+        // line (its line 1 is held up to the header limit).
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] body = fastaBody(1 << 20);
         byte[] restamp = new byte[file.length + body.length];
         System.arraycopy(file, 0, restamp, 0, file.length);
         System.arraycopy(body, 0, restamp, file.length, body.length);
+        byte[] oneLine = new byte[1 << 20];
+        java.util.Arrays.fill(oneLine, (byte) 'A');
+        byte[] version = "##gff-version 3".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(version, 0, oneLine, 0, version.length);
+        byte[] dense = ("{\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.4.0\",\"schemaVersion\":\"2.0\",\"x\":["
+                + "{\"a\":1},".repeat(2000) + "1]}").getBytes(StandardCharsets.UTF_8);
         Object[][] cases = {
-            {"plain", file, FhCore.C_FASTA, body},
-            {"large metadata", extensionMetadata(500, 100), FhCore.C_METADATA_YAML, body},
-            {"restamp", restamp, FhCore.C_FASTA, restamp},
+            {"plain", file, FhCore.C_FASTA, body, FhCore.C_FASTA},
+            {"dense metadata", dense, FhCore.C_METADATA_JSON, body, FhCore.C_FASTA},
+            {"restamp", restamp, FhCore.C_FASTA, restamp, FhCore.C_FASTA},
+            {"gff3 one line gzip", corpus("valid/fhgff3-crlf.fhgff3.gff3"), FhCore.C_GFF3, gzip(oneLine, 9), FhCore.C_GFF3},
         };
         long max = 32767L * 65536;
         long step = 1 << 16;
@@ -468,7 +477,9 @@ class FhCoreTest {
             byte[] metadata = (byte[]) c[1];
             int metadataContainer = (int) c[2];
             byte[] seq = (byte[]) c[3];
-            byte[] reference = FhCore.load().engine().combine(metadataContainer, metadata, FhCore.C_FASTA, seq).data();
+            int container = (int) c[4];
+            FhCore.Result reference = FhCore.load().engine().combine(metadataContainer, metadata, container, seq);
+            String expected = outcome(reference);
             int range = 0;
             long fits = Long.MAX_VALUE;
             for (long free = metadata == seq ? seq.length : seq.length + metadata.length;
@@ -476,28 +487,44 @@ class FhCoreTest {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 long toHold = max - core.memoryBytes() - free;
+                List<long[]> held = new ArrayList<>();
                 while (toHold > step) {
                     long before = core.memoryBytes();
-                    assertTrue(core.call("fh_alloc", Math.min(Integer.MAX_VALUE - 131072, toHold - 32))[0] != 0, what);
+                    long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
+                    long p = core.call("fh_alloc", n)[0];
+                    assertTrue(p != 0, what);
+                    held.add(new long[] {p, n});
                     toHold -= core.memoryBytes() - before;
                 }
                 String where = what + ", " + free + " bytes free";
                 try {
-                    FhCore.Result r = engine.combine(metadataContainer, metadata, FhCore.C_FASTA, seq);
-                    assertTrue(java.util.Arrays.equals(reference, r.data()), where);
+                    FhCore.Result r = engine.combine(metadataContainer, metadata, container, seq);
+                    assertEquals(expected, outcome(r), where);
+                    assertTrue(java.util.Arrays.equals(reference.data(), r.data()), where);
                     fits = Math.min(fits, free);
                 } catch (FhException e) {
                     assertEquals(4, e.code(), where + ": " + e.getMessage());
                     assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
                             e.getMessage());
-                    assertEquals(Long.MAX_VALUE, fits, where + ": written with " + fits);
+                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
                     range++;
                 }
                 assertTrue(!core.poisoned(), where);
+                // Usable: with the held memory released, the instance verifies.
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
                 assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
             }
             assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
         }
+    }
+
+    // "written", or "rejected:" and the diagnostic's code.
+    private static String outcome(FhCore.Result r) throws Exception {
+        JsonNode doc = JSON.readTree(r.json());
+        String status = doc.get("status").asText();
+        return status.equals("written") ? status : status + ":" + doc.get("diagnostic").get("code").asText();
     }
 
     @Test

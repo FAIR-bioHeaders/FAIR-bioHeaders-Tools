@@ -165,11 +165,25 @@ Chicory, 1.003), and its gzip (about 290:1) by 1.005 times the output
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
-Beside the output buffer a combine reserves working room for the rest of
-the call and releases it at once (512 KiB plus 12 times the metadata
-read, and 512 KiB plus 16 times the header), so near the point where the
-output fits it is `FH_E_RANGE`, not a trap; combine with large metadata
-needs about 8 to 9 times the metadata. Convert reads metadata, whose size
+In the module a combine reserves working room for the rest of the call
+and releases it at once (memory only grows, so it stays free): before
+reading the metadata, 512 KiB plus 12 times the metadata read plus 512
+bytes per YAML node (estimated from its delimiters, up to `yaml_nodes`);
+with the output buffer, 512 KiB plus 16 times the header (at most
+`header_bytes`) plus 512 bytes per node plus the framer's room (three
+times the sequence's header block, and twice a GFF3's line 1, up to
+`header_bytes`; a gzip sequence is charged `header_bytes`). So near the
+point where its result fits a combine is `FH_E_RANGE`, not a trap (the
+contract lists the swept shapes). The room raises the least memory a
+combine needs: about 0.5 MiB more for small metadata, about 3.4 MiB more
+for a gzip sequence (5 MiB charged for a gzip GFF3), about 23 MiB for a
+gzip restamp's metadata (charged both header limits), and for large
+metadata up to 12 times its text (comments included) plus up to 10 MiB for
+20,000 nodes. A plain restamp is charged for its header block, not the
+file. Natively no room is
+reserved (a freed block goes back to the system, so it would prove
+nothing). Combine with large metadata needs about 8 to 14 times the
+metadata. Convert reads metadata, whose size
 the engine's limits bound (`metadata_bytes`, 64 MiB by default; a
 sequence file's header, `header_bytes`), not the file's: about 8 times
 the metadata, so about 0.5 GiB at the default limit.

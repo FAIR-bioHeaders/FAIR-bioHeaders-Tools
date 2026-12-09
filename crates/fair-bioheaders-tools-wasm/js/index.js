@@ -722,10 +722,11 @@ export class Engine {
    * failed, or the stamped record is invalid). The module holds both inputs
    * and the output (about the stripped sequence) at once, one copy of an
    * input passed as both (restamping holds the file and its output).
-   * Memory that runs out holding the output is `FhError` 4 (range), and the
-   * instance stays usable; the metadata's own working memory (several
-   * times its size, within the engine's limits) is not fallible, and
-   * running out there traps (see the README's memory section).
+   * The output buffer and working room for the rest of the call (reading
+   * the metadata, the header, framing) are reserved first; memory that runs
+   * out there is `FhError` 4 (range), and the instance stays usable. The
+   * room is measured, not a bound: metadata of a shape it did not cover can
+   * still run out where it traps (see the README's memory section).
    */
   combine(metadata, sequence, { metadataContainer, container } = {}) {
     const ops = this.#ops;

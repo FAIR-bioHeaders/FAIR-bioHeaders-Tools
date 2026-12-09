@@ -59,15 +59,24 @@ are released together from `core-vX.Y.Z` tags; see
   runs out is new `CombineError::OutOfMemory`, a call failure rather than
   an abort or a verdict (`FH_E_RANGE` in C and Wasm, `MemoryError` in
   Python, also when the output's copy into `bytes` cannot be made).
-  Working room for the rest of the call (reading the metadata, writing and
-  validating the header, inflating, hashing, the binding's result), which
-  does not allocate fallibly, is reserved and released at once, before
-  the metadata is read (512 KiB plus 12 times the metadata read) and with
-  the output buffer (512 KiB plus 16 times the header), so a Wasm module's
-  memory, which only grows, keeps it free: swept across the point where
-  the output fits, every combine is `FH_E_RANGE` or written, in Node and
-  Chicory (it trapped in a window up to a few MiB wide just above the
-  output's reservation). The room is measured, not a bound. Every
+  In the Wasm module, working room for the rest of the call (reading the
+  metadata, writing and validating the header, framing and inflating,
+  hashing, the binding's result), which does not allocate fallibly, is
+  reserved and released at once, so memory, which only grows there, keeps
+  it free: before the metadata is read (512 KiB, 12 times the metadata
+  read, 512 bytes per YAML node estimated from its delimiters) and with
+  the output buffer (512 KiB, 16 times the header up to `header_bytes`,
+  512 bytes per node of the record, and the framer's room: three times
+  the sequence's header block, twice a GFF3's line 1). Swept across the
+  point where the result fits, every combine is `FH_E_RANGE` or its
+  result, in Node and Chicory, for plain, gzip, BGZF, restamp, GFF3 one
+  line, dense and large metadata (it trapped in windows up to a few MiB
+  wide). The room is measured, not a bound, and raises the least memory a
+  combine needs in the module (about 0.5 MiB for small metadata, 3.4 MiB
+  more for gzip, about 23 MiB for a gzip restamp's metadata, up to 12
+  times large metadata's text plus 10 MiB for 20,000 nodes). Natively no room is reserved: a freed block goes back to
+  the system, so it would prove nothing and could fail a combine that
+  fits. Every
   successful output is byte-identical to before (an old-versus-new
   differential over every container, gzip/BGZF variant and convert pair),
   and so is every rejection's code: the sequence's errors still come
@@ -83,8 +92,9 @@ are released together from `core-vX.Y.Z` tags; see
 - **A GFF3 whose first line is far longer than the header limit is not
   copied (all bindings).** The framer kept the whole first line while it
   decided whether it was a `##gff-version` line; it now keeps only the
-  first `header_bytes + 2` bytes, which settle it, and notes whether the
-  rest holds text. A 700 MiB input that is one line no longer traps a
+  first `header_bytes + 2` bytes, which settle it, grown once to that cap
+  rather than by doubling, and notes whether the rest holds text. A
+  700 MiB input that is one line no longer traps a
   Chicory instance (it held a second copy). Verdicts are unchanged.
 - **Wasm interface 0.3: SeqCol and vitalStats (specs/017, T013a).** New
   exports `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` and

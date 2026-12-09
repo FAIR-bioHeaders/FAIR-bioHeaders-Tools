@@ -343,18 +343,113 @@ impl<'a> Stamp<'a> {
     }
 }
 
-/// Memory kept free beside a combine's output buffer for the work after
-/// the strip (inflating, hashing, writing and validating the header, and
-/// the binding's result), which does not allocate fallibly: a fixed
-/// allowance, and a multiple of the header for its copies and its parse.
-/// Reserved with the buffer and released at once (see
-/// [`Engine::strip_bytes_reserving`]), so a combine that just fits returns
-/// [`CombineError::OutOfMemory`] rather than running out where it cannot
-/// recover (review of #305).
-fn working_room(header_len: usize) -> usize {
-    const FIXED: usize = 512 << 10;
-    const PER_HEADER_BYTE: usize = 16;
-    FIXED.saturating_add(header_len.saturating_mul(PER_HEADER_BYTE))
+/// Working room for the parts of an in-memory combine that do not
+/// allocate fallibly (reading the metadata, writing and validating the
+/// header, framing and inflating the sequence, hashing, the binding's
+/// result). It is reserved and released at once: where memory only grows
+/// (Wasm), what was released stays free for that work, so a combine that
+/// cannot have it returns [`CombineError::OutOfMemory`] instead of running
+/// out where it cannot recover (review of #305). Natively a freed large
+/// block goes back to the system and a reservation proves nothing (it could
+/// only fail a combine that fits), so none is made there.
+///
+/// The allowances are measured, not bounds: metadata of a shape the
+/// measurements did not cover can need more.
+mod room {
+    /// Whether the room is reserved at all: only where memory only grows.
+    pub(super) const RESERVED: bool = cfg!(target_arch = "wasm32");
+    /// Fixed allowance (the inflater, the hasher, small buffers, the
+    /// binding's result).
+    pub(super) const FIXED: usize = 512 << 10;
+    /// Per byte of metadata read (its text, the decoded scalars, the record,
+    /// the header written from it); measured at up to about 14 times for
+    /// long scalars, with the input itself counted.
+    pub(super) const PER_METADATA_BYTE: usize = 12;
+    /// Per byte of the header, for its copies, its validation and its parse.
+    pub(super) const PER_HEADER_BYTE: usize = 16;
+    /// Per YAML node of the record (its tree, the parser's events, the
+    /// validator's state); measured at up to about 400 bytes for a flow
+    /// list of small mappings.
+    pub(super) const PER_NODE: usize = 512;
+}
+
+/// The number of YAML nodes in `value` (each scalar, sequence and mapping,
+/// and each mapping key).
+fn count_nodes(value: &Value) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        count += 1;
+        match v {
+            Value::Array(items) => stack.extend(items.iter()),
+            Value::Object(entries) => {
+                count += entries.len();
+                stack.extend(entries.iter().map(|(_, v)| v));
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// An upper estimate of the YAML nodes in `text`, without parsing: each
+/// node but the first is introduced by a line break, `,`, `:`, `-`, `?`,
+/// `[` or `{` (a mapping key and its value by one `:`), so at most twice
+/// their count plus two. An alias (`*`) can repeat a subtree, so text with
+/// one is charged `limit`.
+fn node_estimate(text: &[u8], limit: usize) -> usize {
+    let mut delimiters = 0usize;
+    for b in text {
+        match b {
+            b'\n' | b'\r' | b',' | b':' | b'-' | b'?' | b'[' | b'{' => delimiters += 1,
+            b'*' => return limit,
+            _ => {}
+        }
+    }
+    delimiters.saturating_mul(2).saturating_add(2).min(limit)
+}
+
+/// An upper estimate of the FHR header block in a plain sequence file,
+/// without allocating: the prefixed lines among the leading comment and
+/// blank lines (and GFF3's line 1), up to `cap` bytes; their size and
+/// their [`node_estimate`].
+fn header_estimate(kind: Kind, input: &[u8], cap: usize, node_limit: usize) -> (usize, usize) {
+    let prefix = kind.prefix();
+    let lead = prefix[0];
+    let mut total = 0usize;
+    let mut nodes = 0usize;
+    let mut at = 0usize;
+    let mut line = 0usize;
+    while at < input.len() && total < cap {
+        let end = memchr::memchr2(b'\n', b'\r', &input[at..]).map_or(input.len(), |i| at + i + 1);
+        let text = &input[at..end];
+        if text.starts_with(prefix) {
+            total = total.saturating_add(text.len());
+            nodes = nodes.saturating_add(node_estimate(&text[prefix.len()..], node_limit));
+        } else if !(text.first() == Some(&lead)
+            || text.iter().all(|b| b.is_ascii_whitespace())
+            || (kind == Kind::Gff3 && line == 0))
+        {
+            break;
+        }
+        at = end;
+        line += 1;
+    }
+    (total.min(cap), nodes.min(node_limit))
+}
+
+/// Reserve `bytes` and release them at once (see [`room`]).
+fn reserve_room(bytes: usize, what: &str) -> Result<(), CombineError> {
+    if !room::RESERVED {
+        return Ok(());
+    }
+    let mut reserved = Vec::<u8>::new();
+    if reserved.try_reserve_exact(bytes).is_err() {
+        return Err(CombineError::OutOfMemory(format!(
+            "memory ran out reserving room to {what} ({bytes} bytes); use a host with more memory"
+        )));
+    }
+    Ok(())
 }
 
 impl Engine {
@@ -409,7 +504,7 @@ impl Engine {
                     container,
                     sequence,
                     header_len,
-                    working_room(header_len),
+                    self.working_room(&stamp, header_len, sequence),
                     fault::fails(),
                 )
                 .map_err(|e| match e {
@@ -464,39 +559,84 @@ impl Engine {
         self.combine_value(&record, sequence, container)
     }
 
+    /// A limit as a size (`usize::MAX` when there is none).
+    fn size_limit(&self, kind: LimitKind) -> usize {
+        self.limit(kind)
+            .map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX))
+    }
+
+    /// Memory a framer holds for a sequence file of `kind` (`input`, plain
+    /// or gzip): one header line at a time, grown by doubling (up to three
+    /// times the header block), and GFF3's line 1 (its first piece and the
+    /// buffer, capped at the header limit). A plain input is scanned for
+    /// both without allocating; a gzip input is charged the limit.
+    fn framer_room(&self, kind: Kind, input: &[u8]) -> usize {
+        let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
+        let (header, first) = if input.starts_with(&crate::gzip::MAGIC) {
+            (cap, cap)
+        } else {
+            let first = memchr::memchr2(b'\n', b'\r', input).map_or(input.len(), |i| i + 1);
+            (header_estimate(kind, input, cap, 0).0, first.min(cap))
+        };
+        let first = if kind == Kind::Gff3 { first } else { 0 };
+        header
+            .saturating_mul(3)
+            .saturating_add(first.saturating_mul(2))
+    }
+
+    /// The room beside the output buffer (see [`room`]): the header (at most
+    /// its limit; past it the record is rejected), the record's nodes, the
+    /// strip's framer.
+    fn working_room(&self, stamp: &Stamp<'_>, header_len: usize, sequence: &[u8]) -> usize {
+        if !room::RESERVED {
+            return 0;
+        }
+        let header = header_len.min(self.size_limit(LimitKind::HeaderBytes));
+        let nodes = count_nodes(&stamp.record).min(self.size_limit(LimitKind::YamlNodes));
+        room::FIXED
+            .saturating_add(header.saturating_mul(room::PER_HEADER_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(self.framer_room(stamp.kind, sequence))
+    }
+
     /// Reserve and release at once room for reading `metadata` and writing
-    /// its header, which do not allocate fallibly: a fixed allowance and a
-    /// multiple of the metadata that is read (a metadata file within its
-    /// size limit, or a header within its), so a host whose memory only
-    /// grows (Wasm) keeps it free for them, and a combine that cannot have
-    /// it returns [`CombineError::OutOfMemory`] instead of running out
-    /// where it cannot recover (review of #305). The multiple is measured,
-    /// not a bound: metadata of an unusual shape can need more.
+    /// its header (see [`room`]), before they start. What is read is the
+    /// file (up to `metadata_bytes`; past it the file is rejected) or a
+    /// sequence file's header block, estimated without allocating for a
+    /// plain file (up to `header_bytes`); its nodes are estimated from its
+    /// delimiters ([`node_estimate`]), up to `yaml_nodes`. A gzip file is
+    /// charged both limits.
     fn reserve_metadata_room(
         &self,
         container: Container,
         metadata: &[u8],
     ) -> Result<(), CombineError> {
-        const FIXED: usize = 512 << 10;
-        const PER_METADATA_BYTE: usize = 12;
-        let limit = if container.kind().is_some() {
-            LimitKind::HeaderBytes
-        } else {
-            LimitKind::MetadataBytes
-        };
-        let read = self
-            .limit(limit)
-            .and_then(|l| usize::try_from(l).ok())
-            .map_or(metadata.len(), |l| metadata.len().min(l));
-        let room = FIXED.saturating_add(read.saturating_mul(PER_METADATA_BYTE));
-        let mut reserved = Vec::<u8>::new();
-        if reserved.try_reserve_exact(room).is_err() {
-            return Err(CombineError::OutOfMemory(format!(
-                "memory ran out reserving room to read the metadata ({room} bytes); use a host \
-                 with more memory"
-            )));
+        if !room::RESERVED {
+            return Ok(());
         }
-        Ok(())
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let (read, nodes, framer) = match container.kind() {
+            Some(kind) => {
+                let cap = self.size_limit(LimitKind::HeaderBytes);
+                let (header, nodes) = if metadata.starts_with(&crate::gzip::MAGIC) {
+                    (cap, node_limit)
+                } else {
+                    header_estimate(kind, metadata, cap, node_limit)
+                };
+                (header, nodes, self.framer_room(kind, metadata))
+            }
+            None => {
+                let read = metadata
+                    .len()
+                    .min(self.size_limit(LimitKind::MetadataBytes));
+                (read, node_estimate(&metadata[..read], node_limit), 0)
+            }
+        };
+        let bytes = room::FIXED
+            .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(framer);
+        reserve_room(bytes, "read the metadata")
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).

@@ -207,28 +207,55 @@ allocated fallibly: when memory runs out the call fails with `FH_E_RANGE`
 use a host with more memory, or combine file to file where the binding
 can"), the buffer is dropped first, and the instance stays usable. The
 rest of the call (reading the metadata, writing and validating the header,
-inflating, hashing, the result) does not allocate fallibly, so the call
-reserves working room for it and releases it at once, which leaves it
-free in a memory that only grows: before reading the metadata, 512 KiB
-plus 12 times the metadata read (a metadata file up to `metadata_bytes`,
-or a sequence file's header up to `header_bytes`; "memory ran out
-reserving room to read the metadata"), and with the output buffer 512 KiB
-plus 16 times the header. Both are `FH_E_RANGE` when they cannot be had.
-Swept across the point where the output fits, in 64 KiB steps, every
-combine is `FH_E_RANGE` or written in both hosts. The room is measured,
-not a bound: metadata of an unusual shape can need more and then traps.
-Combine with large metadata needs about 8 to 9 times the metadata before
-the record is accepted or rejected. A restamp's file passed as both
-inputs (the same `Uint8Array` view in JS, the same `byte[]` in Java) is
-copied into the module once, so it holds the file and its output, not
-the file twice. Running out of memory is the host's condition, not a
-verdict about the inputs, so it is never a `rejected` result. Convert's
-memory is bounded by the metadata limits (`metadata_bytes`,
-`header_bytes`, `yaml_nodes`, `scalar_bytes`), not by its input's size:
-about 8 times the metadata it reads, so about 0.5 GiB at the default
-64 MiB `metadata_bytes`; a sequence file's header is read by the verify
-path, which streams the rest. Convert reserves no room: running out of
-memory within those bounds traps.
+framing and inflating the sequence, hashing, the result) does not
+allocate fallibly, so in the module the call reserves working room for it
+and releases it at once, which leaves it free in a memory that only grows
+(natively a freed large block goes back to the system, so no room is
+reserved there). Both reservations are `FH_E_RANGE` when they cannot be
+had:
+
+- before reading the metadata ("memory ran out reserving room to read the
+  metadata"): 512 KiB, plus 12 times the metadata read (a metadata file up
+  to `metadata_bytes`, or a sequence file's header block up to
+  `header_bytes`, found by scanning a plain file's leading lines without
+  allocating; a gzip file is charged the limit), plus 512 bytes per YAML
+  node, estimated from the delimiters (at most two nodes per line break,
+  `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the text has
+  an alias), plus the framer's room for a sequence file;
+- with the output buffer: 512 KiB, plus 16 times the header (at most
+  `header_bytes`; past it the record is rejected), plus 512 bytes per node
+  of the record, plus the framer's room for the sequence: three times its
+  header block (one header line at a time, grown by doubling) and, for
+  GFF3, twice its line 1 (held up to `header_bytes` + 2 bytes while it may
+  still be a version line, grown once to that cap); a plain sequence is
+  scanned for both, a gzip one is charged `header_bytes`.
+
+Swept across the point where the call's result first fits, in 64 KiB
+steps, every combine is `FH_E_RANGE` or its result in both hosts (plain,
+gzip, BGZF, restamp, GFF3 one line plain and gzip, GFA, CR, dense JSON and
+YAML metadata of 20,000 nodes, 220 KB to 62 MB metadata, comment-heavy
+metadata). The allowances are measured, not bounds: metadata of a shape
+they did not cover can need more and then traps. They raise the least
+memory a combine needs (measured, Node): about 0.5 MiB more for small
+metadata and for a plain restamp (charged for its header block, not the
+file); about 3.4 MiB more for a gzip sequence (the framer's charge, 5 MiB
+for a gzip GFF3); a gzip file read as metadata (a gzip restamp) is
+charged both header limits, about 23 MiB in all at the defaults; for large
+metadata, up to 12 times its text (a comment-heavy file is charged for
+its comments: 8 MB of comments need about 105 MiB where 24 MiB once
+sufficed) plus up to 10 MiB for 20,000 nodes (dense metadata of 52 KB:
+16 MiB, against 7.4 MiB). Combine
+with large metadata needs about 8 to 14 times the metadata before the
+record is written or rejected. A restamp's file passed as both inputs (the
+same `Uint8Array` view in JS, the same `byte[]` in Java) is copied into
+the module once, so it holds the file and its output, not the file twice.
+Running out of memory is the host's condition, not a verdict about the
+inputs, so it is never a `rejected` result. Convert's memory is bounded by
+the metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
+`scalar_bytes`), not by its input's size: about 8 times the metadata it
+reads, so about 0.5 GiB at the default 64 MiB `metadata_bytes`; a sequence
+file's header is read by the verify path, which streams the rest. Convert
+reserves no room: running out of memory within those bounds traps.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names

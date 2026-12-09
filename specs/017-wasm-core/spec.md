@@ -164,13 +164,22 @@ Claim: Tools#214 comment 7432243768.
   in Python), not an abort or a verdict, and the instance stays usable.
   Review of #305: the work around that buffer (reading the metadata,
   writing and validating the header, inflating, hashing, the binding's
-  result) does not allocate fallibly, so the call reserves working room
-  for it with the buffer and releases it at once (linear memory only
-  grows, so it stays free): 512 KiB plus 12 times the metadata read
-  before the strip, 512 KiB plus 16 times the header with the buffer. A
-  sweep of free memory in 64 KiB steps across the point where the output
-  fits is `FH_E_RANGE` or written at every step in both hosts. The room
-  is measured, not a bound. A restamp's file passed as both inputs is
+  result) does not allocate fallibly, so in the module the call reserves
+  working room for it and releases it at once (linear memory only grows,
+  so it stays free; natively nothing is reserved, since a freed block goes
+  back to the system): before reading the metadata, 512 KiB plus 12 times
+  the metadata read plus 512 bytes per YAML node (estimated from its
+  delimiters, up to `yaml_nodes`); with the output buffer, 512 KiB plus 16
+  times the header (at most `header_bytes`) plus 512 bytes per node of
+  the record plus the framer's room (three times the sequence's header
+  block, twice a GFF3's line 1, which is held up to `header_bytes` + 2
+  bytes and grown once to that cap). A sweep of free memory in 64 KiB
+  steps across the point where the result fits is `FH_E_RANGE` or the
+  result at every step in both hosts, across the reviews' shapes (gzip,
+  restamp, GFF3 one line, dense metadata among them). The room is
+  measured, not a bound, and raises the least memory a combine needs
+  (contract: about 0.5 MiB for small metadata, more for gzip and large
+  metadata). A restamp's file passed as both inputs is
   copied in once. Convert's memory is bounded by the metadata limits, not
   by the input: about 8 times the metadata (about 0.5 GiB at the default
   64 MiB `metadata_bytes`); it is not reserved, and running out there
