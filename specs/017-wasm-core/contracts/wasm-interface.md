@@ -267,7 +267,11 @@ its header block, not the file); about 3.4 MiB more for a gzip sequence
 (the framer's charge, 5 MiB for a gzip GFF3); for large metadata, up to 12 times its text,
 decompressed (a comment-heavy file is charged for its comments: 8 MB of
 comments need about 105 MiB where 24 MiB once sufficed) plus up to 10 MiB
-for 20,000 nodes (dense metadata of 52 KB: 16 MiB, against 7.4 MiB).
+for 20,000 nodes (dense metadata of 52 KB: 16 MiB, against 7.4 MiB); for
+numbers with large exponents, 3 bytes per digit they expand to (19,000
+copies of `1.5e300`, 152 KB, need about 42 MiB; they read in about 16 MiB).
+A gzip restamp is charged for its header block, as a plain one is (an
+8 MiB gzip restamp gives its result from about 11.6 MiB free).
 Combine with large metadata needs about 8 to 14 times the metadata before
 the record is written or rejected. A restamp's file passed as both inputs
 (the same `Uint8Array` view in JS, the same `byte[]` in Java) is copied
