@@ -482,9 +482,9 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   // condition, naming the remedy) or that result, and the instance stays
   // usable: the output buffer and the working room for the rest of the call
   // are reserved fallibly. The cases are the reviews' shapes: plain, gzip,
-  // large metadata, dense metadata (many small nodes), restamp, and a GFF3
-  // that is one line (its line 1 is held up to the header limit), plain and
-  // gzip.
+  // large metadata, dense metadata (many small nodes), restamp, a GFF3 that
+  // is one line (its line 1 is held up to the header limit), plain and gzip,
+  // and the third review's metadata.
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
@@ -495,6 +495,17 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
   oneLine.set(utf8("##gff-version 3"));
   const dense = utf8(`{"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0","x":[${'{"a":1},'.repeat(6500)}1]}`);
+  // Third review of #305: metadata whose room was misjudged (gzip charged by
+  // its compressed bytes, a header that expands when written or read, a
+  // FASTA header after a stray first line), each with a tiny sequence.
+  const tiny = fastaBody(1024);
+  const B = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\n";
+  const J = '"schema":"https://w3id.org/fair-bioheaders/fhr/v0.4.0","schemaVersion":"2.0"';
+  const lineBreaks = utf8(B + 'x: "' + "a\\n".repeat(60000) + '"\n');
+  const floats = utf8(`{${J},"x":[${"1.5e300,".repeat(19000)}1]}`);
+  const dotExp = utf8(B + "x: [" + "1.e+300,".repeat(19000) + "1]\n");
+  const gfaVt = utf8("\x0b\n#~" + B.replace(/\n/g, "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n");
+  const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
     ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
@@ -503,18 +514,31 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     ["restamp", restamp, "fasta", restamp, "fasta"],
     ["gff3 one line", gff3Meta, "gff3", oneLine, "gff3"],
     ["gff3 one line gzip", gff3Meta, "gff3", gzipSync(oneLine, { level: 9 }), "gff3"],
+    ["gzip dense metadata", gzipSync(dense, { level: 9 }), "metadata-json", tiny, "fasta"],
+    ["a scalar of line breaks", lineBreaks, "metadata-yaml", tiny, "fasta"],
+    ["many large floats", floats, "metadata-json", tiny, "fasta"],
+    ["a FASTA header after a stray line", strayLine, "fasta", tiny, "fasta"],
+    // Review of #308: `1.e+300` is a number too; a GFA whose first line is a
+    // vertical tab (blank to the framer) keeps its header phase open.
+    ["exponents after a bare point", dotExp, "metadata-yaml", tiny, "fasta"],
+    ["a GFA header after a blank line of a vertical tab", gfaVt, "gfa", tiny, "fasta"],
+    // Review of #308: raised header limits let a header of 120,000 short
+    // lines through; room for writing it and for its lines is reserved.
+    ["raised header limits, many lines", utf8(B + 'x: "' + "\\n".repeat(60000) + '"\n'), "metadata-yaml", tiny, "fasta", { raise_limits: { header_bytes: 2 ** 26, header_lines: 10000000 } }],
+    // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
+    ["normalized exponents", utf8(`{${J},"x":[${"10000e-1004,".repeat(19000)}1]}`), "metadata-json", tiny, "fasta"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
-  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+  for (const [what, metadata, metadataContainer, seq, container, engineOptions] of cases) {
     const opts = { metadataContainer, container };
     const seen = { range: 0, result: 0 };
     let fits = Infinity;
-    const reference = load().engine().combine(metadata, seq, opts);
+    const reference = load().engine(engineOptions).combine(metadata, seq, opts);
     for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
       const core = FhCore.fromModule(module_);
-      const engine = core.engine();
+      const engine = core.engine(engineOptions);
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
       while (toHold > STEP) {
@@ -547,6 +571,54 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
       }
     }
     assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+  }
+});
+
+test("text that only looks like exponents, and comments in a header phase, are not charged room (review of #308)", { skip }, () => {
+  // A record whose author's name, a comment or hex digests look like
+  // exponent numbers gives its result with 32 MiB free: only number tokens where a
+  // value starts are charged for their expansion. So does a restamp of a
+  // file with megabytes of comment, pragma or stray lines in its header
+  // phase (re-review of #308: they cost nothing in a plain file).
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const BV = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\ngenome: Synthetic\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 1.0.0\nassemblyAuthor:\n- name: A\ndateCreated: '2026-10-08'\nmasking: not-masked\n";
+  const hex = Array.from({ length: 4500 }, (_, i) => `- name: ${createHash("sha256").update(String(i)).digest("hex")}\n`).join("");
+  const yaml = (text) => [utf8(text), "metadata-yaml", fastaBody(1024), "fasta"];
+  const latin1 = (bytes) => Buffer.from(bytes).toString("latin1");
+  // A file with `count` lines after its last header line (or before its
+  // first `>`), restamped.
+  const padded = (bytes, container, line, count, at) => {
+    const text = latin1(bytes);
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const j = at === ">" ? text.indexOf(">") : text.indexOf("\n", text.lastIndexOf("\n#~") + 1) + 1;
+    const file = new Uint8Array(Buffer.from(text.slice(0, j) + (line + eol).repeat(count) + text.slice(j), "latin1"));
+    return [file, container, file, container];
+  };
+  const cases = [
+    ["a quoted name", ...yaml(BV + 'metadataAuthor:\n- name: "' + "1e999x".repeat(100000) + '"\n')],
+    ["a comment", ...yaml(BV + "metadataAuthor:\n- name: B\n# " + "1e999 ".repeat(100000) + "\n")],
+    ["hex names", ...yaml(BV + "metadataAuthor:\n" + hex)],
+    ["GFF3 pragmas", ...padded(readFileSync(new URL("../../../../examples/fhgff3/annotation.fhgff3.gff3", import.meta.url)), "gff3", "##sequence-region scaffold_000001 1 1234567", 60000)],
+    ["FASTA stray lines", ...padded(corpus("valid/fasta-lf.fhr.fasta"), "fasta", "ACGT".repeat(16), 50000, ">")],
+    ["GFA comments", ...padded(corpus("valid/gfa-checksum-first.fhr.gfa"), "gfa", "# a comment line of about sixty-four bytes " + ".".repeat(20), 50000)],
+  ];
+  const free = 32 * 2 ** 20;
+  const STEP = 2 ** 16;
+  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+    const opts = { metadataContainer, container };
+    const reference = load().engine().combine(metadata, seq, opts);
+    if (metadataContainer !== "metadata-yaml") assert.equal(reference.status, "written", what);
+    const core = FhCore.fromModule(module_);
+    let toHold = 2 ** 32 - core.memoryBytes - free;
+    while (toHold > STEP) {
+      const before = core.memoryBytes;
+      assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0, what);
+      toHold -= core.memoryBytes - before;
+    }
+    const r = core.engine().combine(metadata, seq, opts);
+    assert.equal(r.status, reference.status, what);
+    assert.equal(r.diagnostic?.code, reference.diagnostic?.code, what);
+    assert.deepEqual(r.output, reference.output, what);
   }
 });
 

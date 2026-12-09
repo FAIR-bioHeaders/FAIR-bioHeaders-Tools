@@ -450,9 +450,10 @@ impl Write for ReservingVec {
 pub(crate) enum ReservingStripError {
     /// The strip failed (a rejection or a call failure).
     Strip(StripError),
-    /// Memory ran out holding the payload: at least this many bytes were
-    /// needed.
-    OutOfMemory(usize),
+    /// Memory ran out holding the payload: at least `output` bytes were
+    /// needed for it, and `room` more of headroom beside it when the
+    /// headroom is what did not fit (0 otherwise).
+    OutOfMemory { output: usize, room: usize },
 }
 
 impl Engine {
@@ -494,16 +495,18 @@ impl Engine {
         let wanted = payload_bound.saturating_add(spare);
         let mut bytes = Vec::new();
         if fail || bytes.try_reserve_exact(wanted).is_err() {
-            return Err(ReservingStripError::OutOfMemory(
-                wanted.saturating_add(headroom),
-            ));
+            return Err(ReservingStripError::OutOfMemory {
+                output: wanted,
+                room: 0,
+            });
         }
         let mut room = Vec::<u8>::new();
         if room.try_reserve_exact(headroom).is_err() {
             drop(bytes);
-            return Err(ReservingStripError::OutOfMemory(
-                wanted.saturating_add(headroom),
-            ));
+            return Err(ReservingStripError::OutOfMemory {
+                output: wanted,
+                room: headroom,
+            });
         }
         drop(room);
         let writer = ReservingVec {
@@ -520,7 +523,10 @@ impl Engine {
             // builds its error.
             let needed = pump.writer.bytes.len().saturating_add(1);
             drop(pump);
-            return Err(ReservingStripError::OutOfMemory(needed));
+            return Err(ReservingStripError::OutOfMemory {
+                output: needed,
+                room: 0,
+            });
         }
         pushed.map_err(ReservingStripError::Strip)?;
         let summary = pump.summary();

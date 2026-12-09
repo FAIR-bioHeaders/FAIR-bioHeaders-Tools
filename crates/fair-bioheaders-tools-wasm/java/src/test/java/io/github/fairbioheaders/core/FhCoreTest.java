@@ -451,8 +451,8 @@ class FhCoreTest {
         // the instance stays usable: the output buffer and the working room for the rest of the
         // call are reserved fallibly. Each step holds the rest of Chicory's 2 GiB, so the cases
         // are fewer and smaller than the JS host's: plain, dense metadata (many small nodes), a
-        // restamp (the same array as both inputs is copied in once) and a gzip GFF3 that is one
-        // line (its line 1 is held up to the header limit).
+        // restamp (the same array as both inputs is copied in once), a gzip GFF3 that is one
+        // line (its line 1 is held up to the header limit), and the third review's metadata.
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] body = fastaBody(1 << 20);
         byte[] restamp = new byte[file.length + body.length];
@@ -464,31 +464,68 @@ class FhCoreTest {
         System.arraycopy(version, 0, oneLine, 0, version.length);
         byte[] dense = ("{\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.4.0\",\"schemaVersion\":\"2.0\",\"x\":["
                 + "{\"a\":1},".repeat(2000) + "1]}").getBytes(StandardCharsets.UTF_8);
+        // Third review of #305: metadata whose room was misjudged (gzip charged by its compressed
+        // bytes, a header that expands when written or read, a FASTA header after a stray first
+        // line), each with a tiny sequence.
+        byte[] tiny = fastaBody(1024);
+        String b = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\n";
+        String j = "\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.4.0\",\"schemaVersion\":\"2.0\"";
+        byte[] denseGzip = gzip(("{" + j + ",\"x\":[" + "{\"a\":1},".repeat(6500) + "1]}")
+                .getBytes(StandardCharsets.UTF_8), 9);
+        byte[] lineBreaks = (b + "x: \"" + "a\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8);
+        byte[] floats = ("{" + j + ",\"x\":[" + "1.5e300,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8);
+        byte[] dotExp = (b + "x: [" + "1.e+300,".repeat(19000) + "1]\n").getBytes(StandardCharsets.UTF_8);
+        byte[] gfaVt = ("\u000b\n#~" + b.replace("\n", "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] strayLine = ("ACGT junk first line\n;~" + b.replace("\n", "\n;~") + "x:\n" + ";~- a\n".repeat(9000)
+                + ">s\nACGT\n").getBytes(StandardCharsets.UTF_8);
         Object[][] cases = {
             {"plain", file, FhCore.C_FASTA, body, FhCore.C_FASTA},
             {"dense metadata", dense, FhCore.C_METADATA_JSON, body, FhCore.C_FASTA},
             {"restamp", restamp, FhCore.C_FASTA, restamp, FhCore.C_FASTA},
             {"gff3 one line gzip", corpus("valid/fhgff3-crlf.fhgff3.gff3"), FhCore.C_GFF3, gzip(oneLine, 9), FhCore.C_GFF3},
+            // These need tens of MiB to fit, so they are swept in 256 KiB steps (the windows
+            // where they trapped were 1.5 MiB wide or more).
+            {"gzip dense metadata", denseGzip, FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a scalar of line breaks", lineBreaks, FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18},
+            {"many large floats", floats, FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a FASTA header after a stray line", strayLine, FhCore.C_FASTA, tiny, FhCore.C_FASTA, 1L << 18},
+            // Review of #308: `1.e+300` is a number too; a GFA whose first line is a vertical tab
+            // (blank to the framer) keeps its header phase open.
+            {"exponents after a bare point", dotExp, FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18},
+            {"a GFA header after a vertical tab", gfaVt, FhCore.C_GFA, tiny, FhCore.C_FASTA, 1L << 18},
+            // Raised header limits let a header of 120,000 short lines through; room for writing
+            // it and for its lines is reserved.
+            {"raised header limits, many lines",
+                (b + "x: \"" + "\\n".repeat(60000) + "\"\n").getBytes(StandardCharsets.UTF_8),
+                FhCore.C_METADATA_YAML, tiny, FhCore.C_FASTA, 1L << 18,
+                "{\"raise_limits\":{\"header_bytes\":67108864,\"header_lines\":10000000}}"},
+            // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
+            {"normalized exponents",
+                ("{" + j + ",\"x\":[" + "10000e-1004,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8),
+                FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
         };
         long max = 32767L * 65536;
-        long step = 1 << 16;
         for (Object[] c : cases) {
+            long step = c.length > 5 ? (long) c[5] : 1 << 16;
+            String options = c.length > 6 ? (String) c[6] : null;
             String what = (String) c[0];
             byte[] metadata = (byte[]) c[1];
             int metadataContainer = (int) c[2];
             byte[] seq = (byte[]) c[3];
             int container = (int) c[4];
-            FhCore.Result reference = FhCore.load().engine().combine(metadataContainer, metadata, container, seq);
+            FhCore.Result reference = (options == null ? FhCore.load().engine() : FhCore.load().engine(options))
+                    .combine(metadataContainer, metadata, container, seq);
             String expected = outcome(reference);
             int range = 0;
             long fits = Long.MAX_VALUE;
             for (long free = metadata == seq ? seq.length : seq.length + metadata.length;
                     fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
                 FhCore core = FhCore.load();
-                FhEngine engine = core.engine();
+                FhEngine engine = options == null ? core.engine() : core.engine(options);
                 long toHold = max - core.memoryBytes() - free;
                 List<long[]> held = new ArrayList<>();
-                while (toHold > step) {
+                while (toHold > (1 << 16)) {
                     long before = core.memoryBytes();
                     long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
                     long p = core.call("fh_alloc", n)[0];
@@ -518,6 +555,30 @@ class FhCoreTest {
             }
             assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
         }
+    }
+
+    @Test
+    void strayLinesInAHeaderPhaseAreNotChargedRoom() throws Exception {
+        // Re-review of #308: a restamp of a FASTA with 3 MB of stray lines before its first `>`
+        // is written with 32 MiB free (a plain scan of the header phase charges only its header
+        // lines; a bound on it charged both header limits, about 85 MiB).
+        String text = new String(corpus("valid/fasta-lf.fhr.fasta"), StandardCharsets.ISO_8859_1);
+        int at = text.indexOf('>');
+        byte[] file = (text.substring(0, at) + ("ACGT".repeat(16) + "\n").repeat(50000) + text.substring(at))
+                .getBytes(StandardCharsets.ISO_8859_1);
+        FhCore.Result reference = FhCore.load().engine().combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
+        assertEquals("written", outcome(reference));
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        long toHold = 32767L * 65536 - core.memoryBytes() - (32L << 20);
+        while (toHold > (1 << 16)) {
+            long before = core.memoryBytes();
+            assertTrue(core.call("fh_alloc", Math.min(Integer.MAX_VALUE - 131072, toHold - 32))[0] != 0);
+            toHold -= core.memoryBytes() - before;
+        }
+        FhCore.Result r = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
+        assertEquals("written", outcome(r));
+        assertTrue(java.util.Arrays.equals(reference.data(), r.data()));
     }
 
     // "written", or "rejected:" and the diagnostic's code.

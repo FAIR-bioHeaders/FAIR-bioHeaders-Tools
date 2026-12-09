@@ -113,7 +113,7 @@ fn rstrip<'a>(data: &'a [u8], chars: &[u8]) -> &'a [u8] {
 }
 
 /// Python `bytes.strip()` whitespace: space, \t, \n, \r, \x0b, \x0c.
-fn is_py_space(b: u8) -> bool {
+pub(crate) fn is_py_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 

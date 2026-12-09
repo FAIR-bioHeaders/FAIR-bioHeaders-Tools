@@ -168,18 +168,30 @@ sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
 In the module a combine reserves working room for the rest of the call
 and releases it at once (memory only grows, so it stays free): before
-reading the metadata, 512 KiB plus 12 times the metadata read plus 512
-bytes per YAML node (estimated from its delimiters, up to `yaml_nodes`);
-with the output buffer, 512 KiB plus 16 times the header (at most
-`header_bytes`) plus 512 bytes per node plus the framer's room (three
+reading the metadata, 512 KiB plus 12 times the metadata read (a gzip
+metadata file measured decompressed, by an inflating pass that keeps
+nothing; one past `metadata_bytes` only the reader's buffer at the limit)
+plus 512 bytes per YAML node (estimated from its delimiters, up to
+`yaml_nodes`) plus 3 bytes per digit a number's exponent expands to
+(`1.5e300` is checked as 300 digits; only number tokens where a value
+starts count, not text in quotes or comments, each its exponent plus its
+mantissa digits up to 1,000, at most 1,000 digits per node, about 57 MiB
+at the default `yaml_nodes`; a gzip sequence file whose header phase
+holds over 64 MiB of comment or stray lines is charged the header limits
+and that most, about 85 MiB); before writing the
+header, 512 KiB plus 6 times its size (counted first, without keeping
+it); with the output buffer, 512 KiB plus 16 times the header (at most
+`header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
 times the sequence's header block, and twice a GFF3's line 1, up to
-`header_bytes`; a gzip sequence is charged `header_bytes`). So near the
-point where its result fits a combine is `FH_E_RANGE`, not a trap (the
-contract lists the swept shapes). The room raises the least memory a
+`header_bytes`; a gzip sequence is charged `header_bytes`). The header is
+written only as far as the header limits (past them the call is rejected
+with the limit's diagnostic), so its memory is bounded by them. So near
+the point where its result fits, every combine swept was `FH_E_RANGE`,
+not a trap (the contract lists the swept shapes, at the default header
+limits and at raised ones; the room is measured, not a bound). The room raises the least memory a
 combine needs: about 0.5 MiB more for small metadata, about 3.4 MiB more
-for a gzip sequence (5 MiB charged for a gzip GFF3), about 23 MiB for a
-gzip restamp's metadata (charged both header limits), and for large
-metadata up to 12 times its text (comments included) plus up to 10 MiB for
+for a gzip sequence (5 MiB charged for a gzip GFF3), and for large
+metadata up to 12 times its text, decompressed (comments included), plus up to 10 MiB for
 20,000 nodes. A plain restamp is charged for its header block, not the
 file. Natively no room is
 reserved (a freed block goes back to the system, so it would prove
@@ -192,8 +204,8 @@ the metadata, so about 0.5 GiB at the default limit.
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a combine whose output, or
   the working room reserved beside it, does not fit (swept across that
-  point in 64 KiB steps in both hosts: `FH_E_RANGE` or written at every
-  step), and a SeqCol whose collection does not. Running out of memory
+  point in 64 KiB steps in both hosts for the shapes the contract lists:
+  `FH_E_RANGE` or written at every step), and a SeqCol whose collection does not. Running out of memory
   elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
   poisoned. That is: a whole-input strip whose payload no longer fits
   (task T013g); a convert of metadata near the limits on a nearly full
