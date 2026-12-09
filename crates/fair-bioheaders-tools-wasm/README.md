@@ -160,8 +160,9 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 Combine (0.4) holds what strip does, the input and its output, plus the
 metadata: measured on a fresh instance, a 256 MiB plain FASTA grows linear
 memory by the input plus 1.002 times the output under Node (160 MiB under
-Chicory, 1.003), and its gzip (about 290:1) by 1.005 times the output
-(Chicory 1.007).
+Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
+(Chicory 1.025; most of the excess is the working room's charge for a gzip
+sequence's header).
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.

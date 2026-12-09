@@ -199,9 +199,9 @@ the stripped sequence with room for the header (the placeholder checksum
 fixes the header's length), into which the header is inserted in place;
 for a gzip/BGZF sequence the buffer is sized by a first pass that counts
 the decompressed bytes. Measured on a fresh instance: a plain FASTA grows
-linear memory by the input plus 1.002 to 1.003 times the output, its gzip
-by 1.005 to 1.007 times the output (Node, 256 MiB; Chicory, 160 MiB; the
-excess is the working room below). The buffer is
+linear memory by the input plus 1.002 to 1.004 times the output, its gzip
+by 1.017 to 1.025 times the output (Node, 256 MiB; Chicory, 160 MiB; the
+excess is the working room below, for gzip mostly the framer's charge). The buffer is
 allocated fallibly: when memory runs out the call fails with `FH_E_RANGE`
 ("memory ran out holding the combined output in memory (n bytes or more);
 use a host with more memory, or combine file to file where the binding

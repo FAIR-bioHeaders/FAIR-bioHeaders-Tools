@@ -75,7 +75,7 @@ are released together from `core-vX.Y.Z` tags; see
   pass that counts the decompressed bytes (it held up to about 3.5 times
   the output while it doubled). Measured in the Wasm module: a 256 MiB
   plain FASTA grows linear memory by input + output (2.002 of the output,
-  with the working room below), its gzip by 1.005 of the output. The allocation is fallible: memory that
+  with the working room below), its gzip by 1.017 of the output. The allocation is fallible: memory that
   runs out is new `CombineError::OutOfMemory`, a call failure rather than
   an abort or a verdict (`FH_E_RANGE` in C and Wasm, `MemoryError` in
   Python, also when the output's copy into `bytes` cannot be made).

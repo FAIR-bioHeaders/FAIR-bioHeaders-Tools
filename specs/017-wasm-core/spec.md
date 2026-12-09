@@ -156,7 +156,7 @@ Claim: Tools#214 comment 7432243768.
   the header (the placeholder checksum fixes its length), with the header
   inserted in place; a gzip/BGZF sequence's buffer is sized by a first
   pass that counts the decompressed bytes. Measured in the module: input
-  plus 1.002 times the output for a plain FASTA, 1.005 times the output
+  plus 1.002 times the output for a plain FASTA, 1.017 times the output
   for its gzip (before, a second copy of the output and, for gzip, a
   doubling buffer: up to about 3.5 times the output). The buffer is
   allocated fallibly: memory that runs out is a call failure
