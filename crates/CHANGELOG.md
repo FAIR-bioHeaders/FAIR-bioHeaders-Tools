@@ -7,6 +7,31 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-10
+
+C ABI 0.7 (additive over 0.6: SeqCol's own limit, `seqcol_memory_bytes`),
+Wasm interface 0.5 (SeqCol and vitalStats, combine and convert on bytes),
+and bounded SeqCol and combine memory. This is the first release whose GitHub
+Release also carries the Wasm module, the npm package and the Maven jars and
+pom. CI does not publish them to npm or Maven Central; a maintainer may
+publish the attested files later. Dependency updates (`serde_json`,
+`jsonschema`, `serde`) change the notices and the supplement; see the last
+entry.
+
+Upgrading:
+- A SeqCol collection is now charged against `seqcol_memory_bytes` (default
+  2 GiB), not `in_memory_decompressed_bytes` (1 GiB). A collection over the
+  new limit is rejected with the new code `LIMIT.seqcol-memory-bytes`.
+- That rejection code changed in Wasm too, so the Wasm interface is 0.5. The
+  JS and JVM hosts refuse 0.4 modules.
+- ABI 0.x versions must match exactly. The toolkit (`fair-bioheaders`) uses
+  this engine in `BIOHEADERS_ENGINE=rust` mode only from a release or pin
+  that requires ABI 0.7.
+
+Known issues: reading a very long integer takes time quadratic in its digits
+(about 35 s for 900,000 digits in Wasm; Tools#307). Constructing a gzip
+decoder can trap when the Wasm module's memory is nearly full (Tools#310).
+
 - **CI: the ABI 0.7 change completed the three-PR sequence.** #309 set
   `TOOLKIT_ABI_TRANSITION: '0.7'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `8d62a52`: main after its #46, with `REQUIRED_ABI`
@@ -288,6 +313,18 @@ are released together from `core-vX.Y.Z` tags; see
   `FHR header lines held in memory (3 copies) exceed the in-memory limit of
   N bytes` replaces a message that counted the bytes buffered when the
   check failed, which differed between whole and chunked reads.
+- **Dependencies and notices.** `serde_json` 1.0.154 -> 1.0.157 for
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (both need the `raw_value` feature,
+  which no crate here enables), with `jsonschema` 0.63.2 -> 0.65.0, which
+  `serde_json` 1.0.157 requires. That update adds `jsonschema-graph` and drops
+  `num-cmp` (#296). `serde` moves from 1.0.229, which was yanked, to 1.0.230
+  (#306). Both lockfiles and all three `THIRD-PARTY-LICENSES.yaml` bundles
+  follow, and the supplement's `jsonschema-*` entries move to 0.65.0 (27 crates
+  supplemented). The Wasm Java host's test dependency `jackson-databind` moves
+  to 2.23.0 (#297). The CPython licence is unchanged.
+- **Docs.** The README pairs each Rust release tag with its version DOI in the
+  FAIR bioHeader Tools archive (#295). The repository's agent skills moved under
+  `.agent` (#300).
 
 ## 0.6.0 — 2026-12-06
 

@@ -370,7 +370,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "fair-bioheaders-tools"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytecount",
  "crc32fast",
@@ -394,11 +394,11 @@ dependencies = [
 
 [[package]]
 name = "fair-bioheaders-tools-bundles"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "fair-bioheaders-tools-capi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "data-encoding",
  "fair-bioheaders-tools",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "fair-bioheaders-tools-python"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "fair-bioheaders-tools",
  "pyo3",

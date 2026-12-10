@@ -16,7 +16,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0"
@@ -24,7 +24,7 @@ repository = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools"
 authors = ["FAIR-bioHeaders contributors"]
 
 [workspace.dependencies]
-fair-bioheaders-tools-bundles = { path = "crates/fair-bioheaders-tools-bundles", version = "0.6.0" }
+fair-bioheaders-tools-bundles = { path = "crates/fair-bioheaders-tools-bundles", version = "0.7.0" }
 saphyr-parser = { version = "0.4.1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["std", "arbitrary_precision", "preserve_order"] }
 num-bigint = { version = "0.4", default-features = false, features = ["std"] }
