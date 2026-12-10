@@ -219,7 +219,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats; `0.4` the GFF3 header report; `0.5` SeqCol, D-08 and FHGM; `0.6` parents and genomes read by path); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats; `0.4` the GFF3 header report; `0.5` SeqCol, D-08 and FHGM; `0.6` parents and genomes read by path; `0.7` SeqCol's own limit, `seqcol_memory_bytes`); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations
