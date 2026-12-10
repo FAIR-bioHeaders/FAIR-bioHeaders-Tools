@@ -797,6 +797,29 @@ test("a strip's rejection comes before its payload is reserved (review of #313)"
   }
 });
 
+test("a small plain strip needs only a little room (review of #313)", { skip }, () => {
+  // A plain input builds no inflater, so its strip reserves 16 KiB beside
+  // the payload (plus the input, under 64 KiB, when sniffed), not 512 KiB:
+  // with 192 KiB free a small FASTA strips, explicit and sniffed.
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const reference = load().engine().strip(file, { container: "fasta" });
+  for (const container of ["fasta", "auto"]) {
+    const core = FhCore.fromModule(module_);
+    const engine = core.engine();
+    let toHold = 2 ** 32 - core.memoryBytes - 192 * 2 ** 10;
+    while (toHold > 2 ** 16) {
+      const before = core.memoryBytes;
+      const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+      assert.ok(core.rawNumber("fh_alloc", n) > 0, container);
+      toHold -= core.memoryBytes - before;
+    }
+    const r = engine.strip(file, { container });
+    assert.equal(r.status, "stripped", container);
+    assert.deepEqual(r.payload, reference.payload, container);
+  }
+});
+
 test("text that only looks like exponents, and comments in a header phase, are not charged room (review of #308)", { skip }, () => {
   // A record whose author's name, a comment or hex digests look like
   // exponent numbers gives its result with 32 MiB free: only number tokens where a

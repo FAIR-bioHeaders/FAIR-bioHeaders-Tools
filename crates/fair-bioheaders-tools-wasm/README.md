@@ -180,15 +180,22 @@ buffer, sized exactly. A dry run of the strip into a counting sink comes
 first. It gives a rejection or a call failure exactly as before, before
 anything input-sized is reserved, and otherwise the payload's size
 (decompressed, for gzip/BGZF). The buffer is reserved once at that size,
-with 512 KiB of room reserved and released beside it. A gzip input also
-reserves 512 KiB before the dry run, for its inflater. The framer's buffers
-grow fallibly. A payload, room or header block that does not fit is
+with room reserved and released beside it: 512 KiB for a gzip input,
+which also reserves 512 KiB before the dry run for its inflater; for a
+plain input 16 KiB, plus the input up to 64 KiB when its container is
+sniffed. The framer's buffers grow fallibly. A payload, room or header block that does not fit is
 `FH_E_RANGE` ("memory ran out holding the stripped payload in memory (n
 bytes or more); use a host with more memory, or strip in chunks or file to
 file where the binding can"), not a trap (task T013g). Measured under Node,
 a 2 MiB plain FASTA strips from about 4.5 MiB free and its gzip from about
 2.5 MiB. Whenever memory suffices, the payload, document and diagnostics
 are 0.5's `fh_strip_bytes`'s.
+The dry run costs time. Measured under Node, a realistic gzip strip takes
+about 1.65 times as long (128 MiB of ACGT: 0.84 s before, 1.39 s now) and a
+plain one 15-30% longer (1 GiB: 2.70 s before, 3.55 s now). The native
+bindings and the chunked strip (`fh_strip_stream_*`, `stripChunks`,
+`FhEngine.stripStream`) are unaffected: for large inputs, strip in chunks,
+which is also bounded in memory.
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
@@ -208,7 +215,8 @@ and that most, about 85 MiB); before writing the
 header, 512 KiB plus 6 times its size (counted first, without keeping
 it); with the output buffer, 512 KiB plus 16 times the header (at most
 `header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
-times the sequence's header block, and three times a GFF3's line 1, up to
+times the sequence's header block, and three times a GFF3's line 1, at
+most twice
 `header_bytes`; a gzip sequence is charged `header_bytes`). The header is
 written only as far as the header limits (past them the call is rejected
 with the limit's diagnostic), so its memory is bounded by them. So near

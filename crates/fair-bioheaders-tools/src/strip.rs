@@ -588,10 +588,13 @@ impl Engine {
     /// rejection or an invalid argument exactly as [`Engine::strip_bytes`]
     /// would (before anything input-sized is reserved) and otherwise gives
     /// the payload's exact size; then the buffer is reserved once at that
-    /// size, with 512 KiB of room for the rest of the call reserved and
-    /// released beside it, and the strip runs into it. A gzip/BGZF input is
-    /// first preceded by a 512 KiB reservation, released at once, before the
-    /// dry run builds its inflater. Elsewhere it is one pass with
+    /// size, with room for the rest of the call reserved and released
+    /// beside it (512 KiB for a gzip/BGZF input; for a plain one 16 KiB,
+    /// plus the input up to 64 KiB when the container is sniffed), and the
+    /// strip runs into it. A gzip/BGZF input is first preceded by a 512 KiB
+    /// reservation, released at once, before the dry run builds its
+    /// inflater. The dry run costs time: about 1.65 times a single pass for
+    /// gzip, 15-30% more for plain input. Elsewhere it is one pass with
     /// [`Engine::strip_bytes`]'s allocations, each fallible (a dry run would
     /// cost a second inflating pass, and a freed block goes back to the
     /// system, so reserving room proves nothing there).
@@ -619,16 +622,34 @@ impl Engine {
         exact: bool,
         fail: bool,
     ) -> Result<(Vec<u8>, StripSummary), StripBytesError> {
-        let room = if exact {
-            crate::combine::room::FIXED
-        } else {
-            0
+        let gzip_input = input.starts_with(&gzip::MAGIC);
+        // The room beside the payload for the rest of the call. A gzip
+        // input builds an inflater (its state, window and 64 KiB output
+        // buffer: the 512 KiB allowance combine measured). A plain input
+        // builds none: what the call still allocates infallibly is the
+        // sniffing buffer, only when the whole input is too short or too
+        // blank to sniff in place (then the input, under 64 KiB), the
+        // framer's state, and the result document and its table entry (well
+        // under 16 KiB), so it is not charged 512 KiB (review of #313: a
+        // small plain strip that main gave with little memory free was
+        // FH_E_RANGE).
+        let room = match (exact, gzip_input) {
+            (false, _) => 0,
+            (true, true) => crate::combine::room::FIXED,
+            (true, false) => {
+                let sniff = if container == Container::Auto {
+                    input.len().min(crate::engine::SNIFF_LIMIT)
+                } else {
+                    0
+                };
+                PLAIN_ROOM + sniff
+            }
         };
         let bound = if exact {
             // The dry run's inflater, and the small allocations beside it,
             // are not fallible: room for them first (Tools#310). A plain
             // input builds none, so a cheap rejection needs no room.
-            if input.starts_with(&gzip::MAGIC) && !reserve_and_release(room) {
+            if gzip_input && !reserve_and_release(room) {
                 return Err(StripBytesError::OutOfMemory(format!(
                     "memory ran out reserving room to strip the input ({room} bytes); \
                      use a host with more memory"
@@ -690,6 +711,12 @@ impl Engine {
         Ok((pump.into_writer().bytes, summary))
     }
 }
+
+/// The room beside a plain input's payload for what the whole-input strip
+/// still allocates infallibly besides the sniffing buffer: the framer's
+/// state, the result document and its table entry
+/// ([`Engine::strip_bytes_fallible`]).
+const PLAIN_ROOM: usize = 16 << 10;
 
 /// Reserve `bytes` and release them at once: whether they could be had.
 fn reserve_and_release(bytes: usize) -> bool {

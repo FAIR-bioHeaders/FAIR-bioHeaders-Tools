@@ -131,14 +131,24 @@ counts. A rejection or a call failure comes out of the dry run exactly as
 anything input-sized is reserved, so a cheap rejection is never
 `FH_E_RANGE`. Otherwise the dry run gives the payload's exact size (for
 gzip/BGZF, decompressed). The payload buffer is then reserved once, at that
-size, so it never grows by doubling. With it, 512 KiB is reserved and
-released at once, as room for the rest of the call. The strip then runs
-into the buffer. A gzip/BGZF input also reserves and releases 512 KiB
-before the dry run, for its inflater; a plain input builds none, so it
-needs no room before its rejection. The framer's buffers (the header line
+size, so it never grows by doubling. With it, room for the rest of the
+call is reserved and released at once, then the strip runs into the
+buffer. The room is 512 KiB for a gzip/BGZF input (its inflater). A plain
+input builds no inflater, so it gets 16 KiB (the framer's state, the
+result document and its table entry), plus the input up to 64 KiB when the
+container is sniffed (the sniffing buffer, used only when the input is too
+short or too blank to sniff in place). A gzip/BGZF input also reserves and
+releases 512 KiB before the dry run, for its inflater; a plain input
+builds none, so it needs no room before its rejection. The framer's buffers (the header line
 being framed, a held piece, GFF3's line 1) grow fallibly in both passes.
 They grow by doubling, and GFF3's line 1 is kept at most to `header_bytes`
 + 2 bytes, so it peaks at about three times what is kept.
+
+The dry run costs time: measured under Node, a realistic gzip strip takes
+about 1.65 times as long (128 MiB of ACGT: 0.84 s before, 1.39 s now) and
+a plain one 15-30% longer (1 GiB: 2.70 s before, 3.55 s now). The chunked
+strip (`fh_strip_stream_*`) and the native bindings do not run it; for
+large inputs, strip in chunks, which is also bounded in memory.
 
 When memory runs out the call fails with `FH_E_RANGE`, the buffers are
 dropped first, and the instance stays usable. The message names what did
@@ -324,7 +334,8 @@ had:
   header block (one header line at a time, grown by doubling) and, for
   GFF3, three times its line 1 (held up to `header_bytes` + 2 bytes while it
   may still be a version line, grown by doubling to that cap, so up to three
-  times what is kept while it is copied; review of #313); a plain sequence is
+  times what is kept while it is copied, at most twice the cap; review of
+  #313); a plain sequence is
   scanned for both, a gzip one is charged `header_bytes`.
 
 The header is written only as far as the header limits: once what is

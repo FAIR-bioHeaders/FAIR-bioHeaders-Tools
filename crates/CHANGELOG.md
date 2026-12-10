@@ -18,8 +18,17 @@ are released together from `core-vX.Y.Z` tags; see
       before anything input-sized is reserved, so a cheap rejection is
       never `FH_E_RANGE`. Otherwise it gives the payload's exact size.
     - The buffer is then reserved once at that size (never grown by
-      doubling), with 512 KiB of room reserved and released beside it. A
-      gzip input reserves 512 KiB before the dry run, for its inflater.
+      doubling), with room reserved and released beside it: 512 KiB for a
+      gzip input, which also reserves 512 KiB before the dry run for its
+      inflater; 16 KiB for a plain input (plus the input up to 64 KiB when
+      its container is sniffed), so a small plain strip still works with
+      little memory free.
+    - The dry run costs time. Measured under Node, a realistic gzip strip
+      takes about 1.65 times as long (128 MiB of ACGT: 0.84 s before,
+      1.39 s now), and a plain one 15-30% longer (1 GiB: 2.70 s before,
+      3.55 s now). The native bindings and the chunked strip
+      (`fh_strip_stream_*`) are unaffected. For large inputs, strip in
+      chunks.
     - The framer's buffers grow fallibly.
     - A payload, room or header block that does not fit is `FH_E_RANGE`
       (host code 4: "memory ran out holding the stripped payload in memory
@@ -42,7 +51,8 @@ are released together from `core-vX.Y.Z` tags; see
     what is kept, not straight to the cap (review of #313).** Under a
     raised `header_bytes` a short version line split across gzip members
     reserved the whole limit (1 GiB). Combine's framer room charges three
-    times line 1 for it (was twice).
+    times line 1 for it, at most twice the cap (was twice line 1), so a
+    gzip GFF3 combine needs the same room as before.
   - **C ABI** (`fh_engine_strip_bytes`) and **PyO3** (`Engine.strip_bytes`,
     so `fair_bioheaders_tools.Engine.strip` on bytes): memory that runs out
     holding the payload is `FH_E_RANGE` / `MemoryError` instead of an
