@@ -7,6 +7,14 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-10
+
+C ABI 0.7 (additive over 0.6: SeqCol's own limit, `seqcol_memory_bytes`),
+Wasm interface 0.5 (SeqCol and vitalStats, combine and convert on bytes),
+bounded SeqCol and combine memory, and the first release that attaches the
+Wasm module, the npm package and the Maven jars. The wheels' and the
+container's notices change only in the workspace crates' versions.
+
 - **CI: the ABI 0.7 change completed the three-PR sequence.** #309 set
   `TOOLKIT_ABI_TRANSITION: '0.7'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `8d62a52`: main after its #46, with `REQUIRED_ABI`
