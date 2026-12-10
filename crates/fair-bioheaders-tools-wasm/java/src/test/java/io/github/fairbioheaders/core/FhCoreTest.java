@@ -275,7 +275,7 @@ class FhCoreTest {
     }
 
     @Test
-    void seqcolBytesIsItsOwnLimitWithA2GiBDefault() throws Exception {
+    void seqcolMemoryBytesIsItsOwnLimitWithA2GiBDefault() throws Exception {
         FhCore core = FhCore.load();
         try (FhEngine engine = core.engine()) {
             JsonNode applied = JSON.readTree(engine.info()).get("provenance").get("limits_applied");
