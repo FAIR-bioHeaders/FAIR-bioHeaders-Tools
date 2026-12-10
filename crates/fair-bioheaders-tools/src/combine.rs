@@ -657,27 +657,6 @@ fn inflated_header_estimate(
     scan.finish()
 }
 
-/// The length of a gzip input's first decompressed line, its end included,
-/// up to `cap`: an inflating pass that keeps nothing and stops there.
-fn inflated_first_line(input: &[u8], cap: usize) -> usize {
-    let mut length = 0usize;
-    let mut decoder = crate::gzip::Decoder::new();
-    let _ = decoder.push(
-        input,
-        &mut |piece: &[u8]| match memchr::memchr2(b'\n', b'\r', piece) {
-            Some(i) => {
-                length = length.saturating_add(i + 1);
-                Err(())
-            }
-            None => {
-                length = length.saturating_add(piece.len());
-                if length >= cap { Err(()) } else { Ok(()) }
-            }
-        },
-    );
-    length.min(cap)
-}
-
 /// The scan of [`header_estimate`], fed in pieces. The phase ends as the
 /// framer ends it: in FASTA at the first `>` line (any other line, a stray
 /// first line included, keeps it open; review of #305), in GFA and GFF3 at
@@ -903,7 +882,6 @@ impl Engine {
                     sequence,
                     header_len,
                     self.working_room(&stamp, header_len, header_lines, sequence),
-                    true,
                     fault::fails(),
                 )
                 .map_err(|e| match e {
@@ -992,25 +970,14 @@ impl Engine {
 
     /// Memory a framer holds for a sequence file of `kind` (`input`, plain
     /// or gzip): one header line at a time, grown by doubling (up to three
-    /// times the header block), and GFF3's line 1 (its first piece and the
-    /// buffer, capped at the header limit). A plain input is scanned for
-    /// both without allocating; a gzip input is charged the limit, or with
-    /// `inflate` measured by inflating passes that keep nothing and stop
-    /// where the header phase and the first line end
-    /// ([`inflated_header_estimate`], [`inflated_first_line`]).
-    fn framer_room(&self, kind: Kind, input: &[u8], inflate: bool) -> usize {
+    /// times the header block), and GFF3's line 1 (kept up to the header
+    /// limit, grown by doubling when it spans pieces: up to three times what
+    /// is kept while it is copied; review of #313). A plain input is scanned for
+    /// both without allocating; a gzip input is charged the limit.
+    fn framer_room(&self, kind: Kind, input: &[u8]) -> usize {
         let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
         let (header, first) = if input.starts_with(&crate::gzip::MAGIC) {
-            if inflate {
-                let first = if kind == Kind::Gff3 {
-                    inflated_first_line(input, cap)
-                } else {
-                    0
-                };
-                (inflated_header_estimate(kind, input, cap, 0).0, first)
-            } else {
-                (cap, cap)
-            }
+            (cap, cap)
         } else {
             let first = memchr::memchr2(b'\n', b'\r', input).map_or(input.len(), |i| i + 1);
             (header_estimate(kind, input, cap, 0).0, first.min(cap))
@@ -1018,7 +985,7 @@ impl Engine {
         let first = if kind == Kind::Gff3 { first } else { 0 };
         header
             .saturating_mul(3)
-            .saturating_add(first.saturating_mul(2))
+            .saturating_add(first.saturating_mul(3))
     }
 
     /// The room beside the output buffer (see [`room`]): the header (at most
@@ -1043,35 +1010,7 @@ impl Engine {
             .saturating_add(lines.saturating_mul(room::PER_HEADER_LINE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
-            .saturating_add(self.framer_room(stamp.kind, sequence, false))
-    }
-
-    /// The room beside a whole-input strip's payload buffer
-    /// ([`Engine::try_strip_bytes`]; see [`room`]): the fixed allowance and
-    /// the framer's, for `container` (the most of FASTA's, GFA's and
-    /// GFF3's when it is sniffed). A gzip input's header block and first
-    /// line are measured, not charged the limit, so a raised header limit
-    /// costs only what the input holds. Nothing where no room is reserved,
-    /// nor for a container the strip refuses.
-    pub(crate) fn strip_room(&self, container: Container, input: &[u8]) -> usize {
-        if !room::RESERVED {
-            return 0;
-        }
-        let kinds: &[Kind] = match container {
-            Container::Auto => &[Kind::Fasta, Kind::Gfa, Kind::Gff3],
-            other => match other.kind() {
-                Some(Kind::Fasta) => &[Kind::Fasta],
-                Some(Kind::Gfa) => &[Kind::Gfa],
-                Some(Kind::Gff3) => &[Kind::Gff3],
-                None => return 0,
-            },
-        };
-        let framer = kinds
-            .iter()
-            .map(|&kind| self.framer_room(kind, input, true))
-            .max()
-            .unwrap_or(0);
-        room::FIXED.saturating_add(framer)
+            .saturating_add(self.framer_room(stamp.kind, sequence))
     }
 
     /// Reserve and release at once room for reading `metadata` and writing
@@ -1107,12 +1046,7 @@ impl Engine {
                 } else {
                     header_estimate(kind, metadata, cap, node_limit)
                 };
-                (
-                    header,
-                    nodes,
-                    expansion,
-                    self.framer_room(kind, metadata, false),
-                )
+                (header, nodes, expansion, self.framer_room(kind, metadata))
             }
             None => {
                 let limit = self.size_limit(LimitKind::MetadataBytes);
@@ -1786,45 +1720,6 @@ mod tests {
         let mut items = items.clone();
         items.push((key.to_owned(), value));
         Value::Object(items)
-    }
-
-    /// Spec 017 T013g: a whole-input strip's framer room for a gzip input
-    /// is measured as for the plain input (its header block, and GFF3's
-    /// first line), not charged the header limit, so raising the limit
-    /// costs only what the input holds.
-    #[test]
-    fn strip_framer_room_measures_gzip_like_plain() {
-        let engine = crate::EngineBuilder::new()
-            .raise_limit(LimitKind::HeaderBytes, 1 << 40)
-            .build()
-            .unwrap();
-        let inputs = [
-            (Kind::Fasta, ";~a: 1\n;~b: 2\n>s\nACGT\n".to_owned()),
-            (Kind::Gfa, "#~a: 1\nH\tVN:Z:1.0\nS\t1\tACGT\n".to_owned()),
-            (
-                Kind::Gff3,
-                format!("##gff-version 3\n#~a: {}\nchr1\t.\tgene\n", "x".repeat(300)),
-            ),
-        ];
-        for (kind, text) in inputs {
-            let plain = engine.framer_room(kind, text.as_bytes(), true);
-            assert!(plain > 0, "{kind:?}");
-            assert_eq!(
-                engine.framer_room(kind, &gzip(text.as_bytes()), true),
-                plain,
-                "{kind:?}"
-            );
-            // Charged the (raised) limit without measuring.
-            assert!(engine.framer_room(kind, &gzip(text.as_bytes()), false) > 1 << 40);
-        }
-        assert_eq!(inflated_first_line(&gzip(b"##gff-version 3\r\nx"), 100), 16);
-        assert_eq!(inflated_first_line(&gzip(&[b'x'; 500]), 100), 100);
-        assert_eq!(inflated_first_line(&gzip(b""), 100), 0);
-        // Natively no room is reserved; a refused container never has any.
-        if !room::RESERVED {
-            assert_eq!(engine.strip_room(Container::Auto, b">s\nACGT\n"), 0);
-        }
-        assert_eq!(engine.strip_room(Container::MetadataYaml, b"a: 1\n"), 0);
     }
 
     /// Review of #305 (round 3, L-1): a FASTA whose first line is neither

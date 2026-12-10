@@ -568,10 +568,12 @@ fn rejected_json(d: &Diagnostic, written_bytes: u64) -> String {
 
 /// `fh_engine_strip_bytes`: the header block removed, all-or-nothing. The
 /// JSON is the PyO3 `strip_bytes` shape without the payload, which is
-/// returned beside it (empty on a rejection). The payload buffer is
-/// allocated fallibly, sized once (a gzip/BGZF input's decompressed size is
-/// counted first) with the strip's working room reserved beside it, so a
-/// payload that does not fit is `FH_E_RANGE`, not a trap (spec 017 T013g).
+/// returned beside it (empty on a rejection). `Engine::try_strip_bytes`: a
+/// dry run gives a rejection or call failure first, as before, or the
+/// payload's exact size; the buffer is then allocated fallibly, once, with
+/// working room reserved beside it, and the framer's buffers grow
+/// fallibly, so memory that runs out is `FH_E_RANGE`, not a trap (spec 017
+/// T013g).
 pub fn strip_bytes(engine: &Engine, c: i32, data: &[u8]) -> Result<(String, Vec<u8>), Failure> {
     match engine.try_strip_bytes(container(c)?, data) {
         Ok((payload, summary)) => Ok((stripped_json(summary), payload)),

@@ -12,21 +12,37 @@ are released together from `core-vX.Y.Z` tags; see
   `StripBytesError` (`Strip(StripError)`, or `OutOfMemory(message)`): the
   same payload, summary and diagnostics as `Engine::strip_bytes`, with the
   payload buffer allocated fallibly. `Engine::strip_bytes` is unchanged.
-  - **Wasm** (`fh_strip_bytes`): the buffer is sized once, exactly (a
-    gzip/BGZF input's decompressed size counted by a first inflating pass,
-    so it never grows by doubling), with 512 KiB plus the framer's room
-    reserved beside it (for gzip, the header block and a GFF3's line 1 are
-    measured by passes that stop where they end, not charged
-    `header_bytes`). A payload or room that does not fit is `FH_E_RANGE`
-    (host code 4: "memory ran out holding the stripped payload in memory
-    (n bytes or more); use a host with more memory, or strip in chunks or
-    file to file where the binding can"), and the instance stays usable;
-    before, it trapped and poisoned the instance. Swept across the point
-    where memory runs out in both hosts (plain, gzip, BGZF, sniffed, a
-    gzip GFF3 that is one line, a rejection): 0 traps. Payloads, documents
-    and diagnostics are unchanged (the parity cases are byte-identical).
-    The Wasm interface stays 0.5: no export, document or result changed,
-    and `FH_E_RANGE` is a code every host already handles.
+  - **Wasm** (`fh_strip_bytes`):
+    - The strip first does a dry run of the same pipeline into a counting
+      sink. A rejection or a call failure comes from it exactly as before,
+      before anything input-sized is reserved, so a cheap rejection is
+      never `FH_E_RANGE`. Otherwise it gives the payload's exact size.
+    - The buffer is then reserved once at that size (never grown by
+      doubling), with 512 KiB of room reserved and released beside it. A
+      gzip input reserves 512 KiB before the dry run, for its inflater.
+    - The framer's buffers grow fallibly.
+    - A payload, room or header block that does not fit is `FH_E_RANGE`
+      (host code 4: "memory ran out holding the stripped payload in memory
+      (n bytes or more); use a host with more memory, or strip in chunks
+      or file to file where the binding can"), and the instance stays
+      usable. Before, it trapped and poisoned the instance. A payload over
+      one buffer's limit (2^31 - 1 bytes) says so instead of asking for
+      more memory.
+    - Swept across the point where memory runs out in both hosts, 0 traps:
+      plain, gzip, BGZF, sniffed, a rejection, and gzip GFF3 that is one
+      line, whose line 1 is split across members or led by blanks, at the
+      default and a 1 GiB `header_bytes`.
+    - Whenever memory suffices, payloads, documents, diagnostics and call
+      failures are unchanged (the parity cases are byte-identical to
+      0.7.0's).
+    - The Wasm interface stays 0.5 and the C ABI 0.7: only a trap or an
+      abort became `FH_E_RANGE`, a code every host already handles.
+    - Combine has the same count-then-reserve shape: Tools#314.
+  - **GFF3's line 1, split across decoder pieces, grows by doubling up to
+    what is kept, not straight to the cap (review of #313).** Under a
+    raised `header_bytes` a short version line split across gzip members
+    reserved the whole limit (1 GiB). Combine's framer room charges three
+    times line 1 for it (was twice).
   - **C ABI** (`fh_engine_strip_bytes`) and **PyO3** (`Engine.strip_bytes`,
     so `fair_bioheaders_tools.Engine.strip` on bytes): memory that runs out
     holding the payload is `FH_E_RANGE` / `MemoryError` instead of an
@@ -36,9 +52,11 @@ are released together from `core-vX.Y.Z` tags; see
     (the input's size first, growing as before), each now fallible, so
     nothing else changes; no room is reserved there. The ABI stays 0.7
     (no symbol or signature changed).
-  - A container sniffed from a whole input is sniffed in place: the strip
-    no longer copies a plain input whole into its sniffing buffer first
-    (on every binding: one input-sized allocation fewer for `auto`).
+  - A sniffed container buffers at most the 64 KiB sniffing reads, and the
+    rest of a piece is framed in place. Before, a whole plain input was
+    copied into the sniffing buffer, and so was a large chunk after a short
+    first one. This applies to every binding: one input-sized allocation
+    fewer for `auto`.
   - `strip::fault::fail_output_allocation` (fault injection) makes the
     payload allocation fail; a C test checks the `FH_E_RANGE` arm, and a
     Python test under `RLIMIT_AS` the `MemoryError` arm (a 512 MiB strip).

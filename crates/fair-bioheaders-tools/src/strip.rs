@@ -167,6 +167,10 @@ struct StripPump<W> {
     /// many bytes (the last one shorter), and the writer is flushed after
     /// each window frames cleanly. Holds the incomplete window.
     window: Option<(usize, Vec<u8>)>,
+    /// Whether the framer's buffers grow fallibly, and whether one could
+    /// not ([`Framer::fallible_memory`]; the whole-input strip).
+    fallible: bool,
+    out_of_memory: bool,
     writer: W,
 }
 
@@ -196,8 +200,18 @@ impl<W: Write> StripPump<W> {
             written_bytes: 0,
             io_error: None,
             window: None,
+            fallible: false,
+            out_of_memory: false,
             writer,
         })
+    }
+
+    /// The framer's buffers grow fallibly: memory that runs out sets
+    /// `out_of_memory` and fails the push, rather than aborting.
+    fn fallible(mut self) -> StripPump<W> {
+        self.fallible = true;
+        self.framer = self.framer.take().map(Framer::fallible_memory);
+        self
     }
 
     /// One compressed-domain chunk (or EOF via `None`).
@@ -300,20 +314,28 @@ impl<W: Write> StripPump<W> {
         if let Some(buffer) = &mut self.detect {
             // Sniffed in place when nothing is buffered yet, so a whole
             // input (`strip_bytes`) is not copied first (spec 017 T013g: the
-            // copy was the input's size, beside the payload). Otherwise the
-            // buffer stays under twice the sniff limit: a piece that does
-            // not make it ready is shorter than that limit.
+            // copy was the input's size, beside the payload).
             if buffer.is_empty() && crate::engine::sniff_ready(piece, &mut self.sniffed) {
                 self.detect = None;
                 return self.exit_detect(piece);
             }
-            buffer.extend_from_slice(piece);
+            // Otherwise at most what sniffing reads is buffered ([`SNIFF_LIMIT`]
+            // in all); the rest of the piece is framed in place after it
+            // (review of #313: a short first chunk followed by a large one
+            // copied the large one whole).
+            let room = crate::engine::SNIFF_LIMIT.saturating_sub(buffer.len());
+            let (head, rest) = piece.split_at(piece.len().min(room));
+            buffer.extend_from_slice(head);
             if !crate::engine::sniff_ready(buffer, &mut self.sniffed) {
                 return Ok(());
             }
             let sniffed = std::mem::take(buffer);
             self.detect = None;
-            return self.exit_detect(&sniffed);
+            self.exit_detect(&sniffed)?;
+            if rest.is_empty() {
+                return Ok(());
+            }
+            return self.framing(Some(rest));
         }
         self.framing(Some(piece))
     }
@@ -337,7 +359,12 @@ impl<W: Write> StripPump<W> {
         };
         self.container = sniffed;
         let kind = sniffed.kind().expect("checked above");
-        self.framer = Some(framer_for(&self.engine, kind));
+        let framer = framer_for(&self.engine, kind);
+        self.framer = Some(if self.fallible {
+            framer.fallible_memory()
+        } else {
+            framer
+        });
         // A UTF-8 BOM before the block is rejected (R7), like the reference:
         // sniff tolerated it for detection only.
         if bytes.starts_with(BOM) {
@@ -389,6 +416,13 @@ impl<W: Write> StripPump<W> {
             return Err(StripError::Engine(EngineError::io(&error)));
         }
         if let Err(error) = push {
+            if self.framer.as_ref().is_some_and(Framer::out_of_memory) {
+                // Not a verdict: the caller reports running out of memory.
+                self.out_of_memory = true;
+                return Err(StripError::Engine(EngineError::Internal {
+                    message: "memory ran out holding the header block".to_owned(),
+                }));
+            }
             let FramingError {
                 code,
                 message,
@@ -469,20 +503,14 @@ pub(crate) enum ReservingStripError {
 impl Engine {
     /// [`Engine::strip_bytes`] into one buffer allocated fallibly, with
     /// `spare` bytes of room beyond the payload (so a caller can insert
-    /// that much without reallocating). With `exact`, the buffer is
-    /// reserved once, at a bound of the payload plus `spare`: the input's
-    /// size for a plain input, and for a gzip/BGZF input its decompressed
-    /// size, counted by a first inflating pass that holds nothing (so the
-    /// buffer never grows by doubling, which would hold up to three times
-    /// the payload while it is copied). Without it, the first reservation
-    /// is the input's size plus `spare` and the buffer grows as
-    /// [`Engine::strip_bytes`]'s does (by doubling for a gzip input), each
-    /// growth fallible: one pass, as natively, where memory is given back.
-    /// Running out of memory is [`ReservingStripError::OutOfMemory`], never
-    /// an abort. `fail` simulates it (fault injection).
-    ///
-    /// The container is checked before anything is reserved, so a
-    /// metadata container is an invalid argument whatever the input's size.
+    /// that much without reallocating). The buffer is reserved once, at a
+    /// bound of the payload plus `spare`: the input's size for a plain
+    /// input, and for a gzip/BGZF input its decompressed size, counted by
+    /// a first inflating pass that holds nothing (so the buffer never grows
+    /// by doubling, which would hold up to three times the payload while
+    /// it is copied). Running out of memory is
+    /// [`ReservingStripError::OutOfMemory`], never an abort. `fail`
+    /// simulates it (fault injection).
     ///
     /// `headroom` more bytes are reserved with the buffer and released at
     /// once, before the strip: a host whose memory only grows (Wasm) keeps
@@ -496,16 +524,9 @@ impl Engine {
         input: &[u8],
         spare: usize,
         headroom: usize,
-        exact: bool,
         fail: bool,
     ) -> Result<(Vec<u8>, StripSummary), ReservingStripError> {
-        let writer = ReservingVec {
-            bytes: Vec::new(),
-            out_of_memory: false,
-        };
-        let mut pump =
-            StripPump::new(self, container, writer).map_err(ReservingStripError::Strip)?;
-        let payload_bound = if exact && input.starts_with(&gzip::MAGIC) {
+        let payload_bound = if input.starts_with(&gzip::MAGIC) {
             // What the main pass will decompress, at most: an invalid
             // stream stops both passes at the same byte, and the main pass
             // reports its error.
@@ -516,8 +537,8 @@ impl Engine {
             input.len()
         };
         let wanted = payload_bound.saturating_add(spare);
-        if fail || pump.writer.bytes.try_reserve_exact(wanted).is_err() {
-            drop(pump);
+        let mut bytes = Vec::new();
+        if fail || bytes.try_reserve_exact(wanted).is_err() {
             return Err(ReservingStripError::OutOfMemory {
                 output: wanted,
                 room: 0,
@@ -525,13 +546,19 @@ impl Engine {
         }
         let mut room = Vec::<u8>::new();
         if room.try_reserve_exact(headroom).is_err() {
-            drop(pump);
+            drop(bytes);
             return Err(ReservingStripError::OutOfMemory {
                 output: wanted,
                 room: headroom,
             });
         }
         drop(room);
+        let writer = ReservingVec {
+            bytes,
+            out_of_memory: false,
+        };
+        let mut pump =
+            StripPump::new(self, container, writer).map_err(ReservingStripError::Strip)?;
         let pushed = pump
             .push_input(Some(input))
             .and_then(|()| pump.push_input(None));
@@ -551,53 +578,122 @@ impl Engine {
     }
 
     /// [`Engine::strip_bytes`], with running out of memory an error
-    /// ([`StripBytesError::OutOfMemory`]) rather than an abort: the payload
-    /// buffer is allocated fallibly, and the same payload, summary and
-    /// diagnostics are returned otherwise. Where memory only grows (Wasm)
-    /// the buffer is sized exactly, once (a gzip/BGZF input is counted by a
-    /// first inflating pass), with room for the strip's other work reserved
-    /// beside it, so a payload that does not fit is an error before the
-    /// strip starts rather than a trap during it. Elsewhere it is one pass
-    /// with the same allocations as [`Engine::strip_bytes`], each fallible.
+    /// ([`StripBytesError::OutOfMemory`]) rather than an abort or a trap:
+    /// the payload buffer and the framer's buffers are allocated fallibly.
+    /// Whenever memory suffices the payload, summary, rejection and call
+    /// failure are [`Engine::strip_bytes`]'s.
+    ///
+    /// Where memory only grows (Wasm) the strip runs twice: first a dry run
+    /// of the same pipeline into a sink that only counts, which returns a
+    /// rejection or an invalid argument exactly as [`Engine::strip_bytes`]
+    /// would (before anything input-sized is reserved) and otherwise gives
+    /// the payload's exact size; then the buffer is reserved once at that
+    /// size, with 512 KiB of room for the rest of the call reserved and
+    /// released beside it, and the strip runs into it. A gzip/BGZF input is
+    /// first preceded by a 512 KiB reservation, released at once, before the
+    /// dry run builds its inflater. Elsewhere it is one pass with
+    /// [`Engine::strip_bytes`]'s allocations, each fallible (a dry run would
+    /// cost a second inflating pass, and a freed block goes back to the
+    /// system, so reserving room proves nothing there).
     pub fn try_strip_bytes(
         &self,
         container: Container,
         input: &[u8],
     ) -> Result<(Vec<u8>, StripSummary), StripBytesError> {
         crate::engine::guard(|| {
-            // Where memory only grows, the fixed room first, before the
-            // passes that measure the input build their inflaters (review
-            // of #305: a nearly full memory is an error, not a trap there).
-            if crate::combine::room::RESERVED {
-                let mut probe = Vec::<u8>::new();
-                if probe
-                    .try_reserve_exact(crate::combine::room::FIXED)
-                    .is_err()
-                {
-                    return Err(StripBytesError::OutOfMemory(format!(
-                        "memory ran out reserving room to strip the input ({} bytes); \
-                         use a host with more memory",
-                        crate::combine::room::FIXED
-                    )));
-                }
-            }
-            let room = self.strip_room(container, input);
-            self.strip_bytes_reserving(
+            self.strip_bytes_fallible(
                 container,
                 input,
-                0,
-                room,
                 crate::combine::room::RESERVED,
                 fault::fails(),
             )
-            .map_err(|e| match e {
-                ReservingStripError::Strip(e) => StripBytesError::Strip(e),
-                ReservingStripError::OutOfMemory { output, room } => {
-                    StripBytesError::OutOfMemory(out_of_memory_message(output, room))
-                }
-            })
         })
     }
+
+    /// [`Engine::try_strip_bytes`], with a dry run first when `exact` (see
+    /// there); `fail` makes the payload's allocation fail (fault injection).
+    pub(crate) fn strip_bytes_fallible(
+        &self,
+        container: Container,
+        input: &[u8],
+        exact: bool,
+        fail: bool,
+    ) -> Result<(Vec<u8>, StripSummary), StripBytesError> {
+        let room = if exact {
+            crate::combine::room::FIXED
+        } else {
+            0
+        };
+        let bound = if exact {
+            // The dry run's inflater, and the small allocations beside it,
+            // are not fallible: room for them first (Tools#310). A plain
+            // input builds none, so a cheap rejection needs no room.
+            if input.starts_with(&gzip::MAGIC) && !reserve_and_release(room) {
+                return Err(StripBytesError::OutOfMemory(format!(
+                    "memory ran out reserving room to strip the input ({room} bytes); \
+                     use a host with more memory"
+                )));
+            }
+            let mut dry = StripPump::new(self, container, std::io::sink())
+                .map_err(StripBytesError::Strip)?
+                .fallible();
+            let pushed = dry
+                .push_input(Some(input))
+                .and_then(|()| dry.push_input(None));
+            if dry.out_of_memory {
+                drop(dry);
+                return Err(StripBytesError::OutOfMemory(header_out_of_memory_message()));
+            }
+            pushed.map_err(StripBytesError::Strip)?;
+            usize::try_from(dry.summary().payload_bytes).unwrap_or(usize::MAX)
+        } else {
+            input.len()
+        };
+        let mut pump = StripPump::new(
+            self,
+            container,
+            ReservingVec {
+                bytes: Vec::new(),
+                out_of_memory: false,
+            },
+        )
+        .map_err(StripBytesError::Strip)?
+        .fallible();
+        if fail || pump.writer.bytes.try_reserve_exact(bound).is_err() {
+            drop(pump);
+            return Err(StripBytesError::OutOfMemory(payload_out_of_memory_message(
+                bound, 0,
+            )));
+        }
+        if !reserve_and_release(room) {
+            drop(pump);
+            return Err(StripBytesError::OutOfMemory(payload_out_of_memory_message(
+                bound, room,
+            )));
+        }
+        let pushed = pump
+            .push_input(Some(input))
+            .and_then(|()| pump.push_input(None));
+        if pump.writer.out_of_memory {
+            let needed = pump.writer.bytes.len().saturating_add(1);
+            drop(pump);
+            return Err(StripBytesError::OutOfMemory(payload_out_of_memory_message(
+                needed, 0,
+            )));
+        }
+        if pump.out_of_memory {
+            drop(pump);
+            return Err(StripBytesError::OutOfMemory(header_out_of_memory_message()));
+        }
+        pushed.map_err(StripBytesError::Strip)?;
+        let summary = pump.summary();
+        Ok((pump.into_writer().bytes, summary))
+    }
+}
+
+/// Reserve `bytes` and release them at once: whether they could be had.
+fn reserve_and_release(bytes: usize) -> bool {
+    Vec::<u8>::new().try_reserve_exact(bytes).is_ok()
 }
 
 /// Why [`Engine::try_strip_bytes`] returned no payload.
@@ -620,10 +716,19 @@ impl From<EngineError> for StripBytesError {
     }
 }
 
-/// The message of [`StripBytesError::OutOfMemory`]: `bytes` is the
-/// payload's size, at least; `room` the working room that did not fit
-/// beside it (0 when the payload itself did not fit).
-fn out_of_memory_message(bytes: usize, room: usize) -> String {
+/// The message of [`StripBytesError::OutOfMemory`] for the payload:
+/// `bytes` is the payload's size, at least; `room` the working room that
+/// did not fit beside it (0 when the payload itself did not fit). A payload
+/// larger than one buffer can be (2^31 - 1 bytes in Wasm) says so instead:
+/// more memory would not help.
+fn payload_out_of_memory_message(bytes: usize, room: usize) -> String {
+    if bytes > isize::MAX as usize {
+        return format!(
+            "the stripped payload ({bytes} bytes) is larger than one buffer can be here \
+             ({} bytes); strip in chunks or file to file where the binding can",
+            isize::MAX
+        );
+    }
     let beside = if room > 0 {
         format!(", with {room} bytes of working room beside it")
     } else {
@@ -633,6 +738,14 @@ fn out_of_memory_message(bytes: usize, room: usize) -> String {
         "memory ran out holding the stripped payload in memory ({bytes} bytes or more{beside}); \
          use a host with more memory, or strip in chunks or file to file where the binding can"
     )
+}
+
+/// The message of [`StripBytesError::OutOfMemory`] when the header block's
+/// buffers could not grow.
+fn header_out_of_memory_message() -> String {
+    "memory ran out holding the header block while stripping in memory; \
+     use a host with more memory, or strip in chunks or file to file where the binding can"
+        .to_owned()
 }
 
 /// Test-only fault injection: make the whole-input strip's payload buffer
@@ -1259,151 +1372,196 @@ mod tests {
         out
     }
 
-    /// Spec 017 T013g: the fallible whole-input strip returns what
-    /// `strip_bytes` returns (payload, summary, rejection), exact or not,
-    /// for plain, gzip and BGZF inputs.
-    #[test]
-    fn reserving_strip_matches_strip_bytes() {
-        let engine = Engine::new().unwrap();
-        let plain = fasta(200_000);
-        let late = b">s\nACGT\n;~schema: late\n".to_vec();
-        let inputs = [
-            plain.clone(),
-            gzip(&plain),
-            bgzf(&plain, 65_280),
-            late.clone(),
-            gzip(&late),
-            b"".to_vec(),
-            gzip(b""),
-            // A truncated gzip stream: rejected (R1) by both.
-            gzip(&plain)[..100].to_vec(),
-        ];
-        for (i, input) in inputs.iter().enumerate() {
-            for container in [Container::Auto, Container::Fasta] {
-                let expected = engine.strip_bytes(container, input);
-                for exact in [true, false] {
-                    let got =
-                        engine.strip_bytes_reserving(container, input, 0, 1 << 20, exact, false);
-                    match (&expected, got) {
-                        (Ok((p, s)), Ok((q, t))) => {
-                            assert_eq!(p, &q, "{i} {exact}");
-                            assert_eq!(
-                                (s.header_lines, s.header_bytes, s.payload_bytes),
-                                (t.header_lines, t.header_bytes, t.payload_bytes)
-                            );
-                        }
-                        (
-                            Err(StripError::Framing { diagnostic: d, .. }),
-                            Err(ReservingStripError::Strip(StripError::Framing {
-                                diagnostic: e,
-                                ..
-                            })),
-                        ) => assert_eq!((d.code, &d.message), (e.code, &e.message), "{i}"),
-                        (expected, got) => panic!("{i} {exact}: {expected:?} vs {got:?}"),
-                    }
-                }
-                let tried = engine.try_strip_bytes(container, input);
-                match (&expected, tried) {
-                    (Ok((p, _)), Ok((q, _))) => assert_eq!(p, &q, "{i}"),
-                    (Err(StripError::Framing { .. }), Err(StripBytesError::Strip(_))) => {}
-                    (expected, got) => panic!("{i}: {expected:?} vs {got:?}"),
-                }
-            }
+    /// A comparable form of a strip's outcome: the payload and summary, or
+    /// the rejection's diagnostic, or the call failure.
+    fn outcome(result: Result<(Vec<u8>, StripSummary), StripError>) -> String {
+        match result {
+            Ok((p, s)) => format!(
+                "ok {} {} {} {:?}",
+                s.header_lines,
+                s.header_bytes,
+                s.payload_bytes,
+                Sha::digest(&p)
+            ),
+            Err(StripError::Framing {
+                diagnostic,
+                written_bytes,
+            }) => format!("rejected {diagnostic:?} {written_bytes}"),
+            Err(StripError::Engine(e)) => format!("failed {e:?}"),
         }
     }
 
-    /// The exact buffer is reserved once at the payload's bound: the input
-    /// for a plain input, the decompressed size for gzip and BGZF, so a
-    /// gzip payload many times its input never grows by doubling (which
-    /// holds up to three times the payload while it is copied). Without
-    /// `exact` the buffer starts at the input's size and grows, as
-    /// `strip_bytes`'s does.
+    use sha2::Digest as _;
+    type Sha = sha2::Sha256;
+
+    /// Inputs whose strips succeed, are rejected (late header, BOM, a GFF3
+    /// header before its version line, the header limit, truncated gzip) or
+    /// fail (a sniffed metadata document), plain and gzip.
+    fn inputs() -> Vec<(Container, Vec<u8>)> {
+        let plain = fasta(200_000);
+        let late = b">s\nACGT\n;~schema: late\n".to_vec();
+        let bom = [b"\xef\xbb\xbf".to_vec(), plain.clone()].concat();
+        let gff3 = b"#~schema: x\n##gff-version 3\nchr1\t.\tgene\n".to_vec();
+        let mut big_header = b";~x: ".to_vec();
+        big_header.extend(std::iter::repeat_n(b'a', 2 << 20));
+        big_header.extend_from_slice(b"\n>s\nACGT\n");
+        let mut out = Vec::new();
+        for data in [
+            plain.clone(),
+            late,
+            bom,
+            big_header,
+            b"".to_vec(),
+            b"schema: x\n".to_vec(),
+        ] {
+            for container in [Container::Auto, Container::Fasta] {
+                out.push((container, data.clone()));
+                out.push((container, gzip(&data)));
+            }
+        }
+        out.push((Container::Fasta, bgzf(&plain, 65_280)));
+        out.push((Container::Fasta, gzip(&plain)[..100].to_vec()));
+        out.push((Container::Gff3, gff3.clone()));
+        out.push((Container::Gff3, gzip(&gff3)));
+        out.push((Container::MetadataYaml, plain));
+        out
+    }
+
+    /// Spec 017 T013g: the fallible whole-input strip gives exactly what
+    /// `strip_bytes` gives (payload, summary, rejection with its written
+    /// bytes, call failure), with the dry run (Wasm) and without (native).
+    #[test]
+    fn fallible_strip_matches_strip_bytes() {
+        let engine = Engine::new().unwrap();
+        for (i, (container, input)) in inputs().iter().enumerate() {
+            let expected = outcome(engine.strip_bytes(*container, input));
+            for exact in [true, false] {
+                let got = match engine.strip_bytes_fallible(*container, input, exact, false) {
+                    Ok(r) => outcome(Ok(r)),
+                    Err(StripBytesError::Strip(e)) => outcome(Err(e)),
+                    Err(e) => panic!("{i} {exact}: {e:?}"),
+                };
+                assert_eq!(got, expected, "{i} {container:?} {exact}");
+            }
+            let got = match engine.try_strip_bytes(*container, input) {
+                Ok(r) => outcome(Ok(r)),
+                Err(StripBytesError::Strip(e)) => outcome(Err(e)),
+                Err(e) => panic!("{i}: {e:?}"),
+            };
+            assert_eq!(got, expected, "{i}");
+        }
+    }
+
+    /// Review of #313 (F3): with the dry run, a rejection or a call failure
+    /// comes before anything input-sized is reserved, as `strip_bytes`
+    /// gives it: a payload that could never be held does not turn a cheap
+    /// rejection into out of memory.
+    #[test]
+    fn a_rejection_comes_before_the_payload_is_reserved() {
+        let engine = Engine::new().unwrap();
+        let mut rejected = 0;
+        for (i, (container, input)) in inputs().iter().enumerate() {
+            let expected = engine.strip_bytes(*container, input);
+            if expected.is_ok() {
+                assert!(matches!(
+                    engine.strip_bytes_fallible(*container, input, true, true),
+                    Err(StripBytesError::OutOfMemory(_))
+                ));
+                continue;
+            }
+            rejected += 1;
+            match engine.strip_bytes_fallible(*container, input, true, true) {
+                Err(StripBytesError::Strip(e)) => {
+                    assert_eq!(outcome(Err(e)), outcome(expected), "{i}")
+                }
+                other => panic!("{i}: {other:?}"),
+            }
+        }
+        assert!(rejected >= 10, "{rejected}");
+    }
+
+    /// The exact buffer is reserved once at the payload's size, found by
+    /// the dry run (plain, gzip, BGZF), so a gzip payload many times its
+    /// input never grows by doubling (which holds up to three times the
+    /// payload while it is copied). Without the dry run the buffer starts
+    /// at the input's size and grows, as `strip_bytes`'s does.
     #[test]
     fn exact_buffer_is_sized_once_and_never_doubles() {
         let engine = Engine::new().unwrap();
-        // No header: the payload is the whole decompressed input.
-        let data = b">s\n"
-            .iter()
-            .copied()
-            .chain(std::iter::repeat_n(b'A', 4 << 20))
-            .collect::<Vec<u8>>();
-        for input in [data.clone(), gzip(&data), bgzf(&data, 65_280)] {
-            let (payload, _) = engine
-                .strip_bytes_reserving(Container::Fasta, &input, 0, 0, true, false)
-                .unwrap();
-            assert_eq!(payload, data);
-            assert_eq!(payload.capacity(), data.len());
-        }
-        // The doubling case: a gzip input far smaller than its payload.
+        let data = fasta(4 << 20);
         let compressed = gzip(&data);
         assert!(compressed.len() * 100 < data.len());
+        for input in [data.clone(), compressed.clone(), bgzf(&data, 65_280)] {
+            let (payload, _) = engine
+                .strip_bytes_fallible(Container::Auto, &input, true, false)
+                .unwrap();
+            assert!(payload.len() < data.len(), "the header is stripped");
+            assert_eq!(payload.capacity(), payload.len());
+        }
+        // The doubling case, without the dry run.
         let (payload, _) = engine
-            .strip_bytes_reserving(Container::Fasta, &compressed, 0, 0, false, false)
+            .strip_bytes_fallible(Container::Fasta, &compressed, false, false)
             .unwrap();
-        assert_eq!(payload, data);
-        assert!(payload.capacity() > data.len(), "grew by doubling");
-        // With spare room, and with a header stripped (the payload is
-        // smaller than its bound).
-        let plain = fasta(10_000);
-        let (payload, _) = engine
-            .strip_bytes_reserving(Container::Auto, &gzip(&plain), 7, 0, true, false)
-            .unwrap();
-        assert_eq!(payload.capacity(), plain.len() + 7);
-        assert!(payload.len() < plain.len());
+        assert!(payload.capacity() > payload.len(), "grew by doubling");
     }
 
-    /// Memory that runs out is `OutOfMemory` (the payload, or the room
-    /// beside it), never an abort; the container is checked first.
+    /// Memory that runs out is `OutOfMemory`, never an abort, and the
+    /// messages say what did not fit.
     #[test]
     fn out_of_memory_is_an_error() {
         let engine = Engine::new().unwrap();
         let plain = fasta(1000);
-        let compressed = gzip(&plain);
-        for (input, bound) in [(&plain, plain.len()), (&compressed, plain.len())] {
-            match engine.strip_bytes_reserving(Container::Auto, input, 3, 0, true, true) {
-                Err(ReservingStripError::OutOfMemory { output, room: 0 }) => {
-                    assert_eq!(output, bound + 3)
+        for input in [plain.clone(), gzip(&plain)] {
+            for exact in [true, false] {
+                match engine.strip_bytes_fallible(Container::Auto, &input, exact, true) {
+                    Err(StripBytesError::OutOfMemory(m)) => assert!(
+                        m.starts_with("memory ran out holding the stripped payload in memory ("),
+                        "{m}"
+                    ),
+                    other => panic!("{other:?}"),
                 }
-                _ => panic!("expected out of memory"),
-            }
-            // Room that cannot be had beside the payload.
-            match engine.strip_bytes_reserving(Container::Auto, input, 0, usize::MAX, true, false) {
-                Err(ReservingStripError::OutOfMemory { output, room }) => {
-                    assert_eq!((output, room), (bound, usize::MAX))
-                }
-                _ => panic!("expected out of memory"),
-            }
-            // A payload that cannot be had at all.
-            match engine.strip_bytes_reserving(Container::Auto, input, usize::MAX, 0, true, false) {
-                Err(ReservingStripError::OutOfMemory { output, room: 0 }) => {
-                    assert_eq!(output, usize::MAX)
-                }
-                _ => panic!("expected out of memory"),
             }
         }
-        // A metadata container is an invalid argument, before anything is
-        // reserved.
-        assert!(matches!(
-            engine.strip_bytes_reserving(Container::MetadataYaml, &plain, 0, 0, true, true),
-            Err(ReservingStripError::Strip(StripError::Engine(
-                EngineError::InvalidArgument { .. }
-            )))
-        ));
-        assert!(matches!(
-            engine.try_strip_bytes(Container::MetadataYaml, &plain),
-            Err(StripBytesError::Strip(StripError::Engine(
-                EngineError::InvalidArgument { .. }
-            )))
-        ));
-        let message = out_of_memory_message(10, 0);
         assert_eq!(
-            message,
+            payload_out_of_memory_message(10, 0),
             "memory ran out holding the stripped payload in memory (10 bytes or more); \
              use a host with more memory, or strip in chunks or file to file where the binding can"
         );
         assert!(
-            out_of_memory_message(10, 5)
+            payload_out_of_memory_message(10, 5)
                 .contains("(10 bytes or more, with 5 bytes of working room beside it)")
         );
+        // Larger than one buffer can be: more memory would not help.
+        let m = payload_out_of_memory_message(isize::MAX as usize + 1, 0);
+        assert!(m.contains("is larger than one buffer can be here"), "{m}");
+        assert!(!m.contains("more memory"), "{m}");
+        assert!(
+            header_out_of_memory_message().starts_with("memory ran out holding the header block")
+        );
+    }
+
+    /// Review of #313 (L1): a sniffed container buffers at most what
+    /// sniffing reads, whatever the chunks: a short first chunk and then a
+    /// large one strip as the whole input does.
+    #[test]
+    fn sniffing_buffers_at_most_the_sniff_limit() {
+        let engine = Engine::new().unwrap();
+        let data = fasta(1 << 20);
+        let blank_led = [vec![b'\n'; 70_000], data.clone()].concat();
+        for input in [&data, &blank_led] {
+            let expected = outcome(engine.strip_bytes(Container::Auto, input));
+            for first in [1usize, 5, 15, 16, 17, 65_535, 70_000] {
+                let mut pump = StripPump::new(&engine, Container::Auto, Vec::new()).unwrap();
+                let got = pump
+                    .push_input(Some(&input[..first]))
+                    .and_then(|()| pump.push_input(Some(&input[first..])))
+                    .and_then(|()| pump.push_input(None))
+                    .map(|()| {
+                        let summary = pump.summary();
+                        (pump.into_writer(), summary)
+                    });
+                assert_eq!(outcome(got), expected, "{first}");
+            }
+        }
     }
 }

@@ -168,6 +168,27 @@ pub struct Framer {
     total: u64,
     ended: bool,
     header_only: bool,
+    /// Whether the buffers grow fallibly ([`Framer::fallible_memory`]),
+    /// and whether one could not.
+    fallible: bool,
+    out_of_memory: bool,
+}
+
+/// Grow `buffer` by `extra` bytes (amortized, or exactly), fallibly when
+/// `fallible`: `Err` when memory ran out.
+fn grow(buffer: &mut Vec<u8>, extra: usize, exact: bool, fallible: bool) -> Result<(), ()> {
+    match (fallible, exact) {
+        (true, true) => buffer.try_reserve_exact(extra).map_err(|_| ()),
+        (true, false) => buffer.try_reserve(extra).map_err(|_| ()),
+        (false, true) => {
+            buffer.reserve_exact(extra);
+            Ok(())
+        }
+        (false, false) => {
+            buffer.reserve(extra);
+            Ok(())
+        }
+    }
 }
 
 impl Framer {
@@ -197,7 +218,36 @@ impl Framer {
             total: 0,
             ended: false,
             header_only: false,
+            fallible: false,
+            out_of_memory: false,
         }
+    }
+
+    /// Grow the buffers the header phase holds (the line being framed, a
+    /// held piece, GFF3's line 1) fallibly: when memory runs out, `push`
+    /// fails and [`Framer::out_of_memory`] is true, so an in-memory strip
+    /// can report it rather than abort or trap (spec 017 T013g). The error
+    /// `push` returns then is not a verdict; callers that set this must
+    /// check [`Framer::out_of_memory`] first.
+    pub(crate) fn fallible_memory(mut self) -> Framer {
+        self.fallible = true;
+        self
+    }
+
+    /// Whether a fallible buffer could not grow ([`Framer::fallible_memory`]).
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory
+    }
+
+    /// The error `push` returns when memory ran out (only with
+    /// [`Framer::fallible_memory`]).
+    fn ran_out(&mut self) -> FramingError {
+        self.out_of_memory = true;
+        FramingError::new(
+            Code::LimitDecompressed,
+            "memory ran out holding the header block",
+            None,
+        )
     }
 
     /// Frame the header block only (Validate): bytes after the block's end are
@@ -246,6 +296,9 @@ impl Framer {
                 None => std::mem::take(&mut self.pending).into(),
                 Some(c) if !self.pending.is_empty() => {
                     let mut d = std::mem::take(&mut self.pending);
+                    if grow(&mut d, c.len(), false, self.fallible).is_err() {
+                        return Err(self.ran_out());
+                    }
                     d.extend_from_slice(c);
                     d.into()
                 }
@@ -253,7 +306,13 @@ impl Framer {
             };
             let position = self.header_phase(&data, is_final, out)?;
             if self.in_header {
-                self.pending = data[position..].to_vec();
+                let rest = &data[position..];
+                let mut pending = Vec::new();
+                if grow(&mut pending, rest.len(), true, self.fallible).is_err() {
+                    return Err(self.ran_out());
+                }
+                pending.extend_from_slice(rest);
+                self.pending = pending;
                 if is_final && self.line == Some(LineKind::Header) {
                     let line = self.header_line_number;
                     out(Part::Header(&self.parts, line));
@@ -380,13 +439,25 @@ impl Framer {
                 // #305).
                 let cap = limit.saturating_add(1);
                 let take = &piece[..piece.len().min(cap.saturating_sub(self.first_line.len()))];
-                // Grown once, straight to the cap, when a later piece does
-                // not fit: never by doubling (each step would leave a freed
-                // block behind and peak at three times the line).
-                if !self.first_line.is_empty()
-                    && self.first_line.len() + take.len() > self.first_line.capacity()
-                {
-                    self.first_line.reserve_exact(cap - self.first_line.len());
+                // Grown by doubling up to the cap when a later piece does not
+                // fit, not straight to the cap: a raised header limit would
+                // reserve it whole for a short line split across pieces
+                // (review of #313: a gzip `##gff` / `-version 3` split
+                // reserved 1 GiB). Each step leaves the old block behind, so
+                // the peak is three times the line kept (`framer_room`).
+                let needed = self.first_line.len() + take.len();
+                if needed > self.first_line.capacity() {
+                    let target = if self.first_line.is_empty() {
+                        needed
+                    } else {
+                        needed
+                            .max(self.first_line.capacity().saturating_mul(2))
+                            .min(cap)
+                    };
+                    let extra = target - self.first_line.len();
+                    if grow(&mut self.first_line, extra, true, self.fallible).is_err() {
+                        return Err(self.ran_out());
+                    }
                 }
                 self.first_line.extend_from_slice(take);
                 self.first_line_text |= piece.iter().any(|b| !is_py_space(*b));
@@ -467,6 +538,9 @@ impl Framer {
                         ),
                         Some(self.header_line_number),
                     ));
+                }
+                if grow(&mut self.parts, piece.len(), false, self.fallible).is_err() {
+                    return Err(self.ran_out());
                 }
                 self.parts.extend_from_slice(piece);
             } else if !piece.is_empty() {
@@ -567,6 +641,34 @@ mod tests {
     use super::*;
 
     type Framed = (Vec<(Vec<u8>, u64)>, Vec<u8>, bool);
+
+    /// Review of #313 (F1): GFF3's line 1 split across pieces grows by
+    /// doubling up to what is kept, not straight to the header limit: under
+    /// a raised limit a short version line reserved the limit whole (1 GiB
+    /// here).
+    #[test]
+    fn gff3_line_one_grows_by_doubling_not_to_the_limit() {
+        for fallible in [false, true] {
+            let mut framer = Framer::new(Kind::Gff3, 1 << 30, 10_000);
+            if fallible {
+                framer = framer.fallible_memory();
+            }
+            let mut sink = |_: Part<'_>| {};
+            framer.push(Some(b"##gff"), &mut sink).unwrap();
+            framer.push(Some(b"-vers"), &mut sink).unwrap();
+            framer.push(Some(b"ion 3"), &mut sink).unwrap();
+            assert!(
+                framer.first_line.capacity() <= 64,
+                "{}",
+                framer.first_line.capacity()
+            );
+            framer
+                .push(Some(b"\n#~schema: x\nchr1\t.\tgene\n"), &mut sink)
+                .unwrap();
+            framer.push(None, &mut sink).unwrap();
+            assert!(!framer.out_of_memory());
+        }
+    }
 
     fn frame(kind: Kind, input: &[u8], chunk: usize) -> Result<Framed, FramingError> {
         let mut framer = Framer::new(kind, 1 << 20, 10_000);

@@ -1505,7 +1505,7 @@ impl Verifier {
 
 /// Leading blank bytes container sniffing looks through, at most, before
 /// it calls the content YAML; it sees no more of the input than this.
-const SNIFF_LIMIT: usize = 1 << 16;
+pub(crate) const SNIFF_LIMIT: usize = 1 << 16;
 
 /// Whether `buffer`, the start of the decoded input, is enough to sniff its
 /// container whatever comes next: 16 bytes for the prefixes, and up to the

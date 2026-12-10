@@ -176,20 +176,19 @@ Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
 (Chicory 1.025; most of the excess is the working room's charge for a gzip
 sequence's header).
 A whole-input strip (`fh_strip_bytes`) holds the input and one payload
-buffer, allocated fallibly and sized once: the input's size for a plain
-input, and for gzip/BGZF the decompressed size, counted by a first
-inflating pass that keeps nothing (so it never grows by doubling). Beside
-it the module reserves, and releases at once, 512 KiB plus the framer's
-room (three times the header block, and twice a GFF3's line 1, up to
-`header_bytes`; for gzip both measured by an inflating pass that stops at
-the end of the header phase, so a raised header limit costs only what the
-input holds; a sniffed container is charged the most of FASTA's, GFA's
-and GFF3's). A payload or room that does not fit is `FH_E_RANGE` ("memory
-ran out holding the stripped payload in memory (n bytes or more); use a
-host with more memory, or strip in chunks or file to file where the binding
-can"), not a trap (task T013g; measured, Node: a 2 MiB plain FASTA strips
-from about 4.5 MiB free, its gzip from about 2.5 MiB). The payload, its
-document and its diagnostics are those of 0.5's `fh_strip_bytes`.
+buffer, sized exactly. A dry run of the strip into a counting sink comes
+first. It gives a rejection or a call failure exactly as before, before
+anything input-sized is reserved, and otherwise the payload's size
+(decompressed, for gzip/BGZF). The buffer is reserved once at that size,
+with 512 KiB of room reserved and released beside it. A gzip input also
+reserves 512 KiB before the dry run, for its inflater. The framer's buffers
+grow fallibly. A payload, room or header block that does not fit is
+`FH_E_RANGE` ("memory ran out holding the stripped payload in memory (n
+bytes or more); use a host with more memory, or strip in chunks or file to
+file where the binding can"), not a trap (task T013g). Measured under Node,
+a 2 MiB plain FASTA strips from about 4.5 MiB free and its gzip from about
+2.5 MiB. Whenever memory suffices, the payload, document and diagnostics
+are 0.5's `fh_strip_bytes`'s.
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
@@ -209,7 +208,7 @@ and that most, about 85 MiB); before writing the
 header, 512 KiB plus 6 times its size (counted first, without keeping
 it); with the output buffer, 512 KiB plus 16 times the header (at most
 `header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
-times the sequence's header block, and twice a GFF3's line 1, up to
+times the sequence's header block, and three times a GFF3's line 1, up to
 `header_bytes`; a gzip sequence is charged `header_bytes`). The header is
 written only as far as the header limits (past them the call is rejected
 with the limit's diagnostic), so its memory is bounded by them. So near
@@ -234,7 +233,8 @@ the metadata, so about 0.5 GiB at the default limit.
   point in 64 KiB steps in both hosts for the shapes the contract lists:
   `FH_E_RANGE` or written at every step), a whole-input strip whose payload
   or working room does not fit (likewise swept: `FH_E_RANGE` or its result,
-  plain, gzip, BGZF, sniffed, a gzip GFF3 that is one line, a rejection),
+  plain, gzip, BGZF, sniffed, gzip GFF3 shapes including a line 1 split
+  across members, at the default and a raised header limit, a rejection),
   and a SeqCol whose collection does not. Running out of memory
   elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
   poisoned. That is: a convert of metadata near the limits on a nearly full
@@ -243,7 +243,7 @@ the metadata, so about 0.5 GiB at the default limit.
   allocation of another call that meets full memory.
 - Both hosts bound a result's binary output, as they bound its document
   (`MAX_RESULT_JSON_BYTES`): `MAX_RESULT_DATA_BYTES` (JS 2^32, more than
-  the module can hold; Java `Integer.MAX_VALUE - 8`, the longest array),
+  any module buffer, which is at most 2^31 - 1 bytes; Java `Integer.MAX_VALUE - 8`, the longest array),
   lowerable for tests (`maxResultDataBytes`). An output over it, or (JS) one
   whose copy the JavaScript heap cannot allocate, is `FH_E_RANGE`, freed in
   the module, and the instance stays usable; on the JVM a heap too small for

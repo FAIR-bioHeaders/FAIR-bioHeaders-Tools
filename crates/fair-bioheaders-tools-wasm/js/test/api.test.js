@@ -690,6 +690,14 @@ test("strip across the point where memory runs out: FH_E_RANGE or its result, ne
   const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
   oneLine.set(utf8("##gff-version 3"));
   const late = utf8(">s\nACGT\n;~schema: late\n" + "A".repeat(2 ** 20) + "\n");
+  // Review of #313 (F1): GFF3's line 1 split across gzip members (its
+  // buffer grew straight to the header limit), with and without a raised
+  // limit and sniffed; a line 1 led by 100,000 blanks.
+  const gffLines = "chr1\t.\tgene\t1\t2\t.\t+\t.\tID=x\n".repeat(60000);
+  const splitLine1 = Buffer.concat([gzipSync(utf8("##gff")), gzipSync(utf8("-version 3\n#~schema: x\n" + gffLines))]);
+  const split17 = Buffer.concat([gzipSync(utf8("##gff-version 3.1")), gzipSync(utf8(".26\n#~schema: x\n" + gffLines))]);
+  const blankLed = gzipSync(utf8(" ".repeat(100000) + "##gff-version 3\n" + gffLines));
+  const raised = { raise_limits: { header_bytes: 2 ** 30 } };
   const cases = [
     ["plain", withHeader, "fasta"],
     ["plain, sniffed", withHeader, "auto"],
@@ -698,7 +706,13 @@ test("strip across the point where memory runs out: FH_E_RANGE or its result, ne
     ["bgzf", bgzf(withHeader), "fasta"],
     ["gff3 one line gzip", gzipSync(oneLine, { level: 9 }), "gff3"],
     ["a late header line (rejected)", late, "fasta"],
-    ["raised header limit gzip", gzipSync(withHeader, { level: 9 }), "fasta", { raise_limits: { header_bytes: 2 ** 30 } }],
+    ["raised header limit gzip", gzipSync(withHeader, { level: 9 }), "fasta", raised],
+    ["gff3 line 1 split across gzip members", splitLine1, "gff3"],
+    ["gff3 line 1 split, raised header limit", splitLine1, "gff3", raised],
+    ["gff3 line 1 split at 17 bytes, sniffed, raised", split17, "auto", raised],
+    ["gff3 one line gzip, raised header limit", gzipSync(oneLine, { level: 9 }), "gff3", raised],
+    ["gff3 line 1 led by blanks, gzip", blankLed, "gff3"],
+    ["gff3 line 1 led by blanks, gzip, raised", blankLed, "gff3", raised],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -740,8 +754,46 @@ test("strip across the point where memory runs out: FH_E_RANGE or its result, ne
         assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
       }
     }
-    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+    // A rejection found early needs no input-sized memory (the dry run
+    // finds it first), so it may be the result at every step.
+    assert.ok(seen.result > 0 && (seen.range > 0 || reference.status === "rejected"), `${what}: ${JSON.stringify(seen)}`);
     console.log(`strip ${what} (${input.length} bytes in, ${reference.payload.length} out): its result from ${fits} bytes free`);
+  }
+});
+
+test("a strip's rejection comes before its payload is reserved (review of #313)", { skip }, () => {
+  // A 64 MiB gzip payload with 8 MiB free: the rejection (or the call
+  // failure) main gave, found by the dry run before anything input-sized is
+  // reserved, not FH_E_RANGE.
+  const big = new Uint8Array(64 * 2 ** 20).fill(0x41);
+  const join = (head) => gzipSync(Buffer.concat([Buffer.from(head, "latin1"), big]));
+  const cases = [
+    ["a BOM", join("\xef\xbb\xbf>s\n"), "fasta", "rejected:R7.byte-order-mark"],
+    ["a late header line", join(">s\nACGT\n;~late: 1\n"), "fasta", "rejected:R10.late-header"],
+    ["a GFF3 header before its version line", join("#~a: 1\n"), "gff3", "rejected:G1.header-before-version-line"],
+    ["a header over its limit", join(";~a: " + "x".repeat(1100000) + "\n>s\n"), "fasta", "rejected:LIMIT.header-bytes"],
+    ["a sniffed metadata document", join("schema: x\n"), "auto", "error:3"],
+  ];
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  for (const [what, input, container, expected] of cases) {
+    const core = FhCore.fromModule(module_);
+    const engine = core.engine();
+    let toHold = 2 ** 32 - core.memoryBytes - 8 * 2 ** 20;
+    while (toHold > 2 ** 16) {
+      const before = core.memoryBytes;
+      const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+      assert.ok(core.rawNumber("fh_alloc", n) > 0, what);
+      toHold -= core.memoryBytes - before;
+    }
+    let got;
+    try {
+      const r = engine.strip(input, { container });
+      got = `${r.status}:${r.diagnostic?.code}`;
+    } catch (e) {
+      got = `error:${e.code}`;
+    }
+    assert.equal(got, expected, what);
+    assert.equal(core.poisoned, false, what);
   }
 });
 
