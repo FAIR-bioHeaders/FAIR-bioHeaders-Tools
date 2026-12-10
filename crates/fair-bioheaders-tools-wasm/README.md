@@ -215,8 +215,7 @@ and that most, about 85 MiB); before writing the
 header, 512 KiB plus 6 times its size (counted first, without keeping
 it); with the output buffer, 512 KiB plus 16 times the header (at most
 `header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
-times the sequence's header block, and three times a GFF3's line 1, at
-most twice
+times the sequence's header block, and twice a GFF3's line 1, up to
 `header_bytes`; a gzip sequence is charged `header_bytes`). The header is
 written only as far as the header limits (past them the call is rejected
 with the limit's diagnostic), so its memory is bounded by them. So near

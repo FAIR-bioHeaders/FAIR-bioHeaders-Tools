@@ -332,10 +332,10 @@ had:
   expand to,
   plus the framer's room for the sequence: three times its
   header block (one header line at a time, grown by doubling) and, for
-  GFF3, three times its line 1 (held up to `header_bytes` + 2 bytes while it
-  may still be a version line, grown by doubling to that cap, so up to three
-  times what is kept while it is copied, at most twice the cap; review of
-  #313); a plain sequence is
+  GFF3, twice its line 1 (held up to `header_bytes` + 2 bytes while it may
+  still be a version line; in a gzip sequence it can span decoder pieces and
+  grows by doubling to that cap, which never holds more than twice the cap;
+  review of #313); a plain sequence is
   scanned for both, a gzip one is charged `header_bytes`.
 
 The header is written only as far as the header limits: once what is

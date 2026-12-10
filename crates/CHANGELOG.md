@@ -50,9 +50,9 @@ are released together from `core-vX.Y.Z` tags; see
   - **GFF3's line 1, split across decoder pieces, grows by doubling up to
     what is kept, not straight to the cap (review of #313).** Under a
     raised `header_bytes` a short version line split across gzip members
-    reserved the whole limit (1 GiB). Combine's framer room charges three
-    times line 1 for it, at most twice the cap (was twice line 1), so a
-    gzip GFF3 combine needs the same room as before.
+    reserved the whole limit (1 GiB). Combine's framer room is unchanged:
+    a gzip line 1 is charged twice the cap, which bounds the doubling
+    (each step is capped there), and a plain line 1 arrives in one piece.
   - **C ABI** (`fh_engine_strip_bytes`) and **PyO3** (`Engine.strip_bytes`,
     so `fair_bioheaders_tools.Engine.strip` on bytes): memory that runs out
     holding the payload is `FH_E_RANGE` / `MemoryError` instead of an
