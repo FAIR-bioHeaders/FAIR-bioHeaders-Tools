@@ -12,7 +12,10 @@ are released together from `core-vX.Y.Z` tags; see
   run Tools-Python at `8d62a52`: main after its #46, with `REQUIRED_ABI`
   0.7 and its engine pin at Tools main `9e22533` (#309). The engine-mode
   toolkit suite runs again, and `preflight` allows a `core-v*` release again
-  (release/ENGINE-RELEASE.md, "Changing the ABI").
+  (release/ENGINE-RELEASE.md, "Changing the ABI"). The toolkit jobs now also
+  fetch the assessment contracts that Tools-Python pins between Specification
+  releases (`bioheaders/pins.json`), as its own CI does; its suite reads one
+  at Specification `a98d105`.
 
 - **SeqCol has its own memory limit, `seqcol_memory_bytes` (2 GiB): C ABI 0.7,
   Wasm interface 0.5 (maintainer decision 2026-12-09; specs/019).** The

@@ -288,6 +288,12 @@ jobs:
           release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
           git clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
           git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
+          # Assessment contracts pinned between Specification releases, as
+          # Tools-Python's own pytest.yaml fetches them (bioheaders/pins.json).
+          jq -r '.references[] | select(.class == "draft-contract" and ((.local // "") | startswith("bioheaders/assess/data/"))) | .revision' bioheaders/pins.json |
+            sort -u | while read -r rev; do
+              git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin "$rev"
+            done
       - name: Toolkit suite (${{ matrix.mode }})
         if: steps.abi.outputs.transition != 'true' || matrix.mode == 'python'
         env:
