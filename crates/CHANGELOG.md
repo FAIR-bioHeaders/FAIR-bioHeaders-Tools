@@ -52,7 +52,7 @@ are released together from `core-vX.Y.Z` tags; see
     still refused). `fh_abi_minor()` returns 7 and `ABI_VERSION` is
     `"0.7"`; development ABIs match exactly, so Tools-Python must move to
     ABI 0.7 (release/ENGINE-RELEASE.md, "Changing the ABI"):
-    `TOOLKIT_ABI_TRANSITION` was `'0.7'` until it did; the entry below
+    `TOOLKIT_ABI_TRANSITION` was `'0.7'` until it did; the first entry above
     records that it is cleared.
   - **Python**: `Engine(limits={"seqcol_memory_bytes": n})` and
     `Engine(raise_limits={"seqcol_memory_bytes": n})`;
