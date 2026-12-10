@@ -1,6 +1,10 @@
-# Contract: Wasm interface 0.4
+# Contract: Wasm interface 0.5
 
-0.4 (slice 2b, T013b) adds combine (`fh_combine_bytes`) and convert
+0.5 (specs/019) moves the SeqCol collection onto its own engine limit,
+`seqcol_bytes` (default 2 GiB), which the engine options accept: the
+collection's rejection is `LIMIT.seqcol-bytes`, and
+`in_memory_decompressed_bytes` no longer bounds it. The exports are 0.4's.
+0.4 (slice 2b, T013b) added combine (`fh_combine_bytes`) and convert
 (`fh_convert_bytes`).
 0.3 (slice 2a, T013) added SeqCol (`fh_seqcol_bytes`,
 `fh_seqcol_stream_new/feed/finish`) and vitalStats (`fh_vital_stats_bytes`).
@@ -134,13 +138,14 @@ grows with how much its chunk decompresses to; hosts should feed modest
 chunks (64 KiB to a few MiB). The digester holds no sequence and no
 whitespace (a whitespace run inside a sequence line is hashed as it is
 read). What it holds, the names and one sequence identifier and length per
-record, is bounded by the engine's `in_memory_decompressed_bytes` limit
-(default 1 GiB): each record counts `seqcol::RECORD_BYTES` (256) bytes plus
+record, is bounded by the engine's `seqcol_bytes` limit (0.5; default
+2 GiB, 2^31 bytes; before 0.5 it was `in_memory_decompressed_bytes`, 1 GiB,
+which now bounds only the FHR header lines the strip stage holds before the
+collection starts): each record counts `seqcol::RECORD_BYTES` (256) bytes plus
 twice its name's bytes as JSON writes them (the collection and the result
 document), and a growing name's old and new buffers count too; a
 collection over the limit stops with a `rejected` result whose diagnostic
-is `LIMIT.in-memory-decompressed-bytes` (the same in the PyO3 and C
-bindings), not a trap. The level-1 digests stream their canonical JSON
+is `LIMIT.seqcol-bytes` (the same in the PyO3 and C bindings), not a trap. The level-1 digests stream their canonical JSON
 into the hasher, and the result document is counted first and written
 into one allocation of its exact size. The module's memory for a SeqCol
 grows to about the limit (measured at the largest record count the limit
@@ -158,17 +163,19 @@ host with more memory, or reading the input in chunks if it was passed
 whole, and the instance stays usable. Running out of memory
 is the host's condition, not a verdict about the file, so it is never a
 `rejected` result. Only a small allocation outside these that meets full
-memory can still trap. The default holds about 4.16 million
-records with 1-character names and about 3.6 million with 16-25-byte
-names, and a collection within it always has a document within the
+memory can still trap. The default holds about 8.3 million
+records with 1-character names and about 7 million with 16-25-byte
+names; a collection within 1 GiB of it always has a document within the
 hosts' result bound (`seqcol::DOCUMENT_BYTES` is charged for its fixed
-part). Raise the limit with the engine option
-`{"raise_limits": {"in_memory_decompressed_bytes": n}}`, as far as the
-host's memory goes: on Chicory (linear memory under 2 GiB) read large
-FASTAs in chunks and raise it to at most about 1.5 GiB. Above about 1 GiB
-a collection of long names has a document (about half the limit) over the
-hosts' result bound (2^29 - 24 bytes), so it ends in `FH_E_RANGE` on both
-hosts. As in the engine, the whole
+part). Lower the limit with `{"limits": {"seqcol_bytes": n}}` or raise it
+with `{"raise_limits": {"seqcol_bytes": n}}`. A wasm32 module's memory is
+at most 4 GiB (Node) and under 2 GiB on Chicory, so near the default the
+module's memory can run out before the limit is reached: that is the
+`FH_E_RANGE` above, never a trap or a `rejected` result. On Chicory read
+large FASTAs in chunks, and lower the limit to at most about 1.5 GiB for a
+`rejected` result instead. Above about 1 GiB a collection of long names
+has a document (about half the limit) over the hosts' result bound
+(2^29 - 24 bytes), so it ends in `FH_E_RANGE` on both hosts. As in the engine, the whole
 input is framed even after a data or limit error, so a framing rejection
 anywhere wins over input that is not UTF-8 and over the limit: a limit
 stop is reported only by `finish` (or the whole-input call), and the feeds
@@ -348,8 +355,8 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   `sequences`}) or null, `names[]`, `lengths[]`, `sequences[]` (`SQ.`
   refget identifiers), `warnings[]`, `message` (the reference's, for
   `not-utf8`) or null, `diagnostic` (for `rejected`: the framing
-  diagnostic, or `LIMIT.in-memory-decompressed-bytes` for a collection over
-  the limit) or null. A JS host refuses a document over V8's longest string
+  diagnostic, or `LIMIT.seqcol-bytes` for a collection over the
+  `seqcol_bytes` limit) or null. A JS host refuses a document over V8's longest string
   (`MAX_RESULT_JSON_BYTES`, 536,870,888 bytes) with `FH_E_RANGE`, and the
   instance stays usable; the JVM host refuses the same size
   (`FhCore.MAX_RESULT_JSON_BYTES`) rather than run out of heap.
@@ -413,3 +420,9 @@ call without poisoning the instance.
   them) and 0.4. A 0.2 host refuses a 0.3 module by the same rule.
 - 0.4 added exports only; the 0.4 hosts refuse 0.3 (whose module lacks
   them) and 0.5. A 0.3 host refuses a 0.4 module by the same rule.
+- 0.5 adds no export but changes behaviour a 0.4 host could rely on: the
+  SeqCol collection's limit and its rejection's diagnostic code
+  (`LIMIT.in-memory-decompressed-bytes` becomes `LIMIT.seqcol-bytes`), and
+  the engine options accept `seqcol_bytes`. A changed code is outside what
+  a minor may change, so it is a new minor: the 0.5 hosts refuse 0.4 and
+  0.6, and a 0.4 host refuses a 0.5 module.

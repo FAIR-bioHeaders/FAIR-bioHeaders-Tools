@@ -53,11 +53,11 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 // (2^29 - 24 UTF-16 units; one UTF-8 byte gives at most one unit, so a
 // document of at most this many bytes always fits). A larger one is a
 // range error (FH_E_RANGE), freed in the module, and the instance stays
-// usable. A SeqCol within the default in_memory_decompressed_bytes limit
-// always fits (its names and records are counted at least twice their share
-// of the document); near that limit a collection of long names comes within
-// a fraction of a percent of it, and over a raised limit a SeqCol document
-// can pass it.
+// usable. A SeqCol within 1 GiB of the seqcol_bytes limit always fits (its
+// names and records are counted at least twice their share of the
+// document); near 1 GiB a collection of long names comes within a fraction
+// of a percent of it, and above it (the default seqcol_bytes is 2 GiB) a
+// SeqCol document can pass it.
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
 // The largest binary output (a strip payload, a combine or convert output)
@@ -88,7 +88,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 4 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 5 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 export class FhError extends Error {
@@ -657,9 +657,9 @@ export class Engine {
    * The GA4GH sequence collection of a FASTA held whole (its FHR header
    * skipped, gzip/BGZF decoded): `{ status, digest, level1, names, lengths,
    * sequences, warnings, message, diagnostic }`. `status` is `computed`,
-   * `rejected` (a framing `diagnostic`, or `LIMIT.in-memory-decompressed-bytes`
-   * when the collection would hold more than the engine's
-   * `in_memory_decompressed_bytes`) or `not-utf8` (`message`).
+   * `rejected` (a framing `diagnostic`, or `LIMIT.seqcol-bytes` when the
+   * collection would hold more than the engine's `seqcol_bytes` limit) or
+   * `not-utf8` (`message`).
    */
   seqcol(data) {
     return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_seqcol_bytes(this.handle, p, n))));

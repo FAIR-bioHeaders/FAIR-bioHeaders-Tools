@@ -132,7 +132,9 @@ Claim: Tools#214 comment 7432243768.
   whole input was read (a later framing error wins; feeds answer
   need-more until then). The default holds about 4.16 million short-named
   records; `raise_limits` raises it, in a Wasm host only as far as its
-  memory goes. This is the one engine change of the slice.
+  memory goes. This is the one engine change of the slice. (Superseded by
+  specs/019, interface 0.5: the collection has its own limit,
+  `seqcol_bytes`, default 2 GiB, rejected with `LIMIT.seqcol-bytes`.)
 
 ### Session 2026-12-08 (slice 2b: combine and convert, T013b)
 
@@ -271,7 +273,7 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.4, separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.5 since specs/019; 0.4 added the last exports; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.

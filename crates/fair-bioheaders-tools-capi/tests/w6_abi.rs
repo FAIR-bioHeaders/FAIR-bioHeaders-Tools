@@ -1626,8 +1626,8 @@ fn fhgm_arguments_and_handles() {
 }
 
 #[test]
-fn abi_is_0_6() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 6));
+fn abi_is_0_7() {
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 7));
 }
 
 /// `fh_fhgm_bundle` (ABI 0.5) is the Rust API's text for each contract: the
@@ -1672,4 +1672,167 @@ fn fhgm_bundle_is_the_engine_copy() {
         unsafe { fh_fhgm_bundle(FH_FHGM_NATIVE, ptr::null_mut(), &mut n) },
         FH_E_NULL_ARG
     );
+}
+
+/// `FH_LIMIT_SEQCOL_BYTES` (ABI 0.7, specs/019): an engine whose options set
+/// `kind`s to these values (raised when `raise`), or the call error.
+fn engine_with_limits(limits: &[(i32, u64, bool)]) -> Result<*mut fh_engine, String> {
+    let mut o = ptr::null_mut();
+    unsafe {
+        assert_eq!(fh_options_new(&mut o), FH_OK);
+        for &(kind, value, raise) in limits {
+            let rc = if raise {
+                fh_options_raise_limit(o, kind, value)
+            } else {
+                fh_options_set_limit(o, kind, value)
+            };
+            assert_eq!(rc, FH_OK);
+        }
+        let (mut e, mut err) = (ptr::null_mut(), ptr::null_mut());
+        let rc = fh_engine_new(o, &mut e, &mut err);
+        fh_options_free(o);
+        if rc == FH_OK {
+            return Ok(e);
+        }
+        let (mut p, mut n) = (ptr::null(), 0);
+        fh_error_message(err, &mut p, &mut n);
+        let text = text_of(p, n);
+        fh_error_free(err);
+        Err(format!("{rc}: {text}"))
+    }
+}
+
+/// The SeqCol of `data`: its status, its record count and its diagnostic's
+/// code and message (if rejected).
+fn c_seqcol_outcome(e: *const fh_engine, data: &[u8]) -> (i32, usize, Option<(String, String)>) {
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    unsafe {
+        assert_eq!(
+            fh_engine_seqcol_bytes(e, data.as_ptr(), data.len(), &mut r, &mut err),
+            FH_OK
+        );
+        let status = fh_seqcol_status(r);
+        let count = fh_seqcol_count(r);
+        let diag = (status == FH_SEQCOL_REJECTED).then(|| {
+            let text = |field| {
+                let (mut p, mut n) = (ptr::null(), 0);
+                assert_eq!(fh_seqcol_diag_text(r, field, &mut p, &mut n), FH_OK);
+                text_of(p, n)
+            };
+            (text(FH_DIAG_CODE), text(FH_DIAG_MESSAGE))
+        });
+        fh_seqcol_free(r);
+        (status, count, diag)
+    }
+}
+
+/// The applied limits of `e`, from a verify result's provenance.
+fn c_limits_applied(e: *const fh_engine) -> Json {
+    let data = b">s\nA\n";
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    unsafe {
+        assert_eq!(
+            fh_verify_bytes(
+                e,
+                0,
+                FH_C_FASTA,
+                data.as_ptr(),
+                data.len(),
+                &mut r,
+                &mut err
+            ),
+            FH_OK
+        );
+        let (mut p, mut n) = (ptr::null(), 0);
+        assert_eq!(
+            fh_result_provenance(r, FH_PROV_LIMITS_APPLIED, &mut p, &mut n),
+            FH_OK
+        );
+        let applied: Json = serde_json::from_str(&text_of(p, n)).unwrap();
+        fh_result_free(r);
+        applied
+    }
+}
+
+#[test]
+fn seqcol_bytes_is_its_own_limit_kind() {
+    assert_eq!(FH_LIMIT_SEQCOL_BYTES, 10);
+    let seqcol_entry = |e| {
+        let applied = c_limits_applied(e);
+        let list = applied.as_array().unwrap();
+        // Appended: the last entry.
+        let last = list.last().unwrap().clone();
+        assert_eq!(last["kind"], "seqcol_bytes");
+        let memory = list
+            .iter()
+            .find(|x| x["kind"] == "in_memory_decompressed_bytes")
+            .unwrap()
+            .clone();
+        (last, memory)
+    };
+    // Default 2 GiB; in_memory_decompressed_bytes stays 1 GiB.
+    let e = engine_with_limits(&[]).unwrap();
+    let (seqcol, memory) = seqcol_entry(e);
+    assert_eq!(seqcol["value"], 1u64 << 31);
+    assert_eq!(seqcol["raised"], false);
+    assert_eq!(memory["value"], 1u64 << 30);
+    unsafe { fh_engine_free(e) };
+    // Above the default needs fh_options_raise_limit.
+    let err = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, (1 << 31) + 1, false)]).unwrap_err();
+    assert!(
+        err.starts_with(&format!("{FH_E_INVALID_ARGUMENT}: ")),
+        "{err}"
+    );
+    assert!(err.contains("seqcol_bytes"), "{err}");
+    let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, 3 << 30, true)]).unwrap();
+    let (seqcol, _) = seqcol_entry(e);
+    assert_eq!(seqcol["value"], 3u64 << 30);
+    assert_eq!(seqcol["raised"], true);
+    unsafe { fh_engine_free(e) };
+
+    // The boundary: 1,000 one-byte names fit in exactly `fits` bytes.
+    let records = b">r\nA\n".repeat(1_000);
+    let fits = 1024 + 1_000 * (256 + 2) + 8;
+    for data in [records.clone(), gzip(&records)] {
+        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, fits, false)]).unwrap();
+        assert_eq!(
+            c_seqcol_outcome(e, &data),
+            (FH_SEQCOL_COMPUTED, 1_000, None)
+        );
+        unsafe { fh_engine_free(e) };
+        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, fits - 1, false)]).unwrap();
+        let (status, count, diag) = c_seqcol_outcome(e, &data);
+        assert_eq!((status, count), (FH_SEQCOL_REJECTED, 0));
+        let (code, message) = diag.unwrap();
+        assert_eq!(code, "LIMIT.seqcol-bytes");
+        assert!(
+            message.contains(&format!("seqcol_bytes limit of {} bytes", fits - 1)),
+            "{message}"
+        );
+        assert!(
+            message.contains("raise the seqcol_bytes limit"),
+            "{message}"
+        );
+        unsafe { fh_engine_free(e) };
+    }
+
+    // in_memory_decompressed_bytes no longer bounds the collection: 20,000
+    // records under 64 KiB are computed, while the FHR header lines the strip
+    // stage holds are still its LIMIT.in-memory-decompressed-bytes.
+    let e =
+        engine_with_limits(&[(FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES, 64 << 10, false)]).unwrap();
+    let many = b">r\nA\n".repeat(20_000);
+    assert_eq!(
+        c_seqcol_outcome(e, &gzip(&many)),
+        (FH_SEQCOL_COMPUTED, 20_000, None)
+    );
+    let mut header = Vec::new();
+    for i in 0..600 {
+        header.extend_from_slice(format!(";~key{i}: {}\n", "v".repeat(40)).as_bytes());
+    }
+    header.extend_from_slice(b">s\nACGT\n");
+    let (status, _, diag) = c_seqcol_outcome(e, &header);
+    assert_eq!(status, FH_SEQCOL_REJECTED);
+    assert_eq!(diag.unwrap().0, "LIMIT.in-memory-decompressed-bytes");
+    unsafe { fh_engine_free(e) };
 }

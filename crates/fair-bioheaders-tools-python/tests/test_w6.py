@@ -174,18 +174,24 @@ def test_seqcol_manifest_parity(engine, tmp_path):
     _check("seqcol", digests)
 
 
-def test_seqcol_stops_at_the_in_memory_limit():
+def test_seqcol_stops_at_the_seqcol_bytes_limit():
     """A small gzip of one huge name or of many records is a limit rejection
-    (not memory exhaustion), as in the C ABI and the Wasm module."""
-    engine = fht.Engine(limits={"in_memory_decompressed_bytes": 1 << 20})
+    (not memory exhaustion), as in the C ABI and the Wasm module. The limit
+    is seqcol_bytes (ABI 0.7, specs/019), not in_memory_decompressed_bytes."""
+    engine = fht.Engine(limits={"seqcol_bytes": 1 << 20})
+    memory = fht.Engine(limits={"in_memory_decompressed_bytes": 1 << 20})
     for data in (
         b">" + b"a" * (64 << 20) + b"\nACGT\n",
         b">r\nA\n" * 20_000,
     ):
         result = engine.seqcol(gzip.compress(data))
         assert result.status == "rejected"
-        assert result.diagnostic.code == "LIMIT.in-memory-decompressed-bytes"
-        assert "in-memory limit of 1048576 bytes" in result.diagnostic.message
+        assert result.diagnostic.code == "LIMIT.seqcol-bytes"
+        assert result.diagnostic.layer == "framing"
+        assert "seqcol_bytes limit of 1048576 bytes" in result.diagnostic.message
+        assert "raise the seqcol_bytes limit" in result.diagnostic.message
+        # A lowered in_memory_decompressed_bytes no longer bounds it.
+        assert memory.seqcol(gzip.compress(data)).status == "computed"
     # Within the limit, and a whitespace run inside a sequence line (hashed
     # as read, not held) under the default limit.
     assert engine.seqcol(b">s\nACGT\n").status == "computed"
@@ -767,5 +773,43 @@ def test_parent_reference_views(engine):
     assert checked >= 30 and refused >= 12
 
 
-def test_abi_is_0_6():
-    assert fht.ABI_VERSION == "0.6"
+def test_abi_is_0_7():
+    assert fht.ABI_VERSION == "0.7"
+
+
+def test_seqcol_bytes_limit_default_boundary_and_raise():
+    """seqcol_bytes (ABI 0.7, specs/019): 2 GiB by default, lowered with
+    ``limits`` and raised with ``raise_limits``; at the boundary of 1,000
+    one-byte names (1,024 + 1,000 x 258 + 8 bytes) computed, one byte less
+    rejected. It bounds nothing but the collection."""
+    default = fht.Engine()
+    assert default.provenance["limits_applied"]["seqcol_bytes"] == (1 << 31, False)
+    with pytest.raises(ValueError, match="seqcol_bytes"):
+        fht.Engine(limits={"seqcol_bytes": (1 << 31) + 1})
+    raised = fht.Engine(raise_limits={"seqcol_bytes": 3 << 30})
+    assert raised.provenance["limits_applied"]["seqcol_bytes"] == (3 << 30, True)
+    records = b">r\nA\n" * 1_000
+    fits = 1024 + 1_000 * (256 + 2) + 8
+    for data in (records, gzip.compress(records)):
+        at = fht.Engine(limits={"seqcol_bytes": fits}).seqcol(data)
+        assert at.status == "computed" and len(at.names) == 1_000
+        below = fht.Engine(limits={"seqcol_bytes": fits - 1}).seqcol(data)
+        assert below.status == "rejected"
+        assert below.diagnostic.code == "LIMIT.seqcol-bytes"
+        assert f"seqcol_bytes limit of {fits - 1} bytes at record 1000" in (
+            below.diagnostic.message
+        )
+    # A tiny seqcol_bytes changes no verify report.
+    tiny = fht.Engine(limits={"seqcol_bytes": 1})
+    fasta = b";~a: 1\n>s\nACGT\n"
+    a = tiny.verify(fasta, container="fasta")
+    b = default.verify(fasta, container="fasta")
+    assert a.outcome == b.outcome
+    assert a.diagnostics == b.diagnostics
+    # in_memory_decompressed_bytes still bounds the FHR header lines the
+    # strip stage holds before the collection starts.
+    header = b"".join(b";~key%d: %s\n" % (i, b"v" * 40) for i in range(600))
+    small = fht.Engine(limits={"in_memory_decompressed_bytes": 64 << 10})
+    result = small.seqcol(header + b">s\nACGT\n")
+    assert result.status == "rejected"
+    assert result.diagnostic.code == "LIMIT.in-memory-decompressed-bytes"

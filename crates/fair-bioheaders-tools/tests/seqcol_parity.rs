@@ -729,7 +729,7 @@ fn error_precedence_and_lone_cr() {
 
 /// A small gzip of a huge name, or of many records, or of a long
 /// whitespace run inside a sequence line, does not exhaust memory: the
-/// first two stop at the `in_memory_decompressed_bytes` limit (a limit
+/// first two stop at the `seqcol_bytes` limit (a limit
 /// rejection, however the input is split), the third is hashed as it is
 /// read. A framing error later in the input still wins.
 #[test]
@@ -737,7 +737,7 @@ fn decompression_bombs_stop_at_the_limit() {
     use fair_bioheaders_tools::LimitKind;
     let max = 1 << 20;
     let engine = fair_bioheaders_tools::EngineBuilder::new()
-        .limit(LimitKind::InMemoryDecompressedBytes, max)
+        .limit(LimitKind::SeqColBytes, max)
         .build()
         .unwrap();
     let mut name = b">".to_vec();
@@ -750,7 +750,8 @@ fn decompression_bombs_stop_at_the_limit() {
         Ok(c) => format!("ok {}", c.names.len()),
         Err(SeqColError::Limit(d)) => {
             assert!(
-                d.message.contains(&format!("limit of {max} bytes")),
+                d.message
+                    .contains(&format!("seqcol_bytes limit of {max} bytes")),
                 "{}",
                 d.message
             );
@@ -761,7 +762,7 @@ fn decompression_bombs_stop_at_the_limit() {
         Err(SeqColError::OutOfMemory(m)) => format!("out of memory {m}"),
         Err(SeqColError::Engine(e)) => format!("engine {e}"),
     };
-    let limit = "limit LIMIT.in-memory-decompressed-bytes";
+    let limit = "limit LIMIT.seqcol-bytes";
     for (input, expected) in [
         (&name, limit),
         (&records, limit),

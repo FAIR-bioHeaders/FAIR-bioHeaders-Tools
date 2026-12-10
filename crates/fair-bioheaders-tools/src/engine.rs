@@ -32,7 +32,7 @@ pub(crate) const FEED_CHUNK: usize = 64 << 10;
 const READ_CHUNK: usize = 1 << 20;
 
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 6);
+pub const ABI_VERSION: (u32, u32) = (0, 7);
 
 /// Where an input's bytes come from: a caller's buffer, or a file the engine
 /// opens and reads to its end in chunks, never holding it whole (ABI 0.6).
@@ -274,12 +274,18 @@ pub enum LimitKind {
     ParentLinkParents,
     /// Bytes of one parent label in a parent-link call.
     ParentLinkLabelBytes,
+    /// Bytes a SeqCol collection may hold, as [`crate::seqcol::RECORD_BYTES`]
+    /// counts them (its names, sequence identifiers and lengths, and its
+    /// share of a result document). Separate from
+    /// [`LimitKind::InMemoryDecompressedBytes`], which does not bound a
+    /// collection.
+    SeqColBytes,
 }
 
 impl LimitKind {
     /// All kinds.
     /// New kinds are appended, so the C ABI's integer kinds stay stable.
-    pub const ALL: [LimitKind; 10] = [
+    pub const ALL: [LimitKind; 11] = [
         LimitKind::HeaderBytes,
         LimitKind::HeaderLines,
         LimitKind::YamlNodes,
@@ -290,6 +296,7 @@ impl LimitKind {
         LimitKind::ConsumerExactIntegerBits,
         LimitKind::ParentLinkParents,
         LimitKind::ParentLinkLabelBytes,
+        LimitKind::SeqColBytes,
     ];
 
     /// The snake-case name.
@@ -305,6 +312,7 @@ impl LimitKind {
             LimitKind::ConsumerExactIntegerBits => "consumer_exact_integer_bits",
             LimitKind::ParentLinkParents => "parent_link_parents",
             LimitKind::ParentLinkLabelBytes => "parent_link_label_bytes",
+            LimitKind::SeqColBytes => "seqcol_bytes",
         }
     }
 
@@ -319,6 +327,7 @@ impl LimitKind {
             LimitKind::ScalarBytes => 1 << 20,
             LimitKind::ParentLinkParents => 4096,
             LimitKind::ParentLinkLabelBytes => 4096,
+            LimitKind::SeqColBytes => 1 << 31,
             LimitKind::ConsumerExactIntegerBits => return None,
         })
     }

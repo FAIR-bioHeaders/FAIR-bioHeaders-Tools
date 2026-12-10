@@ -59,9 +59,11 @@ const DEFAULT: &str = "";
 const NARROW: &str = r#"{"limits":{"header_bytes":512,"yaml_nodes":40,"scalar_bytes":64}}"#;
 const FHT_LANE: &str = r#"{"draft_lanes":["fht"]}"#;
 const TEST_NARROW: &str = r#"{"profile":"test-narrow"}"#;
-/// A 64 KiB `in_memory_decompressed_bytes`: the SeqCol collection limit and
-/// the framer's retained-header limit.
+/// A 64 KiB `in_memory_decompressed_bytes`: the framer's retained-header
+/// limit (since interface 0.5 not the SeqCol collection's).
 const SMALL_MEMORY: &str = r#"{"limits":{"in_memory_decompressed_bytes":65536}}"#;
+/// A 64 KiB `seqcol_bytes`: the SeqCol collection limit (interface 0.5).
+const SMALL_SEQCOL: &str = r#"{"limits":{"seqcol_bytes":65536}}"#;
 /// A 512-byte `metadata_bytes`: metadata files over it are a limit rejection.
 const SMALL_METADATA: &str = r#"{"limits":{"metadata_bytes":512}}"#;
 
@@ -119,6 +121,7 @@ impl Cases {
             FHT_LANE,
             TEST_NARROW,
             SMALL_MEMORY,
+            SMALL_SEQCOL,
             SMALL_METADATA,
         ] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
@@ -1081,10 +1084,12 @@ fn wasm_parity_cases() {
             &Input::Bytes(rejected_early.clone()),
         );
     }
-    // A lowered in_memory_decompressed_bytes (64 KiB): a gzip of one huge
-    // name, a gzip of many records (the SeqCol collection limit), and FHR
-    // header lines over the framer's retained-header limit (whose message
-    // must not depend on the split: verify, stream and SeqCol).
+    // A lowered seqcol_bytes or in_memory_decompressed_bytes (64 KiB each):
+    // a gzip of one huge name and a gzip of many records (over the SeqCol
+    // collection limit, seqcol_bytes; computed under the other), and FHR
+    // header lines over the framer's retained-header limit,
+    // in_memory_decompressed_bytes (whose message must not depend on the
+    // split: verify, stream and SeqCol).
     let mut name = b">".to_vec();
     name.resize(1 << 20, b'a');
     name.extend_from_slice(b"\nACGT\n");
@@ -1094,35 +1099,36 @@ fn wasm_parity_cases() {
         header.extend_from_slice(format!(";~key{i}: {}\n", "v".repeat(40)).as_bytes());
     }
     header.extend_from_slice(b">s\nACGT\n");
-    for (label, data) in [
-        ("name", gzip(&name)),
-        ("records", gzip(&many)),
-        ("records-plain", many.clone()),
-        ("header", header.clone()),
-        ("header-gzip", gzip(&header)),
+    for (small, options) in [
+        ("small-memory", SMALL_MEMORY),
+        ("small-seqcol", SMALL_SEQCOL),
     ] {
-        let input = Input::Bytes(data);
-        cases.seqcol_with(
-            &format!("seqcol/small-memory/{label}"),
-            SMALL_MEMORY,
-            &input,
-        );
-        for chunk in [7, 4096] {
+        for (label, data) in [
+            ("name", gzip(&name)),
+            ("records", gzip(&many)),
+            ("records-plain", many.clone()),
+            ("header", header.clone()),
+            ("header-gzip", gzip(&header)),
+        ] {
+            let input = Input::Bytes(data);
+            cases.seqcol_with(&format!("seqcol/{small}/{label}"), options, &input);
+            for chunk in [7, 4096] {
+                cases.seqcol_pieces(
+                    &format!("seqcol-stream/{small}/{label}/c{chunk}"),
+                    options,
+                    Pieces::Uniform(chunk),
+                    false,
+                    &input,
+                );
+            }
             cases.seqcol_pieces(
-                &format!("seqcol-stream/small-memory/{label}/c{chunk}"),
-                SMALL_MEMORY,
-                Pieces::Uniform(chunk),
+                &format!("seqcol-stream/{small}/{label}/seeded"),
+                options,
+                Pieces::Listed(seeded_sizes(5, 4096, 4096)),
                 false,
                 &input,
             );
         }
-        cases.seqcol_pieces(
-            &format!("seqcol-stream/small-memory/{label}/seeded"),
-            SMALL_MEMORY,
-            Pieces::Listed(seeded_sizes(5, 4096, 4096)),
-            false,
-            &input,
-        );
     }
     for (label, data) in [("header", header.clone()), ("header-gzip", gzip(&header))] {
         let input = Input::Bytes(data);
@@ -1375,4 +1381,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 28223;
+const CASES: u64 = 28243;

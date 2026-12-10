@@ -88,10 +88,10 @@ public final class FhCore {
     /**
      * The largest result document this host decodes into a {@code String} (as the JS host:
      * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
-     * module, and the instance stays usable. A SeqCol within the default {@code
-     * in_memory_decompressed_bytes} limit always fits (its names and records are counted at least
-     * twice their share of the document); near that limit a collection of long names comes within
-     * a fraction of a percent of it, and over a raised limit a SeqCol document can pass it.
+     * module, and the instance stays usable. A SeqCol within 1 GiB of the {@code seqcol_bytes}
+     * limit always fits (its names and records are counted at least twice their share of the
+     * document); near 1 GiB a collection of long names comes within a fraction of a percent of it,
+     * and above it (the default {@code seqcol_bytes} is 2 GiB) a SeqCol document can pass it.
      *
      * <p>A document near this bound becomes a {@code String} of about as many UTF-16 characters
      * (with the decoding's own buffers, about 1.5 GiB of heap), so a JVM with a smaller heap can
@@ -123,7 +123,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 4;
+    public static final int WASM_INTERFACE_MINOR = 5;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;

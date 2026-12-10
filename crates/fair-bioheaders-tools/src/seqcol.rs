@@ -45,14 +45,17 @@
 //! bytes that are not UTF-8. Memory grows with the number of
 //! records and the length of their names, never with the sequence (a run of
 //! whitespace inside a sequence line is hashed as it is read, not held).
-//! What the collection holds is bounded by the engine's
-//! `in_memory_decompressed_bytes` limit: each record counts
+//! What the collection holds is bounded by the engine's own SeqCol limit,
+//! `seqcol_bytes` (default 2 GiB, 2^31 bytes; separate from
+//! `in_memory_decompressed_bytes`, which bounds buffered input and the FHR
+//! header lines the strip stage holds, never the collection; specs/019):
+//! each record counts
 //! [`RECORD_BYTES`] plus twice its name's bytes as JSON writes them (the
 //! collection and the result), and while a name's buffer grows the old and
 //! the new buffer count too; a finished name keeps no spare capacity, and
 //! the level-1 digests stream their canonical JSON into the hasher. A
 //! collection that would hold more stops with [`SeqColError::Limit`]
-//! (diagnostic `LIMIT.in-memory-decompressed-bytes`), so a small gzip of one
+//! (diagnostic `LIMIT.seqcol-bytes`), so a small gzip of one
 //! huge name, of many long names or of millions of records fails cleanly
 //! instead of exhausting memory. Measured at the largest record count the
 //! limit accepts (`tests/seqcol_memory.rs`, the Wasm hosts' API tests),
@@ -63,9 +66,10 @@
 //! allocations (and a sequence run is upper-cased on the stack), so memory
 //! that runs out below the limit stops the reading with
 //! [`SeqColError::OutOfMemory`], a call failure in the bindings rather than
-//! a verdict about the file, not an abort. The default 1 GiB holds about
-//! 4.16 million records with 1-character names and about 3.6 million with
-//! 16-25-byte names. The limit's rejection (and running out of memory) is
+//! a verdict about the file, not an abort. The default 2 GiB holds about
+//! 8.3 million records with 1-character names and about 7 million with
+//! 16-25-byte names (1 GiB, the bound before `seqcol_bytes`, held about
+//! 4.16 and 3.6 million). The limit's rejection (and running out of memory) is
 //! reported once the whole input was read, because a framing error later
 //! in the input still wins.
 
@@ -277,8 +281,8 @@ pub enum SeqColError {
     /// The FASTA is not UTF-8 (the reference's `stream did not contain
     /// valid UTF-8`).
     Data(String),
-    /// The collection would hold more than the engine's
-    /// `in_memory_decompressed_bytes` limit (see [`RECORD_BYTES`]). The
+    /// The collection would hold more than the engine's `seqcol_bytes`
+    /// limit (see [`RECORD_BYTES`]). The
     /// bindings report it as a rejection with this diagnostic.
     Limit(Box<Diagnostic>),
     /// Memory ran out below the limit: a condition of the host, not of the
@@ -318,7 +322,7 @@ pub const LONE_CR: &str = "line endings of CR alone: the SeqCol reference (gtars
 pub const NOT_UTF8: &str = "stream did not contain valid UTF-8";
 
 /// The bytes each record is counted as holding besides its name, against
-/// the `in_memory_decompressed_bytes` limit: its sequence identifier and
+/// the `seqcol_bytes` limit: its sequence identifier and
 /// length with their allocations, the three arrays' slots (which double as
 /// they grow, the old and the new array held while they are copied) and
 /// its share of the result document (the Wasm module's JSON). Measured
@@ -329,9 +333,12 @@ pub const RECORD_BYTES: u64 = 256;
 
 /// The bytes a collection is counted as holding before its first record:
 /// the result document's fixed part (its keys, the digests and a warning)
-/// with room to spare. With each name and record counted twice their share
-/// of the document, a collection within the default limit of 1 GiB always
-/// has a document within the hosts' result bound (2^29 - 24 bytes).
+/// with room to spare. With each name and record counted at least twice
+/// their share of the document, the document is at most about half the
+/// limit: a collection within 1 GiB always has a document within the Wasm
+/// hosts' result bound (2^29 - 24 bytes). Above that (the default
+/// `seqcol_bytes` is 2 GiB) a Wasm host may refuse the document with
+/// `FH_E_RANGE`; the native bindings have no such bound.
 pub const DOCUMENT_BYTES: u64 = 1024;
 
 /// The bytes of a name's characters as JSON writes them (`"` and `\\` as
@@ -354,7 +361,7 @@ fn json_bytes(bytes: &[u8]) -> u64 {
 fn allocation_error(max: u64, records: usize) -> SeqColError {
     SeqColError::OutOfMemory(format!(
         "memory ran out computing the sequence collection at record {records}, below the \
-         in-memory limit of {max} bytes; use a host with more memory, or read the input in \
+         seqcol_bytes limit of {max} bytes; use a host with more memory, or read the input in \
          chunks if it was passed whole"
     ))
 }
@@ -392,12 +399,11 @@ pub mod fault {
 /// (the same however the input is split) and the remedy.
 fn limit_error(max: u64, records: usize) -> SeqColError {
     SeqColError::Limit(Box::new(Diagnostic::new(
-        Code::LimitDecompressed,
+        Code::LimitSeqColBytes,
         format!(
-            "the sequence collection needs more than the in-memory limit of {max} bytes \
+            "the sequence collection needs more than the seqcol_bytes limit of {max} bytes \
              at record {records} (each record counts {RECORD_BYTES} bytes and twice its \
-             name's bytes as JSON); raise the in_memory_decompressed_bytes limit to \
-             compute it"
+             name's bytes as JSON); raise the seqcol_bytes limit to compute it"
         ),
     )))
 }
@@ -459,13 +465,11 @@ impl Default for SeqColDigester {
 }
 
 impl SeqColDigester {
-    /// A computer with no input yet, under the default
-    /// `in_memory_decompressed_bytes` limit.
+    /// A computer with no input yet, under the default `seqcol_bytes`
+    /// limit (2 GiB).
     pub fn new() -> SeqColDigester {
         SeqColDigester::with_memory_limit(
-            LimitKind::InMemoryDecompressedBytes
-                .default_value()
-                .unwrap_or(u64::MAX),
+            LimitKind::SeqColBytes.default_value().unwrap_or(u64::MAX),
         )
     }
 
@@ -806,13 +810,11 @@ impl Engine {
         })
     }
 
-    /// A [`SeqColDigester`] under this engine's
-    /// `in_memory_decompressed_bytes` limit.
+    /// A [`SeqColDigester`] under this engine's `seqcol_bytes` limit (not
+    /// `in_memory_decompressed_bytes`, which only bounds the FHR header
+    /// lines the strip stage holds before the collection starts).
     pub fn seqcol_digester(&self) -> SeqColDigester {
-        SeqColDigester::with_memory_limit(
-            self.limit(LimitKind::InMemoryDecompressedBytes)
-                .unwrap_or(u64::MAX),
-        )
+        SeqColDigester::with_memory_limit(self.limit(LimitKind::SeqColBytes).unwrap_or(u64::MAX))
     }
 
     /// [`Engine::seqcol_reader`] over bytes.
@@ -935,9 +937,12 @@ mod tests {
             for (data, max) in [(&name, 5_000), (&records, 1_000 * RECORD_BYTES)] {
                 match limited(data, max, size) {
                     Err(SeqColError::Limit(d)) => {
-                        assert_eq!(d.code, "LIMIT.in-memory-decompressed-bytes");
-                        assert!(d.message.contains(&format!("limit of {max} bytes")));
-                        assert!(d.message.contains("raise the in_memory_decompressed_bytes"));
+                        assert_eq!(d.code, "LIMIT.seqcol-bytes");
+                        assert!(
+                            d.message
+                                .contains(&format!("seqcol_bytes limit of {max} bytes"))
+                        );
+                        assert!(d.message.contains("raise the seqcol_bytes limit"));
                     }
                     other => panic!("{size}: {other:?}"),
                 }
@@ -960,6 +965,32 @@ mod tests {
                 Err(SeqColError::Limit(_))
             ));
         }
+    }
+
+    #[test]
+    fn the_default_limit_is_seqcol_bytes() {
+        // 2 GiB, the seqcol_bytes default, not the 1 GiB of
+        // in_memory_decompressed_bytes (specs/019).
+        assert_eq!(SeqColDigester::new().max_held, 1 << 31);
+        assert_eq!(SeqColDigester::default().max_held, 1 << 31);
+        let engine = Engine::new().unwrap();
+        assert_eq!(engine.seqcol_digester().max_held, 1 << 31);
+        // Each limit bounds only its own stage.
+        let engine = crate::EngineBuilder::new()
+            .limit(LimitKind::InMemoryDecompressedBytes, 4096)
+            .build()
+            .unwrap();
+        assert_eq!(engine.seqcol_digester().max_held, 1 << 31);
+        let engine = crate::EngineBuilder::new()
+            .limit(LimitKind::SeqColBytes, 4096)
+            .build()
+            .unwrap();
+        assert_eq!(engine.seqcol_digester().max_held, 4096);
+        let engine = crate::EngineBuilder::new()
+            .raise_limit(LimitKind::SeqColBytes, 3 << 30)
+            .build()
+            .unwrap();
+        assert_eq!(engine.seqcol_digester().max_held, 3 << 30);
     }
 
     #[test]

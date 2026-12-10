@@ -59,6 +59,11 @@ fn seqcol_out_of_memory_is_range_and_engine_survives() {
         "{text}"
     );
     assert!(text.contains("use a host with more memory"), "{text}");
+    // The limit it ran out below is seqcol_bytes (default 2 GiB, ABI 0.7).
+    assert!(
+        text.contains("below the seqcol_bytes limit of 2147483648 bytes"),
+        "{text}"
+    );
     unsafe { fh_error_free(err) };
     let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
     assert_eq!(

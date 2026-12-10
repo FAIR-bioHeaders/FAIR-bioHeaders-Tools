@@ -27,7 +27,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 4);
+pub const WASM_INTERFACE: (u32, u32) = (0, 5);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -681,8 +681,9 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
                 "diagnostic": null,
             });
             match error {
-                // A limit stop is reported as the in-memory limit's rejection,
-                // as in the PyO3 and C bindings.
+                // A limit stop is reported as the seqcol_bytes limit's
+                // rejection (`LIMIT.seqcol-bytes`, interface 0.5), as in the
+                // PyO3 and C bindings.
                 SeqColError::Framing(d) | SeqColError::Limit(d) => {
                     out["status"] = json!("rejected");
                     out["diagnostic"] = diagnostic(&d);
@@ -706,8 +707,8 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
 /// `json!` would give, keys in the same order) with no JSON tree: a first
 /// pass counts its bytes, the second writes them into one allocation of
 /// exactly that size, so the peak is the collection plus the document. The
-/// engine's `in_memory_decompressed_bytes` limit counts both
-/// (`seqcol::RECORD_BYTES`, each name twice). When the module's memory
+/// engine's `seqcol_bytes` limit counts both (`seqcol::RECORD_BYTES`, each
+/// name twice). When the module's memory
 /// cannot hold the document (the whole input held beside a collection near
 /// the limit), the call fails with `FH_E_RANGE` instead of aborting.
 fn computed_json(collection: SeqCol) -> Result<String, Failure> {

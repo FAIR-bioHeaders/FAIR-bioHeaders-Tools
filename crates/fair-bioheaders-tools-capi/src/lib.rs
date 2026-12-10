@@ -90,6 +90,8 @@ pub const FH_LIMIT_SCALAR_BYTES: i32 = 6;
 pub const FH_LIMIT_CONSUMER_EXACT_INTEGER_BITS: i32 = 7;
 pub const FH_LIMIT_PARENT_LINK_PARENTS: i32 = 8;
 pub const FH_LIMIT_PARENT_LINK_LABEL_BYTES: i32 = 9;
+/// Bytes a SeqCol collection may hold (ABI 0.7; default 2 GiB, 2^31).
+pub const FH_LIMIT_SEQCOL_BYTES: i32 = 10;
 /// Selection fields.
 pub const FH_SEL_HEADER_TYPE: i32 = 0;
 pub const FH_SEL_RELEASE: i32 = 1;
@@ -369,10 +371,11 @@ unsafe fn handle_mut<'a, T>(
     Ok(r)
 }
 
-/// Limit kinds this ABI defines: `FH_LIMIT_*` 0-7 and, since 0.2, the
-/// parent-link kinds 8 and 9. Engine kinds beyond these are refused like any
-/// unknown kind until an ABI defines macros for them.
-const ABI_LIMIT_KINDS: usize = 10;
+/// Limit kinds this ABI defines: `FH_LIMIT_*` 0-7, since 0.2 the
+/// parent-link kinds 8 and 9, and since 0.7 `FH_LIMIT_SEQCOL_BYTES` (10).
+/// Engine kinds beyond these are refused like any unknown kind until an ABI
+/// defines macros for them.
+const ABI_LIMIT_KINDS: usize = 11;
 
 fn limit_kind(k: i32) -> Option<LimitKind> {
     let k = usize::try_from(k).ok().filter(|k| *k < ABI_LIMIT_KINDS)?;
@@ -4131,10 +4134,11 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
 /// (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
 /// length and sequence digest: memory grows with the number of records and
 /// the length of their names, never with the sequence, and is bounded by the
-/// engine's in_memory_decompressed_bytes limit (256 bytes per record plus
-/// twice its name; raise it with fh_options_raise_limit); a collection over
-/// it is FH_SEQCOL_REJECTED with the diagnostic
-/// LIMIT.in-memory-decompressed-bytes, once the whole input was read. If
+/// engine's seqcol_bytes limit (FH_LIMIT_SEQCOL_BYTES, ABI 0.7; default
+/// 2 GiB; 256 bytes per record plus twice its name; raise it with
+/// fh_options_raise_limit), not by in_memory_decompressed_bytes; a
+/// collection over it is FH_SEQCOL_REJECTED with the diagnostic
+/// LIMIT.seqcol-bytes, once the whole input was read. If
 /// memory runs out below the limit, the call fails with FH_E_RANGE (a
 /// condition of the host, not a verdict about the file).
 #[unsafe(no_mangle)]
