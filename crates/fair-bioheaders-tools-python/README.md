@@ -58,6 +58,10 @@ if not result.stripped:          # a late header line (R10), a BOM (R7), ...
     print(result.diagnostic.code, result.written_bytes)
 ```
 
+Stripping bytes in memory, memory that runs out holding the payload raises
+`MemoryError` (a condition of the machine, not a verdict about the input),
+not an abort.
+
 An `output` path is all-or-nothing: the payload goes to a temporary file
 beside it that replaces it only on success, so a rejection (`written_bytes`
 0) or failure leaves no partial or stray file and an existing output

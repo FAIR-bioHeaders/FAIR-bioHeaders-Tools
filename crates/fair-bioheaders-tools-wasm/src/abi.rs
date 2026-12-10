@@ -405,7 +405,8 @@ pub unsafe extern "C" fn fh_container_for_name(p: *const u8, n: usize) -> i32 {
 // ---------------------------------------------------------------- strip
 
 /// Strip the header block, all-or-nothing; the payload is the result's
-/// data (empty on a rejection).
+/// data (empty on a rejection). Memory that runs out holding the payload
+/// is `FH_E_RANGE`.
 ///
 /// # Safety
 /// `(p, n)` must be a host-written buffer.

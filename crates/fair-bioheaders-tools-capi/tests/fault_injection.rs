@@ -137,6 +137,54 @@ fn combine_out_of_memory_is_range_and_engine_survives() {
     unsafe { fh_engine_free(e) };
 }
 
+// The whole-input strip's payload hook (`strip::fault::fail_output_allocation`)
+// is process-wide too: while it is set, every `fh_engine_strip_bytes` in
+// this test binary fails. No other test here strips.
+#[test]
+fn strip_bytes_out_of_memory_is_range_and_engine_survives() {
+    // Spec 017 T013g: the payload buffer cannot be allocated, as when
+    // memory runs out: a call failure (FH_E_RANGE) with no result, not a
+    // rejection and not an abort, and the engine works afterwards.
+    for data in [&b";~schema: x\n>s\nACGT\n"[..], &[0x1f, 0x8b, 0x08][..]] {
+        let mut e = ptr::null_mut();
+        assert_eq!(
+            unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+            FH_OK
+        );
+        let strip = |out: &mut *mut fh_strip, err: &mut *mut fh_error| unsafe {
+            fh_engine_strip_bytes(e, FH_C_AUTO, data.as_ptr(), data.len(), out, err)
+        };
+        fair_bioheaders_tools::strip::fault::fail_output_allocation(true);
+        let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+        let rc = strip(&mut r, &mut err);
+        fair_bioheaders_tools::strip::fault::fail_output_allocation(false);
+        assert_eq!(rc, FH_E_RANGE);
+        assert!(r.is_null());
+        assert_eq!(unsafe { fh_error_code(err) }, FH_E_RANGE);
+        let (mut p, mut n) = (ptr::null(), 0);
+        unsafe { fh_error_message(err, &mut p, &mut n) };
+        let text =
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned();
+        assert!(
+            text.contains("memory ran out holding the stripped payload in memory"),
+            "{text}"
+        );
+        assert!(text.contains("use a host with more memory"), "{text}");
+        unsafe { fh_error_free(err) };
+        // Afterwards the same call gets past the allocation: stripped, or
+        // (the truncated gzip stream) a rejection, a verdict.
+        let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(strip(&mut r, &mut err), FH_OK);
+        assert!(err.is_null());
+        assert!(matches!(
+            unsafe { fh_strip_status(r) },
+            FH_STRIP_STRIPPED | FH_STRIP_REJECTED
+        ));
+        unsafe { fh_strip_free(r) };
+        unsafe { fh_engine_free(e) };
+    }
+}
+
 // The SeqCol result conversion hook (`test_fail_seqcol_conversion`) is
 // process-wide too: both SeqCol tests hold `SEQCOL_HOOKS`.
 #[test]

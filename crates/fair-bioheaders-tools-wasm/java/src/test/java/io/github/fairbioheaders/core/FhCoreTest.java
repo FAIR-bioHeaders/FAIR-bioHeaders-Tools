@@ -614,6 +614,91 @@ class FhCoreTest {
     }
 
     @Test
+    void stripAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // Spec 017 T013g: the whole-input strip's payload buffer is allocated fallibly and
+        // exactly (a gzip/BGZF input's decompressed size counted first, so it never grows by
+        // doubling), with the strip's working room reserved beside it. Free memory swept in 64 KiB
+        // steps from where the input just fits to 1 MiB past where the strip first gives its
+        // result: every step is FH_E_RANGE or that result (payload byte-identical), and the
+        // instance stays usable. Before, the buffer was allocated infallibly and grew by
+        // doubling for gzip: running out trapped.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] body = fastaBody(1 << 20);
+        byte[] withHeader = new byte[file.length + body.length];
+        System.arraycopy(file, 0, withHeader, 0, file.length);
+        System.arraycopy(body, 0, withHeader, file.length, body.length);
+        java.io.ByteArrayOutputStream bgzf = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < withHeader.length; i += 65280) {
+            bgzf.write(gzip(java.util.Arrays.copyOfRange(withHeader, i, Math.min(withHeader.length, i + 65280)), 6));
+        }
+        bgzf.write(gzip(new byte[0], 6));
+        byte[] oneLine = new byte[1 << 20];
+        java.util.Arrays.fill(oneLine, (byte) 'A');
+        byte[] version = "##gff-version 3".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(version, 0, oneLine, 0, version.length);
+        byte[] late = (">s\nACGT\n;~schema: late\n" + "A".repeat(1 << 20) + "\n").getBytes(StandardCharsets.US_ASCII);
+        Object[][] cases = {
+            {"plain", withHeader, FhCore.C_FASTA},
+            {"plain, sniffed", withHeader, FhCore.C_AUTO},
+            {"gzip", gzip(withHeader, 9), FhCore.C_FASTA},
+            {"gzip, sniffed", gzip(withHeader, 9), FhCore.C_AUTO},
+            {"bgzf", bgzf.toByteArray(), FhCore.C_FASTA},
+            {"gff3 one line gzip", gzip(oneLine, 9), FhCore.C_GFF3},
+            {"a late header line (rejected)", late, FhCore.C_FASTA},
+        };
+        long max = 32767L * 65536;
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] input = (byte[]) c[1];
+            int container = (int) c[2];
+            FhCore.Result reference = FhCore.load().engine().strip(input, container);
+            String expected = stripOutcome(reference);
+            int range = 0;
+            long fits = Long.MAX_VALUE;
+            for (long free = input.length; fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += 1 << 16) {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                long toHold = max - core.memoryBytes() - free;
+                List<long[]> held = new ArrayList<>();
+                while (toHold > (1 << 16)) {
+                    long before = core.memoryBytes();
+                    long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
+                    long p = core.call("fh_alloc", n)[0];
+                    assertTrue(p != 0, what);
+                    held.add(new long[] {p, n});
+                    toHold -= core.memoryBytes() - before;
+                }
+                String where = what + ", " + free + " bytes free";
+                try {
+                    FhCore.Result r = engine.strip(input, container);
+                    assertEquals(expected, stripOutcome(r), where);
+                    assertTrue(java.util.Arrays.equals(reference.data(), r.data()), where);
+                    fits = Math.min(fits, free);
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
+                            e.getMessage());
+                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
+                    range++;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
+            }
+            assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
+        }
+    }
+
+    // "stripped", or "rejected:" and the diagnostic's code.
+    private static String stripOutcome(FhCore.Result r) throws Exception {
+        JsonNode doc = JSON.readTree(r.json());
+        String status = doc.get("status").asText();
+        return status.equals("stripped") ? status : status + ":" + doc.get("diagnostic").get("code").asText();
+    }
+
+    @Test
     void strayLinesInAHeaderPhaseAreNotChargedRoom() throws Exception {
         // Re-review of #308: a restamp of a FASTA with 3 MB of stray lines before its first `>`
         // is written with 32 MiB free (a plain scan of the header phase charges only its header

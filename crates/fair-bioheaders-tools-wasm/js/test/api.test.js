@@ -666,6 +666,85 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   }
 });
 
+test("strip across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Spec 017 T013g: the whole-input strip's payload buffer is allocated
+  // fallibly and exactly (a gzip/BGZF input's decompressed size counted
+  // first, so it never grows by doubling), with the strip's working room
+  // reserved beside it. Free memory swept in 64 KiB steps from where the
+  // input just fits to 2 MiB past where the strip first gives its result:
+  // every step is FH_E_RANGE or that result (payload byte-identical), and
+  // the instance stays usable. Before, the buffer was allocated infallibly
+  // and grew by doubling for gzip: running out trapped.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const body = fastaBody(2 * 2 ** 20);
+  const withHeader = new Uint8Array(file.length + body.length);
+  withHeader.set(file);
+  withHeader.set(body, file.length);
+  const bgzf = (data) => {
+    const members = [];
+    for (let i = 0; i < data.length; i += 65280) members.push(gzipSync(data.subarray(i, i + 65280)));
+    members.push(gzipSync(new Uint8Array(0)));
+    return Buffer.concat(members);
+  };
+  const oneLine = new Uint8Array(2 * 2 ** 20).fill(0x41);
+  oneLine.set(utf8("##gff-version 3"));
+  const late = utf8(">s\nACGT\n;~schema: late\n" + "A".repeat(2 ** 20) + "\n");
+  const cases = [
+    ["plain", withHeader, "fasta"],
+    ["plain, sniffed", withHeader, "auto"],
+    ["gzip", gzipSync(withHeader, { level: 9 }), "fasta"],
+    ["gzip, sniffed", gzipSync(withHeader, { level: 9 }), "auto"],
+    ["bgzf", bgzf(withHeader), "fasta"],
+    ["gff3 one line gzip", gzipSync(oneLine, { level: 9 }), "gff3"],
+    ["a late header line (rejected)", late, "fasta"],
+    ["raised header limit gzip", gzipSync(withHeader, { level: 9 }), "fasta", { raise_limits: { header_bytes: 2 ** 30 } }],
+  ];
+  const MAX = 2 ** 32;
+  const STEP = 2 ** 16;
+  const outcome = (r) => (r.status === "stripped" ? "stripped" : `${r.status}:${r.diagnostic.code}`);
+  for (const [what, input, container, engineOptions] of cases) {
+    const seen = { range: 0, result: 0 };
+    let fits = Infinity;
+    const reference = load().engine(engineOptions).strip(input, { container });
+    for (let free = input.length; free <= fits + 2 ** 21; free += STEP) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine(engineOptions);
+      let toHold = MAX - core.memoryBytes - free;
+      const held = [];
+      while (toHold > STEP) {
+        const before = core.memoryBytes;
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        const p = core.rawNumber("fh_alloc", n);
+        assert.ok(p > 0, what);
+        held.push([p, n]);
+        toHold -= core.memoryBytes - before;
+      }
+      let r;
+      try {
+        r = engine.strip(input, { container });
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate/, what);
+        seen.range += 1;
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r !== undefined) {
+        assert.equal(outcome(r), outcome(reference), `${what}, ${free} bytes free`);
+        assert.deepEqual(r.payload, reference.payload, what);
+        seen.result += 1;
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      }
+    }
+    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+    console.log(`strip ${what} (${input.length} bytes in, ${reference.payload.length} out): its result from ${fits} bytes free`);
+  }
+});
+
 test("text that only looks like exponents, and comments in a header phase, are not charged room (review of #308)", { skip }, () => {
   // A record whose author's name, a comment or hex digests look like
   // exponent numbers gives its result with 32 MiB free: only number tokens where a

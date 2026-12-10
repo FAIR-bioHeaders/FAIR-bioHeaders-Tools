@@ -175,6 +175,21 @@ memory by the input plus 1.002 times the output under Node (160 MiB under
 Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
 (Chicory 1.025; most of the excess is the working room's charge for a gzip
 sequence's header).
+A whole-input strip (`fh_strip_bytes`) holds the input and one payload
+buffer, allocated fallibly and sized once: the input's size for a plain
+input, and for gzip/BGZF the decompressed size, counted by a first
+inflating pass that keeps nothing (so it never grows by doubling). Beside
+it the module reserves, and releases at once, 512 KiB plus the framer's
+room (three times the header block, and twice a GFF3's line 1, up to
+`header_bytes`; for gzip both measured by an inflating pass that stops at
+the end of the header phase, so a raised header limit costs only what the
+input holds; a sniffed container is charged the most of FASTA's, GFA's
+and GFF3's). A payload or room that does not fit is `FH_E_RANGE` ("memory
+ran out holding the stripped payload in memory (n bytes or more); use a
+host with more memory, or strip in chunks or file to file where the binding
+can"), not a trap (task T013g; measured, Node: a 2 MiB plain FASTA strips
+from about 4.5 MiB free, its gzip from about 2.5 MiB). The payload, its
+document and its diagnostics are those of 0.5's `fh_strip_bytes`.
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
@@ -217,10 +232,12 @@ the metadata, so about 0.5 GiB at the default limit.
   call and leaves the instance usable. So does a combine whose output, or
   the working room reserved beside it, does not fit (swept across that
   point in 64 KiB steps in both hosts for the shapes the contract lists:
-  `FH_E_RANGE` or written at every step), and a SeqCol whose collection does not. Running out of memory
+  `FH_E_RANGE` or written at every step), a whole-input strip whose payload
+  or working room does not fit (likewise swept: `FH_E_RANGE` or its result,
+  plain, gzip, BGZF, sniffed, a gzip GFF3 that is one line, a rejection),
+  and a SeqCol whose collection does not. Running out of memory
   elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
-  poisoned. That is: a whole-input strip whose payload no longer fits
-  (task T013g); a convert of metadata near the limits on a nearly full
+  poisoned. That is: a convert of metadata near the limits on a nearly full
   instance (it reserves no room); a combine whose metadata needs more than
   the measured room (metadata of an unusual shape); and any small
   allocation of another call that meets full memory.

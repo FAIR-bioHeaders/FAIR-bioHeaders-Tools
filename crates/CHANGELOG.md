@@ -7,6 +7,42 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The whole-input strip runs out of memory as an error, not a trap or an
+  abort (spec 017 T013g).** New `Engine::try_strip_bytes`, returning
+  `StripBytesError` (`Strip(StripError)`, or `OutOfMemory(message)`): the
+  same payload, summary and diagnostics as `Engine::strip_bytes`, with the
+  payload buffer allocated fallibly. `Engine::strip_bytes` is unchanged.
+  - **Wasm** (`fh_strip_bytes`): the buffer is sized once, exactly (a
+    gzip/BGZF input's decompressed size counted by a first inflating pass,
+    so it never grows by doubling), with 512 KiB plus the framer's room
+    reserved beside it (for gzip, the header block and a GFF3's line 1 are
+    measured by passes that stop where they end, not charged
+    `header_bytes`). A payload or room that does not fit is `FH_E_RANGE`
+    (host code 4: "memory ran out holding the stripped payload in memory
+    (n bytes or more); use a host with more memory, or strip in chunks or
+    file to file where the binding can"), and the instance stays usable;
+    before, it trapped and poisoned the instance. Swept across the point
+    where memory runs out in both hosts (plain, gzip, BGZF, sniffed, a
+    gzip GFF3 that is one line, a rejection): 0 traps. Payloads, documents
+    and diagnostics are unchanged (the parity cases are byte-identical).
+    The Wasm interface stays 0.5: no export, document or result changed,
+    and `FH_E_RANGE` is a code every host already handles.
+  - **C ABI** (`fh_engine_strip_bytes`) and **PyO3** (`Engine.strip_bytes`,
+    so `fair_bioheaders_tools.Engine.strip` on bytes): memory that runs out
+    holding the payload is `FH_E_RANGE` / `MemoryError` instead of an
+    abort; in Python the payload's `bytes` copy is fallible too (it
+    panicked with `PyObject pointer is null`), on `strip_path` without an
+    output as well. Natively the strip is still one pass with the same allocations
+    (the input's size first, growing as before), each now fallible, so
+    nothing else changes; no room is reserved there. The ABI stays 0.7
+    (no symbol or signature changed).
+  - A container sniffed from a whole input is sniffed in place: the strip
+    no longer copies a plain input whole into its sniffing buffer first
+    (on every binding: one input-sized allocation fewer for `auto`).
+  - `strip::fault::fail_output_allocation` (fault injection) makes the
+    payload allocation fail; a C test checks the `FH_E_RANGE` arm, and a
+    Python test under `RLIMIT_AS` the `MemoryError` arm (a 512 MiB strip).
+
 ## 0.7.0 — 2026-12-10
 
 C ABI 0.7 (additive over 0.6: SeqCol's own limit, `seqcol_memory_bytes`),

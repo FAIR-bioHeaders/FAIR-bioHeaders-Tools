@@ -45,7 +45,7 @@ After instantiation the host calls `_initialize()` once.
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
-  output).
+  output, the whole-input strip's payload).
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -123,6 +123,32 @@ The strip stream is the push form of the engine's streaming strip
   boundaries, as on every streaming path; `fh_strip_bytes` is
   all-or-nothing instead (a rejection has no payload).
 A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
+
+The whole-input strip's memory (`fh_strip_bytes`, T013g): the module holds
+the input and one payload buffer, allocated fallibly and sized once (the
+input's size for a plain input; for gzip/BGZF its decompressed size,
+counted by a first inflating pass that keeps nothing, so the buffer never
+grows by doubling). The call first reserves and releases 512 KiB (before
+the passes that measure the input build their inflaters), then reserves,
+with the buffer, working room for the rest of the call and releases it at
+once: 512 KiB plus the framer's room (three times the header block, and
+twice a GFF3's line 1, capped at `header_bytes`; for a gzip input both
+measured by inflating passes that stop where the header phase and the
+first line end; a sniffed container is charged the most of FASTA's, GFA's
+and GFF3's). When either does not fit the call fails with `FH_E_RANGE`
+("memory ran out holding the stripped payload in memory (n bytes or more);
+use a host with more memory, or strip in chunks or file to file where the
+binding can", n being the payload's bound; ", with m bytes of working room
+beside it" when the room is what did not fit; or "memory ran out reserving
+room to strip the input"), the buffer is dropped first, and the instance
+stays usable. A container sniffed from a whole plain input is sniffed in
+place, not from a copy of the input. Swept across the point where memory
+runs out in 64 KiB steps, in both hosts: a 1-2 MiB FASTA with a header,
+plain and gzip, explicit and sniffed, BGZF, a gzip GFF3 that is one line, a
+late header line (rejected), and (Node) gzip under a 1 GiB `header_bytes`;
+every step was `FH_E_RANGE` or the result, with the same payload. The
+payload, the document and the diagnostics are unchanged from 0.5's
+`fh_strip_bytes`; only the trap became `FH_E_RANGE`.
 A verify stream handle passed to a strip stream export, or the reverse, is
 `FH_E_INVALID_HANDLE`.
 
@@ -423,6 +449,12 @@ call without poisoning the instance.
   them) and 0.4. A 0.2 host refuses a 0.3 module by the same rule.
 - 0.4 added exports only; the 0.4 hosts refuse 0.3 (whose module lacks
   them) and 0.5. A 0.3 host refuses a 0.4 module by the same rule.
+- T013g (still 0.5): a whole-input strip that runs out of memory is
+  `FH_E_RANGE` where it trapped. No export, signature, sentinel, document
+  key or result changed, and `FH_E_RANGE` is a code every 0.5 host already
+  handles on every call (an input it cannot allocate); a trap is not
+  behaviour a host can rely on (it discards the instance). So the minor is
+  unchanged, and a 0.5 host works with the module before and after.
 - 0.5 adds no export but changes behaviour a 0.4 host could rely on: the
   SeqCol collection's limit and its rejection's diagnostic code
   (`LIMIT.in-memory-decompressed-bytes` becomes `LIMIT.seqcol-memory-bytes`), and
