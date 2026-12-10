@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The SeqCol collection's peak memory against `in_memory_decompressed_bytes`
+//! The SeqCol collection's peak memory against `seqcol_memory_bytes`
 //! (reviews of #299 and #301): a counting allocator measures the heap a
 //! SeqCol of a small gzip needs at the largest record count the limit
 //! accepts (computed; one more record is rejected), for many short names,
@@ -123,7 +123,7 @@ fn the_peak_stays_near_the_limit() {
     // The strip stage's own buffers (gzip window, output budget) come on top.
     const SLACK: usize = 6 << 20;
     let engine = EngineBuilder::new()
-        .limit(LimitKind::InMemoryDecompressedBytes, LIMIT)
+        .limit(LimitKind::SeqColMemoryBytes, LIMIT)
         .build()
         .unwrap();
     let cycles: [&[usize]; 5] = [
@@ -169,7 +169,7 @@ fn the_peak_stays_near_the_limit() {
                             let _ = c.level1();
                         }
                         (Err(SeqColError::Limit(d)), false) => {
-                            assert!(d.message.contains("raise the in_memory_decompressed_bytes"));
+                            assert!(d.message.contains("raise the seqcol_memory_bytes limit"));
                         }
                         other => panic!("{cycle:?} x {count}: {:?}", other.0.as_ref().err()),
                     }

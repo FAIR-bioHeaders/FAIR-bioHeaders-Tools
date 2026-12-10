@@ -90,6 +90,8 @@ pub const FH_LIMIT_SCALAR_BYTES: i32 = 6;
 pub const FH_LIMIT_CONSUMER_EXACT_INTEGER_BITS: i32 = 7;
 pub const FH_LIMIT_PARENT_LINK_PARENTS: i32 = 8;
 pub const FH_LIMIT_PARENT_LINK_LABEL_BYTES: i32 = 9;
+/// Bytes a SeqCol collection may hold (ABI 0.7; default 2 GiB, 2^31).
+pub const FH_LIMIT_SEQCOL_MEMORY_BYTES: i32 = 10;
 /// Selection fields.
 pub const FH_SEL_HEADER_TYPE: i32 = 0;
 pub const FH_SEL_RELEASE: i32 = 1;
@@ -369,10 +371,11 @@ unsafe fn handle_mut<'a, T>(
     Ok(r)
 }
 
-/// Limit kinds this ABI defines: `FH_LIMIT_*` 0-7 and, since 0.2, the
-/// parent-link kinds 8 and 9. Engine kinds beyond these are refused like any
-/// unknown kind until an ABI defines macros for them.
-const ABI_LIMIT_KINDS: usize = 10;
+/// Limit kinds this ABI defines: `FH_LIMIT_*` 0-7, since 0.2 the
+/// parent-link kinds 8 and 9, and since 0.7 `FH_LIMIT_SEQCOL_MEMORY_BYTES` (10).
+/// Engine kinds beyond these are refused like any unknown kind until an ABI
+/// defines macros for them.
+const ABI_LIMIT_KINDS: usize = 11;
 
 fn limit_kind(k: i32) -> Option<LimitKind> {
     let k = usize::try_from(k).ok().filter(|k| *k < ABI_LIMIT_KINDS)?;
@@ -4082,6 +4085,36 @@ pub struct fh_seqcol {
     diagnostic: Option<Diag>,
 }
 
+/// Test-only fault injection: make the next SeqCol result's conversion fail
+/// as when memory runs out (process-wide; see `tests/fault_injection.rs`).
+#[cfg(feature = "fault-injection")]
+#[doc(hidden)]
+pub fn test_fail_seqcol_conversion(fail: bool) {
+    FAIL_SEQCOL_CONVERSION.store(fail, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "fault-injection")]
+static FAIL_SEQCOL_CONVERSION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `items` as NUL-terminated `Bytes`, moved and grown fallibly: `None`
+/// when memory runs out (what was converted is dropped).
+fn owned_bytes_list(items: Vec<String>) -> Option<Vec<Bytes>> {
+    #[cfg(feature = "fault-injection")]
+    if FAIL_SEQCOL_CONVERSION.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(items.len()).ok()?;
+    for item in items {
+        let mut bytes = item.into_bytes();
+        bytes.try_reserve_exact(1).ok()?;
+        bytes.push(0);
+        out.push(Bytes(bytes));
+    }
+    Some(out)
+}
+
 fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_rc, String)> {
     let mut out = fh_seqcol {
         tag: TAG_SEQCOL,
@@ -4104,10 +4137,40 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
                 Bytes::of(&level1.lengths),
                 Bytes::of(&level1.sequences),
             ]);
-            out.names = collection.names.iter().map(|s| Bytes::of(s)).collect();
-            out.lengths = collection.lengths;
-            out.sequences = collection.sequences.iter().map(|s| Bytes::of(s)).collect();
-            out.warnings = collection.warnings.iter().map(|s| Bytes::of(s)).collect();
+            let records = collection.names.len();
+            // The names and identifiers are moved, not copied, each grown
+            // by its NUL fallibly, so the collection is never held twice
+            // and memory that runs out here is FH_E_RANGE, as in the engine.
+            let SeqCol {
+                names,
+                lengths,
+                sequences,
+                warnings,
+            } = collection;
+            out.lengths = lengths;
+            match (|| {
+                Some((
+                    owned_bytes_list(names)?,
+                    owned_bytes_list(sequences)?,
+                    owned_bytes_list(warnings)?,
+                ))
+            })() {
+                Some((names, sequences, warnings)) => {
+                    out.names = names;
+                    out.sequences = sequences;
+                    out.warnings = warnings;
+                }
+                None => {
+                    drop(out);
+                    return Err((
+                        FH_E_RANGE,
+                        format!(
+                            "memory ran out holding the sequence collection's {records} \
+                             records in the result; use a host with more memory"
+                        ),
+                    ));
+                }
+            }
         }
         Err(SeqColError::Framing(d) | SeqColError::Limit(d)) => {
             out.status = FH_SEQCOL_REJECTED;
@@ -4131,12 +4194,14 @@ fn seqcol_result(result: Result<SeqCol, SeqColError>) -> Result<fh_seqcol, (fh_r
 /// (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
 /// length and sequence digest: memory grows with the number of records and
 /// the length of their names, never with the sequence, and is bounded by the
-/// engine's in_memory_decompressed_bytes limit (256 bytes per record plus
-/// twice its name; raise it with fh_options_raise_limit); a collection over
-/// it is FH_SEQCOL_REJECTED with the diagnostic
-/// LIMIT.in-memory-decompressed-bytes, once the whole input was read. If
+/// engine's seqcol_memory_bytes limit (FH_LIMIT_SEQCOL_MEMORY_BYTES, ABI 0.7; default
+/// 2 GiB; 256 bytes per record plus twice its name; raise it with
+/// fh_options_raise_limit), not by in_memory_decompressed_bytes; a
+/// collection over it is FH_SEQCOL_REJECTED with the diagnostic
+/// LIMIT.seqcol-memory-bytes, once the whole input was read. If
 /// memory runs out below the limit, the call fails with FH_E_RANGE (a
-/// condition of the host, not a verdict about the file).
+/// condition of the host, not a verdict about the file), also when it runs
+/// out moving the collection into the result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_seqcol_bytes(
     e: *const fh_engine,

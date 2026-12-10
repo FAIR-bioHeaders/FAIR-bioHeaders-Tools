@@ -124,6 +124,19 @@ int main(void) {
     if (fh_engine_verify_parent_links_file(engine, FH_C_FASTA, (const uint8_t *)nowhere, strlen(nowhere), NULL, 0, &links, &err) != FH_E_IO || links != NULL) return 66;
     fh_error_free(err);
     fh_parent_set_free(set);
+    /* ABI 0.7: the SeqCol collection's own limit kind; over it, LIMIT.seqcol-memory-bytes. */
+    if (fh_abi_minor() != 7 || FH_LIMIT_SEQCOL_MEMORY_BYTES != 10) return 67;
+    fh_options *small = NULL;
+    if (fh_options_new(&small) != FH_OK) return 68;
+    if (fh_options_set_limit(small, FH_LIMIT_SEQCOL_MEMORY_BYTES, 1024) != FH_OK) return 69;
+    fh_engine *limited = NULL;
+    if (fh_engine_new(small, &limited, &err) != FH_OK) return 70;
+    fh_options_free(small);
+    if (fh_engine_seqcol_bytes(limited, (const uint8_t *)fasta, strlen(fasta), &seqcol, &err) != FH_OK) return 71;
+    if (fh_seqcol_status(seqcol) != FH_SEQCOL_REJECTED) return 72;
+    if (fh_seqcol_diag_text(seqcol, FH_DIAG_CODE, &p, &n) != FH_OK || n != 25 || memcmp(p, "LIMIT.seqcol-memory-bytes", 26) != 0) return 73;
+    fh_seqcol_free(seqcol);
+    fh_engine_free(limited);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

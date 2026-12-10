@@ -27,7 +27,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 4);
+pub const WASM_INTERFACE: (u32, u32) = (0, 5);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -681,8 +681,9 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
                 "diagnostic": null,
             });
             match error {
-                // A limit stop is reported as the in-memory limit's rejection,
-                // as in the PyO3 and C bindings.
+                // A limit stop is reported as the seqcol_memory_bytes limit's
+                // rejection (`LIMIT.seqcol-memory-bytes`, interface 0.5), as in the
+                // PyO3 and C bindings.
                 SeqColError::Framing(d) | SeqColError::Limit(d) => {
                     out["status"] = json!("rejected");
                     out["diagnostic"] = diagnostic(&d);
@@ -706,8 +707,8 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
 /// `json!` would give, keys in the same order) with no JSON tree: a first
 /// pass counts its bytes, the second writes them into one allocation of
 /// exactly that size, so the peak is the collection plus the document. The
-/// engine's `in_memory_decompressed_bytes` limit counts both
-/// (`seqcol::RECORD_BYTES`, each name twice). When the module's memory
+/// engine's `seqcol_memory_bytes` limit counts both (`seqcol::RECORD_BYTES`, each
+/// name twice). When the module's memory
 /// cannot hold the document (the whole input held beside a collection near
 /// the limit), the call fails with `FH_E_RANGE` instead of aborting.
 fn computed_json(collection: SeqCol) -> Result<String, Failure> {
@@ -715,20 +716,10 @@ fn computed_json(collection: SeqCol) -> Result<String, Failure> {
     let digest = level1.digest();
     let mut count = Count(0);
     write_computed(&mut count, &collection, &level1, &digest).expect("counting cannot fail");
-    let mut out = Vec::new();
-    if out.try_reserve_exact(count.0).is_err() {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "the SeqCol document of {} bytes does not fit in the module's memory: use \
-                 a host with more memory, or read the input in chunks if it was passed whole",
-                count.0
-            ),
-        ));
-    }
+    let mut out = document_buffer(count.0, isize::MAX as u64)?;
     write_computed(&mut out, &collection, &level1, &digest).expect("a Vec takes the bytes");
     debug_assert_eq!(
-        out.len(),
+        out.len() as u64,
         count.0,
         "the document's size was counted exactly"
     );
@@ -736,12 +727,35 @@ fn computed_json(collection: SeqCol) -> Result<String, Failure> {
     Ok(String::from_utf8(out).expect("JSON is UTF-8"))
 }
 
-/// A writer that only counts.
-struct Count(usize);
+/// An empty buffer with room for a document of `len` bytes, or
+/// `FH_E_RANGE`: when `len` is over `max` (the largest allocation, `isize::MAX`:
+/// 2^31 - 1 on wasm32, where a raised `seqcol_memory_bytes` can give a larger
+/// document) or the memory cannot hold it. Never a panic.
+fn document_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
+    let mut out = Vec::new();
+    let fits = len <= max
+        && usize::try_from(len)
+            .ok()
+            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
+    if !fits {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the SeqCol document of {len} bytes does not fit in the module's memory: use \
+                 a host with more memory, or read the input in chunks if it was passed whole"
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+/// A writer that only counts, in 64 bits (saturating), so a document larger
+/// than wasm32's address space is counted, not wrapped.
+struct Count(u64);
 
 impl std::io::Write for Count {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += bytes.len();
+        self.0 = self.0.saturating_add(bytes.len() as u64);
         Ok(bytes.len())
     }
 
@@ -1117,5 +1131,46 @@ pub fn convert_bytes(
             Ok((json, output))
         }
         Err(e) => written_error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Review of #309 (P1): on wasm32 a document of 2^32 bytes or more
+    /// wrapped a `usize` count, and reserving the wrapped size panicked
+    /// ("capacity overflow"), poisoning the instance. The count is 64-bit
+    /// and saturating, and a size over the largest allocation is FH_E_RANGE.
+    #[test]
+    fn a_document_over_the_largest_allocation_is_range() {
+        let mut count = Count(u64::from(u32::MAX) - 1);
+        count.write_all(&[0; 4]).unwrap();
+        assert_eq!(count.0, (1 << 32) + 2, "not wrapped at 2^32");
+        let mut huge = Count(u64::MAX - 1);
+        huge.write_all(&[0; 4]).unwrap();
+        assert_eq!(huge.0, u64::MAX, "saturates");
+        // wasm32's largest allocation is isize::MAX = 2^31 - 1.
+        let wasm32_max = i32::MAX as u64;
+        for len in [wasm32_max + 1, 1 << 32, (1 << 32) + 2, u64::MAX] {
+            let failure = document_buffer(len, wasm32_max).unwrap_err();
+            assert_eq!(failure.code, rc::RANGE, "{len}");
+            assert!(
+                failure
+                    .message
+                    .contains(&format!("the SeqCol document of {len} bytes does not fit")),
+                "{}",
+                failure.message
+            );
+        }
+        assert_eq!(document_buffer(16, wasm32_max).unwrap().capacity(), 16);
+        // Natively, more than memory can hold is FH_E_RANGE too, not an abort.
+        assert_eq!(
+            document_buffer(isize::MAX as u64, isize::MAX as u64)
+                .unwrap_err()
+                .code,
+            rc::RANGE
+        );
     }
 }

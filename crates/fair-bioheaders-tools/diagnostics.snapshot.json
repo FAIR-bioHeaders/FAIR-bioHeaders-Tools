@@ -378,6 +378,12 @@
       "rule": "C3",
       "layer": "model",
       "severity": "error"
+    },
+    {
+      "code": "LIMIT.seqcol-memory-bytes",
+      "rule": null,
+      "layer": "framing",
+      "severity": "error"
     }
   ]
 }

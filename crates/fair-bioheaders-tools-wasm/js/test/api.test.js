@@ -138,12 +138,12 @@ test("header report and strip", { skip }, () => {
   assert.ok(!new TextDecoder().decode(stripped.payload).includes(";~"));
 });
 
-test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", { skip }, async () => {
+test("SeqCol bombs stop at the seqcol_memory_bytes limit; whitespace runs are not held", { skip }, async () => {
   const core = await FhCore.load(readFileSync(MODULE));
   const base = core.memoryBytes;
-  // A 1 MiB in_memory_decompressed_bytes: a small gzip of one 64 MiB name, or
-  // of 20,000 records, is a limit rejection, not a trap, whole or chunked.
-  const engine = core.engine({ limits: { in_memory_decompressed_bytes: 2 ** 20 } });
+  // A 1 MiB seqcol_memory_bytes: a small gzip of one 64 MiB name, or of 20,000
+  // records, is a limit rejection, not a trap, whole or chunked.
+  const engine = core.engine({ limits: { seqcol_memory_bytes: 2 ** 20 } });
   const name = Buffer.alloc(64 * 2 ** 20, 0x61);
   name[0] = 0x3e; // ">"
   const bombs = [gzipSync(Buffer.concat([name, Buffer.from("\nACGT\n")])), gzipSync(Buffer.from(">r\nA\n".repeat(20000)))];
@@ -153,10 +153,17 @@ test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", {
     for (let i = 0; i < bomb.length; i += 4096) pieces.push(bomb.subarray(i, i + 4096));
     for (const r of [engine.seqcol(bomb), await engine.seqcolChunks(pieces)]) {
       assert.equal(r.status, "rejected");
-      assert.equal(r.diagnostic.code, "LIMIT.in-memory-decompressed-bytes");
-      assert.match(r.diagnostic.message, /in-memory limit of 1048576 bytes/);
+      assert.equal(r.diagnostic.code, "LIMIT.seqcol-memory-bytes");
+      assert.match(r.diagnostic.message, /seqcol_memory_bytes limit of 1048576 bytes/);
     }
   }
+  // A 1 MiB in_memory_decompressed_bytes no longer bounds a collection
+  // (interface 0.5): the 20,000 records are computed.
+  const memory = core.engine({ limits: { in_memory_decompressed_bytes: 2 ** 20 } });
+  const records = memory.seqcol(bombs[1]);
+  assert.equal(records.status, "computed");
+  assert.equal(records.names.length, 20000);
+  memory.free();
   assert.ok(core.memoryBytes - base <= 16 * 2 ** 20, `linear memory grew ${core.memoryBytes - base} bytes`);
   // 256 MiB of spaces inside a sequence line (a 256 KiB gzip), default
   // limits: computed, and the run is hashed as it is read, not held.
@@ -171,7 +178,7 @@ test("SeqCol bombs stop at the in-memory limit; whitespace runs are not held", {
   assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
 });
 
-// What the digester counts against in_memory_decompressed_bytes (seqcol.rs):
+// What the digester counts against seqcol_memory_bytes (seqcol.rs):
 // the document's fixed part, then per record RECORD_BYTES and twice each
 // (ASCII) name byte, and at each step of a name's buffer (0 to 8 bytes, then
 // doubling) the old and the new buffer too. Whether `max` accepts records
@@ -222,8 +229,8 @@ function seqcolGzip(lengths) {
   );
 }
 
-test("SeqCol at the in-memory limit: the largest accepted count, measured", { skip }, async () => {
-  // A 64 MiB in_memory_decompressed_bytes; short names, names of 2^16 and
+test("SeqCol at the seqcol_memory_bytes limit: the largest accepted count, measured", { skip }, async () => {
+  // A 64 MiB seqcol_memory_bytes; short names, names of 2^16 and
   // 2^16 + 1, 2^20 and 2^20 + 1 bytes (a buffer that doubled as the name
   // grew) and mixed lengths, whole and chunked. The largest count the limit
   // accepts is computed and one more record is rejected. The module's memory
@@ -248,7 +255,7 @@ test("SeqCol at the in-memory limit: the largest accepted count, measured", { sk
     for (const [count, status] of [[fits, "computed"], [fits + 1, "rejected"]]) {
       const input = seqcolGzip(cycled(cycle, count));
       const core = await FhCore.load(bytes);
-      const engine = core.engine({ limits: { in_memory_decompressed_bytes: LIMIT } });
+      const engine = core.engine({ limits: { seqcol_memory_bytes: LIMIT } });
       const base = core.memoryBytes;
       const chunks = [];
       for (let i = 0; i < input.length; i += 64 * 2 ** 10) chunks.push(input.subarray(i, i + 64 * 2 ** 10));
@@ -256,7 +263,7 @@ test("SeqCol at the in-memory limit: the largest accepted count, measured", { sk
       const what = `${cycle} x ${count}${chunked ? " (chunked)" : ""}`;
       assert.equal(r.status, status, what);
       if (status === "computed") assert.equal(r.names.length, count);
-      else assert.match(r.diagnostic.message, /raise the in_memory_decompressed_bytes limit/);
+      else assert.match(r.diagnostic.message, /raise the seqcol_memory_bytes limit/);
       const grew = core.memoryBytes - base;
       const bound = 1.25 * LIMIT + SLACK + (chunked ? 0 : input.length);
       console.log(`SeqCol ${what} ${status}: linear memory grew ${grew} bytes (${(grew / LIMIT).toFixed(3)} of the limit)`);
@@ -266,20 +273,23 @@ test("SeqCol at the in-memory limit: the largest accepted count, measured", { sk
 });
 
 test("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, not a trap", { skip }, () => {
-  // Hold all but about 256 MiB of the module's 4 GiB, raise the limit past
-  // what is left and compute a collection that cannot be allocated: 300
+  // Hold all but about 256 MiB of the module's 4 GiB, so that memory runs
+  // out below the limit, both the default seqcol_memory_bytes (2 GiB) and one
+  // raised to 3 GiB, and compute a collection that cannot be allocated: 300
   // names of 2^20 bytes (a name's buffer runs out), and 3 million records
   // with 20-byte names (the arrays and the small per-record strings run
   // out). Running out of memory is the host's condition, not the file's: a
   // call failure, FH_E_RANGE, naming the remedy; the instance stays usable.
   const record = Buffer.from(">aaaaaaaaaaaaaaaaaaaa\nACGT\n");
   const block = gzipSync(Buffer.concat(Array(100_000).fill(record)), { level: 9 });
-  for (const [what, input, count] of [
-    ["long names", seqcolGzip(Array(300).fill(2 ** 20)), 300],
-    ["many records", Buffer.concat(Array(30).fill(block)), 3_000_000],
+  for (const [what, input, count, options] of [
+    ["long names", seqcolGzip(Array(300).fill(2 ** 20)), 300, { raise_limits: { seqcol_memory_bytes: 3 * 2 ** 30 } }],
+    ["many records", Buffer.concat(Array(30).fill(block)), 3_000_000, { raise_limits: { seqcol_memory_bytes: 3 * 2 ** 30 } }],
+    ["long names, default limit", seqcolGzip(Array(300).fill(2 ** 20)), 300, undefined],
+    ["many records, default limit", Buffer.concat(Array(30).fill(block)), 3_000_000, undefined],
   ]) {
     const core = load();
-    const engine = core.engine({ raise_limits: { in_memory_decompressed_bytes: 3 * 2 ** 30 } });
+    const engine = core.engine(options);
     const HOLD = 2 ** 31 - 2 ** 17;
     const a = core.rawNumber("fh_alloc", HOLD);
     const b = core.rawNumber("fh_alloc", HOLD - 2 ** 28);
@@ -289,7 +299,7 @@ test("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, no
       (e) =>
         e instanceof FhError &&
         e.code === 4 &&
-        /memory ran out computing the sequence collection at record \d+.*use a host with more memory, or read the input in chunks if it was passed whole|does not fit in the module's memory/.test(e.message),
+        /memory ran out computing the sequence collection at record \d+, below the seqcol_memory_bytes limit of (2147483648|3221225472) bytes.*use a host with more memory, or read the input in chunks if it was passed whole|does not fit in the module's memory/.test(e.message),
       what,
     );
     // The stream reports it from finish.
@@ -355,6 +365,88 @@ test("SeqCol (whole and chunked) and vitalStats", { skip }, async () => {
   assert.equal(stats.total_base_pairs, whole.lengths.reduce((a, b) => a + b, 0));
   assert.equal(stats.scaffold_nx.length, 4);
   assert.equal(engine.vitalStats(new TextEncoder().encode(">s\n")).status, "no-stats");
+});
+
+test("seqcol_memory_bytes: its own limit, 2 GiB by default (interface 0.5)", { skip }, () => {
+  const core = load();
+  const applied = core.engine().info().provenance.limits_applied;
+  assert.deepEqual(applied.seqcol_memory_bytes, { value: 2 ** 31, raised: false });
+  assert.deepEqual(applied.in_memory_decompressed_bytes, { value: 2 ** 30, raised: false });
+  assert.equal(Object.keys(applied).at(-1), "seqcol_memory_bytes");
+  assert.throws(
+    () => core.engine({ limits: { seqcol_memory_bytes: 2 ** 31 + 1 } }),
+    (e) => e instanceof FhError && e.code === 3 && /seqcol_memory_bytes/.test(e.message),
+  );
+  const raised = core.engine({ raise_limits: { seqcol_memory_bytes: 3 * 2 ** 30 } });
+  assert.deepEqual(raised.info().provenance.limits_applied.seqcol_memory_bytes, { value: 3 * 2 ** 30, raised: true });
+  // The boundary: 1,000 one-byte names fit in exactly 1,024 + 1,000 x 258 + 8 bytes.
+  const records = new TextEncoder().encode(">r\nA\n".repeat(1000));
+  const fits = 1024 + 1000 * 258 + 8;
+  const at = core.engine({ limits: { seqcol_memory_bytes: fits } }).seqcol(records);
+  assert.equal(at.status, "computed");
+  assert.equal(at.names.length, 1000);
+  const below = core.engine({ limits: { seqcol_memory_bytes: fits - 1 } }).seqcol(records);
+  assert.equal(below.status, "rejected");
+  assert.equal(below.diagnostic.code, "LIMIT.seqcol-memory-bytes");
+  assert.match(below.diagnostic.message, new RegExp(`seqcol_memory_bytes limit of ${fits - 1} bytes at record 1000`));
+  // The FHR header lines the strip stage holds are still bounded by
+  // in_memory_decompressed_bytes.
+  const header = Array.from({ length: 600 }, (_, i) => `;~key${i}: ${"v".repeat(40)}\n`).join("") + ">s\nACGT\n";
+  const small = core.engine({ limits: { in_memory_decompressed_bytes: 64 * 2 ** 10 } }).seqcol(new TextEncoder().encode(header));
+  assert.equal(small.status, "rejected");
+  assert.equal(small.diagnostic.code, "LIMIT.in-memory-decompressed-bytes");
+});
+
+test("SeqCol at the real 2 GiB default: the largest accepted count of one-byte names, and one more", { skip }, () => {
+  // The default seqcol_memory_bytes itself (no option), whole calls: about
+  // 8.32 million records computed (a document of about 370 MB, within the
+  // result bound), one more rejected. Slow (about 30 s on Node 20, one
+  // instance of about 2.3 GiB) but run in CI's node jobs: it is the only
+  // check of the default's boundary.
+  // n one-byte names are charged DOCUMENT_BYTES + n * (RECORD_BYTES + 2)
+  // plus the last name's 8-byte buffer (seqcol.rs), so the largest count is
+  // floor((2^31 - 1032) / 258) = 8,323,576.
+  const LIMIT = 2 ** 31;
+  const fits = Math.floor((LIMIT - DOCUMENT_BYTES - 8) / (RECORD_BYTES + 2));
+  assert.equal(fits, 8_323_576);
+  // The rejection first: the computed result's arrays (8.3 million strings
+  // each) fill most of the JavaScript heap, and a second large call after
+  // them spends minutes in garbage collection.
+  for (const [count, status] of [[fits + 1, "rejected"], [fits, "computed"]]) {
+    const started = performance.now();
+    const core = load();
+    const engine = core.engine();
+    const r = engine.seqcol(Buffer.from(">r\nA\n".repeat(count)));
+    console.log(`SeqCol at the default, ${count} records ${status}: ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    assert.equal(r.status, status, `${count}`);
+    if (status === "computed") assert.equal(r.names.length, count);
+    else {
+      assert.equal(r.diagnostic.code, "LIMIT.seqcol-memory-bytes");
+      assert.match(r.diagnostic.message, new RegExp(`seqcol_memory_bytes limit of ${LIMIT} bytes at record ${count}`));
+    }
+    assert.equal(core.poisoned, false);
+    engine.free();
+  }
+});
+
+test("a SeqCol document of 2^32 bytes or more is FH_E_RANGE, not a trap (review of #309, P1)", { skip }, async () => {
+  // 720 names of 2^20 bytes of U+0001, each written as six bytes of JSON
+  // (\u0001): a document of about 4.5 GB under a raised limit. The count of
+  // its bytes once wrapped at 2^32 on wasm32 and reserving the wrapped size
+  // panicked (FH_E_INTERNAL, instance poisoned); now it is FH_E_RANGE.
+  const record = Buffer.alloc(1 + 2 ** 20 + 6, 0x01);
+  record[0] = 0x3e;
+  record.write("\nACGT\n", 1 + 2 ** 20);
+  const member = gzipSync(record, { level: 9 });
+  const core = load();
+  const engine = core.engine({ raise_limits: { seqcol_memory_bytes: 2 ** 40 } });
+  const chunks = Array(720).fill(member);
+  await assert.rejects(
+    () => engine.seqcolChunks(chunks),
+    (e) => e instanceof FhError && e.code === 4 && /the SeqCol document of \d+ bytes does not fit/.test(e.message),
+  );
+  assert.equal(core.poisoned, false);
+  assert.equal(engine.seqcol(new TextEncoder().encode(">s\nACGT\n")).status, "computed");
 });
 
 test("call failures are FhError with the C ABI codes", { skip }, () => {

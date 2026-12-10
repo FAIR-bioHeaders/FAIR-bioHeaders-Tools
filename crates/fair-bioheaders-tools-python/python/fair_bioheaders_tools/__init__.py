@@ -605,8 +605,8 @@ class SeqColResult:
     a FASTA as the reference (refget 0.14.0 / gtars 0.12.0) computes it.
     ``status`` is ``"computed"``, ``"rejected"`` (the FASTA's FHR framing or
     gzip stream failed, or the collection would hold more than the engine's
-    ``in_memory_decompressed_bytes`` limit, diagnostic
-    ``LIMIT.in-memory-decompressed-bytes``: ``diagnostic``) or
+    ``seqcol_memory_bytes`` limit, diagnostic ``LIMIT.seqcol-memory-bytes``:
+    ``diagnostic``) or
     ``"not-utf8"`` (``message``, the reference's text). ``digest`` is the level-0 digest; ``level1`` maps
     ``names``, ``lengths`` and ``sequences`` to their level-1 digests;
     ``names``, ``lengths`` and ``sequences`` are the level-2 arrays in file
@@ -1572,10 +1572,12 @@ class Engine:
         GIL) or a readable binary file
         object (streamed, holding the GIL). Memory grows with the number of
         records and the length of their names, never with the sequence, and
-        is proportional to the ``in_memory_decompressed_bytes`` limit (each
-        record counts 256 bytes plus twice its name; over it the result is
-        ``"rejected"``, after the whole input was read; raise it with
-        ``Engine(raise_limits={"in_memory_decompressed_bytes": n})``). If
+        is proportional to the ``seqcol_memory_bytes`` limit (default 2 GiB, 2**31
+        bytes, separate from ``in_memory_decompressed_bytes`` since ABI 0.7;
+        each record counts 256 bytes plus twice its name; over it the result
+        is ``"rejected"`` with ``LIMIT.seqcol-memory-bytes``, after the whole input
+        was read; lower it with ``Engine(limits={"seqcol_memory_bytes": n})`` or
+        raise it with ``Engine(raise_limits={"seqcol_memory_bytes": n})``). If
         memory runs out below that limit, in the engine or while the
         collection becomes Python objects, it raises ``MemoryError`` (a
         condition of the machine, not a verdict about the file); raised

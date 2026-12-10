@@ -2,8 +2,11 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.6: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.6 adds file inputs to
+ABI version 0.7: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.7 adds the limit kind
+`FH_LIMIT_SEQCOL_MEMORY_BYTES` (10; default 2 GiB), which now bounds the SeqCol
+collection instead of `FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES` (below);
+every 0.6 symbol is unchanged. 0.6 added file inputs to
 the parent links and the D-08 comparison (below); every 0.5 symbol is
 unchanged. 0.5 added SeqCol digests, the `genomeReference` D-08 comparison
 and the FHGM model checks; every 0.4 symbol is unchanged. 0.4 added the GFF3 header report; every 0.3
@@ -55,7 +58,7 @@ These follow 0.4's conventions. A verdict, a reference raise or an engine limit 
 - `FH_SEQCOL_REJECTED`. The FHR framing was refused, with one diagnostic.
 - `FH_SEQCOL_NOT_UTF8`. The result carries the reference's message.
 
-Memory grows with the number of records and the length of their names, never with the sequence, and is bounded by `in_memory_decompressed_bytes` (256 bytes per record plus twice its name; the default 1 GiB holds about 4.16 million records with 1-character names, about 3.6 million with 16-25-byte names; raise it with `fh_options_raise_limit(o, FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES, n)`). Over it the result is `FH_SEQCOL_REJECTED` with `LIMIT.in-memory-decompressed-bytes`, reported once the whole input was read (a later framing error still wins). Only computed level-1 digests are exposed.
+Memory grows with the number of records and the length of their names, never with the sequence, and is bounded by its own limit kind, `FH_LIMIT_SEQCOL_MEMORY_BYTES` (`seqcol_memory_bytes`, ABI 0.7; 256 bytes per record plus twice its name; the default 2 GiB, 2^31 bytes, holds about 8.3 million records with 1-character names, about 7 million with 16-25-byte names; lower it with `fh_options_set_limit` or raise it with `fh_options_raise_limit(o, FH_LIMIT_SEQCOL_MEMORY_BYTES, n)`). Over it the result is `FH_SEQCOL_REJECTED` with `LIMIT.seqcol-memory-bytes`, reported once the whole input was read (a later framing error still wins). Before ABI 0.7 the collection was charged against `in_memory_decompressed_bytes` (1 GiB, `LIMIT.in-memory-decompressed-bytes`); that limit now bounds only the FHR header lines the strip stage holds, as on every other path. If memory runs out below the limit, the call fails with `FH_E_RANGE` (a condition of the host, not a verdict). Only computed level-1 digests are exposed.
 
 **genomeReference (D-08).** `fh_engine_genome_reference_result` compares a `genomeReference` value with supplied FHR genomes' recorded `seqcol_id` and `accessionID.name`, as Tools-Python `cli.genome_reference_result` does in `verify-links`. It computes no digest.
 

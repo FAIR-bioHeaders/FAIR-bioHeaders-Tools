@@ -24,7 +24,7 @@ LATE = b">s1\nACGT\n;~schema: late\n"
 
 
 def test_abi_is_0_3():
-    assert fht.ABI_VERSION == "0.6"
+    assert fht.ABI_VERSION == "0.7"
 
 
 @pytest.mark.parametrize("wrap", [bytes, bytearray, memoryview])

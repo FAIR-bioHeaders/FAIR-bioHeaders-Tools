@@ -19,12 +19,12 @@ for d in report.diagnostics:
 Verdicts are returned, never raised. Integers are exact `int`; decimals are
 `float` unless `Engine(exact_decimals=True)` returns `decimal.Decimal`. The
 default limits follow FAIR-bioHeaders-Specification docs/FORMAT.md; the 1 GiB
-`in_memory_decompressed_bytes` bound for buffered input (metadata files, the
-header lines a sequence read retains, counted three times for their copies,
-and the SeqCol collection, below; sequence bodies are streamed, not
-retained) can be lowered with `Engine(limits={"in_memory_decompressed_bytes":
-n})` or raised with `Engine(raise_limits={"in_memory_decompressed_bytes":
-n})`.
+`in_memory_decompressed_bytes` bound for buffered input (metadata files and
+the header lines a sequence read retains, counted three times for their
+copies; sequence bodies are streamed, not retained) can be lowered with
+`Engine(limits={"in_memory_decompressed_bytes": n})` or raised with
+`Engine(raise_limits={"in_memory_decompressed_bytes": n})`. The SeqCol
+collection has its own limit, `seqcol_memory_bytes` (2 GiB, below; ABI 0.7).
 
 `validate` reading a path or file object stops once the header block has
 ended, without reading the body (a live pipe is not waited on: a file
@@ -145,13 +145,15 @@ plain; gzip/BGZF input is decoded.
 
 - `"computed"`;
 - `"rejected"`, with a `diagnostic`: the FHR framing was refused, or the
-  collection would hold more than `in_memory_decompressed_bytes`
-  (`LIMIT.in-memory-decompressed-bytes`: each record counts 256 bytes plus
-  twice its name's bytes as JSON, so the default 1 GiB holds about 4.16
-  million records with 1-character names and about 3.6 million with typical
-  16-25-byte names; raise it with
-  `Engine(raise_limits={"in_memory_decompressed_bytes": n})`). The limit
-  rejection is reported only once the whole input was read, because a
+  collection would hold more than the `seqcol_memory_bytes` limit
+  (`LIMIT.seqcol-memory-bytes`: each record counts 256 bytes plus twice its name's
+  bytes as JSON, so the default 2 GiB, 2^31 bytes, holds about 8.3 million
+  records with 1-character names and about 7 million with typical
+  16-25-byte names; lower it with `Engine(limits={"seqcol_memory_bytes": n})` or
+  raise it with `Engine(raise_limits={"seqcol_memory_bytes": n})`). Before ABI 0.7
+  the collection counted against `in_memory_decompressed_bytes` (1 GiB,
+  `LIMIT.in-memory-decompressed-bytes`), which no longer bounds it. The
+  limit rejection is reported only once the whole input was read, because a
   framing error later in the input still wins;
 - `"not-utf8"`: `message` is the reference's text.
 

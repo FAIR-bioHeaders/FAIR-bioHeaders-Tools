@@ -41,7 +41,7 @@ def fasta(metadata=FHR, body=b">s\nACGT\n"):
 
 def test_versions_and_provenance():
     engine = fht.Engine()
-    assert fht.ABI_VERSION == "0.6"
+    assert fht.ABI_VERSION == "0.7"
     assert fht.ENGINE_VERSION
     provenance = engine.provenance
     assert provenance["profile_id"] == "python"
@@ -49,6 +49,9 @@ def test_versions_and_provenance():
         1 << 30,
         False,
     )
+    # The SeqCol collection's own limit (ABI 0.7, specs/019), appended last.
+    assert provenance["limits_applied"]["seqcol_memory_bytes"] == (1 << 31, False)
+    assert list(provenance["limits_applied"])[-1] == "seqcol_memory_bytes"
 
 
 @pytest.mark.parametrize(

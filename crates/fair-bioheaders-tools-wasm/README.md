@@ -10,14 +10,17 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.4**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.5**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.4)
+## Exports (0.5)
+
+0.5 has 0.4's exports; it moves the SeqCol collection onto its own engine
+limit, `seqcol_memory_bytes` (below).
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
   (`fh_stream_new/feed/finish`).
@@ -32,11 +35,14 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   each feed consumes its whole chunk synchronously, handing the digester
   less than 2.1 MiB of payload at a time, so feed modest chunks). The
   collection (names, identifiers, lengths) and the result document are
-  bounded by `in_memory_decompressed_bytes` (default 1 GiB, about 4.16
-  million records with 1-character names; 256 bytes per record plus twice
-  its name): over it, the result is `rejected` with
-  `LIMIT.in-memory-decompressed-bytes`, reported by the finishing call
-  once the whole input was read (feeds answer `need-more` until then).
+  bounded by the engine's `seqcol_memory_bytes` limit (since 0.5; default 2 GiB,
+  2^31 bytes, about 8.3 million records with 1-character names and about 7
+  million with 16-25-byte names; 256 bytes per record plus twice its
+  name), no longer by `in_memory_decompressed_bytes`, which still bounds
+  the FHR header lines held before the collection starts: over it, the
+  result is `rejected` with `LIMIT.seqcol-memory-bytes`, reported by the
+  finishing call once the whole input was read (feeds answer `need-more`
+  until then).
   The module's memory for a SeqCol grows to about the limit, plus up to
   about 20% for the allocator's fragmentation, plus the input in a
   whole-input call. If memory runs out first, the call fails with
@@ -45,12 +51,18 @@ engine release; publishing them to npm and Maven Central is a maintainer step
   was passed whole) and the instance stays
   usable: the collection's allocations are fallible and the collection is
   dropped before the error is built. Only a small allocation elsewhere
-  meeting full memory can still trap. On Chicory (memory under 2 GiB),
-  read large FASTAs in chunks, and raise the limit with `{"raise_limits":
-  {"in_memory_decompressed_bytes": n}}` to at most about 1.5 GiB. Above
-  about 1 GiB a collection of long names has a document (about half the
-  limit) over the hosts' result bound, so it ends in `FH_E_RANGE` on both
-  hosts. JS
+  meeting full memory can still trap. wasm32 memory is at most 4 GiB
+  (Node) and under 2 GiB on Chicory, so a collection near the 2 GiB
+  default can run out of memory first, which is the clean `FH_E_RANGE`
+  above; on Chicory read large FASTAs in chunks, and lower the limit
+  (`{"limits": {"seqcol_memory_bytes": n}}`, at most about 1.5 GiB) to get a
+  `rejected` result rather than `FH_E_RANGE`. The result document is at
+  most about half what the collection is charged, so a collection charged
+  at most 1 GiB always has a document within the hosts' result bound
+  (2^29 - 24 bytes). A collection with more than about 512 MiB of names,
+  which the native bindings compute at the 2 GiB default, is always
+  `FH_E_RANGE` on both hosts, after the module has done the work; lower
+  `seqcol_memory_bytes` to 1 GiB (2^30) for a `rejected` result instead. JS
   `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
   `FhEngine.seqcol(InputStream, chunkSize)`.
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS
