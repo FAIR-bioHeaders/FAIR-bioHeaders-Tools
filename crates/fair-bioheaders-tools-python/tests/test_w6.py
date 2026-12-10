@@ -783,7 +783,10 @@ def test_seqcol_memory_bytes_limit_default_boundary_and_raise():
     one-byte names (1,024 + 1,000 x 258 + 8 bytes) computed, one byte less
     rejected. It bounds nothing but the collection."""
     default = fht.Engine()
-    assert default.provenance["limits_applied"]["seqcol_memory_bytes"] == (1 << 31, False)
+    assert default.provenance["limits_applied"]["seqcol_memory_bytes"] == (
+        1 << 31,
+        False,
+    )
     with pytest.raises(ValueError, match="seqcol_memory_bytes"):
         fht.Engine(limits={"seqcol_memory_bytes": (1 << 31) + 1})
     raised = fht.Engine(raise_limits={"seqcol_memory_bytes": 3 << 30})
