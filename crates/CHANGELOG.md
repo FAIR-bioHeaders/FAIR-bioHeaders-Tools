@@ -7,6 +7,13 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the ABI 0.7 change completed the three-PR sequence.** #309 set
+  `TOOLKIT_ABI_TRANSITION: '0.7'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `8d62a52`: main after its #46, with `REQUIRED_ABI`
+  0.7 and its engine pin at Tools main `9e22533` (#309). The engine-mode
+  toolkit suite runs again, and `preflight` allows a `core-v*` release again
+  (release/ENGINE-RELEASE.md, "Changing the ABI").
+
 - **SeqCol has its own memory limit, `seqcol_memory_bytes` (2 GiB): C ABI 0.7,
   Wasm interface 0.5 (maintainer decision 2026-12-09; specs/019).** The
   SeqCol collection is no longer charged against
@@ -42,7 +49,8 @@ are released together from `core-vX.Y.Z` tags; see
     still refused). `fh_abi_minor()` returns 7 and `ABI_VERSION` is
     `"0.7"`; development ABIs match exactly, so Tools-Python must move to
     ABI 0.7 (release/ENGINE-RELEASE.md, "Changing the ABI"):
-    `TOOLKIT_ABI_TRANSITION` is `'0.7'` until it does.
+    `TOOLKIT_ABI_TRANSITION` was `'0.7'` until it did; the entry below
+    records that it is cleared.
   - **Python**: `Engine(limits={"seqcol_memory_bytes": n})` and
     `Engine(raise_limits={"seqcol_memory_bytes": n})`;
     `provenance["limits_applied"]["seqcol_memory_bytes"]`.

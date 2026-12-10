@@ -12,8 +12,8 @@
 
 ## Phase 2: PR 2, Tools-Python
 
-- [ ] T007 `REQUIRED_ABI` 0.7 and the engine pin at PR 1's merge.
+- [x] T007 `REQUIRED_ABI` 0.7 and the engine pin at PR 1's merge (Tools-Python #46, merged as 8d62a52).
 
 ## Phase 3: PR 3, Tools follow-up
 
-- [ ] T008 `TOOLKIT_COMMIT` at PR 2's merge, `TOOLKIT_ABI_TRANSITION: ''`.
+- [x] T008 `TOOLKIT_COMMIT` at PR 2's merge, `TOOLKIT_ABI_TRANSITION: ''`.
