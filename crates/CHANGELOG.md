@@ -7,26 +7,29 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **SeqCol has its own memory limit, `seqcol_bytes` (2 GiB): C ABI 0.7,
+- **SeqCol has its own memory limit, `seqcol_memory_bytes` (2 GiB): C ABI 0.7,
   Wasm interface 0.5 (maintainer decision 2026-12-09; specs/019).** The
   SeqCol collection is no longer charged against
   `in_memory_decompressed_bytes` (1 GiB, about 3.6 million records with
-  16-25-byte names) but against a new limit kind, `seqcol_bytes`
-  (`LimitKind::SeqColBytes`), default 2 GiB (2^31 bytes): about 8.3
+  16-25-byte names) but against a new limit kind, `seqcol_memory_bytes`
+  (`LimitKind::SeqColMemoryBytes`), default 2 GiB (2^31 bytes): about 8.3
   million records with 1-character names and about 7 million with
   16-25-byte names. What it counts is unchanged (`seqcol::RECORD_BYTES`
   per record plus twice each name's bytes as JSON, the growing name's
   buffers, `seqcol::DOCUMENT_BYTES`). A collection over it is
-  `SeqColError::Limit` with the new diagnostic code `LIMIT.seqcol-bytes`
+  `SeqColError::Limit` with the new diagnostic code `LIMIT.seqcol-memory-bytes`
   (layer `framing`, severity `error`, appended to the registry; PyO3
   status `rejected`, C `FH_SEQCOL_REJECTED`, Wasm `rejected`), whose
-  message says to raise `seqcol_bytes`; running out of memory below the
+  message says to raise `seqcol_memory_bytes`; running out of memory below the
   limit is still a call failure (`FH_E_RANGE`, `MemoryError`, Wasm host
-  code 4), and its message now names `seqcol_bytes`. In Wasm, memory (at
+  code 4), and its message now names `seqcol_memory_bytes`. In Wasm, memory (at
   most 4 GiB, under 2 GiB on Chicory) can run out before the 2 GiB default
-  is reached, and above about 1 GiB a document of long names can pass the
-  hosts' result bound; both are `FH_E_RANGE`, never a trap or a
-  `rejected` result. `in_memory_decompressed_bytes` keeps its default and
+  is reached, and a collection with more than about 512 MiB of names,
+  which the native bindings compute at the default, always has a document
+  over the hosts' result bound (2^29 - 24 bytes), found after the work is
+  done; both are `FH_E_RANGE`, never a trap or a `rejected` result, and
+  lowering `seqcol_memory_bytes` to 1 GiB (2^30) gives a `rejected` result
+  instead. `in_memory_decompressed_bytes` keeps its default and
   still bounds buffered input and the FHR header lines the strip stage
   holds (on the SeqCol path too, with `LIMIT.in-memory-decompressed-bytes`);
   every other path's results and diagnostics are unchanged. The kind is
@@ -34,17 +37,25 @@ are released together from `core-vX.Y.Z` tags; see
   more entry, last, and the C ABI's kinds 0-9 keep their numbers. (The
   collection's bound by `in_memory_decompressed_bytes`, below, was not
   released; 0.6.0's SeqCol had none.)
-  - **C ABI 0.7** (additive over 0.6): `FH_LIMIT_SEQCOL_BYTES` (10), which
+  - **C ABI 0.7** (additive over 0.6): `FH_LIMIT_SEQCOL_MEMORY_BYTES` (10), which
     `fh_options_set_limit` and `fh_options_raise_limit` now accept (11 is
     still refused). `fh_abi_minor()` returns 7 and `ABI_VERSION` is
     `"0.7"`; development ABIs match exactly, so Tools-Python must move to
     ABI 0.7 (release/ENGINE-RELEASE.md, "Changing the ABI"):
     `TOOLKIT_ABI_TRANSITION` is `'0.7'` until it does.
-  - **Python**: `Engine(limits={"seqcol_bytes": n})` and
-    `Engine(raise_limits={"seqcol_bytes": n})`;
-    `provenance["limits_applied"]["seqcol_bytes"]`.
+  - **Python**: `Engine(limits={"seqcol_memory_bytes": n})` and
+    `Engine(raise_limits={"seqcol_memory_bytes": n})`;
+    `provenance["limits_applied"]["seqcol_memory_bytes"]`.
+  - **Fixed (review of #309):** the Wasm SeqCol document's size is counted
+    in 64 bits. On wasm32 a document of 2^32 bytes or more (possible
+    under a raised limit) wrapped the count and panicked, poisoning the
+    instance; it is now `FH_E_RANGE`. The C SeqCol result moves the
+    collection's names and identifiers into its buffers fallibly instead
+    of copying them, so memory that runs out there is `FH_E_RANGE`, not an
+    abort. The gzip decoder's construction can still trap in a nearly full
+    Wasm memory (Tools#310).
   - **Wasm interface 0.5**: no export changes; the engine options accept
-    `seqcol_bytes` and a SeqCol rejection's code is `LIMIT.seqcol-bytes`.
+    `seqcol_memory_bytes` and a SeqCol rejection's code is `LIMIT.seqcol-memory-bytes`.
     A changed code is outside what a minor may change, so the JS and JVM
     hosts speak 0.5 and refuse 0.4 modules.
 

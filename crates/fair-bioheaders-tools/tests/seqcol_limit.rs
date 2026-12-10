@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The SeqCol collection's own limit, `seqcol_bytes` (specs/019): its
+//! The SeqCol collection's own limit, `seqcol_memory_bytes` (specs/019): its
 //! default (2 GiB), lowering and raising it, its boundary, and that it and
 //! `in_memory_decompressed_bytes` bound separate things.
 
@@ -69,11 +69,14 @@ fn seqcol(engine: &Engine, input: &[u8]) -> String {
 fn the_kind_is_appended_with_a_2_gib_default() {
     // Appended, so the C ABI's integer kinds 0-9 keep their meaning.
     assert_eq!(LimitKind::ALL.len(), 11);
-    assert_eq!(LimitKind::ALL[10], LimitKind::SeqColBytes);
+    assert_eq!(LimitKind::ALL[10], LimitKind::SeqColMemoryBytes);
     assert_eq!(LimitKind::ALL[5], LimitKind::InMemoryDecompressedBytes);
-    assert_eq!(LimitKind::SeqColBytes.as_str(), "seqcol_bytes");
+    assert_eq!(LimitKind::SeqColMemoryBytes.as_str(), "seqcol_memory_bytes");
     let engine = Engine::new().unwrap();
-    assert_eq!(applied(&engine, "seqcol_bytes"), Some((1 << 31, false)));
+    assert_eq!(
+        applied(&engine, "seqcol_memory_bytes"),
+        Some((1 << 31, false))
+    );
     // The general in-memory bound is unchanged.
     assert_eq!(
         applied(&engine, "in_memory_decompressed_bytes"),
@@ -85,42 +88,51 @@ fn the_kind_is_appended_with_a_2_gib_default() {
         .iter()
         .map(|(n, _, _)| n.as_str())
         .collect();
-    assert_eq!(names.last(), Some(&"seqcol_bytes"));
+    assert_eq!(names.last(), Some(&"seqcol_memory_bytes"));
 }
 
 #[test]
 fn lowering_and_raising() {
     let lowered = EngineBuilder::new()
-        .limit(LimitKind::SeqColBytes, 4096)
+        .limit(LimitKind::SeqColMemoryBytes, 4096)
         .build()
         .unwrap();
-    assert_eq!(applied(&lowered, "seqcol_bytes"), Some((4096, false)));
+    assert_eq!(
+        applied(&lowered, "seqcol_memory_bytes"),
+        Some((4096, false))
+    );
     // The default itself may be set without raising.
     let same = EngineBuilder::new()
-        .limit(LimitKind::SeqColBytes, 1 << 31)
+        .limit(LimitKind::SeqColMemoryBytes, 1 << 31)
         .build()
         .unwrap();
-    assert_eq!(applied(&same, "seqcol_bytes"), Some((1 << 31, false)));
+    assert_eq!(
+        applied(&same, "seqcol_memory_bytes"),
+        Some((1 << 31, false))
+    );
     // Above the default needs raise_limit, which provenance records.
     match EngineBuilder::new()
-        .limit(LimitKind::SeqColBytes, (1 << 31) + 1)
+        .limit(LimitKind::SeqColMemoryBytes, (1 << 31) + 1)
         .build()
     {
         Err(EngineError::InvalidArgument { message }) => assert_eq!(
             message,
-            "limit seqcol_bytes = 2147483649 is above the specification value 2147483648; \
+            "limit seqcol_memory_bytes = 2147483649 is above the specification value 2147483648; \
              use raise_limit"
         ),
         other => panic!("{other:?}"),
     }
     let raised = EngineBuilder::new()
-        .raise_limit(LimitKind::SeqColBytes, 3 << 30)
+        .raise_limit(LimitKind::SeqColMemoryBytes, 3 << 30)
         .build()
         .unwrap();
-    assert_eq!(applied(&raised, "seqcol_bytes"), Some((3 << 30, true)));
+    assert_eq!(
+        applied(&raised, "seqcol_memory_bytes"),
+        Some((3 << 30, true))
+    );
     assert!(matches!(
         EngineBuilder::new()
-            .limit(LimitKind::SeqColBytes, 0)
+            .limit(LimitKind::SeqColMemoryBytes, 0)
             .build(),
         Err(EngineError::InvalidArgument { .. })
     ));
@@ -133,22 +145,22 @@ fn the_boundary_through_the_engine() {
     let fits = DOCUMENT_BYTES + 1_000 * (RECORD_BYTES + 2) + 8;
     for input in [records.clone(), gzip(&records)] {
         let at = EngineBuilder::new()
-            .limit(LimitKind::SeqColBytes, fits)
+            .limit(LimitKind::SeqColMemoryBytes, fits)
             .build()
             .unwrap();
         assert_eq!(seqcol(&at, &input), "ok 1000");
         let below = EngineBuilder::new()
-            .limit(LimitKind::SeqColBytes, fits - 1)
+            .limit(LimitKind::SeqColMemoryBytes, fits - 1)
             .build()
             .unwrap();
         let max = fits - 1;
         assert_eq!(
             seqcol(&below, &input),
             format!(
-                "limit LIMIT.seqcol-bytes: the sequence collection needs more than the \
-                 seqcol_bytes limit of {max} bytes at record 1000 (each record counts \
+                "limit LIMIT.seqcol-memory-bytes: the sequence collection needs more than the \
+                 seqcol_memory_bytes limit of {max} bytes at record 1000 (each record counts \
                  {RECORD_BYTES} bytes and twice its name's bytes as JSON); raise the \
-                 seqcol_bytes limit to compute it"
+                 seqcol_memory_bytes limit to compute it"
             )
         );
     }
@@ -178,11 +190,11 @@ fn in_memory_decompressed_bytes_no_longer_bounds_a_collection() {
 }
 
 #[test]
-fn seqcol_bytes_does_not_bound_anything_else() {
-    // A tiny seqcol_bytes changes no verify report and no buffered-input
+fn seqcol_memory_bytes_does_not_bound_anything_else() {
+    // A tiny seqcol_memory_bytes changes no verify report and no buffered-input
     // bound: only provenance differs.
     let tiny = EngineBuilder::new()
-        .limit(LimitKind::SeqColBytes, 1)
+        .limit(LimitKind::SeqColMemoryBytes, 1)
         .build()
         .unwrap();
     let default = Engine::new().unwrap();
@@ -199,11 +211,11 @@ fn seqcol_bytes_does_not_bound_anything_else() {
         }
     }
     // in_memory_decompressed_bytes still gives its own code for buffered
-    // metadata, whatever seqcol_bytes is.
-    for seqcol_bytes in [1, 1 << 31] {
+    // metadata, whatever seqcol_memory_bytes is.
+    for seqcol_memory_bytes in [1, 1 << 31] {
         let e = EngineBuilder::new()
             .limit(LimitKind::InMemoryDecompressedBytes, 100)
-            .limit(LimitKind::SeqColBytes, seqcol_bytes)
+            .limit(LimitKind::SeqColMemoryBytes, seqcol_memory_bytes)
             .build()
             .unwrap();
         let report = e
@@ -214,6 +226,6 @@ fn seqcol_bytes_does_not_bound_anything_else() {
             "LIMIT.in-memory-decompressed-bytes"
         );
     }
-    // And a tiny seqcol_bytes stops even one record.
-    assert!(seqcol(&tiny, b">r\nA\n").starts_with("limit LIMIT.seqcol-bytes: "));
+    // And a tiny seqcol_memory_bytes stops even one record.
+    assert!(seqcol(&tiny, b">r\nA\n").starts_with("limit LIMIT.seqcol-memory-bytes: "));
 }

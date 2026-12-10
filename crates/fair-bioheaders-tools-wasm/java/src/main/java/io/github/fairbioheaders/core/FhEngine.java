@@ -138,10 +138,10 @@ public final class FhEngine implements AutoCloseable {
      * The GA4GH sequence collection of a FASTA held whole (its FHR header skipped, gzip/BGZF
      * decoded), as JSON: {@code status} ({@code computed}, {@code rejected} with the framing
      * {@code diagnostic} or, when the collection would hold more than the engine's {@code
-     * seqcol_bytes} limit (interface 0.5; 256 bytes per record plus twice its name; default 2 GiB,
+     * seqcol_memory_bytes} limit (interface 0.5; 256 bytes per record plus twice its name; default 2 GiB,
      * about 7 million records with 16-25-byte names, more than this host's memory under 2 GiB, so
      * memory may run out first; lower it with the engine option {@code limits}), a {@code
-     * LIMIT.seqcol-bytes} one,
+     * LIMIT.seqcol-memory-bytes} one,
      * reported once the whole input was read so that a later framing error wins, or {@code
      * not-utf8} with the reference's {@code message}), {@code digest}, {@code level1}, {@code
      * names}, {@code lengths}, {@code sequences} and {@code warnings}.

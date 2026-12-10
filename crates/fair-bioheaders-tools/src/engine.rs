@@ -279,7 +279,7 @@ pub enum LimitKind {
     /// share of a result document). Separate from
     /// [`LimitKind::InMemoryDecompressedBytes`], which does not bound a
     /// collection.
-    SeqColBytes,
+    SeqColMemoryBytes,
 }
 
 impl LimitKind {
@@ -296,7 +296,7 @@ impl LimitKind {
         LimitKind::ConsumerExactIntegerBits,
         LimitKind::ParentLinkParents,
         LimitKind::ParentLinkLabelBytes,
-        LimitKind::SeqColBytes,
+        LimitKind::SeqColMemoryBytes,
     ];
 
     /// The snake-case name.
@@ -312,7 +312,7 @@ impl LimitKind {
             LimitKind::ConsumerExactIntegerBits => "consumer_exact_integer_bits",
             LimitKind::ParentLinkParents => "parent_link_parents",
             LimitKind::ParentLinkLabelBytes => "parent_link_label_bytes",
-            LimitKind::SeqColBytes => "seqcol_bytes",
+            LimitKind::SeqColMemoryBytes => "seqcol_memory_bytes",
         }
     }
 
@@ -327,7 +327,7 @@ impl LimitKind {
             LimitKind::ScalarBytes => 1 << 20,
             LimitKind::ParentLinkParents => 4096,
             LimitKind::ParentLinkLabelBytes => 4096,
-            LimitKind::SeqColBytes => 1 << 31,
+            LimitKind::SeqColMemoryBytes => 1 << 31,
             LimitKind::ConsumerExactIntegerBits => return None,
         })
     }

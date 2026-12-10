@@ -380,7 +380,7 @@
       "severity": "error"
     },
     {
-      "code": "LIMIT.seqcol-bytes",
+      "code": "LIMIT.seqcol-memory-bytes",
       "rule": null,
       "layer": "framing",
       "severity": "error"

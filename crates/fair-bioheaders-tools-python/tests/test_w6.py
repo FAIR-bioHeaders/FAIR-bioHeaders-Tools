@@ -174,11 +174,11 @@ def test_seqcol_manifest_parity(engine, tmp_path):
     _check("seqcol", digests)
 
 
-def test_seqcol_stops_at_the_seqcol_bytes_limit():
+def test_seqcol_stops_at_the_seqcol_memory_bytes_limit():
     """A small gzip of one huge name or of many records is a limit rejection
     (not memory exhaustion), as in the C ABI and the Wasm module. The limit
-    is seqcol_bytes (ABI 0.7, specs/019), not in_memory_decompressed_bytes."""
-    engine = fht.Engine(limits={"seqcol_bytes": 1 << 20})
+    is seqcol_memory_bytes (ABI 0.7, specs/019), not in_memory_decompressed_bytes."""
+    engine = fht.Engine(limits={"seqcol_memory_bytes": 1 << 20})
     memory = fht.Engine(limits={"in_memory_decompressed_bytes": 1 << 20})
     for data in (
         b">" + b"a" * (64 << 20) + b"\nACGT\n",
@@ -186,10 +186,10 @@ def test_seqcol_stops_at_the_seqcol_bytes_limit():
     ):
         result = engine.seqcol(gzip.compress(data))
         assert result.status == "rejected"
-        assert result.diagnostic.code == "LIMIT.seqcol-bytes"
+        assert result.diagnostic.code == "LIMIT.seqcol-memory-bytes"
         assert result.diagnostic.layer == "framing"
-        assert "seqcol_bytes limit of 1048576 bytes" in result.diagnostic.message
-        assert "raise the seqcol_bytes limit" in result.diagnostic.message
+        assert "seqcol_memory_bytes limit of 1048576 bytes" in result.diagnostic.message
+        assert "raise the seqcol_memory_bytes limit" in result.diagnostic.message
         # A lowered in_memory_decompressed_bytes no longer bounds it.
         assert memory.seqcol(gzip.compress(data)).status == "computed"
     # Within the limit, and a whitespace run inside a sequence line (hashed
@@ -777,30 +777,30 @@ def test_abi_is_0_7():
     assert fht.ABI_VERSION == "0.7"
 
 
-def test_seqcol_bytes_limit_default_boundary_and_raise():
-    """seqcol_bytes (ABI 0.7, specs/019): 2 GiB by default, lowered with
+def test_seqcol_memory_bytes_limit_default_boundary_and_raise():
+    """seqcol_memory_bytes (ABI 0.7, specs/019): 2 GiB by default, lowered with
     ``limits`` and raised with ``raise_limits``; at the boundary of 1,000
     one-byte names (1,024 + 1,000 x 258 + 8 bytes) computed, one byte less
     rejected. It bounds nothing but the collection."""
     default = fht.Engine()
-    assert default.provenance["limits_applied"]["seqcol_bytes"] == (1 << 31, False)
-    with pytest.raises(ValueError, match="seqcol_bytes"):
-        fht.Engine(limits={"seqcol_bytes": (1 << 31) + 1})
-    raised = fht.Engine(raise_limits={"seqcol_bytes": 3 << 30})
-    assert raised.provenance["limits_applied"]["seqcol_bytes"] == (3 << 30, True)
+    assert default.provenance["limits_applied"]["seqcol_memory_bytes"] == (1 << 31, False)
+    with pytest.raises(ValueError, match="seqcol_memory_bytes"):
+        fht.Engine(limits={"seqcol_memory_bytes": (1 << 31) + 1})
+    raised = fht.Engine(raise_limits={"seqcol_memory_bytes": 3 << 30})
+    assert raised.provenance["limits_applied"]["seqcol_memory_bytes"] == (3 << 30, True)
     records = b">r\nA\n" * 1_000
     fits = 1024 + 1_000 * (256 + 2) + 8
     for data in (records, gzip.compress(records)):
-        at = fht.Engine(limits={"seqcol_bytes": fits}).seqcol(data)
+        at = fht.Engine(limits={"seqcol_memory_bytes": fits}).seqcol(data)
         assert at.status == "computed" and len(at.names) == 1_000
-        below = fht.Engine(limits={"seqcol_bytes": fits - 1}).seqcol(data)
+        below = fht.Engine(limits={"seqcol_memory_bytes": fits - 1}).seqcol(data)
         assert below.status == "rejected"
-        assert below.diagnostic.code == "LIMIT.seqcol-bytes"
-        assert f"seqcol_bytes limit of {fits - 1} bytes at record 1000" in (
+        assert below.diagnostic.code == "LIMIT.seqcol-memory-bytes"
+        assert f"seqcol_memory_bytes limit of {fits - 1} bytes at record 1000" in (
             below.diagnostic.message
         )
-    # A tiny seqcol_bytes changes no verify report.
-    tiny = fht.Engine(limits={"seqcol_bytes": 1})
+    # A tiny seqcol_memory_bytes changes no verify report.
+    tiny = fht.Engine(limits={"seqcol_memory_bytes": 1})
     fasta = b";~a: 1\n>s\nACGT\n"
     a = tiny.verify(fasta, container="fasta")
     b = default.verify(fasta, container="fasta")

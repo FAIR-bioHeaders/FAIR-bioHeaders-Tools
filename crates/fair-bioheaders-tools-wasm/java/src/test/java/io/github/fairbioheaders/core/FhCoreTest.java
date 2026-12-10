@@ -147,12 +147,12 @@ class FhCoreTest {
     }
 
     @Test
-    void seqcolBombsStopAtTheSeqColBytesLimitAndWhitespaceRunsAreNotHeld() throws Exception {
+    void seqcolBombsStopAtTheSeqColMemoryBytesLimitAndWhitespaceRunsAreNotHeld() throws Exception {
         FhCore core = FhCore.load();
         long base = core.memoryBytes();
-        // A 1 MiB seqcol_bytes: a small gzip of one 64 MiB name, or of 20,000 records, is a limit
+        // A 1 MiB seqcol_memory_bytes: a small gzip of one 64 MiB name, or of 20,000 records, is a limit
         // rejection, not a trap, whole or chunked.
-        try (FhEngine engine = core.engine("{\"limits\":{\"seqcol_bytes\":1048576}}")) {
+        try (FhEngine engine = core.engine("{\"limits\":{\"seqcol_memory_bytes\":1048576}}")) {
             byte[] name = new byte[64 << 20];
             java.util.Arrays.fill(name, (byte) 'a');
             name[0] = '>';
@@ -165,8 +165,8 @@ class FhCoreTest {
                 for (String json : new String[] {engine.seqcol(bomb), engine.seqcol(new ByteArrayInputStream(bomb), 4096)}) {
                     JsonNode r = JSON.readTree(json);
                     assertEquals("rejected", r.get("status").asText());
-                    assertEquals("LIMIT.seqcol-bytes", r.get("diagnostic").get("code").asText());
-                    assertTrue(r.get("diagnostic").get("message").asText().contains("seqcol_bytes limit of 1048576 bytes"));
+                    assertEquals("LIMIT.seqcol-memory-bytes", r.get("diagnostic").get("code").asText());
+                    assertTrue(r.get("diagnostic").get("message").asText().contains("seqcol_memory_bytes limit of 1048576 bytes"));
                 }
             }
             assertTrue(core.memoryBytes() - base <= 16 << 20, "linear memory grew " + (core.memoryBytes() - base));
@@ -199,7 +199,7 @@ class FhCoreTest {
         assertTrue(!core.poisoned());
     }
 
-    // What the digester counts against seqcol_bytes (seqcol.rs): the document's
+    // What the digester counts against seqcol_memory_bytes (seqcol.rs): the document's
     // fixed part, then per record RECORD_BYTES and twice each (ASCII) name byte, and at each step
     // of a name's buffer (0 to 8 bytes, then doubling) the old and the new buffer too.
     private static final long DOCUMENT_BYTES = 1024;
@@ -279,36 +279,36 @@ class FhCoreTest {
         FhCore core = FhCore.load();
         try (FhEngine engine = core.engine()) {
             JsonNode applied = JSON.readTree(engine.info()).get("provenance").get("limits_applied");
-            assertEquals(1L << 31, applied.get("seqcol_bytes").get("value").asLong());
-            assertEquals(false, applied.get("seqcol_bytes").get("raised").asBoolean());
+            assertEquals(1L << 31, applied.get("seqcol_memory_bytes").get("value").asLong());
+            assertEquals(false, applied.get("seqcol_memory_bytes").get("raised").asBoolean());
             assertEquals(1L << 30, applied.get("in_memory_decompressed_bytes").get("value").asLong());
             String last = null;
             for (java.util.Iterator<String> it = applied.fieldNames(); it.hasNext(); ) {
                 last = it.next();
             }
-            assertEquals("seqcol_bytes", last);
+            assertEquals("seqcol_memory_bytes", last);
         }
-        FhException e = assertThrows(FhException.class, () -> core.engine("{\"limits\":{\"seqcol_bytes\":2147483649}}"));
+        FhException e = assertThrows(FhException.class, () -> core.engine("{\"limits\":{\"seqcol_memory_bytes\":2147483649}}"));
         assertEquals(3, e.code(), e.getMessage());
-        assertTrue(e.getMessage().contains("seqcol_bytes"), e.getMessage());
-        try (FhEngine raised = core.engine("{\"raise_limits\":{\"seqcol_bytes\":3221225472}}")) {
-            JsonNode s = JSON.readTree(raised.info()).get("provenance").get("limits_applied").get("seqcol_bytes");
+        assertTrue(e.getMessage().contains("seqcol_memory_bytes"), e.getMessage());
+        try (FhEngine raised = core.engine("{\"raise_limits\":{\"seqcol_memory_bytes\":3221225472}}")) {
+            JsonNode s = JSON.readTree(raised.info()).get("provenance").get("limits_applied").get("seqcol_memory_bytes");
             assertEquals(3L << 30, s.get("value").asLong());
             assertEquals(true, s.get("raised").asBoolean());
         }
         // The boundary: 1,000 one-byte names fit in exactly 1,024 + 1,000 x 258 + 8 bytes.
         byte[] records = ">r\nA\n".repeat(1000).getBytes(StandardCharsets.UTF_8);
         long fits = 1024 + 1000 * 258 + 8;
-        try (FhEngine at = core.engine("{\"limits\":{\"seqcol_bytes\":" + fits + "}}");
-                FhEngine below = core.engine("{\"limits\":{\"seqcol_bytes\":" + (fits - 1) + "}}")) {
+        try (FhEngine at = core.engine("{\"limits\":{\"seqcol_memory_bytes\":" + fits + "}}");
+                FhEngine below = core.engine("{\"limits\":{\"seqcol_memory_bytes\":" + (fits - 1) + "}}")) {
             JsonNode r = JSON.readTree(at.seqcol(records));
             assertEquals("computed", r.get("status").asText());
             assertEquals(1000, r.get("names").size());
             r = JSON.readTree(below.seqcol(records));
             assertEquals("rejected", r.get("status").asText());
-            assertEquals("LIMIT.seqcol-bytes", r.get("diagnostic").get("code").asText());
+            assertEquals("LIMIT.seqcol-memory-bytes", r.get("diagnostic").get("code").asText());
             assertTrue(r.get("diagnostic").get("message").asText()
-                    .contains("seqcol_bytes limit of " + (fits - 1) + " bytes at record 1000"));
+                    .contains("seqcol_memory_bytes limit of " + (fits - 1) + " bytes at record 1000"));
         }
         // The FHR header lines the strip stage holds are still bounded by
         // in_memory_decompressed_bytes.
@@ -326,7 +326,7 @@ class FhCoreTest {
 
     @Test
     void seqcolAtTheLimitStaysNearItAtTheLargestAcceptedCount() throws Exception {
-        // A 64 MiB seqcol_bytes; names of 2^16 and 2^16 + 1, 2^20 and 2^20 + 1
+        // A 64 MiB seqcol_memory_bytes; names of 2^16 and 2^16 + 1, 2^20 and 2^20 + 1
         // bytes (a buffer that doubled as the name grew) and mixed lengths, whole and chunked.
         // The largest count the limit accepts is computed and one more record is rejected. The
         // module's memory grows to about the limit: the allocator's fragmentation comes on top,
@@ -352,7 +352,7 @@ class FhCoreTest {
                 byte[] input = seqcolGzip(cycled(cycle, count));
                 String what = java.util.Arrays.toString(cycle) + " x " + count + (chunked ? " (chunked)" : "");
                 FhCore core = FhCore.load();
-                try (FhEngine engine = core.engine("{\"limits\":{\"seqcol_bytes\":" + limit + "}}")) {
+                try (FhEngine engine = core.engine("{\"limits\":{\"seqcol_memory_bytes\":" + limit + "}}")) {
                     long base = core.memoryBytes();
                     String json = chunked
                             ? engine.seqcol(new ByteArrayInputStream(input), 64 << 10)
@@ -364,7 +364,7 @@ class FhCoreTest {
                     } else {
                         assertEquals("rejected", r.get("status").asText(), what);
                         assertTrue(r.get("diagnostic").get("message").asText()
-                                .contains("raise the seqcol_bytes limit"));
+                                .contains("raise the seqcol_memory_bytes limit"));
                     }
                     long grew = core.memoryBytes() - base;
                     double bound = 1.25 * limit + slack + (chunked ? 0 : input.length);
@@ -717,7 +717,7 @@ class FhCoreTest {
     @Test
     void seqcolWhenTheModulesMemoryRunsOutIsRangeAndDoesNotPoison() throws Exception {
         // Fill Chicory's linear memory (under 2 GiB) but for about 240 MB and compute 3 million
-        // records with 20-byte names under the default seqcol_bytes (2 GiB, more than this host's
+        // records with 20-byte names under the default seqcol_memory_bytes (2 GiB, more than this host's
         // memory): the arrays and the small per-record strings run out below the limit. Running
         // out of memory is the host's condition, not the file's: FH_E_RANGE naming the remedy,
         // and the instance stays usable.
@@ -738,7 +738,7 @@ class FhCoreTest {
         FhException e = assertThrows(FhException.class, () -> engine.seqcol(input.toByteArray()));
         assertEquals(4, e.code(), e.getMessage());
         assertTrue(e.getMessage().contains("memory ran out computing the sequence collection")
-                && e.getMessage().contains("below the seqcol_bytes limit of 2147483648 bytes")
+                && e.getMessage().contains("below the seqcol_memory_bytes limit of 2147483648 bytes")
                 && e.getMessage().contains("use a host with more memory, or read the input in chunks if it was passed whole"), e.getMessage());
         assertTrue(!core.poisoned());
         core.call("fh_free", held, 1_900_000_000);

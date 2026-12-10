@@ -150,7 +150,7 @@ fn options_profiles_and_limits() {
         FH_E_INVALID_ARGUMENT
     );
     // ABI 0.2 defines the parent-link limit kinds (8, 9) and ABI 0.7
-    // FH_LIMIT_SEQCOL_BYTES (10); the next index is still refused rather than
+    // FH_LIMIT_SEQCOL_MEMORY_BYTES (10); the next index is still refused rather than
     // silently accepted.
     assert_eq!(
         unsafe { fh_options_set_limit(o, FH_LIMIT_PARENT_LINK_PARENTS, 4096) },
@@ -160,9 +160,9 @@ fn options_profiles_and_limits() {
         unsafe { fh_options_set_limit(o, FH_LIMIT_PARENT_LINK_LABEL_BYTES, 4096) },
         FH_OK
     );
-    assert_eq!(FH_LIMIT_SEQCOL_BYTES, 10);
+    assert_eq!(FH_LIMIT_SEQCOL_MEMORY_BYTES, 10);
     assert_eq!(
-        unsafe { fh_options_set_limit(o, FH_LIMIT_SEQCOL_BYTES, 4096) },
+        unsafe { fh_options_set_limit(o, FH_LIMIT_SEQCOL_MEMORY_BYTES, 4096) },
         FH_OK
     );
     assert_eq!(

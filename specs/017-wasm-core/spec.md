@@ -134,7 +134,7 @@ Claim: Tools#214 comment 7432243768.
   records; `raise_limits` raises it, in a Wasm host only as far as its
   memory goes. This is the one engine change of the slice. (Superseded by
   specs/019, interface 0.5: the collection has its own limit,
-  `seqcol_bytes`, default 2 GiB, rejected with `LIMIT.seqcol-bytes`.)
+  `seqcol_memory_bytes`, default 2 GiB, rejected with `LIMIT.seqcol-memory-bytes`.)
 
 ### Session 2026-12-08 (slice 2b: combine and convert, T013b)
 

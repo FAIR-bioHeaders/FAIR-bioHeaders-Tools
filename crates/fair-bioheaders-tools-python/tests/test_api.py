@@ -50,8 +50,8 @@ def test_versions_and_provenance():
         False,
     )
     # The SeqCol collection's own limit (ABI 0.7, specs/019), appended last.
-    assert provenance["limits_applied"]["seqcol_bytes"] == (1 << 31, False)
-    assert list(provenance["limits_applied"])[-1] == "seqcol_bytes"
+    assert provenance["limits_applied"]["seqcol_memory_bytes"] == (1 << 31, False)
+    assert list(provenance["limits_applied"])[-1] == "seqcol_memory_bytes"
 
 
 @pytest.mark.parametrize(

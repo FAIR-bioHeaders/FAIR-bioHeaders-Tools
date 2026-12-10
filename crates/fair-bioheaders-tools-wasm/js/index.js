@@ -53,11 +53,13 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 // (2^29 - 24 UTF-16 units; one UTF-8 byte gives at most one unit, so a
 // document of at most this many bytes always fits). A larger one is a
 // range error (FH_E_RANGE), freed in the module, and the instance stays
-// usable. A SeqCol within 1 GiB of the seqcol_bytes limit always fits (its
-// names and records are counted at least twice their share of the
-// document); near 1 GiB a collection of long names comes within a fraction
-// of a percent of it, and above it (the default seqcol_bytes is 2 GiB) a
-// SeqCol document can pass it.
+// usable. A SeqCol collection charged at most 1 GiB against
+// seqcol_memory_bytes always has a document within this bound (its names
+// and records are counted at least twice their share of the document). The
+// default seqcol_memory_bytes is 2 GiB, so a collection with more than about
+// 512 MiB of names, which the native bindings compute at the default, is
+// always FH_E_RANGE here, after the module has done the work; lowering
+// seqcol_memory_bytes to 1 GiB (2^30) gives a `rejected` result instead.
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
 // The largest binary output (a strip payload, a combine or convert output)
@@ -657,8 +659,8 @@ export class Engine {
    * The GA4GH sequence collection of a FASTA held whole (its FHR header
    * skipped, gzip/BGZF decoded): `{ status, digest, level1, names, lengths,
    * sequences, warnings, message, diagnostic }`. `status` is `computed`,
-   * `rejected` (a framing `diagnostic`, or `LIMIT.seqcol-bytes` when the
-   * collection would hold more than the engine's `seqcol_bytes` limit) or
+   * `rejected` (a framing `diagnostic`, or `LIMIT.seqcol-memory-bytes` when the
+   * collection would hold more than the engine's `seqcol_memory_bytes` limit) or
    * `not-utf8` (`message`).
    */
   seqcol(data) {

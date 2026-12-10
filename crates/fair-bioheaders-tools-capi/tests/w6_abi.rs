@@ -1674,7 +1674,7 @@ fn fhgm_bundle_is_the_engine_copy() {
     );
 }
 
-/// `FH_LIMIT_SEQCOL_BYTES` (ABI 0.7, specs/019): an engine whose options set
+/// `FH_LIMIT_SEQCOL_MEMORY_BYTES` (ABI 0.7, specs/019): an engine whose options set
 /// `kind`s to these values (raised when `raise`), or the call error.
 fn engine_with_limits(limits: &[(i32, u64, bool)]) -> Result<*mut fh_engine, String> {
     let mut o = ptr::null_mut();
@@ -1755,14 +1755,14 @@ fn c_limits_applied(e: *const fh_engine) -> Json {
 }
 
 #[test]
-fn seqcol_bytes_is_its_own_limit_kind() {
-    assert_eq!(FH_LIMIT_SEQCOL_BYTES, 10);
+fn seqcol_memory_bytes_is_its_own_limit_kind() {
+    assert_eq!(FH_LIMIT_SEQCOL_MEMORY_BYTES, 10);
     let seqcol_entry = |e| {
         let applied = c_limits_applied(e);
         let list = applied.as_array().unwrap();
         // Appended: the last entry.
         let last = list.last().unwrap().clone();
-        assert_eq!(last["kind"], "seqcol_bytes");
+        assert_eq!(last["kind"], "seqcol_memory_bytes");
         let memory = list
             .iter()
             .find(|x| x["kind"] == "in_memory_decompressed_bytes")
@@ -1778,13 +1778,14 @@ fn seqcol_bytes_is_its_own_limit_kind() {
     assert_eq!(memory["value"], 1u64 << 30);
     unsafe { fh_engine_free(e) };
     // Above the default needs fh_options_raise_limit.
-    let err = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, (1 << 31) + 1, false)]).unwrap_err();
+    let err =
+        engine_with_limits(&[(FH_LIMIT_SEQCOL_MEMORY_BYTES, (1 << 31) + 1, false)]).unwrap_err();
     assert!(
         err.starts_with(&format!("{FH_E_INVALID_ARGUMENT}: ")),
         "{err}"
     );
-    assert!(err.contains("seqcol_bytes"), "{err}");
-    let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, 3 << 30, true)]).unwrap();
+    assert!(err.contains("seqcol_memory_bytes"), "{err}");
+    let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_MEMORY_BYTES, 3 << 30, true)]).unwrap();
     let (seqcol, _) = seqcol_entry(e);
     assert_eq!(seqcol["value"], 3u64 << 30);
     assert_eq!(seqcol["raised"], true);
@@ -1794,23 +1795,23 @@ fn seqcol_bytes_is_its_own_limit_kind() {
     let records = b">r\nA\n".repeat(1_000);
     let fits = 1024 + 1_000 * (256 + 2) + 8;
     for data in [records.clone(), gzip(&records)] {
-        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, fits, false)]).unwrap();
+        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_MEMORY_BYTES, fits, false)]).unwrap();
         assert_eq!(
             c_seqcol_outcome(e, &data),
             (FH_SEQCOL_COMPUTED, 1_000, None)
         );
         unsafe { fh_engine_free(e) };
-        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_BYTES, fits - 1, false)]).unwrap();
+        let e = engine_with_limits(&[(FH_LIMIT_SEQCOL_MEMORY_BYTES, fits - 1, false)]).unwrap();
         let (status, count, diag) = c_seqcol_outcome(e, &data);
         assert_eq!((status, count), (FH_SEQCOL_REJECTED, 0));
         let (code, message) = diag.unwrap();
-        assert_eq!(code, "LIMIT.seqcol-bytes");
+        assert_eq!(code, "LIMIT.seqcol-memory-bytes");
         assert!(
-            message.contains(&format!("seqcol_bytes limit of {} bytes", fits - 1)),
+            message.contains(&format!("seqcol_memory_bytes limit of {} bytes", fits - 1)),
             "{message}"
         );
         assert!(
-            message.contains("raise the seqcol_bytes limit"),
+            message.contains("raise the seqcol_memory_bytes limit"),
             "{message}"
         );
         unsafe { fh_engine_free(e) };

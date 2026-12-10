@@ -62,8 +62,8 @@ const TEST_NARROW: &str = r#"{"profile":"test-narrow"}"#;
 /// A 64 KiB `in_memory_decompressed_bytes`: the framer's retained-header
 /// limit (since interface 0.5 not the SeqCol collection's).
 const SMALL_MEMORY: &str = r#"{"limits":{"in_memory_decompressed_bytes":65536}}"#;
-/// A 64 KiB `seqcol_bytes`: the SeqCol collection limit (interface 0.5).
-const SMALL_SEQCOL: &str = r#"{"limits":{"seqcol_bytes":65536}}"#;
+/// A 64 KiB `seqcol_memory_bytes`: the SeqCol collection limit (interface 0.5).
+const SMALL_SEQCOL: &str = r#"{"limits":{"seqcol_memory_bytes":65536}}"#;
 /// A 512-byte `metadata_bytes`: metadata files over it are a limit rejection.
 const SMALL_METADATA: &str = r#"{"limits":{"metadata_bytes":512}}"#;
 
@@ -1084,9 +1084,9 @@ fn wasm_parity_cases() {
             &Input::Bytes(rejected_early.clone()),
         );
     }
-    // A lowered seqcol_bytes or in_memory_decompressed_bytes (64 KiB each):
+    // A lowered seqcol_memory_bytes or in_memory_decompressed_bytes (64 KiB each):
     // a gzip of one huge name and a gzip of many records (over the SeqCol
-    // collection limit, seqcol_bytes; computed under the other), and FHR
+    // collection limit, seqcol_memory_bytes; computed under the other), and FHR
     // header lines over the framer's retained-header limit,
     // in_memory_decompressed_bytes (whose message must not depend on the
     // split: verify, stream and SeqCol).

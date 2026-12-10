@@ -24,7 +24,7 @@ the header lines a sequence read retains, counted three times for their
 copies; sequence bodies are streamed, not retained) can be lowered with
 `Engine(limits={"in_memory_decompressed_bytes": n})` or raised with
 `Engine(raise_limits={"in_memory_decompressed_bytes": n})`. The SeqCol
-collection has its own limit, `seqcol_bytes` (2 GiB, below; ABI 0.7).
+collection has its own limit, `seqcol_memory_bytes` (2 GiB, below; ABI 0.7).
 
 `validate` reading a path or file object stops once the header block has
 ended, without reading the body (a live pipe is not waited on: a file
@@ -145,12 +145,12 @@ plain; gzip/BGZF input is decoded.
 
 - `"computed"`;
 - `"rejected"`, with a `diagnostic`: the FHR framing was refused, or the
-  collection would hold more than the `seqcol_bytes` limit
-  (`LIMIT.seqcol-bytes`: each record counts 256 bytes plus twice its name's
+  collection would hold more than the `seqcol_memory_bytes` limit
+  (`LIMIT.seqcol-memory-bytes`: each record counts 256 bytes plus twice its name's
   bytes as JSON, so the default 2 GiB, 2^31 bytes, holds about 8.3 million
   records with 1-character names and about 7 million with typical
-  16-25-byte names; lower it with `Engine(limits={"seqcol_bytes": n})` or
-  raise it with `Engine(raise_limits={"seqcol_bytes": n})`). Before ABI 0.7
+  16-25-byte names; lower it with `Engine(limits={"seqcol_memory_bytes": n})` or
+  raise it with `Engine(raise_limits={"seqcol_memory_bytes": n})`). Before ABI 0.7
   the collection counted against `in_memory_decompressed_bytes` (1 GiB,
   `LIMIT.in-memory-decompressed-bytes`), which no longer bounds it. The
   limit rejection is reported only once the whole input was read, because a

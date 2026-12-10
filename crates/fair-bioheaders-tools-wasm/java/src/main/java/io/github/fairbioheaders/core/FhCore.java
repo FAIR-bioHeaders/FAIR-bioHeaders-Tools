@@ -88,10 +88,13 @@ public final class FhCore {
     /**
      * The largest result document this host decodes into a {@code String} (as the JS host:
      * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
-     * module, and the instance stays usable. A SeqCol within 1 GiB of the {@code seqcol_bytes}
-     * limit always fits (its names and records are counted at least twice their share of the
-     * document); near 1 GiB a collection of long names comes within a fraction of a percent of it,
-     * and above it (the default {@code seqcol_bytes} is 2 GiB) a SeqCol document can pass it.
+     * module, and the instance stays usable. A SeqCol collection charged at most 1 GiB against
+     * {@code seqcol_memory_bytes} always has a document within this bound (its names and records
+     * are counted at least twice their share of the document). The default {@code
+     * seqcol_memory_bytes} is 2 GiB, so a collection with more than about 512 MiB of names, which
+     * the native bindings compute at the default, is always code 4 here, after the module has done
+     * the work (on this host memory usually runs out first, also code 4); lowering {@code
+     * seqcol_memory_bytes} to 1 GiB (2^30) gives a {@code rejected} result instead.
      *
      * <p>A document near this bound becomes a {@code String} of about as many UTF-16 characters
      * (with the decoding's own buffers, about 1.5 GiB of heap), so a JVM with a smaller heap can

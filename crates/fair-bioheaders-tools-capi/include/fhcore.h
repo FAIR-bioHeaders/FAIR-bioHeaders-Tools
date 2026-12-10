@@ -104,7 +104,7 @@
 /*
  Bytes a SeqCol collection may hold (ABI 0.7; default 2 GiB, 2^31).
  */
-#define FH_LIMIT_SEQCOL_BYTES 10
+#define FH_LIMIT_SEQCOL_MEMORY_BYTES 10
 
 /*
  Selection fields.
@@ -1571,13 +1571,14 @@ void fh_header_report_free(fh_header_report *r);
  (FH_SEQCOL_NOT_UTF8) are FH_OK. The result holds every record's name,
  length and sequence digest: memory grows with the number of records and
  the length of their names, never with the sequence, and is bounded by the
- engine's seqcol_bytes limit (FH_LIMIT_SEQCOL_BYTES, ABI 0.7; default
+ engine's seqcol_memory_bytes limit (FH_LIMIT_SEQCOL_MEMORY_BYTES, ABI 0.7; default
  2 GiB; 256 bytes per record plus twice its name; raise it with
  fh_options_raise_limit), not by in_memory_decompressed_bytes; a
  collection over it is FH_SEQCOL_REJECTED with the diagnostic
- LIMIT.seqcol-bytes, once the whole input was read. If
+ LIMIT.seqcol-memory-bytes, once the whole input was read. If
  memory runs out below the limit, the call fails with FH_E_RANGE (a
- condition of the host, not a verdict about the file).
+ condition of the host, not a verdict about the file), also when it runs
+ out moving the collection into the result.
  */
 fh_rc fh_engine_seqcol_bytes(const fh_engine *e,
                              const uint8_t *data,

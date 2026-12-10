@@ -182,11 +182,13 @@ export declare class Engine {
   ): Promise<Omit<StripResult, "payload">>;
   /**
    * The GA4GH sequence collection of a FASTA (its FHR header skipped, gzip/BGZF decoded). A
-   * collection over the engine's `seqcol_bytes` limit (interface 0.5; 256 bytes per record plus
+   * collection over the engine's `seqcol_memory_bytes` limit (interface 0.5; 256 bytes per record plus
    * twice its name; default 2 GiB, about 7 million records with 16-25-byte names; lower it with the
    * engine option `limits` or raise it with `raise_limits`, as far as the module's memory goes) is
-   * `rejected` with `LIMIT.seqcol-bytes`, once the whole input was read (a later framing error wins).
-   * Above about 1 GiB a document of long names can pass `MAX_RESULT_JSON_BYTES` (FhError code 4).
+   * `rejected` with `LIMIT.seqcol-memory-bytes`, once the whole input was read (a later framing error wins).
+   * A collection with more than about 512 MiB of names (computed natively at the default) always
+   * has a document over `MAX_RESULT_JSON_BYTES`: FhError code 4, after the work is done; lower
+   * `seqcol_memory_bytes` to 1 GiB (2^30) for a `rejected` result instead.
    * The module's memory holds the input beside the collection, which grows to about the limit plus
    * the allocator's fragmentation: read a large FASTA with `seqcolChunks`. If memory runs out first,
    * the call throws `FhError` code 4 (range) saying so: a condition of the host, not of the file.
@@ -281,7 +283,7 @@ export interface VitalStatsResult extends WithJson {
 
 /**
  * A chunked SeqCol: each feed consumes its whole chunk. A feed answers `rejected` only for a
- * framing error; a collection over the seqcol_bytes limit keeps answering `need-more` and is
+ * framing error; a collection over the seqcol_memory_bytes limit keeps answering `need-more` and is
  * rejected by `finish`, so that a later framing error wins.
  */
 export declare class SeqColStream {

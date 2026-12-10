@@ -6,9 +6,9 @@
 
 Three PRs, following release/ENGINE-RELEASE.md "Changing the ABI":
 
-1. **Tools: ABI 0.7 and Wasm interface 0.5.** `LimitKind::SeqColBytes`
-   (`seqcol_bytes`, 2 GiB) and `LIMIT.seqcol-bytes`; the digester under it;
-   `FH_LIMIT_SEQCOL_BYTES`; the Wasm hosts at 0.5; docs, CHANGELOG, tests;
+1. **Tools: ABI 0.7 and Wasm interface 0.5.** `LimitKind::SeqColMemoryBytes`
+   (`seqcol_memory_bytes`, 2 GiB) and `LIMIT.seqcol-memory-bytes`; the digester under it;
+   `FH_LIMIT_SEQCOL_MEMORY_BYTES`; the Wasm hosts at 0.5; docs, CHANGELOG, tests;
    `TOOLKIT_ABI_TRANSITION: '0.7'`.
 2. **Tools-Python: the pin.** `REQUIRED_ABI = "0.7"` and
    `.github/engine-pin.json` at PR 1's merge commit. No toolkit code
@@ -35,10 +35,10 @@ Three PRs, following release/ENGINE-RELEASE.md "Changing the ABI":
   both ways), `seqcol_memory.rs` and `seqcol_parity.rs` under the new
   limit, the diagnostics snapshot.
 - C: `abi_harness.rs` (kind 10 accepted, 11 refused), `w6_abi.rs`
-  (`seqcol_bytes_is_its_own_limit_kind`), `fault_injection.rs` (the out of
-  memory message names `seqcol_bytes`), the ABI version asserts.
+  (`seqcol_memory_bytes_is_its_own_limit_kind`), `fault_injection.rs` (the out of
+  memory message names `seqcol_memory_bytes`), the ABI version asserts.
 - Python: `test_w6.py`, `test_api.py`.
-- Wasm: parity cases under a 64 KiB `seqcol_bytes` and a 64 KiB
+- Wasm: parity cases under a 64 KiB `seqcol_memory_bytes` and a 64 KiB
   `in_memory_decompressed_bytes`; `api.test.js` and `FhCoreTest.java`
   (default, boundary, raise, independence, out of memory below the default
   limit).

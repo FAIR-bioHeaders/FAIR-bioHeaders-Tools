@@ -115,8 +115,8 @@ registry! {
     C3ParentUnreadable => ("C3.parent-unreadable", Some("C3"), Model, Warning),
     C3ParentNotRecorded => ("C3.parent-not-recorded", Some("C3"), Model, Warning),
     C3StrictUncheckedRequired => ("C3.strict-unchecked-required", Some("C3"), Model, Error),
-    // A SeqCol collection over the `seqcol_bytes` limit (specs/019).
-    LimitSeqColBytes => ("LIMIT.seqcol-bytes", None, Framing, Error),
+    // A SeqCol collection over the `seqcol_memory_bytes` limit (specs/019).
+    LimitSeqColMemoryBytes => ("LIMIT.seqcol-memory-bytes", None, Framing, Error),
 }
 
 #[cfg(test)]

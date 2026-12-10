@@ -33,8 +33,12 @@ fn panic_becomes_internal_and_process_survives() {
 // is process-wide: while it is set, every digester in this test binary fails
 // at that record. Any SeqCol test added here must run one at a time with this
 // one (a shared lock, or `--test-threads=1`).
+/// Serializes the SeqCol tests here, whose hooks are process-wide.
+static SEQCOL_HOOKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn seqcol_out_of_memory_is_range_and_engine_survives() {
+    let _hooks = SEQCOL_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
     // The collection's allocation fails at the second record, as when
     // memory runs out below the limit: a call failure (FH_E_RANGE), not a
     // verdict about the file, and the engine works afterwards.
@@ -59,9 +63,9 @@ fn seqcol_out_of_memory_is_range_and_engine_survives() {
         "{text}"
     );
     assert!(text.contains("use a host with more memory"), "{text}");
-    // The limit it ran out below is seqcol_bytes (default 2 GiB, ABI 0.7).
+    // The limit it ran out below is seqcol_memory_bytes (default 2 GiB, ABI 0.7).
     assert!(
-        text.contains("below the seqcol_bytes limit of 2147483648 bytes"),
+        text.contains("below the seqcol_memory_bytes limit of 2147483648 bytes"),
         "{text}"
     );
     unsafe { fh_error_free(err) };
@@ -130,5 +134,46 @@ fn combine_out_of_memory_is_range_and_engine_survives() {
         FH_WRITTEN_OK | FH_WRITTEN_REJECTED
     ));
     unsafe { fh_written_free(r) };
+    unsafe { fh_engine_free(e) };
+}
+
+// The SeqCol result conversion hook (`test_fail_seqcol_conversion`) is
+// process-wide too: both SeqCol tests hold `SEQCOL_HOOKS`.
+#[test]
+fn seqcol_result_conversion_out_of_memory_is_range() {
+    let _hooks = SEQCOL_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    // Review of #309 (P3): the C result moves the names and identifiers
+    // into NUL-terminated buffers fallibly; memory that runs out there is
+    // FH_E_RANGE with no result, not an abort.
+    let data = b">a\nACGT\n>b\nACGT\n";
+    let mut e = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+        FH_OK
+    );
+    fhcore::test_fail_seqcol_conversion(true);
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe { fh_engine_seqcol_bytes(e, data.as_ptr(), data.len(), &mut r, &mut err) };
+    fhcore::test_fail_seqcol_conversion(false);
+    assert_eq!(rc, FH_E_RANGE);
+    assert!(r.is_null());
+    let (mut p, mut n) = (ptr::null(), 0);
+    unsafe { fh_error_message(err, &mut p, &mut n) };
+    let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned();
+    assert!(
+        text.contains("memory ran out holding the sequence collection's 2 records"),
+        "{text}"
+    );
+    unsafe { fh_error_free(err) };
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    assert_eq!(
+        unsafe { fh_engine_seqcol_bytes(e, data.as_ptr(), data.len(), &mut r, &mut err) },
+        FH_OK
+    );
+    assert_eq!(unsafe { fh_seqcol_count(r) }, 2);
+    let (mut p, mut n) = (ptr::null(), 0);
+    assert_eq!(unsafe { fh_seqcol_name_at(r, 1, &mut p, &mut n) }, FH_OK);
+    assert_eq!(unsafe { std::slice::from_raw_parts(p, n + 1) }, b"b\0");
+    unsafe { fh_seqcol_free(r) };
     unsafe { fh_engine_free(e) };
 }

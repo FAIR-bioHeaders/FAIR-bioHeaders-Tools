@@ -2025,7 +2025,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     seqcol_to_py(
         m.py(),
         Err(SeqColError::Limit(Box::new(Diagnostic::new(
-            fair_bioheaders_tools::diagnostics::Code::LimitSeqColBytes,
+            fair_bioheaders_tools::diagnostics::Code::LimitSeqColMemoryBytes,
             "",
         )))),
     )?;
