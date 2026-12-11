@@ -94,9 +94,10 @@ ABI stays 0.7: the engine gains an additive Rust API only.
   parents, flags)` over a `Parents` table (the export's descriptors, or a
   slice natively). Checks in order: the target container ("unknown target
   container"), the flags (0 or 1, `FH_PL_REQUIRE_ALL`; "unknown flags 0x..")
-  each parent's label (UTF-8) and container, the engine's limits
-  (`parent_link_parents`, `parent_link_label_bytes`, 4096 each), then the
-  parents' table is allocated fallibly. The document is the PyO3 dict
+  each parent's label (UTF-8) and container, then the engine's limits
+  (`parent_link_parents`, `parent_link_label_bytes`, 4096 each), checked
+  once by `Engine::try_verify_parent_links_with` before it allocates the
+  parents' table fallibly. The document is the PyO3 dict
   (`status`, `require_all`, `claims`, `parents` with `report` and
   `reference`, `target`, `diagnostics` with `parent`, `notices`), the
   reference view with its `exact` flag, reports in this interface's shape;
@@ -133,6 +134,34 @@ ABI stays 0.7: the engine gains an additive Rust API only.
   for byte, never a trap, the instance usable after) in both hosts; both
   parity replays.
 - [x] T057 Docs: contract 0.6, spec, plan, research R3, README, CHANGELOG.
+- [x] T058 Review of #315. P1: checking a record (its schema, its
+  family's checks) is room the read's estimate did not cover: a record
+  failing its schema item by item (13,000 items of `relatedLink: [v, ...]`
+  or `derivedFrom: [{}, ...]`) trapped the parent-link call and the merged
+  combine. Now a call with room armed (`combine::room::SchemaRoom`: combine
+  and the parent-link call, Wasm only) reserves and releases room for each
+  record's checks once it is read, counted from the record (1 KiB a node
+  and twice its text; 4 KiB a node of the fields its schema describes and
+  four times their text more when it fails its schema, measured natively
+  at about 610 and 4,070 bytes a node; an unknown field counts as its
+  key); a check whose room does not fit is skipped and the call is
+  `FH_E_RANGE`. The shapes are in both exports' sweeps in both hosts (a
+  record failing 4,000 times needs about 24 MiB free, a failing list at
+  the node limit about 125 MiB). P2:
+  the Chicory sweeps are coarser and fewer (the JS host keeps the full
+  ones), and the Chicory job's timeout is 45 minutes. P3: the module's
+  allocator holds back a 64 KiB emergency block, released when an
+  allocation of at most its size fails, so a call with almost nothing left
+  beside its inputs builds its `FH_E_RANGE` failure instead of trapping
+  (every export; taken back after each call; the host's buffers never use
+  it); a whole-input SeqCol reserves 256 KiB first; tests in both hosts.
+  Lows: the contract's argument order (per-parent NULL checks after the
+  flags); an alias charges the node limit only with an anchor too, where
+  tokens start; the verdicts' diagnostics are charged by their messages,
+  counted, not 16 KiB each; Java documents Jackson's 1,000-digit number
+  cap; JS rejects a container code that is not a 32-bit integer, Java
+  checks null arguments; the limits are checked once a call
+  (`Engine::try_verify_parent_links_with`).
 
 ## Later (not in this PR)
 

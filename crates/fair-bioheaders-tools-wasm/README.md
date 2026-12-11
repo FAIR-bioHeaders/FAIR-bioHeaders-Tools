@@ -106,9 +106,11 @@ exports; 0.5 moved the SeqCol collection onto its own engine limit,
   before each step that grows with the inputs, and writes the document
   into one fallibly allocated buffer: running out of memory is
   `FH_E_RANGE`, never a verdict, and the instance stays usable (swept in
-  64 KiB steps in both hosts; the contract lists the shapes and the least
-  memory each needs, about 1.7 MiB free for a small check and up to tens
-  of MiB for thousands of claims or very large headers). JS
+  both hosts; the contract lists the shapes and the least memory each
+  needs: about 1.7 MiB free for a small check, tens of MiB for thousands
+  of claims or very large headers, and 4 KiB more a node of the fields
+  its schema describes for a record that fails its schema, about 125 MiB
+  at the 20,000-node limit). JS
   `engine.verifyParentLinks(target, [{ label, data, container }], {
   requireAll, targetContainer })`; Java `FhEngine.verifyParentLinks(
   targetContainer, target, List.of(FhParent.of(label, container, bytes)),
@@ -259,6 +261,17 @@ the engine's limits bound (`metadata_bytes`, 64 MiB by default; a
 sequence file's header, `header_bytes`), not the file's: about 8 times
 the metadata, so about 0.5 GiB at the default limit.
 
+- The module's allocator holds back a 64 KiB emergency block, released
+  when a small allocation fails (review of #315): a call that runs out of
+  memory with almost nothing left beside its inputs builds its
+  `FH_E_RANGE` failure from it instead of trapping. It is taken back after
+  each call when memory allows; the host's buffers never use it.
+- Checking a record (its schema, its family's checks) can need far more
+  than reading it: a record that fails its schema item by item has several
+  errors a node, all built at once. Combine and the parent-link call
+  reserve room for each record's checks, counted from the record, before
+  they run (see the contract), so such a record is `FH_E_RANGE` there, not
+  a trap; verify, validate and convert reserve none.
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine
@@ -424,6 +437,14 @@ mvn -q test-compile dependency:build-classpath -Dmdep.outputFile=target/cp.txt
 java -cp target/classes:target/test-classes:$(cat target/cp.txt) \
   io.github.fairbioheaders.core.Throughput FILE [precompiled|compiled|interpreted] [RUNS] [BYTES]
 ```
+
+Results are JSON text with exact numbers. Jackson's default
+`StreamReadConstraints` refuse a number of more than 1,000 digits, which a
+report can carry (metadata keeps a number's digits; a parent-link result
+holds every parent's report): read results with a raised cap, for example
+`new ObjectMapper(JsonFactory.builder().streamReadConstraints(
+StreamReadConstraints.builder().maxNumberLength(Integer.MAX_VALUE).build())
+.build())`.
 
 An instance is single-threaded, so use one per thread. Module calls run on a
 thread the instance owns, with a fixed 16 MiB stack, so results do not depend

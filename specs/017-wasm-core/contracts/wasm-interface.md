@@ -47,6 +47,15 @@ After instantiation the host calls `_initialize()` once.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
   output, the whole-input strip's payload, the parent-link call).
+- The module holds back an emergency block of 64 KiB (review of #315). An
+  allocation of at most that size that fails releases it and is tried
+  again, so a call that reports running out of memory builds its failure
+  (the message, the JSON, the result's handle) from it rather than meeting
+  full memory, which would trap: with almost nothing left beside the
+  inputs such a call is `FH_E_RANGE`. The block is taken back after each
+  call that returns a result, when memory allows (until then a call has
+  none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
+  reserves 256 KiB before it starts, for the same reason.
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -293,7 +302,9 @@ had:
   metadata"): 512 KiB, plus 12 times the metadata read, plus 512 bytes
   per YAML node, estimated from the delimiters (at most two nodes per line
   break, `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the
-  text has an alias), plus 3 bytes per digit a number's exponent expands
+  text has an anchor and an alias, `&name` and `*name` where tokens start,
+  since review of #315 not for any `*`), plus 3 bytes per digit a
+  number's exponent expands
   to (the record is checked against the schema with each number in exact
   positional notation, up to 1,000 digits, so `1.5e300` holds about 300).
   A number is charged its written exponent plus its mantissa digits, at
@@ -324,6 +335,13 @@ had:
   with no `>`) it stops, and since what follows is unknown it charges
   both header limits and the most exponent expansion, about 85 MiB at
   the default limits;
+- once a record is read, before it is checked (the metadata as read, and
+  the stamped header; review of #315; "memory ran out reserving room to
+  check the metadata" or "the header"): 512 KiB plus 1 KiB per node of the
+  record and twice its text, and when it fails its schema 4 KiB more per
+  node of the fields its schema describes and four times its text,
+  counted from the record (see the parent-link call below). A check
+  whose room does not fit is skipped and the call is `FH_E_RANGE`;
 - before writing the header ("memory ran out reserving room to write the
   header"): 512 KiB plus 6 times the header's size, counted by emitting it
   without keeping it (up to the header limits);
@@ -360,7 +378,9 @@ and the fourth review's (text that only looks like exponents in quoted
 names, comments and hex digests; many `1e999`, `1e-999`, `1e308`,
 `1e5000` and `1.e+300`; FASTA and GFA headers after a line of a vertical
 tab), plain and gzip; and, with raised header limits (64 MiB, 10 million
-lines), scalars of line breaks, many items, deep items. That is evidence,
+lines), scalars of line breaks, many items, deep items; and, since review
+of #315, metadata and a restamp that fail their schema item by item
+(4,000 items: about 19 MiB free; Chicory 3,000). That is evidence,
 not a guarantee: the allowances are measured, not
 bounds, and metadata of a shape they did not cover can need more and then
 traps. They raise the least memory a combine needs (measured, Node):
@@ -406,19 +426,21 @@ host's and is only read during the call (one buffer may back several
 parents and the target). There are no paths: the module reads no files.
 
 The checks come first, in this order, each a call failure with no result:
-the engine handle; a NULL pointer with a nonzero length (`FH_E_NULL_ARG`,
-the target, the table, or "parent i: label/data is NULL with nonzero
-length"); a table whose size is not a multiple of 20; the target container
-("unknown target container"); the flags ("unknown flags 0x.."); each
-parent's label ("parent i: label is not UTF-8") and container ("parent i:
-unknown container"), all `FH_E_INVALID_ARGUMENT`; then the engine's limits,
-as `fh_engine_verify_parent_links` gives them: more than
-`parent_link_parents` parents, or a label over `parent_link_label_bytes`
-bytes (4096 each by default, raisable with `raise_limits`), is
-`FH_E_INVALID_ARGUMENT` with the engine's message. All of these come before
-anything sized by the parents is allocated, so they never depend on the
-memory free. (The C ABI checks a parent's label and container when it is
-added to the set, before the call.)
+the engine handle; the target and the table, each a NULL pointer with a
+nonzero length (`FH_E_NULL_ARG`); a table whose size is not a multiple of
+20; the target container ("unknown target container"); the flags ("unknown
+flags 0x.."); then each parent in turn: its label or data a NULL pointer
+with a nonzero length (`FH_E_NULL_ARG`, "parent i: label is NULL with
+nonzero length", "parent i: data is NULL with nonzero length"), its label
+("parent i: label is not UTF-8") and its container ("parent i: unknown
+container"); then the engine's limits, as `fh_engine_verify_parent_links`
+gives them: more than `parent_link_parents` parents, or a label over
+`parent_link_label_bytes` bytes (4096 each by default, raisable with
+`raise_limits`). All but the NULL pointers are `FH_E_INVALID_ARGUMENT`.
+All of these come before anything sized by the parents is allocated, so
+they never depend on the memory free. (The C ABI checks a parent's label
+and container when it is added to the set, before the call, so there too
+they come before the call's own checks.)
 
 Its memory: the module holds the inputs (copied in by the host), every
 parent's report and reference view, the target's report and the document.
@@ -439,11 +461,27 @@ parent-link check; use a host with more memory"):
   per estimated YAML node, 3 bytes per exponent digit, the framer's room;
   see above). An `auto` input is charged for the container it sniffs (a
   gzip one by inflating at most 64 KiB, after 512 KiB is reserved for the
-  inflater);
+  inflater). The node estimate counts delimiters; an alias can repeat a
+  subtree, so text with both an anchor and an alias (a `&name` and a
+  `*name` where tokens start) is charged the node limit, and a `*` or `&`
+  in prose is not;
+- once each input's record is read, before it is checked (as in combine,
+  below): 512 KiB plus 1 KiB per node and twice its text, counted from the
+  record; and, when the record fails its schema, 4 KiB more per node of
+  the fields its schema describes and four times their text (an unknown
+  or extension field counts as its key: the validator reports and quotes
+  nothing below it; FHGFF3's schemas, whose root `anyOf` and `not` quote
+  the whole record, count it all). The schema validator builds every
+  error before the first is reported, several per node of a list that fails item by item, and a
+  list of links can keep a warning per node: measured natively at up to
+  about 4,070 and 610 bytes a node. A record that fails its schema is
+  charged so whatever the number of errors (they are not known until they
+  are built);
 - before the verdicts: the claims, the parent indices each keeps and the
   largest transient pair, counted exactly from the digests without
-  allocating, the claims' text, 16 KiB per diagnostic (one per claim and
-  per parent, a message naming at most 8 cut labels), and the labels.
+  allocating, the claims' text, each diagnostic's message counted from the
+  labels and claim text it shows (escaped, cut, at most 8 labels) plus
+  256 bytes, and the labels.
 
 The document is then written in pieces (a claim, a parent row, a report, a
 diagnostic): first into a counter, then into one buffer of exactly that
@@ -453,19 +491,30 @@ fit in the module's memory"), with room for the largest piece's JSON tree
 before each pass. Natively nothing is reserved; whenever memory suffices
 the document is the native one, byte for byte.
 
-Swept across the point where the call's result first fits, in 64 KiB
-steps, every step was `FH_E_RANGE` or the result, byte for byte, and the
-instance stayed usable: under Node the golden vector, a 2 MiB parent, three
-gzip parents, a sniffed gzip parent, three parents with 220 KB headers,
-one such header gzip, a dense header (6,500 flow mappings), 220 KB of
-metadata as a parent, 1,000 parents, 2,000 claims against 100 parents and a
-large target; under Chicory the golden vector, gzip parents, a large
-header, 300 parents and 1,000 claims against 50 parents. That is evidence,
-not a guarantee: the allowances are measured, not bounds. The room raises
-the least memory a call needs (Node): about 1.7 MiB free for the golden
-vector, 4 MiB for a 2 MiB parent, 8 MiB for a small gzip parent, 20 to 30
-MiB for headers of about 220 KB, 21 MiB for 1,000 parents and 44 MiB for
-2,000 claims against 100 parents.
+Swept across the point where the call's result first fits (Node in 64
+KiB steps, Chicory in 64 KiB to 1 MiB steps), every step was `FH_E_RANGE`
+or the result, byte for byte, and the instance stayed usable: under Node
+the golden vector, a 2 MiB parent, three gzip parents, a sniffed gzip
+parent, three parents with 220 KB headers, one such header gzip, a dense
+header (6,500 flow mappings), 220 KB of metadata as a parent, 1,000
+parents, 2,000 claims against 100 parents, a large target, a record that
+fails its schema item by item (4,000 items) as the target, a parent and a
+metadata target, an FHT target of 4,000 empty claims, 13,000 links that
+each warn, a `*` in a parent's prose and a failing list at the node limit
+(19,900 items); under Chicory the golden vector, gzip parents, a large
+header, 1,000 claims against 50 parents and a failing record (3,000
+items) as the target and as a parent. Parent links, combine, strip and
+SeqCol were also called with almost nothing left beside their inputs
+(from 64 bytes short of them to 1.6 KB past; parent links and combine
+under Chicory too): `FH_E_RANGE` or the result, never a trap. That is
+evidence, not a guarantee: the allowances are measured, not bounds. The
+room raises the least memory a call needs (Node): about 1.7 MiB free for
+the golden vector (with or without a `*` in prose), 4 MiB for a 2 MiB
+parent, 8 MiB for a small gzip parent or 1,000 parents, 20 to 30 MiB for
+headers of about 220 KB, 44 MiB for 2,000 claims against 100 parents, 24
+MiB for a record failing its schema 4,000 times, 51 MiB for 4,000 empty
+FHT claims, 58 MiB for 13,000 warning links and 125 MiB for a failing
+list at the node limit.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names

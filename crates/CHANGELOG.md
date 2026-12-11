@@ -26,7 +26,9 @@ are released together from `core-vX.Y.Z` tags; see
   refuse a 0.5 module and a 0.5 host refuses 0.6. The C ABI stays 0.7.
   - **Engine (additive):** `Engine::try_verify_parent_links` returning
     `ParentLinkError` (`Engine(EngineError)` or `OutOfMemory(message)`),
-    and `Engine::check_parent_link_limits` (the limit check
+    `Engine::try_verify_parent_links_with` (the same, the parents given by
+    index through a closure, so a caller builds no table before the
+    limits are checked), and `Engine::check_parent_link_limits` (the limit check
     `verify_parent_links` makes, with its messages, callable first).
     Natively it is `verify_parent_links`. In Wasm, where memory only grows,
     it reserves and releases working room before each step whose memory
@@ -48,17 +50,56 @@ are released together from `core-vX.Y.Z` tags; see
     labels, limits, empty inputs, every container, argument failures)
     replay identically under Node and Chicory (28,542 cases in all).
   - Swept across the point where memory runs out, in 64 KiB steps, 0
-    traps: under Node 11 shapes (the golden vector, a 2 MiB parent, gzip
+    traps: under Node 18 shapes (the golden vector, a 2 MiB parent, gzip
     parents plain and sniffed, large headers plain and gzip, a dense
     header, large metadata, 1,000 parents, 2,000 claims against 100
-    parents, a large target), under Chicory 5. The room raises the least
-    memory a call needs: about 1.7 MiB free for the golden vector, 8 MiB
-    for a small gzip parent, 20 to 30 MiB for headers of about 220 KB, 21
-    MiB for 1,000 parents and 44 MiB for 2,000 claims against 100 parents
-    (Node). The room is measured, not a bound, as combine's is.
+    parents, a large target, and since review records that fail their
+    schema item by item, empty FHT claims, links that warn, a `*` in
+    prose, a failing list at the node limit), under Chicory 6 (coarser
+    steps). The room raises the least memory a call needs: about 1.7 MiB
+    free for the golden vector, 8 MiB for a small gzip parent or 1,000
+    parents, 20 to 30 MiB for headers of about 220 KB, 44 MiB for 2,000
+    claims against 100 parents, 24 MiB for a record failing its schema
+    4,000 times and 125 MiB for a failing list at the node limit (Node).
+    The room is measured, not a bound, as combine's is.
   - The JS host turns a result document whose string cannot be allocated
     into `FH_E_RANGE` (it poisoned the instance before), as it already did
     for binary data.
+  - **Review of #315.**
+    - **Checking a record** (its schema, its family's checks) could trap in
+      the parent-link call and in the merged combine: a record that fails
+      its schema item by item (say `relatedLink: [v, v, ...]`, 13,000 items
+      or more) has several errors a node, all built at once, past the
+      read's room. Now, in Wasm, a call with room armed (combine, the
+      parent-link call) reserves and releases room for each record's checks
+      once it is read, counted from the record: 512 KiB plus 1 KiB a node
+      and twice its text, and, when it fails its schema, 4 KiB more a node
+      of the fields its schema describes (an unknown or extension field is
+      one node) and four times its text (measured natively at up to about
+      4,070 and 610 bytes a node). A check whose room does not fit is skipped and the
+      call is `FH_E_RANGE`. Swept in both hosts with such records as the
+      target, a parent, metadata and a restamp.
+    - **An emergency block** of 64 KiB is held back by the module's
+      allocator: an allocation of at most that size that fails releases it
+      and is tried again, so a call that runs out of memory with almost
+      nothing left beside its inputs builds its `FH_E_RANGE` failure rather
+      than trapping (every export; the block is taken back after each call
+      when memory allows; the host's buffers never use it). A whole-input
+      SeqCol reserves 256 KiB before it starts.
+    - **Tighter room:** an alias charges the node limit only when the text
+      has an anchor and an alias where tokens start (a `*` in prose charged
+      a 1.3 KB parent 21 MiB); the verdicts' diagnostics are charged by
+      their messages, counted from the labels and claim text they show,
+      instead of 16 KiB each (an FHT target of thousands of claims was
+      charged hundreds of MiB).
+    - The parent-link limits are checked once per call
+      (`Engine::try_verify_parent_links_with`, which takes the parents by
+      index, so the module builds no table before the check). JS rejects a
+      container code that is not a 32-bit integer (it was coerced: 1.5 to
+      1, NaN to 0); Java checks null arguments with named messages and
+      documents Jackson's 1,000-digit number cap. The contract gives the
+      argument checks' real order. CI: the Chicory sweeps are coarser and
+      the job's timeout is 45 minutes.
 
 - **The whole-input strip runs out of memory as an error, not a trap or an
   abort (spec 017 T013g).** New `Engine::try_strip_bytes`, returning
