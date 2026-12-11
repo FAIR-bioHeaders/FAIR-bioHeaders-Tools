@@ -207,6 +207,24 @@ class ParityTest {
                 return core.rawParentLinks(engine.get(), c.get("target_c").asInt(),
                         data.apply(c.get("target")), parents, (int) c.get("flags").asLong());
             }
+            case "fhgm": {
+                // The same bytes named twice are read and copied in once.
+                Map<String, byte[]> files = new HashMap<>();
+                java.util.function.Function<JsonNode, byte[]> data = spec -> files.computeIfAbsent(
+                        spec.has("path") ? spec.get("path").asText() : spec.get("b64").asText(), k -> {
+                            try {
+                                return input(spec);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+                List<byte[]> predecessors = new ArrayList<>();
+                for (JsonNode p : c.get("predecessors")) {
+                    predecessors.add(data.apply(p));
+                }
+                return core.rawFhgm(engine.get(), data.apply(c.get("data")), predecessors,
+                        c.get("contract").asInt(), (int) c.get("flags").asLong());
+            }
             case "engine_new": {
                 FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
                 if (r.rc() != 0) {

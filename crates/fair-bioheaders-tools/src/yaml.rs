@@ -253,12 +253,44 @@ pub(crate) fn table_printable(c: char) -> bool {
 /// quote escaped, and every character `str.isprintable` rejects written as
 /// `\xHH`, `\uHHHH` or `\UHHHHHHHH`.
 pub fn py_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
+    let mut out = String::with_capacity(py_repr_len(text));
+    push_py_repr(&mut out, text);
+    out
+}
+
+/// The quote `repr` picks: `"` when the text has a `'` and no `"`.
+fn py_repr_quote(text: &str) -> char {
+    if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
         '\''
-    };
-    let mut out = String::new();
+    }
+}
+
+/// The length in bytes of [`py_repr`]`(text)`, counted without building it,
+/// so a caller can hold it in one buffer of exactly its size (in Wasm a
+/// message that shows a long text is room charged once, not grown by
+/// doubling).
+pub fn py_repr_len(text: &str) -> usize {
+    let quote = py_repr_quote(text);
+    text.chars().fold(2usize, |n, c| {
+        n.saturating_add(match c {
+            '\\' | '\n' | '\r' | '\t' => 2,
+            c if c == quote => 2,
+            c if !py_printable(c) => match c as u32 {
+                0..=0xff => 4,
+                0x100..=0xffff => 6,
+                _ => 10,
+            },
+            c => c.len_utf8(),
+        })
+    })
+}
+
+/// Append [`py_repr`]`(text)` to `out` (no allocation of its own).
+pub fn push_py_repr(out: &mut String, text: &str) {
+    use std::fmt::Write as _;
+    let quote = py_repr_quote(text);
     out.push(quote);
     for c in text.chars() {
         match c {
@@ -272,19 +304,19 @@ pub fn py_repr(text: &str) -> String {
             }
             c if !py_printable(c) => {
                 let code = c as u32;
-                if code <= 0xff {
-                    out.push_str(&format!("\\x{code:02x}"));
+                // Writing to a String cannot fail.
+                let _ = if code <= 0xff {
+                    write!(out, "\\x{code:02x}")
                 } else if code <= 0xffff {
-                    out.push_str(&format!("\\u{code:04x}"));
+                    write!(out, "\\u{code:04x}")
                 } else {
-                    out.push_str(&format!("\\U{code:08x}"));
-                }
+                    write!(out, "\\U{code:08x}")
+                };
             }
             c => out.push(c),
         }
     }
     out.push(quote);
-    out
 }
 
 /// A scalar after resolution, used for keys and values.

@@ -20,6 +20,7 @@ import {
   FhError,
   FhStripRejected,
   CONTAINER,
+  FHGM,
   MAX_INPUT_BYTES,
   MAX_RESULT_DATA_BYTES,
   MAX_RESULT_JSON_BYTES,
@@ -1435,6 +1436,305 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
   }
 });
 
+// ---------------------------------------------------------------- FHGM (interface 0.7)
+
+// A synthetic FHGFF3 carrier of `models` model records and gene rows,
+// `rows` more mRNA rows, each record a revision of `previous`'s when given;
+// `extra` header fields, `record(i)` appended to record i, `edit` applied to
+// the text before its checksum is computed (unless `checksum` is given).
+const FHGM_GENOME = '{"accession":"SYNTHETIC_ASSEMBLY.1","seqcol_id":"J3Hvvqu0USaOuxA-3wRFyZ3YPdnSEDCp"}';
+function fhgmCarrier(engine, { models = 1, rows = 0, previous = null, extra = [], record = () => "", schema = "https://w3id.org/fair-bioheaders/fhgff3/v0.5.0", checksum = null, edit = (t) => t, tail = null } = {}) {
+  const prev = previous ? latin1(previous).split("\n").find((l) => l.startsWith("#~checksum: ")).slice(12) : null;
+  const version = prev ? 2 : 1;
+  const recs = [];
+  for (let i = 0; i < models; i++) {
+    const pred = prev ? `,"predecessor":{"annotationChecksum":"${prev}","modelId":"m${i}","modelVersion":"1"}` : "";
+    recs.push(`{"featureId":"g${i}","modelId":"m${i}","modelVersion":"${version}"${pred},"reference":{"genomeReference":${FHGM_GENOME}}${record(i)}}`);
+  }
+  const lines = [
+    "##gff-version 3",
+    `#~schema: ${JSON.stringify(schema)}`,
+    '#~schemaVersion: "1.1"',
+    '#~annotation: "Synthetic"',
+    '#~taxon: {"name":"Synthetic example"}',
+    '#~metadataAuthor: [{"name":"Example curator"}]',
+    '#~dateCreated: "2026-11-10"',
+    `#~genomeReference: ${FHGM_GENOME}`,
+    `#~version: "${version}"`,
+    ...extra.map((l) => `#~${l}`),
+    `#~x-fhgm-models: [${recs.join(",")}]`,
+    `#~checksum: ${checksum ?? "CHECKSUM"}`,
+  ];
+  const body = [];
+  for (let i = 0; i < models; i++) body.push(`chr1\tsynthetic\tgene\t${10 * i + 1}\t${10 * i + 9}\t.\t+\t.\tID=g${i}`);
+  for (let i = 0; i < rows; i++) body.push(`chr1\tsynthetic\tmRNA\t${i + 1}\t${i + 5}\t.\t+\t.\tID=r${i};Parent=g${i % Math.max(models, 1)}`);
+  const text = utf8(edit(lines.join("\n") + "\n" + body.join("\n") + (body.length ? "\n" : "")));
+  // `tail`: raw bytes after the rows (not necessarily UTF-8).
+  let all = text;
+  if (tail !== null) {
+    all = new Uint8Array(text.length + tail.length);
+    all.set(text);
+    all.set(tail, text.length);
+  }
+  if (checksum !== null) return all;
+  const sum = utf8(engine.verify(all, { container: "gff3" }).checksum.computed);
+  const at = Buffer.from(all).indexOf("CHECKSUM");
+  const out = new Uint8Array(all.length - 8 + sum.length);
+  out.set(all.subarray(0, at));
+  out.set(sum, at);
+  out.set(all.subarray(at + 8), at + sum.length);
+  return out;
+}
+// A gene row whose ID is `n` bytes of `byte` and a truncated escape (`%`):
+// its refusal shows the ID backslash-replaced and repr'd, up to nine bytes
+// a byte (review of #316, P1).
+const fhgmBadIdRow = (n, byte = 0xff) => new Uint8Array([...utf8("chr1\ts\tgene\t1\t2\t.\t+\t.\tID="), ...new Uint8Array(n).fill(byte), ...utf8("%\n")]);
+const fhgmItems = (n, item) => `[${Array(n).fill(item).join(",")}]`;
+
+test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit, a buffer given twice", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const on = { enabled: true };
+  const c1 = fhgmCarrier(engine);
+  const c2 = fhgmCarrier(engine, { previous: c1 });
+
+  const r = engine.fhgmCheckModels(c2, [c1], on);
+  assert.deepEqual(Object.keys(r), ["status", "report", "inexact", "divergences", "message", "raised", "diagnostic"]);
+  assert.equal(r.status, "report");
+  assert.deepEqual(Object.keys(r.report), ["label", "contract", "model", "header", "checksum", "feature", "feature_reason", "rule", "reason", "base", "base_sha256", "records", "pointers", "history", "disclosure", "rules", "snapshots", "warnings", "lines"]);
+  assert.equal(r.report.label, "FHGM model 0.1");
+  assert.equal(r.report.contract.status, "released");
+  assert.equal(r.report.contract.modelContractVersion, "0.1");
+  assert.deepEqual([r.report.model, r.report.header, r.report.checksum, r.report.feature], ["pass", "pass", "verify", "not-run"]);
+  assert.deepEqual(r.report.pointers, [{ modelId: "m0", verdict: "resolvable", detail: r.report.pointers[0].detail }]);
+  assert.equal(r.report.history, 1);
+  assert.deepEqual(Object.keys(r.report.rules), ["K1", "K2", "K3", "K4", "K5", "K6"]);
+  assert.deepEqual(Object.keys(r.report.rules.K1), ["status", "reason"]);
+  assert.deepEqual(Object.keys(r.report.snapshots[0]), ["subject", "rules"]);
+  assert.equal(r.report.snapshots[0].rules.K6.status, "not-run");
+  assert.deepEqual([r.inexact, r.divergences, r.message, r.raised, r.diagnostic], [[], [], null, null, null]);
+
+  // Without its predecessor the revision pointer is unresolvable (K6).
+  const k6 = engine.fhgmCheckModels(c2, [], on);
+  assert.deepEqual([k6.report.model, k6.report.rule, k6.report.pointers[0].verdict], ["reject", "K6", "unresolvable"]);
+  assert.equal(k6.report.history, 0);
+
+  // The lane is closed by default (the engine reads no environment), with
+  // the reference's text; the draft lane is its own label and contract.
+  for (const [opts, text] of [[undefined, "model 0.1"], [{}, "model 0.1"], [{ contract: "draft" }, "draft lane"]]) {
+    const closed = engine.fhgmCheckModels(c2, [c1], opts);
+    assert.equal(closed.status, "lane");
+    assert.equal(closed.report, null);
+    assert.equal(closed.message, `the FHGM ${text} is closed: set BIOHEADERS_EXPERIMENTAL_FHGM=1 to run model checks (default behaviour is unchanged without it)`);
+  }
+  const draft = engine.fhgmCheckModels(c2, [c1], { enabled: true, contract: "draft" });
+  assert.equal(draft.report.label, "FHGM draft lane");
+  assert.equal(draft.report.contract.status, "draft");
+  assert.equal(draft.report.contract.modelContractVersion, null);
+  assert.equal(draft.report.warnings.length, 1);
+  assert.equal(draft.report.model, "pass");
+
+  // B1, and a reason that is not PyYAML's own text (inexact).
+  const b1 = engine.fhgmCheckModels(utf8("##gff-version 3\n#~a: b: c\n"), [], on);
+  assert.deepEqual([b1.report.rule, b1.report.records, b1.inexact], ["B1", null, ["reason"]]);
+  // A raise reading the carrier: `raised` is `{ type, message, exact }`.
+  const raising = new Uint8Array([...utf8("##gff-version 3\n#~y: "), 0xff, 10]);
+  const raised = engine.fhgmCheckModels(raising, [], on);
+  assert.equal(raised.status, "raised");
+  assert.deepEqual(Object.keys(raised.raised), ["type", "message", "exact"]);
+  // An engine limit: a `limit` with its diagnostic.
+  const narrow = core.engine({ limits: { header_lines: 3 } });
+  const limited = narrow.fhgmCheckModels(c2, [c1], on);
+  assert.equal(limited.status, "limit");
+  assert.equal(limited.diagnostic.code, "LIMIT.header-lines");
+
+  // gzip carriers are not decompressed (the reference reads bytes); a
+  // buffer given as the carrier and as predecessors, several times, is
+  // copied in once and gives what separate copies give.
+  assert.equal(engine.fhgmCheckModels(gzipSync(c2), [c1], on).report.model, "reject");
+  const separate = engine.fhgmCheckModels(c2, [c1.slice(), c2.slice(), c1.slice()], on);
+  assert.equal(engine.fhgmCheckModels(c2, [c1, c2, c1], on).json, separate.json);
+  assert.equal(engine.fhgmCheckModels(c1, [c1, c1], on).json, engine.fhgmCheckModels(c1, [c1.slice(), c1.slice()], on).json);
+  // Strings are UTF-8 bytes.
+  assert.equal(engine.fhgmCheckModels(latin1(c2), [latin1(c1)], on).json, r.json);
+  assert.equal(engine.fhgmCheckModels(new Uint8Array(0), [], on).report.rule, "B1");
+  assert.equal(core.poisoned, false);
+});
+
+test("FHGM: argument checks come first, in the documented order", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const c1 = fhgmCarrier(engine);
+  const code = (f) => {
+    try {
+      f();
+    } catch (e) {
+      assert.ok(e instanceof FhError, String(e));
+      return [e.code, e.message];
+    }
+    return [0, ""];
+  };
+  // The host's own checks.
+  for (const bad of [null, 7, "x"]) assert.equal(code(() => engine.fhgmCheckModels(c1, [], bad))[0], 3, String(bad));
+  assert.match(code(() => engine.fhgmCheckModels(c1, [], null))[1], /^fhgmCheckModels: options must be an object/);
+  for (const enabled of [1, "true", null]) assert.equal(code(() => engine.fhgmCheckModels(c1, [], { enabled }))[0], 3, String(enabled));
+  for (const contract of ["Native", "toString", "__proto__", 0, null]) assert.equal(code(() => engine.fhgmCheckModels(c1, [], { contract }))[0], 3, String(contract));
+  for (const preds of ["x", c1, null, { length: 0 }]) assert.equal(code(() => engine.fhgmCheckModels(c1, preds))[0], 3, String(preds));
+  assert.deepEqual(code(() => engine.fhgmCheckModels(c1, [c1, null])), [3, "predecessor 1 is null"]);
+  // A hole in a sparse array is undefined, not an empty predecessor; values
+  // that are not bytes are argument errors (review of #316).
+  assert.deepEqual(code(() => engine.fhgmCheckModels(c1, [c1, , c1])), [3, "predecessor 1 is undefined"]);
+  for (const bad of [[7], [{}], [true]]) assert.equal(code(() => engine.fhgmCheckModels(c1, bad))[0], 3, String(bad));
+  for (const bad of [null, undefined, 7, {}]) assert.equal(code(() => engine.fhgmCheckModels(bad, []))[0], 3, String(bad));
+  for (const v of [1.5, -1, 2 ** 32, NaN, "0", null]) assert.equal(code(() => core.rawFhgm(engine.handle, c1, [], 0, v))[0], 3, `flags ${v}`);
+  for (const v of [1.5, 2 ** 31, NaN, "0"]) assert.equal(code(() => core.rawFhgm(engine.handle, c1, [], v, 0))[0], 3, `contract ${v}`);
+
+  // The module's: flags, then the contract, then the table, then each
+  // predecessor, all before anything is read.
+  const raw = (...args) => core.raw("fh_fhgm_check_models", engine.handle, ...args);
+  const message = (out) => [out.rc, JSON.parse(out.json).message];
+  assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], FHGM.NATIVE, 2)), [3, "unknown flags 0x2"]);
+  assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], 2, FHGM.ENABLED)), [3, "contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT"]);
+  assert.equal(core.rawFhgm(engine.handle, c1, [], -1, 0).rc, 3);
+  assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], 2, 2)), [3, "unknown flags 0x2"]);
+  assert.equal(core.rawFhgm(engine.handle, c1, [], FHGM.DRAFT, 0).rc, 0);
+  assert.deepEqual(message(raw(c1, new Uint8Array(7), 0, 1)), [3, "the predecessor table is 7 bytes, not a multiple of 8"]);
+  assert.deepEqual(message(raw(c1, new Uint8Array(7), 0, 2)), [3, "unknown flags 0x2"]);
+  assert.deepEqual(message(raw(c1, new Uint8Array(7), 5, 1)), [3, "contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT"]);
+  const table = (...words) => {
+    const t = new Uint8Array(4 * words.length);
+    const v = new DataView(t.buffer);
+    words.forEach((w, i) => v.setUint32(4 * i, w, true));
+    return t;
+  };
+  assert.deepEqual(message(raw(c1, table(0, 0, 0, 9), 0, 1)), [1, "predecessor 1 is NULL with nonzero length"]);
+  assert.equal(raw(c1, table(0, 0, 0, 0), 0, 1).rc, 0);
+  assert.equal(core.rawFhgm(987654, c1, [], 0, 0).rc, 2);
+  // NULL data and a NULL table with nonzero lengths (numbers pass through
+  // the raw call as they are); the engine handle is checked first.
+  assert.deepEqual(message(core.raw("fh_fhgm_check_models", engine.handle, 0, 5, 0, 0, 0, 1)), [1, "data is NULL with nonzero length"]);
+  assert.deepEqual(message(core.raw("fh_fhgm_check_models", engine.handle, 0, 0, 0, 8, 0, 1)), [1, "the predecessor table is NULL with nonzero length"]);
+  assert.equal(core.raw("fh_fhgm_check_models", 987654, 0, 5, 0, 0, 0, 1).rc, 2);
+  assert.equal(engine.fhgmCheckModels(c1, [], { enabled: true }).report.model, "pass");
+  assert.equal(core.poisoned, false);
+});
+
+test("FHGM: a closed lane needs no contracts' room, before or after an open run (review of #316)", { skip }, () => {
+  // The contracts are compiled on the first open run; a closed lane reads
+  // only the registry (parsed once), so with 512 KiB free it is its
+  // result on a fresh instance, after closed runs and after an open one.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const c1 = fhgmCarrier(load().engine());
+  for (const [what, warm] of [
+    ["fresh", () => {}],
+    ["after closed runs", (e) => e.fhgmCheckModels(c1, [])],
+    ["after an open run", (e) => e.fhgmCheckModels(c1, [], { enabled: true })],
+  ]) {
+    const core = FhCore.fromModule(module_);
+    const engine = core.engine();
+    warm(engine);
+    let toHold = 2 ** 32 - core.memoryBytes - 2 ** 19;
+    while (toHold > 2 ** 16) {
+      const before = core.memoryBytes;
+      assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0);
+      toHold -= core.memoryBytes - before;
+    }
+    for (let i = 0; i < 3; i++) assert.equal(engine.fhgmCheckModels(c1, []).status, "lane", `${what}, call ${i}`);
+    assert.equal(core.poisoned, false);
+  }
+});
+
+test("FHGM across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Spec 017 T013d: as the parent-link sweep (`sweepFree`). Room is
+  // reserved fallibly before each step that grows with the inputs: the
+  // carrier's and each predecessor's header, the schema checks (with the
+  // failing-node room when a check fails), the K3 identities, the K4/K5 row
+  // inventory (its rows, IDs and widest line), the kept snapshots, the
+  // pointers, and the document, written into one buffer of its exact size.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const base = load().engine();
+  const c1 = fhgmCarrier(base);
+  const c2 = fhgmCarrier(base, { previous: c1 });
+  const rows = fhgmCarrier(base, { models: 5, rows: 20000 });
+  const many1 = fhgmCarrier(base, { models: 500 });
+  const many2 = fhgmCarrier(base, { models: 500, previous: many1 });
+  const SLOW = { coarse: 2 ** 22, fine: 2 ** 18 };
+  const badPredecessor = fhgmCarrier(base, { tail: fhgmBadIdRow(110000) });
+  const missingTaxon = (t) => t.replace('#~taxon: {"name":"Synthetic example"}\n', "");
+  const cases = [
+    ["golden", c2, [c1]],
+    ["the lane closed", c2, [c1], { enabled: false }],
+    ["the draft lane", c2, [c1], { enabled: true, contract: "draft" }],
+    ["gzip", gzipSync(c2), [c1]],
+    ["stale", fromLatin1(latin1(c1).replace(/#~checksum: .*/, "#~checksum: stale")), []],
+    ["20,000 rows", rows, []],
+    ["400 models and rows", fhgmCarrier(base, { models: 400, rows: 400 }), []],
+    ["a revision of 500 records", many2, [many1]],
+    ["500 unresolved pointers", many2, []],
+    ["300 predecessors", c2, Array(300).fill(c1)],
+    ["a large predecessor", fhgmCarrier(base, { models: 5, rows: 20000, previous: rows }), [rows]],
+    ["header items failing their schema", fhgmCarrier(base, { extra: [`contributors: ${fhgmItems(4000, "{}")}`] }), []],
+    ["transport items failing their schema", fhgmCarrier(base, { models: 0, edit: (t) => t.replace("#~x-fhgm-models: []", `#~x-fhgm-models: ${fhgmItems(4000, "{}")}`) }), []],
+    ["record items failing their schema", fhgmCarrier(base, { record: () => `,"contributors":${fhgmItems(4000, "{}")}` }), []],
+    ["a record failing its schema at the node limit", fhgmCarrier(base, { record: () => `,"contributors":${fhgmItems(19900, "1")}` }), [], undefined, { coarse: 2 ** 23, fine: 2 ** 18 }],
+    ["a record failing with control text", fhgmCarrier(base, { record: () => `,"contributors":[{"name":"${"\\x01".repeat(150000)}","role":1}]` }), []],
+    ["a header failing with control text", fhgmCarrier(base, { extra: [`x-pad: "${"\\x01".repeat(250000)}"`], edit: missingTaxon }), []],
+    ["a header failing with many control strings", fhgmCarrier(base, { extra: [`x-pad: ${fhgmItems(15000, '"\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01"')}`], edit: missingTaxon }), [], undefined, SLOW],
+    ["a long schema", fhgmCarrier(base, { schema: "x".repeat(500000) }), []],
+    ["an extension at the node limit", fhgmCarrier(base, { extra: [`x-big: ${fhgmItems(19000, "1")}`] }), []],
+    ["a feature ID shown escaped", fhgmCarrier(base, { edit: (t) => t.replace('"featureId":"g0"', `"featureId":"${"\\u2028".repeat(60000)}"`) }), []],
+    ["long model versions", fhgmCarrier(base, { models: 50, previous: fhgmCarrier(base, { models: 50 }), edit: (t) => t.replaceAll('"modelVersion":"1"', `"modelVersion":"${"v".repeat(20000)}"`) }), []],
+    ["a row of 2,000,000 columns", fhgmCarrier(base, { edit: (t) => t + "a\t".repeat(2000000) + "\n" }), []],
+    ["a long row ID", fhgmCarrier(base, { edit: (t) => t + `chr1\ts\tgene\t1\t2\t.\t+\t.\tID=${"%".repeat(500000)}\n` }), []],
+    // Review of #316 (P1): a row ID that is not UTF-8, with a bad escape,
+    // shown backslash-replaced (four bytes a byte) and repr'd (five): sizes
+    // chosen so the five-fold text just passes a power of two, where a
+    // buffer grown by doubling peaks; in a predecessor too.
+    ["a row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(110000) }), []],
+    ["a row ID of 420,000 0xff and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(420000) }), []],
+    ["a row ID of 1,100,000 \\x01 and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(1100000, 1) }), []],
+    ["a predecessor's row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, { previous: badPredecessor }), [badPredecessor]],
+    ["a raise", new Uint8Array([...utf8("##gff-version 3\n" + Array.from({ length: 3000 }, (_, i) => `#~x${i}: c\n`).join("") + "#~y: "), 0xff, 10]), []],
+    ["a header over the limit", fhgmCarrier(base, { extra: [`x-pad: "${"a".repeat(1100000)}"`], checksum: "x" }), []],
+  ];
+  const MAX = 2 ** 32;
+  const STEP = 2 ** 16;
+  for (const [what, data, predecessors, opts = { enabled: true }, steps] of cases) {
+    const reference = base.fhgmCheckModels(data, predecessors, opts);
+    const start = [...new Set([data, ...predecessors])].reduce((n, b) => n + b.length, 0);
+    const attempt = (free) => {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      let toHold = MAX - core.memoryBytes - free;
+      const held = [];
+      while (toHold > STEP) {
+        const before = core.memoryBytes;
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        const p = core.rawNumber("fh_alloc", n);
+        assert.ok(p > 0, what);
+        held.push([p, n]);
+        toHold -= core.memoryBytes - before;
+      }
+      let r;
+      try {
+        r = engine.fhgmCheckModels(data, predecessors, opts);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.fhgmCheckModels(c1, [], { enabled: true }).report.model, "pass", what);
+      if (r === undefined) return "range";
+      assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    const { fits, range } = sweepFree(what, start, attempt, steps);
+    console.log(`FHGM ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${(fits / 2 ** 20).toFixed(2)} MiB, ${range} range steps)`);
+    assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
+  }
+});
+
 test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a trap", { skip }, () => {
   // Review of #315 (P3): every byte of linear memory taken but one block of
   // the inputs' size plus `delta` bytes, for `delta` across the point where
@@ -1448,9 +1748,13 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
   const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const label = "parents/parent-genome.fhr.fasta";
+  const fhgmBase = load().engine();
+  const fhgmSmall = fhgmCarrier(fhgmBase);
+  const fhgmRevision = fhgmCarrier(fhgmBase, { previous: fhgmSmall });
   const calls = [
     ["parent links", target.length + parent.length + label.length + 20, (e) => e.verifyParentLinks(target, [{ label, data: parent }])],
     ["parent links, gzip", target.length + 1024, (e) => e.verifyParentLinks(target, [{ label: "g", data: gzipSync(parent) }])],
+    ["fhgm", fhgmRevision.length + fhgmSmall.length + 8, (e) => e.fhgmCheckModels(fhgmRevision, [fhgmSmall], { enabled: true })],
     ["combine", 2 * file.length, (e) => e.combine(file, file.slice(), { metadataContainer: "fasta", container: "fasta" })],
     ["strip", file.length, (e) => e.strip(file)],
     ["seqcol", file.length, (e) => e.seqcol(file)],

@@ -46,6 +46,16 @@ export const PARENT_LINKS = Object.freeze({ REQUIRE_ALL: 1 });
 // Bytes per parent in `fh_verify_parent_links`'s descriptor table.
 const PARENT_DESCRIPTOR = 20;
 
+/**
+ * `FH_FHGM_*` codes of an FHGM call: the `ENABLED` flag (the reference's
+ * `BIOHEADERS_EXPERIMENTAL_FHGM`) and the contracts `NATIVE` (the published
+ * 0.1) and `DRAFT` (the historical V7 replay).
+ */
+export const FHGM = Object.freeze({ ENABLED: 1, NATIVE: 0, DRAFT: 1 });
+
+// Bytes per predecessor in `fh_fhgm_check_models`'s descriptor table.
+const PREDECESSOR_DESCRIPTOR = 8;
+
 // `genome_c` for a header report without a genome.
 const NO_GENOME = -2;
 // `fh_container_for_name` for a name that is not UTF-8.
@@ -97,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 6 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 7 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -263,6 +273,16 @@ function containerCode(c) {
   const code = CONTAINER_NAMES[c];
   if (code === undefined) throw new FhError(3, `unknown container ${JSON.stringify(c)}`);
   return code;
+}
+
+// A number passed to the module as an i32 (`signed`) or a u32: anything
+// else would be coerced silently (1.5 to 1, NaN to 0, 2^32 + 1 to 1).
+function int32(value, what, signed) {
+  const [lo, hi] = signed ? [-(2 ** 31), 2 ** 31] : [0, 2 ** 32];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < lo || value >= hi) {
+    throw new FhError(3, `${what} ${String(value)} is not a ${signed ? "32-bit" : "32-bit unsigned"} integer`);
+  }
+  return value;
 }
 
 function opCode(op) {
@@ -555,6 +575,62 @@ export class FhCore {
       });
       const dp = hold(table);
       return this.#take(this.#call(() => f(engineHandle, tc, tp, tn, dp, table.length, flags)));
+    } finally {
+      for (const [p, n] of held) this.#release(p, n);
+    }
+  }
+
+  /**
+   * The raw FHGM call (`fh_fhgm_check_models`), for parity tests and
+   * low-level use: `data` the carrier's bytes, `predecessors` an array of
+   * the prior snapshots' bytes, `contract` an `FHGM` contract code and
+   * `flags` 0 or `FHGM.ENABLED` (both passed through, so the module judges
+   * them; each must be a 32-bit integer). Each buffer is copied in once (the
+   * same object given more than once, or as the carrier too, is copied
+   * once) and the descriptor table is built and copied in; all are freed
+   * when the call returns. Returns `{ rc, json, data, handle }` and never
+   * throws on an rc.
+   */
+  rawFhgm(engineHandle, data, predecessors, contract, flags) {
+    const f = this.#export("fh_fhgm_check_models");
+    if (!Array.isArray(predecessors)) throw new FhError(3, "predecessors must be an array");
+    int32(contract, "contract", true);
+    int32(flags, "flags", false);
+    // By index, so a hole in a sparse array is refused as undefined is
+    // (`map` would skip it), and a value that is not bytes is an argument
+    // error, not a TypeError.
+    const bytesOf = (v, what) => {
+      if (v === null || v === undefined) throw new FhError(3, `${what} is ${v}`);
+      try {
+        return asBytes(v);
+      } catch (e) {
+        if (e instanceof TypeError) throw new FhError(3, `${what}: ${e.message}`);
+        throw e;
+      }
+    };
+    const views = [];
+    for (let i = 0; i < predecessors.length; i++) views.push(bytesOf(predecessors[i], `predecessor ${i}`));
+    const carrier = bytesOf(data, "data");
+    const held = [];
+    const copied = new Map();
+    const hold = (source, b) => {
+      const keyed = source !== null && typeof source === "object";
+      if (keyed && copied.has(source)) return copied.get(source);
+      const p = this.#copyIn(b);
+      held.push([p, b.length]);
+      if (keyed) copied.set(source, p);
+      return p;
+    };
+    try {
+      const dp = hold(data, carrier);
+      const table = new Uint8Array(PREDECESSOR_DESCRIPTOR * views.length);
+      const view = new DataView(table.buffer);
+      views.forEach((b, i) => {
+        view.setUint32(i * PREDECESSOR_DESCRIPTOR, hold(predecessors[i], b), true);
+        view.setUint32(i * PREDECESSOR_DESCRIPTOR + 4, b.length, true);
+      });
+      const tp = hold(null, table);
+      return this.#take(this.#call(() => f(engineHandle, dp, carrier.length, tp, table.length, contract, flags)));
     } finally {
       for (const [p, n] of held) this.#release(p, n);
     }
@@ -883,6 +959,49 @@ export class Engine {
     const { requireAll = false, targetContainer } = options(opts, "verifyParentLinks");
     const flags = requireAll ? PARENT_LINKS.REQUIRE_ALL : 0;
     const out = this.core.rawParentLinks(this.handle, targetContainer, target, parents, flags);
+    if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
+    return parse(out);
+  }
+
+  /**
+   * Run the selected FHGM model checks over one carrier's exact bytes, as
+   * Tools-Python `bioheaders.fhgm.check_models(data, predecessors)`, the
+   * C ABI's `fh_engine_fhgm_check_models` and PyO3 `fhgm_check_models`:
+   * `fhgmCheckModels(data, predecessors, { enabled, contract })`. `data` is
+   * the carrier as the reference's library receives it (already
+   * decompressed); `predecessors` (default none) are prior snapshots' bytes,
+   * the only history a revision pointer resolves against. The engine reads
+   * no environment: `enabled` (a boolean, default false) is the reference's
+   * `BIOHEADERS_EXPERIMENTAL_FHGM`, and `contract` (`"native"`, the default,
+   * the published 0.1, or `"draft"`, the historical V7 replay) its
+   * `BIOHEADERS_FHGM_CONTRACT`. A closed lane is a `lane` result with the
+   * reference's text.
+   *
+   * Returns `{ status, report, inexact, divergences, message, raised,
+   * diagnostic }`: `status` is `report` (a layered report: `model`,
+   * `header`, `feature` `pass`/`reject`/`not-run`, `checksum`
+   * `verify`/`stale`/`not-run`, `rule`, `reason`, `rules` K1..K6,
+   * `pointers`, `snapshots`, `lines` and the rest of Tools-Python
+   * `FHGMReport`; a model-rule rejection is inside it), `lane` (`message`),
+   * `raised` (the reference raises reading the carrier or a predecessor:
+   * `raised` is `{ type, message, exact }`) or `limit` (an engine limit:
+   * `diagnostic`). A caller that must behave as the reference trusts a
+   * report only when `inexact` and `divergences` are empty, and a raise only
+   * when `raised.exact` is true and `divergences` is empty.
+   *
+   * The module holds the carrier and every predecessor at once (one copy of
+   * a buffer given twice) and reserves working room before each step that
+   * grows with them; memory that runs out is `FhError` 4 (range), and the
+   * instance stays usable.
+   */
+  fhgmCheckModels(data, predecessors = [], opts) {
+    const { enabled = false, contract = "native" } = options(opts, "fhgmCheckModels");
+    if (typeof enabled !== "boolean") throw new FhError(3, `fhgmCheckModels: enabled must be a boolean, not ${typeof enabled}`);
+    const codes = { native: FHGM.NATIVE, draft: FHGM.DRAFT };
+    if (typeof contract !== "string" || !Object.hasOwn(codes, contract)) {
+      throw new FhError(3, `fhgmCheckModels: unknown contract ${JSON.stringify(contract)} (use "native" or "draft")`);
+    }
+    const out = this.core.rawFhgm(this.handle, data, predecessors, codes[contract], enabled ? FHGM.ENABLED : 0);
     if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
     return parse(out);
   }

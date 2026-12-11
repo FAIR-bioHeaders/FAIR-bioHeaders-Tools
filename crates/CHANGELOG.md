@@ -7,6 +7,90 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The FHGM model check on bytes in the Wasm module (spec 017 T013d;
+  Wasm interface 0.7).** New export `fh_fhgm_check_models(e, p, n, d_p,
+  d_n, contract, flags)`: the selected model contract's rules (B1, K1 to
+  K6) over one carrier's exact bytes, with prior snapshots as the only
+  history a revision pointer resolves against, as the C ABI's
+  `fh_engine_fhgm_check_models`, PyO3 `fhgm_check_models` and Tools-Python
+  `bioheaders.fhgm.check_models(data, predecessors)` do, with the C ABI's
+  argument checks in its order (the carrier, the flags, the contract, the
+  table, each predecessor) and the PyO3 dict's shape (`status` `report`,
+  `lane`, `raised` or `limit`; the layered report with `rules`, `pointers`,
+  `snapshots`, `warnings` and `lines`; `inexact`, `divergences`; the lane
+  message, the raise or the limit diagnostic). The report's `contract` is
+  an object whose text is PyO3's and the C ABI's compact JSON. The
+  predecessors are a descriptor table of 8 bytes each (data pointer and
+  length); bytes only, no paths, no environment (the lane is closed unless
+  the host sets `FH_FHGM_ENABLED`). Hosts: JS `engine.fhgmCheckModels(data,
+  predecessors, { enabled, contract })`, `core.rawFhgm` and `FHGM`; Java
+  `FhEngine.fhgmCheckModels(data, predecessors, enabled, contract)`,
+  `FhCore.rawFhgm` and `FhCore.FHGM_*`. A buffer given as several
+  predecessors (or as the carrier too) is copied in once. JS rejects
+  options that are not an object, an `enabled` that is not a boolean, an
+  unknown contract, predecessors that are not an array, a carrier or a
+  predecessor that is not bytes (null, undefined, a hole in a sparse
+  array, a number, a plain object) and raw codes that are not 32-bit
+  integers (`FhError` 3; other calls still throw `TypeError` for
+  non-bytes); Java checks null
+  arguments and refuses an unknown contract. The 0.7 hosts refuse a 0.6
+  module and a 0.6 host refuses 0.7. The C ABI stays 0.7.
+  - **Engine (additive):** `Engine::try_fhgm_check_models` returning
+    `FhgmTryError` (`Fhgm(FhgmError)` or `OutOfMemory(message)`). Natively
+    it is `fhgm_check_models` (which now shares its body). In Wasm, where
+    memory only grows, it reserves and releases working room before each
+    step whose memory grows with the inputs: the first run's registry and
+    compiled contracts (1 MiB, once per instance), the report's tables (per
+    predecessor), each header read (combine's estimate for a plain GFF3
+    header, `Engine::plain_header_room`), each schema check (combine's
+    `SchemaRoom`: more for a check that fails), the checksum, the K3
+    identities, the K4/K5 row inventory (per row with an `ID=`, its IDs'
+    text and the widest row's column table), each kept snapshot, each
+    refusal and the K6 pointers. The registry and compiled contracts are
+    now module-level statics (they were function-local), so the room is
+    charged only on a first run. The Wasm document is counted, then
+    written without a JSON tree into one fallibly reserved buffer of its
+    exact size. Memory that runs out is `FH_E_RANGE` (host code 4), never a
+    verdict and never a trap; the instance stays usable. Argument failures
+    come first, whatever the memory.
+  - Review of #316: a row ID that is not UTF-8 with a bad percent escape
+    trapped (its refusal's text, backslash-replaced and `repr`'d, grew by
+    doubling past the room charged); `py_repr` and the backslash
+    replacement now build their text at its exact size (`yaml::py_repr_len`,
+    `push_py_repr`), with the same output. A closed lane is charged only
+    the registry's room, not the contracts'. Natively a record's check no
+    longer formats its step name, and in Wasm a record that passes its
+    schema is validated once.
+  - Whenever memory suffices the document is the native one, byte for
+    byte: 2,633 new parity cases (every selectable entry of
+    `fhgm-parity.json`, 1,916, each checked natively against its
+    reference projection; a quarter again under narrow header limits and a
+    tenth with the lane closed; carrier variants: empty, gzip, CRLF,
+    truncated, without a final newline, NUL, not UTF-8, a BOM; predecessor
+    sets: none, empty, gzip, repeated, the carrier itself, every passing
+    entry, 300; synthetic carriers up to 400 models and 20,000 rows as
+    plain, revision and unresolved; argument failures) replay identically
+    under Node and Chicory (31,175 cases in all), and a differential
+    against PyO3's dicts over 7,088 inputs (the parity cases and seeded
+    mutations of them) found no difference.
+  - Swept across the point where memory runs out, 0 traps: under Node 30
+    shapes (a revision native and draft, the lane closed, gzip, stale,
+    20,000 rows, 400 models, 500 records with and without the predecessor,
+    300 predecessors, a revision of 20,000 rows with its 1.1 MB
+    predecessor, header, transport and record items failing their schema,
+    a record failing at the node limit, control text, a 500 KB schema URL,
+    an extension at the node limit, an escaped feature ID, long versions,
+    a row of 2,000,000 columns, a 500 KB row ID, row IDs that are not
+    UTF-8 with a bad escape in the carrier and in a predecessor, a raise,
+    a header over its limit), under Chicory 7. The least free memory a
+    call needs, the inputs included (Node): about 0.25 MiB for a closed
+    lane, 1.0 MiB for a small revision, 1.4 MiB with 300 predecessors,
+    5.8 MiB for 20,000 rows, 15 MiB for a revision of 500 records, 18.6
+    MiB for a row ID of 420,000 bytes of 0xff with a bad escape, 21 MiB
+    for a record failing its schema 4,000 times, 28.5 MiB for a row of
+    2,000,000 columns and 113 MiB for a record failing at the 20,000-node
+    limit. The room is
+    measured, not a bound, as combine's is.
 - **Parent links on bytes in the Wasm module (spec 017 T013c; Wasm
   interface 0.6).** New export `fh_verify_parent_links(e, target_c, t_p,
   t_n, d_p, d_n, flags)`: the target's `derivedFrom` claims checked against

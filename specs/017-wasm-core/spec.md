@@ -228,6 +228,32 @@ Claim: Tools#214 comment 7432243768.
   in the swept shapes (contract); natively nothing is reserved and the
   results are unchanged.
 
+### Session 2026-12-11 (FHGM on bytes, T013d)
+
+- Q: What does T013d export? → A: The FHGM model check on bytes,
+  `fh_fhgm_check_models`: the carrier's bytes, a table of predecessors (8
+  bytes each: the data's pointer and length), the contract
+  (`FH_FHGM_NATIVE`, `FH_FHGM_DRAFT`) and the flags (`FH_FHGM_ENABLED`), as
+  `fh_engine_fhgm_check_models` of the C ABI, with its checks in its
+  order. No paths and no environment: the host opens the lane. The
+  document mirrors PyO3 `fhgm_check_models` (Tools-Python `FhgmResult`);
+  the report's `contract` is an object whose text is PyO3's and the C
+  ABI's compact JSON. Interface 0.7 (one new export; the hosts refuse
+  0.6). The C ABI stays 0.7.
+- Q: Are `fh_fhgm_bundle` and PyO3's `PY_UNICODE_VERSION` exported? → A:
+  Not in this slice: they are not part of the check. A maintainer may ask
+  for them as a later addition (a new export is a new minor).
+- Q: Memory? → A: The engine gains an additive `try_fhgm_check_models`
+  (`FhgmTryError::OutOfMemory`) that, in the module only, reserves and
+  releases working room before each step that grows with the inputs (the
+  first run's contracts, the report's tables, each header read, each
+  schema check, the checksum, the identities, the row inventory, the
+  kept snapshots, the refusals, the pointers); the document is counted
+  and then written into one fallibly allocated buffer. Running out is
+  `FH_E_RANGE` with the instance usable, never a verdict or a trap, in
+  the swept shapes (contract); natively nothing is reserved and the
+  results are unchanged.
+
 ## User Scenarios & Testing
 
 ### User Story 1: a JavaScript program verifies a file (P1)
@@ -297,7 +323,7 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.7 since T013d, which added `fh_fhgm_check_models`; 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_fhgm_check_models`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.

@@ -1428,6 +1428,262 @@ class FhCoreTest {
         }
     }
 
+
+    // ------------------------------------------------------------ FHGM (interface 0.7)
+
+    private static final String FHGM_GENOME =
+            "{\"accession\":\"SYNTHETIC_ASSEMBLY.1\",\"seqcol_id\":\"J3Hvvqu0USaOuxA-3wRFyZ3YPdnSEDCp\"}";
+
+    /**
+     * A synthetic FHGFF3 carrier (as the JS host's {@code fhgmCarrier}): {@code models} model
+     * records and gene rows, {@code rows} more mRNA rows, each record a revision of {@code
+     * previous}'s when given, {@code record} appended to each record and {@code extra} header
+     * lines; its checksum is the engine's.
+     */
+    private static byte[] fhgmCarrier(FhEngine engine, int models, int rows, byte[] previous, String record,
+            String extra) {
+        return fhgmCarrier(engine, models, rows, previous, record, extra, new byte[0]);
+    }
+
+    /** {@link #fhgmCarrier}, with raw bytes (not necessarily UTF-8) after the rows. */
+    private static byte[] fhgmCarrier(FhEngine engine, int models, int rows, byte[] previous, String record,
+            String extra, byte[] tail) {
+        String prev = null;
+        if (previous != null) {
+            for (String line : new String(previous, StandardCharsets.UTF_8).split("\n")) {
+                if (line.startsWith("#~checksum: ")) {
+                    prev = line.substring(12);
+                }
+            }
+        }
+        int version = prev == null ? 1 : 2;
+        StringBuilder recs = new StringBuilder();
+        for (int i = 0; i < models; i++) {
+            String pred = prev == null ? "" : ",\"predecessor\":{\"annotationChecksum\":\"" + prev + "\",\"modelId\":\"m" + i
+                    + "\",\"modelVersion\":\"1\"}";
+            recs.append(i == 0 ? "" : ",").append("{\"featureId\":\"g").append(i).append("\",\"modelId\":\"m").append(i)
+                    .append("\",\"modelVersion\":\"").append(version).append('"').append(pred)
+                    .append(",\"reference\":{\"genomeReference\":").append(FHGM_GENOME).append('}').append(record)
+                    .append('}');
+        }
+        StringBuilder t = new StringBuilder("##gff-version 3\n")
+                .append("#~schema: \"https://w3id.org/fair-bioheaders/fhgff3/v0.5.0\"\n#~schemaVersion: \"1.1\"\n")
+                .append("#~annotation: \"Synthetic\"\n#~taxon: {\"name\":\"Synthetic example\"}\n")
+                .append("#~metadataAuthor: [{\"name\":\"Example curator\"}]\n#~dateCreated: \"2026-11-10\"\n")
+                .append("#~genomeReference: ").append(FHGM_GENOME).append("\n#~version: \"").append(version).append("\"\n")
+                .append(extra.isEmpty() ? "" : "#~" + extra + "\n")
+                .append("#~x-fhgm-models: [").append(recs).append("]\n#~checksum: CHECKSUM\n");
+        for (int i = 0; i < models; i++) {
+            t.append("chr1\tsynthetic\tgene\t").append(10 * i + 1).append('\t').append(10 * i + 9)
+                    .append("\t.\t+\t.\tID=g").append(i).append('\n');
+        }
+        for (int i = 0; i < rows; i++) {
+            t.append("chr1\tsynthetic\tmRNA\t").append(i + 1).append('\t').append(i + 5).append("\t.\t+\t.\tID=r")
+                    .append(i).append(";Parent=g").append(i % Math.max(models, 1)).append('\n');
+        }
+        byte[] text = t.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] all = concat(text, tail);
+        String computed = readJson(engine.verify(all, FhCore.OP_VERIFY, FhCore.C_GFF3))
+                .get("checksum").get("computed").asText();
+        int at = t.substring(0, t.indexOf("CHECKSUM")).getBytes(StandardCharsets.UTF_8).length;
+        byte[] sum = computed.getBytes(StandardCharsets.UTF_8);
+        byte[] out = new byte[all.length - 8 + sum.length];
+        System.arraycopy(all, 0, out, 0, at);
+        System.arraycopy(sum, 0, out, at, sum.length);
+        System.arraycopy(all, at + 8, out, at + sum.length, all.length - at - 8);
+        return out;
+    }
+
+    /**
+     * A gene row whose ID is {@code n} bytes of 0xff and a truncated escape: its refusal shows the
+     * ID backslash-replaced and repr'd, up to nine bytes a byte (review of #316, P1).
+     */
+    private static byte[] fhgmBadIdRow(int n) {
+        byte[] head = "chr1\ts\tgene\t1\t2\t.\t+\t.\tID=".getBytes(StandardCharsets.UTF_8);
+        byte[] ids = new byte[n];
+        java.util.Arrays.fill(ids, (byte) 0xff);
+        return concat(concat(head, ids), "%\n".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] fhgmCarrier(FhEngine engine) {
+        return fhgmCarrier(engine, 1, 0, null, "", "");
+    }
+
+    private static List<String> keys(JsonNode node) {
+        List<String> keys = new ArrayList<>();
+        node.fieldNames().forEachRemaining(keys::add);
+        return keys;
+    }
+
+    @Test
+    void fhgmVerdictsShapesAndArguments() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] c1 = fhgmCarrier(engine);
+        byte[] c2 = fhgmCarrier(engine, 1, 0, c1, "", "");
+        String json = engine.fhgmCheckModels(c2, List.of(c1), true);
+        JsonNode r = JSON.readTree(json);
+        assertEquals(List.of("status", "report", "inexact", "divergences", "message", "raised", "diagnostic"), keys(r));
+        assertEquals("report", r.get("status").asText());
+        JsonNode report = r.get("report");
+        assertEquals(List.of("label", "contract", "model", "header", "checksum", "feature", "feature_reason", "rule",
+                "reason", "base", "base_sha256", "records", "pointers", "history", "disclosure", "rules", "snapshots",
+                "warnings", "lines"), keys(report));
+        assertEquals("pass", report.get("model").asText());
+        assertEquals("released", report.get("contract").get("status").asText());
+        assertEquals("resolvable", report.get("pointers").get(0).get("verdict").asText());
+        assertEquals(List.of("modelId", "verdict", "detail"), keys(report.get("pointers").get(0)));
+        assertEquals(List.of("K1", "K2", "K3", "K4", "K5", "K6"), keys(report.get("rules")));
+        assertEquals(List.of("subject", "rules"), keys(report.get("snapshots").get(0)));
+        // Without its predecessor: K6. Closed by default; the draft lane.
+        JsonNode k6 = JSON.readTree(engine.fhgmCheckModels(c2, List.of(), true)).get("report");
+        assertEquals("K6", k6.get("rule").asText());
+        JsonNode closed = JSON.readTree(engine.fhgmCheckModels(c2, List.of(c1), false));
+        assertEquals("lane", closed.get("status").asText());
+        assertTrue(closed.get("message").asText().startsWith("the FHGM model 0.1 is closed"));
+        JsonNode draft = JSON.readTree(engine.fhgmCheckModels(c2, List.of(c1), true, "draft")).get("report");
+        assertEquals("FHGM draft lane", draft.get("label").asText());
+        assertEquals(1, draft.get("warnings").size());
+        // A raise and a limit.
+        byte[] raising = concat("##gff-version 3\n#~y: ".getBytes(StandardCharsets.UTF_8), new byte[] {(byte) 0xff, 10});
+        JsonNode raised = JSON.readTree(engine.fhgmCheckModels(raising, List.of(), true));
+        assertEquals("raised", raised.get("status").asText());
+        assertEquals(List.of("type", "message", "exact"), keys(raised.get("raised")));
+        JsonNode limit = JSON.readTree(core.engine("{\"limits\":{\"header_lines\":3}}").fhgmCheckModels(c2, List.of(c1), true));
+        assertEquals("LIMIT.header-lines", limit.get("diagnostic").get("code").asText());
+        // An array given more than once (and as the carrier) is copied once and gives what copies give.
+        assertEquals(engine.fhgmCheckModels(c2, List.of(c1.clone(), c2.clone(), c1.clone()), true),
+                engine.fhgmCheckModels(c2, List.of(c1, c2, c1), true));
+
+        // Arguments: the host's null checks, then the module's codes in order (flags, contract,
+        // the table, each predecessor).
+        assertEquals("data", assertThrows(NullPointerException.class,
+                () -> engine.fhgmCheckModels(null, List.of(), true)).getMessage());
+        assertEquals("predecessors", assertThrows(NullPointerException.class,
+                () -> engine.fhgmCheckModels(c1, null, true)).getMessage());
+        assertEquals("contract", assertThrows(NullPointerException.class,
+                () -> engine.fhgmCheckModels(c1, List.of(), true, null)).getMessage());
+        List<byte[]> withNull = new ArrayList<>();
+        withNull.add(c1);
+        withNull.add(null);
+        assertEquals("predecessor 1", assertThrows(NullPointerException.class,
+                () -> engine.fhgmCheckModels(c1, withNull, true)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> engine.fhgmCheckModels(c1, List.of(), true, "Native"));
+        assertEquals(3, core.rawFhgm(engine.handle(), c1, List.of(), 0, 2).rc());
+        assertEquals("unknown flags 0x80000000",
+                readJson(core.rawFhgm(engine.handle(), c1, List.of(), 0, 0x80000000).json()).get("message").asText());
+        assertEquals("contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT",
+                readJson(core.rawFhgm(engine.handle(), c1, List.of(), -1, 1).json()).get("message").asText());
+        assertEquals("unknown flags 0x2",
+                readJson(core.rawFhgm(engine.handle(), c1, List.of(), 2, 2).json()).get("message").asText());
+        assertEquals(2, core.rawFhgm(987654, c1, List.of(), 0, 0).rc());
+        assertEquals(3, core.raw("fh_fhgm_check_models", engine.handle(), c1, new byte[7], 0, 1).rc());
+        byte[] nullPredecessor = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putInt(9).array();
+        FhCore.Result np = core.raw("fh_fhgm_check_models", engine.handle(), c1, nullPredecessor, 0, 1);
+        assertEquals(1, np.rc());
+        assertEquals("predecessor 0 is NULL with nonzero length", readJson(np.json()).get("message").asText());
+        assertEquals(1, core.raw("fh_fhgm_check_models", engine.handle(), 0, 5, 0, 0, 0, 1).rc());
+        assertEquals(1, core.raw("fh_fhgm_check_models", engine.handle(), c1, 0, 8, 0, 1).rc());
+        assertEquals(json, engine.fhgmCheckModels(c2, List.of(c1), true));
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
+    void aClosedFhgmLaneNeedsNoContractsRoom() throws Exception {
+        // Review of #316 (P3): a closed lane reads only the registry, so with 512 KiB free it is
+        // its result on a fresh instance and after closed runs.
+        byte[] c1 = fhgmCarrier(FhCore.load().engine());
+        for (boolean warm : new boolean[] {false, true}) {
+            FhCore core = FhCore.load();
+            FhEngine engine = core.engine();
+            if (warm) {
+                engine.fhgmCheckModels(c1, List.of(), false);
+            }
+            List<long[]> held = holdAllBut(core, 1 << 19, "closed lane");
+            for (int i = 0; i < 3; i++) {
+                assertEquals("lane", readJson(engine.fhgmCheckModels(c1, List.of(), false)).get("status").asText());
+            }
+            assertTrue(!core.poisoned());
+            for (long[] h : held) {
+                core.call("fh_free", h[0], h[1]);
+            }
+        }
+    }
+
+    @Test
+    void fhgmAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // Spec 017 T013d: as the parent-link sweep, fewer and coarser (CI time): the golden
+        // revision, 20,000 rows, 100 predecessors, a long schema and record items failing their
+        // schema.
+        FhEngine base = FhCore.load().engine();
+        byte[] c1 = fhgmCarrier(base);
+        byte[] c2 = fhgmCarrier(base, 1, 0, c1, "", "");
+        List<byte[]> hundred = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            hundred.add(c1);
+        }
+        StringBuilder items = new StringBuilder(",\"contributors\":[{}");
+        for (int i = 1; i < 3000; i++) {
+            items.append(",{}");
+        }
+        String failing = items.append(']').toString();
+        byte[] badPredecessor = fhgmCarrier(base, 1, 0, null, "", "", fhgmBadIdRow(110000));
+        byte[] longSchema = new String(fhgmCarrier(base), StandardCharsets.UTF_8)
+                .replace("\"https://w3id.org/fair-bioheaders/fhgff3/v0.5.0\"", "\"" + "x".repeat(500000) + "\"")
+                .getBytes(StandardCharsets.UTF_8);
+        Object[][] cases = {
+            {"golden", c2, List.of(c1), 1L << 16},
+            {"20,000 rows", fhgmCarrier(base, 5, 20000, null, "", ""), List.of(), 1L << 19},
+            {"100 predecessors", c2, hundred, 1L << 18},
+            {"a long schema", longSchema, List.of(), 1L << 19},
+            {"record items failing their schema", fhgmCarrier(base, 1, 0, null, failing, ""), List.of(), 1L << 20},
+            // Review of #316 (P1): a row ID that is not UTF-8 with a bad escape, in the carrier
+            // and in a predecessor.
+            {"a row ID of 420,000 0xff and a bad escape", fhgmCarrier(base, 1, 0, null, "", "", fhgmBadIdRow(420000)),
+                List.of(), 1L << 20},
+            {"a predecessor's row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, 1, 0, badPredecessor, "", ""),
+                List.of(badPredecessor), 1L << 18},
+        };
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] data = (byte[]) c[1];
+            @SuppressWarnings("unchecked")
+            List<byte[]> predecessors = (List<byte[]>) c[2];
+            long step = (long) c[3];
+            String expected = FhCore.load().engine().fhgmCheckModels(data, predecessors, true);
+            java.util.IdentityHashMap<byte[], Boolean> inputs = new java.util.IdentityHashMap<>();
+            inputs.put(data, true);
+            predecessors.forEach(p -> inputs.put(p, true));
+            long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
+            long[] swept = sweepFree(what, start, step, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                boolean result;
+                try {
+                    assertEquals(expected, engine.fhgmCheckModels(data, predecessors, true), where);
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate")
+                            || e.getMessage().contains("does not fit"), e.getMessage());
+                    result = false;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("pass", readJson(engine.fhgmCheckModels(c1, List.of(), true)).get("report").get("model")
+                        .asText(), where);
+                return result;
+            });
+            System.out.println("FHGM " + what + ": inputs " + start + " bytes, first result with " + swept[0]
+                    + " bytes free (" + swept[1] + " range steps)");
+        }
+    }
+
     @Test
     void withAlmostNothingLeftAfterTheInputsACallIsRangeNeverATrap() throws Exception {
         // Review of #315 (P3): all of linear memory taken but one block of the inputs' size plus
@@ -1439,9 +1695,13 @@ class FhCoreTest {
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         String label = "parents/parent-genome.fhr.fasta";
         List<FhParent> parents = List.of(FhParent.of(label, parent));
+        FhEngine fhgmBase = FhCore.load().engine();
+        byte[] fhgmSmall = fhgmCarrier(fhgmBase);
+        byte[] fhgmRevision = fhgmCarrier(fhgmBase, 1, 0, fhgmSmall, "", "");
         Object[][] calls = {
             {"parent links", (long) target.length + parent.length + label.length() + 20},
             {"combine", 2L * file.length},
+            {"fhgm", (long) fhgmRevision.length + fhgmSmall.length + 8},
         };
         for (Object[] c : calls) {
             String what = (String) c[0];
@@ -1469,6 +1729,8 @@ class FhCoreTest {
                 try {
                     if (what.equals("combine")) {
                         engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file.clone());
+                    } else if (what.equals("fhgm")) {
+                        engine.fhgmCheckModels(fhgmRevision, List.of(fhgmSmall), true);
                     } else {
                         engine.verifyParentLinks(target, parents);
                     }

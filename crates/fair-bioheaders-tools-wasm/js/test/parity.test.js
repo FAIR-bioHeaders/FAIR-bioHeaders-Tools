@@ -160,6 +160,16 @@ function run(core, engines, c) {
       }));
       return core.rawParentLinks(engine(), c.target_c, data(c.target), parents, c.flags);
     }
+    case "fhgm": {
+      // The same bytes named twice are read and copied in once.
+      const files = new Map();
+      const data = (spec) => {
+        const key = spec.path ?? spec.b64;
+        if (!files.has(key)) files.set(key, input(spec));
+        return files.get(key);
+      };
+      return core.rawFhgm(engine(), data(c.data), c.predecessors.map(data), c.contract, c.flags);
+    }
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;

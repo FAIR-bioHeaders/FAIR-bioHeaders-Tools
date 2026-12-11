@@ -15,6 +15,7 @@
 //! structs without `..`, so a new engine field fails to compile here until
 //! it is projected.
 
+use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
     ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
@@ -25,11 +26,12 @@ use fair_bioheaders_tools::{
     StripBytesError, StripError, StripSummary, Stripper, Value, Verifier, VitalStats,
     VitalStatsError,
 };
+use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
 use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 6);
+pub const WASM_INTERFACE: (u32, u32) = (0, 7);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -1572,6 +1574,403 @@ fn write_parentlinks(out: &mut impl std::io::Write, r: &ParentLinkReport) -> std
     }
     out.write_all(b"],\"notices\":")?;
     serde_json::to_writer(&mut *out, notices)?;
+    out.write_all(b"}")
+}
+
+// ----------------------------------------------------------------- FHGM
+
+/// `FH_FHGM_ENABLED`: open the lane (the reference's
+/// `BIOHEADERS_EXPERIMENTAL_FHGM`).
+pub const FHGM_ENABLED: u32 = 1;
+/// `FH_FHGM_NATIVE`: the published native contract 0.1.
+pub const FHGM_NATIVE: i32 = 0;
+/// `FH_FHGM_DRAFT`: the historical owning V7 snapshot.
+pub const FHGM_DRAFT: i32 = 1;
+
+/// The prior snapshots of an [`fhgm_check_models`] call: the Wasm export
+/// reads them from the host's descriptor table, a native caller from a
+/// slice. `check` judges the table itself (once the flags and the contract
+/// are checked); `get` may fail (a NULL pointer with a nonzero length).
+pub trait Predecessors<'a> {
+    /// The table's own check.
+    fn check(&self) -> Result<(), Failure> {
+        Ok(())
+    }
+    /// How many predecessors there are (after `check`).
+    fn count(&self) -> usize;
+    /// Predecessor `i` (`i < count()`).
+    fn get(&self, i: usize) -> Result<&'a [u8], Failure>;
+}
+
+impl<'a> Predecessors<'a> for [&'a [u8]] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn get(&self, i: usize) -> Result<&'a [u8], Failure> {
+        Ok(self[i])
+    }
+}
+
+/// `fh_engine_fhgm_check_models` on bytes: the selected FHGM model checks
+/// over one carrier's exact bytes (as the reference's library receives
+/// them: already decompressed), with the prior snapshots `predecessors`,
+/// the only history a revision pointer resolves against. `contract` is
+/// [`FHGM_NATIVE`] or [`FHGM_DRAFT`]; `flags` 0 or [`FHGM_ENABLED`].
+///
+/// The arguments are checked first, in the C ABI's order: the flags, the
+/// contract, then the predecessors (the table, then each in turn), before
+/// anything sized by them is allocated. Then
+/// `Engine::try_fhgm_check_models` runs, and the document is written
+/// ([`fhgm_document`]). Memory that runs out (in Wasm, where working room
+/// is reserved before each step) is `FH_E_RANGE`, never a verdict.
+pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
+    engine: &Engine,
+    data: &[u8],
+    predecessors: &P,
+    contract: i32,
+    flags: u32,
+) -> Result<String, Failure> {
+    let bad = |m: String| Failure::new(rc::INVALID_ARGUMENT, m);
+    if flags & !FHGM_ENABLED != 0 {
+        return Err(bad(format!("unknown flags {flags:#x}")));
+    }
+    let contract = match contract {
+        FHGM_NATIVE => FhgmContract::Native,
+        FHGM_DRAFT => FhgmContract::Draft,
+        _ => {
+            return Err(bad(
+                "contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT".to_owned()
+            ));
+        }
+    };
+    predecessors.check()?;
+    let count = predecessors.count();
+    for i in 0..count {
+        predecessors.get(i)?;
+    }
+    let mut views: Vec<&[u8]> = Vec::new();
+    if views.try_reserve_exact(count).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out holding the table of {count} predecessors; use a host with more \
+                 memory"
+            ),
+        ));
+    }
+    // Each predecessor was read and checked above.
+    views.extend((0..count).map(|i| predecessors.get(i).expect("checked above")));
+    let options = FhgmOptions {
+        enabled: flags & FHGM_ENABLED != 0,
+        contract,
+    };
+    match engine.try_fhgm_check_models(data, &views, options) {
+        Ok(report) => fhgm_document(Ok(&report)),
+        Err(FhgmTryError::Fhgm(FhgmError::Engine(e))) => Err(e.into()),
+        Err(FhgmTryError::Fhgm(e)) => fhgm_document(Err(&e)),
+        Err(FhgmTryError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
+    }
+}
+
+/// The FHGM document: the PyO3 `fhgm_check_models` dict (Tools-Python
+/// `FhgmResult`'s fields), every key present:
+///
+/// - `status`: `report` (a layered report, with model-rule rejections
+///   inside it), `lane` (the reference's `FHGMLaneError`: the lane is
+///   closed or its pinned bytes drifted; `message`), `raised` (the
+///   reference raises reading the carrier or a predecessor: `raised` is
+///   `{type, message, exact}`) or `limit` (an engine limit; `diagnostic`);
+/// - `report`: `label`, `contract` (the selected contract's identity, an
+///   object whose text is the C ABI's and PyO3's compact JSON, keys in the
+///   reference's order), `model`, `header`, `feature` (`pass`, `reject`,
+///   `not-run`), `checksum` (`verify`, `stale`, `not-run`),
+///   `feature_reason`, `rule`, `reason`, `base`, `base_sha256`, `records`,
+///   `pointers` (`{modelId, verdict, detail}`), `history`, `disclosure`,
+///   `rules` (`K1`..`K6`: `{status, reason}`), `snapshots` (`{subject,
+///   rules}`), `warnings` and `lines` (the report block); or null;
+/// - `inexact` (fields whose text is the engine's own) and `divergences`
+///   (the pinned divergences the run touched, for a report or a raise);
+/// - `message`, `raised`, `diagnostic`: each null unless its status.
+///
+/// Written without a JSON tree: first into a counter, then into one buffer
+/// of exactly that size, allocated fallibly; in Wasm room for the report's
+/// lines is reserved first, so a document that does not fit is
+/// `FH_E_RANGE`.
+pub fn fhgm_document(result: Result<&FhgmReport, &FhgmError>) -> Result<String, Failure> {
+    let lines = match result {
+        Ok(report) => {
+            reserve_fhgm_room(lines_room(report))?;
+            Some(report.lines())
+        }
+        Err(_) => None,
+    };
+    let mut count = Count(0);
+    write_fhgm(&mut count, result, lines.as_deref()).expect("counting cannot fail");
+    let mut out = fhgm_buffer(count.0, isize::MAX as u64)?;
+    write_fhgm(&mut out, result, lines.as_deref()).expect("a Vec takes the bytes");
+    debug_assert_eq!(
+        out.len() as u64,
+        count.0,
+        "the document's size was counted exactly"
+    );
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+}
+
+/// At most the size of `FhgmReport::lines` (each line is a `format!` grown
+/// by doubling, so twice its text while it is built): the label on every
+/// line, the reason, base and disclosure, and per pointer its identity (a
+/// Python `repr`, at most four bytes per byte) and detail.
+fn lines_room(r: &FhgmReport) -> usize {
+    let per_line = r.label.len() + 96;
+    let text = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+    let fixed = (8 * per_line)
+        .saturating_add(r.feature_reason.len())
+        .saturating_add(text(&r.reason))
+        .saturating_add(text(&r.rule))
+        .saturating_add(text(&r.base))
+        .saturating_add(text(&r.base_sha256))
+        .saturating_add(text(&r.disclosure));
+    let pointers = r.pointers.iter().fold(0usize, |a, p| {
+        a.saturating_add(per_line)
+            .saturating_add(p.model_id.len().saturating_mul(4))
+            .saturating_add(p.verdict.len())
+            .saturating_add(p.detail.len())
+    });
+    fixed.saturating_add(pointers).saturating_mul(2)
+}
+
+/// Reserve and release room for the report's lines (Wasm only, where
+/// memory only grows; natively a freed block goes back to the system).
+fn reserve_fhgm_room(lines: usize) -> Result<(), Failure> {
+    if !cfg!(target_arch = "wasm32") {
+        return Ok(());
+    }
+    let bytes = DOCUMENT_FIXED.saturating_add(lines);
+    let mut room = Vec::<u8>::new();
+    if room.try_reserve_exact(bytes).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out reserving room to write the FHGM document ({bytes} bytes); use a \
+                 host with more memory"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// [`document_buffer`] for the FHGM document.
+fn fhgm_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
+    let mut out = Vec::new();
+    let fits = len <= max
+        && usize::try_from(len)
+            .ok()
+            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
+    if !fits {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the FHGM document of {len} bytes does not fit in the module's memory; use a host \
+                 with more memory"
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+/// A JSON array of strings, written item by item.
+fn write_strings<S: AsRef<str>>(out: &mut impl std::io::Write, items: &[S]) -> std::io::Result<()> {
+    out.write_all(b"[")?;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, item.as_ref())?;
+    }
+    out.write_all(b"]")
+}
+
+/// `{"K1": {"status", "reason"}, ...}` (PyO3 `rules_to_py`).
+fn write_rules(
+    out: &mut impl std::io::Write,
+    rules: &std::collections::BTreeMap<String, RuleEvidence>,
+) -> std::io::Result<()> {
+    out.write_all(b"{")?;
+    for (i, (name, evidence)) in rules.iter().enumerate() {
+        let RuleEvidence { status, reason } = evidence;
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, name)?;
+        out.write_all(b":{\"status\":")?;
+        serde_json::to_writer(&mut *out, status.as_str())?;
+        out.write_all(b",\"reason\":")?;
+        serde_json::to_writer(&mut *out, reason)?;
+        out.write_all(b"}")?;
+    }
+    out.write_all(b"}")
+}
+
+/// An optional string as JSON (null when absent).
+fn write_text(out: &mut impl std::io::Write, text: Option<&str>) -> std::io::Result<()> {
+    match text {
+        Some(t) => serde_json::to_writer(&mut *out, t).map_err(Into::into),
+        None => out.write_all(b"null"),
+    }
+}
+
+/// The report object (PyO3 `fhgm_to_py`'s `report`), `lines` its lines.
+fn write_fhgm_report(
+    out: &mut impl std::io::Write,
+    r: &FhgmReport,
+    lines: &[String],
+) -> std::io::Result<()> {
+    let FhgmReport {
+        label,
+        contract,
+        model,
+        header,
+        checksum,
+        feature,
+        feature_reason,
+        rule,
+        reason,
+        base,
+        base_sha256,
+        records,
+        pointers,
+        history,
+        disclosure,
+        rules,
+        snapshots,
+        warnings,
+        inexact: _,
+        divergences: _,
+    } = r;
+    out.write_all(b"{\"label\":")?;
+    serde_json::to_writer(&mut *out, label)?;
+    out.write_all(b",\"contract\":")?;
+    serde_json::to_writer(&mut *out, contract)?;
+    for (key, value) in [
+        ("model", model.as_str()),
+        ("header", header.as_str()),
+        ("checksum", checksum.as_str()),
+        ("feature", feature.as_str()),
+        ("feature_reason", feature_reason.as_str()),
+    ] {
+        write!(out, ",\"{key}\":")?;
+        serde_json::to_writer(&mut *out, value)?;
+    }
+    for (key, value) in [
+        ("rule", rule),
+        ("reason", reason),
+        ("base", base),
+        ("base_sha256", base_sha256),
+    ] {
+        write!(out, ",\"{key}\":")?;
+        write_text(out, value.as_deref())?;
+    }
+    out.write_all(b",\"records\":")?;
+    match records {
+        Some(n) => write!(out, "{n}")?,
+        None => out.write_all(b"null")?,
+    }
+    out.write_all(b",\"pointers\":[")?;
+    for (i, pointer) in pointers.iter().enumerate() {
+        let Pointer {
+            model_id,
+            verdict,
+            detail,
+        } = pointer;
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"{\"modelId\":")?;
+        serde_json::to_writer(&mut *out, model_id)?;
+        out.write_all(b",\"verdict\":")?;
+        serde_json::to_writer(&mut *out, verdict)?;
+        out.write_all(b",\"detail\":")?;
+        serde_json::to_writer(&mut *out, detail)?;
+        out.write_all(b"}")?;
+    }
+    write!(out, "],\"history\":{history},\"disclosure\":")?;
+    write_text(out, disclosure.as_deref())?;
+    out.write_all(b",\"rules\":")?;
+    write_rules(out, rules)?;
+    out.write_all(b",\"snapshots\":[")?;
+    for (i, snapshot) in snapshots.iter().enumerate() {
+        let SnapshotEvidence { subject, rules } = snapshot;
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"{\"subject\":")?;
+        serde_json::to_writer(&mut *out, subject)?;
+        out.write_all(b",\"rules\":")?;
+        write_rules(out, rules)?;
+        out.write_all(b"}")?;
+    }
+    out.write_all(b"],\"warnings\":")?;
+    write_strings(out, warnings)?;
+    out.write_all(b",\"lines\":")?;
+    write_strings(out, lines)?;
+    out.write_all(b"}")
+}
+
+/// The FHGM document, piece by piece (see [`fhgm_document`]).
+fn write_fhgm(
+    out: &mut impl std::io::Write,
+    result: Result<&FhgmReport, &FhgmError>,
+    lines: Option<&[String]>,
+) -> std::io::Result<()> {
+    let status = match result {
+        Ok(_) => "report",
+        Err(FhgmError::Lane(_)) => "lane",
+        Err(FhgmError::Raised { .. }) => "raised",
+        Err(FhgmError::Limit(_)) => "limit",
+        Err(FhgmError::Engine(_)) => unreachable!("a call failure has no document"),
+    };
+    write!(out, "{{\"status\":\"{status}\",\"report\":")?;
+    match result {
+        Ok(report) => write_fhgm_report(out, report, lines.unwrap_or_default())?,
+        Err(_) => out.write_all(b"null")?,
+    }
+    let no_marks: &[&str] = &[];
+    let (inexact, divergences) = match result {
+        Ok(r) => (r.inexact.as_slice(), r.divergences.as_slice()),
+        Err(FhgmError::Raised { divergences, .. }) => (no_marks, divergences.as_slice()),
+        Err(_) => (no_marks, no_marks),
+    };
+    out.write_all(b",\"inexact\":")?;
+    write_strings(out, inexact)?;
+    out.write_all(b",\"divergences\":")?;
+    write_strings(out, divergences)?;
+    out.write_all(b",\"message\":")?;
+    match result {
+        Err(FhgmError::Lane(message)) => serde_json::to_writer(&mut *out, message)?,
+        _ => out.write_all(b"null")?,
+    }
+    out.write_all(b",\"raised\":")?;
+    match result {
+        Err(FhgmError::Raised {
+            python_type,
+            message,
+            message_exact,
+            divergences: _,
+        }) => {
+            out.write_all(b"{\"type\":")?;
+            serde_json::to_writer(&mut *out, python_type)?;
+            out.write_all(b",\"message\":")?;
+            serde_json::to_writer(&mut *out, message)?;
+            write!(out, ",\"exact\":{message_exact}}}")?;
+        }
+        _ => out.write_all(b"null")?,
+    }
+    out.write_all(b",\"diagnostic\":")?;
+    match result {
+        Err(FhgmError::Limit(d)) => serde_json::to_writer(&mut *out, &diagnostic(d))?,
+        _ => out.write_all(b"null")?,
+    }
     out.write_all(b"}")
 }
 
