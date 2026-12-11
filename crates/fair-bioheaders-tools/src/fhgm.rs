@@ -599,11 +599,16 @@ mod room {
 
     /// Fixed allowance beside each step (small buffers, the hasher).
     pub(super) const FIXED: usize = crate::combine::room::FIXED;
-    /// The first run's lazy statics: the bundled registry parsed and every
-    /// FHGM contract compiled. Without this allowance a first run grew
-    /// linear memory by 768 KiB, its 512 KiB fixed room included, and fit
-    /// in 0.71 MiB free (Node, in 4 KiB steps, never a trap).
+    /// The first open run's lazy statics: every FHGM contract compiled.
+    /// Without this allowance a first run grew linear memory by 768 KiB,
+    /// its 512 KiB fixed room included, and fit in 0.71 MiB free (Node, in
+    /// 4 KiB steps, never a trap).
     pub(super) const INIT: usize = 1 << 20;
+    /// The bundled registry parsed (13 KB of JSON; a closed lane reads it
+    /// too): 64 KiB and sixteen bytes a byte of its text.
+    pub(super) fn registry_init() -> usize {
+        (64 << 10) + 16 * fair_bioheaders_tools_bundles::FHGM_REGISTRY.len()
+    }
     /// Per supplied predecessor, for the run's tables: its evidence (six
     /// rules), its history row and its view (a Vec grown by doubling holds
     /// three times its size at once).
@@ -1505,18 +1510,24 @@ fn first_error(
 }
 
 /// [`first_error`], with room for the check reserved first (see [`room`]):
-/// by the value's nodes and text, and more when it fails the schema.
+/// by the value's nodes and text, and more when it fails the schema. `what`
+/// names the step in the out-of-memory message, built only when room is
+/// armed. A value the validator accepts has no first error, so with room
+/// armed it is validated once (a failing one twice: to know its room, then
+/// for its errors); the result is the same either way.
 fn checked_first_error(
     validator: &Validator,
     root: &Json,
     instance: &Value,
-    what: &str,
+    what: &dyn Fn() -> String,
 ) -> Result<Option<(String, String, bool)>, Stop> {
     if room::active() {
-        room::reserve(|| room::check(instance, false), what).map_err(Stop::OutOfMemory)?;
-        if !validator.is_valid(&instance.to_json()) {
-            room::reserve(|| room::check(instance, true), what).map_err(Stop::OutOfMemory)?;
+        let what = what();
+        room::reserve(|| room::check(instance, false), &what).map_err(Stop::OutOfMemory)?;
+        if validator.is_valid(&instance.to_json()) {
+            return Ok(None);
         }
+        room::reserve(|| room::check(instance, true), &what).map_err(Stop::OutOfMemory)?;
     }
     Ok(first_error(validator, root, instance))
 }
@@ -1603,9 +1614,9 @@ fn check_snapshot(
     .map_err(Stop::OutOfMemory)?;
     let row = base_for(entry, header.get("schema"))?;
     let (validator, root) = base_validator(engine, row)?;
-    if let Some((path, message, exact)) =
-        checked_first_error(validator, root, header, "check the header against its base")?
-    {
+    if let Some((path, message, exact)) = checked_first_error(validator, root, header, &|| {
+        "check the header against its base".to_owned()
+    })? {
         return Err(Stop::Refused(Refusal {
             rule: "B1",
             message: format!(
@@ -1620,7 +1631,7 @@ fn check_snapshot(
         contracts.transport.0,
         contracts.transport.1,
         header,
-        "check the transport overlay",
+        &|| "check the transport overlay".to_owned(),
     )? {
         return Err(Stop::Refused(Refusal {
             rule: "K1",
@@ -1659,12 +1670,11 @@ fn check_snapshot(
         }
     };
     for (position, model) in models.iter().enumerate() {
-        if let Some((path, message, exact)) = checked_first_error(
-            contracts.record.0,
-            contracts.record.1,
-            model,
-            &format!("check model record {position}"),
-        )? {
+        if let Some((path, message, exact)) =
+            checked_first_error(contracts.record.0, contracts.record.1, model, &|| {
+                format!("check model record {position}")
+            })?
+        {
             return Err(Stop::Refused(Refusal {
                 rule: "K2",
                 message: format!(
@@ -1789,20 +1799,44 @@ fn unavailable(message: String) -> Stop {
 
 /// `bytes.decode("utf-8", "backslashreplace")`.
 fn backslash_replace(bytes: &[u8]) -> String {
-    let mut out = String::new();
+    // Counted first, so the text is held in one buffer of its exact size
+    // (an undecodable byte is four: `\xff`).
+    let mut len = 0usize;
+    utf8_pieces(bytes, |piece| {
+        len = len.saturating_add(match piece {
+            Ok(text) => text.len(),
+            Err(_) => 4,
+        });
+    });
+    let mut out = String::with_capacity(len);
+    utf8_pieces(bytes, |piece| match piece {
+        Ok(text) => out.push_str(text),
+        Err(b) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push_str("\\x");
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 15)]));
+        }
+    });
+    out
+}
+
+/// `bytes` as its valid UTF-8 runs (`Ok`) and its undecodable bytes, one
+/// at a time (`Err`), in order: what `errors="backslashreplace"` sees.
+fn utf8_pieces<'a>(bytes: &'a [u8], mut each: impl FnMut(Result<&'a str, u8>)) {
     let mut rest = bytes;
     loop {
         match std::str::from_utf8(rest) {
             Ok(text) => {
-                out.push_str(text);
-                return out;
+                each(Ok(text));
+                return;
             }
             Err(e) => {
                 let (valid, after) = rest.split_at(e.valid_up_to());
-                out.push_str(std::str::from_utf8(valid).expect("valid prefix"));
+                each(Ok(std::str::from_utf8(valid).expect("valid prefix")));
                 let bad = e.error_len().unwrap_or(after.len());
-                for b in &after[..bad] {
-                    out.push_str(&format!("\\x{b:02x}"));
+                for &b in &after[..bad] {
+                    each(Err(b));
                 }
                 rest = &after[bad..];
             }
@@ -1813,17 +1847,26 @@ fn backslash_replace(bytes: &[u8]) -> String {
 /// `decode_row_id`: one raw `ID` value, percent-decoded over bytes and
 /// checked as strict UTF-8; never a replacement character.
 fn decode_row_id(value: &[u8]) -> Result<Vec<u8>, Stop> {
-    let shown_value = || yaml::py_repr(&backslash_replace(value));
+    // The refusal shows `repr(value.decode(errors="backslashreplace"))`. Row
+    // data is not bounded by the header limits, so the shown text (up to
+    // four bytes a byte) and the message (up to five) are each held in one
+    // buffer of its exact size: [`RowIndex::room`] charges ten bytes a byte
+    // of the longest ID.
+    let refuse = |what: &str| {
+        let shown = backslash_replace(value);
+        let prefix = format!("a feature row declares a {what} percent escape in ID: ");
+        let mut message = String::with_capacity(prefix.len() + yaml::py_repr_len(&shown));
+        message.push_str(&prefix);
+        yaml::push_py_repr(&mut message, &shown);
+        unavailable(message)
+    };
     // `%([0-9A-Fa-f]?)$`: a final `%` or `%` and one hex digit.
     let truncated = value.ends_with(b"%")
         || (value.len() >= 2
             && value[value.len() - 2] == b'%'
             && value[value.len() - 1].is_ascii_hexdigit());
     if truncated {
-        return Err(unavailable(format!(
-            "a feature row declares a truncated percent escape in ID: {}",
-            shown_value()
-        )));
+        return Err(refuse("truncated"));
     }
     let hex = |b: Option<&u8>| b.is_some_and(u8::is_ascii_hexdigit);
     let malformed = value
@@ -1831,10 +1874,7 @@ fn decode_row_id(value: &[u8]) -> Result<Vec<u8>, Stop> {
         .enumerate()
         .any(|(i, &b)| b == b'%' && !(hex(value.get(i + 1)) && hex(value.get(i + 2))));
     if malformed {
-        return Err(unavailable(format!(
-            "a feature row declares a malformed percent escape in ID: {}",
-            shown_value()
-        )));
+        return Err(refuse("malformed"));
     }
     let mut decoded = Vec::with_capacity(value.len());
     let mut i = 0;
@@ -1885,9 +1925,10 @@ impl RowIndex {
     /// The room [`RowIndex::new`] takes (see [`room`]): its rows that
     /// declare an `ID`, counted by its line scan without allocating; the
     /// largest line's column table (collected before the line is judged);
-    /// and the message that shows the longest `ID`
-    /// (a `repr` of its bytes, at most five bytes per byte, while it is
-    /// built). The index stops at the first line that is not nine columns.
+    /// and the refusal that shows the longest `ID` (`decode_row_id`: its
+    /// backslash-replaced text, up to four bytes a byte, and the message
+    /// with its `repr`, up to five, each held at its exact size: ten bytes
+    /// a byte). The index stops at the first line that is not nine columns.
     fn room(data: &[u8]) -> usize {
         let mut rows = 0usize;
         let mut table = 0usize;
@@ -2428,18 +2469,19 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, Halt> {
-        // The first run parses the registry and compiles the contracts
-        // (reserved before the registry is read); a closed lane needs no
-        // more, and past it the report's tables grow with the predecessors.
+        // The registry is parsed once per instance (a closed lane reads it
+        // too); the contracts are compiled on the first open run; a closed
+        // lane needs no more. Past it the report's tables grow with the
+        // predecessors.
         room::reserve(
             || {
-                if REGISTRY.get().is_none() || CONTRACTS.get().is_none() {
-                    room::INIT
+                if REGISTRY.get().is_none() {
+                    room::registry_init()
                 } else {
                     0
                 }
             },
-            "start",
+            "read the bundled FHGM registry",
         )
         .map_err(Halt::OutOfMemory)?;
         let entry = active_entry(options.contract)?;
@@ -2451,7 +2493,16 @@ impl Engine {
             ))));
         }
         room::reserve(
-            || room::FIXED.saturating_add(predecessors.len().saturating_mul(room::PER_PREDECESSOR)),
+            || {
+                let init = if CONTRACTS.get().is_none() {
+                    room::INIT
+                } else {
+                    0
+                };
+                room::FIXED
+                    .max(init)
+                    .saturating_add(predecessors.len().saturating_mul(room::PER_PREDECESSOR))
+            },
             "hold the report's tables",
         )
         .map_err(Halt::OutOfMemory)?;

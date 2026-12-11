@@ -236,6 +236,25 @@ API only.
   after; Node 26 shapes, Chicory 5) and with almost nothing left beside
   the inputs, in both hosts; both parity replays.
 - [x] T063 Docs: contract 0.7, spec, plan, research R3, README, CHANGELOG.
+- [x] T064 Review of #316. P1: a feature row ID that is not UTF-8 and has
+  a bad percent escape trapped: its refusal shows the ID backslash-replaced
+  (four bytes a byte) and `repr`'d (five), each grown by doubling, about
+  twenty times the ID at the peak against the ten charged. Both are now
+  built at their exact size (`yaml::py_repr_len`/`push_py_repr`, a counted
+  `backslash_replace`; output unchanged), so the ten bytes a byte of the
+  longest ID cover them; sweeps in both hosts (110,000 and 420,000 bytes
+  of 0xff, 1,100,000 of `\x01`, in the carrier and in a predecessor). No
+  other message expands row data. P3: a closed lane is charged only the
+  registry's room (once per instance), the contracts' only on the first
+  open run; tests in both hosts (closed calls with 512 KiB free). Lows:
+  the contract's check room (four times the text), the minimum figures
+  relabelled as total free memory with the inputs, the 2.2 MB shape
+  described as a 1.1 MB predecessor and carrier; JS refuses a hole in a
+  sparse predecessor array and a carrier or predecessor that is not bytes
+  (`FhError` 3); a record check formats its step name only with room
+  armed, and in Wasm a record that passes is validated once; the contract
+  notes the five `fh_engine_new` parity cases that show 0.7, and why
+  `fh_fhgm_bundle` and `PY_UNICODE_VERSION` are not exported.
 
 ## Later (not in this PR)
 

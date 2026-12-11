@@ -28,8 +28,11 @@ are released together from `core-vX.Y.Z` tags; see
   `FhCore.rawFhgm` and `FhCore.FHGM_*`. A buffer given as several
   predecessors (or as the carrier too) is copied in once. JS rejects
   options that are not an object, an `enabled` that is not a boolean, an
-  unknown contract, predecessors that are not an array (or hold null) and
-  raw codes that are not 32-bit integers (`FhError` 3); Java checks null
+  unknown contract, predecessors that are not an array, a carrier or a
+  predecessor that is not bytes (null, undefined, a hole in a sparse
+  array, a number, a plain object) and raw codes that are not 32-bit
+  integers (`FhError` 3; other calls still throw `TypeError` for
+  non-bytes); Java checks null
   arguments and refuses an unknown contract. The 0.7 hosts refuse a 0.6
   module and a 0.6 host refuses 0.7. The C ABI stays 0.7.
   - **Engine (additive):** `Engine::try_fhgm_check_models` returning
@@ -50,6 +53,14 @@ are released together from `core-vX.Y.Z` tags; see
     exact size. Memory that runs out is `FH_E_RANGE` (host code 4), never a
     verdict and never a trap; the instance stays usable. Argument failures
     come first, whatever the memory.
+  - Review of #316: a row ID that is not UTF-8 with a bad percent escape
+    trapped (its refusal's text, backslash-replaced and `repr`'d, grew by
+    doubling past the room charged); `py_repr` and the backslash
+    replacement now build their text at its exact size (`yaml::py_repr_len`,
+    `push_py_repr`), with the same output. A closed lane is charged only
+    the registry's room, not the contracts'. Natively a record's check no
+    longer formats its step name, and in Wasm a record that passes its
+    schema is validated once.
   - Whenever memory suffices the document is the native one, byte for
     byte: 2,633 new parity cases (every selectable entry of
     `fhgm-parity.json`, 1,916, each checked natively against its
@@ -62,19 +73,23 @@ are released together from `core-vX.Y.Z` tags; see
     under Node and Chicory (31,175 cases in all), and a differential
     against PyO3's dicts over 7,088 inputs (the parity cases and seeded
     mutations of them) found no difference.
-  - Swept across the point where memory runs out, 0 traps: under Node 26
+  - Swept across the point where memory runs out, 0 traps: under Node 30
     shapes (a revision native and draft, the lane closed, gzip, stale,
     20,000 rows, 400 models, 500 records with and without the predecessor,
-    300 predecessors, a 2.2 MB predecessor, header, transport and record
-    items failing their schema, a record failing at the node limit,
-    control text, a 500 KB schema URL, an extension at the node limit, an
-    escaped feature ID, long versions, a row of 2,000,000 columns, a 500
-    KB row ID, a raise, a header over its limit), under Chicory 5. The
-    least memory free a call needs (Node): about 1.0 MiB for a small
-    revision or 300 predecessors, 5.8 MiB for 20,000 rows, 15
-    MiB for a revision of 500 records, 21 MiB for a record failing its
-    schema 4,000 times, 28.5 MiB for a row of 2,000,000 columns and 113
-    MiB for a record failing at the 20,000-node limit. The room is
+    300 predecessors, a revision of 20,000 rows with its 1.1 MB
+    predecessor, header, transport and record items failing their schema,
+    a record failing at the node limit, control text, a 500 KB schema URL,
+    an extension at the node limit, an escaped feature ID, long versions,
+    a row of 2,000,000 columns, a 500 KB row ID, row IDs that are not
+    UTF-8 with a bad escape in the carrier and in a predecessor, a raise,
+    a header over its limit), under Chicory 7. The least free memory a
+    call needs, the inputs included (Node): about 0.25 MiB for a closed
+    lane, 1.0 MiB for a small revision, 1.4 MiB with 300 predecessors,
+    5.8 MiB for 20,000 rows, 15 MiB for a revision of 500 records, 18.6
+    MiB for a row ID of 420,000 bytes of 0xff with a bad escape, 21 MiB
+    for a record failing its schema 4,000 times, 28.5 MiB for a row of
+    2,000,000 columns and 113 MiB for a record failing at the 20,000-node
+    limit. The room is
     measured, not a bound, as combine's is.
 - **Parent links on bytes in the Wasm module (spec 017 T013c; Wasm
   interface 0.6).** New export `fh_verify_parent_links(e, target_c, t_p,

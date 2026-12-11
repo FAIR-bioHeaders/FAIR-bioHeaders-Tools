@@ -563,23 +563,28 @@ so in the module it reserves working room and releases it at once before
 each step that grows with the inputs ("memory ran out reserving room to
 ... in the FHGM model check; use a host with more memory"):
 
-- before the registry is first read: 1 MiB (the bundled contracts are
-  parsed and compiled once per instance; a closed lane needs nothing
-  more); then, past the lane, 512 KiB plus about 1.5 KiB per predecessor
-  (each one's evidence, its kept snapshot and its view);
+- before the registry is first read (once per instance; a closed lane
+  reads it too): 64 KiB and 16 bytes per byte of its 13 KB of JSON; a
+  closed lane needs nothing more. Past the lane: 512 KiB, or 1 MiB on the
+  first open run (the contracts are compiled once per instance), plus
+  about 1.5 KiB per predecessor (each one's evidence, its kept snapshot
+  and its view);
 - before reading the carrier and each predecessor: the room combine
   reserves before reading a plain GFF3 file's header (512 KiB, 12 times
   the header block read, 512 bytes per estimated YAML node, 3 bytes per
   exponent digit, the framer's room; see above), up to the read limits;
 - before each schema check (the FHGFF3 base, the transport, each model
-  record), as `SchemaRoom` (above): 1 KiB per node and twice the text
-  checked, and when the check fails, 4 KiB per node and four times the
+  record), as `SchemaRoom` (above): 1 KiB per node and four times the
+  text checked, and when the check fails, 4 KiB per node and four times the
   text more (FHGFF3's root `anyOf` and `not` quote the whole record, so a
   carrier that fails its base schema is charged for all of it);
 - before the checksum (the scan's header and the header text it
   restamps), the K3 identities (the records' text), the K4/K5 inventory
   (192 bytes per GFF3 row that declares an `ID=` and twice the IDs' text,
-  the column table of the widest row, and the longest ID ten times), each
+  the column table of the widest row, and ten bytes per byte of the
+  longest ID: a refusal shows an ID backslash-replaced, up to four bytes a
+  byte, and `repr`'d, up to five, each built in a buffer of its exact
+  size, since row data is not bounded by the header limits), each
   kept snapshot (its records), each refusal (twice its message) and the
   K6 pointers (each pointer's text against the history's records).
 
@@ -597,32 +602,50 @@ steps), every step was `FH_E_RANGE` or the result, byte for byte, and the
 instance stayed usable: under Node a revision with its predecessor
 (native and draft), the lane closed, a gzip carrier, a stale checksum,
 20,000 rows, 400 models and rows, a revision of 500 records with and
-without its predecessor, 300 predecessors, a 2.2 MB predecessor, header,
+without its predecessor, 300 predecessors, a revision of 20,000 rows with
+its 1.1 MB predecessor (2.2 MB in all), header,
 transport and record items failing their schema (4,000), a record failing
 at the node limit (19,900 items), records and headers failing with
 control text (150,000 and 250,000 `\x01`), a header failing with 15,000
 control strings, a 500 KB schema URL, an extension at the node limit, a
 feature ID shown escaped (60,000 `\u2028`), 50 models with 20,000-byte
-versions, a row of 2,000,000 columns, a 500 KB row ID, a raise and a
-header over its limit; under Chicory a revision, 20,000 rows, 100
-predecessors, a 500 KB schema URL and a record failing 3,000 times. A
+versions, a row of 2,000,000 columns, a 500 KB row ID, row IDs that are
+not UTF-8 with a bad escape (110,000 and 420,000 bytes of 0xff, 1,100,000
+of `\x01`, and 110,000 in a predecessor), a raise and a header over its
+limit; under Chicory a revision, 20,000 rows, 100 predecessors, a 500 KB
+schema URL, a record failing 3,000 times, and row IDs of 420,000 bytes
+of 0xff (in the carrier) and 110,000 (in a predecessor). A
 revision was also called with almost nothing left beside its inputs, in
 both hosts: `FH_E_RANGE` or the result, never a trap. That is evidence,
 not a guarantee: the allowances are measured, not bounds. The least
-memory free a call needs (Node, MiB of 2^20 bytes, beside the inputs the
-host copied in): 1.0 for a small revision, a closed lane on a fresh
-instance (the first run's contracts), a stale checksum or 300
-predecessors; 5.8 for 20,000 rows; 6.3 for the escaped feature ID; 6.9 for
-the 500 KB row ID; 8.0 for 400 models and rows; 8.2 for the 2.2 MB
-predecessor; 8.7 for transport items failing; 9.8 for the 500 KB schema
-URL; 9.9 for record control text; 10.0 for the raise; 15.0 for a revision
-of 500 records (14.9 unresolved); 16.0 for header control text; 16.7 for a
-header over its limit; 21.1 to 21.2 for header or record items failing
-4,000 times; 25.3 for an extension at the node limit; 26.0 for the long
-versions; 28.5 for the row of 2,000,000 columns; 82.0 for a header
-failing with 15,000 control strings (FHGFF3's root schema quotes the
-whole record, so the whole record is charged as failing); and 112.8 for a
-record failing at the node limit.
+free memory a call needs, in all (Node, MiB of 2^20 bytes, the inputs the
+host copies in included): 0.25 for a closed lane on a fresh instance (the
+registry); 1.0 for a small revision, the draft lane, gzip or a stale
+checksum (the first open run's contracts); 1.4 for 300 predecessors; 5.0
+for a row ID of 110,000 bytes of 0xff with a bad escape (in the carrier
+or a predecessor); 5.8 for 20,000 rows; 6.3 for the escaped feature ID;
+6.9 for the 500 KB row ID; 8.0 for 400 models and rows; 8.2 for the
+revision of 20,000 rows with its predecessor; 8.7 for transport items
+failing; 9.8 for the 500 KB schema URL; 9.9 for record control text;
+10.0 for the raise; 15.0 for a revision of 500 records (14.9
+unresolved); 16.0 for header control text; 16.7 for a header over its
+limit; 18.6 for a row ID of 420,000 bytes of 0xff (its refusal, shown
+three times in a document of 8.8 MB); 21.1 to 21.2 for header or record
+items failing 4,000 times; 25.3 for an extension at the node limit; 26.0
+for the long versions; 28.5 for the row of 2,000,000 columns; 34.8 for a
+row ID of 1,100,000 `\x01`; 82.0 for a header failing with 15,000
+control strings (FHGFF3's root schema quotes the whole record, so the
+whole record is charged as failing); and 112.8 for a record failing at
+the node limit.
+
+Two companions of the native FHGM API are not exported: the C ABI's
+`fh_fhgm_bundle` (this engine's copy of a lane's registry entry and the
+digests of its pinned bytes) and PyO3's `PY_UNICODE_VERSION` (the Unicode
+version of the engine's `repr`). They let a caller that carries its own
+registry copy, or Python's `unicodedata`, compare before it trusts the
+engine; a JS or Java host has neither to compare with. Such a host trusts a
+report only when `divergences` (and `inexact`) are empty, which already
+marks every run whose result depends on them (`unicode-repr` among them).
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
@@ -785,7 +808,8 @@ call without poisoning the instance.
   engine gains only an additive Rust API.
 - 0.7 adds an export (`fh_fhgm_check_models`) and its document; nothing
   else changes (every other export's parity case is byte-identical to
-  0.6's). The 0.7 hosts refuse 0.6 (whose module lacks it) and 0.8; a 0.6
+  0.6's, but for the five `fh_engine_new` cases, whose `info` shows
+  `wasm_interface` "0.7"). The 0.7 hosts refuse 0.6 (whose module lacks it) and 0.8; a 0.6
   host refuses a 0.7 module by the same rule. The C ABI stays 0.7: the
   engine gains only an additive Rust API (`Engine::try_fhgm_check_models`,
   `FhgmTryError`).

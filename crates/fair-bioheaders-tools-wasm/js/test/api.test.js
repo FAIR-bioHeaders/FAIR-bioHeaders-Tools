@@ -1443,7 +1443,7 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
 // `extra` header fields, `record(i)` appended to record i, `edit` applied to
 // the text before its checksum is computed (unless `checksum` is given).
 const FHGM_GENOME = '{"accession":"SYNTHETIC_ASSEMBLY.1","seqcol_id":"J3Hvvqu0USaOuxA-3wRFyZ3YPdnSEDCp"}';
-function fhgmCarrier(engine, { models = 1, rows = 0, previous = null, extra = [], record = () => "", schema = "https://w3id.org/fair-bioheaders/fhgff3/v0.5.0", checksum = null, edit = (t) => t } = {}) {
+function fhgmCarrier(engine, { models = 1, rows = 0, previous = null, extra = [], record = () => "", schema = "https://w3id.org/fair-bioheaders/fhgff3/v0.5.0", checksum = null, edit = (t) => t, tail = null } = {}) {
   const prev = previous ? latin1(previous).split("\n").find((l) => l.startsWith("#~checksum: ")).slice(12) : null;
   const version = prev ? 2 : 1;
   const recs = [];
@@ -1468,10 +1468,27 @@ function fhgmCarrier(engine, { models = 1, rows = 0, previous = null, extra = []
   const body = [];
   for (let i = 0; i < models; i++) body.push(`chr1\tsynthetic\tgene\t${10 * i + 1}\t${10 * i + 9}\t.\t+\t.\tID=g${i}`);
   for (let i = 0; i < rows; i++) body.push(`chr1\tsynthetic\tmRNA\t${i + 1}\t${i + 5}\t.\t+\t.\tID=r${i};Parent=g${i % Math.max(models, 1)}`);
-  let text = edit(lines.join("\n") + "\n" + body.join("\n") + (body.length ? "\n" : ""));
-  if (checksum === null) text = text.replace("CHECKSUM", engine.verify(text, { container: "gff3" }).checksum.computed);
-  return utf8(text);
+  const text = utf8(edit(lines.join("\n") + "\n" + body.join("\n") + (body.length ? "\n" : "")));
+  // `tail`: raw bytes after the rows (not necessarily UTF-8).
+  let all = text;
+  if (tail !== null) {
+    all = new Uint8Array(text.length + tail.length);
+    all.set(text);
+    all.set(tail, text.length);
+  }
+  if (checksum !== null) return all;
+  const sum = utf8(engine.verify(all, { container: "gff3" }).checksum.computed);
+  const at = Buffer.from(all).indexOf("CHECKSUM");
+  const out = new Uint8Array(all.length - 8 + sum.length);
+  out.set(all.subarray(0, at));
+  out.set(sum, at);
+  out.set(all.subarray(at + 8), at + sum.length);
+  return out;
 }
+// A gene row whose ID is `n` bytes of `byte` and a truncated escape (`%`):
+// its refusal shows the ID backslash-replaced and repr'd, up to nine bytes
+// a byte (review of #316, P1).
+const fhgmBadIdRow = (n, byte = 0xff) => new Uint8Array([...utf8("chr1\ts\tgene\t1\t2\t.\t+\t.\tID="), ...new Uint8Array(n).fill(byte), ...utf8("%\n")]);
 const fhgmItems = (n, item) => `[${Array(n).fill(item).join(",")}]`;
 
 test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit, a buffer given twice", { skip }, () => {
@@ -1564,6 +1581,11 @@ test("FHGM: argument checks come first, in the documented order", { skip }, () =
   for (const contract of ["Native", "toString", "__proto__", 0, null]) assert.equal(code(() => engine.fhgmCheckModels(c1, [], { contract }))[0], 3, String(contract));
   for (const preds of ["x", c1, null, { length: 0 }]) assert.equal(code(() => engine.fhgmCheckModels(c1, preds))[0], 3, String(preds));
   assert.deepEqual(code(() => engine.fhgmCheckModels(c1, [c1, null])), [3, "predecessor 1 is null"]);
+  // A hole in a sparse array is undefined, not an empty predecessor; values
+  // that are not bytes are argument errors (review of #316).
+  assert.deepEqual(code(() => engine.fhgmCheckModels(c1, [c1, , c1])), [3, "predecessor 1 is undefined"]);
+  for (const bad of [[7], [{}], [true]]) assert.equal(code(() => engine.fhgmCheckModels(c1, bad))[0], 3, String(bad));
+  for (const bad of [null, undefined, 7, {}]) assert.equal(code(() => engine.fhgmCheckModels(bad, []))[0], 3, String(bad));
   for (const v of [1.5, -1, 2 ** 32, NaN, "0", null]) assert.equal(code(() => core.rawFhgm(engine.handle, c1, [], 0, v))[0], 3, `flags ${v}`);
   for (const v of [1.5, 2 ** 31, NaN, "0"]) assert.equal(code(() => core.rawFhgm(engine.handle, c1, [], v, 0))[0], 3, `contract ${v}`);
 
@@ -1597,6 +1619,31 @@ test("FHGM: argument checks come first, in the documented order", { skip }, () =
   assert.equal(core.poisoned, false);
 });
 
+test("FHGM: a closed lane needs no contracts' room, before or after an open run (review of #316)", { skip }, () => {
+  // The contracts are compiled on the first open run; a closed lane reads
+  // only the registry (parsed once), so with 512 KiB free it is its
+  // result on a fresh instance, after closed runs and after an open one.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const c1 = fhgmCarrier(load().engine());
+  for (const [what, warm] of [
+    ["fresh", () => {}],
+    ["after closed runs", (e) => e.fhgmCheckModels(c1, [])],
+    ["after an open run", (e) => e.fhgmCheckModels(c1, [], { enabled: true })],
+  ]) {
+    const core = FhCore.fromModule(module_);
+    const engine = core.engine();
+    warm(engine);
+    let toHold = 2 ** 32 - core.memoryBytes - 2 ** 19;
+    while (toHold > 2 ** 16) {
+      const before = core.memoryBytes;
+      assert.ok(core.rawNumber("fh_alloc", Math.min(2 ** 31 - 2 ** 17, toHold - 32)) > 0);
+      toHold -= core.memoryBytes - before;
+    }
+    for (let i = 0; i < 3; i++) assert.equal(engine.fhgmCheckModels(c1, []).status, "lane", `${what}, call ${i}`);
+    assert.equal(core.poisoned, false);
+  }
+});
+
 test("FHGM across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Spec 017 T013d: as the parent-link sweep (`sweepFree`). Room is
   // reserved fallibly before each step that grows with the inputs: the
@@ -1612,6 +1659,7 @@ test("FHGM across the point where memory runs out: FH_E_RANGE or its result, nev
   const many1 = fhgmCarrier(base, { models: 500 });
   const many2 = fhgmCarrier(base, { models: 500, previous: many1 });
   const SLOW = { coarse: 2 ** 22, fine: 2 ** 18 };
+  const badPredecessor = fhgmCarrier(base, { tail: fhgmBadIdRow(110000) });
   const missingTaxon = (t) => t.replace('#~taxon: {"name":"Synthetic example"}\n', "");
   const cases = [
     ["golden", c2, [c1]],
@@ -1638,6 +1686,14 @@ test("FHGM across the point where memory runs out: FH_E_RANGE or its result, nev
     ["long model versions", fhgmCarrier(base, { models: 50, previous: fhgmCarrier(base, { models: 50 }), edit: (t) => t.replaceAll('"modelVersion":"1"', `"modelVersion":"${"v".repeat(20000)}"`) }), []],
     ["a row of 2,000,000 columns", fhgmCarrier(base, { edit: (t) => t + "a\t".repeat(2000000) + "\n" }), []],
     ["a long row ID", fhgmCarrier(base, { edit: (t) => t + `chr1\ts\tgene\t1\t2\t.\t+\t.\tID=${"%".repeat(500000)}\n` }), []],
+    // Review of #316 (P1): a row ID that is not UTF-8, with a bad escape,
+    // shown backslash-replaced (four bytes a byte) and repr'd (five): sizes
+    // chosen so the five-fold text just passes a power of two, where a
+    // buffer grown by doubling peaks; in a predecessor too.
+    ["a row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(110000) }), []],
+    ["a row ID of 420,000 0xff and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(420000) }), []],
+    ["a row ID of 1,100,000 \\x01 and a bad escape", fhgmCarrier(base, { tail: fhgmBadIdRow(1100000, 1) }), []],
+    ["a predecessor's row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, { previous: badPredecessor }), [badPredecessor]],
     ["a raise", new Uint8Array([...utf8("##gff-version 3\n" + Array.from({ length: 3000 }, (_, i) => `#~x${i}: c\n`).join("") + "#~y: "), 0xff, 10]), []],
     ["a header over the limit", fhgmCarrier(base, { extra: [`x-pad: "${"a".repeat(1100000)}"`], checksum: "x" }), []],
   ];

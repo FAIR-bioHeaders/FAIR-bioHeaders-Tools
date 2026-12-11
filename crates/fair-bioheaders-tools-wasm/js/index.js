@@ -596,11 +596,21 @@ export class FhCore {
     if (!Array.isArray(predecessors)) throw new FhError(3, "predecessors must be an array");
     int32(contract, "contract", true);
     int32(flags, "flags", false);
-    const views = predecessors.map((p, i) => {
-      if (p === null || p === undefined) throw new FhError(3, `predecessor ${i} is ${p}`);
-      return asBytes(p);
-    });
-    const carrier = asBytes(data);
+    // By index, so a hole in a sparse array is refused as undefined is
+    // (`map` would skip it), and a value that is not bytes is an argument
+    // error, not a TypeError.
+    const bytesOf = (v, what) => {
+      if (v === null || v === undefined) throw new FhError(3, `${what} is ${v}`);
+      try {
+        return asBytes(v);
+      } catch (e) {
+        if (e instanceof TypeError) throw new FhError(3, `${what}: ${e.message}`);
+        throw e;
+      }
+    };
+    const views = [];
+    for (let i = 0; i < predecessors.length; i++) views.push(bytesOf(predecessors[i], `predecessor ${i}`));
+    const carrier = bytesOf(data, "data");
     const held = [];
     const copied = new Map();
     const hold = (source, b) => {

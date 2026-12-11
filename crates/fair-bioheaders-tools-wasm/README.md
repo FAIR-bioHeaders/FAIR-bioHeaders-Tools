@@ -135,12 +135,17 @@ moved the SeqCol collection onto its own engine limit,
   room before each step that grows with the inputs and writes the
   document into one fallibly allocated buffer: running out of memory is
   `FH_E_RANGE`, never a verdict, and the instance stays usable (swept in
-  both hosts; about 1 MiB free for a small revision, tens of MiB for
+  both hosts; about 1 MiB free in all, the inputs included, for a small
+  revision, tens of MiB for
   records that fail their schema item by item, about 113 MiB for one at
   the 20,000-node limit). JS `engine.fhgmCheckModels(data, predecessors,
   { enabled, contract })`; Java `FhEngine.fhgmCheckModels(data,
   predecessors, enabled, contract)`, returning the JSON. One buffer may
   back several predecessors and the carrier (copied in once).
+  The C ABI's `fh_fhgm_bundle` and PyO3's `PY_UNICODE_VERSION` are not
+  exported: they serve a caller with its own registry copy or Python's
+  `unicodedata` to compare against, which a JS or Java host lacks; such a
+  host trusts a report only when `inexact` and `divergences` are empty.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 

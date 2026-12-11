@@ -1442,6 +1442,12 @@ class FhCoreTest {
      */
     private static byte[] fhgmCarrier(FhEngine engine, int models, int rows, byte[] previous, String record,
             String extra) {
+        return fhgmCarrier(engine, models, rows, previous, record, extra, new byte[0]);
+    }
+
+    /** {@link #fhgmCarrier}, with raw bytes (not necessarily UTF-8) after the rows. */
+    private static byte[] fhgmCarrier(FhEngine engine, int models, int rows, byte[] previous, String record,
+            String extra, byte[] tail) {
         String prev = null;
         if (previous != null) {
             for (String line : new String(previous, StandardCharsets.UTF_8).split("\n")) {
@@ -1475,10 +1481,28 @@ class FhCoreTest {
             t.append("chr1\tsynthetic\tmRNA\t").append(i + 1).append('\t').append(i + 5).append("\t.\t+\t.\tID=r")
                     .append(i).append(";Parent=g").append(i % Math.max(models, 1)).append('\n');
         }
-        String text = t.toString();
-        String computed = readJson(engine.verify(text.getBytes(StandardCharsets.UTF_8), FhCore.OP_VERIFY, FhCore.C_GFF3))
+        byte[] text = t.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] all = concat(text, tail);
+        String computed = readJson(engine.verify(all, FhCore.OP_VERIFY, FhCore.C_GFF3))
                 .get("checksum").get("computed").asText();
-        return text.replace("CHECKSUM", computed).getBytes(StandardCharsets.UTF_8);
+        int at = t.substring(0, t.indexOf("CHECKSUM")).getBytes(StandardCharsets.UTF_8).length;
+        byte[] sum = computed.getBytes(StandardCharsets.UTF_8);
+        byte[] out = new byte[all.length - 8 + sum.length];
+        System.arraycopy(all, 0, out, 0, at);
+        System.arraycopy(sum, 0, out, at, sum.length);
+        System.arraycopy(all, at + 8, out, at + sum.length, all.length - at - 8);
+        return out;
+    }
+
+    /**
+     * A gene row whose ID is {@code n} bytes of 0xff and a truncated escape: its refusal shows the
+     * ID backslash-replaced and repr'd, up to nine bytes a byte (review of #316, P1).
+     */
+    private static byte[] fhgmBadIdRow(int n) {
+        byte[] head = "chr1\ts\tgene\t1\t2\t.\t+\t.\tID=".getBytes(StandardCharsets.UTF_8);
+        byte[] ids = new byte[n];
+        java.util.Arrays.fill(ids, (byte) 0xff);
+        return concat(concat(head, ids), "%\n".getBytes(StandardCharsets.UTF_8));
     }
 
     private static byte[] fhgmCarrier(FhEngine engine) {
@@ -1566,6 +1590,28 @@ class FhCoreTest {
     }
 
     @Test
+    void aClosedFhgmLaneNeedsNoContractsRoom() throws Exception {
+        // Review of #316 (P3): a closed lane reads only the registry, so with 512 KiB free it is
+        // its result on a fresh instance and after closed runs.
+        byte[] c1 = fhgmCarrier(FhCore.load().engine());
+        for (boolean warm : new boolean[] {false, true}) {
+            FhCore core = FhCore.load();
+            FhEngine engine = core.engine();
+            if (warm) {
+                engine.fhgmCheckModels(c1, List.of(), false);
+            }
+            List<long[]> held = holdAllBut(core, 1 << 19, "closed lane");
+            for (int i = 0; i < 3; i++) {
+                assertEquals("lane", readJson(engine.fhgmCheckModels(c1, List.of(), false)).get("status").asText());
+            }
+            assertTrue(!core.poisoned());
+            for (long[] h : held) {
+                core.call("fh_free", h[0], h[1]);
+            }
+        }
+    }
+
+    @Test
     void fhgmAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
         // Spec 017 T013d: as the parent-link sweep, fewer and coarser (CI time): the golden
         // revision, 20,000 rows, 100 predecessors, a long schema and record items failing their
@@ -1582,6 +1628,7 @@ class FhCoreTest {
             items.append(",{}");
         }
         String failing = items.append(']').toString();
+        byte[] badPredecessor = fhgmCarrier(base, 1, 0, null, "", "", fhgmBadIdRow(110000));
         byte[] longSchema = new String(fhgmCarrier(base), StandardCharsets.UTF_8)
                 .replace("\"https://w3id.org/fair-bioheaders/fhgff3/v0.5.0\"", "\"" + "x".repeat(500000) + "\"")
                 .getBytes(StandardCharsets.UTF_8);
@@ -1591,6 +1638,12 @@ class FhCoreTest {
             {"100 predecessors", c2, hundred, 1L << 18},
             {"a long schema", longSchema, List.of(), 1L << 19},
             {"record items failing their schema", fhgmCarrier(base, 1, 0, null, failing, ""), List.of(), 1L << 20},
+            // Review of #316 (P1): a row ID that is not UTF-8 with a bad escape, in the carrier
+            // and in a predecessor.
+            {"a row ID of 420,000 0xff and a bad escape", fhgmCarrier(base, 1, 0, null, "", "", fhgmBadIdRow(420000)),
+                List.of(), 1L << 20},
+            {"a predecessor's row ID of 110,000 0xff and a bad escape", fhgmCarrier(base, 1, 0, badPredecessor, "", ""),
+                List.of(badPredecessor), 1L << 18},
         };
         for (Object[] c : cases) {
             String what = (String) c[0];
