@@ -155,7 +155,21 @@ impl Schemas {
                 format!("no bundled schema {file}"),
             )];
         };
+        // Where memory only grows (Wasm), a call may have armed room for
+        // this check (`combine::room::SchemaRoom`): skipped when it does
+        // not fit, and the caller reports that instead of this report.
+        if crate::combine::room::schema_skipped() {
+            return Vec::new();
+        }
         let instance = record.to_json();
+        if !crate::combine::room::schema_fits(|| {
+            (!validator.is_valid(&instance)).then(|| {
+                let (nodes, text) = checked_size(schema, record);
+                crate::combine::schema_room(nodes, text)
+            })
+        }) {
+            return Vec::new();
+        }
         let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
         for error in validator.iter_errors(&instance) {
             if allow_absent_checksum
@@ -188,6 +202,80 @@ impl Schemas {
         }
         errors.into_iter().map(|(_, d)| d).collect()
     }
+}
+
+/// The nodes and text of `record` that `schema` checks, for the room a
+/// failing check needs (`combine::room::SchemaRoom`). Most bundled schemas
+/// are a closed object (`additionalProperties: false`) whose extension
+/// fields take any value and whose other root keywords look only at keys
+/// or at described fields: below an unknown or extension field the
+/// validator then reports nothing and quotes nothing (an unknown field is
+/// one error, naming its key), so only the fields the schema describes are
+/// counted whole, and every other field is its key. A schema with any
+/// other root keyword (an `anyOf` or `not` at the root quotes, and may
+/// copy, the whole record) counts the whole record.
+fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
+    let whole = || crate::combine::record_size(record);
+    let (Value::Object(entries), Some(properties)) =
+        (record, schema.get("properties").and_then(Json::as_object))
+    else {
+        return whole();
+    };
+    if !keys_only(schema, properties) {
+        return whole();
+    }
+    let mut nodes = 1usize;
+    let mut text = 0usize;
+    for (key, value) in entries {
+        nodes = nodes.saturating_add(1);
+        text = text.saturating_add(key.len());
+        if properties.contains_key(key) {
+            let (n, t) = crate::combine::record_size(value);
+            nodes = nodes.saturating_add(n);
+            text = text.saturating_add(t);
+        }
+    }
+    (nodes, text)
+}
+
+/// Whether `schema`'s root reports nothing below a field it does not
+/// describe ([`checked_size`]): closed, extension fields free (a pattern
+/// whose schema is only a description), and every other root keyword one
+/// that looks at keys or at described fields (`required`, `propertyNames`,
+/// and `allOf` entries of those or of `properties` and `if`/`then`/`else`
+/// made of them).
+fn keys_only(schema: &Json, properties: &Map<String, Json>) -> bool {
+    fn part(value: &Json, properties: &Map<String, Json>) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        object.iter().all(|(keyword, v)| match keyword.as_str() {
+            "description" | "required" | "propertyNames" => true,
+            "properties" => v
+                .as_object()
+                .is_some_and(|p| p.keys().all(|k| properties.contains_key(k))),
+            "if" | "then" | "else" => part(v, properties),
+            _ => false,
+        })
+    }
+    let Some(root) = schema.as_object() else {
+        return false;
+    };
+    root.iter().all(|(keyword, v)| match keyword.as_str() {
+        "$schema" | "$id" | "$defs" | "definitions" | "title" | "description" | "type"
+        | "required" | "propertyNames" | "properties" => true,
+        "additionalProperties" => matches!(v, Json::Bool(false)),
+        "patternProperties" => v.as_object().is_some_and(|patterns| {
+            patterns.values().all(|p| {
+                p.as_object()
+                    .is_some_and(|o| o.keys().all(|k| k == "description"))
+            })
+        }),
+        "allOf" => v
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(|e| part(e, properties))),
+        _ => false,
+    })
 }
 
 fn default_code(header_type: &str) -> Code {
@@ -1324,6 +1412,37 @@ pub fn check_fht_completeness(record: &Value, consumer_bits: Option<u32>) -> C1 
 
 #[cfg(test)]
 mod tests {
+    /// Review of #315: the room for a failing schema check counts below an
+    /// unknown or extension field only for schemas whose root reports
+    /// nothing there (every bundled schema but FHGFF3's, whose root `anyOf`
+    /// and `not` quote the whole record).
+    #[test]
+    fn checked_size_counts_only_what_a_closed_schema_checks() {
+        use crate::value::Value;
+        for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            let schema: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let properties = schema["properties"].as_object().unwrap();
+            assert_eq!(
+                keys_only(&schema, properties),
+                !name.starts_with("fhgff3"),
+                "{name}"
+            );
+        }
+        let fhr: serde_json::Value = fair_bioheaders_tools_bundles::SCHEMAS
+            .iter()
+            .find(|(name, _)| *name == "fhr-2.1.json")
+            .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+            .unwrap();
+        let list = |n: usize| Value::Array(vec![Value::String("v".into()); n]);
+        let record = Value::Object(vec![
+            ("relatedLink".into(), list(10)),
+            ("x".into(), list(1000)),
+            ("x-big".into(), list(1000)),
+        ]);
+        // The root, three keys, the described list and its ten items.
+        assert_eq!(checked_size(&fhr, &record), (1 + 3 + 11, 11 + 1 + 5 + 10));
+    }
+
     #[test]
     fn metadata_exception_does_not_remove_nested_checksum_requirements() {
         let root = serde_json::json!({

@@ -1187,7 +1187,7 @@ impl<'a> Parents<'a> for [Parent<'a>] {
 /// label, as `fh_parent_set_add` checks them), then the engine's limits
 /// (more parents than `parent_link_parents`, a label over
 /// `parent_link_label_bytes`), all before anything sized by the parents is
-/// allocated. Then `Engine::try_verify_parent_links` reads the inputs, and
+/// allocated. Then `Engine::try_verify_parent_links_with` reads the inputs, and
 /// the document is written ([`parentlinks_document`]). Memory that runs out
 /// (in Wasm, where working room is reserved before each step) is
 /// `FH_E_RANGE`, never a verdict.
@@ -1210,35 +1210,26 @@ pub fn verify_parent_links<'a, P: Parents<'a> + ?Sized>(
         std::str::from_utf8(p.label).map_err(|_| bad(format!("parent {i}: label is not UTF-8")))?;
         container(p.container).map_err(|_| bad(format!("parent {i}: unknown container")))?;
     }
-    engine.check_parent_link_limits(count, |i| parents.get(i).map_or(0, |p| p.label.len()))?;
-    let mut inputs: Vec<ParentInput<'a>> = Vec::new();
-    if inputs.try_reserve_exact(count).is_err() {
-        return Err(Failure::new(
-            rc::RANGE,
-            format!(
-                "memory ran out holding the table of {count} parents in the parent-link check; \
-                 use a host with more memory"
-            ),
-        ));
-    }
-    for i in 0..count {
-        let p = parents.get(i)?;
-        inputs.push(ParentInput {
+    let input = |i: usize| {
+        // Each parent was read and checked above.
+        let p = parents.get(i).expect("checked above");
+        ParentInput {
             label: std::str::from_utf8(p.label).expect("checked above"),
             container: container(p.container).expect("checked above"),
             bytes: p.bytes,
-        });
-    }
+        }
+    };
     let opts = ParentLinkOptions {
         require_all: flags & PL_REQUIRE_ALL != 0,
         target_container,
     };
-    let report = match engine.try_verify_parent_links(target, &inputs, &opts) {
+    // The engine checks its limits (once) before anything sized by the
+    // parents is allocated.
+    let report = match engine.try_verify_parent_links_with(target, count, &input, &opts) {
         Ok(report) => report,
         Err(ParentLinkError::Engine(e)) => return Err(e.into()),
         Err(ParentLinkError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
     };
-    drop(inputs);
     parentlinks_document(&report)
 }
 

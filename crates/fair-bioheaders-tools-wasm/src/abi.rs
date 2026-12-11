@@ -24,8 +24,92 @@
 
 use crate::api::{self, Failure, rc};
 use fair_bioheaders_tools::{Engine, Verifier};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// ------------------------------------------------------ emergency room
+
+/// The module's allocator: the system's, with a small emergency block held
+/// back (review of #315). When an allocation of at most its size fails, the
+/// block is released and the allocation tried again, so the few small
+/// allocations that report a failure (its message, its JSON, the result's
+/// table entry) never meet full memory, which would abort and trap. It is
+/// taken back after each call that returns a result ([`rearm`]), when
+/// memory allows; until then a call has no emergency room.
+struct Allocator;
+
+/// The emergency block's size: far more than reporting a failure needs.
+const EMERGENCY_BYTES: usize = 64 << 10;
+const EMERGENCY: Layout = match Layout::from_size_align(EMERGENCY_BYTES, 16) {
+    Ok(layout) => layout,
+    Err(_) => panic!("emergency layout"),
+};
+/// The block's address, 0 when it is not held (wasm32 is single-threaded;
+/// an atomic keeps the static safe).
+static EMERGENCY_BLOCK: AtomicUsize = AtomicUsize::new(0);
+
+/// Release the emergency block for an allocation of `size` bytes that
+/// failed; whether there was one to release.
+fn release(size: usize) -> bool {
+    if size > EMERGENCY_BYTES {
+        return false;
+    }
+    match EMERGENCY_BLOCK.swap(0, Ordering::Relaxed) {
+        0 => false,
+        block => {
+            unsafe { System.dealloc(block as *mut u8, EMERGENCY) };
+            true
+        }
+    }
+}
+
+/// Take the emergency block back if it was released and memory allows.
+fn rearm() {
+    if EMERGENCY_BLOCK.load(Ordering::Relaxed) == 0 {
+        let block = unsafe { System.alloc(EMERGENCY) };
+        if !block.is_null() {
+            EMERGENCY_BLOCK.store(block as usize, Ordering::Relaxed);
+        }
+    }
+}
+
+unsafe impl GlobalAlloc for Allocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc(layout) };
+        if p.is_null() && release(layout.size()) {
+            unsafe { System.alloc(layout) }
+        } else {
+            p
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if p.is_null() && release(layout.size()) {
+            unsafe { System.alloc_zeroed(layout) }
+        } else {
+            p
+        }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(p, layout) }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let q = unsafe { System.realloc(p, layout, new_size) };
+        if q.is_null() && release(new_size) {
+            unsafe { System.realloc(p, layout, new_size) }
+        } else {
+            q
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Allocator = Allocator;
 
 enum Object {
     Engine(Engine),
@@ -79,7 +163,9 @@ fn emit(result: Result<(String, Vec<u8>, u32), Failure>) -> u32 {
             handle: 0,
         },
     };
-    insert(Object::Result(output))
+    let id = insert(Object::Result(output));
+    rearm();
+    id
 }
 
 fn json_only(result: Result<String, Failure>) -> u32 {
@@ -130,8 +216,10 @@ pub extern "C" fn fh_alloc(n: usize) -> *mut u8 {
     }
     match std::alloc::Layout::from_size_align(n, 1) {
         // A null return (memory.grow failed) is passed through, not
-        // `handle_alloc_error`, which would abort and trap.
-        Ok(layout) => unsafe { std::alloc::alloc(layout) },
+        // `handle_alloc_error`, which would abort and trap. The host's
+        // buffers never take the emergency block (they come from the
+        // system allocator directly; `fh_free` returns them there).
+        Ok(layout) => unsafe { System.alloc(layout) },
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -147,7 +235,7 @@ pub unsafe extern "C" fn fh_free(p: *mut u8, n: usize) {
         return;
     }
     let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
-    unsafe { std::alloc::dealloc(p, layout) };
+    unsafe { System.dealloc(p, layout) };
 }
 
 // ------------------------------------------------------------ versions
@@ -487,7 +575,30 @@ pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 {
-    json_only(engine(e).and_then(|engine| api::seqcol_bytes(&engine, unsafe { bytes(p, n) }?)))
+    json_only(engine(e).and_then(|engine| {
+        let input = unsafe { bytes(p, n) }?;
+        start_room()?;
+        api::seqcol_bytes(&engine, input)
+    }))
+}
+
+/// Working room a whole-input SeqCol reserves and releases before it starts
+/// (review of #315): its collection is allocated fallibly, but its first
+/// small allocations are not, so with almost nothing left beside the input
+/// the call is `FH_E_RANGE` rather than a trap.
+const START_ROOM: usize = 256 << 10;
+
+fn start_room() -> Result<(), Failure> {
+    let mut room = Vec::<u8>::new();
+    room.try_reserve_exact(START_ROOM).map_err(|_| {
+        Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out reserving room to start ({START_ROOM} bytes); use a host with \
+                 more memory"
+            ),
+        )
+    })
 }
 
 /// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.

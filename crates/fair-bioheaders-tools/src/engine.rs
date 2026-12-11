@@ -1917,6 +1917,12 @@ fn evaluate_record_mode(
     kind: Option<Kind>,
     document_schema: Option<&serde_json::Value>,
 ) {
+    // Where memory only grows (Wasm), a call may have armed room for the
+    // checks (`combine::room::SchemaRoom`): skipped when it does not fit,
+    // and the caller reports that instead of this report.
+    if !crate::combine::room::schema_fits(|| Some(crate::combine::check_room(record))) {
+        return;
+    }
     let selector = &inner.selector;
     ev.ran(Layer::Selection);
     for (rule, message) in selector.warnings(record) {
