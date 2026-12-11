@@ -27,6 +27,13 @@
 //!   gzip- and BGZF-compressed; the successes also under narrow limits) and
 //!   every `convert-parity.json` entry (convert; the successes also under
 //!   narrow limits, the metadata files also under a small `metadata_bytes`);
+//! - parent links (rule C3): every configuration of
+//!   `c3-parentlink-golden.json` (each checked natively against the golden
+//!   summary, which the C ABI and PyO3 suites pin), its parents and target
+//!   again as gzip and BGZF, every pooled read of
+//!   `genome-reference-parity.json` as a parent (alone, with `auto`, and all
+//!   at once), the C ABI suite's reference views, labels, limits and
+//!   argument failures;
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -66,6 +73,10 @@ const SMALL_MEMORY: &str = r#"{"limits":{"in_memory_decompressed_bytes":65536}}"
 const SMALL_SEQCOL: &str = r#"{"limits":{"seqcol_memory_bytes":65536}}"#;
 /// A 512-byte `metadata_bytes`: metadata files over it are a limit rejection.
 const SMALL_METADATA: &str = r#"{"limits":{"metadata_bytes":512}}"#;
+/// Narrow parent-link limits: two parents, 8-byte labels.
+const PL_NARROW: &str = r#"{"limits":{"parent_link_parents":2,"parent_link_label_bytes":8}}"#;
+/// A raised parent-link limit: 5,000 parents.
+const PL_RAISED: &str = r#"{"raise_limits":{"parent_link_parents":5000}}"#;
 
 /// Where an input comes from: a file the harness reads, or inline bytes.
 #[derive(Clone)]
@@ -123,6 +134,8 @@ impl Cases {
             SMALL_MEMORY,
             SMALL_SEQCOL,
             SMALL_METADATA,
+            PL_NARROW,
+            PL_RAISED,
         ] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
         }
@@ -440,6 +453,52 @@ impl Cases {
         let parsed = serde_json::from_str(&json).unwrap();
         self.emit("convert", case, rc, json, data.as_deref());
         (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// A parent-link call, as the host makes it; returns the native
+    /// document (or the failure) parsed.
+    fn parent_links(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        target_c: i32,
+        target: &Input,
+        parents: &[(Vec<u8>, i32, Input)],
+        flags: u32,
+    ) -> Json {
+        let target_bytes = target.bytes();
+        let bytes: Vec<Vec<u8>> = parents.iter().map(|(_, _, b)| b.bytes()).collect();
+        let table: Vec<api::Parent<'_>> = parents
+            .iter()
+            .zip(&bytes)
+            .map(|((label, c, _), b)| api::Parent {
+                label,
+                container: *c,
+                bytes: b,
+            })
+            .collect();
+        let (rc, json) = outcome(api::verify_parent_links(
+            self.engine(options),
+            target_c,
+            &target_bytes,
+            table.as_slice(),
+            flags,
+        ));
+        let case = json!({
+            "id": id,
+            "engine": options,
+            "target_c": target_c,
+            "target": target.json(),
+            "parents": parents.iter().map(|(label, c, data)| json!({
+                "label_b64": BASE64.encode(label),
+                "container": c,
+                "data": data.json(),
+            })).collect::<Vec<_>>(),
+            "flags": flags,
+        });
+        let parsed = serde_json::from_str(&json).unwrap();
+        self.emit("parent_links", case, rc, json, None);
+        parsed
     }
 
     fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
@@ -1304,10 +1363,14 @@ fn wasm_parity_cases() {
         );
     }
 
+    // --- parent links (rule C3).
+    let pl = parent_link_cases(&mut cases, &spec_current);
+    corpora.extend(pl);
+
     // Every corpus contributes exactly its pinned number of inputs: a
     // shrinking (or silently skipped) corpus is a failure. Update the pins
     // with the manifests.
-    let pins: [(&str, usize); 10] = [
+    let pins: [(&str, usize); 12] = [
         ("C-FROZEN", 291),
         ("C-SOURCE", 319),
         ("C-FHT", 93),
@@ -1318,6 +1381,8 @@ fn wasm_parity_cases() {
         ("vitalstats-parity.json", VITALSTATS_INPUTS),
         ("combine-parity", 1057),
         ("convert-parity", 3021),
+        ("c3-parentlink-golden", 44),
+        ("genome-reference-parity reads", 57),
     ];
     assert_eq!(corpora, pins, "corpus input counts differ from the pins");
 
@@ -1338,6 +1403,419 @@ fn wasm_parity_cases() {
         CASES,
         "the case count differs from the pin"
     );
+}
+
+/// The parent-link cases (see the module docs); returns the corpora's input
+/// counts.
+fn parent_link_cases(cases: &mut Cases, spec: &Path) -> Vec<(&'static str, usize)> {
+    let base = spec.join("conformance/fht-v0.7.0");
+    let dev = spec.join("drafts/fht/upstream/conformance");
+    let file = |rel: &str| -> Input {
+        let path = match rel.split_once('/').unwrap() {
+            ("published", rest) => base.join(rest),
+            (_, rest) => dev.join(rest),
+        };
+        assert!(path.is_file(), "{} is missing", path.display());
+        Input::Path(path)
+    };
+    let label = |s: &str| s.as_bytes().to_vec();
+
+    // Every golden configuration: the C3 vectors with every parent and each
+    // withheld, both strictness modes, AUTO and FASTA. The native document
+    // must say what the golden summary (pinned against the C ABI and PyO3)
+    // says.
+    let golden = load("c3-parentlink-golden.json");
+    let entries = golden["cases"].as_array().unwrap();
+    assert_eq!(entries.len() as u64, golden["count"].as_u64().unwrap());
+    let mut gzip_targets = BTreeSet::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let c = if entry["container"] == "fasta" { 1 } else { 0 };
+        let flags = u32::from(entry["require_all"].as_bool().unwrap());
+        let target = file(entry["target"].as_str().unwrap());
+        let parents: Vec<(Vec<u8>, i32, Input)> = entry["parents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    label(p["label"].as_str().unwrap()),
+                    c,
+                    file(p["file"].as_str().unwrap()),
+                )
+            })
+            .collect();
+        let id = format!("parent-links/golden/{i}");
+        let doc = cases.parent_links(&id, DEFAULT, c, &target, &parents, flags);
+        assert_eq!(
+            golden_summary(&doc),
+            entry["expected"],
+            "{id}: the document differs from the golden summary"
+        );
+        // The parents (and once per target the target) as gzip and BGZF:
+        // the same verdicts, read through the decoders.
+        for (kind, pack) in [
+            ("gzip", gzip as fn(&[u8]) -> Vec<u8>),
+            ("bgzf", |b: &[u8]| bgzf(b, 4096)),
+        ] {
+            let packed: Vec<(Vec<u8>, i32, Input)> = parents
+                .iter()
+                .map(|(l, c, d)| (l.clone(), *c, Input::Bytes(pack(&d.bytes()))))
+                .collect();
+            let doc = cases.parent_links(
+                &format!("{id}/{kind}-parents"),
+                DEFAULT,
+                c,
+                &target,
+                &packed,
+                flags,
+            );
+            assert_eq!(doc["status"], entry["expected"]["status"], "{id} {kind}");
+            if gzip_targets.insert((entry["target"].as_str().unwrap().to_owned(), kind)) {
+                let t = Input::Bytes(pack(&target.bytes()));
+                cases.parent_links(
+                    &format!("{id}/{kind}-target"),
+                    DEFAULT,
+                    c,
+                    &t,
+                    &packed,
+                    flags,
+                );
+            }
+        }
+        // Narrow header limits: the reports and views carry limit results.
+        if i % 4 == 0 {
+            cases.parent_links(&format!("{id}/narrow"), NARROW, c, &target, &parents, flags);
+        }
+    }
+
+    // Every pooled read of the genomeReference manifest as a parent of the
+    // matching genome, with the container its name gives (metadata YAML for
+    // a name the reference does not read) and with `auto`; then all at once.
+    let manifest = load("genome-reference-parity.json");
+    let decode = |name: &str| {
+        BASE64
+            .decode(manifest["genomes"][name].as_str().unwrap().as_bytes())
+            .unwrap()
+    };
+    let genome = Input::Bytes(decode("match.fhr.fa"));
+    let reads = manifest["reads"].as_object().unwrap();
+    let mut all = Vec::new();
+    for name in reads.keys() {
+        let c = match api::container_for_name(name) {
+            api::C_UNSUPPORTED => 5,
+            c => c,
+        };
+        let data = Input::Bytes(decode(name));
+        for (suffix, container) in [("named", c), ("auto", 0)] {
+            cases.parent_links(
+                &format!("parent-links/reads/{name}/{suffix}"),
+                DEFAULT,
+                0,
+                &genome,
+                &[(label(name), container, data.clone())],
+                0,
+            );
+        }
+        all.push((label(name), c, data));
+    }
+    for flags in [0, 1] {
+        cases.parent_links(
+            &format!("parent-links/reads/all/f{flags}"),
+            DEFAULT,
+            0,
+            &genome,
+            &all,
+            flags,
+        );
+    }
+
+    // The C ABI suite's reference views: a genome the reference reads,
+    // headers it refuses, ones it raises on, and a metadata container.
+    let g = b";~schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\n;~schemaVersion: '2.1'\n\
+              ;~genome: g\n;~seqcol_id: SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS\n\
+              ;~checksum: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n>chr1\nACGT\n"
+        .to_vec();
+    let with = |line: &[u8]| Input::Bytes([b";~".as_slice(), line, b"\n", &g].concat());
+    let big = format!("x-junk: {}", "9".repeat(4301));
+    let twice = format!("x-junk: [{}, {}]", "9".repeat(4301), "9".repeat(4302));
+    let views: Vec<(Vec<u8>, i32, Input)> = vec![
+        (label("read.fa"), 1, Input::Bytes(g.clone())),
+        (label("inf.fa"), 1, with(b"x-junk: .inf")),
+        (label("big.fa"), 1, with(big.as_bytes())),
+        (label("twice.fa"), 1, with(twice.as_bytes())),
+        (label("key.fa"), 1, with(b"x-junk: {1: x}")),
+        (label("ls.fa"), 1, with("x-junk: a\u{2028}b".as_bytes())),
+        (label("utf8.fa"), 1, with(b"x-junk: \xff")),
+        (label("yaml.fa"), 1, with(b"a: b: c")),
+        (
+            label("gzip.fa.gz"),
+            1,
+            Input::Bytes(b"\x1f\x8b\x08\x00garbage".to_vec()),
+        ),
+        (label("meta.yaml"), 5, Input::Bytes(g.clone())),
+    ];
+    let doc = cases.parent_links(
+        "parent-links/views",
+        DEFAULT,
+        0,
+        &Input::Bytes(g.clone()),
+        &views,
+        0,
+    );
+    let statuses: Vec<&str> = doc["parents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["reference"]["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "read", "unread", "unread", "unread", "unread", "unread", "unread", "raised", "raised",
+            "unread"
+        ],
+        "the C ABI suite's reference views"
+    );
+    assert_eq!(
+        doc["parents"][3]["reference"]["exact"], false,
+        "order-dependent reason"
+    );
+
+    // Labels: control and format characters, non-ASCII, a long one (cut in
+    // messages), duplicates; and a parent given twice.
+    let mismatched = file("published/invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+    let parent = file("dev/parents/parent-genome.fhr.fasta");
+    let labels: Vec<(Vec<u8>, i32, Input)> = [
+        "a\nb\tc\u{1b}[31m\u{202e}gnp.exe".to_owned(),
+        "génome-α.fa".to_owned(),
+        "x".repeat(300),
+        "dup".to_owned(),
+        "dup".to_owned(),
+        String::new(),
+    ]
+    .into_iter()
+    .map(|l| (l.into_bytes(), 0, parent.clone()))
+    .collect();
+    cases.parent_links("parent-links/labels", DEFAULT, 0, &mismatched, &labels, 0);
+    let unescaped: Vec<(Vec<u8>, i32, Input)> = ["a\nb", "\u{2028}", "\u{e0041}", "\\"]
+        .iter()
+        .map(|l| (label(l), 0, parent.clone()))
+        .collect();
+    cases.parent_links(
+        "parent-links/labels/controls",
+        DEFAULT,
+        0,
+        &mismatched,
+        &unescaped,
+        1,
+    );
+
+    // Empty and missing inputs; no parents; a target without a header.
+    let empty = Input::Bytes(Vec::new());
+    cases.parent_links("parent-links/empty/target", DEFAULT, 0, &empty, &[], 0);
+    cases.parent_links(
+        "parent-links/empty/target/require-all",
+        DEFAULT,
+        1,
+        &empty,
+        &[],
+        1,
+    );
+    cases.parent_links("parent-links/no-parents", DEFAULT, 0, &mismatched, &[], 0);
+    cases.parent_links(
+        "parent-links/no-parents/require-all",
+        DEFAULT,
+        0,
+        &mismatched,
+        &[],
+        1,
+    );
+    cases.parent_links(
+        "parent-links/empty/parent",
+        DEFAULT,
+        0,
+        &mismatched,
+        &[
+            (label("empty"), 0, empty.clone()),
+            (label("empty.fa"), 1, empty.clone()),
+        ],
+        0,
+    );
+    cases.parent_links(
+        "parent-links/plain-target",
+        DEFAULT,
+        1,
+        &Input::Bytes(b">s\nACGT\n".to_vec()),
+        &[(label("p"), 1, parent.clone())],
+        1,
+    );
+    // Every container for a parent and the target.
+    for c in 0..=6 {
+        cases.parent_links(
+            &format!("parent-links/containers/{c}"),
+            DEFAULT,
+            c,
+            &mismatched,
+            &[(label("p"), c, parent.clone())],
+            0,
+        );
+    }
+
+    // Limits: over the narrow engine's two parents and 8-byte labels (the
+    // count first, then the first label over), exactly at them, and past
+    // the default 4,096 parents with the limit raised.
+    let two = vec![
+        (label("p0"), 0, parent.clone()),
+        (label("12345678"), 0, parent.clone()),
+    ];
+    cases.parent_links("parent-links/limits/at", PL_NARROW, 0, &mismatched, &two, 0);
+    let mut three = two.clone();
+    three.push((label("p2"), 0, parent.clone()));
+    cases.parent_links(
+        "parent-links/limits/parents",
+        PL_NARROW,
+        0,
+        &mismatched,
+        &three,
+        0,
+    );
+    let long = vec![
+        (label("p0"), 0, parent.clone()),
+        (label("123456789"), 0, parent.clone()),
+    ];
+    cases.parent_links(
+        "parent-links/limits/label",
+        PL_NARROW,
+        0,
+        &mismatched,
+        &long,
+        0,
+    );
+    let tiny = Input::Bytes(b">s\nA\n".to_vec());
+    let many: Vec<(Vec<u8>, i32, Input)> = (0..4097)
+        .map(|i| (format!("p{i}").into_bytes(), 1, tiny.clone()))
+        .collect();
+    cases.parent_links(
+        "parent-links/limits/default-4096",
+        DEFAULT,
+        0,
+        &mismatched,
+        &many,
+        0,
+    );
+    cases.parent_links(
+        "parent-links/limits/raised",
+        PL_RAISED,
+        0,
+        &mismatched,
+        &many,
+        0,
+    );
+    let long_label = vec![(vec![b'x'; 4097], 0, parent.clone())];
+    cases.parent_links(
+        "parent-links/limits/default-label",
+        DEFAULT,
+        0,
+        &mismatched,
+        &long_label,
+        0,
+    );
+
+    // Argument failures: the target container, unknown flags, a parent's
+    // container or label (not UTF-8), each before the limits.
+    let one = [(label("p"), 0, parent.clone())];
+    for (i, (target_c, parent_c, flags)) in [
+        (7, 0, 0),
+        (-1, 0, 0),
+        (0, 7, 0),
+        (0, -2, 0),
+        (0, 0, 2),
+        (0, 0, 0x8000_0001),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let parents = vec![(label("p"), parent_c, parent.clone())];
+        cases.parent_links(
+            &format!("bad-args/parent-links/{i}"),
+            DEFAULT,
+            target_c,
+            &mismatched,
+            &parents,
+            flags,
+        );
+    }
+    cases.parent_links(
+        "bad-args/parent-links/label-not-utf8",
+        DEFAULT,
+        0,
+        &mismatched,
+        &[
+            (label("ok"), 0, parent.clone()),
+            (b"\xff".to_vec(), 0, parent.clone()),
+        ],
+        0,
+    );
+    cases.parent_links(
+        "bad-args/parent-links/before-limits",
+        PL_NARROW,
+        0,
+        &mismatched,
+        &[
+            one[0].clone(),
+            one[0].clone(),
+            (b"\xff".to_vec(), 0, parent.clone()),
+        ],
+        0,
+    );
+    vec![
+        ("c3-parentlink-golden", entries.len()),
+        ("genome-reference-parity reads", reads.len()),
+    ]
+}
+
+/// The golden summary (`parentlink_abi.rs` `rust_summary`) of a Wasm
+/// parent-link document.
+fn golden_summary(doc: &Json) -> Json {
+    let report = |r: &Json| {
+        json!({
+            "outcome": r["outcome"],
+            "header_type": r["selection"]["header_type"],
+            "computed": r["checksum"]["computed"],
+            "diagnostics": r["diagnostics"].as_array().unwrap().iter().map(|d| json!({
+                "severity": d["severity"],
+                "code": d["code"],
+                "rule": d["rule"],
+                "layer": d["layer"],
+                "message": d["message"],
+                "line": d["header_line"],
+                "offset": d["byte_offset"],
+                "len": d["byte_len"],
+                "pointer": d["json_pointer"],
+            })).collect::<Vec<_>>(),
+        })
+    };
+    json!({
+        "status": doc["status"],
+        "claims": doc["claims"],
+        "parents": doc["parents"].as_array().unwrap().iter().map(|p| json!({
+            "label": p["label"],
+            "disposition": p["disposition"],
+            "code": p["code"],
+            "message": p["message"],
+            "report": report(&p["report"]),
+        })).collect::<Vec<_>>(),
+        "target": report(&doc["target"]),
+        "diagnostics": doc["diagnostics"].as_array().unwrap().iter().map(|d| json!({
+            "severity": d["severity"],
+            "code": d["code"],
+            "rule": d["rule"],
+            "message": d["message"],
+            "pointer": d["json_pointer"],
+            "parent": d["parent"],
+        })).collect::<Vec<_>>(),
+        "notices": doc["notices"],
+    })
 }
 
 fn gzip_best(data: &[u8]) -> Vec<u8> {
@@ -1381,4 +1859,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 28243;
+const CASES: u64 = 28542;

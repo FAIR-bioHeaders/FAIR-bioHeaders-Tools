@@ -28,6 +28,8 @@ Later work, each its own PR:
   bounded-memory test past each runtime's single-call limit (research R9).
 - **Slice 2 (Tools):** SeqCol, vitalStats, combine/convert,
   parent links on bytes, and FHGM, all through the same parity pattern.
+  Done: 2a SeqCol and vitalStats (0.3), 2b combine and convert (0.4),
+  2c parent links on bytes (0.6, `fh_verify_parent_links`); FHGM remains.
 - **Release (Tools, T014):** notices for the Wasm workspace; the module, the
   npm package and the Maven jars built by `packaging/build.sh`, checked
   (`engine_release.py check-wasm`) and run installed in `wasm.yml`, and
@@ -80,7 +82,7 @@ Later work, each its own PR:
 - **Fail closed.** The module has no file, network or environment access, and
   bad handles and arguments are codes. **Pass.**
 - **Small and tested.** There are no new runtime crates; the patch is three
-  `cfg`s. 28,223 parity cases (after slice 2b) run in three runtimes. **Pass.**
+  `cfg`s. 28,542 parity cases (after slice 2c) run in three runtimes. **Pass.**
 - **The agent never merges, tags, releases or publishes.** **Pass.**
 
 ## Project Structure

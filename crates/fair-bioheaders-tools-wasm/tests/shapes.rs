@@ -24,6 +24,8 @@
 //!   result's binary data instead.
 //! - combine and convert: the PyO3 dict carries `output`; Wasm returns the
 //!   output as the result's binary data instead.
+//! - parent links: the reports in the document (`parents[].report`,
+//!   `target`) are this interface's reports, as above.
 
 #[path = "../../fair-bioheaders-tools/tests/corpus/mod.rs"]
 mod corpus;
@@ -103,6 +105,20 @@ fn collect(v: &Json, path: &str, out: &mut BTreeMap<String, Keys>) {
         }
         _ => {}
     }
+}
+
+/// `src` with the whitespace after each `.set_item(` removed, so a key on the
+/// next line is read too.
+fn collapse_calls(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(".set_item(") {
+        let end = i + ".set_item(".len();
+        out.push_str(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    out.push_str(rest);
+    out
 }
 
 fn keys(list: &[&str]) -> Keys {
@@ -394,5 +410,185 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     assert!(
         capi.contains("pub unsafe extern \"C\" fn fh_written_output_bytes("),
         "C fh_written_output_bytes"
+    );
+
+    // --- parent links: every status, verdict, reason, disposition and
+    // reference view, against PyO3 `parentlinks_to_py` and
+    // `reference_to_py` and the C ABI's constants.
+    let digest = {
+        let r: Json =
+            serde_json::from_str(&api::verify_bytes(&engine, 1, 1, &fasta).unwrap()).unwrap();
+        r["checksum"]["computed"].as_str().unwrap().to_owned()
+    };
+    let target = |claims: &[(&str, Option<&str>)]| {
+        let mut t =
+            String::from(";~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom:\n");
+        for (header_type, checksum) in claims {
+            t.push_str(&format!(";~- headerType: {header_type}\n"));
+            if let Some(c) = checksum {
+                t.push_str(&format!(";~  checksum: {c}\n"));
+            }
+            t.push_str(";~  relationship: derivedFrom\n");
+        }
+        t.push_str(">s\nACGT\n");
+        t.into_bytes()
+    };
+    let head = String::from_utf8_lossy(&fasta).into_owned();
+    let inf = format!(";~x-junk: .inf\n{head}").into_bytes();
+    let raises = format!(";~a: b: c\n{head}").into_bytes();
+    let wide = format!(";~x-junk: {}\n{head}", "a".repeat(600)).into_bytes();
+    let tiny = b">s\nA\n".to_vec();
+    let parent = |label: &'static str, container: i32, bytes: &'static [u8]| api::Parent {
+        label: label.as_bytes(),
+        container,
+        bytes,
+    };
+    let leak = |b: Vec<u8>| -> &'static [u8] { Box::leak(b.into_boxed_slice()) };
+    let (fasta_s, inf_s, raises_s, wide_s, tiny_s) = (
+        leak(fasta.clone()),
+        leak(inf),
+        leak(raises),
+        leak(wide),
+        leak(tiny),
+    );
+    let narrow = api::engine_new(br#"{"limits":{"header_bytes":512}}"#).unwrap();
+    let mut pl = BTreeMap::new();
+    let mut values: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (e, t, parents, flags) in [
+        (
+            &engine,
+            target(&[("FHR", Some(&digest))]),
+            vec![parent("a.fa", 1, fasta_s)],
+            0,
+        ),
+        (
+            &engine,
+            target(&[("FHR", Some("AAAA")), ("FHT", Some("BBBB")), ("FHR", None)]),
+            vec![
+                parent("a.fa", 1, fasta_s),
+                parent("tiny.fa", 1, tiny_s),
+                parent("inf.fa", 1, inf_s),
+                parent("raises.fa", 1, raises_s),
+                parent("meta.yaml", 5, fasta_s),
+            ],
+            0,
+        ),
+        (
+            &engine,
+            target(&[("FHT", Some("BBBB"))]),
+            vec![parent("a.fa", 1, fasta_s)],
+            1,
+        ),
+        (&narrow, target(&[]), vec![parent("wide.fa", 1, wide_s)], 0),
+    ] {
+        let doc: Json = serde_json::from_str(
+            &api::verify_parent_links(e, 0, &t, parents.as_slice(), flags).unwrap(),
+        )
+        .unwrap();
+        collect(&doc, "", &mut pl);
+        let mut note = |what: &'static str, v: &Json| {
+            if let Some(s) = v.as_str() {
+                values.entry(what).or_default().insert(s.to_owned());
+            }
+        };
+        note("status", &doc["status"]);
+        for c in doc["claims"].as_array().unwrap() {
+            note("verdict", &c["verdict"]);
+            note("reason", &c["reason"]);
+        }
+        for p in doc["parents"].as_array().unwrap() {
+            note("disposition", &p["disposition"]);
+            note("reference", &p["reference"]["status"]);
+        }
+    }
+    // Some of its `set_item(` calls put the key on the next line.
+    let py_pl = set_items(&collapse_calls(body(&py, "parentlinks_to_py")));
+    assert_eq!(
+        pl[""], py_pl["out"],
+        "parent-link keys vs PyO3 parentlinks_to_py"
+    );
+    // PyO3 builds claims and parent rows each as `item`, and adds `parent`
+    // to each diagnostic `item`.
+    assert_eq!(
+        union([&pl["claims[]"], &pl["parents[]"], &keys(&["parent"])]),
+        py_pl["item"],
+        "claim and parent-row keys vs PyO3"
+    );
+    assert_eq!(
+        pl["diagnostics[]"],
+        union([&py_diag["item"], &keys(&["parent"])]),
+        "parent-link diagnostic keys vs PyO3"
+    );
+    assert_eq!(
+        pl["parents[].report"], report[""],
+        "parent reports are this interface's reports"
+    );
+    assert_eq!(pl["target"], report[""], "the target's report");
+    let py_ref = set_items(body(&py, "reference_to_py"));
+    assert_eq!(
+        pl["parents[].reference"], py_ref["out"],
+        "reference view keys vs PyO3 reference_to_py"
+    );
+    assert_eq!(pl["parents[].reference.diagnostic"], py_diag["item"]);
+    // Every C value constant is a value seen (lower case, `_` as `-`), and
+    // every C text field a key.
+    let seen = |what: &str, prefix: &str, skip: &[&str]| {
+        for field in c_fields(prefix) {
+            if skip.contains(&field.as_str()) {
+                continue;
+            }
+            let value = field.replace('_', "-");
+            assert!(
+                values[what].contains(&value),
+                "C {prefix}{field}: no {what} {value} in {:?}",
+                values[what]
+            );
+        }
+    };
+    seen("status", "FH_PL_", &["require_all"]);
+    seen(
+        "verdict",
+        "FH_CLAIM_",
+        &["header_type", "checksum", "relationship"],
+    );
+    seen("reason", "FH_NC_", &[]);
+    seen(
+        "disposition",
+        "FH_PARENT_",
+        &[
+            "code",
+            "message",
+            "reference_read",
+            "reference_unread",
+            "reference_raised",
+            "reference_limit",
+        ],
+    );
+    for field in c_fields("FH_PARENT_REFERENCE_") {
+        assert!(
+            values["reference"].contains(&field),
+            "C FH_PARENT_REFERENCE_{field}"
+        );
+    }
+    check_c(
+        "FH_CLAIM_",
+        &pl["claims[]"],
+        &[],
+        &["checked_pass", "checked_fail", "not_checked"],
+    );
+    check_c(
+        "FH_PARENT_",
+        &pl["parents[]"],
+        &[],
+        &[
+            "recorded_match",
+            "not_recorded",
+            "unchecked",
+            "compared_no_match",
+            "reference_read",
+            "reference_unread",
+            "reference_raised",
+            "reference_limit",
+        ],
     );
 }

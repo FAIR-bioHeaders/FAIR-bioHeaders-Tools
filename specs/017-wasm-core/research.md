@@ -76,7 +76,10 @@ convert on whole inputs only: combine hashes the stripped sequence behind
 the placeholder header and then writes it behind the stamped one, two
 passes over the sequence that `combine_path` makes by reading the file
 twice, and the engine has no push form of either pass; a chunked combine
-(the host feeding the sequence twice) is T013f. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
+(the host feeding the sequence twice) is T013f. Slice 2c (0.6) adds parent links on whole inputs only: the
+check reads the target and every parent whole (a parent twice, once for
+its report and once for the reference reader's view), as the engine's
+`verify_parent_links_sources` does; there is nothing to stream. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
 large files, and may discard an instance after a large whole-input call.
 
 ## R4. Dependencies: bytecount's SIMD and a separate workspace

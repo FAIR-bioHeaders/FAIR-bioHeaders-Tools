@@ -24,8 +24,92 @@
 
 use crate::api::{self, Failure, rc};
 use fair_bioheaders_tools::{Engine, Verifier};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// ------------------------------------------------------ emergency room
+
+/// The module's allocator: the system's, with a small emergency block held
+/// back (review of #315). When an allocation of at most its size fails, the
+/// block is released and the allocation tried again, so the few small
+/// allocations that report a failure (its message, its JSON, the result's
+/// table entry) never meet full memory, which would abort and trap. It is
+/// taken back after each call that returns a result ([`rearm`]), when
+/// memory allows; until then a call has no emergency room.
+struct Allocator;
+
+/// The emergency block's size: far more than reporting a failure needs.
+const EMERGENCY_BYTES: usize = 64 << 10;
+const EMERGENCY: Layout = match Layout::from_size_align(EMERGENCY_BYTES, 16) {
+    Ok(layout) => layout,
+    Err(_) => panic!("emergency layout"),
+};
+/// The block's address, 0 when it is not held (wasm32 is single-threaded;
+/// an atomic keeps the static safe).
+static EMERGENCY_BLOCK: AtomicUsize = AtomicUsize::new(0);
+
+/// Release the emergency block for an allocation of `size` bytes that
+/// failed; whether there was one to release.
+fn release(size: usize) -> bool {
+    if size > EMERGENCY_BYTES {
+        return false;
+    }
+    match EMERGENCY_BLOCK.swap(0, Ordering::Relaxed) {
+        0 => false,
+        block => {
+            unsafe { System.dealloc(block as *mut u8, EMERGENCY) };
+            true
+        }
+    }
+}
+
+/// Take the emergency block back if it was released and memory allows.
+fn rearm() {
+    if EMERGENCY_BLOCK.load(Ordering::Relaxed) == 0 {
+        let block = unsafe { System.alloc(EMERGENCY) };
+        if !block.is_null() {
+            EMERGENCY_BLOCK.store(block as usize, Ordering::Relaxed);
+        }
+    }
+}
+
+unsafe impl GlobalAlloc for Allocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc(layout) };
+        if p.is_null() && release(layout.size()) {
+            unsafe { System.alloc(layout) }
+        } else {
+            p
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if p.is_null() && release(layout.size()) {
+            unsafe { System.alloc_zeroed(layout) }
+        } else {
+            p
+        }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(p, layout) }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let q = unsafe { System.realloc(p, layout, new_size) };
+        if q.is_null() && release(new_size) {
+            unsafe { System.realloc(p, layout, new_size) }
+        } else {
+            q
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Allocator = Allocator;
 
 enum Object {
     Engine(Engine),
@@ -79,7 +163,9 @@ fn emit(result: Result<(String, Vec<u8>, u32), Failure>) -> u32 {
             handle: 0,
         },
     };
-    insert(Object::Result(output))
+    let id = insert(Object::Result(output));
+    rearm();
+    id
 }
 
 fn json_only(result: Result<String, Failure>) -> u32 {
@@ -130,8 +216,10 @@ pub extern "C" fn fh_alloc(n: usize) -> *mut u8 {
     }
     match std::alloc::Layout::from_size_align(n, 1) {
         // A null return (memory.grow failed) is passed through, not
-        // `handle_alloc_error`, which would abort and trap.
-        Ok(layout) => unsafe { std::alloc::alloc(layout) },
+        // `handle_alloc_error`, which would abort and trap. The host's
+        // buffers never take the emergency block (they come from the
+        // system allocator directly; `fh_free` returns them there).
+        Ok(layout) => unsafe { System.alloc(layout) },
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -147,7 +235,7 @@ pub unsafe extern "C" fn fh_free(p: *mut u8, n: usize) {
         return;
     }
     let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
-    unsafe { std::alloc::dealloc(p, layout) };
+    unsafe { System.dealloc(p, layout) };
 }
 
 // ------------------------------------------------------------ versions
@@ -487,7 +575,30 @@ pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 {
-    json_only(engine(e).and_then(|engine| api::seqcol_bytes(&engine, unsafe { bytes(p, n) }?)))
+    json_only(engine(e).and_then(|engine| {
+        let input = unsafe { bytes(p, n) }?;
+        start_room()?;
+        api::seqcol_bytes(&engine, input)
+    }))
+}
+
+/// Working room a whole-input SeqCol reserves and releases before it starts
+/// (review of #315): its collection is allocated fallibly, but its first
+/// small allocations are not, so with almost nothing left beside the input
+/// the call is `FH_E_RANGE` rather than a trap.
+const START_ROOM: usize = 256 << 10;
+
+fn start_room() -> Result<(), Failure> {
+    let mut room = Vec::<u8>::new();
+    room.try_reserve_exact(START_ROOM).map_err(|_| {
+        Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out reserving room to start ({START_ROOM} bytes); use a host with \
+                 more memory"
+            ),
+        )
+    })
 }
 
 /// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.
@@ -605,6 +716,88 @@ pub unsafe extern "C" fn fh_convert_bytes(
         .and_then(|engine| api::convert_bytes(&engine, from_c, unsafe { bytes(p, n) }?, to_c))
         .map(|(json, data)| (json, data, 0));
     emit(result)
+}
+
+// --------------------------------------------------------- parent links
+
+/// Bytes per parent in [`fh_verify_parent_links`]'s descriptor table.
+const PARENT_DESCRIPTOR: usize = 20;
+
+/// The host's descriptor table: per parent five little-endian u32s, the
+/// label's pointer and length, the container code (as an i32), and the
+/// data's pointer and length.
+struct Descriptors<'a> {
+    table: &'a [u8],
+}
+
+impl<'a> api::Parents<'a> for Descriptors<'a> {
+    fn count(&self) -> usize {
+        self.table.len() / PARENT_DESCRIPTOR
+    }
+
+    fn get(&self, i: usize) -> Result<api::Parent<'a>, Failure> {
+        let word = |k: usize| {
+            let at = i * PARENT_DESCRIPTOR + 4 * k;
+            u32::from_le_bytes(self.table[at..at + 4].try_into().expect("4 bytes"))
+        };
+        let label =
+            unsafe { bytes(word(0) as usize as *const u8, word(1) as usize) }.map_err(|f| {
+                Failure::new(
+                    f.code,
+                    format!("parent {i}: label is NULL with nonzero length"),
+                )
+            })?;
+        let data =
+            unsafe { bytes(word(3) as usize as *const u8, word(4) as usize) }.map_err(|f| {
+                Failure::new(
+                    f.code,
+                    format!("parent {i}: data is NULL with nonzero length"),
+                )
+            })?;
+        Ok(api::Parent {
+            label,
+            container: word(2) as i32,
+            bytes: data,
+        })
+    }
+}
+
+/// Verify the target's `derivedFrom` claims against the parents (rule C3;
+/// `fh_engine_verify_parent_links` on bytes). `target_c` is the target's
+/// container (`FH_C_AUTO` sniffs), `(t_p, t_n)` its bytes, `(d_p, d_n)` the
+/// parents' descriptor table (20 bytes per parent: the label's pointer and
+/// length, the container, the data's pointer and length, each a
+/// little-endian u32; `d_n` a multiple of 20, `(0, 0)` for no parents) and
+/// `flags` 0 or 1 (`FH_PL_REQUIRE_ALL`). Every buffer is the host's and is
+/// only read during the call. The JSON is the parent-link document
+/// (`api::parentlinks_document`). Memory that runs out is `FH_E_RANGE`.
+///
+/// # Safety
+/// `(t_p, t_n)`, `(d_p, d_n)` and every buffer the table names must be
+/// host-written memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_verify_parent_links(
+    e: u32,
+    target_c: i32,
+    t_p: *const u8,
+    t_n: usize,
+    d_p: *const u8,
+    d_n: usize,
+    flags: u32,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let target = unsafe { bytes(t_p, t_n) }?;
+        let table = unsafe { bytes(d_p, d_n) }?;
+        if d_n % PARENT_DESCRIPTOR != 0 {
+            return Err(Failure::new(
+                rc::INVALID_ARGUMENT,
+                format!("the parent table is {d_n} bytes, not a multiple of {PARENT_DESCRIPTOR}"),
+            ));
+        }
+        api::verify_parent_links(&engine, target_c, target, &Descriptors { table }, flags)
+    })();
+    json_only(result)
 }
 
 // ------------------------------------------------------------- testing

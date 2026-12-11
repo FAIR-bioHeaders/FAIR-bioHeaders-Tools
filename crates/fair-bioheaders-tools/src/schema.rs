@@ -17,11 +17,18 @@ use jsonschema::{Keyword, ValidationError, Validator};
 use num_bigint::BigInt;
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Compiled validators for every bundled schema file.
 pub struct Schemas {
     compiled: BTreeMap<String, (Arc<Validator>, Json)>,
+    /// For a record without a root checksum: each schema with `checksum`
+    /// dropped from its root `required`, compiled when first needed
+    /// (`None`: it is not required there, or the variant did not compile,
+    /// and the schema's own validator decides). Only to tell whether such
+    /// a record fails its schema by more than that before room is
+    /// reserved for the failure (`combine::room::SchemaRoom`).
+    documents: BTreeMap<String, OnceLock<Option<Arc<Validator>>>>,
 }
 
 impl std::fmt::Debug for Schemas {
@@ -117,7 +124,36 @@ impl Schemas {
                 .map_err(|e| format!("{name}: {e}"))?;
             compiled.insert((*name).to_owned(), (Arc::new(validator), json));
         }
-        Ok(Schemas { compiled })
+        let documents = compiled
+            .keys()
+            .map(|k| (k.clone(), OnceLock::new()))
+            .collect();
+        Ok(Schemas {
+            compiled,
+            documents,
+        })
+    }
+
+    /// The validator of `file` with `checksum` dropped from its root
+    /// `required` (see `documents`), compiled once.
+    fn document_validator(&self, file: &str, schema: &Json) -> Option<&Validator> {
+        self.documents
+            .get(file)?
+            .get_or_init(|| {
+                let required = schema.get("required")?.as_array()?;
+                if !required.iter().any(|k| k.as_str() == Some("checksum")) {
+                    return None;
+                }
+                let mut variant = schema.clone();
+                let kept: Vec<Json> = required
+                    .iter()
+                    .filter(|k| k.as_str() != Some("checksum"))
+                    .cloned()
+                    .collect();
+                variant["required"] = Json::Array(kept);
+                validator_options().build(&variant).ok().map(Arc::new)
+            })
+            .as_deref()
     }
 
     /// The parsed schema document `file`.
@@ -155,7 +191,33 @@ impl Schemas {
                 format!("no bundled schema {file}"),
             )];
         };
+        // Where memory only grows (Wasm), a call may have armed room for
+        // this check (`combine::room::SchemaRoom`): skipped when it does
+        // not fit, and the caller reports that instead of this report.
+        if crate::combine::room::schema_skipped() {
+            return Vec::new();
+        }
         let instance = record.to_json();
+        // A record that fails without its checksum is probed again by a
+        // validator that does not require one (built only then): the
+        // checksum's absence alone is one error (and in a metadata-only
+        // document none, filtered out below), not a failure to reserve the
+        // failing room for. Combine reads metadata without a checksum as a
+        // rule; it charged every such file 4 KiB a node (a valid 330 KB
+        // file of 13,500 nodes needed 57 MiB).
+        if !crate::combine::room::schema_fits(|| {
+            let fails = !validator.is_valid(&instance)
+                && (record.get("checksum").is_some()
+                    || self
+                        .document_validator(file, schema)
+                        .is_none_or(|probe| !probe.is_valid(&instance)));
+            fails.then(|| {
+                let (nodes, text) = checked_size(schema, record);
+                crate::combine::schema_room(nodes, text)
+            })
+        }) {
+            return Vec::new();
+        }
         let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
         for error in validator.iter_errors(&instance) {
             if allow_absent_checksum
@@ -188,6 +250,80 @@ impl Schemas {
         }
         errors.into_iter().map(|(_, d)| d).collect()
     }
+}
+
+/// The nodes and text of `record` that `schema` checks, for the room a
+/// failing check needs (`combine::room::SchemaRoom`). Most bundled schemas
+/// are a closed object (`additionalProperties: false`) whose extension
+/// fields take any value and whose other root keywords look only at keys
+/// or at described fields: below an unknown or extension field the
+/// validator then reports nothing and quotes nothing (an unknown field is
+/// one error, naming its key), so only the fields the schema describes are
+/// counted whole, and every other field is its key. A schema with any
+/// other root keyword (an `anyOf` or `not` at the root quotes, and may
+/// copy, the whole record) counts the whole record.
+fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
+    let whole = || crate::combine::record_size(record);
+    let (Value::Object(entries), Some(properties)) =
+        (record, schema.get("properties").and_then(Json::as_object))
+    else {
+        return whole();
+    };
+    if !keys_only(schema, properties) {
+        return whole();
+    }
+    let mut nodes = 1usize;
+    let mut text = 0usize;
+    for (key, value) in entries {
+        nodes = nodes.saturating_add(1);
+        text = text.saturating_add(key.len());
+        if properties.contains_key(key) {
+            let (n, t) = crate::combine::record_size(value);
+            nodes = nodes.saturating_add(n);
+            text = text.saturating_add(t);
+        }
+    }
+    (nodes, text)
+}
+
+/// Whether `schema`'s root reports nothing below a field it does not
+/// describe ([`checked_size`]): closed, extension fields free (a pattern
+/// whose schema is only a description), and every other root keyword one
+/// that looks at keys or at described fields (`required`, `propertyNames`,
+/// and `allOf` entries of those or of `properties` and `if`/`then`/`else`
+/// made of them).
+fn keys_only(schema: &Json, properties: &Map<String, Json>) -> bool {
+    fn part(value: &Json, properties: &Map<String, Json>) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        object.iter().all(|(keyword, v)| match keyword.as_str() {
+            "description" | "required" | "propertyNames" => true,
+            "properties" => v
+                .as_object()
+                .is_some_and(|p| p.keys().all(|k| properties.contains_key(k))),
+            "if" | "then" | "else" => part(v, properties),
+            _ => false,
+        })
+    }
+    let Some(root) = schema.as_object() else {
+        return false;
+    };
+    root.iter().all(|(keyword, v)| match keyword.as_str() {
+        "$schema" | "$id" | "$defs" | "definitions" | "title" | "description" | "type"
+        | "required" | "propertyNames" | "properties" => true,
+        "additionalProperties" => matches!(v, Json::Bool(false)),
+        "patternProperties" => v.as_object().is_some_and(|patterns| {
+            patterns.values().all(|p| {
+                p.as_object()
+                    .is_some_and(|o| o.keys().all(|k| k == "description"))
+            })
+        }),
+        "allOf" => v
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(|e| part(e, properties))),
+        _ => false,
+    })
 }
 
 fn default_code(header_type: &str) -> Code {
@@ -1324,6 +1460,87 @@ pub fn check_fht_completeness(record: &Value, consumer_bits: Option<u32>) -> C1 
 
 #[cfg(test)]
 mod tests {
+    /// Review of #315: the room for a failing schema check counts below an
+    /// unknown or extension field only for schemas whose root reports
+    /// nothing there (every bundled schema but FHGFF3's, whose root `anyOf`
+    /// and `not` quote the whole record).
+    #[test]
+    fn checked_size_counts_only_what_a_closed_schema_checks() {
+        use crate::value::Value;
+        for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            let schema: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let properties = schema["properties"].as_object().unwrap();
+            assert_eq!(
+                keys_only(&schema, properties),
+                !name.starts_with("fhgff3"),
+                "{name}"
+            );
+        }
+        let fhr: serde_json::Value = fair_bioheaders_tools_bundles::SCHEMAS
+            .iter()
+            .find(|(name, _)| *name == "fhr-2.1.json")
+            .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+            .unwrap();
+        let list = |n: usize| Value::Array(vec![Value::String("v".into()); n]);
+        let record = Value::Object(vec![
+            ("relatedLink".into(), list(10)),
+            ("x".into(), list(1000)),
+            ("x-big".into(), list(1000)),
+        ]);
+        // The root, three keys, the described list and its ten items.
+        assert_eq!(checked_size(&fhr, &record), (1 + 3 + 11, 11 + 1 + 5 + 10));
+    }
+
+    /// A record without a checksum is probed for the failing room by its
+    /// schema with `checksum` not required at the root (combine's metadata
+    /// has none: it is not a failure to charge 4 KiB a node for); nested
+    /// requirements stay.
+    #[test]
+    fn a_missing_root_checksum_alone_is_not_a_failure_for_room() {
+        let schemas = Schemas::compile().unwrap();
+        let (file, schema) = schemas
+            .compiled
+            .iter()
+            .find(|(_, (_, json))| {
+                json.get("required")
+                    .and_then(Json::as_array)
+                    .is_some_and(|r| r.iter().any(|k| k == "checksum"))
+            })
+            .map(|(file, (_, json))| (file.clone(), json.clone()))
+            .expect("a bundled schema requires a root checksum");
+        let probe = schemas.document_validator(&file, &schema).expect(&file);
+        let variant = probe as *const Validator;
+        assert!(std::ptr::eq(
+            schemas.document_validator(&file, &schema).unwrap(),
+            variant
+        ));
+        let required = |v: &Validator| {
+            v.iter_errors(&serde_json::json!({}))
+                .filter(|e| matches!(e.kind(), jsonschema::error::ValidationErrorKind::Required { property } if property.as_str() == Some("checksum")))
+                .count()
+        };
+        assert_eq!(required(schemas.compiled[&file].0.as_ref()), 1, "{file}");
+        assert_eq!(required(probe), 0, "{file}");
+        let nested = serde_json::json!({
+            "type": "object", "required": ["parent"],
+            "properties": {"parent": {"type": "object", "required": ["checksum"]}}
+        });
+        let schemas = Schemas {
+            compiled: BTreeMap::from([(
+                "test.json".into(),
+                (
+                    Arc::new(validator_options().build(&nested).unwrap()),
+                    nested.clone(),
+                ),
+            )]),
+            documents: BTreeMap::from([("test.json".into(), OnceLock::new())]),
+        };
+        assert!(
+            schemas.document_validator("test.json", &nested).is_none(),
+            "not required at the root"
+        );
+    }
+
     #[test]
     fn metadata_exception_does_not_remove_nested_checksum_requirements() {
         let root = serde_json::json!({
@@ -1336,6 +1553,7 @@ mod tests {
         let validator = validator_options().build(&root).unwrap();
         let schemas = Schemas {
             compiled: BTreeMap::from([("test.json".into(), (Arc::new(validator), root))]),
+            documents: BTreeMap::new(),
         };
         let record = Value::Object(vec![("parent".into(), Value::Object(vec![]))]);
         assert_eq!(schemas.validate("test.json", "FHR", &record).len(), 2);

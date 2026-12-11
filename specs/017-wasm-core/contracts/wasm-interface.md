@@ -1,6 +1,7 @@
-# Contract: Wasm interface 0.5
+# Contract: Wasm interface 0.6
 
-0.5 (specs/019) moves the SeqCol collection onto its own engine limit,
+0.6 (slice 2c, T013c) adds parent links on bytes
+(`fh_verify_parent_links`). 0.5 (specs/019) moves the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (default 2 GiB), which the engine options accept: the
 collection's rejection is `LIMIT.seqcol-memory-bytes`, and
 `in_memory_decompressed_bytes` no longer bounds it. The exports are 0.4's.
@@ -45,7 +46,16 @@ After instantiation the host calls `_initialize()` once.
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
-  output, the whole-input strip's payload).
+  output, the whole-input strip's payload, the parent-link call).
+- The module holds back an emergency block of 64 KiB (review of #315). An
+  allocation of at most that size that fails releases it and is tried
+  again, so a call that reports running out of memory builds its failure
+  (the message, the JSON, the result's handle) from it rather than meeting
+  full memory, which would trap: with almost nothing left beside the
+  inputs such a call is `FH_E_RANGE`. The block is taken back after each
+  call that returns a result, when memory allows (until then a call has
+  none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
+  reserves 256 KiB before it starts, for the same reason.
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -94,6 +104,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_vital_stats_bytes(e, p, n)` | result | vitalStats result |
 | `fh_combine_bytes(e, meta_c, meta_p, meta_n, seq_c, seq_p, seq_n)` | result; data = the combined output | written result |
 | `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
+| `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
@@ -291,7 +302,9 @@ had:
   metadata"): 512 KiB, plus 12 times the metadata read, plus 512 bytes
   per YAML node, estimated from the delimiters (at most two nodes per line
   break, `,`, `:`, `-`, `?`, `[` or `{`; the `yaml_nodes` limit when the
-  text has an alias), plus 3 bytes per digit a number's exponent expands
+  text has an anchor and an alias, `&name` and `*name` where tokens start,
+  since review of #315 not for any `*`), plus 3 bytes per digit a
+  number's exponent expands
   to (the record is checked against the schema with each number in exact
   positional notation, up to 1,000 digits, so `1.5e300` holds about 300).
   A number is charged its written exponent plus its mantissa digits, at
@@ -322,6 +335,13 @@ had:
   with no `>`) it stops, and since what follows is unknown it charges
   both header limits and the most exponent expansion, about 85 MiB at
   the default limits;
+- once a record is read, before it is checked (the metadata as read, and
+  the stamped header; review of #315; "memory ran out reserving room to
+  check the metadata" or "the header"): 512 KiB plus 1 KiB per node of the
+  record and twice its text, and when it fails its schema 4 KiB more per
+  node of the fields its schema describes and four times its text,
+  counted from the record (see the parent-link call below). A check
+  whose room does not fit is skipped and the call is `FH_E_RANGE`;
 - before writing the header ("memory ran out reserving room to write the
   header"): 512 KiB plus 6 times the header's size, counted by emitting it
   without keeping it (up to the header limits);
@@ -358,7 +378,9 @@ and the fourth review's (text that only looks like exponents in quoted
 names, comments and hex digests; many `1e999`, `1e-999`, `1e308`,
 `1e5000` and `1.e+300`; FASTA and GFA headers after a line of a vertical
 tab), plain and gzip; and, with raised header limits (64 MiB, 10 million
-lines), scalars of line breaks, many items, deep items. That is evidence,
+lines), scalars of line breaks, many items, deep items; and, since review
+of #315, metadata and a restamp that fail their schema item by item
+(4,000 items: about 18 MiB free; Chicory 3,000). That is evidence,
 not a guarantee: the allowances are measured, not
 bounds, and metadata of a shape they did not cover can need more and then
 traps. They raise the least memory a combine needs (measured, Node):
@@ -388,6 +410,114 @@ the metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
 reads, so about 0.5 GiB at the default 64 MiB `metadata_bytes`; a sequence
 file's header is read by the verify path, which streams the rest. Convert
 reserves no room: running out of memory within those bounds traps.
+
+Parent links (0.6) are `fh_engine_verify_parent_links` of the C ABI on
+bytes: the target's `derivedFrom` claims checked against candidate parents
+(rule C3). `target_c` is the target's container (`FH_C_AUTO` sniffs its
+content), `(t_p, t_n)` its bytes, `flags` 0 or 1 (`FH_PL_REQUIRE_ALL`:
+unchecked claims are failures). `(d_p, d_n)` is the parents' descriptor
+table, 20 bytes per parent, five little-endian u32s: the label's pointer
+and length (UTF-8, display text only), the container (an `FH_C_*` code as
+an i32; `FH_C_AUTO` sniffs content, never the label), and the data's
+pointer and length (gzip/BGZF allowed); `(0, 0)` is no parents. A parent's
+identity in the result is its index in the table; labels need not be
+unique, are echoed verbatim and escaped in messages. Every buffer is the
+host's and is only read during the call (one buffer may back several
+parents and the target). There are no paths: the module reads no files.
+
+The checks come first, in this order, each a call failure with no result:
+the engine handle; the target and the table, each a NULL pointer with a
+nonzero length (`FH_E_NULL_ARG`); a table whose size is not a multiple of
+20; the target container ("unknown target container"); the flags ("unknown
+flags 0x.."); then each parent in turn: its label or data a NULL pointer
+with a nonzero length (`FH_E_NULL_ARG`, "parent i: label is NULL with
+nonzero length", "parent i: data is NULL with nonzero length"), its label
+("parent i: label is not UTF-8") and its container ("parent i: unknown
+container"); then the engine's limits, as `fh_engine_verify_parent_links`
+gives them: more than `parent_link_parents` parents, or a label over
+`parent_link_label_bytes` bytes (4096 each by default, raisable with
+`raise_limits`). All but the NULL pointers are `FH_E_INVALID_ARGUMENT`.
+All of these come before anything sized by the parents is allocated, so
+they never depend on the memory free. (The C ABI checks a parent's label
+and container when it is added to the set, before the call, so there too
+they come before the call's own checks.)
+
+Its memory: the module holds the inputs (copied in by the host), every
+parent's report and reference view, the target's report and the document.
+Nothing about the result can be a verdict on memory: running out is
+`FH_E_RANGE`, never a `fail` or `not-run` status and never a trap. The
+engine's work does not allocate fallibly, so in the module it reserves
+working room and releases it at once before each step that grows with the
+inputs, as combine does ("memory ran out reserving room to ... in the
+parent-link check; use a host with more memory"):
+
+- the call's tables, after the limits: 512 KiB plus three times the
+  per-parent records (the computed parent, its row, its reference view, its
+  diagnostics) for each parent;
+- before reading each input: 512 KiB, plus, for the target once and for a
+  parent twice (its reference view reads its header again and keeps a
+  second record), the room combine reserves before reading metadata of that
+  container (512 KiB, 12 times the header block or metadata read, 512 bytes
+  per estimated YAML node, 3 bytes per exponent digit, the framer's room;
+  see above). An `auto` input is charged for the container it sniffs (a
+  gzip one by inflating at most 64 KiB, after 512 KiB is reserved for the
+  inflater). The node estimate counts delimiters; an alias can repeat a
+  subtree, so text with both an anchor and an alias (a `&name` and a
+  `*name` where tokens start) is charged the node limit, and a `*` or `&`
+  in prose is not;
+- once each input's record is read, before it is checked (as in combine,
+  below): 512 KiB plus 1 KiB per node and twice its text, counted from the
+  record; and, when the record fails its schema, 4 KiB more per node of
+  the fields its schema describes and four times their text (an unknown
+  or extension field counts as its key: the validator reports and quotes
+  nothing below it; FHGFF3's schemas, whose root `anyOf` and `not` quote
+  the whole record, count it all). The schema validator builds every
+  error before the first is reported, several per node of a list that
+  fails item by item, and a list of links can keep a warning per node:
+  measured natively at up to about 4,070 and 610 bytes a node. A record
+  that fails its schema is charged so whatever the number of errors (they
+  are not known until they are built). A record without a `checksum`
+  (combine's metadata, as a rule) is judged by its schema with
+  `checksum` not required: its absence alone is one error, not charged;
+- before the verdicts: the claims, the parent indices each keeps and the
+  largest transient pair, counted exactly from the digests without
+  allocating, the claims' text, each diagnostic's message counted from the
+  labels and claim text it shows (escaped, cut, at most 8 labels) plus
+  256 bytes, and the labels.
+
+The document is then written in pieces (a claim, a parent row, a report, a
+diagnostic): first into a counter, then into one buffer of exactly that
+size, allocated fallibly ("the parent-link document of n bytes does not
+fit in the module's memory"), with room for the largest piece's JSON tree
+(256 KiB plus 128 bytes per node and twice its text) reserved and released
+before each pass. Natively nothing is reserved; whenever memory suffices
+the document is the native one, byte for byte.
+
+Swept across the point where the call's result first fits (Node in 64
+KiB steps, 256 KiB for its five slowest shapes, Chicory in 64 KiB to 1
+MiB steps), every step was `FH_E_RANGE`
+or the result, byte for byte, and the instance stayed usable: under Node
+the golden vector, a 2 MiB parent, three gzip parents, a sniffed gzip
+parent, three parents with 220 KB headers, one such header gzip, a dense
+header (6,500 flow mappings), 220 KB of metadata as a parent, 1,000
+parents, 2,000 claims against 100 parents, a large target, a record that
+fails its schema item by item (4,000 items) as the target, a parent and a
+metadata target, an FHT target of 4,000 empty claims, 13,000 links that
+each warn, a `*` in a parent's prose and a failing list at the node limit
+(19,900 items); under Chicory the golden vector, gzip parents, a large
+header, 1,000 claims against 50 parents and a failing record (3,000
+items) as the target and as a parent. Parent links, combine, strip and
+SeqCol were also called with almost nothing left beside their inputs
+(from 64 bytes short of them to 1.6 KB past; parent links and combine
+under Chicory too): `FH_E_RANGE` or the result, never a trap. That is
+evidence, not a guarantee: the allowances are measured, not bounds. The
+room raises the least memory a call needs (Node): about 1.6 MiB free for
+the golden vector (with or without a `*` in prose), 3.8 MiB for a 2 MiB
+parent, 7.6 to 8 MiB for a small gzip parent or 1,000 parents, 26 to 28
+MiB for headers of about 220 KB, 42 MiB for 2,000 claims against 100
+parents, 23 MiB for a record failing its schema 4,000 times, 48 MiB for
+4,000 empty FHT claims, 55 MiB for 13,000 warning links and 119 MiB for a
+failing list at the node limit.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
@@ -440,6 +570,26 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   null unless computed, `warnings[]`, `message` (for `no-stats`) or null,
   `diagnostic` (for `rejected`) or null.
 
+- **Parent links** (PyO3 `verify_parent_links`): `status` (`pass`, `fail`,
+  `not-run`; never `pass` unless every claim matched), `require_all`,
+  `claims[]` in header order (`index`, `header_type` and `checksum`, each
+  null for an incomplete claim's missing text, `relationship`, `verdict`
+  `checked-pass`/`checked-fail`/`not-checked`, `reason` null or
+  `no-supplied-parent-of-type`/`no-readable-parent-of-type`/
+  `incomplete-claim`, `parents[]`: the indices it names), `parents[]` in
+  call order (`label` verbatim, `disposition` `recorded-match`/
+  `not-recorded`/`unchecked`/`compared-no-match`, `code` and `message` of
+  an unchecked parent's first error or null, `report`: the parent's own
+  verify report, never folded into `status`, and `reference`: the
+  reference reader's view, Tools-Python `cli._parent`, with `status`
+  `read`/`unread`/`raised`/`limit`, `checksum`, `header_type` and
+  `metadata` (read), `reason` (unread), `type` and `message` (raised),
+  `exact` (unread and raised: whether the reason or message is the
+  reference's own text; when false the status itself can differ) and
+  `diagnostic` (limit), each null where it does not apply), `target` (the
+  target's report), `diagnostics[]` (diagnostics with `parent`, an index or
+  null) and `notices[]`.
+
 Every field of the engine structs is projected (`src/api.rs` destructures
 them without `..`), and `tests/shapes.rs` pins each object's keys to the PyO3
 dicts and the C accessor fields. Where the shapes differ, it is by design:
@@ -450,6 +600,8 @@ dicts and the C accessor fields. Where the shapes differ, it is by design:
 | `provenance.limits_applied` | `{name: {value, raised}}` | `{name: (value, raised)}` | `FH_PROV_LIMITS_APPLIED`: JSON array of `{kind, value, raised}` |
 | strip payload | the result's binary data | `payload` key | the caller's writer |
 | combine/convert output | the result's binary data | `output` key | `fh_written_output` |
+| parent-link reports | this interface's reports | `report_to_py` dicts | borrowed `fh_result`s |
+| parent-link reference view | `{status, ...}`, every key present | the same dict | `fh_parentlinks_parent_reference*` (fields 0-6) |
 
 JSON objects are named-key objects throughout (no tuples), so every host's
 JSON reader sees the same shape.
@@ -504,3 +656,7 @@ call without poisoning the instance.
   with the module before and after. (The C ABI stays 0.7 for the same
   reason: `fh_engine_strip_bytes` returns `FH_E_RANGE` where the process
   aborted.)
+- 0.6 adds an export (`fh_verify_parent_links`) and its document; nothing
+  else changes. The 0.6 hosts refuse 0.5 (whose module lacks it) and 0.7; a
+  0.5 host refuses a 0.6 module by the same rule. The C ABI stays 0.7: the
+  engine gains only an additive Rust API.

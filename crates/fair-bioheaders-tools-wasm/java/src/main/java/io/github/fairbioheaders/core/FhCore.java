@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -85,6 +86,10 @@ public final class FhCore {
     public static final int C_NO_GENOME = -2;
     /** {@code fh_container_for_name}'s result for a name that is not UTF-8. */
     public static final int C_INVALID_NAME = -3;
+    /** {@code FH_PL_REQUIRE_ALL}: a parent-link call reports unchecked claims as failures. */
+    public static final int PL_REQUIRE_ALL = 1;
+    /** Bytes per parent in {@code fh_verify_parent_links}'s descriptor table. */
+    private static final int PARENT_DESCRIPTOR = 20;
     /**
      * The largest result document this host decodes into a {@code String} (as the JS host:
      * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
@@ -126,7 +131,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 5;
+    public static final int WASM_INTERFACE_MINOR = 6;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;
@@ -543,6 +548,61 @@ public final class FhCore {
             throw FhException.of(r);
         }
         return r;
+    }
+
+    /**
+     * The raw parent-link call ({@code fh_verify_parent_links}), for parity tests and low-level
+     * use: the target and each parent's label and data are copied in (the same array given more
+     * than once, or as the target too, is copied once), the descriptor table is built and copied
+     * in, and all are freed when the call returns. Never throws on a non-zero rc.
+     */
+    public Result rawParentLinks(
+            int engine, int targetContainer, byte[] target, List<FhParent> parents, int flags) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(parents, "parents");
+        for (int i = 0; i < parents.size(); i++) {
+            Objects.requireNonNull(parents.get(i), "parent " + i);
+        }
+        return onWorker(() -> {
+            List<long[]> copies = new ArrayList<>();
+            IdentityHashMap<byte[], Integer> copied = new IdentityHashMap<>();
+            try {
+                Function<byte[], Integer> hold = b -> {
+                    int p = copyIn(b);
+                    copies.add(new long[] {p, b.length});
+                    return p;
+                };
+                Function<byte[], Integer> holdData = b -> {
+                    Integer seen = copied.get(b);
+                    if (seen != null) {
+                        return seen;
+                    }
+                    int p = hold.apply(b);
+                    copied.put(b, p);
+                    return p;
+                };
+                int tp = holdData.apply(target);
+                java.nio.ByteBuffer table = java.nio.ByteBuffer.allocate(PARENT_DESCRIPTOR * parents.size())
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (FhParent parent : parents) {
+                    int dp = holdData.apply(parent.data());
+                    table.putInt(hold.apply(parent.label()));
+                    table.putInt(parent.label().length);
+                    table.putInt(parent.container());
+                    table.putInt(dp);
+                    table.putInt(parent.data().length);
+                }
+                byte[] descriptors = table.array();
+                int dp = hold.apply(descriptors);
+                return take(call(instance.export("fh_verify_parent_links"),
+                        engine, targetContainer, tp, target.length, dp, descriptors.length,
+                        flags & 0xffffffffL)[0]);
+            } finally {
+                for (long[] c : copies) {
+                    release((int) c[0], (int) c[1]);
+                }
+            }
+        });
     }
 
     /** {@code FH_C_*} of a genome path, as the reference reads it ({@link #C_UNSUPPORTED}). */

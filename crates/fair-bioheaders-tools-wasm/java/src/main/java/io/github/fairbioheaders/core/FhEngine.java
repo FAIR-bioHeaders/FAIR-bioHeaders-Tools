@@ -234,6 +234,58 @@ public final class FhEngine implements AutoCloseable {
         return core.checked("fh_convert_bytes", handle, from, data, to);
     }
 
+    /**
+     * Verify the target's {@code derivedFrom} parent claims (rule C3) against candidate parents
+     * held whole, as the C ABI's {@code fh_engine_verify_parent_links} and PyO3 {@code
+     * verify_parent_links}. Each parent's identity in the result is its index in {@code parents};
+     * {@code targetContainer} is {@link FhCore#C_AUTO} or any container; the target and parents
+     * may be gzip/BGZF; {@code requireAll} reports unchecked claims as failures.
+     *
+     * <p>The result (JSON) is {@code status} ({@code pass}, {@code fail} or {@code not-run}, never
+     * {@code pass} unless every claim matched), {@code require_all}, {@code claims} (each with its
+     * {@code verdict}, {@code reason} and the parent indices it names), {@code parents} (each with
+     * its {@code disposition}, an unchecked one's first error {@code code} and {@code message},
+     * its own verify {@code report}, and {@code reference}, the view of the reference reader
+     * Tools-Python {@code cli._parent}: {@code status} {@code read}, {@code unread}, {@code
+     * raised} or {@code limit}, with {@code exact}, whether a reason or message is the
+     * reference's own text), {@code target} (the target's report), {@code diagnostics} (each with
+     * {@code parent}, an index or null) and {@code notices}. A match confirms file identity only.
+     *
+     * <p>More parents than the engine's {@code parent_link_parents} limit or a label over {@code
+     * parent_link_label_bytes} (4096 each, raisable with {@code raise_limits}) is an {@link
+     * FhException} with code 3. The module holds the target and every parent at once (one copy of
+     * an array given twice) and reserves working room before each input and for the result;
+     * memory that runs out is code 4 (range), and the instance stays usable.
+     *
+     * <p>Numbers in the result are exact, as in the metadata: a report may carry a number of
+     * hundreds or thousands of digits (a parent's {@code x-} field, say). Jackson's default {@code
+     * StreamReadConstraints} refuse a number over 1,000 digits ({@code StreamConstraintsException});
+     * read the result with a raised cap, for example {@code new ObjectMapper(JsonFactory.builder()
+     * .streamReadConstraints(StreamReadConstraints.builder().maxNumberLength(Integer.MAX_VALUE)
+     * .build()).build())}, or with any reader that keeps numbers as text.
+     *
+     * @throws NullPointerException if {@code target}, {@code parents} or a parent is null
+     */
+    public String verifyParentLinks(
+            int targetContainer, byte[] target, java.util.List<FhParent> parents, boolean requireAll) {
+        java.util.Objects.requireNonNull(target, "target");
+        java.util.Objects.requireNonNull(parents, "parents");
+        for (int i = 0; i < parents.size(); i++) {
+            java.util.Objects.requireNonNull(parents.get(i), "parent " + i);
+        }
+        FhCore.Result r = core.rawParentLinks(
+                handle, targetContainer, target, parents, requireAll ? FhCore.PL_REQUIRE_ALL : 0);
+        if (r.rc() != 0) {
+            throw FhException.of(r);
+        }
+        return r.json();
+    }
+
+    /** {@code verifyParentLinks(C_AUTO, target, parents, false)}. */
+    public String verifyParentLinks(byte[] target, java.util.List<FhParent> parents) {
+        return verifyParentLinks(FhCore.C_AUTO, target, parents, false);
+    }
+
     private static void checkChunkSize(int chunkSize) {
         if (chunkSize <= 0) {
             throw new IllegalArgumentException("chunkSize must be positive, not " + chunkSize);

@@ -403,6 +403,156 @@ pub(crate) mod room {
     /// thousands of short lines (review of #308: 300,000 lines needed a
     /// 12 MiB block after the room).
     pub(super) const PER_HEADER_LINE: usize = 128;
+    /// Per node of a record that fails its schema, while it is checked:
+    /// the validator builds every error before the first is reported (each
+    /// with its paths, and for `anyOf` the errors of every branch), and
+    /// each becomes a diagnostic. Measured natively (64-bit, so more than
+    /// in Wasm) at up to about 4,070 bytes a node, for a list of empty
+    /// mappings where FHT `derivedFrom` claims are expected (four errors
+    /// each; review of #315).
+    pub(crate) const PER_SCHEMA_NODE: usize = 4 << 10;
+    /// Per byte of the record's text (its strings, keys and numbers'
+    /// digits) while it fails its schema: the validator's copy of the
+    /// record and the values its messages quote; measured at about 1.1.
+    pub(crate) const PER_SCHEMA_TEXT_BYTE: usize = 4;
+    /// Per node of any record, while it is checked (its selection, its
+    /// family's checks, the diagnostics they keep): a list of links each
+    /// warned about (R14) keeps a diagnostic a node, measured natively at
+    /// about 610 bytes a node (review of #315).
+    pub(crate) const PER_CHECK_NODE: usize = 1 << 10;
+    /// Per byte of the record's text while it is checked.
+    pub(crate) const PER_CHECK_TEXT_BYTE: usize = 2;
+
+    use std::cell::Cell;
+
+    /// Whether a record about to be checked against its schema first
+    /// reserves room for the check ([`SchemaRoom`]).
+    #[derive(Clone, Copy)]
+    enum Schema {
+        Off,
+        Armed,
+        /// The room for a check did not fit (its size): later checks are
+        /// skipped, and the call that armed it reports the failure.
+        Faulted(usize),
+    }
+
+    thread_local! {
+        static SCHEMA: Cell<Schema> = const { Cell::new(Schema::Off) };
+    }
+
+    /// Room for checking records, while this is alive (Wasm only;
+    /// natively it does nothing). Checking a record is the step of a read
+    /// whose memory scales with what the record gets wrong, not with its
+    /// text: a record that fails its schema item by item has several errors
+    /// a node, all built at once, and a list of links can keep a warning a
+    /// node (review of #315). The read's room ([`super::Engine::metadata_room`])
+    /// is estimated before the record exists; so, armed, each record, once
+    /// read, first reserves and releases room for its checks by its nodes
+    /// and text counted exactly ([`super::check_room`]), and one that fails
+    /// its schema more ([`super::schema_room`]). When the room does not fit, that check and every later one is
+    /// skipped and [`SchemaRoom::fault`] gives its size: the report is
+    /// incomplete, and the caller returns its out-of-memory error instead.
+    pub(crate) struct SchemaRoom {
+        previous: Schema,
+    }
+
+    impl SchemaRoom {
+        pub(crate) fn arm() -> SchemaRoom {
+            let state = if RESERVED { Schema::Armed } else { Schema::Off };
+            SchemaRoom {
+                previous: SCHEMA.with(|s| s.replace(state)),
+            }
+        }
+
+        /// The room that did not fit, if a check was skipped.
+        pub(crate) fn fault(&self) -> Option<usize> {
+            match SCHEMA.with(Cell::get) {
+                Schema::Faulted(bytes) => Some(bytes),
+                _ => None,
+            }
+        }
+    }
+
+    impl Drop for SchemaRoom {
+        fn drop(&mut self) {
+            SCHEMA.with(|s| s.set(self.previous));
+        }
+    }
+
+    /// Whether a schema check was skipped for want of room (see
+    /// [`SchemaRoom`]); later checks are skipped too.
+    pub(crate) fn schema_skipped() -> bool {
+        matches!(SCHEMA.with(Cell::get), Schema::Faulted(_))
+    }
+
+    /// Before a record is checked against its schema: with room armed,
+    /// reserve and release `needed()` (`None`: nothing more is needed).
+    /// False when it does not fit: skip the check.
+    pub(crate) fn schema_fits(needed: impl FnOnce() -> Option<usize>) -> bool {
+        match SCHEMA.with(Cell::get) {
+            Schema::Off => true,
+            Schema::Faulted(_) => false,
+            Schema::Armed => {
+                let Some(bytes) = needed() else {
+                    return true;
+                };
+                let mut reserved = Vec::<u8>::new();
+                if reserved.try_reserve_exact(bytes).is_ok() {
+                    true
+                } else {
+                    SCHEMA.with(|s| s.set(Schema::Faulted(bytes)));
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// The room for checking `record` ([`room::SchemaRoom`]): for any record,
+/// [`room::PER_CHECK_NODE`] a node; for one that fails its schema,
+/// [`room::PER_SCHEMA_NODE`] more.
+pub(crate) fn check_room(record: &Value) -> usize {
+    let (nodes, text) = record_size(record);
+    room::FIXED
+        .saturating_add(nodes.saturating_mul(room::PER_CHECK_NODE))
+        .saturating_add(text.saturating_mul(room::PER_CHECK_TEXT_BYTE))
+}
+
+/// The room for checking a record against its schema when it fails it
+/// ([`room::SchemaRoom`]), by the nodes the schema checks and the record's
+/// text (`schema::validate_record` counts them).
+pub(crate) fn schema_room(nodes: usize, text: usize) -> usize {
+    room::FIXED
+        .saturating_add(nodes.saturating_mul(room::PER_SCHEMA_NODE))
+        .saturating_add(text.saturating_mul(room::PER_SCHEMA_TEXT_BYTE))
+}
+
+/// The nodes of `record`, counted as [`count_nodes`] counts them, and its
+/// text (strings, keys and the digits numbers are written out with).
+/// Counted by recursion (no allocation; the depth is bounded by
+/// `yaml_depth`, as the parser's own).
+pub(crate) fn record_size(record: &Value) -> (usize, usize) {
+    fn count(value: &Value, nodes: &mut usize, text: &mut usize) {
+        *nodes = nodes.saturating_add(1);
+        match value {
+            Value::String(s) => *text = text.saturating_add(s.len()),
+            Value::Number(n) => {
+                *text = text.saturating_add(n.expanded_digits().saturating_add(32));
+            }
+            Value::Array(items) => items.iter().for_each(|v| count(v, nodes, text)),
+            Value::Object(entries) => {
+                for (key, v) in entries {
+                    *nodes = nodes.saturating_add(1);
+                    *text = text.saturating_add(key.len());
+                    count(v, nodes, text);
+                }
+            }
+            Value::Null | Value::Bool(_) => {}
+        }
+    }
+    let (mut nodes, mut text) = (0usize, 0usize);
+    count(record, &mut nodes, &mut text);
+    (nodes, text)
 }
 
 /// The number of YAML nodes in `value` (each scalar, sequence and mapping,
@@ -430,8 +580,12 @@ fn count_nodes(value: &Value) -> (usize, usize) {
 /// An upper estimate of the YAML nodes in `text`, without parsing: each
 /// node but the first is introduced by a line break, `,`, `:`, `-`, `?`,
 /// `[` or `{` (a mapping key and its value by one `:`), so at most twice
-/// their count plus two. An alias (`*`) can repeat a subtree, so text with
-/// one is charged `limit`.
+/// their count plus two. An alias can repeat a subtree, so text with one
+/// is charged `limit`: an alias is a `*` and an anchor a `&` where a token
+/// starts (at the text's or a line's start, or after a blank, `,`, `:`,
+/// `[`, `{`, `-` or `?`) followed by a name character, and text is charged
+/// only when it has both (review of #315: a `*` in a description, such as
+/// `*E. coli*`, charged a small header the whole limit).
 ///
 /// Also the digits its numbers' exponents expand to ([`NodeCount`]).
 fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
@@ -465,7 +619,14 @@ fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
 #[derive(Default)]
 struct NodeCount {
     delimiters: usize,
+    /// Whether an anchor (`&name`) and an alias (`*name`) were seen where
+    /// a token starts.
+    anchor: bool,
     alias: bool,
+    /// The byte before the current one, if any, and a `&` or `*` that
+    /// started a token, until the next byte says whether a name follows.
+    prev: Option<u8>,
+    pending: Option<u8>,
     /// Digits that exponents expand to.
     expansion: usize,
     token: Token,
@@ -516,10 +677,33 @@ impl NodeCount {
             }
             match b {
                 b'\n' | b'\r' | b',' | b':' | b'-' | b'?' | b'[' | b'{' => self.delimiters += 1,
-                b'*' => self.alias = true,
                 _ => {}
             }
+            if let Some(sigil) = self.pending.take() {
+                let name = !matches!(
+                    b,
+                    b' ' | b'\t' | b'\n' | b'\r' | b',' | b'[' | b']' | b'{' | b'}'
+                );
+                if name && sigil == b'&' {
+                    self.anchor = true;
+                } else if name {
+                    self.alias = true;
+                }
+            }
+            let token_start = matches!(
+                self.prev,
+                None | Some(b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' | b'[' | b'{' | b'-' | b'?')
+            );
+            if token_start && matches!(b, b'&' | b'*') {
+                self.pending = Some(b);
+            }
+            self.prev = Some(b);
         }
+    }
+
+    /// Whether the text has both an anchor and an alias.
+    fn aliased(&self) -> bool {
+        self.anchor && self.alias
     }
 
     /// The token state after `b`.
@@ -576,7 +760,7 @@ impl NodeCount {
     }
 
     fn estimate(&self, limit: usize) -> usize {
-        if self.alias {
+        if self.aliased() {
             return limit;
         }
         self.delimiters
@@ -690,6 +874,10 @@ struct HeaderScan {
     /// The current line's count, from after its prefix, when it is a
     /// header line.
     count: NodeCount,
+    /// Whether a header line so far had an anchor, and one an alias: the
+    /// header is one YAML text, so they may be on different lines.
+    anchor: bool,
+    alias: bool,
     done: bool,
     /// The most bytes of other lines to scan, the bytes of other lines
     /// scanned, and whether the scan stopped at the bound.
@@ -717,6 +905,8 @@ impl HeaderScan {
             length: 0,
             text: false,
             count: NodeCount::default(),
+            anchor: false,
+            alias: false,
             done: false,
             bound,
             other: 0,
@@ -767,6 +957,8 @@ impl HeaderScan {
 
     fn end_line(&mut self) {
         if self.is_header() {
+            self.anchor |= self.count.anchor;
+            self.alias |= self.count.alias;
             self.total = self.total.saturating_add(self.length);
             self.nodes = self
                 .nodes
@@ -802,13 +994,26 @@ impl HeaderScan {
         if !self.done && self.length > 0 {
             self.end_line();
         }
-        let nodes = self.nodes.min(self.node_limit);
+        let nodes = if self.anchor && self.alias {
+            self.node_limit
+        } else {
+            self.nodes.min(self.node_limit)
+        };
         (
             self.total.min(self.cap),
             nodes,
             self.expansion.min(nodes.saturating_mul(CANONICAL_DIGITS)),
         )
     }
+}
+
+/// [`CombineError::OutOfMemory`] for a schema check whose room
+/// ([`room::SchemaRoom`]) did not fit.
+fn schema_out_of_memory(bytes: usize, what: &str) -> CombineError {
+    CombineError::OutOfMemory(format!(
+        "memory ran out reserving room to check {what} ({bytes} bytes); use a host with more \
+         memory"
+    ))
 }
 
 /// Reserve `bytes` and release them at once (see [`room`]).
@@ -931,11 +1136,19 @@ impl Engine {
         sequence: &[u8],
         container: Container,
     ) -> Result<Combined, CombineError> {
+        let schema = room::SchemaRoom::arm();
         let record = crate::engine::guard(|| {
             self.reserve_metadata_room(metadata_container, metadata)?;
             self.read_metadata(metadata_container, metadata)
-        })?;
-        self.combine_value(&record, sequence, container)
+        });
+        if let Some(bytes) = schema.fault() {
+            return Err(schema_out_of_memory(bytes, "the metadata"));
+        }
+        let combined = self.combine_value(&record?, sequence, container);
+        if let Some(bytes) = schema.fault() {
+            return Err(schema_out_of_memory(bytes, "the header"));
+        }
+        combined
     }
 
     /// Reserve and release at once room for writing the header (see
@@ -1036,12 +1249,25 @@ impl Engine {
         if !room::RESERVED {
             return Ok(());
         }
-        let node_limit = self.size_limit(LimitKind::YamlNodes);
-        let gzip = metadata.starts_with(&crate::gzip::MAGIC);
-        if gzip {
-            // The inflating pass below holds an inflater.
+        if metadata.starts_with(&crate::gzip::MAGIC) {
+            // The inflating pass of `metadata_room` holds an inflater.
             reserve_room(room::FIXED, "read the metadata")?;
         }
+        reserve_room(self.metadata_room(container, metadata), "read the metadata")
+    }
+
+    /// The working room for reading `input` as `container` (a metadata
+    /// container, or a sequence container whose header is read) through an
+    /// `Operation::Verify` read and holding the record it gives: the
+    /// allowances of [`room`] for the text read (the header block, at most
+    /// `header_bytes`, or the metadata, at most `metadata_bytes`), its YAML
+    /// nodes and its exponents' digits, plus the framer's room. Counted
+    /// without allocating (a gzip input by an inflating pass that keeps
+    /// nothing). Also the parent-link call's room for each input it reads
+    /// (`Engine::try_verify_parent_links`).
+    pub(crate) fn metadata_room(&self, container: Container, metadata: &[u8]) -> usize {
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let gzip = metadata.starts_with(&crate::gzip::MAGIC);
         let (read, nodes, expansion, framer) = match container.kind() {
             Some(kind) => {
                 let cap = self.size_limit(LimitKind::HeaderBytes);
@@ -1066,20 +1292,16 @@ impl Engine {
                     // The buffer grows by doubling past the limit: the old
                     // block and the new one, twice its size, at once.
                     let buffer = limit.saturating_add(crate::engine::FEED_CHUNK);
-                    return reserve_room(
-                        room::FIXED.saturating_add(buffer.saturating_mul(3)),
-                        "read the metadata",
-                    );
+                    return room::FIXED.saturating_add(buffer.saturating_mul(3));
                 }
                 (size, nodes, expansion, 0)
             }
         };
-        let bytes = room::FIXED
+        room::FIXED
             .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
-            .saturating_add(framer);
-        reserve_room(bytes, "read the metadata")
+            .saturating_add(framer)
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).
@@ -1777,6 +1999,37 @@ mod tests {
             header_estimate(Kind::Fasta, late.as_bytes(), 1 << 20, 1000),
             (0, 0, 0)
         );
+    }
+
+    /// Review of #315 (L2): only an anchor and an alias where tokens start
+    /// charge the node limit; a `*` or `&` in prose does not, and a header's
+    /// anchor and alias may be on different lines.
+    #[test]
+    fn only_anchors_with_aliases_charge_the_limit() {
+        let limit = 20_000;
+        for prose in [
+            "description: grown in *E. coli*, see *notes*\n",
+            "a: x * y\nb: [p & q, 1]\n",
+            "a: '&x'\nb: s*x\n",
+            "a: & x\nb: * x\n",
+        ] {
+            assert!(text_estimate(prose.as_bytes(), limit).0 < 100, "{prose}");
+        }
+        for aliased in [
+            "a: &x [1]\nb: *x\n",
+            "a: !t &x 1\nb: [*x, *x]\n",
+            "- &x 1\n- *x\n",
+        ] {
+            assert_eq!(
+                text_estimate(aliased.as_bytes(), limit).0,
+                limit,
+                "{aliased}"
+            );
+        }
+        let star = b";~description: *E. coli*\n;~genome: g\n>s\nACGT\n";
+        assert!(header_estimate(Kind::Fasta, star, 1 << 20, limit).1 < 100);
+        let split = b";~a: &x [1]\n;~genome: g\n;~b: *x\n>s\nACGT\n";
+        assert_eq!(header_estimate(Kind::Fasta, split, 1 << 20, limit).1, limit);
     }
 
     /// Review of #305 (round 3, M-1): gzip metadata is measured by its

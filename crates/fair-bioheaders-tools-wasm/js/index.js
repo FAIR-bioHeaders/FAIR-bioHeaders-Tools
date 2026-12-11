@@ -40,6 +40,12 @@ const CONTAINER_NAMES = {
   "metadata-json": 6,
 };
 
+/** `FH_PL_*` flags of a parent-link call. */
+export const PARENT_LINKS = Object.freeze({ REQUIRE_ALL: 1 });
+
+// Bytes per parent in `fh_verify_parent_links`'s descriptor table.
+const PARENT_DESCRIPTOR = 20;
+
 // `genome_c` for a header report without a genome.
 const NO_GENOME = -2;
 // `fh_container_for_name` for a name that is not UTF-8.
@@ -91,9 +97,17 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 5 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 6 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
+// A call's options: omitted, or an object (null or a number is an argument
+// error, as the other argument checks, not a bare TypeError).
+function options(value, what) {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object") throw new FhError(3, `${what}: options must be an object, not ${value === null ? "null" : typeof value}`);
+  return value;
+}
+
 export class FhError extends Error {
   constructor(code, message) {
     super(message);
@@ -240,7 +254,12 @@ function asBytes(data) {
 
 function containerCode(c) {
   if (c === undefined || c === null) return CONTAINER.AUTO;
-  if (typeof c === "number") return c;
+  if (typeof c === "number") {
+    // A code is an i32; anything else would be coerced silently (1.5 to 1,
+    // NaN to 0, 2^32 + 1 to 1) (review of #315).
+    if (!Number.isInteger(c) || c < -(2 ** 31) || c >= 2 ** 31) throw new FhError(3, `container code ${c} is not a 32-bit integer`);
+    return c;
+  }
   const code = CONTAINER_NAMES[c];
   if (code === undefined) throw new FhError(3, `unknown container ${JSON.stringify(c)}`);
   return code;
@@ -409,7 +428,15 @@ export class FhCore {
             `the result document is ${jn} bytes, over the ${this.#maxResultJsonBytes}-byte limit of ${bound}`,
           );
         }
-        const json = utf8.decode(mem().subarray(jp, jp + jn));
+        let json;
+        try {
+          json = utf8.decode(mem().subarray(jp, jp + jn));
+        } catch (e) {
+          // The string could not be allocated: the host's condition, raised
+          // after the module returned, so the instance is not mid-call.
+          if (!(e instanceof RangeError)) throw e;
+          throw new FhError(4, `the result document of ${jn} bytes cannot be decoded: ${e.message}`);
+        }
         const dp = u32(x.fh_result_data_ptr(r));
         const dn = u32(x.fh_result_data_len(r));
         if (dn > this.#maxResultDataBytes) {
@@ -479,6 +506,60 @@ export class FhCore {
     return f;
   }
 
+  /**
+   * The raw parent-link call (`fh_verify_parent_links`), for parity tests and
+   * low-level use: `parents` is an array of `{ label, container, data }`
+   * (`label` a string or bytes, `container` an `FH_C_*` code or name,
+   * default auto). Each label and data buffer is copied in (the same data
+   * object given more than once, or as the target too, is copied once) and
+   * the descriptor table is built and copied in; all are freed when the call
+   * returns. Returns `{ rc, json, data, handle }` and never throws on an rc.
+   */
+  rawParentLinks(engineHandle, targetContainer, target, parents, flags) {
+    const f = this.#export("fh_verify_parent_links");
+    if (!Array.isArray(parents)) throw new TypeError("parents must be an array");
+    const tc = containerCode(targetContainer);
+    const entries = parents.map((p, i) => {
+      if (p === null || typeof p !== "object") throw new TypeError(`parent ${i} must be an object`);
+      return { label: asBytes(p.label ?? ""), container: containerCode(p.container), data: p.data };
+    });
+    const held = [];
+    const copied = new Map();
+    const hold = (b) => {
+      const p = this.#copyIn(b);
+      held.push([p, b.length]);
+      return p;
+    };
+    const holdData = (data) => {
+      const b = asBytes(data);
+      if (typeof data !== "object" || data === null) return [hold(b), b.length];
+      let p = copied.get(data);
+      if (p === undefined) {
+        p = hold(b);
+        copied.set(data, p);
+      }
+      return [p, b.length];
+    };
+    try {
+      const [tp, tn] = holdData(target);
+      const table = new Uint8Array(PARENT_DESCRIPTOR * entries.length);
+      const view = new DataView(table.buffer);
+      entries.forEach((e, i) => {
+        const at = i * PARENT_DESCRIPTOR;
+        const [dp, dn] = holdData(e.data);
+        view.setUint32(at, hold(e.label), true);
+        view.setUint32(at + 4, e.label.length, true);
+        view.setInt32(at + 8, e.container, true);
+        view.setUint32(at + 12, dp, true);
+        view.setUint32(at + 16, dn, true);
+      });
+      const dp = hold(table);
+      return this.#take(this.#call(() => f(engineHandle, tc, tp, tn, dp, table.length, flags)));
+    } finally {
+      for (const [p, n] of held) this.#release(p, n);
+    }
+  }
+
   /** `FH_C_*` of a genome path, as the reference reads it (-1 unsupported). */
   containerForName(name) {
     const c = this.#withBytes(name, (p, n) => this.#call(() => this.#x.fh_container_for_name(p, n)));
@@ -535,7 +616,8 @@ export class Engine {
    * Verify (default) or validate one input held whole:
    * `verify(bytes, { op: "verify" | "validate", container: "auto" | "fasta" | ... })`.
    */
-  verify(data, { op, container } = {}) {
+  verify(data, opts) {
+    const { op, container } = options(opts, "verify");
     const o = opCode(op);
     const c = containerCode(container);
     return parse(
@@ -544,12 +626,14 @@ export class Engine {
   }
 
   /** `verify(data, { op: "validate", ... })`. */
-  validate(data, { container } = {}) {
+  validate(data, opts) {
+    const { container } = options(opts, "validate");
     return this.verify(data, { op: "validate", container });
   }
 
   /** A chunked read, for inputs not held whole. */
-  stream({ op, container } = {}) {
+  stream(opts) {
+    const { op, container } = options(opts, "stream");
     const o = opCode(op);
     const c = containerCode(container);
     const out = this.#ops.result(() => this.#ops.x.fh_stream_new(this.handle, o, c));
@@ -561,8 +645,8 @@ export class Engine {
    * reader loop, ...), stopping early for validate once the verdict is
    * decided, as `verify_reader` does.
    */
-  async verifyChunks(chunks, options = {}) {
-    const stream = this.stream(options);
+  async verifyChunks(chunks, opts) {
+    const stream = this.stream(opts);
     try {
       for await (const chunk of chunks) {
         if (stream.feed(chunk) === "complete" && stream.op === OP.VALIDATE) break;
@@ -579,7 +663,8 @@ export class Engine {
    * compression ratio), `finish()` returns the strip result with the last
    * bytes as `payload`. See `StripStream`.
    */
-  stripStream({ container } = {}) {
+  stripStream(opts) {
+    const { container } = options(opts, "stripStream");
     const c = containerCode(container);
     const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_new(this.handle, c));
     return new StripStream(out.handle, this.#ops);
@@ -600,8 +685,8 @@ export class Engine {
    * gone to `onPayload` (its `written_bytes`): write to a temporary file and
    * rename it only on success.
    */
-  async stripChunks(chunks, onPayload, options = {}) {
-    const stream = this.stripStream(options);
+  async stripChunks(chunks, onPayload, opts) {
+    const stream = this.stripStream(opts);
     let result;
     try {
       for await (const chunk of chunks) {
@@ -648,7 +733,8 @@ export class Engine {
    * `payload`, a Uint8Array (empty when rejected: this strip is
    * all-or-nothing, and `written_bytes` is 0).
    */
-  strip(data, { container } = {}) {
+  strip(data, opts) {
+    const { container } = options(opts, "strip");
     const c = containerCode(container);
     const out = this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_strip_bytes(this.handle, c, p, n)));
     const value = parse(out);
@@ -731,7 +817,8 @@ export class Engine {
    * room is measured, not a bound: metadata of a shape it did not cover can
    * still run out where it traps (see the README's memory section).
    */
-  combine(metadata, sequence, { metadataContainer, container } = {}) {
+  combine(metadata, sequence, opts) {
+    const { metadataContainer, container } = options(opts, "combine");
     const ops = this.#ops;
     const mc = containerCode(metadataContainer);
     const sc = containerCode(container);
@@ -756,11 +843,48 @@ export class Engine {
    * after `##gff-version 3` for GFF3). The record is validated, not
    * stamped. Returns the same shape as `combine` (`checksum` null).
    */
-  convert(data, { from, to } = {}) {
+  convert(data, opts) {
+    const { from, to } = options(opts, "convert");
     const ops = this.#ops;
     const fc = containerCode(from);
     const tc = containerCode(to);
     return written(ops.withBytes(data, (p, n) => ops.result(() => ops.x.fh_convert_bytes(this.handle, fc, p, n, tc))));
+  }
+
+  /**
+   * Verify the target's `derivedFrom` parent claims (rule C3) against
+   * candidate parent files held whole, as the C ABI's
+   * `fh_engine_verify_parent_links` and PyO3 `verify_parent_links`:
+   * `verifyParentLinks(target, [{ label, data, container }], { requireAll,
+   * targetContainer })`. Each parent's identity in the result is its index
+   * in `parents`; `label` (a string, display text only, need not be unique)
+   * is echoed verbatim and escaped in messages. Containers default to
+   * `auto` (sniffed from content, never from the label); parents and target
+   * may be gzip/BGZF. `requireAll` reports unchecked claims as failures.
+   *
+   * Returns `{ status, require_all, claims, parents, target, diagnostics,
+   * notices }`: `status` is `pass`, `fail` or `not-run` (never `pass`
+   * unless every claim matched); each claim has its `verdict`, `reason` and
+   * the parent indices it names; each parent its `disposition`, the first
+   * error (`code`, `message`) of an unchecked one, its own verify `report`
+   * and `reference`, the view of the reference reader (Tools-Python
+   * `cli._parent`) with `status` (`read`, `unread`, `raised`, `limit`) and
+   * `exact` (whether a reason or message is the reference's own text);
+   * `target` is the target's report. A match confirms file identity only.
+   *
+   * More parents than the engine's `parent_link_parents` limit or a label
+   * over `parent_link_label_bytes` (4096 each, raisable with
+   * `raise_limits`) is `FhError` 3. The module holds the target and every
+   * parent at once (one copy of a buffer passed twice), and reserves
+   * working room before each input and for the result; memory that runs
+   * out is `FhError` 4 (range), and the instance stays usable.
+   */
+  verifyParentLinks(target, parents, opts) {
+    const { requireAll = false, targetContainer } = options(opts, "verifyParentLinks");
+    const flags = requireAll ? PARENT_LINKS.REQUIRE_ALL : 0;
+    const out = this.core.rawParentLinks(this.handle, targetContainer, target, parents, flags);
+    if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
+    return parse(out);
   }
 
   /** Release the engine (streams made from it stay usable). */
