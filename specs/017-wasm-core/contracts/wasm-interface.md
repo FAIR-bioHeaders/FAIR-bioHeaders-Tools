@@ -380,7 +380,7 @@ names, comments and hex digests; many `1e999`, `1e-999`, `1e308`,
 tab), plain and gzip; and, with raised header limits (64 MiB, 10 million
 lines), scalars of line breaks, many items, deep items; and, since review
 of #315, metadata and a restamp that fail their schema item by item
-(4,000 items: about 19 MiB free; Chicory 3,000). That is evidence,
+(4,000 items: about 18 MiB free; Chicory 3,000). That is evidence,
 not a guarantee: the allowances are measured, not
 bounds, and metadata of a shape they did not cover can need more and then
 traps. They raise the least memory a combine needs (measured, Node):
@@ -494,7 +494,8 @@ before each pass. Natively nothing is reserved; whenever memory suffices
 the document is the native one, byte for byte.
 
 Swept across the point where the call's result first fits (Node in 64
-KiB steps, Chicory in 64 KiB to 1 MiB steps), every step was `FH_E_RANGE`
+KiB steps, 256 KiB for its five slowest shapes, Chicory in 64 KiB to 1
+MiB steps), every step was `FH_E_RANGE`
 or the result, byte for byte, and the instance stayed usable: under Node
 the golden vector, a 2 MiB parent, three gzip parents, a sniffed gzip
 parent, three parents with 220 KB headers, one such header gzip, a dense
@@ -510,13 +511,13 @@ SeqCol were also called with almost nothing left beside their inputs
 (from 64 bytes short of them to 1.6 KB past; parent links and combine
 under Chicory too): `FH_E_RANGE` or the result, never a trap. That is
 evidence, not a guarantee: the allowances are measured, not bounds. The
-room raises the least memory a call needs (Node): about 1.7 MiB free for
-the golden vector (with or without a `*` in prose), 4 MiB for a 2 MiB
-parent, 8 MiB for a small gzip parent or 1,000 parents, 20 to 30 MiB for
-headers of about 220 KB, 44 MiB for 2,000 claims against 100 parents, 24
-MiB for a record failing its schema 4,000 times, 51 MiB for 4,000 empty
-FHT claims, 58 MiB for 13,000 warning links and 125 MiB for a failing
-list at the node limit.
+room raises the least memory a call needs (Node): about 1.6 MiB free for
+the golden vector (with or without a `*` in prose), 3.8 MiB for a 2 MiB
+parent, 7.6 to 8 MiB for a small gzip parent or 1,000 parents, 26 to 28
+MiB for headers of about 220 KB, 42 MiB for 2,000 claims against 100
+parents, 23 MiB for a record failing its schema 4,000 times, 48 MiB for
+4,000 empty FHT claims, 55 MiB for 13,000 warning links and 119 MiB for a
+failing list at the node limit.
 
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names

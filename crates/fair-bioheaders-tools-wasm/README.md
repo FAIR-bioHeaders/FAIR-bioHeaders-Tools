@@ -107,9 +107,9 @@ exports; 0.5 moved the SeqCol collection onto its own engine limit,
   into one fallibly allocated buffer: running out of memory is
   `FH_E_RANGE`, never a verdict, and the instance stays usable (swept in
   both hosts; the contract lists the shapes and the least memory each
-  needs: about 1.7 MiB free for a small check, tens of MiB for thousands
+  needs: about 1.6 MiB free for a small check, tens of MiB for thousands
   of claims or very large headers, and 4 KiB more a node of the fields
-  its schema describes for a record that fails its schema, about 125 MiB
+  its schema describes for a record that fails its schema, about 119 MiB
   at the 20,000-node limit). JS
   `engine.verifyParentLinks(target, [{ label, data, container }], {
   requireAll, targetContainer })`; Java `FhEngine.verifyParentLinks(
@@ -264,8 +264,11 @@ the metadata, so about 0.5 GiB at the default limit.
 - The module's allocator holds back a 64 KiB emergency block, released
   when a small allocation fails (review of #315): a call that runs out of
   memory with almost nothing left beside its inputs builds its
-  `FH_E_RANGE` failure from it instead of trapping. It is taken back after
-  each call when memory allows; the host's buffers never use it.
+  `FH_E_RANGE` failure from it instead of trapping. A call that spends it
+  leaves none: it is taken back after a later call that returns a result,
+  when memory allows, and until then a failing call with almost nothing
+  free (under about 1 KiB, say after the host's own `fh_alloc` buffers
+  took the rest) can still trap. The host's buffers never use it.
 - Checking a record (its schema, its family's checks) can need far more
   than reading it: a record that fails its schema item by item has several
   errors a node, all built at once. Combine and the parent-link call

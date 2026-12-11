@@ -136,33 +136,36 @@ ABI stays 0.7: the engine gains an additive Rust API only.
 - [x] T057 Docs: contract 0.6, spec, plan, research R3, README, CHANGELOG.
 - [x] T058 Review of #315. P1: checking a record (its schema, its
   family's checks) is room the read's estimate did not cover: a record
-  failing its schema item by item (13,000 items of `relatedLink: [v, ...]`
-  or `derivedFrom: [{}, ...]`) trapped the parent-link call and the merged
-  combine. Now a call with room armed (`combine::room::SchemaRoom`: combine
-  and the parent-link call, Wasm only) reserves and releases room for each
-  record's checks once it is read, counted from the record (1 KiB a node
-  and twice its text; 4 KiB a node of the fields its schema describes and
-  four times their text more when it fails its schema, measured natively
-  at about 610 and 4,070 bytes a node; an unknown field counts as its
-  key; a record without a checksum, as combine's metadata, is judged
-  with `checksum` not required); a check whose room does not fit is skipped and the call is
-  `FH_E_RANGE`. The shapes are in both exports' sweeps in both hosts (a
-  record failing 4,000 times needs about 24 MiB free, a failing list at
-  the node limit about 125 MiB). P2:
-  the Chicory sweeps are coarser and fewer (the JS host keeps the full
-  ones), and the Chicory job's timeout is 45 minutes. P3: the module's
-  allocator holds back a 64 KiB emergency block, released when an
-  allocation of at most its size fails, so a call with almost nothing left
-  beside its inputs builds its `FH_E_RANGE` failure instead of trapping
-  (every export; taken back after each call; the host's buffers never use
-  it); a whole-input SeqCol reserves 256 KiB first; tests in both hosts.
-  Lows: the contract's argument order (per-parent NULL checks after the
-  flags); an alias charges the node limit only with an anchor too, where
-  tokens start; the verdicts' diagnostics are charged by their messages,
-  counted, not 16 KiB each; Java documents Jackson's 1,000-digit number
-  cap; JS rejects a container code that is not a 32-bit integer, Java
-  checks null arguments; the limits are checked once a call
-  (`Engine::try_verify_parent_links_with`).
+  failing its schema item by item (13,000 items of `relatedLink: [v,
+  ...]` or `derivedFrom: [{}, ...]`) trapped the parent-link call and
+  the merged combine. Now a call with room armed
+  (`combine::room::SchemaRoom`: combine and the parent-link call, Wasm
+  only) reserves and releases room for each record's checks once it is
+  read, counted from the record (1 KiB a node and twice its text; 4 KiB
+  a node of the fields its schema describes and four times their text
+  more when it fails its schema, measured natively at about 610 and
+  4,070 bytes a node; an unknown field counts as its key; a record
+  without a checksum, as combine's metadata, is judged with `checksum`
+  not required); a check whose room does not fit is skipped and the call
+  is `FH_E_RANGE`. The shapes are in both exports' sweeps in both hosts
+  (a record failing 4,000 times needs about 23 MiB free, a failing list
+  at the node limit about 119 MiB). P2: the Chicory sweeps are coarser
+  and fewer (the JS host keeps the full ones but its five slowest, 256
+  KiB steps), the jobs' timeouts are 45 minutes (Chicory) and 30 (node).
+  P3: the module's allocator holds back a 64 KiB emergency block,
+  released when an allocation of at most its size fails, so a call with
+  almost nothing left beside its inputs builds its `FH_E_RANGE` failure
+  instead of trapping (while it is held: once spent, it is taken back
+  after a later call that returns a result, when memory allows; the
+  host's buffers never use it); a whole-input SeqCol reserves 256 KiB
+  first; tests in both hosts. Lows: the contract's argument order
+  (per-parent NULL checks after the flags); an alias charges the node
+  limit only with an anchor too, where tokens start; the verdicts'
+  diagnostics are charged by their messages, counted, not 16 KiB each;
+  Java documents Jackson's 1,000-digit number cap; JS rejects a
+  container code that is not a 32-bit integer and options that are not
+  an object (`FhError` 3), Java checks null arguments; the limits are
+  checked once a call (`Engine::try_verify_parent_links_with`).
 
 ## Later (not in this PR)
 

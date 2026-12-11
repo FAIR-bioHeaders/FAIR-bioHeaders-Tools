@@ -56,11 +56,12 @@ are released together from `core-vX.Y.Z` tags; see
     parents, a large target, and since review records that fail their
     schema item by item, empty FHT claims, links that warn, a `*` in
     prose, a failing list at the node limit), under Chicory 6 (coarser
-    steps). The room raises the least memory a call needs: about 1.7 MiB
-    free for the golden vector, 8 MiB for a small gzip parent or 1,000
-    parents, 20 to 30 MiB for headers of about 220 KB, 44 MiB for 2,000
-    claims against 100 parents, 24 MiB for a record failing its schema
-    4,000 times and 125 MiB for a failing list at the node limit (Node).
+    steps). The room raises the least memory a call needs: about 1.6 MiB
+    free for the golden vector, 7.6 to 8 MiB for a small gzip parent or
+    1,000 parents, 26 to 28 MiB for headers of about 220 KB, 42 MiB for
+    2,000 claims against 100 parents, 23 MiB for a record failing its
+    schema 4,000 times and 119 MiB for a failing list at the node limit
+    (Node).
     The room is measured, not a bound, as combine's is.
   - The JS host turns a result document whose string cannot be allocated
     into `FH_E_RANGE` (it poisoned the instance before), as it already did
@@ -85,12 +86,14 @@ are released together from `core-vX.Y.Z` tags; see
       allocator: an allocation of at most that size that fails releases it
       and is tried again, so a call that runs out of memory with almost
       nothing left beside its inputs builds its `FH_E_RANGE` failure rather
-      than trapping (every export; the block is taken back after each call
-      when memory allows; the host's buffers never use it). A whole-input
+      than trapping, while the block is held. A call that spends it leaves
+      none: it is taken back after a later call that returns a result,
+      when memory allows, and until then a failing call with under about
+      1 KiB free can trap. The host's buffers never use it. A whole-input
       SeqCol reserves 256 KiB before it starts.
     - **Tighter room:** an alias charges the node limit only when the text
       has an anchor and an alias where tokens start (a `*` in prose charged
-      a 1.3 KB parent 21 MiB); the verdicts' diagnostics are charged by
+      a 1.3 KB parent the whole node limit's room); the verdicts' diagnostics are charged by
       their messages, counted from the labels and claim text they show,
       instead of 16 KiB each (an FHT target of thousands of claims was
       charged hundreds of MiB).
@@ -98,10 +101,13 @@ are released together from `core-vX.Y.Z` tags; see
       (`Engine::try_verify_parent_links_with`, which takes the parents by
       index, so the module builds no table before the check). JS rejects a
       container code that is not a 32-bit integer (it was coerced: 1.5 to
-      1, NaN to 0); Java checks null arguments with named messages and
-      documents Jackson's 1,000-digit number cap. The contract gives the
-      argument checks' real order. CI: the Chicory sweeps are coarser and
-      the job's timeout is 45 minutes.
+      1, NaN to 0) and options that are not an object (`null` was a bare
+      `TypeError`) with `FhError` 3, in every call that takes options;
+      Java checks null arguments with named messages and documents
+      Jackson's 1,000-digit number cap. The contract gives the argument
+      checks' real order. CI: the Chicory sweeps are coarser and the job's
+      timeout is 45 minutes; the largest Node sweeps are coarser and the
+      node job's timeout is 30 minutes.
 
 - **The whole-input strip runs out of memory as an error, not a trap or an
   abort (spec 017 T013g).** New `Engine::try_strip_bytes`, returning
