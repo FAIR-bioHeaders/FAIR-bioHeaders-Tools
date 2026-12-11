@@ -84,8 +84,8 @@ parity manifest (the reference's outputs), a chunk-boundary differential
 splits, against the whole input), the old `FastaStats` against the new one
 over 20,000 shaped inputs at random splits, and old-engine PyO3 against the
 new one (bytes and path) and the module (whole and chunked) over 8,798
-inputs; and 4.5 GiB, plain and gzip, under Node equal to PyO3 in about 8.5
-MiB of linear memory. Slice 2b (0.4) adds combine and
+inputs; and 4.5 GiB, plain and gzip, under Node equal to PyO3 in 7.81 MiB (plain)
+and 8.31 MiB (gzip) of linear memory. Slice 2b (0.4) adds combine and
 convert on whole inputs only: combine hashes the stripped sequence behind
 the placeholder header and then writes it behind the stamped one, two
 passes over the sequence that `combine_path` makes by reading the file

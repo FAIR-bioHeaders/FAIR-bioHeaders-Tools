@@ -262,6 +262,36 @@ function asBytes(data) {
   throw new TypeError("expected a Uint8Array, ArrayBuffer, typed array or string");
 }
 
+// True for an ArrayBuffer, or a view on one, that has been detached
+// (transferred): its bytes are gone, and `asBytes` would read it as an
+// empty chunk (review of #317). A SharedArrayBuffer cannot be detached.
+function isDetached(data) {
+  const buffer = data instanceof ArrayBuffer ? data : ArrayBuffer.isView(data) ? data.buffer : null;
+  if (!(buffer instanceof ArrayBuffer)) return false;
+  if (typeof buffer.detached === "boolean") return buffer.detached;
+  try {
+    buffer.slice(0, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// The argument of `seqcolChunks` and `vitalStatsChunks`: an iterable or an
+// async iterable of chunks, not a string (whose iterator would feed its
+// characters one by one) (review of #317).
+function checkChunks(chunks, where) {
+  if (
+    chunks === null ||
+    chunks === undefined ||
+    typeof chunks === "string" ||
+    chunks instanceof String ||
+    (typeof chunks[Symbol.asyncIterator] !== "function" && typeof chunks[Symbol.iterator] !== "function")
+  ) {
+    throw new FhError(3, `${where}: chunks must be an iterable or async iterable of bytes (not a string)`);
+  }
+}
+
 function containerCode(c) {
   if (c === undefined || c === null) return CONTAINER.AUTO;
   if (typeof c === "number") {
@@ -848,6 +878,7 @@ export class Engine {
    * `seqcolStream`): use modest chunks.
    */
   async seqcolChunks(chunks) {
+    checkChunks(chunks, "seqcolChunks");
     const stream = this.seqcolStream();
     try {
       for await (const chunk of chunks) {
@@ -875,7 +906,8 @@ export class Engine {
    * later chunks are ignored), `finish()` the vitalStats result, as
    * `vitalStats` gives for the concatenated chunks however they are split.
    * The module holds one 1 MiB window of the decompressed input and the
-   * contig and scaffold length lists (8 bytes each), never the file, so a
+   * contig and scaffold length lists (8 bytes a length, up to about 16
+   * after a list doubles and about 24 while it moves), never the file, so a
    * file of any size (past 4 GiB too) can be read. Each feed runs
    * synchronously until its whole chunk is read: feed modest chunks (64 KiB
    * to a few MiB). Memory that runs out is `FhError` 4 (range): the stream
@@ -893,9 +925,7 @@ export class Engine {
    * window and the length lists. Reading stops once the verdict is known.
    */
   async vitalStatsChunks(chunks) {
-    if (chunks === null || chunks === undefined || (typeof chunks[Symbol.asyncIterator] !== "function" && typeof chunks[Symbol.iterator] !== "function")) {
-      throw new FhError(3, "vitalStatsChunks: chunks must be an iterable or async iterable of bytes");
-    }
+    checkChunks(chunks, "vitalStatsChunks");
     const stream = this.vitalStatsStream();
     try {
       for await (const chunk of chunks) {
@@ -1069,6 +1099,7 @@ export class SeqColStream {
 
   feed(chunk) {
     const ops = this.#ops;
+    if (isDetached(chunk)) throw new FhError(3, "SeqColStream.feed: the chunk's buffer is detached");
     const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_seqcol_stream_feed(this.handle, p, n)));
     return JSON.parse(out.json).progress;
   }
@@ -1091,8 +1122,8 @@ export class SeqColStream {
  * and returns "need-more" or "complete" (the verdict is known; later feeds
  * read nothing and answer "complete" again); `finish()` returns the
  * vitalStats result. A chunk that is not bytes (a Uint8Array, an
- * ArrayBuffer, a typed array or a string) is `FhError` 3, before the module
- * is entered. A call failure (`FhError` 4 when memory runs out) finishes
+ * ArrayBuffer, a typed array or a string; not a detached buffer) is
+ * `FhError` 3, before the module is entered. A call failure (`FhError` 4 when memory runs out) finishes
  * the stream: later calls are `FhError` 5 (state), after `free()` `FhError`
  * 2 (invalid handle); `free()` twice is harmless. A chunk that cannot be
  * copied into the module (`FhError` 4) leaves the stream as it was.
@@ -1110,6 +1141,7 @@ export class VitalStatsStream {
     let b;
     try {
       if (chunk === null || chunk === undefined) throw new TypeError(`a chunk is ${chunk}`);
+      if (isDetached(chunk)) throw new TypeError("the chunk's buffer is detached");
       b = asBytes(chunk);
     } catch (e) {
       if (e instanceof TypeError) throw new FhError(3, `VitalStatsStream.feed: ${e.message}`);

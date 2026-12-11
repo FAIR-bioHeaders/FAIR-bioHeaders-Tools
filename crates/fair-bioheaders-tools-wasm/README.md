@@ -71,13 +71,13 @@ moved the SeqCol collection onto its own engine limit,
 - vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`) or,
   since 0.8, chunked (`fh_vital_stats_stream_new/feed/finish`, freed by
   `fh_stream_free`): the result is the whole input's, however the input is
-  split, and a file of any size works (memory is about 8.5 MiB of linear
-  memory plus the contig and scaffold length lists, up to about 24 bytes
-  per length; 4.5 GiB, plain or gzip, streamed under Node in about 15 to
+  split, and a file of any size works (memory is about 8 MiB of linear
+  memory plus the contig and scaffold length lists, 8 bytes a length, up to
+  about 16 after a list doubles and about 24 while it moves; 4.5 GiB, plain or gzip, streamed under Node in about 15 to
   18 seconds). A feed answers `need-more`, or `complete` once the verdict
   is known (a rejection, a reference raise or no statistics; later feeds
-  read nothing). Running out of memory is `FH_E_RANGE`, never a trap, and
-  finishes only that stream: later feeds and the finish are `FH_E_STATE`,
+  read nothing). Running out of memory is `FH_E_RANGE` (never a trap but
+  in the emergency block's gap under Limits) and finishes only that stream: later feeds and the finish are `FH_E_STATE`,
   and the free still works. JS `engine.vitalStats`,
   `engine.vitalStatsStream()`, `engine.vitalStatsChunks(chunks)` (an
   iterable or async iterable of bytes; it stops reading at the verdict);

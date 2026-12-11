@@ -304,14 +304,14 @@ grows is the contig and scaffold length lists, 8 bytes each per contig (a
 run between N gaps) and per record with bases, which grow by doubling (up
 to about 24 bytes a length at the moment one grows). So a file of any size
 can be read, past the 4 GiB address space too (4.5 GiB, plain and gzip, in
-8.2 and 8.7 MiB of linear memory under Node). Every buffer that grows is
+7.81 and 8.31 MiB of linear memory under Node: 8,192,000 and 8,716,288 bytes). Every buffer that grows is
 grown fallibly (the window, the payload, the framer's header lines, the
 length lists), and in Wasm 256 KiB of working room (`vitalstats::ROOM`) is
 reserved and released before each feed, each window, the finish and after
 each growth of a length list (for what those steps allocate infallibly: the
 gzip decoder, a record name in a message, the framer's few bytes, the
-result), so memory that runs out is `FH_E_RANGE`, never a trap or a
-verdict. A failure finishes only that stream: later feeds and `finish`
+result), so memory that runs out is `FH_E_RANGE`, never a verdict, and
+never a trap unless the allocator's 64 KiB emergency block is already spent and almost nothing (under about 1 KiB) is left free (the emergency block above; README, Limits). A failure finishes only that stream: later feeds and `finish`
 are `FH_E_STATE`, `fh_stream_free` releases it, other streams and the
 instance are unaffected. A stream cannot continue after `FH_E_RANGE` (its
 state is mid-window). A chunk the host cannot copy in (`fh_alloc` returns

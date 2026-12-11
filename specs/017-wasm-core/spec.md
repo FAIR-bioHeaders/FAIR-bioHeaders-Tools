@@ -276,7 +276,8 @@ Claim: Tools#214 comment 7432243768.
   Native results are unchanged whenever memory suffices (the parity
   manifest, a differential against `FastaStats` as it was, and old-engine
   PyO3 against the new one, bytes and path, over 8,798 varied inputs);
-  natively it is about 3.6 times faster.
+  natively it is faster (2.5 to 2.8 times on line input, 1.6 to 1.8 on
+  40 million tiny records).
 - Q: Memory? → A: Every buffer that grows is grown fallibly, and in the
   module 256 KiB of working room is reserved and released before each
   feed, each window, the finish and after each growth of a length list, so

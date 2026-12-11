@@ -221,17 +221,18 @@ export declare class Engine {
    * to a few MiB). Feeds answer need-more until `finish`, which reports a limit rejection.
    */
   seqcolStream(): SeqColStream;
-  /** The SeqCol of chunks: `seqcol` of their concatenation, in memory proportional to the records and names (each chunk digested synchronously). */
+  /** The SeqCol of chunks: `seqcol` of their concatenation, in memory proportional to the records and names (each chunk digested synchronously). Not an iterable, or a string: `FhError` 3. */
   seqcolChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<SeqColResult>;
   /** `vitalStats` of a FASTA (its FHR header skipped, gzip/BGZF decoded). */
   vitalStats(data: Bytes): VitalStatsResult;
   /**
    * A chunked vitalStats (interface 0.8): `vitalStats` of the concatenated chunks however they are
    * split, in memory bounded by one 1 MiB window and the contig and scaffold length lists (8 bytes
-   * each), so files past 4 GiB can be read. Feeds answer `complete` once the verdict is known.
+   * a length, up to about 16 after a list doubles and about 24 while it moves), so files past
+   * 4 GiB can be read. Feeds answer `complete` once the verdict is known.
    */
   vitalStatsStream(): VitalStatsStream;
-  /** The vitalStats of chunks (stops reading once the verdict is known). Not an iterable: `FhError` 3. */
+  /** The vitalStats of chunks (stops reading once the verdict is known). Not an iterable, or a string: `FhError` 3. */
   vitalStatsChunks(chunks: AsyncIterable<Bytes> | Iterable<Bytes>): Promise<VitalStatsResult>;
   /**
    * Combine FHR metadata with a sequence held whole (any existing header replaced, the checksum
@@ -463,7 +464,7 @@ export declare class SeqColStream {
 /**
  * A chunked vitalStats (interface 0.8): each feed consumes its whole chunk and answers `complete`
  * once the verdict (a rejection, or no statistics) is known; later feeds read nothing. A chunk that
- * is not bytes is `FhError` 3; a call failure (`FhError` 4 when memory runs out) finishes the stream
+ * is not bytes, or whose buffer is detached, is `FhError` 3; a call failure (`FhError` 4 when memory runs out) finishes the stream
  * (later calls `FhError` 5).
  */
 export declare class VitalStatsStream {

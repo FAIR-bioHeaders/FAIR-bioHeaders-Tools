@@ -11,7 +11,8 @@ import java.util.Objects;
  * synchronously, in the reference's 1 MiB windows of decompressed input; {@link #finish} returns
  * the vitalStats document, as {@link FhEngine#vitalStats(byte[])} gives for the concatenated
  * chunks however they are split. The module holds one window and the contig and scaffold length
- * lists (8 bytes each), never the file, so a file of any size (past 4 GiB too) can be read.
+ * lists (8 bytes a length, up to about 16 after a list doubles and about 24 while it moves),
+ * never the file, so a file of any size (past 4 GiB too) can be read.
  *
  * <p>A feed returns true once the verdict (a framing rejection, or no statistics) is known: later
  * feeds read nothing and return true again, and {@link #finish} returns its document. A call

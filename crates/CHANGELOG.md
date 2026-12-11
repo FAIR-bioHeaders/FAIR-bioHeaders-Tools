@@ -16,10 +16,10 @@ are released together from `core-vX.Y.Z` tags; see
   byte, however it is split. A feed answers `{"progress": "need-more"}`, or
   `"complete"` once the verdict is known (a rejection, a reference raise or
   no statistics); later feeds read nothing. Memory is one 1 MiB window, its
-  payload and the contig and scaffold length lists (about 8.5 MiB of linear
-  memory for 4.5 GiB under Node, plain or gzip, in 15 to 18 seconds).
-  Running out of memory is `FH_E_RANGE`, never a trap, and finishes only
-  that stream (later feeds and the finish are `FH_E_STATE`; the free still
+  payload and the contig and scaffold length lists (7.8 MiB of linear
+  memory for 4.5 GiB plain under Node, 8.3 MiB gzip, plain or gzip, in 15 to 18 seconds).
+  Running out of memory is `FH_E_RANGE`, and finishes only that stream; it
+  is never a trap unless the allocator's 64 KiB emergency block is already spent and almost nothing (under about 1 KiB) is left free (as for every call; README, Limits) (later feeds and the finish are `FH_E_STATE`; the free still
   works); the instance stays usable. The whole-input `fh_vital_stats_bytes`
   is one feed of the same stream, so it too is `FH_E_RANGE` where it could
   trap, and its document is written into one buffer of its exact size.
@@ -27,8 +27,14 @@ are released together from `core-vX.Y.Z` tags; see
   (stops reading at the verdict), `VitalStatsStream`; Java
   `FhEngine.vitalStatsStream()`, `FhEngine.vitalStats(InputStream,
   chunkSize)`, `FhVitalStatsStream`. JS rejects a chunk that is not bytes
-  and chunks that are not iterable (`FhError` 3); Java checks null
-  arguments. The 0.8 hosts refuse a 0.7 module and a 0.7 host refuses 0.8.
+  or whose buffer is detached, and chunks that are not iterable or are a
+  string (`FhError` 3); `seqcolChunks` and `SeqColStream.feed` now refuse
+  the same (a string's characters were fed one by one, a detached buffer
+  read as an empty chunk); Java checks null arguments. Other calls take
+  bytes as before (a Uint8Array, an ArrayBuffer, any typed array or
+  DataView, including a view on a SharedArrayBuffer, or a string as
+  UTF-8); a bare SharedArrayBuffer is not bytes (`TypeError`, `FhError` 3
+  for the vitalStats stream). The 0.8 hosts refuse a 0.7 module and a 0.7 host refuses 0.8.
   The C ABI stays 0.7.
   - **Engine:** `Engine::vital_stats_stream()` returning `VitalStatsStream`
     (`update(chunk)`, `finish()`), the windowed reader as a push state
@@ -39,10 +45,13 @@ are released together from `core-vX.Y.Z` tags; see
     at random splits; the previous release's PyO3 against this one, bytes
     and path, over 8,798 varied inputs). The statistics no longer copy
     their input, and a full window inside a chunk is framed in place:
-    natively about 3.6 times faster (768 MiB plain, 4.9 s to 1.4 s). New
+    natively faster (measured: 2.5 to 2.8 times on line input, 1.6 to 1.8
+    times on 40 million tiny records). New
     `VitalStatsError::OutOfMemory`: every buffer that grows is grown
     fallibly, so running out of memory is this error (C ABI `FH_E_RANGE`,
-    PyO3 `MemoryError`) where it aborted the process. A failed update
+    documented on `fh_engine_vital_stats_bytes` and `_file` in `fhcore.h`
+    with no ABI version change; PyO3 `MemoryError`) where it aborted the
+    process. A failed update
     leaves the stream failed.
 
 - **The FHGM model check on bytes in the Wasm module (spec 017 T013d;

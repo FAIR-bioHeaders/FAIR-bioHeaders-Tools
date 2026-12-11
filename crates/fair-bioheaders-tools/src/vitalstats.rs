@@ -14,7 +14,9 @@
 //! between `N` gaps (case-insensitive). N50/L50/N90/L90 use exact integer
 //! thresholds; `gcContent` is `100 * GC / ACGTU` rounded half up to
 //! hundredths in integers. Memory grows with the number of contigs and
-//! scaffolds only (8 bytes each, held in two lists that grow by doubling).
+//! scaffolds only (8 bytes each, held in two lists that grow by doubling:
+//! up to about 16 bytes a length after a doubling, about 24 while a list
+//! moves to its larger buffer).
 //!
 //! The streamed form is a push state machine, [`VitalStatsStream`]
 //! ([`Engine::vital_stats_stream`]): the caller pushes the file's bytes in

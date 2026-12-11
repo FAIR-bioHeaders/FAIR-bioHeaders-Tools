@@ -1948,9 +1948,34 @@ test("a chunked vitalStats: argument and handle checks never poison the instance
   assert.throws(() => u.finish(), (e) => e instanceof FhError && e.code === 5);
   u.free();
   // vitalStatsChunks: not an iterable, or a chunk (or a hole) that is not bytes.
-  for (const bad of [null, undefined, 5, {}]) {
+  for (const bad of [null, undefined, 5, {}, ">s\nACGT\n", new String(">s\nA\n")]) {
     await assert.rejects(engine.vitalStatsChunks(bad), (e) => e instanceof FhError && e.code === 3);
+    await assert.rejects(engine.seqcolChunks(bad), (e) => e instanceof FhError && e.code === 3);
   }
+  // A detached buffer (or a view on one) is refused, not read as empty;
+  // the stream is untouched (review of #317).
+  const detached = (view) => {
+    const buffer = utf8(">s\nACGT\n").buffer;
+    const out = view ? new view(buffer) : buffer;
+    structuredClone(buffer, { transfer: [buffer] });
+    return out;
+  };
+  for (const bad of [detached(), detached(Uint8Array), detached(DataView)]) {
+    const v = engine.vitalStatsStream();
+    assert.throws(() => v.feed(bad), (e) => e instanceof FhError && e.code === 3);
+    assert.equal(v.feed(utf8(">s\nA\n")), "need-more");
+    assert.equal(v.finish().total_base_pairs, 1);
+    v.free();
+    const c = engine.seqcolStream();
+    assert.throws(() => c.feed(bad), (e) => e instanceof FhError && e.code === 3);
+    c.free();
+    await assert.rejects(engine.vitalStatsChunks([utf8(">s\n"), bad]), (e) => e instanceof FhError && e.code === 3);
+    await assert.rejects(engine.seqcolChunks([utf8(">s\n"), bad]), (e) => e instanceof FhError && e.code === 3);
+  }
+  // A view on a SharedArrayBuffer is bytes.
+  const shared = new Uint8Array(new SharedArrayBuffer(5));
+  shared.set(utf8(">s\nA\n"));
+  assert.equal((await engine.vitalStatsChunks([shared])).total_base_pairs, 1);
   // eslint-disable-next-line no-sparse-arrays
   for (const bad of [[utf8(">s\n"), , utf8("A\n")], [utf8(">s\n"), 7], [null]]) {
     await assert.rejects(engine.vitalStatsChunks(bad), (e) => e instanceof FhError && e.code === 3);
@@ -2000,7 +2025,7 @@ test("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or
     ["long header line", longHeader, 65536],
     ["8 MiB header line, raised limit, gzip", gzipSync(utf8(`;~k: ${"v".repeat(8 * 2 ** 20)}\n>s\nACGT\n`)), 65536, raised],
     ["N gaps every 7 bases, CRLF", vitalFasta({ records: 30, bases: 20000, gap: 7, crlf: true }), 65536],
-    ["a late header after 3 MiB (rejected)", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), 65536],
+    ["a late header after 3 MB (rejected)", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), 65536],
   ];
   for (const [what, input, size, options] of shapes) {
     const reference = load().engine(options).vitalStats(input);
@@ -2109,9 +2134,9 @@ test("whole-input vitalStats across the point where memory runs out: FH_E_RANGE 
 });
 
 test("a chunked vitalStats reads past the 4 GiB address space in bounded memory (FH_WASM_LONG=1)", { skip: skip || process.env.FH_WASM_LONG !== "1" }, () => {
-  // Not run in CI (about 15 s per GiB): 4.5 GiB of FASTA, generated chunk
-  // by chunk and never held, plain and gzip, against the totals counted
-  // here. Linear memory stays under 16 MiB.
+  // Not run in CI (15 to 18 s each, plain and gzip): 4.5 GiB of FASTA,
+  // generated chunk by chunk and never held, plain and gzip, against the
+  // totals counted here. Linear memory stays under 16 MiB.
   const CHUNK = 2 ** 20;
   const body = new Uint8Array(CHUNK);
   const line = utf8("ACGTACGTTAacgtGGCCAATT".repeat(4).slice(0, 80) + "\n");

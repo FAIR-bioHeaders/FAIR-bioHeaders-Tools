@@ -205,8 +205,8 @@ public final class FhEngine implements AutoCloseable {
     /**
      * The vitalStats of {@code in}, read in chunks of {@code chunkSize} bytes: {@link
      * #vitalStats(byte[])} of the whole input, in memory bounded by the chunk size, one 1 MiB
-     * window of decompressed input and the contig and scaffold length lists (8 bytes each), so a
-     * file of any size can be read. Reading stops once the verdict is known. Each chunk is read
+     * window of decompressed input and the contig and scaffold length lists (8 bytes a length,
+     * up to about 16 after a list doubles and about 24 while it moves), so a file of any size can be read. Reading stops once the verdict is known. Each chunk is read
      * synchronously: use modest chunks (64 KiB to a few MiB).
      *
      * @throws NullPointerException if {@code in} is null
