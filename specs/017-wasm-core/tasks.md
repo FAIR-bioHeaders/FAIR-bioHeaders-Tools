@@ -144,7 +144,8 @@ ABI stays 0.7: the engine gains an additive Rust API only.
   and twice its text; 4 KiB a node of the fields its schema describes and
   four times their text more when it fails its schema, measured natively
   at about 610 and 4,070 bytes a node; an unknown field counts as its
-  key); a check whose room does not fit is skipped and the call is
+  key; a record without a checksum, as combine's metadata, is judged
+  with `checksum` not required); a check whose room does not fit is skipped and the call is
   `FH_E_RANGE`. The shapes are in both exports' sweeps in both hosts (a
   record failing 4,000 times needs about 24 MiB free, a failing list at
   the node limit about 125 MiB). P2:

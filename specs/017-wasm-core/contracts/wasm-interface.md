@@ -472,11 +472,13 @@ parent-link check; use a host with more memory"):
   or extension field counts as its key: the validator reports and quotes
   nothing below it; FHGFF3's schemas, whose root `anyOf` and `not` quote
   the whole record, count it all). The schema validator builds every
-  error before the first is reported, several per node of a list that fails item by item, and a
-  list of links can keep a warning per node: measured natively at up to
-  about 4,070 and 610 bytes a node. A record that fails its schema is
-  charged so whatever the number of errors (they are not known until they
-  are built);
+  error before the first is reported, several per node of a list that
+  fails item by item, and a list of links can keep a warning per node:
+  measured natively at up to about 4,070 and 610 bytes a node. A record
+  that fails its schema is charged so whatever the number of errors (they
+  are not known until they are built). A record without a `checksum`
+  (combine's metadata, as a rule) is judged by its schema with
+  `checksum` not required: its absence alone is one error, not charged;
 - before the verdicts: the claims, the parent indices each keeps and the
   largest transient pair, counted exactly from the digests without
   allocating, the claims' text, each diagnostic's message counted from the

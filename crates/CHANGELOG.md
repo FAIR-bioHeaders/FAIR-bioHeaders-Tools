@@ -76,8 +76,10 @@ are released together from `core-vX.Y.Z` tags; see
       and twice its text, and, when it fails its schema, 4 KiB more a node
       of the fields its schema describes (an unknown or extension field is
       one node) and four times its text (measured natively at up to about
-      4,070 and 610 bytes a node). A check whose room does not fit is skipped and the
-      call is `FH_E_RANGE`. Swept in both hosts with such records as the
+      4,070 and 610 bytes a node). A record without a checksum (combine's
+      metadata) fails for this only by more than the checksum's absence.
+      A check whose room does not fit is skipped and the call is
+      `FH_E_RANGE`. Swept in both hosts with such records as the
       target, a parent, metadata and a restamp.
     - **An emergency block** of 64 KiB is held back by the module's
       allocator: an allocation of at most that size that fails releases it
