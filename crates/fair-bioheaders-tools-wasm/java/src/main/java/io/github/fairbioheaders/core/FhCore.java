@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -557,6 +558,11 @@ public final class FhCore {
      */
     public Result rawParentLinks(
             int engine, int targetContainer, byte[] target, List<FhParent> parents, int flags) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(parents, "parents");
+        for (int i = 0; i < parents.size(); i++) {
+            Objects.requireNonNull(parents.get(i), "parent " + i);
+        }
         return onWorker(() -> {
             List<long[]> copies = new ArrayList<>();
             IdentityHashMap<byte[], Integer> copied = new IdentityHashMap<>();

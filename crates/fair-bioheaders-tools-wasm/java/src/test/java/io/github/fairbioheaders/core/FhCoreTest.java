@@ -499,10 +499,87 @@ class FhCoreTest {
         return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * Free memory swept across the point where a call first gives its result: {@code attempt}
+     * runs the call with {@code free} bytes left and says whether it gave its result (true) or
+     * FH_E_RANGE (false; anything else fails the test). 1 MiB steps up to the first result, then
+     * {@code fine} steps from 2 MiB below it to 1 MiB past the first result (review of #315: CI
+     * time). Every step is FH_E_RANGE or the result, and once the result fits it always fits.
+     * Returns the first fit and the FH_E_RANGE steps.
+     */
+    /** One step of {@link #sweepFree}. */
+    private interface Attempt {
+        boolean test(long free) throws Exception;
+    }
+
+    private static long[] sweepFree(String what, long start, long fine, Attempt attempt) throws Exception {
+        long coarse = Long.MAX_VALUE;
+        for (long free = start; coarse == Long.MAX_VALUE; free += 1 << 20) {
+            if (attempt.test(free)) {
+                coarse = free;
+            }
+        }
+        long fits = Long.MAX_VALUE;
+        long range = 0;
+        for (long free = Math.max(start, coarse - (2 << 20)); free <= Math.min(fits, coarse) + (1 << 20);
+                free += fine) {
+            if (attempt.test(free)) {
+                fits = Math.min(fits, free);
+            } else {
+                assertEquals(Long.MAX_VALUE, fits, what + ": FH_E_RANGE with " + free + " bytes free, its result with "
+                        + fits);
+                range++;
+            }
+        }
+        assertTrue(fits <= coarse && range > 0, what + ": " + range + " ranges, fits " + fits);
+        return new long[] {fits, range};
+    }
+
+    /** Hold all of Chicory's 2 GiB but {@code free} bytes (a few KiB more, by pages). */
+    private static List<long[]> holdAllBut(FhCore core, long free, String what) {
+        long toHold = 32767L * 65536 - core.memoryBytes() - free;
+        List<long[]> held = new ArrayList<>();
+        while (toHold > (1 << 16)) {
+            long before = core.memoryBytes();
+            long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
+            long p = core.call("fh_alloc", n)[0];
+            assertTrue(p != 0, what);
+            held.add(new long[] {p, n});
+            toHold -= core.memoryBytes() - before;
+        }
+        return held;
+    }
+
+    private static JsonNode readJson(String json) {
+        try {
+            return JSON.readTree(json);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Review of #315: an FHR record whose {@code relatedLink} list fails the schema item by item (a
+     * schema error and a link warning each), as a FASTA header or as YAML metadata.
+     */
+    private static byte[] failingList(boolean fasta, int items) {
+        String[] lines = {"schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0", "schemaVersion: '2.1'", "genome: g",
+            "relatedLink: [" + "v, ".repeat(items) + "v]"};
+        StringBuilder out = new StringBuilder();
+        for (String line : lines) {
+            out.append(fasta ? ";~" : "").append(line).append('\n');
+        }
+        if (fasta) {
+            out.append(">s\nACGT\n");
+        }
+        return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     @Test
     void combineAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
-        // Review of #305 (M1): free memory swept in 64 KiB steps from where the inputs just fit
-        // to 1 MiB past where the combine first gives its result (written, or its rejection).
+        // Review of #305 (M1): free memory swept from where the inputs just fit to 1 MiB past where
+        // the combine first gives its result (written, or its rejection): 1 MiB steps, then each
+        // case's finer steps from 2 MiB below the first result ({@code sweepFree}).
         // Every step is FH_E_RANGE (the host's condition, naming the remedy) or that result, and
         // the instance stays usable: the output buffer and the working room for the rest of the
         // call are reserved fallibly. Each step holds the rest of Chicory's 2 GiB, so the cases
@@ -560,8 +637,11 @@ class FhCoreTest {
             {"normalized exponents",
                 ("{" + j + ",\"x\":[" + "10000e-1004,".repeat(19000) + "1]}").getBytes(StandardCharsets.UTF_8),
                 FhCore.C_METADATA_JSON, tiny, FhCore.C_FASTA, 1L << 18},
+            // Review of #315: metadata that fails its schema item by item (several errors a node,
+            // all built at once).
+            {"metadata failing its schema item by item", failingList(false, 3000), FhCore.C_METADATA_YAML, tiny,
+                FhCore.C_FASTA, 1L << 20},
         };
-        long max = 32767L * 65536;
         for (Object[] c : cases) {
             long step = c.length > 5 ? (long) c[5] : 1 << 16;
             String options = c.length > 6 ? (String) c[6] : null;
@@ -573,43 +653,34 @@ class FhCoreTest {
             FhCore.Result reference = (options == null ? FhCore.load().engine() : FhCore.load().engine(options))
                     .combine(metadataContainer, metadata, container, seq);
             String expected = outcome(reference);
-            int range = 0;
-            long fits = Long.MAX_VALUE;
-            for (long free = metadata == seq ? seq.length : seq.length + metadata.length;
-                    fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
+            long[] swept = sweepFree(what, metadata == seq ? seq.length : seq.length + metadata.length, step,
+                    free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = options == null ? core.engine() : core.engine(options);
-                long toHold = max - core.memoryBytes() - free;
-                List<long[]> held = new ArrayList<>();
-                while (toHold > (1 << 16)) {
-                    long before = core.memoryBytes();
-                    long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
-                    long p = core.call("fh_alloc", n)[0];
-                    assertTrue(p != 0, what);
-                    held.add(new long[] {p, n});
-                    toHold -= core.memoryBytes() - before;
-                }
+                List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
+                boolean result;
                 try {
                     FhCore.Result r = engine.combine(metadataContainer, metadata, container, seq);
                     assertEquals(expected, outcome(r), where);
                     assertTrue(java.util.Arrays.equals(reference.data(), r.data()), where);
-                    fits = Math.min(fits, free);
+                    result = true;
                 } catch (FhException e) {
                     assertEquals(4, e.code(), where + ": " + e.getMessage());
                     assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
                             e.getMessage());
-                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
-                    range++;
+                    result = false;
                 }
                 assertTrue(!core.poisoned(), where);
                 // Usable: with the held memory released, the instance verifies.
                 for (long[] h : held) {
                     core.call("fh_free", h[0], h[1]);
                 }
-                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
-            }
-            assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
+                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                return result;
+            });
+            System.out.println("combine " + what + ": first result with " + swept[0] + " bytes free (" + swept[1]
+                    + " range steps)");
         }
     }
 
@@ -1292,9 +1363,10 @@ class FhCoreTest {
     void parentLinksAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
         // Spec 017 T013c: free memory swept from where the inputs just fit to 1 MiB past where the
         // call first gives its result. Every step is FH_E_RANGE or that result, byte for byte,
-        // and the instance stays usable. Fewer and smaller cases than the JS host's (each step
-        // holds the rest of Chicory's 2 GiB): the golden vector, gzip parents, large headers, many
-        // parents and many claims.
+        // and the instance stays usable. Fewer and smaller cases, in coarser steps, than the JS
+        // host's (each step loads an instance and holds the rest of Chicory's 2 GiB; review of
+        // #315: CI time): the golden vector, gzip parents, a large header, many claims, and a
+        // target and a parent that fail their schema item by item (review of #315).
         byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
         byte[] parent = devParent("parent-genome.fhr.fasta");
         byte[] tiny = ">s\nA\n".getBytes(StandardCharsets.US_ASCII);
@@ -1303,10 +1375,7 @@ class FhCoreTest {
             claims.append(";~- headerType: FHR\n;~  checksum: c").append(i).append('\n');
         }
         byte[] manyClaims = (claims + ">s\nACGT\n").getBytes(StandardCharsets.UTF_8);
-        List<FhParent> manyParents = new ArrayList<>();
-        for (int i = 0; i < 300; i++) {
-            manyParents.add(FhParent.of("l".repeat(100) + i, i % 2 == 0 ? tiny : parent));
-        }
+        byte[] failing = failingList(true, 3000);
         List<FhParent> claimParents = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             claimParents.add(FhParent.of("p" + i, i % 2 == 0 ? tiny : parent));
@@ -1314,12 +1383,12 @@ class FhCoreTest {
         Object[][] cases = {
             {"golden", target, List.of(FhParent.of("parents/parent-genome.fhr.fasta", parent)), 1L << 16},
             {"gzip parents", target, List.of(FhParent.of("g0", gzip(parentWithHeader(10, 20, 1 << 20), 9)),
-                FhParent.of("g1", gzip(parentWithHeader(11, 20, 1 << 20), 9))), 1L << 16},
-            {"a large header", target, List.of(FhParent.of("h", FhCore.C_FASTA, parentWithHeader(2000, 100, 4096))), 1L << 18},
-            {"many parents", target, manyParents, 1L << 16},
-            {"many claims", manyClaims, claimParents, 1L << 16},
+                FhParent.of("g1", gzip(parentWithHeader(11, 20, 1 << 20), 9))), 1L << 19},
+            {"a large header", target, List.of(FhParent.of("h", FhCore.C_FASTA, parentWithHeader(2000, 100, 4096))), 1L << 20},
+            {"many claims", manyClaims, claimParents, 1L << 20},
+            {"a target failing its schema item by item", failing, List.of(), 1L << 20},
+            {"a parent failing its schema item by item", tiny, List.of(FhParent.of("p", failing)), 1L << 20},
         };
-        long max = 32767L * 65536;
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         for (Object[] c : cases) {
             String what = (String) c[0];
@@ -1332,30 +1401,79 @@ class FhCoreTest {
             inputs.put(t, true);
             parents.forEach(p -> inputs.put(p.data(), true));
             long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
-            int range = 0;
-            long fits = Long.MAX_VALUE;
-            for (long free = start; fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
+            long[] swept = sweepFree(what, start, step, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
-                long toHold = max - core.memoryBytes() - free;
-                List<long[]> held = new ArrayList<>();
-                while (toHold > (1 << 16)) {
-                    long before = core.memoryBytes();
-                    long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
-                    long p = core.call("fh_alloc", n)[0];
-                    assertTrue(p != 0, what);
-                    held.add(new long[] {p, n});
-                    toHold -= core.memoryBytes() - before;
-                }
+                List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
+                boolean result;
                 try {
                     assertEquals(expected, engine.verifyParentLinks(t, parents), where);
-                    fits = Math.min(fits, free);
+                    result = true;
                 } catch (FhException e) {
                     assertEquals(4, e.code(), where + ": " + e.getMessage());
                     assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate")
                             || e.getMessage().contains("does not fit"), e.getMessage());
-                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
+                    result = false;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                return result;
+            });
+            System.out.println("parent links " + what + ": inputs " + start + " bytes, first result with " + swept[0]
+                    + " bytes free (" + swept[1] + " range steps)");
+        }
+    }
+
+    @Test
+    void withAlmostNothingLeftAfterTheInputsACallIsRangeNeverATrap() throws Exception {
+        // Review of #315 (P3): all of linear memory taken but one block of the inputs' size plus
+        // `delta` bytes. The call's failure is built from the module's emergency block, so it is
+        // FH_E_RANGE (or the result), never a trap, and the instance stays usable. Coarser than
+        // the JS host's sweep (each step loads an instance).
+        byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+        byte[] parent = devParent("parent-genome.fhr.fasta");
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        String label = "parents/parent-genome.fhr.fasta";
+        List<FhParent> parents = List.of(FhParent.of(label, parent));
+        Object[][] calls = {
+            {"parent links", (long) target.length + parent.length + label.length() + 20},
+            {"combine", 2L * file.length},
+        };
+        for (Object[] c : calls) {
+            String what = (String) c[0];
+            long inputs = (long) c[1];
+            int range = 0;
+            for (long delta = -64; delta <= 1600; delta += 128) {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                long budget = inputs + delta;
+                long block = core.call("fh_alloc", budget)[0];
+                assertTrue(block != 0, what);
+                List<long[]> held = new ArrayList<>();
+                for (long size : new long[] {Integer.MAX_VALUE - 131072, 1 << 26, 1 << 22, 1 << 18, 1 << 14, 1024,
+                    128, 32, 8, 1}) {
+                    for (;;) {
+                        long p = core.call("fh_alloc", size)[0];
+                        if (p == 0) {
+                            break;
+                        }
+                        held.add(new long[] {p, size});
+                    }
+                }
+                core.call("fh_free", block, budget);
+                String where = what + ", delta " + delta;
+                try {
+                    if (what.equals("combine")) {
+                        engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file.clone());
+                    } else {
+                        engine.verifyParentLinks(target, parents);
+                    }
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
                     range++;
                 }
                 assertTrue(!core.poisoned(), where);
@@ -1364,9 +1482,7 @@ class FhCoreTest {
                 }
                 assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
             }
-            System.out.println("parent links " + what + ": inputs " + start + " bytes, first result with " + fits
-                    + " bytes free (" + range + " range steps)");
-            assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
+            assertTrue(range > 0, what);
         }
     }
 }

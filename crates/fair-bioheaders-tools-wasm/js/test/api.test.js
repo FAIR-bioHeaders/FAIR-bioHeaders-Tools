@@ -568,10 +568,45 @@ function extensionMetadata(keys, width) {
   return utf8(head.join("\n") + "\n");
 }
 
+// Free memory swept across the point where a call first gives its result:
+// `attempt(free)` runs the call with `free` bytes left and returns "result"
+// or "range" (asserting anything else). 1 MiB steps up to the first result,
+// then 64 KiB steps from 8 MiB below it to 2 MiB past the first result
+// (review of #315: records failing their schema need tens of MiB, so a
+// 64 KiB sweep from the inputs up took most of an hour). Every step is
+// FH_E_RANGE or the result, and once the result fits it always fits.
+function sweepFree(what, start, attempt) {
+  let coarse = Infinity;
+  for (let free = start; coarse === Infinity; free += 2 ** 20) {
+    if (attempt(free) === "result") coarse = free;
+  }
+  let fits = Infinity;
+  let range = 0;
+  for (let free = Math.max(start, coarse - 2 ** 23); free <= Math.min(fits, coarse) + 2 ** 21; free += 2 ** 16) {
+    if (attempt(free) === "result") {
+      fits = Math.min(fits, free);
+    } else {
+      assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      range += 1;
+    }
+  }
+  assert.ok(fits <= coarse, what);
+  return { fits, range };
+}
+
+// Review of #315: an FHR record whose `relatedLink` list fails the schema
+// item by item (two diagnostics each, a schema error and a link warning),
+// 4,000 items by default: as metadata (`yaml`) or a FASTA header (`fasta`).
+function failingList(as, items = 4000, item = "v") {
+  const lines = ["schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0", "schemaVersion: '2.1'", "genome: g", `relatedLink: [${`${item}, `.repeat(items)}${item}]`];
+  return as === "yaml" ? utf8(lines.join("\n") + "\n") : utf8(lines.map((l) => `;~${l}\n`).join("") + ">s\nACGT\n");
+}
+
 test("combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
-  // Review of #305 (M1): free memory swept in 64 KiB steps from where the
-  // inputs just fit to 2 MiB past where the combine first gives its result
-  // (written, or its rejection). Every step is FH_E_RANGE (the host's
+  // Review of #305 (M1): free memory swept from where the inputs just fit
+  // to 2 MiB past where the combine first gives its result (written, or its
+  // rejection; `sweepFree`: 64 KiB steps from 8 MiB below it, 1 MiB steps
+  // before that). Every step is FH_E_RANGE (the host's
   // condition, naming the remedy) or that result, and the instance stays
   // usable: the output buffer and the working room for the rest of the call
   // are reserved fallibly. The cases are the reviews' shapes: plain, gzip,
@@ -620,16 +655,18 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     ["raised header limits, many lines", utf8(B + 'x: "' + "\\n".repeat(60000) + '"\n'), "metadata-yaml", tiny, "fasta", { raise_limits: { header_bytes: 2 ** 26, header_lines: 10000000 } }],
     // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
     ["normalized exponents", utf8(`{${J},"x":[${"10000e-1004,".repeat(19000)}1]}`), "metadata-json", tiny, "fasta"],
+    // Review of #315: a record that fails its schema item by item (several
+    // errors a node, all built at once), as metadata and restamped.
+    ["metadata failing its schema item by item", failingList("yaml"), "metadata-yaml", tiny, "fasta"],
+    ["restamp failing its schema item by item", failingList("fasta"), "fasta", failingList("fasta"), "fasta"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
   for (const [what, metadata, metadataContainer, seq, container, engineOptions] of cases) {
     const opts = { metadataContainer, container };
-    const seen = { range: 0, result: 0 };
-    let fits = Infinity;
     const reference = load().engine(engineOptions).combine(metadata, seq, opts);
-    for (let free = metadata === seq ? seq.length : seq.length + metadata.length; free <= fits + 2 ** 21; free += STEP) {
+    const attempt = (free) => {
       const core = FhCore.fromModule(module_);
       const engine = core.engine(engineOptions);
       let toHold = MAX - core.memoryBytes - free;
@@ -648,22 +685,19 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
       } catch (e) {
         assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
         assert.match(e.message, /memory ran out|cannot allocate/, what);
-        seen.range += 1;
       }
       assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
       // Usable: with the held memory released, the instance verifies.
       for (const [p, n] of held) core.rawVoid("fh_free", p, n);
       assert.equal(engine.verify(file).outcome, "valid", what);
-      if (r !== undefined) {
-        assert.equal(outcome(r), outcome(reference), `${what}, ${free} bytes free`);
-        assert.deepEqual(r.output, reference.output, what);
-        seen.result += 1;
-        fits = Math.min(fits, free);
-      } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
-      }
-    }
-    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+      if (r === undefined) return "range";
+      assert.equal(outcome(r), outcome(reference), `${what}, ${free} bytes free`);
+      assert.deepEqual(r.output, reference.output, what);
+      return "result";
+    };
+    const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt);
+    console.log(`combine ${what}: first result with ${fits} bytes free (${range} range steps)`);
+    assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }
 });
 
@@ -1293,8 +1327,9 @@ function parentWithHeader(keys, width, body) {
 }
 
 test("parent links across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
-  // Spec 017 T013c: free memory swept in 64 KiB steps from where the inputs
-  // just fit to 2 MiB past where the call first gives its result. Every step
+  // Spec 017 T013c: free memory swept from where the inputs just fit to
+  // 2 MiB past where the call first gives its result (`sweepFree`: 64 KiB
+  // steps from 8 MiB below it, 1 MiB steps before that). Every step
   // is FH_E_RANGE (the host's condition) or that result, byte for byte, and
   // the instance stays usable: working room is reserved fallibly for the
   // call's tables, before each input is read, for the verdicts and for the
@@ -1315,22 +1350,34 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
     ["gzip parent, sniffed", target, [{ label: "g", data: gzipSync(parent) }]],
     ["large headers", target, [0, 1, 2].map((i) => ({ label: `h${i}`, data: header(i), container: "fasta" }))],
     ["large header, gzip", target, [{ label: "hz", data: gzipSync(header(0)) }]],
+    // Its unknown field fails the schema, so its 20,000 nodes are charged
+    // as if each failed (review of #315).
     ["a dense header", target, [{ label: "d", data: dense, container: "fasta" }]],
     ["large metadata", target, [{ label: "m.yaml", data: extensionMetadata(2000, 100), container: "metadata-yaml" }]],
     ["many parents", target, Array.from({ length: 1000 }, (_, i) => ({ label: `${"l".repeat(100)}${i}`, data: i % 2 ? parent : tiny }))],
     ["many claims", manyClaims, Array.from({ length: 100 }, (_, i) => ({ label: `p${i}`, data: i % 2 ? parent : tiny }))],
     ["a large target", parentWithHeader(2000, 100, 2 ** 20), [{ label: "p", data: parent }]],
+    // Review of #315: records that fail their schema item by item, or keep a
+    // warning a node, as the target, as a parent and as metadata.
+    ["a target failing its schema item by item", failingList("fasta"), []],
+    ["an FHT target of empty claims", fromLatin1(`;~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom: [${"{}, ".repeat(4000)}{}]\n>s\nACGT\n`), []],
+    ["a parent failing its schema item by item", tiny, [{ label: "p", data: failingList("fasta") }]],
+    ["a metadata target failing its schema item by item", failingList("yaml"), [], "metadata-yaml"],
+    ["a link warning a node", failingList("fasta", 13000, "mailto:a"), []],
+    // A `*` in prose is not an alias: it no longer charges the node limit.
+    ["a star in a parent's text", target, [{ label: "s", data: fromLatin1(";~x-note: grown in *E. coli* & *B. subtilis*\n" + latin1(parent)) }]],
+    // The largest: a list at the node limit (about 20,000 nodes).
+    ["a target failing its schema at the node limit", failingList("fasta", 19900), []],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const verifyFile = corpus("valid/fasta-lf.fhr.fasta");
-  for (const [what, t, parents] of cases) {
-    const seen = { range: 0, result: 0 };
-    let fits = Infinity;
-    const reference = load().engine().verifyParentLinks(t, parents);
+  for (const [what, t, parents, targetContainer] of cases) {
+    const call = (engine) => engine.verifyParentLinks(t, parents, { targetContainer });
+    const reference = call(load().engine());
     const inputs = new Set([t, ...parents.map((p) => p.data)]);
     const start = [...inputs].reduce((n, b) => n + b.length, 0);
-    for (let free = start; free <= fits + 2 ** 21; free += STEP) {
+    const attempt = (free) => {
       const core = FhCore.fromModule(module_);
       const engine = core.engine();
       let toHold = MAX - core.memoryBytes - free;
@@ -1345,24 +1392,75 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
       }
       let r;
       try {
-        r = engine.verifyParentLinks(t, parents);
+        r = call(engine);
       } catch (e) {
         assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
         assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
-        seen.range += 1;
       }
       assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
       for (const [p, n] of held) core.rawVoid("fh_free", p, n);
       assert.equal(engine.verify(verifyFile).outcome, "valid", what);
-      if (r !== undefined) {
-        assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
-        seen.result += 1;
-        fits = Math.min(fits, free);
-      } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      if (r === undefined) return "range";
+      assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    const { fits, range } = sweepFree(what, start, attempt);
+    console.log(`parent links ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${range} range steps)`);
+    assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
+  }
+});
+
+test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a trap", { skip }, () => {
+  // Review of #315 (P3): every byte of linear memory taken but one block of
+  // the inputs' size plus `delta` bytes, for `delta` across the point where
+  // the inputs just fit to past where the call's first room is refused. The
+  // call's failure (its message, its JSON, the result's table entry) is
+  // built from the module's emergency block, released when an allocation
+  // fails, so it never meets full memory; the block is taken back after the
+  // call once memory allows.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const parent = devParent("parent-genome.fhr.fasta");
+  const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const label = "parents/parent-genome.fhr.fasta";
+  const calls = [
+    ["parent links", target.length + parent.length + label.length + 20, (e) => e.verifyParentLinks(target, [{ label, data: parent }])],
+    ["parent links, gzip", target.length + 1024, (e) => e.verifyParentLinks(target, [{ label: "g", data: gzipSync(parent) }])],
+    ["combine", 2 * file.length, (e) => e.combine(file, file.slice(), { metadataContainer: "fasta", container: "fasta" })],
+    ["strip", file.length, (e) => e.strip(file)],
+    ["seqcol", file.length, (e) => e.seqcol(file)],
+  ];
+  for (const [what, inputs, call] of calls) {
+    const seen = {};
+    for (let delta = -64; delta <= 1600; delta += 16) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      const budget = inputs + Math.max(delta, 1 - inputs);
+      const block = core.rawNumber("fh_alloc", budget);
+      assert.ok(block > 0, what);
+      const held = [];
+      for (const size of [2 ** 31 - 2 ** 17, 2 ** 26, 2 ** 22, 2 ** 18, 2 ** 14, 1024, 128, 32, 8, 1]) {
+        for (;;) {
+          const p = core.rawNumber("fh_alloc", size);
+          if (p === 0) break;
+          held.push([p, size]);
+        }
       }
+      core.rawVoid("fh_free", block, budget);
+      let kind;
+      try {
+        call(engine);
+        kind = "result";
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, delta ${delta}: ${e.code} ${e.message}`);
+        kind = "range";
+      }
+      assert.equal(core.poisoned, false, `${what}, delta ${delta}`);
+      seen[kind] = (seen[kind] ?? 0) + 1;
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(file).outcome, "valid", `${what}, delta ${delta}`);
+      call(engine);
     }
-    console.log(`parent links ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${seen.range} range steps)`);
-    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+    assert.ok(seen.range > 0, `${what}: ${JSON.stringify(seen)}`);
   }
 });

@@ -256,9 +256,23 @@ public final class FhEngine implements AutoCloseable {
      * FhException} with code 3. The module holds the target and every parent at once (one copy of
      * an array given twice) and reserves working room before each input and for the result;
      * memory that runs out is code 4 (range), and the instance stays usable.
+     *
+     * <p>Numbers in the result are exact, as in the metadata: a report may carry a number of
+     * hundreds or thousands of digits (a parent's {@code x-} field, say). Jackson's default {@code
+     * StreamReadConstraints} refuse a number over 1,000 digits ({@code StreamConstraintsException});
+     * read the result with a raised cap, for example {@code new ObjectMapper(JsonFactory.builder()
+     * .streamReadConstraints(StreamReadConstraints.builder().maxNumberLength(Integer.MAX_VALUE)
+     * .build()).build())}, or with any reader that keeps numbers as text.
+     *
+     * @throws NullPointerException if {@code target}, {@code parents} or a parent is null
      */
     public String verifyParentLinks(
             int targetContainer, byte[] target, java.util.List<FhParent> parents, boolean requireAll) {
+        java.util.Objects.requireNonNull(target, "target");
+        java.util.Objects.requireNonNull(parents, "parents");
+        for (int i = 0; i < parents.size(); i++) {
+            java.util.Objects.requireNonNull(parents.get(i), "parent " + i);
+        }
         FhCore.Result r = core.rawParentLinks(
                 handle, targetContainer, target, parents, requireAll ? FhCore.PL_REQUIRE_ALL : 0);
         if (r.rc() != 0) {

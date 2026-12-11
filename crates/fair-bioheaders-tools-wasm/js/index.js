@@ -246,7 +246,12 @@ function asBytes(data) {
 
 function containerCode(c) {
   if (c === undefined || c === null) return CONTAINER.AUTO;
-  if (typeof c === "number") return c;
+  if (typeof c === "number") {
+    // A code is an i32; anything else would be coerced silently (1.5 to 1,
+    // NaN to 0, 2^32 + 1 to 1) (review of #315).
+    if (!Number.isInteger(c) || c < -(2 ** 31) || c >= 2 ** 31) throw new FhError(3, `container code ${c} is not a 32-bit integer`);
+    return c;
+  }
   const code = CONTAINER_NAMES[c];
   if (code === undefined) throw new FhError(3, `unknown container ${JSON.stringify(c)}`);
   return code;
