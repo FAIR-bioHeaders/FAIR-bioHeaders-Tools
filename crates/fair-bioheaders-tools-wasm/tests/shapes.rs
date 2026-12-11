@@ -319,7 +319,8 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
     assert_eq!(wasm_raised, py_hr["raised"], "raised keys vs PyO3");
 
     // --- SeqCol and vitalStats: computed, rejected and data-error documents
-    // (whole and chunked SeqCol), against the PyO3 dicts.
+    // (whole and chunked, the chunked vitalStats of interface 0.8 whole and
+    // byte by byte), against the PyO3 dicts.
     let fasta_inputs: [&[u8]; 3] = [
         fasta.as_slice(),
         b";~a: b\n>s\nA\n;~late: x\n",
@@ -338,8 +339,27 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         let streamed: Json =
             serde_json::from_str(&api::seqcol_stream_finish(stream).unwrap()).unwrap();
         assert_eq!(streamed, json, "chunked SeqCol");
-        let json: Json =
-            serde_json::from_str(&api::vital_stats_bytes(&engine, input).unwrap()).unwrap();
+        let text = api::vital_stats_bytes(&engine, input).unwrap();
+        for chunk in [input.len().max(1), 1] {
+            let mut stream = api::vital_stats_stream_new(&engine).unwrap();
+            for piece in input.chunks(chunk) {
+                let progress: Json = serde_json::from_str(
+                    &api::vital_stats_stream_feed(&mut stream, piece).unwrap(),
+                )
+                .unwrap();
+                assert!(
+                    ["need-more", "complete"].contains(&progress["progress"].as_str().unwrap()),
+                    "{progress}"
+                );
+                assert_eq!(progress.as_object().unwrap().len(), 1, "{progress}");
+            }
+            assert_eq!(
+                api::vital_stats_stream_finish(stream).unwrap(),
+                text,
+                "chunked vitalStats"
+            );
+        }
+        let json: Json = serde_json::from_str(&text).unwrap();
         stats_statuses.insert(json["status"].as_str().unwrap().to_owned());
         collect(&json, "", &mut stats);
     }
@@ -348,9 +368,10 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         keys(&["computed", "rejected", "not-utf8"]),
         "SeqCol statuses"
     );
-    assert!(
-        stats_statuses.contains("computed") && stats_statuses.contains("rejected"),
-        "{stats_statuses:?}"
+    assert_eq!(
+        stats_statuses,
+        keys(&["computed", "rejected", "no-stats"]),
+        "vitalStats statuses"
     );
     let py_seqcol = set_items(body(&py, "seqcol_to_py"));
     assert_eq!(

@@ -1,6 +1,11 @@
-# Contract: Wasm interface 0.7
+# Contract: Wasm interface 0.8
 
-0.7 (T013d) adds the FHGM model check on bytes (`fh_fhgm_check_models`).
+0.8 (T013e) adds the chunked vitalStats
+(`fh_vital_stats_stream_new/feed/finish`), the push form of the engine's
+windowed `vital_stats_reader`, and makes the whole-input
+`fh_vital_stats_bytes` one update of the same stream (memory that runs
+out is `FH_E_RANGE` there too).
+0.7 (T013d) added the FHGM model check on bytes (`fh_fhgm_check_models`).
 0.6 (slice 2c, T013c) added parent links on bytes
 (`fh_verify_parent_links`). 0.5 (specs/019) moves the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (default 2 GiB), which the engine options accept: the
@@ -47,7 +52,8 @@ After instantiation the host calls `_initialize()` once.
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
-  output, the whole-input strip's payload, the parent-link call).
+  output, the whole-input strip's payload, the parent-link call, the FHGM
+  call, vitalStats whole and chunked).
 - The module holds back an emergency block of 64 KiB (review of #315). An
   allocation of at most that size that fails releases it and is tried
   again, so a call that reports running out of memory builds its failure
@@ -92,7 +98,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - (verify, strip or SeqCol stream) |
+| `fh_stream_free(s)` | - | - (verify, strip, SeqCol or vitalStats stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
@@ -103,6 +109,9 @@ After instantiation the host calls `_initialize()` once.
 | `fh_seqcol_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "rejected"}` (the whole chunk is consumed) |
 | `fh_seqcol_stream_finish(s)` | result | SeqCol result (the stream is then finished: `FH_E_STATE`) |
 | `fh_vital_stats_bytes(e, p, n)` | result | vitalStats result |
+| `fh_vital_stats_stream_new(e)` | result; handle = vitalStats stream | `{"stream": h}` (0.8) |
+| `fh_vital_stats_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` (the whole chunk is consumed; 0.8) |
+| `fh_vital_stats_stream_finish(s)` | result | vitalStats result (the stream is then finished: `FH_E_STATE`; 0.8) |
 | `fh_combine_bytes(e, meta_c, meta_p, meta_n, seq_c, seq_p, seq_n)` | result; data = the combined output | written result |
 | `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
 | `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
@@ -259,8 +268,74 @@ stop is reported only by `finish` (or the whole-input call), and the feeds
 before it keep answering `need-more`. After a framing rejection later
 feeds consume nothing and answer `rejected`. `finish`
 equals `fh_seqcol_bytes` on the concatenated
-chunks. vitalStats takes whole inputs only (0.3, 0.4: its reference reads in
-fixed windows; a stream is a later addition).
+chunks.
+
+The vitalStats stream (0.8) is the push form of `Engine::vital_stats_reader`
+(`Engine::vital_stats_stream`, a `VitalStatsStream` fed byte slices), which
+the C ABI's `fh_engine_vital_stats_file` and PyO3's `vital_stats_path` and
+`vital_stats_stream` read through; `Engine::vital_stats_bytes`, and so
+`fh_vital_stats_bytes`, is one update of the whole input. `finish` equals
+`fh_vital_stats_bytes` on the concatenated chunks however they are split:
+1-byte chunks, empty chunks, a CR and its LF in different chunks, a header
+line, a gzip member or a BGZF block cut anywhere (checked by the engine's
+chunk-boundary differential, `tests/vitalstats_stream.rs`, and the parity
+cases). The input is framed in the reference's 1 MiB windows of
+decompressed bytes (`read_chunks`): a window's payload reaches the
+statistics only once the whole window framed cleanly, so a late header
+line wins over a data error earlier in its window and loses to one in an
+earlier window. The windows are the consecutive 1 MiB slices of the
+decompressed input wherever the chunks fall, so a verdict is known (a feed
+answers `complete`) once the window that holds it is framed: a late header
+line or a bad base in a partial last window is found only by `finish`. After
+`complete` later feeds read nothing and answer `complete` again, and
+`finish` returns the verdict's document (`rejected` or `no-stats`). The
+rejections and limits are the streamed native path's, with the same
+framer: `header_bytes`, `header_lines` and `in_memory_decompressed_bytes`
+(the header lines the framer holds), the strict gzip/BGZF rules (a
+truncated or corrupt member, trailing data; a truncated member is found
+only by `finish`).
+
+Memory: a stream holds, apart from the host's chunk copy, at most one
+window of decompressed input (1 MiB) and the payload stripped from it
+(about 1 MiB), the gzip decoder (about 110 KiB), the header lines the
+framer holds (bounded by the header limits) and a record name of at most
+512 bytes, whatever the file's size; the statistics copy no input. What
+grows is the contig and scaffold length lists, 8 bytes each per contig (a
+run between N gaps) and per record with bases, which grow by doubling (up
+to about 24 bytes a length at the moment one grows). So a file of any size
+can be read, past the 4 GiB address space too (4.5 GiB, plain and gzip, in
+8.2 and 8.7 MiB of linear memory under Node). Every buffer that grows is
+grown fallibly (the window, the payload, the framer's header lines, the
+length lists), and in Wasm 256 KiB of working room (`vitalstats::ROOM`) is
+reserved and released before each feed, each window, the finish and after
+each growth of a length list (for what those steps allocate infallibly: the
+gzip decoder, a record name in a message, the framer's few bytes, the
+result), so memory that runs out is `FH_E_RANGE`, never a trap or a
+verdict. A failure finishes only that stream: later feeds and `finish`
+are `FH_E_STATE`, `fh_stream_free` releases it, other streams and the
+instance are unaffected. A stream cannot continue after `FH_E_RANGE` (its
+state is mid-window). A chunk the host cannot copy in (`fh_alloc` returns
+0) never reaches the stream, which stays as it was. Measured minimums under
+Node, total free linear memory beside the engine (MiB = 2^20; the host's
+64 KiB chunk copy included, the rest of the input not, as the host holds
+it; to 16 KiB): about 0.3 MiB for 3,000 short CRLF records in 1-byte
+chunks, 2.4 MiB for a 900 KB header line, 2.5 MiB for a late header after
+3 MB, 3.2 MiB for one 12 MiB sequence (2.9 MiB as one gzip chunk), 3.1 MiB
+with an N gap every 7 bases, 13.3 MiB for 400,000 records (13.4 MiB gzip;
+the lists), 32.9 MiB for an 8 MiB header line under a raised
+`header_bytes`. The whole-input call holds its input too: 400,000 records
+need 13.0 MiB in all, the 2.3 MiB input included (to 256 KiB).
+
+Argument checks, in order: the engine handle (`FH_E_INVALID_HANDLE`) at
+`fh_vital_stats_stream_new`; the stream handle (`FH_E_INVALID_HANDLE`, or
+`FH_E_STATE` once finished or failed) then the chunk (`FH_E_NULL_ARG` for a
+NULL pointer with a nonzero length, which finishes the stream, as for the
+other streams) at a feed; the handle at `finish`. There are no other
+arguments and no limits of the call's own: the engine's limits are
+verdicts (`rejected`), as natively. Natively an allocation that fails is
+now `VitalStatsError::OutOfMemory` (`FH_E_RANGE` in C, `MemoryError` in
+Python) where it aborted; whenever memory suffices the C ABI and PyO3
+results are unchanged.
 
 Combine and convert are `fh_engine_combine_bytes` and
 `fh_engine_convert_bytes` of the C ABI, arguments in the same order, and
@@ -691,7 +766,7 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   (the data's length; 0 when rejected), `warnings[]` (diagnostics: the
   selection and R14 warnings, which the reference CLI prints as `TYPE:
   warning: message`) and `diagnostic` (the rejection) or null.
-- **vitalStats** (PyO3 `vital_stats_bytes`): `status` (`computed`,
+- **vitalStats** (PyO3 `vital_stats_bytes`; the stream's `finish` too): `status` (`computed`,
   `rejected`, `no-stats`), `total_base_pairs`, `number_contigs`,
   `number_scaffolds`, `contig_nx` (`[N50, L50, N90, L90]`, null when every
   base is N), `scaffold_nx`, `gc_hundredths` (null without A/C/G/T/U), each
@@ -813,3 +888,14 @@ call without poisoning the instance.
   host refuses a 0.7 module by the same rule. The C ABI stays 0.7: the
   engine gains only an additive Rust API (`Engine::try_fhgm_check_models`,
   `FhgmTryError`).
+- 0.8 adds three exports (`fh_vital_stats_stream_new/feed/finish`) and
+  `fh_stream_free` accepts their stream; `fh_vital_stats_bytes` that runs
+  out of memory is `FH_E_RANGE` where it trapped. Every 0.7 parity case is
+  byte-identical, but for the five `fh_engine_new` cases (`wasm_interface`
+  "0.8"). The 0.8 hosts refuse 0.7 (whose module lacks the exports) and
+  0.9; a 0.7 host refuses a 0.8 module by the same rule. The C ABI stays
+  0.7: the engine gains an additive Rust API (`Engine::vital_stats_stream`,
+  `VitalStatsStream`, `vitalstats::ROOM`, `REFERENCE_CHUNK`) and
+  `VitalStatsError::OutOfMemory`, which the C ABI maps to the existing
+  `FH_E_RANGE` and PyO3 to `MemoryError` (natively reached only when an
+  allocation fails, which aborted before).

@@ -7,6 +7,44 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **A chunked vitalStats in the Wasm module (spec 017 T013e; Wasm interface
+  0.8).** New exports `fh_vital_stats_stream_new(e)`,
+  `fh_vital_stats_stream_feed(s, p, n)` and `fh_vital_stats_stream_finish(s)`
+  (freed by `fh_stream_free`): the host pushes a FASTA (plain, gzip or BGZF)
+  of any size in chunks of any size, empty ones included, and the finish
+  gives `fh_vital_stats_bytes`'s document for the whole input, byte for
+  byte, however it is split. A feed answers `{"progress": "need-more"}`, or
+  `"complete"` once the verdict is known (a rejection, a reference raise or
+  no statistics); later feeds read nothing. Memory is one 1 MiB window, its
+  payload and the contig and scaffold length lists (about 8.5 MiB of linear
+  memory for 4.5 GiB under Node, plain or gzip, in 15 to 18 seconds).
+  Running out of memory is `FH_E_RANGE`, never a trap, and finishes only
+  that stream (later feeds and the finish are `FH_E_STATE`; the free still
+  works); the instance stays usable. The whole-input `fh_vital_stats_bytes`
+  is one feed of the same stream, so it too is `FH_E_RANGE` where it could
+  trap, and its document is written into one buffer of its exact size.
+  Hosts: JS `engine.vitalStatsStream()`, `engine.vitalStatsChunks(chunks)`
+  (stops reading at the verdict), `VitalStatsStream`; Java
+  `FhEngine.vitalStatsStream()`, `FhEngine.vitalStats(InputStream,
+  chunkSize)`, `FhVitalStatsStream`. JS rejects a chunk that is not bytes
+  and chunks that are not iterable (`FhError` 3); Java checks null
+  arguments. The 0.8 hosts refuse a 0.7 module and a 0.7 host refuses 0.8.
+  The C ABI stays 0.7.
+  - **Engine:** `Engine::vital_stats_stream()` returning `VitalStatsStream`
+    (`update(chunk)`, `finish()`), the windowed reader as a push state
+    machine; `vital_stats_reader` and `vital_stats_bytes` are built on it.
+    The results are unchanged whenever memory suffices (the parity
+    manifest; every parity input, gzip and BGZF, at many splits, against
+    the whole input; the previous statistics code over 20,000 shaped inputs
+    at random splits; the previous release's PyO3 against this one, bytes
+    and path, over 8,798 varied inputs). The statistics no longer copy
+    their input, and a full window inside a chunk is framed in place:
+    natively about 3.6 times faster (768 MiB plain, 4.9 s to 1.4 s). New
+    `VitalStatsError::OutOfMemory`: every buffer that grows is grown
+    fallibly, so running out of memory is this error (C ABI `FH_E_RANGE`,
+    PyO3 `MemoryError`) where it aborted the process. A failed update
+    leaves the stream failed.
+
 - **The FHGM model check on bytes in the Wasm module (spec 017 T013d;
   Wasm interface 0.7).** New export `fh_fhgm_check_models(e, p, n, d_p,
   d_n, contract, flags)`: the selected model contract's rules (B1, K1 to

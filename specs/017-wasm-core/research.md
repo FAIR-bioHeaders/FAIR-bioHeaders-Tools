@@ -69,9 +69,23 @@ The header report takes whole inputs, as its engine API does. Strip takes a
 whole input or, since slice 1b, a stream of chunks (R9). Slice 2a (0.3)
 adds a chunked SeqCol: the strip pump of R9 feeding the engine's public
 `SeqColDigester`, as `seqcol_reader` does in pull form, with no engine
-change. A chunked vitalStats is not as cheap: `vital_stats_reader` feeds the
+change. A chunked vitalStats is not as cheap: `vital_stats_reader` fed the
 statistics in the reference's fixed windows from inside the pull loop, so a
-push form needs an engine addition (T013e). Slice 2b (0.4) adds combine and
+push form needed an engine change (T013e, 0.8): `Engine::vital_stats_stream`,
+a state machine fed byte slices (the strip pump in windowed mode feeding the
+statistics at each window), which `vital_stats_reader` and
+`vital_stats_bytes` are now built on. Windows are the consecutive 1 MiB
+slices of the decompressed input wherever the chunks fall; a full window
+inside a chunk is framed in place and only a partial one is held, and the
+statistics no longer copy their input, so a stream's memory is one window,
+its payload and the contig and scaffold length lists. Equivalence: the
+parity manifest (the reference's outputs), a chunk-boundary differential
+(every parity input, gzip and BGZF, inputs across the windows, at many
+splits, against the whole input), the old `FastaStats` against the new one
+over 20,000 shaped inputs at random splits, and old-engine PyO3 against the
+new one (bytes and path) and the module (whole and chunked) over 8,798
+inputs; and 4.5 GiB, plain and gzip, under Node equal to PyO3 in about 8.5
+MiB of linear memory. Slice 2b (0.4) adds combine and
 convert on whole inputs only: combine hashes the stripped sequence behind
 the placeholder header and then writes it behind the stamped one, two
 passes over the sequence that `combine_path` makes by reading the file

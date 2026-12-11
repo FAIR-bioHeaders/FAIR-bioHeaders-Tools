@@ -83,6 +83,7 @@ fn observed(engine: &Engine, bytes: &[u8], size: Option<usize>) -> serde_json::V
         }
         Err(VitalStatsError::Framing(d)) => serde_json::json!({"error": d.message}),
         Err(VitalStatsError::Engine(e)) => serde_json::json!({"engine_error": e.to_string()}),
+        Err(VitalStatsError::OutOfMemory(m)) => serde_json::json!({"out_of_memory": m}),
     }
 }
 

@@ -5,6 +5,7 @@
 package io.github.fairbioheaders.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1702,6 +1703,8 @@ class FhCoreTest {
             {"parent links", (long) target.length + parent.length + label.length() + 20},
             {"combine", 2L * file.length},
             {"fhgm", (long) fhgmRevision.length + fhgmSmall.length + 8},
+            {"vitalStats", (long) file.length},
+            {"vitalStats stream", (long) file.length},
         };
         for (Object[] c : calls) {
             String what = (String) c[0];
@@ -1731,6 +1734,13 @@ class FhCoreTest {
                         engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file.clone());
                     } else if (what.equals("fhgm")) {
                         engine.fhgmCheckModels(fhgmRevision, List.of(fhgmSmall), true);
+                    } else if (what.equals("vitalStats")) {
+                        engine.vitalStats(file);
+                    } else if (what.equals("vitalStats stream")) {
+                        try (FhVitalStatsStream s = engine.vitalStatsStream()) {
+                            s.feed(file);
+                            s.finish();
+                        }
                     } else {
                         engine.verifyParentLinks(target, parents);
                     }
@@ -1745,6 +1755,146 @@ class FhCoreTest {
                 assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
             }
             assertTrue(range > 0, what);
+        }
+    }
+
+    // ------------------------------------------------------- chunked vitalStats (interface 0.8)
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String vitalStreamed(FhEngine engine, byte[] data, int size) {
+        try (FhVitalStatsStream s = engine.vitalStatsStream()) {
+            for (int i = 0; i < data.length; i += size) {
+                if (s.feed(java.util.Arrays.copyOfRange(data, i, Math.min(data.length, i + size)))) {
+                    break;
+                }
+            }
+            return s.finish();
+        }
+    }
+
+    @Test
+    void aChunkedVitalStatsMatchesTheWholeInputAndReportsAVerdict() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[][] inputs = {
+            file, gzip(file, 6), utf8(";~a: b\r\n>s\r\nACGTN\r\nNNAC\r\n>e\r\n"),
+            utf8(";~a: b\n>s\nACGT\n;~late: x\n"), utf8(">s\nACGX\n"), new byte[0],
+        };
+        for (byte[] data : inputs) {
+            String whole = engine.vitalStats(data);
+            for (int size : new int[] {1, 7, 65536}) {
+                assertEquals(whole, vitalStreamed(engine, data, size), "chunks of " + size);
+                assertEquals(whole, engine.vitalStats(new java.io.ByteArrayInputStream(data), size), "stream " + size);
+            }
+        }
+        // A verdict is known once its 1 MiB window is framed; later feeds read nothing.
+        byte[] rest = new byte[1 << 20];
+        java.util.Arrays.fill(rest, (byte) 'A');
+        try (FhVitalStatsStream s = engine.vitalStatsStream()) {
+            assertFalse(s.feed(utf8(";~a: b\n>s\nA\n;~late: x\n>t\n")));
+            assertTrue(s.feed(rest));
+            assertTrue(s.feed(utf8(">u\nACGT\n")));
+            JsonNode late = JSON.readTree(s.finish());
+            assertEquals("rejected", late.get("status").asText());
+            assertEquals("R10.late-header", late.get("diagnostic").get("code").asText());
+            // Use after finish: FH_E_STATE.
+            FhException again = assertThrows(FhException.class, s::finish);
+            assertEquals(5, again.code());
+            assertEquals(5, assertThrows(FhException.class, () -> s.feed(utf8("A"))).code());
+        }
+        // After close: FH_E_INVALID_HANDLE; closing twice is harmless.
+        FhVitalStatsStream closed = engine.vitalStatsStream();
+        closed.close();
+        closed.close();
+        assertEquals(2, assertThrows(FhException.class, () -> closed.feed(utf8("A"))).code());
+        assertEquals(2, assertThrows(FhException.class, closed::finish).code());
+        // Null and bad arguments are the host's own errors and do not poison.
+        try (FhVitalStatsStream s = engine.vitalStatsStream()) {
+            assertThrows(NullPointerException.class, () -> s.feed(null));
+            assertFalse(s.feed(utf8(">s\nAC")));
+            assertEquals(2, JSON.readTree(s.finish()).get("total_base_pairs").asInt());
+        }
+        assertThrows(NullPointerException.class, () -> engine.vitalStats((java.io.InputStream) null, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> engine.vitalStats(new java.io.ByteArrayInputStream(file), 0));
+        // A NULL pointer with a nonzero length: FH_E_NULL_ARG, and the stream is finished.
+        FhCore.Result made = core.raw("fh_vital_stats_stream_new", engine.handle());
+        assertEquals(0, made.rc());
+        assertEquals(1, core.raw("fh_vital_stats_stream_feed", (long) made.handle(), 0L, 5L).rc());
+        assertEquals(5, core.raw("fh_vital_stats_stream_finish", (long) made.handle()).rc());
+        core.call("fh_stream_free", made.handle());
+        assertEquals(2, core.raw("fh_vital_stats_stream_new", 0L).rc());
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedVitalStatsAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // Spec 017 T013e, coarser than the JS host's sweep (CI time): many tiny records (the
+        // length lists grow), one huge sequence as one gzip chunk and a long header line. Every
+        // step is FH_E_RANGE (a feed or the finish) or the whole input's result, byte for byte;
+        // a stream that ran out is finished (FH_E_STATE after), a stream made before is unharmed
+        // and the instance usable.
+        byte[] tiny = utf8(">s\nAN\n".repeat(200_000));
+        byte[] huge = new byte[12 << 20];
+        java.util.Arrays.fill(huge, (byte) 'G');
+        System.arraycopy(utf8(">one\n"), 0, huge, 0, 5);
+        Object[][] cases = {
+            {"many tiny records", tiny, 65536},
+            {"one huge sequence, gzip, one chunk", gzip(huge, 9), 1 << 26},
+            {"long header line", utf8(";~k: " + "v".repeat(900_000) + "\n>s\nACGT\n"), 65536},
+        };
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] input = (byte[]) c[1];
+            int size = (int) c[2];
+            String expected = FhCore.load().engine().vitalStats(input);
+            long[] swept = sweepFree(what, 0, 1 << 18, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                FhVitalStatsStream before = engine.vitalStatsStream();
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                boolean result;
+                FhVitalStatsStream s = null;
+                try {
+                    s = engine.vitalStatsStream();
+                    for (int i = 0; i < input.length; i += size) {
+                        if (s.feed(java.util.Arrays.copyOfRange(input, i, Math.min(input.length, i + size)))) {
+                            break;
+                        }
+                    }
+                    assertEquals(expected, s.finish(), where);
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    String m = e.getMessage();
+                    assertTrue(m.contains("memory ran out") || m.contains("cannot allocate") || m.contains("does not fit"),
+                            m);
+                    if (s != null && !m.contains("cannot allocate")) {
+                        FhVitalStatsStream t = s;
+                        assertEquals(5, assertThrows(FhException.class, () -> t.feed(utf8("A"))).code(), where);
+                    }
+                    result = false;
+                } finally {
+                    if (s != null) {
+                        s.close();
+                    }
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertFalse(before.feed(utf8(">s\nACGT\n")), where);
+                assertEquals(4, JSON.readTree(before.finish()).get("total_base_pairs").asInt(), where);
+                before.close();
+                return result;
+            });
+            System.out.println("vitalStats stream " + what + ": first result with " + swept[0]
+                    + " bytes free beside the engine (" + swept[1] + " range steps)");
         }
     }
 }

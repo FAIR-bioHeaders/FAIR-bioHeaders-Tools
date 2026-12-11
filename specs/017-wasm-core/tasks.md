@@ -256,13 +256,86 @@ API only.
   notes the five `fh_engine_new` parity cases that show 0.7, and why
   `fh_fhgm_bundle` and `PY_UNICODE_VERSION` are not exported.
 
+## Phase 8: PR 8, a chunked vitalStats (T013e)
+
+Design: the engine's windowed vitalStats reader becomes a push state
+machine (`Engine::vital_stats_stream`), and `vital_stats_reader` and
+`vital_stats_bytes` are built on it. Wasm interface 0.8 (three exports
+added; the hosts refuse 0.7). The C ABI stays 0.7.
+
+- [x] T065 Engine: `VitalStatsStream` (`update(chunk)`, `finish()`), the
+  strip pump (FASTA, the framer's buffers fallible) in windowed mode
+  (`StripPump::windowed`, the reference's 1 MiB windows) with a sink
+  feeding `FastaStats` at each window that framed cleanly. A full window
+  inside a pushed piece is framed in place, only a partial one is held
+  (grown fallibly to at most 1 MiB); the sink's buffer grows fallibly; a
+  one-byte first chunk does not make the next one copied into the
+  transport's sniff buffer. `FastaStats` copies no input (CR ends a line
+  in place, whitespace is skipped in place, a byte-class table) and sorts
+  its length lists in place; the lists grow fallibly. A failed update
+  leaves the stream failed (every later update and the finish return the
+  same error). In Wasm 256 KiB of room (`vitalstats::ROOM`) is reserved and
+  released before each update, each window, the finish and after each
+  growth of a length list. `VitalStatsError::OutOfMemory` (C `FH_E_RANGE`,
+  Python `MemoryError`). `vital_stats_reader` (64 KiB reads) and
+  `vital_stats_bytes` (one update) are built on the stream;
+  `strip_reader_windows` is folded into `strip_reader`.
+- [x] T066 Equivalence: `tests/vitalstats_stream.rs` (every distinct
+  parity input, the plain ones again as gzip and BGZF, under the default
+  and narrow header and in-memory limits, and inputs across the windows
+  (a late header and a bad base on either side of a boundary, LF, CRLF,
+  CR; a late line split across windows; many tiny records; one long line),
+  each at 1-byte chunks up to 64 KiB, seeded random splits with empty
+  chunks, between every CR and LF, inside header lines, at every gzip
+  member and BGZF block boundary and every window boundary and one byte
+  either side: 22,179 comparisons against the whole input; the window
+  outcomes; a failed stream stays failed); a unit differential of
+  `FastaStats` against its previous code over 20,000 shaped inputs at
+  random splits; old-engine PyO3 (origin/main) against the new one, bytes
+  and path, over 8,798 generated inputs (identical) and the module, whole
+  and at 35,062 chunkings, against the old PyO3 (identical); the
+  vitalStats parity manifest and the C ABI and PyO3 suites unchanged.
+- [x] T067 `src/api.rs`: `VitalStatsStream`,
+  `vital_stats_stream_new/feed/finish` (`{"progress": "need-more" |
+  "complete"}`); the vitalStats document counted and written into one
+  fallibly reserved buffer of its exact size (whole and chunked);
+  `src/abi.rs`: `fh_vital_stats_stream_new/feed/finish`, freed by
+  `fh_stream_free`; a failed feed finishes the stream (`FH_E_STATE`).
+  Interface 0.8.
+- [x] T068 Parity: the chunked vitalStats over every distinct SeqCol and
+  vitalStats parity input at 61 bytes and 64 KiB (and byte by byte under
+  2 KiB), a quarter at seeded splits with empty chunks, header-bearing ones
+  under narrow header and in-memory limits; inputs across the windows as
+  gzip (64 KiB chunks, seeded splits, BGZF cut at every block boundary);
+  CR/LF and header-line splits, gzip members cut at their boundaries,
+  feeding on after the verdict, a truncated member, empty input and empty
+  chunks (5,159 cases; 36,334 in all; every 0.7 case byte-identical but
+  the five `fh_engine_new` ones). `tests/shapes.rs`: the stream's
+  documents and progress against PyO3 `stats_to_py`.
+- [x] T069 Hosts: JS `engine.vitalStatsStream`, `engine.vitalStatsChunks`
+  (stops reading at the verdict), `VitalStatsStream`, types; Java
+  `FhEngine.vitalStatsStream`, `FhEngine.vitalStats(InputStream, int)`,
+  `FhVitalStatsStream`. JS refuses a chunk that is not bytes (null, a
+  number, an object, a hole in a sparse array) and chunks that are not an
+  iterable with `FhError` 3; Java checks null arguments. API tests
+  (splits, empty chunks, early verdicts, use after finish and after free,
+  free twice, a handle of another kind, NULL with a length, the argument
+  checks) and sweeps of free memory across the fit point (Node: nine
+  shapes in 16 KiB steps near it; Chicory: three in 256 KiB) and with
+  almost nothing left beside the input, whole and chunked: `FH_E_RANGE`
+  or the whole input's result, byte for byte, never a trap; a stream that
+  ran out is finished, one made before is unharmed, the instance usable.
+  A 4.5 GiB stream (plain and gzip) under Node (`FH_WASM_LONG=1`, not in
+  CI). Both parity replays.
+- [x] T070 Docs: contract 0.8, spec, plan, research R3, README, CHANGELOG.
+
 ## Later (not in this PR)
 
 - [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
 - [x] T013b Combine/convert on bytes (Phase 5).
 - [x] T013c Parent links on bytes (Phase 6).
 - [x] T013d FHGM on bytes (Phase 7).
-- [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
+- [x] T013e A chunked vitalStats (Phase 8).
 - [ ] T013f A chunked combine (needs a push form of the engine's two passes: the host feeds the sequence once to hash it, then again to write it, as `combine_path` reads the file twice and checks it did not change), and, if wanted, a chunked convert from a sequence file (the verify stream plus the writer).
 - [x] T013g The whole-input strip (`fh_strip_bytes`) with the combine's fallible, exactly sized buffer, so a payload that does not fit is `FH_E_RANGE` rather than a trap (today it is `Engine::strip_bytes`, which allocates infallibly and doubles for gzip). Done: `Engine::try_strip_bytes` (new `StripBytesError::OutOfMemory`). In Wasm it does a dry run of the strip into a counting sink: a rejection or call failure comes first, exactly as before; otherwise it gives the exact payload size, and the buffer is reserved once with 512 KiB of room beside it. The framer's buffers grow fallibly, GFF3's line 1 by doubling (review of #313), and a sniffed container buffers at most 64 KiB. The C ABI (`FH_E_RANGE`) and PyO3 (`MemoryError`, with a fallible `bytes` copy) `strip_bytes` use it too: natively one pass with `strip_bytes`'s allocations, each fallible. Wasm interface 0.5 and C ABI 0.7 are unchanged: results are main's whenever memory suffices. Tests: engine unit tests, a manifest differential, a C fault-injection test, a Python `RLIMIT_AS` test, Node and Chicory sweeps (0 traps, including the review's GFF3 shapes) and a rejection-first test; the parity cases are byte-identical to main. Combine's count-then-reserve: Tools#314.
 - [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).

@@ -294,6 +294,7 @@ fn rust_stats(result: &Result<(VitalStats, Vec<String>), VitalStatsError>) -> St
             stats_projection("no-stats", [None; 12], &[], Some(m), None)
         }
         Err(VitalStatsError::Engine(e)) => format!("engine-error={e}\n"),
+        Err(VitalStatsError::OutOfMemory(m)) => format!("out-of-memory={m}\n"),
     }
 }
 

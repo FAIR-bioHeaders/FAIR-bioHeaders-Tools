@@ -10,17 +10,18 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.7**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.8**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.7)
+## Exports (0.8)
 
-0.7 adds the FHGM model check on bytes (`fh_fhgm_check_models`) to 0.6's
-exports; 0.6 added parent links on bytes (`fh_verify_parent_links`); 0.5
+0.8 adds a chunked vitalStats (`fh_vital_stats_stream_new/feed/finish`) to
+0.7's exports; 0.7 added the FHGM model check on bytes
+(`fh_fhgm_check_models`); 0.6 added parent links on bytes (`fh_verify_parent_links`); 0.5
 moved the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (below).
 
@@ -67,8 +68,21 @@ moved the SeqCol collection onto its own engine limit,
   `seqcol_memory_bytes` to 1 GiB (2^30) for a `rejected` result instead. JS
   `engine.seqcol`, `engine.seqcolChunks`; Java `FhEngine.seqcol(byte[])`,
   `FhEngine.seqcol(InputStream, chunkSize)`.
-- vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`). JS
-  `engine.vitalStats`; Java `FhEngine.vitalStats`.
+- vitalStats (new in 0.3) on whole inputs (`fh_vital_stats_bytes`) or,
+  since 0.8, chunked (`fh_vital_stats_stream_new/feed/finish`, freed by
+  `fh_stream_free`): the result is the whole input's, however the input is
+  split, and a file of any size works (memory is about 8.5 MiB of linear
+  memory plus the contig and scaffold length lists, up to about 24 bytes
+  per length; 4.5 GiB, plain or gzip, streamed under Node in about 15 to
+  18 seconds). A feed answers `need-more`, or `complete` once the verdict
+  is known (a rejection, a reference raise or no statistics; later feeds
+  read nothing). Running out of memory is `FH_E_RANGE`, never a trap, and
+  finishes only that stream: later feeds and the finish are `FH_E_STATE`,
+  and the free still works. JS `engine.vitalStats`,
+  `engine.vitalStatsStream()`, `engine.vitalStatsChunks(chunks)` (an
+  iterable or async iterable of bytes; it stops reading at the verdict);
+  Java `FhEngine.vitalStats(byte[])`, `FhEngine.vitalStatsStream()`,
+  `FhEngine.vitalStats(InputStream, chunkSize)`.
 - Combine and convert (new in 0.4), on whole inputs, with the C ABI's
   arguments and the PyO3 dicts' shapes; the output is the result's binary
   data. `fh_combine_bytes` adds or replaces the FHR header of a sequence
@@ -377,6 +391,7 @@ const combined = engine.combine(yaml, fasta, { metadataContainer: "metadata-yaml
 const json = engine.convert(fasta, { from: "fasta", to: "metadata-json" }).output;
 const links = engine.verifyParentLinks(derived, [{ label: "parent.fa", data: parent }]);
 // links.status: "pass" | "fail" | "not-run"; links.claims, links.parents[i].reference
+const stats = await engine.vitalStatsChunks(fs.createReadStream(path));  // any size; = engine.vitalStats(whole)
 ```
 
 Stripping a file of any size, all-or-nothing, with backpressure (`onPayload`
@@ -434,6 +449,7 @@ try (FhEngine engine = core.engine()) {
     byte[] json = engine.convert(FhCore.C_FASTA, fasta, FhCore.C_METADATA_JSON).data();
     String links = engine.verifyParentLinks(derived, List.of(FhParent.of("parent.fa", parent)));
     // {"status": "pass", "require_all": false, "claims": [...], "parents": [...], ...}
+    String stats = engine.vitalStats(inputStream, 1 << 20);  // any size; = engine.vitalStats(whole)
 }
 ```
 

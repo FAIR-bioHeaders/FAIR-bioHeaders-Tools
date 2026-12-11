@@ -3310,6 +3310,9 @@ fn stats_result(
             stats.message = Some(Bytes::of(&message));
         }
         Err(VitalStatsError::Engine(e)) => return Err(engine_failure(e)),
+        // Memory that ran out is the host's condition, not the file's
+        // (natively only an allocation that failed, which before aborted).
+        Err(VitalStatsError::OutOfMemory(message)) => return Err((FH_E_RANGE, message)),
     }
     Ok(stats)
 }

@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 7 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 8 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -870,6 +870,44 @@ export class Engine {
   }
 
   /**
+   * A chunked vitalStats (interface 0.8): `feed(chunk)` returns "need-more"
+   * or "complete" (the verdict, a rejection or no statistics, is known:
+   * later chunks are ignored), `finish()` the vitalStats result, as
+   * `vitalStats` gives for the concatenated chunks however they are split.
+   * The module holds one 1 MiB window of the decompressed input and the
+   * contig and scaffold length lists (8 bytes each), never the file, so a
+   * file of any size (past 4 GiB too) can be read. Each feed runs
+   * synchronously until its whole chunk is read: feed modest chunks (64 KiB
+   * to a few MiB). Memory that runs out is `FhError` 4 (range): the stream
+   * is then finished (later calls `FhError` 5) and the instance usable.
+   */
+  vitalStatsStream() {
+    const out = this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_new(this.handle));
+    return new VitalStatsStream(out.handle, this.#ops);
+  }
+
+  /**
+   * The vitalStats of an async (or sync) iterable of chunks (a Node
+   * stream, a `ReadableStream`, an array): the same result as `vitalStats`
+   * on their concatenation, in memory bounded by the chunk size, one 1 MiB
+   * window and the length lists. Reading stops once the verdict is known.
+   */
+  async vitalStatsChunks(chunks) {
+    if (chunks === null || chunks === undefined || (typeof chunks[Symbol.asyncIterator] !== "function" && typeof chunks[Symbol.iterator] !== "function")) {
+      throw new FhError(3, "vitalStatsChunks: chunks must be an iterable or async iterable of bytes");
+    }
+    const stream = this.vitalStatsStream();
+    try {
+      for await (const chunk of chunks) {
+        if (stream.feed(chunk) === "complete") break;
+      }
+      return stream.finish();
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
    * Combine FHR metadata with a sequence file held whole (any existing
    * header is replaced and the checksum stamped), as the C ABI's
    * `fh_engine_combine_bytes` and PyO3 `combine_bytes`:
@@ -1037,6 +1075,52 @@ export class SeqColStream {
 
   finish() {
     return parse(this.#ops.result(() => this.#ops.x.fh_seqcol_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
+  }
+}
+
+/**
+ * A chunked vitalStats (interface 0.8). `feed()` consumes the whole chunk
+ * and returns "need-more" or "complete" (the verdict is known; later feeds
+ * read nothing and answer "complete" again); `finish()` returns the
+ * vitalStats result. A chunk that is not bytes (a Uint8Array, an
+ * ArrayBuffer, a typed array or a string) is `FhError` 3, before the module
+ * is entered. A call failure (`FhError` 4 when memory runs out) finishes
+ * the stream: later calls are `FhError` 5 (state), after `free()` `FhError`
+ * 2 (invalid handle); `free()` twice is harmless. A chunk that cannot be
+ * copied into the module (`FhError` 4) leaves the stream as it was.
+ */
+export class VitalStatsStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    let b;
+    try {
+      if (chunk === null || chunk === undefined) throw new TypeError(`a chunk is ${chunk}`);
+      b = asBytes(chunk);
+    } catch (e) {
+      if (e instanceof TypeError) throw new FhError(3, `VitalStatsStream.feed: ${e.message}`);
+      throw e;
+    }
+    const out = ops.withBytes(b, (p, n) => ops.result(() => ops.x.fh_vital_stats_stream_feed(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  finish() {
+    return parse(this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_finish(this.handle)));
   }
 
   free() {
