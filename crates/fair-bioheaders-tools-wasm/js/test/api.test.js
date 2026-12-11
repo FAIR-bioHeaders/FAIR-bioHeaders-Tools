@@ -570,19 +570,20 @@ function extensionMetadata(keys, width) {
 
 // Free memory swept across the point where a call first gives its result:
 // `attempt(free)` runs the call with `free` bytes left and returns "result"
-// or "range" (asserting anything else). 1 MiB steps up to the first result,
-// then 64 KiB steps from 8 MiB below it to 2 MiB past the first result
-// (review of #315: records failing their schema need tens of MiB, so a
-// 64 KiB sweep from the inputs up took most of an hour). Every step is
-// FH_E_RANGE or the result, and once the result fits it always fits.
-function sweepFree(what, start, attempt) {
+// or "range" (asserting anything else). `coarse` steps (1 MiB) up to the
+// first result, then `fine` steps (64 KiB) from 8 MiB below it to 2 MiB past
+// the first result (review of #315: records failing their schema need tens
+// of MiB, so a 64 KiB sweep from the inputs up took most of an hour; the
+// largest take coarser steps, or the node job runs out of time). Every step
+// is FH_E_RANGE or the result, and once the result fits it always fits.
+function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 } = {}) {
   let coarse = Infinity;
-  for (let free = start; coarse === Infinity; free += 2 ** 20) {
+  for (let free = start; coarse === Infinity; free += up) {
     if (attempt(free) === "result") coarse = free;
   }
   let fits = Infinity;
   let range = 0;
-  for (let free = Math.max(start, coarse - 2 ** 23); free <= Math.min(fits, coarse) + 2 ** 21; free += 2 ** 16) {
+  for (let free = Math.max(start, coarse - 2 ** 23); free <= Math.min(fits, coarse) + 2 ** 21; free += fine) {
     if (attempt(free) === "result") {
       fits = Math.min(fits, free);
     } else {
@@ -656,14 +657,15 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     // Re-review of #308: `10000e-1004` is held as 1e-1000 and expanded.
     ["normalized exponents", utf8(`{${J},"x":[${"10000e-1004,".repeat(19000)}1]}`), "metadata-json", tiny, "fasta"],
     // Review of #315: a record that fails its schema item by item (several
-    // errors a node, all built at once), as metadata and restamped.
-    ["metadata failing its schema item by item", failingList("yaml"), "metadata-yaml", tiny, "fasta"],
-    ["restamp failing its schema item by item", failingList("fasta"), "fasta", failingList("fasta"), "fasta"],
+    // errors a node, all built at once), as metadata and restamped; each
+    // step is slow, so the fine steps are 256 KiB.
+    ["metadata failing its schema item by item", failingList("yaml"), "metadata-yaml", tiny, "fasta", undefined, { fine: 2 ** 18 }],
+    ["restamp failing its schema item by item", failingList("fasta"), "fasta", failingList("fasta"), "fasta", undefined, { fine: 2 ** 18 }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const outcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
-  for (const [what, metadata, metadataContainer, seq, container, engineOptions] of cases) {
+  for (const [what, metadata, metadataContainer, seq, container, engineOptions, steps] of cases) {
     const opts = { metadataContainer, container };
     const reference = load().engine(engineOptions).combine(metadata, seq, opts);
     const attempt = (free) => {
@@ -695,7 +697,7 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
       assert.deepEqual(r.output, reference.output, what);
       return "result";
     };
-    const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt);
+    const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt, steps);
     console.log(`combine ${what}: first result with ${fits} bytes free (${range} range steps)`);
     assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }
@@ -1271,6 +1273,27 @@ test("parent links: argument checks and limits", { skip }, () => {
   assert.deepEqual(code(() => engine.verifyParentLinks(target, [{ label: "p", data: parent, container: -2 }])), [3, "parent 0: unknown container"]);
   assert.deepEqual(code(() => engine.verifyParentLinks(target, [one[0], { label: new Uint8Array([0xff]), data: parent }])), [3, "parent 1: label is not UTF-8"]);
   assert.throws(() => engine.verifyParentLinks(target, "nope"), TypeError);
+  // Options that are not an object are an argument error, in every call
+  // that takes them (review of #315), not a bare TypeError.
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  for (const bad of [null, 7, "fasta"]) {
+    const calls = {
+      verifyParentLinks: () => engine.verifyParentLinks(target, one, bad),
+      verify: () => engine.verify(file, bad),
+      validate: () => engine.validate(file, bad),
+      stream: () => engine.stream(bad),
+      stripStream: () => engine.stripStream(bad),
+      strip: () => engine.strip(file, bad),
+      combine: () => engine.combine(file, file, bad),
+      convert: () => engine.convert(file, bad),
+    };
+    for (const [name, call] of Object.entries(calls)) {
+      const [rc, message] = code(call);
+      assert.equal(rc, 3, `${name}(${bad})`);
+      assert.match(message, new RegExp(`^${name}: options must be an object`), name);
+    }
+  }
+  assert.equal(engine.verify(file).outcome, "valid");
   const raw = (flags) => core.rawParentLinks(engine.handle, 0, target, one, flags);
   assert.equal(raw(PARENT_LINKS.REQUIRE_ALL).rc, 0);
   assert.equal(raw(2).rc, 3);
@@ -1341,6 +1364,8 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
   const header = (i) => parentWithHeader(2000 + i, 100, 4096);
   const dense = fromLatin1(`;~x: [${"{a: 1}, ".repeat(6500)}1]\n` + latin1(parent));
   const tiny = utf8(">s\nA\n");
+  // The slowest shapes (each step reads thousands of failing nodes).
+  const SLOW = { coarse: 2 ** 22, fine: 2 ** 18 };
   const claimLines = Array.from({ length: 2000 }, (_, i) => `;~- headerType: FHR\n;~  checksum: c${i}\n`).join("");
   const manyClaims = fromLatin1(`;~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom:\n${claimLines}>s\nACGT\n`);
   const cases = [
@@ -1360,19 +1385,19 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
     // Review of #315: records that fail their schema item by item, or keep a
     // warning a node, as the target, as a parent and as metadata.
     ["a target failing its schema item by item", failingList("fasta"), []],
-    ["an FHT target of empty claims", fromLatin1(`;~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom: [${"{}, ".repeat(4000)}{}]\n>s\nACGT\n`), []],
+    ["an FHT target of empty claims", fromLatin1(`;~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom: [${"{}, ".repeat(4000)}{}]\n>s\nACGT\n`), [], undefined, SLOW],
     ["a parent failing its schema item by item", tiny, [{ label: "p", data: failingList("fasta") }]],
     ["a metadata target failing its schema item by item", failingList("yaml"), [], "metadata-yaml"],
-    ["a link warning a node", failingList("fasta", 13000, "mailto:a"), []],
+    ["a link warning a node", failingList("fasta", 13000, "mailto:a"), [], undefined, SLOW],
     // A `*` in prose is not an alias: it no longer charges the node limit.
     ["a star in a parent's text", target, [{ label: "s", data: fromLatin1(";~x-note: grown in *E. coli* & *B. subtilis*\n" + latin1(parent)) }]],
     // The largest: a list at the node limit (about 20,000 nodes).
-    ["a target failing its schema at the node limit", failingList("fasta", 19900), []],
+    ["a target failing its schema at the node limit", failingList("fasta", 19900), [], undefined, { coarse: 2 ** 23, fine: 2 ** 18 }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   const verifyFile = corpus("valid/fasta-lf.fhr.fasta");
-  for (const [what, t, parents, targetContainer] of cases) {
+  for (const [what, t, parents, targetContainer, steps] of cases) {
     const call = (engine) => engine.verifyParentLinks(t, parents, { targetContainer });
     const reference = call(load().engine());
     const inputs = new Set([t, ...parents.map((p) => p.data)]);
@@ -1404,7 +1429,7 @@ test("parent links across the point where memory runs out: FH_E_RANGE or its res
       assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
       return "result";
     };
-    const { fits, range } = sweepFree(what, start, attempt);
+    const { fits, range } = sweepFree(what, start, attempt, steps);
     console.log(`parent links ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${range} range steps)`);
     assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }

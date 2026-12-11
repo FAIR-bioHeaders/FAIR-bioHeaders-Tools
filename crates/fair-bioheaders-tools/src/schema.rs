@@ -198,19 +198,20 @@ impl Schemas {
             return Vec::new();
         }
         let instance = record.to_json();
-        // A record without its checksum is probed by a validator that does
-        // not require one: the checksum's absence alone is one error (and
-        // in a metadata-only document none, filtered out below), not a
-        // failure to reserve the failing room for. Combine reads metadata
-        // without a checksum as a rule; it charged every such file 4 KiB a
-        // node (a valid 330 KB file of 13,500 nodes needed 57 MiB).
-        let probe = if record.get("checksum").is_none() {
-            self.document_validator(file, schema)
-        } else {
-            None
-        };
+        // A record that fails without its checksum is probed again by a
+        // validator that does not require one (built only then): the
+        // checksum's absence alone is one error (and in a metadata-only
+        // document none, filtered out below), not a failure to reserve the
+        // failing room for. Combine reads metadata without a checksum as a
+        // rule; it charged every such file 4 KiB a node (a valid 330 KB
+        // file of 13,500 nodes needed 57 MiB).
         if !crate::combine::room::schema_fits(|| {
-            (!probe.unwrap_or(validator).is_valid(&instance)).then(|| {
+            let fails = !validator.is_valid(&instance)
+                && (record.get("checksum").is_some()
+                    || self
+                        .document_validator(file, schema)
+                        .is_none_or(|probe| !probe.is_valid(&instance)));
+            fails.then(|| {
                 let (nodes, text) = checked_size(schema, record);
                 crate::combine::schema_room(nodes, text)
             })

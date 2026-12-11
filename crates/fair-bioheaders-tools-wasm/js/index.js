@@ -100,6 +100,14 @@ export const ERROR_NAMES = Object.freeze([
 export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 6 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
+// A call's options: omitted, or an object (null or a number is an argument
+// error, as the other argument checks, not a bare TypeError).
+function options(value, what) {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object") throw new FhError(3, `${what}: options must be an object, not ${value === null ? "null" : typeof value}`);
+  return value;
+}
+
 export class FhError extends Error {
   constructor(code, message) {
     super(message);
@@ -608,7 +616,8 @@ export class Engine {
    * Verify (default) or validate one input held whole:
    * `verify(bytes, { op: "verify" | "validate", container: "auto" | "fasta" | ... })`.
    */
-  verify(data, { op, container } = {}) {
+  verify(data, opts) {
+    const { op, container } = options(opts, "verify");
     const o = opCode(op);
     const c = containerCode(container);
     return parse(
@@ -617,12 +626,14 @@ export class Engine {
   }
 
   /** `verify(data, { op: "validate", ... })`. */
-  validate(data, { container } = {}) {
+  validate(data, opts) {
+    const { container } = options(opts, "validate");
     return this.verify(data, { op: "validate", container });
   }
 
   /** A chunked read, for inputs not held whole. */
-  stream({ op, container } = {}) {
+  stream(opts) {
+    const { op, container } = options(opts, "stream");
     const o = opCode(op);
     const c = containerCode(container);
     const out = this.#ops.result(() => this.#ops.x.fh_stream_new(this.handle, o, c));
@@ -634,8 +645,8 @@ export class Engine {
    * reader loop, ...), stopping early for validate once the verdict is
    * decided, as `verify_reader` does.
    */
-  async verifyChunks(chunks, options = {}) {
-    const stream = this.stream(options);
+  async verifyChunks(chunks, opts) {
+    const stream = this.stream(opts);
     try {
       for await (const chunk of chunks) {
         if (stream.feed(chunk) === "complete" && stream.op === OP.VALIDATE) break;
@@ -652,7 +663,8 @@ export class Engine {
    * compression ratio), `finish()` returns the strip result with the last
    * bytes as `payload`. See `StripStream`.
    */
-  stripStream({ container } = {}) {
+  stripStream(opts) {
+    const { container } = options(opts, "stripStream");
     const c = containerCode(container);
     const out = this.#ops.result(() => this.#ops.x.fh_strip_stream_new(this.handle, c));
     return new StripStream(out.handle, this.#ops);
@@ -673,8 +685,8 @@ export class Engine {
    * gone to `onPayload` (its `written_bytes`): write to a temporary file and
    * rename it only on success.
    */
-  async stripChunks(chunks, onPayload, options = {}) {
-    const stream = this.stripStream(options);
+  async stripChunks(chunks, onPayload, opts) {
+    const stream = this.stripStream(opts);
     let result;
     try {
       for await (const chunk of chunks) {
@@ -721,7 +733,8 @@ export class Engine {
    * `payload`, a Uint8Array (empty when rejected: this strip is
    * all-or-nothing, and `written_bytes` is 0).
    */
-  strip(data, { container } = {}) {
+  strip(data, opts) {
+    const { container } = options(opts, "strip");
     const c = containerCode(container);
     const out = this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_strip_bytes(this.handle, c, p, n)));
     const value = parse(out);
@@ -804,7 +817,8 @@ export class Engine {
    * room is measured, not a bound: metadata of a shape it did not cover can
    * still run out where it traps (see the README's memory section).
    */
-  combine(metadata, sequence, { metadataContainer, container } = {}) {
+  combine(metadata, sequence, opts) {
+    const { metadataContainer, container } = options(opts, "combine");
     const ops = this.#ops;
     const mc = containerCode(metadataContainer);
     const sc = containerCode(container);
@@ -829,7 +843,8 @@ export class Engine {
    * after `##gff-version 3` for GFF3). The record is validated, not
    * stamped. Returns the same shape as `combine` (`checksum` null).
    */
-  convert(data, { from, to } = {}) {
+  convert(data, opts) {
+    const { from, to } = options(opts, "convert");
     const ops = this.#ops;
     const fc = containerCode(from);
     const tc = containerCode(to);
@@ -864,7 +879,8 @@ export class Engine {
    * working room before each input and for the result; memory that runs
    * out is `FhError` 4 (range), and the instance stays usable.
    */
-  verifyParentLinks(target, parents, { requireAll = false, targetContainer } = {}) {
+  verifyParentLinks(target, parents, opts) {
+    const { requireAll = false, targetContainer } = options(opts, "verifyParentLinks");
     const flags = requireAll ? PARENT_LINKS.REQUIRE_ALL : 0;
     const out = this.core.rawParentLinks(this.handle, targetContainer, target, parents, flags);
     if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
