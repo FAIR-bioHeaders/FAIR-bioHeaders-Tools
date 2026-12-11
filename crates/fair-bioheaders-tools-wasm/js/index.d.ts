@@ -16,6 +16,8 @@ export declare const CONTAINER: Readonly<{
 export declare const ERROR_NAMES: readonly string[];
 /** `FH_PL_*` flags of a parent-link call. */
 export declare const PARENT_LINKS: Readonly<{ REQUIRE_ALL: 1 }>;
+/** `FH_FHGM_*`: the `ENABLED` flag and the contracts `NATIVE` (0.1) and `DRAFT` (the V7 replay). */
+export declare const FHGM: Readonly<{ ENABLED: 1; NATIVE: 0; DRAFT: 1 }>;
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 /** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
 export declare const MAX_INPUT_BYTES: number;
@@ -166,6 +168,12 @@ export declare class FhCore {
     parents: ParentInput[],
     flags: number,
   ): RawResult;
+  /**
+   * The raw FHGM call (`fh_fhgm_check_models`): the carrier and each predecessor copied in (an
+   * object given more than once copied once), the descriptor table built; `contract` and `flags`
+   * (32-bit integers) passed through. Never throws on an rc.
+   */
+  rawFhgm(engineHandle: number, data: Bytes, predecessors: Bytes[], contract: number, flags: number): RawResult;
   /** An export that returns a number, not a result handle (`fh_alloc`, ...); pointers and lengths come back unsigned. */
   rawNumber(name: string, ...args: number[]): number;
   rawVoid(name: string, ...args: number[]): void;
@@ -250,7 +258,72 @@ export declare class Engine {
     parents: ParentInput[],
     options?: { requireAll?: boolean; targetContainer?: ContainerName | number },
   ): ParentLinksResult;
+  /**
+   * FHGM model checks over one carrier's exact bytes (Tools-Python
+   * `bioheaders.fhgm.check_models(data, predecessors)`, PyO3 `fhgm_check_models`, C
+   * `fh_engine_fhgm_check_models`): `enabled` (default false) opens the lane, `contract` selects
+   * the published 0.1 (`native`, the default) or the historical V7 replay (`draft`). Memory that
+   * runs out is `FhError` 4 and the instance stays usable.
+   */
+  fhgmCheckModels(
+    data: Bytes,
+    predecessors?: Bytes[],
+    options?: { enabled?: boolean; contract?: "native" | "draft" },
+  ): FhgmResult;
   free(): void;
+}
+
+/** A layer or rule verdict. */
+export type FhgmVerdict = "pass" | "reject" | "not-run";
+
+/** One rule's evidence. */
+export interface FhgmRule {
+  status: FhgmVerdict;
+  reason: string;
+}
+
+/** Tools-Python `FHGMReport`'s attributes, plus `warnings` and `lines`. */
+export interface FhgmReport {
+  label: string;
+  /** The selected contract's identity (`status`, `modelContractVersion`, `identifier`, `release`, `record`). */
+  contract: Record<string, unknown>;
+  model: FhgmVerdict;
+  header: FhgmVerdict;
+  checksum: "verify" | "stale" | "not-run";
+  /** Always `not-run`: GFF3 syntax and biology belong to gff3-validator. */
+  feature: FhgmVerdict;
+  feature_reason: string;
+  rule: string | null;
+  reason: string | null;
+  base: string | null;
+  base_sha256: string | null;
+  records: number | null;
+  pointers: { modelId: string; verdict: "resolvable" | "unresolvable"; detail: string }[];
+  history: number;
+  disclosure: string | null;
+  /** K1..K6. */
+  rules: Record<string, FhgmRule>;
+  snapshots: { subject: string; rules: Record<string, FhgmRule> }[];
+  /** The reference's `FHGMDraftWarning` texts. */
+  warnings: string[];
+  /** The report block (`lines()`). */
+  lines: string[];
+}
+
+/** The FHGM result (PyO3 `fhgm_check_models`). */
+export interface FhgmResult {
+  status: "report" | "lane" | "raised" | "limit";
+  report: FhgmReport | null;
+  /** Fields whose text is the engine's own. */
+  inexact: string[];
+  /** Pinned divergences the run touched (`ecma-whitespace`, `ecma-line-terminator`, `unicode`, `python-number`, `unicode-repr`). */
+  divergences: string[];
+  /** The lane refusal's text (`lane`). */
+  message: string | null;
+  raised: { type: string; message: string; exact: boolean } | null;
+  diagnostic: Diagnostic | null;
+  /** The exact result text. */
+  readonly json: string;
 }
 
 /** One candidate parent: `label` is display text (echoed verbatim, escaped in messages). */

@@ -286,6 +286,61 @@ public final class FhEngine implements AutoCloseable {
         return verifyParentLinks(FhCore.C_AUTO, target, parents, false);
     }
 
+    /**
+     * Run the selected FHGM model checks over one carrier's exact bytes, as Tools-Python {@code
+     * bioheaders.fhgm.check_models(data, predecessors)}, the C ABI's {@code
+     * fh_engine_fhgm_check_models} and PyO3 {@code fhgm_check_models}. {@code data} is the
+     * carrier as the reference's library receives it (already decompressed); {@code
+     * predecessors} are prior snapshots' bytes, the only history a revision pointer resolves
+     * against. The engine reads no environment: {@code enabled} is the reference's {@code
+     * BIOHEADERS_EXPERIMENTAL_FHGM}, and {@code contract} ({@code "native"}, the published 0.1, or
+     * {@code "draft"}, the historical V7 replay) its {@code BIOHEADERS_FHGM_CONTRACT}. A closed
+     * lane is a {@code lane} result with the reference's text.
+     *
+     * <p>The result (JSON) is {@code status} ({@code report}, {@code lane}, {@code raised} or
+     * {@code limit}), {@code report} (Tools-Python {@code FHGMReport}'s attributes: the layer
+     * verdicts {@code model}, {@code header}, {@code checksum}, {@code feature}, the {@code rule}
+     * and {@code reason} of a rejection, {@code rules} K1..K6, {@code pointers}, {@code
+     * snapshots}, {@code lines} and the rest; a model-rule rejection is inside it), {@code
+     * inexact}, {@code divergences}, {@code message} (a lane refusal's text), {@code raised}
+     * ({@code type}, {@code message}, {@code exact}) and {@code diagnostic} (a limit). A caller
+     * that must behave as the reference trusts a report only when {@code inexact} and {@code
+     * divergences} are empty, and a raise only when {@code raised.exact} is true and {@code
+     * divergences} is empty.
+     *
+     * <p>The module holds the carrier and every predecessor at once (one copy of an array given
+     * twice) and reserves working room before each step that grows with them; memory that runs
+     * out is an {@link FhException} with code 4 (range), and the instance stays usable.
+     *
+     * @throws NullPointerException if {@code data}, {@code predecessors}, a predecessor or {@code
+     *     contract} is null
+     * @throws IllegalArgumentException if {@code contract} is neither {@code "native"} nor {@code
+     *     "draft"}
+     */
+    public String fhgmCheckModels(
+            byte[] data, java.util.List<byte[]> predecessors, boolean enabled, String contract) {
+        java.util.Objects.requireNonNull(data, "data");
+        java.util.Objects.requireNonNull(predecessors, "predecessors");
+        java.util.Objects.requireNonNull(contract, "contract");
+        int code = switch (contract) {
+            case "native" -> FhCore.FHGM_NATIVE;
+            case "draft" -> FhCore.FHGM_DRAFT;
+            default -> throw new IllegalArgumentException(
+                    "unknown FHGM contract \"" + contract + "\" (use \"native\" or \"draft\")");
+        };
+        FhCore.Result r = core.rawFhgm(
+                handle, data, predecessors, code, enabled ? FhCore.FHGM_ENABLED : 0);
+        if (r.rc() != 0) {
+            throw FhException.of(r);
+        }
+        return r.json();
+    }
+
+    /** {@code fhgmCheckModels(data, predecessors, enabled, "native")}. */
+    public String fhgmCheckModels(byte[] data, java.util.List<byte[]> predecessors, boolean enabled) {
+        return fhgmCheckModels(data, predecessors, enabled, "native");
+    }
+
     private static void checkChunkSize(int chunkSize) {
         if (chunkSize <= 0) {
             throw new IllegalArgumentException("chunkSize must be positive, not " + chunkSize);

@@ -34,6 +34,13 @@
 //!   `genome-reference-parity.json` as a parent (alone, with `auto`, and all
 //!   at once), the C ABI suite's reference views, labels, limits and
 //!   argument failures;
+//! - FHGM model checks (`fh_fhgm_check_models`): every entry of
+//!   `fhgm-parity.json` whose contract selection the call can express (each
+//!   checked natively against `Engine::fhgm_check_models` and counted
+//!   against the reference's recorded result), a closed lane, a quarter
+//!   under narrow limits, synthetic carriers (many records, many feature
+//!   rows, revision chains, many and repeated predecessors), byte-level
+//!   variants (empty, gzip, CR line ends, truncated) and argument failures;
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -453,6 +460,70 @@ impl Cases {
         let parsed = serde_json::from_str(&json).unwrap();
         self.emit("convert", case, rc, json, data.as_deref());
         (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// An FHGM call, as the host makes it; returns the native document (or
+    /// the failure) parsed.
+    fn fhgm(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        data: &Input,
+        predecessors: &[Input],
+        contract: i32,
+        flags: u32,
+    ) -> Json {
+        let data_bytes = data.bytes();
+        let bytes: Vec<Vec<u8>> = predecessors.iter().map(Input::bytes).collect();
+        let views: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+        let (rc, json) = outcome(api::fhgm_check_models(
+            self.engine(options),
+            &data_bytes,
+            views.as_slice(),
+            contract,
+            flags,
+        ));
+        if rc == api::rc::OK {
+            // Natively the document is the engine's result, projected
+            // independently (the PyO3 dict's keys).
+            let native = self.engine(options).fhgm_check_models(
+                &data_bytes,
+                &views,
+                fair_bioheaders_tools::FhgmOptions {
+                    enabled: flags & api::FHGM_ENABLED != 0,
+                    contract: if contract == api::FHGM_DRAFT {
+                        fair_bioheaders_tools::FhgmContract::Draft
+                    } else {
+                        fair_bioheaders_tools::FhgmContract::Native
+                    },
+                },
+            );
+            let doc: Json = serde_json::from_str(&json).unwrap();
+            assert_eq!(doc, fhgm_projection(&native), "{id}: document != engine");
+            for marker in ["inexact", "divergences"] {
+                if doc[marker].as_array().is_some_and(|a| !a.is_empty()) {
+                    *self
+                        .markers
+                        .entry(if marker == "inexact" {
+                            "fhgm_inexact"
+                        } else {
+                            "fhgm_divergences"
+                        })
+                        .or_default() += 1;
+                }
+            }
+        }
+        let case = json!({
+            "id": id,
+            "engine": options,
+            "data": data.json(),
+            "predecessors": predecessors.iter().map(Input::json).collect::<Vec<_>>(),
+            "contract": contract,
+            "flags": flags,
+        });
+        let parsed = serde_json::from_str(&json).unwrap();
+        self.emit("fhgm", case, rc, json, None);
+        parsed
     }
 
     /// A parent-link call, as the host makes it; returns the native
@@ -1367,10 +1438,14 @@ fn wasm_parity_cases() {
     let pl = parent_link_cases(&mut cases, &spec_current);
     corpora.extend(pl);
 
+    // --- FHGM model checks.
+    let fhgm = fhgm_cases(&mut cases);
+    corpora.extend(fhgm);
+
     // Every corpus contributes exactly its pinned number of inputs: a
     // shrinking (or silently skipped) corpus is a failure. Update the pins
     // with the manifests.
-    let pins: [(&str, usize); 12] = [
+    let pins: [(&str, usize); 13] = [
         ("C-FROZEN", 291),
         ("C-SOURCE", 319),
         ("C-FHT", 93),
@@ -1383,6 +1458,7 @@ fn wasm_parity_cases() {
         ("convert-parity", 3021),
         ("c3-parentlink-golden", 44),
         ("genome-reference-parity reads", 57),
+        ("fhgm-parity", FHGM_ENTRIES),
     ];
     assert_eq!(corpora, pins, "corpus input counts differ from the pins");
 
@@ -1774,6 +1850,448 @@ fn parent_link_cases(cases: &mut Cases, spec: &Path) -> Vec<(&'static str, usize
     ]
 }
 
+/// `fhgm-parity.json`'s entries, those whose contract selection is one the
+/// call takes (native or draft; an unknown selection never reaches the
+/// engine call, as in the C ABI suite), and those whose document equals the
+/// reference's recorded result in every field the manifest records
+/// (`tests/fhgm_parity.rs` pins the rest: PyYAML messages that are the
+/// engine reader's own and the named divergences).
+const FHGM_ENTRIES: usize = 1921;
+const FHGM_SELECTABLE: usize = 1916;
+/// `tests/fhgm_parity.rs`'s 1,715 exact entries less the five unknown
+/// selections (all exact lane refusals there).
+const FHGM_EXACT: usize = 1710;
+
+/// The PyO3 `fhgm_check_models` dict of a native result, as JSON (an
+/// independent projection of the engine's result, for the document's
+/// native check).
+fn fhgm_projection(
+    result: &Result<fair_bioheaders_tools::FhgmReport, fair_bioheaders_tools::FhgmError>,
+) -> Json {
+    use fair_bioheaders_tools::FhgmError;
+    let rules =
+        |rules: &std::collections::BTreeMap<String, fair_bioheaders_tools::fhgm::RuleEvidence>| {
+            Json::Object(
+                rules
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            json!({"status": v.status.as_str(), "reason": v.reason}),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+    let mut out = json!({
+        "status": "report", "report": null, "inexact": [], "divergences": [],
+        "message": null, "raised": null, "diagnostic": null,
+    });
+    match result {
+        Ok(r) => {
+            out["report"] = json!({
+                "label": r.label,
+                "contract": r.contract,
+                "model": r.model.as_str(),
+                "header": r.header.as_str(),
+                "checksum": r.checksum.as_str(),
+                "feature": r.feature.as_str(),
+                "feature_reason": r.feature_reason,
+                "rule": r.rule,
+                "reason": r.reason,
+                "base": r.base,
+                "base_sha256": r.base_sha256,
+                "records": r.records,
+                "pointers": r.pointers.iter().map(|p| json!({"modelId": p.model_id, "verdict": p.verdict, "detail": p.detail})).collect::<Vec<_>>(),
+                "history": r.history,
+                "disclosure": r.disclosure,
+                "rules": rules(&r.rules),
+                "snapshots": r.snapshots.iter().map(|s| json!({"subject": s.subject, "rules": rules(&s.rules)})).collect::<Vec<_>>(),
+                "warnings": r.warnings,
+                "lines": r.lines(),
+            });
+            out["inexact"] = json!(r.inexact);
+            out["divergences"] = json!(r.divergences);
+        }
+        Err(FhgmError::Lane(message)) => {
+            out["status"] = json!("lane");
+            out["message"] = json!(message);
+        }
+        Err(FhgmError::Raised {
+            python_type,
+            message,
+            message_exact,
+            divergences,
+        }) => {
+            out["status"] = json!("raised");
+            out["raised"] =
+                json!({"type": python_type, "message": message, "exact": message_exact});
+            out["divergences"] = json!(divergences);
+        }
+        Err(FhgmError::Limit(d)) => {
+            out["status"] = json!("limit");
+            out["diagnostic"] = api::diagnostic(d);
+        }
+        Err(FhgmError::Engine(e)) => panic!("an engine failure has a document: {e}"),
+    }
+    out
+}
+
+/// A blob of `fhgm-parity.json` (gzip, base64), its digest checked.
+fn fhgm_blob(manifest: &Json, digest: &str) -> Vec<u8> {
+    use std::io::Read;
+    let packed = BASE64
+        .decode(manifest["blobs"][digest].as_str().expect("blob").as_bytes())
+        .unwrap();
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&packed[..])
+        .read_to_end(&mut out)
+        .unwrap();
+    assert_eq!(corpus::sha256_hex(&out), digest, "blob digest");
+    out
+}
+
+/// The reference's layers of an entry, expanded as `tests/fhgm_parity.rs`
+/// expands them.
+fn fhgm_expected(manifest: &Json, entry: &Json) -> Json {
+    let selection = &manifest["selections"][entry["selection"].as_str().unwrap()];
+    let mut layers = entry["layers"].clone();
+    for key in ["contract", "disclosure", "feature_reason"] {
+        layers[key] = selection[key].clone();
+    }
+    let expand = |rules: &Json| {
+        let standard = |rule: &str| match rule {
+            "K1" => "transport evaluated",
+            "K2" => "all record shapes evaluated",
+            "K3" => "all model identities evaluated",
+            "K4" => "complete inventory evaluated",
+            "K5" => "all references compared",
+            _ => "selected-file revision claims evaluated",
+        };
+        let mut out = serde_json::Map::new();
+        for n in 1..=6 {
+            let rule = format!("K{n}");
+            let value = match rules.get(&rule) {
+                None => json!({"status": "not-run", "reason": "prerequisite not met"}),
+                Some(Json::String(s)) if s == "pass" => {
+                    json!({"status": "pass", "reason": standard(&rule)})
+                }
+                Some(other) => other.clone(),
+            };
+            out.insert(rule, value);
+        }
+        Json::Object(out)
+    };
+    layers["rules"] = expand(&layers["rules"]);
+    if let Some(snapshots) = layers["snapshots"].as_array_mut() {
+        for snapshot in snapshots {
+            snapshot["rules"] = expand(&snapshot["rules"]);
+        }
+    }
+    layers
+}
+
+/// Whether a document equals the reference's recorded result.
+fn fhgm_matches_reference(manifest: &Json, entry: &Json, doc: &Json) -> bool {
+    if let Some(raises) = entry.get("raises") {
+        let (kind, message, exact) = match doc["status"].as_str() {
+            Some("lane") => ("FHGMLaneError", &doc["message"], true),
+            Some("raised") => (
+                doc["raised"]["type"].as_str().unwrap(),
+                &doc["raised"]["message"],
+                doc["raised"]["exact"] == json!(true),
+            ),
+            _ => return false,
+        };
+        return exact && kind == raises["type"] && *message == raises["message"];
+    }
+    if doc["status"] != "report" {
+        return false;
+    }
+    let report = &doc["report"];
+    let expected = fhgm_expected(manifest, entry);
+    let selection = &manifest["selections"][entry["selection"].as_str().unwrap()];
+    let warnings = match entry.get("warnings") {
+        None => json!([]),
+        Some(_) => Json::Array(
+            selection["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w["message"].clone())
+                .collect(),
+        ),
+    };
+    let same_layers = expected
+        .as_object()
+        .unwrap()
+        .iter()
+        .all(|(k, v)| report[k.as_str()] == *v);
+    let text = report["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    same_layers
+        && report["warnings"] == warnings
+        && report["label"] == selection["label"]
+        && entry
+            .get("text")
+            .is_none_or(|t| t.as_str() == Some(text.as_str()))
+}
+
+/// The FHGM cases (see the module docs); returns the corpus's entry count.
+fn fhgm_cases(cases: &mut Cases) -> Vec<(&'static str, usize)> {
+    use fair_bioheaders_tools::FhgmContract;
+    use fair_bioheaders_tools::fhgm::gate_value_enabled;
+    let manifest = load("fhgm-parity.json");
+    let entries = manifest["entries"].as_array().unwrap();
+    let mut selectable = 0;
+    let mut exact = 0;
+    let mut passing: Vec<(Vec<u8>, Vec<Vec<u8>>, i32)> = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let id = entry["id"].as_str().unwrap();
+        let Ok(contract) = FhgmContract::from_selection(entry["contract"].as_str()) else {
+            continue;
+        };
+        selectable += 1;
+        let contract = match contract {
+            FhgmContract::Native => api::FHGM_NATIVE,
+            FhgmContract::Draft => api::FHGM_DRAFT,
+        };
+        let flags = u32::from(gate_value_enabled(entry["enabled"].as_str()));
+        let data = fhgm_blob(&manifest, entry["input"].as_str().unwrap());
+        let prior: Vec<Vec<u8>> = entry["predecessors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| fhgm_blob(&manifest, d.as_str().unwrap()))
+            .collect();
+        let inputs: Vec<Input> = prior.iter().cloned().map(Input::Bytes).collect();
+        let doc = cases.fhgm(
+            &format!("fhgm/{id}"),
+            DEFAULT,
+            &Input::Bytes(data.clone()),
+            &inputs,
+            contract,
+            flags,
+        );
+        if fhgm_matches_reference(&manifest, entry, &doc) {
+            exact += 1;
+        }
+        if doc["report"]["model"] == "pass" && passing.len() < 64 {
+            passing.push((data.clone(), prior.clone(), contract));
+        }
+        // A quarter again under narrow limits (limit results), and every
+        // tenth with the lane closed.
+        if i % 4 == 0 {
+            cases.fhgm(
+                &format!("fhgm/narrow/{id}"),
+                NARROW,
+                &Input::Bytes(data.clone()),
+                &inputs,
+                contract,
+                flags,
+            );
+        }
+        if i % 10 == 0 && flags != 0 {
+            cases.fhgm(
+                &format!("fhgm/closed/{id}"),
+                DEFAULT,
+                &Input::Bytes(data.clone()),
+                &inputs,
+                contract,
+                0,
+            );
+        }
+    }
+    assert_eq!(selectable, FHGM_SELECTABLE, "selectable FHGM entries");
+    eprintln!("fhgm: {exact} of {selectable} documents equal the reference's result");
+    assert_eq!(exact, FHGM_EXACT, "FHGM documents equal to the reference");
+    assert!(passing.len() >= 16, "passing FHGM carriers");
+
+    // --- byte-level variants of passing carriers.
+    let (carrier, prior, contract) = passing[0].clone();
+    let prior_inputs: Vec<Input> = prior.iter().cloned().map(Input::Bytes).collect();
+    let crlf: Vec<u8> = String::from_utf8(carrier.clone())
+        .unwrap()
+        .replace('\n', "\r\n")
+        .into_bytes();
+    let variants: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("gzip", gzip(&carrier)),
+        ("crlf", crlf),
+        ("truncated", carrier[..carrier.len() / 2].to_vec()),
+        (
+            "no-final-newline",
+            carrier.strip_suffix(b"\n").unwrap_or(&carrier).to_vec(),
+        ),
+        ("nul", [carrier.clone(), b"\0\n".to_vec()].concat()),
+        ("not-utf8", [carrier.clone(), b"\xff\n".to_vec()].concat()),
+        ("bom", [b"\xef\xbb\xbf".to_vec(), carrier.clone()].concat()),
+    ];
+    for (name, bytes) in variants {
+        for flags in [0, 1] {
+            cases.fhgm(
+                &format!("fhgm/variant/{name}/{flags}"),
+                DEFAULT,
+                &Input::Bytes(bytes.clone()),
+                &prior_inputs,
+                contract,
+                flags,
+            );
+        }
+    }
+    // Predecessors: none, empty, gzip, repeated, the carrier itself, many.
+    let p = |b: &[u8]| Input::Bytes(b.to_vec());
+    let one = prior
+        .first()
+        .cloned()
+        .unwrap_or_else(|| passing[1].0.clone());
+    let sets: Vec<(&str, Vec<Input>)> = vec![
+        ("none", vec![]),
+        ("empty", vec![p(b"")]),
+        ("gzip", vec![p(&gzip(&one))]),
+        ("repeated", vec![p(&one), p(&one), p(&one)]),
+        ("itself", vec![p(&carrier)]),
+        (
+            "every-passing",
+            passing.iter().map(|(c, _, _)| p(c)).collect(),
+        ),
+        (
+            "many",
+            (0..300).map(|i| p(&passing[i % passing.len()].0)).collect(),
+        ),
+    ];
+    for (name, set) in sets {
+        for c in [api::FHGM_NATIVE, api::FHGM_DRAFT] {
+            cases.fhgm(
+                &format!("fhgm/predecessors/{name}/{c}"),
+                DEFAULT,
+                &Input::Bytes(carrier.clone()),
+                &set,
+                c,
+                1,
+            );
+        }
+    }
+    // Synthetic carriers (see `fhgm_carrier`).
+    let engine = api::engine_new(b"").unwrap();
+    for (name, models, rows) in [
+        ("models-1-rows-0", 1, 0),
+        ("models-50-rows-0", 50, 0),
+        ("models-5-rows-20000", 5, 20_000),
+        ("models-400-rows-400", 400, 400),
+    ] {
+        let first = fhgm_carrier(&engine, models, rows, None);
+        let second = fhgm_carrier(&engine, models, rows, Some(&first));
+        cases.fhgm(
+            &format!("fhgm/synthetic/{name}"),
+            DEFAULT,
+            &p(&first),
+            &[],
+            api::FHGM_NATIVE,
+            1,
+        );
+        let doc = cases.fhgm(
+            &format!("fhgm/synthetic/{name}/revision"),
+            DEFAULT,
+            &p(&second),
+            &[p(&first)],
+            api::FHGM_NATIVE,
+            1,
+        );
+        assert_eq!(doc["report"]["model"], "pass", "{name}: {doc}");
+        assert_eq!(
+            doc["report"]["pointers"].as_array().unwrap().len(),
+            models,
+            "{name}"
+        );
+        // Without its predecessor every pointer is unresolvable (K6).
+        let doc = cases.fhgm(
+            &format!("fhgm/synthetic/{name}/unresolved"),
+            DEFAULT,
+            &p(&second),
+            &[],
+            api::FHGM_DRAFT,
+            1,
+        );
+        assert_eq!(doc["report"]["rule"], "K6", "{name}: {doc}");
+    }
+    // Argument failures, each before anything else.
+    for (name, contract, flags) in [
+        ("flags-2", api::FHGM_NATIVE, 2),
+        ("flags-high", api::FHGM_NATIVE, 0x8000_0000),
+        ("flags-and-contract", 7, 3),
+        ("contract-2", 2, 1),
+        ("contract-negative", -1, 1),
+        ("contract-max", i32::MAX, 0),
+    ] {
+        let doc = cases.fhgm(
+            &format!("fhgm/arguments/{name}"),
+            DEFAULT,
+            &p(&carrier),
+            &[p(b"")],
+            contract,
+            flags,
+        );
+        assert_eq!(doc["code"], api::rc::INVALID_ARGUMENT, "{name}");
+    }
+    vec![("fhgm-parity", entries.len())]
+}
+
+/// A synthetic FHGM carrier that passes K1-K6: `models` records, each
+/// targeting its own root gene row, and `rows` more feature rows; with
+/// `previous`, the next version of `previous`, every record a revision of
+/// its record there. Its checksum is the one the engine computes.
+fn fhgm_carrier(engine: &Engine, models: usize, rows: usize, previous: Option<&[u8]>) -> Vec<u8> {
+    let genome =
+        r#"{"accession":"SYNTHETIC_ASSEMBLY.1","seqcol_id":"J3Hvvqu0USaOuxA-3wRFyZ3YPdnSEDCp"}"#;
+    let previous_checksum = previous.map(|p| {
+        let text = String::from_utf8_lossy(p);
+        text.lines()
+            .find_map(|l| l.strip_prefix("#~checksum: "))
+            .unwrap()
+            .to_owned()
+    });
+    let version = if previous.is_some() { 2 } else { 1 };
+    let records: Vec<String> = (0..models)
+        .map(|i| {
+            let predecessor = previous_checksum.as_ref().map_or(String::new(), |c| {
+                format!(r#","predecessor":{{"annotationChecksum":"{c}","modelId":"m{i}","modelVersion":"1"}}"#)
+            });
+            format!(
+                r#"{{"featureId":"g{i}","modelId":"m{i}","modelVersion":"{version}"{predecessor},"reference":{{"genomeReference":{genome}}}}}"#
+            )
+        })
+        .collect();
+    let mut text = format!(
+        "##gff-version 3\n#~schema: \"https://w3id.org/fair-bioheaders/fhgff3/v0.5.0\"\n#~schemaVersion: \"1.1\"\n#~annotation: \"Synthetic\"\n#~taxon: {{\"name\":\"Synthetic example\"}}\n#~metadataAuthor: [{{\"name\":\"Example curator\"}}]\n#~dateCreated: \"2026-11-10\"\n#~genomeReference: {genome}\n#~version: \"{version}\"\n#~x-fhgm-models: [{}]\n#~checksum: CHECKSUM\n",
+        records.join(",")
+    );
+    for i in 0..models {
+        text.push_str(&format!(
+            "chr1\tsynthetic\tgene\t{}\t{}\t.\t+\t.\tID=g{i}\n",
+            10 * i + 1,
+            10 * i + 9
+        ));
+    }
+    for i in 0..rows {
+        text.push_str(&format!(
+            "chr1\tsynthetic\tmRNA\t{}\t{}\t.\t+\t.\tID=r{i};Parent=g{}\n",
+            i + 1,
+            i + 5,
+            i % models.max(1)
+        ));
+    }
+    let report: Json =
+        serde_json::from_str(&api::verify_bytes(engine, 1, 4, text.as_bytes()).unwrap()).unwrap();
+    let computed = report["checksum"]["computed"].as_str().unwrap();
+    text.replace("CHECKSUM", computed).into_bytes()
+}
+
 /// The golden summary (`parentlink_abi.rs` `rust_summary`) of a Wasm
 /// parent-link document.
 fn golden_summary(doc: &Json) -> Json {
@@ -1859,4 +2377,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 28542;
+const CASES: u64 = 31175;

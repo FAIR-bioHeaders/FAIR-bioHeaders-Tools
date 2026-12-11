@@ -167,12 +167,82 @@ ABI stays 0.7: the engine gains an additive Rust API only.
   an object (`FhError` 3), Java checks null arguments; the limits are
   checked once a call (`Engine::try_verify_parent_links_with`).
 
+## Phase 7: PR 7, FHGM on bytes (T013d)
+
+Design: bytes only (the carrier and every predecessor are buffers; no
+paths, no environment), one call, the C ABI's arguments and checks in its
+order, the PyO3 dict's shape. Wasm interface 0.7 (one export added; the
+hosts refuse 0.6). The C ABI stays 0.7: the engine gains an additive Rust
+API only.
+
+- [x] T059 Engine (additive): `Engine::try_fhgm_check_models(data,
+  predecessors, options) -> Result<FhgmReport, FhgmTryError>`, with
+  `FhgmTryError::{Fhgm, OutOfMemory}`; `fhgm_check_models` shares its body
+  (an internal `Halt` carries the out-of-memory stop, which natively never
+  happens). In Wasm (only where memory only grows, as combine's room)
+  working room is reserved and released before each step whose memory
+  scales with the inputs: the first run's registry and compiled contracts
+  (1 MiB; now module-level statics, so charged once per instance, and
+  after the lane check nothing for a closed lane), the report's tables
+  (per predecessor), each header read (`Engine::plain_header_room`:
+  combine's estimate for a plain GFF3 header, its framer room split out
+  as `plain_framer_room`), each schema check (`SchemaRoom`), the checksum,
+  the K3 identities, the K4/K5 row inventory (`RowIndex::room`: rows with
+  an `ID=`, their IDs' text, the widest row's column table), each kept
+  snapshot, each refusal and the K6 pointers. Natively nothing is
+  reserved and the report is `fhgm_check_models`'s. The C ABI and PyO3
+  are unchanged.
+- [x] T060 `src/api.rs`: `fhgm_check_models(engine, data, predecessors,
+  contract, flags)` over a `Predecessors` table (the export's
+  descriptors, or a slice natively). Checks in the C ABI's order: the
+  flags ("unknown flags 0x.."), the contract ("contract must be
+  FH_FHGM_NATIVE or FH_FHGM_DRAFT"), the table, each predecessor; then the
+  views' table, allocated fallibly. The document is the PyO3 dict
+  (`status`, `report`, `inexact`, `divergences`, `message`, `raised`,
+  `diagnostic`), every key present, structs destructured without `..`;
+  `contract` is an object whose text is PyO3's and the C ABI's compact
+  JSON. It is counted, then written into one fallibly reserved buffer of
+  the exact size, with room for the report's lines reserved first in
+  Wasm. `src/abi.rs`: `fh_fhgm_check_models(e, p, n, d_p, d_n, contract,
+  flags)`; the descriptor table is 8 bytes per predecessor (data pointer
+  and length; little-endian u32), a size that is not a multiple of 8 is
+  `FH_E_INVALID_ARGUMENT`, a NULL pointer with a nonzero length
+  `FH_E_NULL_ARG`. Interface 0.7.
+- [x] T061 Parity: every selectable entry of `fhgm-parity.json` (1,916 of
+  1,921; each checked natively against the reference projection the C ABI
+  and PyO3 suites pin), every fourth under narrow header limits, every
+  tenth with the lane closed; carrier variants (empty, gzip, CRLF,
+  truncated, no final newline, NUL, not UTF-8, BOM) with the lane open
+  and closed; predecessor sets (none, empty, gzip, repeated, the carrier
+  itself, every passing entry, 300) under both contracts; synthetic
+  carriers (1 to 400 models, up to 20,000 rows) as plain, revision and
+  unresolved; argument failures (2,633 cases; 31,175 in all).
+  `tests/shapes.rs` against PyO3 `fhgm_to_py`, `rules_to_py` and
+  `raised_to_py`, and every `FH_FHGM_*` constant of the C ABI. A
+  differential of the module's documents against PyO3's dicts over 7,088
+  inputs (the parity cases and seeded mutations of them): no difference.
+- [x] T062 Hosts: JS `engine.fhgmCheckModels(data, predecessors, {enabled,
+  contract})`, `core.rawFhgm`, `FHGM`, types; Java
+  `FhEngine.fhgmCheckModels(data, predecessors, enabled, contract)`,
+  `FhCore.rawFhgm`, `FhCore.FHGM_*`. A buffer given more than once (or as
+  the carrier too) is copied in once. JS rejects options that are not an
+  object, a non-boolean `enabled`, an unknown contract (own keys only),
+  predecessors that are not an array or hold null, and raw codes that are
+  not 32-bit integers, with `FhError` 3; Java checks null arguments. API
+  tests (verdicts, shapes, the closed and draft lanes, a raise, a limit,
+  a buffer given twice, the argument order, the descriptor table) and
+  sweeps of free memory across the fit point (`FH_E_RANGE` or the
+  reference result, byte for byte, never a trap, the instance usable
+  after; Node 26 shapes, Chicory 5) and with almost nothing left beside
+  the inputs, in both hosts; both parity replays.
+- [x] T063 Docs: contract 0.7, spec, plan, research R3, README, CHANGELOG.
+
 ## Later (not in this PR)
 
 - [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
 - [x] T013b Combine/convert on bytes (Phase 5).
 - [x] T013c Parent links on bytes (Phase 6).
-- [ ] T013d FHGM.
+- [x] T013d FHGM on bytes (Phase 7).
 - [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
 - [ ] T013f A chunked combine (needs a push form of the engine's two passes: the host feeds the sequence once to hash it, then again to write it, as `combine_path` reads the file twice and checks it did not change), and, if wanted, a chunked convert from a sequence file (the verify stream plus the writer).
 - [x] T013g The whole-input strip (`fh_strip_bytes`) with the combine's fallible, exactly sized buffer, so a payload that does not fit is `FH_E_RANGE` rather than a trap (today it is `Engine::strip_bytes`, which allocates infallibly and doubles for gzip). Done: `Engine::try_strip_bytes` (new `StripBytesError::OutOfMemory`). In Wasm it does a dry run of the strip into a counting sink: a rejection or call failure comes first, exactly as before; otherwise it gives the exact payload size, and the buffer is reserved once with 512 KiB of room beside it. The framer's buffers grow fallibly, GFF3's line 1 by doubling (review of #313), and a sniffed container buffers at most 64 KiB. The C ABI (`FH_E_RANGE`) and PyO3 (`MemoryError`, with a fallible `bytes` copy) `strip_bytes` use it too: natively one pass with `strip_bytes`'s allocations, each fallible. Wasm interface 0.5 and C ABI 0.7 are unchanged: results are main's whenever memory suffices. Tests: engine unit tests, a manifest differential, a C fault-injection test, a Python `RLIMIT_AS` test, Node and Chicory sweeps (0 traps, including the review's GFF3 shapes) and a rejection-first test; the parity cases are byte-identical to main. Combine's count-then-reserve: Tools#314.

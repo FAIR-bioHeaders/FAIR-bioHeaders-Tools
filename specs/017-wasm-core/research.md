@@ -79,7 +79,11 @@ twice, and the engine has no push form of either pass; a chunked combine
 (the host feeding the sequence twice) is T013f. Slice 2c (0.6) adds parent links on whole inputs only: the
 check reads the target and every parent whole (a parent twice, once for
 its report and once for the reference reader's view), as the engine's
-`verify_parent_links_sources` does; there is nothing to stream. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
+`verify_parent_links_sources` does; there is nothing to stream. T013d
+(0.7) adds the FHGM model check on whole inputs only, for the same reason:
+the reference reads the carrier and each predecessor whole (its header for
+the records and the checksum, its rows for the K4/K5 inventory), and so
+does the engine. Wasm memory is at most 4 GiB and never shrinks: hosts should stream
 large files, and may discard an instance after a large whole-input call.
 
 ## R4. Dependencies: bytecount's SIMD and a separate workspace

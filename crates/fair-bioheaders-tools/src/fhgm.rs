@@ -509,11 +509,220 @@ impl Refusal {
 enum Stop {
     Refused(Refusal),
     Error(FhgmError),
+    /// Working room did not fit (see [`room`]): the run stops, and
+    /// [`Engine::try_fhgm_check_models`] reports it.
+    OutOfMemory(String),
 }
 
 impl From<FhgmError> for Stop {
     fn from(e: FhgmError) -> Self {
         Stop::Error(e)
+    }
+}
+
+/// Why a run returned no report: where the reference raises, or (with room
+/// armed) where memory ran out.
+enum Halt {
+    Error(FhgmError),
+    OutOfMemory(String),
+}
+
+impl From<FhgmError> for Halt {
+    fn from(e: FhgmError) -> Self {
+        Halt::Error(e)
+    }
+}
+
+impl From<EngineError> for Halt {
+    fn from(e: EngineError) -> Self {
+        Halt::Error(FhgmError::Engine(e))
+    }
+}
+
+/// Why [`Engine::try_fhgm_check_models`] returned no report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FhgmTryError {
+    /// What [`Engine::fhgm_check_models`] returns: a lane refusal, a
+    /// reference raise, an engine limit or a call failure.
+    Fhgm(FhgmError),
+    /// Memory ran out reading the inputs or judging them: a condition of
+    /// the host, not of the inputs (with more memory the same call may
+    /// succeed). The Wasm module reports it as a call failure
+    /// (`FH_E_RANGE`) with this message. Never a verdict.
+    OutOfMemory(String),
+}
+
+impl std::fmt::Display for FhgmTryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FhgmTryError::Fhgm(e) => write!(f, "{e}"),
+            FhgmTryError::OutOfMemory(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for FhgmTryError {}
+
+// --- working room (Wasm) -------------------------------------------------------
+
+/// Working room for an FHGM run on bytes, where memory only grows (Wasm):
+/// reserved and released at once before each step whose memory scales with
+/// the inputs, so that a run that cannot have it stops with
+/// [`FhgmTryError::OutOfMemory`] instead of running out where it cannot
+/// recover (spec 017 T013d). Armed only by [`Engine::try_fhgm_check_models`]
+/// and only on wasm32 (combine's `room::RESERVED`): natively a freed block
+/// goes back to the system, nothing is reserved, and the run is
+/// [`Engine::fhgm_check_models`]'s. The steps, each counted from the input
+/// or the values already read, without allocating:
+///
+/// - the call's start: the bundled registry and contracts, compiled on the
+///   first run ([`room::INIT`]), and the per-predecessor tables;
+/// - reading each snapshot's header (the carrier's and each
+///   predecessor's): combine's room for reading a GFF3 file's header
+///   block ([`Engine::plain_header_room`]: its text, estimated YAML nodes
+///   and exponent digits, and the framer), as plain bytes, since the lane
+///   reads them undecompressed;
+/// - each schema check (the released header's, the base's, the transport
+///   overlay's, each record's): the validator's copy of the value, its
+///   ordering table and its errors, by the value's nodes and text, more
+///   when it fails ([`crate::combine::schema_room`]);
+/// - the checksum, the model identities (K3), the feature-row inventory
+///   (K4: every row that declares an `ID`, counted by the same line scan),
+///   the references (K5), each predecessor's kept snapshot and the
+///   revision pointers (K6), and the messages that quote input values (a
+///   Python `repr`, at most four bytes per byte of text).
+///
+/// As for combine's room, the allowances are measured, not bounds.
+mod room {
+    use crate::value::Value;
+    use std::cell::Cell;
+
+    /// Fixed allowance beside each step (small buffers, the hasher).
+    pub(super) const FIXED: usize = crate::combine::room::FIXED;
+    /// The first run's lazy statics: the bundled registry parsed and every
+    /// FHGM contract compiled. Without this allowance a first run grew
+    /// linear memory by 768 KiB, its 512 KiB fixed room included, and fit
+    /// in 0.71 MiB free (Node, in 4 KiB steps, never a trap).
+    pub(super) const INIT: usize = 1 << 20;
+    /// Per supplied predecessor, for the run's tables: its evidence (six
+    /// rules), its history row and its view (a Vec grown by doubling holds
+    /// three times its size at once).
+    pub(super) const PER_PREDECESSOR: usize = 1024
+        + 3 * (std::mem::size_of::<super::SnapshotEvidence>()
+            + std::mem::size_of::<(String, super::Snapshot)>()
+            + std::mem::size_of::<&[u8]>());
+    /// Per node of a value checked against a schema (its JSON copy, the
+    /// ordering table of `first_error_by_path_text`), as combine charges a
+    /// record's checks.
+    pub(super) const PER_CHECK_NODE: usize = crate::combine::room::PER_CHECK_NODE;
+    /// Per byte of its text: the JSON copy, and the instance pointers of
+    /// the ordering table, which repeat a key once per schema keyword
+    /// that looks at it.
+    pub(super) const PER_CHECK_TEXT_BYTE: usize = 4;
+    /// Per feature row that declares an `ID` (K4): its hash-table slot
+    /// (three times, while the table doubles), its key, its row list and
+    /// type, and the line's column table.
+    pub(super) const PER_ROW: usize = 192;
+    /// Per byte of a row's `ID` and type (the key and the type are copied;
+    /// the ID is percent-decoded first).
+    pub(super) const PER_ROW_TEXT_BYTE: usize = 2;
+    /// Per node of a value cloned (a kept snapshot's models, the carrier's
+    /// header): its slot in a Vec grown by doubling and its allocation.
+    pub(super) const PER_VALUE_NODE: usize = 96;
+    /// Per byte of a cloned value's text.
+    pub(super) const PER_VALUE_TEXT_BYTE: usize = 2;
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Room is reserved while this is alive (Wasm only).
+    pub(super) struct Armed {
+        previous: bool,
+    }
+
+    impl Armed {
+        pub(super) fn arm(on: bool) -> Armed {
+            Armed {
+                previous: ARMED.with(|a| a.replace(on && crate::combine::room::RESERVED)),
+            }
+        }
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            ARMED.with(|a| a.set(self.previous));
+        }
+    }
+
+    /// Whether room is reserved in this run.
+    pub(super) fn active() -> bool {
+        ARMED.with(Cell::get)
+    }
+
+    /// Reserve `bytes()` and release them at once, when room is armed; the
+    /// out-of-memory message when they do not fit.
+    pub(super) fn reserve(bytes: impl FnOnce() -> usize, what: &str) -> Result<(), String> {
+        if !active() {
+            return Ok(());
+        }
+        let bytes = bytes();
+        let mut room = Vec::<u8>::new();
+        if room.try_reserve_exact(bytes).is_err() {
+            return Err(format!(
+                "memory ran out reserving room to {what} ({bytes} bytes) in the FHGM model check; \
+                 use a host with more memory"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A value's nodes and text (combine's count).
+    pub(super) fn size(value: &Value) -> (usize, usize) {
+        crate::combine::record_size(value)
+    }
+
+    /// At most the size of a Python `repr` (or `str`) of `value`: four
+    /// bytes per byte of text (`\x01`), and the separators and quotes of
+    /// every node.
+    pub(super) fn repr(value: Option<&Value>) -> usize {
+        value.map_or(8, |v| {
+            let (nodes, text) = size(v);
+            text.saturating_mul(4)
+                .saturating_add(nodes.saturating_mul(16))
+                .saturating_add(64)
+        })
+    }
+
+    /// The size of `str(value)` (a string's own bytes; another value's
+    /// `repr`).
+    pub(super) fn text(value: Option<&Value>) -> usize {
+        match value {
+            Some(Value::String(s)) => s.len(),
+            other => repr(other),
+        }
+    }
+
+    /// The room a clone of `value` takes.
+    pub(super) fn clone(value: &Value) -> usize {
+        let (nodes, text) = size(value);
+        nodes
+            .saturating_mul(PER_VALUE_NODE)
+            .saturating_add(text.saturating_mul(PER_VALUE_TEXT_BYTE))
+    }
+
+    /// The room checking `value` against a schema takes, and when it fails
+    /// the schema, the room for its errors too.
+    pub(super) fn check(value: &Value, fails: bool) -> usize {
+        let (nodes, text) = size(value);
+        let base = FIXED
+            .saturating_add(nodes.saturating_mul(PER_CHECK_NODE))
+            .saturating_add(text.saturating_mul(PER_CHECK_TEXT_BYTE));
+        if fails {
+            base.saturating_add(crate::combine::schema_room(nodes, text))
+        } else {
+            base
+        }
     }
 }
 
@@ -523,8 +732,9 @@ struct Registry {
     json: Json,
 }
 
+static REGISTRY: OnceLock<Registry> = OnceLock::new();
+
 fn registry() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(|| Registry {
         json: serde_json::from_str(fair_bioheaders_tools_bundles::FHGM_REGISTRY)
             .expect("the bundled FHGM registry is valid JSON"),
@@ -754,8 +964,12 @@ fn pinned(entry: &Json, kind: &str) -> Result<(&'static Validator, &'static Json
 
 type Compiled = (Validator, Json, String);
 
+type CompiledContracts = BTreeMap<&'static str, Result<Compiled, String>>;
+
+/// Every bundled FHGM contract, compiled on first use.
+static CONTRACTS: OnceLock<CompiledContracts> = OnceLock::new();
+
 fn compiled_contract(name: &str) -> Result<&'static Compiled, FhgmError> {
-    static CONTRACTS: OnceLock<BTreeMap<&'static str, Result<Compiled, String>>> = OnceLock::new();
     let all = CONTRACTS.get_or_init(|| {
         fair_bioheaders_tools_bundles::FHGM_FILES
             .iter()
@@ -1168,6 +1382,7 @@ fn load_header(engine: &Engine, lines: &[Vec<u8>]) -> Result<Value, HeaderFailur
 /// `parse_snapshot` for the carrier: framing and line decoding raise; a
 /// YAML or non-object header is a B1 refusal.
 fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<(Value, crate::checksum::Scan), Stop> {
+    read_room(engine, data, "read the carrier's header")?;
     let (lines, scan) = frame(engine, data)?;
     match load_header(engine, &lines) {
         Ok(header) => Ok((header, scan)),
@@ -1289,6 +1504,64 @@ fn first_error(
     schema::first_error_by_path_text(validator, root, instance)
 }
 
+/// [`first_error`], with room for the check reserved first (see [`room`]):
+/// by the value's nodes and text, and more when it fails the schema.
+fn checked_first_error(
+    validator: &Validator,
+    root: &Json,
+    instance: &Value,
+    what: &str,
+) -> Result<Option<(String, String, bool)>, Stop> {
+    if room::active() {
+        room::reserve(|| room::check(instance, false), what).map_err(Stop::OutOfMemory)?;
+        if !validator.is_valid(&instance.to_json()) {
+            room::reserve(|| room::check(instance, true), what).map_err(Stop::OutOfMemory)?;
+        }
+    }
+    Ok(first_error(validator, root, instance))
+}
+
+/// Room for reading a snapshot's header from its exact bytes (see
+/// [`room`]).
+fn read_room(engine: &Engine, data: &[u8], what: &str) -> Result<(), Stop> {
+    room::reserve(|| engine.plain_header_room(Kind::Gff3, data), what).map_err(Stop::OutOfMemory)
+}
+
+/// Room for computing a snapshot's checksum (its checksum line read again)
+/// and for the message that shows the stated one.
+fn checksum_room(scan: &crate::checksum::Scan, header: &Value) -> usize {
+    let line = scan.checksum_line().map_or(0, |(line, _)| line.len());
+    room::FIXED
+        .saturating_add(line.saturating_mul(crate::combine::room::PER_METADATA_BYTE))
+        .saturating_add(room::repr(header.get("checksum")).saturating_mul(3))
+}
+
+/// The records of `header`, for the room their checks and clones take.
+fn models_of(header: &Value) -> &[Value] {
+    match header.get(MODELS) {
+        Some(Value::Array(models)) => models,
+        _ => &[],
+    }
+}
+
+/// Room for [`carrier_models`] of `header`: each record cloned, with its
+/// identity.
+fn models_room(header: &Value) -> usize {
+    models_of(header).iter().fold(
+        3 * std::mem::size_of::<(String, Value)>() * models_of(header).len(),
+        |a, model| {
+            a.saturating_add(room::clone(model))
+                .saturating_add(64)
+                .saturating_add(room::text(model.get("modelId")))
+        },
+    )
+}
+
+/// The text of a header's genome link (`assembly_keys`), at most.
+fn link_room(header: &Value) -> usize {
+    room::repr(header.get("genomeReference")).saturating_add(room::repr(header.get("derivedFrom")))
+}
+
 /// `SequenceScan.checksum()` over the framed bytes, once the header is read.
 fn file_checksum(
     engine: &Engine,
@@ -1316,9 +1589,23 @@ fn check_snapshot(
     checksum: &str,
     rules: &mut BTreeMap<String, RuleEvidence>,
 ) -> Result<(), Stop> {
+    // The K1 and B1 messages show the cited schema and the stated checksum.
+    room::reserve(
+        || {
+            room::FIXED.saturating_add(
+                room::repr(header.get("schema"))
+                    .saturating_add(room::repr(header.get("checksum")))
+                    .saturating_mul(3),
+            )
+        },
+        "select the base",
+    )
+    .map_err(Stop::OutOfMemory)?;
     let row = base_for(entry, header.get("schema"))?;
     let (validator, root) = base_validator(engine, row)?;
-    if let Some((path, message, exact)) = first_error(validator, root, header) {
+    if let Some((path, message, exact)) =
+        checked_first_error(validator, root, header, "check the header against its base")?
+    {
         return Err(Stop::Refused(Refusal {
             rule: "B1",
             message: format!(
@@ -1329,9 +1616,12 @@ fn check_snapshot(
             inventory: false,
         }));
     }
-    if let Some((path, message, exact)) =
-        first_error(contracts.transport.0, contracts.transport.1, header)
-    {
+    if let Some((path, message, exact)) = checked_first_error(
+        contracts.transport.0,
+        contracts.transport.1,
+        header,
+        "check the transport overlay",
+    )? {
         return Err(Stop::Refused(Refusal {
             rule: "K1",
             message: format!(
@@ -1369,9 +1659,12 @@ fn check_snapshot(
         }
     };
     for (position, model) in models.iter().enumerate() {
-        if let Some((path, message, exact)) =
-            first_error(contracts.record.0, contracts.record.1, model)
-        {
+        if let Some((path, message, exact)) = checked_first_error(
+            contracts.record.0,
+            contracts.record.1,
+            model,
+            &format!("check model record {position}"),
+        )? {
             return Err(Stop::Refused(Refusal {
                 rule: "K2",
                 message: format!(
@@ -1386,11 +1679,42 @@ fn check_snapshot(
         "K2".into(),
         RuleEvidence::pass("all record shapes evaluated"),
     );
+    // K3: each identity, its NFC key and its spellings.
+    room::reserve(
+        || {
+            models.iter().fold(room::FIXED, |a, model| {
+                a.saturating_add(192)
+                    .saturating_add(room::text(model.get("modelId")).saturating_mul(6))
+            })
+        },
+        "check the model identities",
+    )
+    .map_err(Stop::OutOfMemory)?;
     check_unique_ids(models)?;
     rules.insert(
         "K3".into(),
         RuleEvidence::pass("all model identities evaluated"),
     );
+    // K4 and K5: the inventory, the messages that show a record's
+    // identity and target, and the genome links compared.
+    room::reserve(
+        || {
+            let records = models.iter().fold(0usize, |a, model| {
+                a.max(
+                    room::text(model.get("modelId"))
+                        .saturating_add(room::text(model.get("featureId")))
+                        .saturating_mul(4)
+                        .saturating_add(room::repr(model.get("reference")).saturating_mul(2)),
+                )
+            });
+            room::FIXED
+                .saturating_add(RowIndex::room(data))
+                .saturating_add(records.saturating_mul(3))
+                .saturating_add(link_room(header).saturating_mul(2))
+        },
+        "index the feature rows",
+    )
+    .map_err(Stop::OutOfMemory)?;
     let inventory = RowIndex::new(data)?;
     let file_keys = assembly_keys(header);
     for model in models {
@@ -1558,6 +1882,50 @@ fn py_byte_strip(bytes: &[u8]) -> &[u8] {
 }
 
 impl RowIndex {
+    /// The room [`RowIndex::new`] takes (see [`room`]): its rows that
+    /// declare an `ID`, counted by its line scan without allocating; the
+    /// largest line's column table (collected before the line is judged);
+    /// and the message that shows the longest `ID`
+    /// (a `repr` of its bytes, at most five bytes per byte, while it is
+    /// built). The index stops at the first line that is not nine columns.
+    fn room(data: &[u8]) -> usize {
+        let mut rows = 0usize;
+        let mut table = 0usize;
+        let mut longest = 0usize;
+        for line in data
+            .split(|&b| b == b'\r' || b == b'\n')
+            .filter(|l| !l.is_empty())
+        {
+            if line == b"##FASTA" {
+                break;
+            }
+            if py_byte_strip(line).is_empty() || line.starts_with(b"#") {
+                continue;
+            }
+            let columns = memchr::memchr_iter(b'\t', line).count() + 1;
+            table = table.max(columns);
+            if columns != 9 {
+                break;
+            }
+            let mut fields = line.split(|&b| b == b'\t');
+            let kind = fields.nth(2).unwrap_or_default();
+            let attributes = fields.nth(5).unwrap_or_default();
+            for attribute in attributes.split(|&b| b == b';') {
+                if let Some(value) = attribute.strip_prefix(b"ID=") {
+                    longest = longest.max(value.len());
+                    rows = rows.saturating_add(room::PER_ROW).saturating_add(
+                        (value.len() + kind.len()).saturating_mul(room::PER_ROW_TEXT_BYTE),
+                    );
+                }
+            }
+        }
+        // Grown by doubling: its last block and the one before it, at once.
+        let slots = table.checked_next_power_of_two().unwrap_or(usize::MAX);
+        let table = slots.saturating_add(slots / 2);
+        rows.saturating_add(table.saturating_mul(std::mem::size_of::<&[u8]>()))
+            .saturating_add(longest.saturating_mul(10))
+    }
+
     fn new(data: &[u8]) -> Result<RowIndex, Stop> {
         let mut rows: std::collections::HashMap<Vec<u8>, Vec<(Vec<u8>, bool)>> =
             std::collections::HashMap::new();
@@ -1766,6 +2134,7 @@ fn check_prior(
             divergences: Vec::new(),
         })
     };
+    read_room(engine, data, "read a predecessor's header")?;
     let (lines, scan) = frame(engine, data)?;
     if scan.candidate_count() != 1 {
         return Err(raise(
@@ -1790,8 +2159,19 @@ fn check_prior(
         Err(HeaderFailure::NotObject) => return Err(raise(INCOMPLETE_CHECKSUM_LINE.into())),
     };
     mark_divergences(&header, marks);
+    room::reserve(
+        || checksum_room(&scan, &header),
+        "compute a predecessor's checksum",
+    )
+    .map_err(Stop::OutOfMemory)?;
     let checksum = file_checksum(engine, &scan, &header).map_err(raise)?;
     check_snapshot(engine, entry, data, &header, contracts, &checksum, rules)?;
+    // The snapshot kept as history: its records cloned.
+    room::reserve(
+        || room::FIXED.saturating_add(models_room(&header)),
+        "keep a predecessor",
+    )
+    .map_err(Stop::OutOfMemory)?;
     Ok(Snapshot {
         checksum: py_str(header.get("checksum")),
         models: carrier_models(&header),
@@ -1809,6 +2189,47 @@ fn first_chars(text: &str, n: usize) -> String {
 /// Python `==` between two decoded values (K6 compares strings K2 checked).
 fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     a == b
+}
+
+/// Room for K6 over the carrier (see [`room`]): the carrier kept as a
+/// snapshot (its header and records cloned, and its records again for the
+/// report), and per revision pointer its verdict, whose detail shows a
+/// pointer's identity and versions, and the transient message and genome
+/// links of one comparison.
+fn pointer_room(header: &Value, history: &[(String, Snapshot)]) -> usize {
+    let models = models_of(header);
+    let versions = history
+        .iter()
+        .flat_map(|(_, s)| s.models.iter().map(|(_, m)| m))
+        .chain(models)
+        .fold(0usize, |a, m| a.max(room::repr(m.get("modelVersion"))));
+    let links = history
+        .iter()
+        .fold(link_room(header), |a, (_, s)| a.max(link_room(&s.header)));
+    let references = history
+        .iter()
+        .flat_map(|(_, s)| s.models.iter().map(|(_, m)| m))
+        .chain(models)
+        .fold(0usize, |a, m| a.max(room::repr(m.get("reference"))));
+    let mut pointers = 0usize;
+    let mut largest = 0usize;
+    for model in models.iter().filter(|m| m.get("predecessor").is_some()) {
+        let one = room::text(model.get("modelId"))
+            .saturating_mul(8)
+            .saturating_add(room::repr(model.get("predecessor")).saturating_mul(2))
+            .saturating_add(versions.saturating_mul(2))
+            .saturating_add(1024);
+        largest = largest.max(one);
+        pointers = pointers
+            .saturating_add(3 * std::mem::size_of::<Pointer>())
+            .saturating_add(one);
+    }
+    room::FIXED
+        .saturating_add(room::clone(header))
+        .saturating_add(models_room(header).saturating_mul(2))
+        .saturating_add(pointers)
+        .saturating_add(largest.saturating_mul(3))
+        .saturating_add(links.saturating_add(references).saturating_mul(4))
 }
 
 /// `resolve_predecessor`: `(resolvable, detail)` for one revision pointer,
@@ -1923,7 +2344,45 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, FhgmError> {
+        self.fhgm_run(data, predecessors, options, false)
+            .map_err(|e| match e {
+                Halt::Error(e) => e,
+                Halt::OutOfMemory(m) => FhgmError::Engine(EngineError::Internal {
+                    message: format!("unexpected out-of-memory report: {m}"),
+                }),
+            })
+    }
+
+    /// [`Engine::fhgm_check_models`], where memory that runs out is an
+    /// error rather than an abort (spec 017 T013d): where memory only grows
+    /// (Wasm), working room is reserved fallibly before each step whose
+    /// memory scales with the inputs (see [`room`]), so a run that cannot
+    /// have it is [`FhgmTryError::OutOfMemory`], never a verdict. Whenever
+    /// memory suffices the result is [`Engine::fhgm_check_models`]'s;
+    /// natively nothing is reserved and the two are the same call.
+    pub fn try_fhgm_check_models(
+        &self,
+        data: &[u8],
+        predecessors: &[&[u8]],
+        options: FhgmOptions,
+    ) -> Result<FhgmReport, FhgmTryError> {
+        self.fhgm_run(data, predecessors, options, true)
+            .map_err(|e| match e {
+                Halt::Error(e) => FhgmTryError::Fhgm(e),
+                Halt::OutOfMemory(m) => FhgmTryError::OutOfMemory(m),
+            })
+    }
+
+    /// The run, with room armed when `reserve` (see [`room`]).
+    fn fhgm_run(
+        &self,
+        data: &[u8],
+        predecessors: &[&[u8]],
+        options: FhgmOptions,
+        reserve: bool,
+    ) -> Result<FhgmReport, Halt> {
         guard(|| {
+            let _room = room::Armed::arm(reserve);
             crate::yaml::take_unicode_printability_use();
             PYTHON_NUMBER_READ.with(|read| read.set(false));
             let mut result = self.fhgm_check_models_inner(data, predecessors, options);
@@ -1943,11 +2402,11 @@ impl Engine {
                 }
                 let marks = match &mut result {
                     Ok(report) => Some(&mut report.divergences),
-                    Err(FhgmError::Raised {
+                    Err(Halt::Error(FhgmError::Raised {
                         divergences,
                         message_exact,
                         ..
-                    }) => {
+                    })) => {
                         *message_exact = false;
                         Some(divergences)
                     }
@@ -1968,15 +2427,34 @@ impl Engine {
         data: &[u8],
         predecessors: &[&[u8]],
         options: FhgmOptions,
-    ) -> Result<FhgmReport, FhgmError> {
+    ) -> Result<FhgmReport, Halt> {
+        // The first run parses the registry and compiles the contracts
+        // (reserved before the registry is read); a closed lane needs no
+        // more, and past it the report's tables grow with the predecessors.
+        room::reserve(
+            || {
+                if REGISTRY.get().is_none() || CONTRACTS.get().is_none() {
+                    room::INIT
+                } else {
+                    0
+                }
+            },
+            "start",
+        )
+        .map_err(Halt::OutOfMemory)?;
         let entry = active_entry(options.contract)?;
         let label = lane_label(options.contract);
         if !options.enabled {
-            return Err(FhgmError::Lane(format!(
+            return Err(Halt::Error(FhgmError::Lane(format!(
                 "the {label} is closed: set {DRAFT_ENV}=1 to run model checks (default behaviour is unchanged \
                  without it)"
-            )));
+            ))));
         }
+        room::reserve(
+            || room::FIXED.saturating_add(predecessors.len().saturating_mul(room::PER_PREDECESSOR)),
+            "hold the report's tables",
+        )
+        .map_err(Halt::OutOfMemory)?;
         let mut report = FhgmReport {
             label: label.into(),
             contract: contract_identity(entry),
@@ -2005,22 +2483,34 @@ impl Engine {
             transport: pinned(entry, "transport")?,
             record: pinned(entry, "record")?,
         };
-        let refuse = |report: &mut FhgmReport, refusal: Refusal| {
+        let refuse = |report: &mut FhgmReport, refusal: Refusal| -> Result<(), Halt> {
+            // The reason is kept twice (the verdict and the rule).
+            room::reserve(
+                || room::FIXED.saturating_add(refusal.message.len().saturating_mul(2)),
+                "report the rejection",
+            )
+            .map_err(Halt::OutOfMemory)?;
             if !refusal.exact {
                 report.inexact.push("reason");
             }
             report.refused(refusal.rule, refusal.message);
+            Ok(())
         };
         let (header, scan) = match parse_snapshot(self, data) {
             Ok(parsed) => parsed,
             Err(Stop::Refused(refusal)) => {
-                refuse(&mut report, refusal);
+                refuse(&mut report, refusal)?;
                 return Ok(report);
             }
-            Err(Stop::Error(e)) => return Err(e),
+            Err(Stop::Error(e)) => return Err(Halt::Error(e)),
+            Err(Stop::OutOfMemory(m)) => return Err(Halt::OutOfMemory(m)),
         };
         mark_divergences(&header, &mut report.divergences);
+        room::reserve(|| room::check(&header, false), "check the released header")
+            .map_err(Halt::OutOfMemory)?;
         report.header = released_verdict(self, &header);
+        room::reserve(|| checksum_room(&scan, &header), "compute the checksum")
+            .map_err(Halt::OutOfMemory)?;
         let recomputed = match file_checksum(self, &scan, &header) {
             Ok(recomputed) => recomputed,
             Err(message) => {
@@ -2096,11 +2586,17 @@ impl Engine {
                         *message_exact = false;
                     }
                 }
-                return Err(e);
+                return Err(Halt::Error(e));
             }
+            Err(Stop::OutOfMemory(m)) => return Err(Halt::OutOfMemory(m)),
             Err(Stop::Refused(refusal)) if refusal.inventory || !report.snapshots.is_empty() => {
                 // Missing evidence, or a supplied snapshot that cannot
                 // establish history, never earns a rejection of the carrier.
+                room::reserve(
+                    || room::FIXED.saturating_add(refusal.message.len().saturating_mul(2)),
+                    "report the rejection",
+                )
+                .map_err(Halt::OutOfMemory)?;
                 if !refusal.exact {
                     report.inexact.push("reason");
                 }
@@ -2126,7 +2622,7 @@ impl Engine {
                 return Ok(report);
             }
             Err(Stop::Refused(refusal)) => {
-                refuse(&mut report, refusal);
+                refuse(&mut report, refusal)?;
                 // Even a rejection names the release that judged it.
                 if let Ok(row) = base_for(entry, header.get("schema")) {
                     report.base = Some(format!(
@@ -2144,6 +2640,11 @@ impl Engine {
             }
         }
         // K1-K5 passed for the carrier and every supplied snapshot.
+        room::reserve(
+            || pointer_room(&header, &history),
+            "check the revision pointers",
+        )
+        .map_err(Halt::OutOfMemory)?;
         self.fhgm_name_base(&mut report, entry, &header);
         let models = carrier_models(&header);
         report.records = Some(models.len());
@@ -2214,6 +2715,37 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_index_room_counts_rows_ids_and_the_widest_line() {
+        let row = |id: &str| format!("c\ts\tgene\t1\t2\t.\t+\t.\tID={id}\n");
+        let none = RowIndex::room(b"##gff-version 3\n#~a: b\n");
+        let one = RowIndex::room(row("g1").as_bytes());
+        let two = RowIndex::room(format!("{}{}", row("g1"), row("g2")).as_bytes());
+        assert!(
+            one > none && two - one >= room::PER_ROW,
+            "{none} {one} {two}"
+        );
+        // A long ID is charged its text and its message.
+        let long = RowIndex::room(row(&"x".repeat(10_000)).as_bytes());
+        assert!(long >= one + 10 * 10_000, "{long}");
+        // The widest line's column table, even when it ends the index (it
+        // is collected before its width is judged), and nothing after it.
+        let wide = format!("{}{}\n{}", row("g1"), "a\t".repeat(100_000), row("g2"));
+        let charged = RowIndex::room(wide.as_bytes());
+        assert!(
+            charged >= 100_001 * std::mem::size_of::<&[u8]>(),
+            "{charged}"
+        );
+        assert!(
+            charged < one + 4 * 131_072 * std::mem::size_of::<&[u8]>(),
+            "{charged}"
+        );
+        // Room is reserved only when armed, and only in the module.
+        assert!(!room::active());
+        let _armed = room::Armed::arm(true);
+        assert_eq!(room::active(), crate::combine::room::RESERVED);
+    }
 
     #[test]
     fn uri_follows_rfc3986() {

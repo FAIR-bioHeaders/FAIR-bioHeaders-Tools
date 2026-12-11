@@ -64,7 +64,7 @@ pub use engine::{
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use fhgm::{
     ChecksumVerdict as FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
-    Verdict as FhgmVerdict, fhgm_bundle_json,
+    FhgmTryError, Verdict as FhgmVerdict, fhgm_bundle_json,
 };
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,

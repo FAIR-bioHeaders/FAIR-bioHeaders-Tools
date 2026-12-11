@@ -800,6 +800,104 @@ pub unsafe extern "C" fn fh_verify_parent_links(
     json_only(result)
 }
 
+// ----------------------------------------------------------------- FHGM
+
+/// Bytes per predecessor in [`fh_fhgm_check_models`]'s descriptor table.
+const PREDECESSOR_DESCRIPTOR: usize = 8;
+
+/// The host's predecessor table: per predecessor two little-endian u32s,
+/// the data's pointer and length. Judged (`check`) only after the flags and
+/// the contract, as the C ABI checks `pred` after them.
+struct PredecessorTable {
+    p: *const u8,
+    n: usize,
+}
+
+impl PredecessorTable {
+    fn table(&self) -> &[u8] {
+        // `check` passed: a non-empty table has a pointer.
+        if self.n == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.p, self.n) }
+        }
+    }
+}
+
+impl<'a> api::Predecessors<'a> for PredecessorTable {
+    fn check(&self) -> Result<(), Failure> {
+        if self.n != 0 && self.p.is_null() {
+            return Err(Failure::new(
+                rc::NULL_ARG,
+                "the predecessor table is NULL with nonzero length",
+            ));
+        }
+        if self.n % PREDECESSOR_DESCRIPTOR != 0 {
+            return Err(Failure::new(
+                rc::INVALID_ARGUMENT,
+                format!(
+                    "the predecessor table is {} bytes, not a multiple of {PREDECESSOR_DESCRIPTOR}",
+                    self.n
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn count(&self) -> usize {
+        self.n / PREDECESSOR_DESCRIPTOR
+    }
+
+    fn get(&self, i: usize) -> Result<&'a [u8], Failure> {
+        let table = self.table();
+        let word = |k: usize| {
+            let at = i * PREDECESSOR_DESCRIPTOR + 4 * k;
+            u32::from_le_bytes(table[at..at + 4].try_into().expect("4 bytes"))
+        };
+        unsafe { bytes(word(0) as usize as *const u8, word(1) as usize) }.map_err(|f| {
+            Failure::new(
+                f.code,
+                format!("predecessor {i} is NULL with nonzero length"),
+            )
+        })
+    }
+}
+
+/// Run the selected FHGM model checks over one carrier's exact bytes
+/// (`fh_engine_fhgm_check_models` on bytes; Tools-Python
+/// `bioheaders.fhgm.check_models(data, predecessors)`). `(p, n)` is the
+/// carrier as the reference's library receives it (already decompressed),
+/// `(d_p, d_n)` the prior snapshots' descriptor table (8 bytes per
+/// predecessor: the data's pointer and length, each a little-endian u32;
+/// `d_n` a multiple of 8, `(0, 0)` for none), `contract` 0
+/// (`FH_FHGM_NATIVE`) or 1 (`FH_FHGM_DRAFT`) and `flags` 0 or 1
+/// (`FH_FHGM_ENABLED`). Every buffer is the host's and is only read during
+/// the call. The JSON is the FHGM document (`api::fhgm_document`). Memory
+/// that runs out is `FH_E_RANGE`.
+///
+/// # Safety
+/// `(p, n)`, `(d_p, d_n)` and every buffer the table names must be
+/// host-written memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_fhgm_check_models(
+    e: u32,
+    p: *const u8,
+    n: usize,
+    d_p: *const u8,
+    d_n: usize,
+    contract: i32,
+    flags: u32,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let data = unsafe { bytes(p, n) }
+            .map_err(|f| Failure::new(f.code, "data is NULL with nonzero length"))?;
+        let table = PredecessorTable { p: d_p, n: d_n };
+        api::fhgm_check_models(&engine, data, &table, contract, flags)
+    })();
+    json_only(result)
+}
+
 // ------------------------------------------------------------- testing
 
 /// Test only (`fault-injection`): panic inside the engine, so hosts can

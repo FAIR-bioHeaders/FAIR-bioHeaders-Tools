@@ -380,7 +380,7 @@ pub(crate) mod room {
     /// Per byte of metadata read (its text, the decoded scalars, the record,
     /// the header written from it); measured at up to about 14 times for
     /// long scalars, with the input itself counted.
-    pub(super) const PER_METADATA_BYTE: usize = 12;
+    pub(crate) const PER_METADATA_BYTE: usize = 12;
     /// Per byte of the header, for its copies, its validation and its parse.
     pub(super) const PER_HEADER_BYTE: usize = 16;
     /// Per YAML node of the record (its tree, the parser's events, the
@@ -1192,17 +1192,45 @@ impl Engine {
     /// and a gzip input is charged the cap. A plain input is scanned for
     /// both without allocating; a gzip input is charged the limit.
     fn framer_room(&self, kind: Kind, input: &[u8]) -> usize {
+        if input.starts_with(&crate::gzip::MAGIC) {
+            let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
+            let first = if kind == Kind::Gff3 { cap } else { 0 };
+            return cap
+                .saturating_mul(3)
+                .saturating_add(first.saturating_mul(2));
+        }
+        self.plain_framer_room(kind, input)
+    }
+
+    /// [`Engine::framer_room`] of `input` framed as it is (never inflated).
+    fn plain_framer_room(&self, kind: Kind, input: &[u8]) -> usize {
         let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
-        let (header, first) = if input.starts_with(&crate::gzip::MAGIC) {
-            (cap, cap)
+        let first = memchr::memchr2(b'\n', b'\r', input).map_or(input.len(), |i| i + 1);
+        let header = header_estimate(kind, input, cap, 0).0;
+        let first = if kind == Kind::Gff3 {
+            first.min(cap)
         } else {
-            let first = memchr::memchr2(b'\n', b'\r', input).map_or(input.len(), |i| i + 1);
-            (header_estimate(kind, input, cap, 0).0, first.min(cap))
+            0
         };
-        let first = if kind == Kind::Gff3 { first } else { 0 };
         header
             .saturating_mul(3)
             .saturating_add(first.saturating_mul(2))
+    }
+
+    /// The working room for reading the header block of `input`, a
+    /// sequence file of `kind` framed as it is (never inflated: the FHGM
+    /// lane reads a carrier's exact bytes, spec 017 T013d), and holding the
+    /// record it gives: [`Engine::metadata_room`]'s allowances for a plain
+    /// sequence file.
+    pub(crate) fn plain_header_room(&self, kind: Kind, input: &[u8]) -> usize {
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let cap = self.size_limit(LimitKind::HeaderBytes);
+        let (read, nodes, expansion) = header_estimate(kind, input, cap, node_limit);
+        room::FIXED
+            .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+            .saturating_add(self.plain_framer_room(kind, input))
     }
 
     /// The room beside the output buffer (see [`room`]): the header (at most

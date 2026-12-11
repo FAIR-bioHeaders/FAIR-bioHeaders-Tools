@@ -592,3 +592,184 @@ fn json_keys_match_the_pyo3_dicts_and_the_c_accessors() {
         ],
     );
 }
+
+/// A synthetic FHGFF3 carrier of one model record, a revision of
+/// `previous` when given, with its checksum restamped by the engine.
+fn fhgm_carrier(engine: &fair_bioheaders_tools::Engine, previous: Option<&[u8]>) -> Vec<u8> {
+    let genome =
+        r#"{"accession":"SYNTHETIC_ASSEMBLY.1","seqcol_id":"J3Hvvqu0USaOuxA-3wRFyZ3YPdnSEDCp"}"#;
+    let prev = previous.map(|p| {
+        String::from_utf8_lossy(p)
+            .lines()
+            .find_map(|l| l.strip_prefix("#~checksum: ").map(str::to_owned))
+            .unwrap()
+    });
+    let version = if prev.is_some() { 2 } else { 1 };
+    let pred = prev.map_or(String::new(), |c| {
+        format!(
+            r#","predecessor":{{"annotationChecksum":"{c}","modelId":"m0","modelVersion":"1"}}"#
+        )
+    });
+    let text = format!(
+        "##gff-version 3\n#~schema: \"https://w3id.org/fair-bioheaders/fhgff3/v0.5.0\"\n\
+         #~schemaVersion: \"1.1\"\n#~annotation: \"Synthetic\"\n#~taxon: {{\"name\":\"Synthetic example\"}}\n\
+         #~metadataAuthor: [{{\"name\":\"Example curator\"}}]\n#~dateCreated: \"2026-11-10\"\n\
+         #~genomeReference: {genome}\n#~version: \"{version}\"\n\
+         #~x-fhgm-models: [{{\"featureId\":\"g0\",\"modelId\":\"m0\",\"modelVersion\":\"{version}\"{pred},\
+         \"reference\":{{\"genomeReference\":{genome}}}}}]\n#~checksum: CHECKSUM\n\
+         chr1\tsynthetic\tgene\t1\t9\t.\t+\t.\tID=g0\n"
+    );
+    let report: Json =
+        serde_json::from_str(&api::verify_bytes(engine, 1, 4, text.as_bytes()).unwrap()).unwrap();
+    text.replace("CHECKSUM", report["checksum"]["computed"].as_str().unwrap())
+        .into_bytes()
+}
+
+#[test]
+fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
+    // Spec 017 T013d: the FHGM document's keys against PyO3 `fhgm_to_py`,
+    // `rules_to_py` and `raised_to_py`, and every `FH_FHGM_*` constant of
+    // the C ABI against a value or key the document has.
+    let py = collapse_calls(&source("fair-bioheaders-tools-python/src/lib.rs"));
+    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let engine = api::engine_new(b"").unwrap();
+    let narrow = api::engine_new(br#"{"limits":{"header_lines":3}}"#).unwrap();
+    let c1 = fhgm_carrier(&engine, None);
+    let c2 = fhgm_carrier(&engine, Some(&c1));
+    // The body edited after its checksum was computed.
+    let stale = String::from_utf8_lossy(&c1)
+        .replace("\t1\t9\t", "\t1\t8\t")
+        .into_bytes();
+    let raising = b"##gff-version 3\n#~y: \xff\n".to_vec();
+    let b1 = b"##gff-version 3\n#~a: b: c\n".to_vec();
+    let none: [&[u8]; 0] = [];
+    let one: [&[u8]; 1] = [&c1];
+    let mut doc_keys = BTreeMap::new();
+    let mut values: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (e, data, preds, contract, flags) in [
+        (&engine, &c2, &one[..], api::FHGM_NATIVE, api::FHGM_ENABLED),
+        (&engine, &c2, &none[..], api::FHGM_NATIVE, api::FHGM_ENABLED),
+        (&engine, &c2, &one[..], api::FHGM_DRAFT, api::FHGM_ENABLED),
+        (&engine, &c2, &one[..], api::FHGM_NATIVE, 0),
+        (
+            &engine,
+            &stale,
+            &none[..],
+            api::FHGM_NATIVE,
+            api::FHGM_ENABLED,
+        ),
+        (
+            &engine,
+            &raising,
+            &none[..],
+            api::FHGM_NATIVE,
+            api::FHGM_ENABLED,
+        ),
+        (&engine, &b1, &none[..], api::FHGM_NATIVE, api::FHGM_ENABLED),
+        (&narrow, &c2, &one[..], api::FHGM_NATIVE, api::FHGM_ENABLED),
+    ] {
+        let doc: Json =
+            serde_json::from_str(&api::fhgm_check_models(e, data, preds, contract, flags).unwrap())
+                .unwrap();
+        collect(&doc, "", &mut doc_keys);
+        let mut note = |what: &'static str, v: &Json| {
+            if let Some(s) = v.as_str() {
+                values.entry(what).or_default().insert(s.to_owned());
+            }
+        };
+        note("status", &doc["status"]);
+        let r = &doc["report"];
+        for layer in ["model", "header", "feature"] {
+            note("verdict", &r[layer]);
+        }
+        note("checksum", &r["checksum"]);
+    }
+    for (what, want) in [
+        ("status", &["report", "lane", "raised", "limit"][..]),
+        ("verdict", &["pass", "reject", "not-run"]),
+        ("checksum", &["verify", "stale", "not-run"]),
+    ] {
+        assert_eq!(values[what], keys(want), "{what} values seen");
+    }
+
+    let fhgm = set_items(body(&py, "fhgm_to_py"));
+    assert_eq!(doc_keys[""], fhgm["out"], "FHGM keys vs PyO3 fhgm_to_py");
+    assert_eq!(
+        doc_keys["report"], fhgm["report"],
+        "FHGM report keys vs PyO3"
+    );
+    assert_eq!(
+        union([
+            &doc_keys["report.pointers[]"],
+            &doc_keys["report.snapshots[]"]
+        ]),
+        fhgm["item"],
+        "pointer and snapshot keys vs PyO3 (both `item`)"
+    );
+    let rules = set_items(body(&py, "rules_to_py"));
+    assert_eq!(
+        doc_keys["report.rules"],
+        keys(&["K1", "K2", "K3", "K4", "K5", "K6"])
+    );
+    assert_eq!(
+        doc_keys["report.rules.K1"], rules["item"],
+        "rule keys vs PyO3"
+    );
+    assert_eq!(doc_keys["report.snapshots[].rules.K6"], rules["item"]);
+    let raised = set_items(body(&py, "raised_to_py"));
+    assert_eq!(doc_keys["raised"], raised["raised"], "raised keys vs PyO3");
+    // The one difference in shape: the contract is the object the C ABI's
+    // FH_FHGM_CONTRACT text holds as compact JSON, not that text.
+    assert!(doc_keys.contains_key("report.contract"));
+
+    // Every FH_FHGM_* constant: a status, a layer value, a layer (a report
+    // key), a text field (a report key; TEXT is `lines`), a pointer field,
+    // or a call argument (these numbers are the api module's).
+    let mut classified = 0;
+    for line in capi.lines() {
+        let Some(rest) = line.strip_prefix("pub const FH_FHGM_") else {
+            continue;
+        };
+        let (name, value) = rest.split_once(':').unwrap();
+        let value: i64 = value
+            .split('=')
+            .nth(1)
+            .unwrap()
+            .trim()
+            .trim_end_matches(';')
+            .parse()
+            .unwrap();
+        let field = name.to_ascii_lowercase();
+        let dashed = field.replace('_', "-");
+        classified += 1;
+        match name {
+            "ENABLED" => assert_eq!(value, i64::from(api::FHGM_ENABLED)),
+            "NATIVE" => assert_eq!(value, i64::from(api::FHGM_NATIVE)),
+            "DRAFT" => assert_eq!(value, i64::from(api::FHGM_DRAFT)),
+            "CARRIER" => {}
+            "REPORT" | "LANE" | "RAISED" | "LIMIT" => {
+                assert!(values["status"].contains(&field), "C FH_FHGM_{name}");
+            }
+            "PASS" | "REJECT" | "NOT_RUN" => {
+                assert!(values["verdict"].contains(&dashed), "C FH_FHGM_{name}");
+            }
+            "VERIFY" | "STALE" => assert!(values["checksum"].contains(&field)),
+            "CHECKSUM_NOT_RUN" => assert!(values["checksum"].contains("not-run")),
+            "TEXT" => assert!(doc_keys["report"].contains("lines")),
+            _ => match field.strip_prefix("pointer_") {
+                Some(p) => {
+                    let key = if p == "model_id" { "modelId" } else { p };
+                    assert!(
+                        doc_keys["report.pointers[]"].contains(key),
+                        "C FH_FHGM_{name}"
+                    );
+                }
+                None => assert!(
+                    doc_keys["report"].contains(&field),
+                    "C FH_FHGM_{name} has no report key {field}"
+                ),
+            },
+        }
+    }
+    assert_eq!(classified, 30, "FH_FHGM_* constants");
+}

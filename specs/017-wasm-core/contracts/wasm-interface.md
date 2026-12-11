@@ -1,6 +1,7 @@
-# Contract: Wasm interface 0.6
+# Contract: Wasm interface 0.7
 
-0.6 (slice 2c, T013c) adds parent links on bytes
+0.7 (T013d) adds the FHGM model check on bytes (`fh_fhgm_check_models`).
+0.6 (slice 2c, T013c) added parent links on bytes
 (`fh_verify_parent_links`). 0.5 (specs/019) moves the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (default 2 GiB), which the engine options accept: the
 collection's rejection is `LIMIT.seqcol-memory-bytes`, and
@@ -105,6 +106,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_combine_bytes(e, meta_c, meta_p, meta_n, seq_c, seq_p, seq_n)` | result; data = the combined output | written result |
 | `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
 | `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
+| `fh_fhgm_check_models(e, p, n, d_p, d_n, contract, flags)` | result | FHGM result |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
@@ -519,6 +521,109 @@ parents, 23 MiB for a record failing its schema 4,000 times, 48 MiB for
 4,000 empty FHT claims, 55 MiB for 13,000 warning links and 119 MiB for a
 failing list at the node limit.
 
+The FHGM model check (0.7) is `fh_engine_fhgm_check_models` of the C ABI
+(ABI 0.5's section of `fhcore.h`), PyO3's `fhgm_check_models` and
+Tools-Python's `bioheaders.fhgm.check_models(data, predecessors)` on bytes:
+the selected model contract's rules (B1, K1 to K6) over one carrier's exact
+bytes. `(p, n)` is the carrier as the reference's library receives it
+(already decompressed: a gzip carrier is read as the bytes it is, as the
+reference does). `(d_p, d_n)` is the prior snapshots' descriptor table, 8
+bytes per predecessor, two little-endian u32s: the data's pointer and
+length; `(0, 0)` is none. The predecessors are the only history a revision
+pointer resolves against (K6). `contract` is 0 (`FH_FHGM_NATIVE`, the
+published native contract 0.1) or 1 (`FH_FHGM_DRAFT`, the historical V7
+replay); `flags` is 0 or 1 (`FH_FHGM_ENABLED`). The engine reads no
+environment: `FH_FHGM_ENABLED` is the reference's
+`BIOHEADERS_EXPERIMENTAL_FHGM` and `contract` its
+`BIOHEADERS_FHGM_CONTRACT`. Without the flag the result is the `lane`
+status with the reference's text. Every buffer is the host's and is only
+read during the call (one buffer may back several predecessors and the
+carrier). There are no paths.
+
+The checks come first, in this order (the C ABI's), each a call failure
+with no result: the engine handle; the carrier, a NULL pointer with a
+nonzero length (`FH_E_NULL_ARG`, "data is NULL with nonzero length"); the
+flags ("unknown flags 0x.."); the contract ("contract must be
+FH_FHGM_NATIVE or FH_FHGM_DRAFT"); the table, a NULL pointer with a nonzero
+length (`FH_E_NULL_ARG`) or a size that is not a multiple of 8; then each
+predecessor in turn, a NULL pointer with a nonzero length (`FH_E_NULL_ARG`,
+"predecessor i is NULL with nonzero length"). The others are
+`FH_E_INVALID_ARGUMENT`. All of these come before anything sized by the
+inputs is allocated, so they never depend on the memory free. The engine
+has no limit on the number of predecessors (nor has the C ABI); its read
+limits (`header_bytes`, `header_lines`, `yaml_nodes`, ...) apply to the
+carrier and to each predecessor, and are a `limit` result, as natively.
+
+Its memory: the module holds the inputs (copied in by the host), the
+selected contract's compiled schemas (once per instance), the parsed
+carrier and each kept snapshot, and the document. Running out is
+`FH_E_RANGE`, never a `reject`, `raised` or `limit` result and never a
+trap. As for parent links, the engine's work does not allocate fallibly,
+so in the module it reserves working room and releases it at once before
+each step that grows with the inputs ("memory ran out reserving room to
+... in the FHGM model check; use a host with more memory"):
+
+- before the registry is first read: 1 MiB (the bundled contracts are
+  parsed and compiled once per instance; a closed lane needs nothing
+  more); then, past the lane, 512 KiB plus about 1.5 KiB per predecessor
+  (each one's evidence, its kept snapshot and its view);
+- before reading the carrier and each predecessor: the room combine
+  reserves before reading a plain GFF3 file's header (512 KiB, 12 times
+  the header block read, 512 bytes per estimated YAML node, 3 bytes per
+  exponent digit, the framer's room; see above), up to the read limits;
+- before each schema check (the FHGFF3 base, the transport, each model
+  record), as `SchemaRoom` (above): 1 KiB per node and twice the text
+  checked, and when the check fails, 4 KiB per node and four times the
+  text more (FHGFF3's root `anyOf` and `not` quote the whole record, so a
+  carrier that fails its base schema is charged for all of it);
+- before the checksum (the scan's header and the header text it
+  restamps), the K3 identities (the records' text), the K4/K5 inventory
+  (192 bytes per GFF3 row that declares an `ID=` and twice the IDs' text,
+  the column table of the widest row, and the longest ID ten times), each
+  kept snapshot (its records), each refusal (twice its message) and the
+  K6 pointers (each pointer's text against the history's records).
+
+The document is then written without a JSON tree: first into a counter,
+then into one buffer of exactly that size, allocated fallibly ("the FHGM
+document of n bytes does not fit in the module's memory"), after room for
+the report's lines is reserved. Natively nothing is reserved; whenever
+memory suffices the document is the native one, byte for byte (the parity
+replay; and a differential against PyO3's dicts over 7,088 inputs: every
+parity case and mutations of them).
+
+Swept across the point where the call's result first fits (Node in 64
+KiB steps, 256 KiB for its two slowest shapes; Chicory in 64 KiB to 1 MiB
+steps), every step was `FH_E_RANGE` or the result, byte for byte, and the
+instance stayed usable: under Node a revision with its predecessor
+(native and draft), the lane closed, a gzip carrier, a stale checksum,
+20,000 rows, 400 models and rows, a revision of 500 records with and
+without its predecessor, 300 predecessors, a 2.2 MB predecessor, header,
+transport and record items failing their schema (4,000), a record failing
+at the node limit (19,900 items), records and headers failing with
+control text (150,000 and 250,000 `\x01`), a header failing with 15,000
+control strings, a 500 KB schema URL, an extension at the node limit, a
+feature ID shown escaped (60,000 `\u2028`), 50 models with 20,000-byte
+versions, a row of 2,000,000 columns, a 500 KB row ID, a raise and a
+header over its limit; under Chicory a revision, 20,000 rows, 100
+predecessors, a 500 KB schema URL and a record failing 3,000 times. A
+revision was also called with almost nothing left beside its inputs, in
+both hosts: `FH_E_RANGE` or the result, never a trap. That is evidence,
+not a guarantee: the allowances are measured, not bounds. The least
+memory free a call needs (Node, MiB of 2^20 bytes, beside the inputs the
+host copied in): 1.0 for a small revision, a closed lane on a fresh
+instance (the first run's contracts), a stale checksum or 300
+predecessors; 5.8 for 20,000 rows; 6.3 for the escaped feature ID; 6.9 for
+the 500 KB row ID; 8.0 for 400 models and rows; 8.2 for the 2.2 MB
+predecessor; 8.7 for transport items failing; 9.8 for the 500 KB schema
+URL; 9.9 for record control text; 10.0 for the raise; 15.0 for a revision
+of 500 records (14.9 unresolved); 16.0 for header control text; 16.7 for a
+header over its limit; 21.1 to 21.2 for header or record items failing
+4,000 times; 25.3 for an extension at the node limit; 26.0 for the long
+versions; 28.5 for the row of 2,000,000 columns; 82.0 for a header
+failing with 15,000 control strings (FHGFF3's root schema quotes the
+whole record, so the whole record is charged as failing); and 112.8 for a
+record failing at the node limit.
+
 Engine options (JSON object, all keys optional; empty input = defaults):
 `profile` (string), `limits` and `raise_limits` (objects of `LimitKind` names
 to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
@@ -589,6 +694,22 @@ to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
   `diagnostic` (limit), each null where it does not apply), `target` (the
   target's report), `diagnostics[]` (diagnostics with `parent`, an index or
   null) and `notices[]`.
+- **FHGM** (PyO3 `fhgm_check_models`, Tools-Python `FhgmResult`):
+  `status` (`report`, `lane`: the lane is closed or its pinned bytes
+  drifted, `raised`: the reference raises reading the carrier or a
+  predecessor, `limit`: an engine limit), `report` or null (`label`,
+  `contract`, `model`, `header`, `feature` (`pass`, `reject`, `not-run`),
+  `checksum` (`verify`, `stale`, `not-run`), `feature_reason`, `rule`,
+  `reason`, `base`, `base_sha256`, `records`, `pointers[]` (`modelId`,
+  `verdict`, `detail`), `history`, `disclosure`, `rules` (`K1` to `K6`,
+  each `{status, reason}`), `snapshots[]` (`subject`, `rules`),
+  `warnings[]`, `lines[]`: the report block), `inexact[]` (fields whose
+  text is the engine's own), `divergences[]` (pinned divergences the run
+  touched), `message` (lane), `raised` (`{type, message, exact}`),
+  `diagnostic` (limit), each null unless its status. A caller that must
+  behave as the reference trusts a report only when `inexact` and
+  `divergences` are empty, and a raise only when `raised.exact` is true
+  and `divergences` is empty.
 
 Every field of the engine structs is projected (`src/api.rs` destructures
 them without `..`), and `tests/shapes.rs` pins each object's keys to the PyO3
@@ -602,6 +723,8 @@ dicts and the C accessor fields. Where the shapes differ, it is by design:
 | combine/convert output | the result's binary data | `output` key | `fh_written_output` |
 | parent-link reports | this interface's reports | `report_to_py` dicts | borrowed `fh_result`s |
 | parent-link reference view | `{status, ...}`, every key present | the same dict | `fh_parentlinks_parent_reference*` (fields 0-6) |
+| FHGM `report.contract` | the contract's identity as an object | its compact JSON text | `FH_FHGM_CONTRACT`: the same text |
+| FHGM `report.lines` | an array of lines | `lines` | `FH_FHGM_TEXT`: the lines joined by LF |
 
 JSON objects are named-key objects throughout (no tuples), so every host's
 JSON reader sees the same shape.
@@ -660,3 +783,9 @@ call without poisoning the instance.
   else changes. The 0.6 hosts refuse 0.5 (whose module lacks it) and 0.7; a
   0.5 host refuses a 0.6 module by the same rule. The C ABI stays 0.7: the
   engine gains only an additive Rust API.
+- 0.7 adds an export (`fh_fhgm_check_models`) and its document; nothing
+  else changes (every other export's parity case is byte-identical to
+  0.6's). The 0.7 hosts refuse 0.6 (whose module lacks it) and 0.8; a 0.6
+  host refuses a 0.7 module by the same rule. The C ABI stays 0.7: the
+  engine gains only an additive Rust API (`Engine::try_fhgm_check_models`,
+  `FhgmTryError`).

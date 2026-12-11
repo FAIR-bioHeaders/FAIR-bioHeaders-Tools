@@ -91,6 +91,17 @@ public final class FhCore {
     /** Bytes per parent in {@code fh_verify_parent_links}'s descriptor table. */
     private static final int PARENT_DESCRIPTOR = 20;
     /**
+     * {@code FH_FHGM_ENABLED}: an FHGM call opens the lane (the reference's {@code
+     * BIOHEADERS_EXPERIMENTAL_FHGM}).
+     */
+    public static final int FHGM_ENABLED = 1;
+    /** {@code FH_FHGM_NATIVE}: the published native FHGM model contract 0.1. */
+    public static final int FHGM_NATIVE = 0;
+    /** {@code FH_FHGM_DRAFT}: the historical owning V7 snapshot (the reference's {@code draft}). */
+    public static final int FHGM_DRAFT = 1;
+    /** Bytes per predecessor in {@code fh_fhgm_check_models}'s descriptor table. */
+    private static final int PREDECESSOR_DESCRIPTOR = 8;
+    /**
      * The largest result document this host decodes into a {@code String} (as the JS host:
      * 536,870,888 bytes). A larger one is an {@link FhException} with code 4 (range), freed in the
      * module, and the instance stays usable. A SeqCol collection charged at most 1 GiB against
@@ -131,7 +142,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 6;
+    public static final int WASM_INTERFACE_MINOR = 7;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;
@@ -596,6 +607,56 @@ public final class FhCore {
                 int dp = hold.apply(descriptors);
                 return take(call(instance.export("fh_verify_parent_links"),
                         engine, targetContainer, tp, target.length, dp, descriptors.length,
+                        flags & 0xffffffffL)[0]);
+            } finally {
+                for (long[] c : copies) {
+                    release((int) c[0], (int) c[1]);
+                }
+            }
+        });
+    }
+
+    /**
+     * The raw FHGM call ({@code fh_fhgm_check_models}), for parity tests and low-level use: the
+     * carrier and each predecessor are copied in (the same array given more than once, or as the
+     * carrier too, is copied once), the descriptor table is built and copied in, and all are
+     * freed when the call returns. {@code contract} and {@code flags} pass through, so the module
+     * judges them. Never throws on a non-zero rc.
+     *
+     * @throws NullPointerException if {@code data}, {@code predecessors} or a predecessor is null
+     */
+    public Result rawFhgm(int engine, byte[] data, List<byte[]> predecessors, int contract, int flags) {
+        Objects.requireNonNull(data, "data");
+        Objects.requireNonNull(predecessors, "predecessors");
+        for (int i = 0; i < predecessors.size(); i++) {
+            Objects.requireNonNull(predecessors.get(i), "predecessor " + i);
+        }
+        return onWorker(() -> {
+            List<long[]> copies = new ArrayList<>();
+            IdentityHashMap<byte[], Integer> copied = new IdentityHashMap<>();
+            try {
+                Function<byte[], Integer> hold = b -> {
+                    Integer seen = copied.get(b);
+                    if (seen != null) {
+                        return seen;
+                    }
+                    int p = copyIn(b);
+                    copies.add(new long[] {p, b.length});
+                    copied.put(b, p);
+                    return p;
+                };
+                int dp = hold.apply(data);
+                java.nio.ByteBuffer table = java.nio.ByteBuffer
+                        .allocate(PREDECESSOR_DESCRIPTOR * predecessors.size())
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (byte[] predecessor : predecessors) {
+                    table.putInt(hold.apply(predecessor));
+                    table.putInt(predecessor.length);
+                }
+                byte[] descriptors = table.array();
+                int tp = hold.apply(descriptors);
+                return take(call(instance.export("fh_fhgm_check_models"),
+                        engine, dp, data.length, tp, descriptors.length, contract,
                         flags & 0xffffffffL)[0]);
             } finally {
                 for (long[] c : copies) {
