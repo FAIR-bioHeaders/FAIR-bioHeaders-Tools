@@ -204,6 +204,30 @@ Claim: Tools#214 comment 7432243768.
   document: over it, or (JS) a copy the heap cannot allocate, is
   `FH_E_RANGE` without poisoning the instance.
 
+### Session 2026-12-11 (slice 2c: parent links on bytes, T013c)
+
+- Q: What does slice 2c export? → A: Parent links on bytes,
+  `fh_verify_parent_links`: the target's container and bytes, a table of
+  parents (label, container, data; 20 bytes each) and the flags
+  (`FH_PL_REQUIRE_ALL`), as `fh_engine_verify_parent_links` of the C ABI.
+  No paths (the module reads no files). The document mirrors PyO3
+  `verify_parent_links` and the C accessors: claims, parent rows with each
+  parent's own report and the reference reader's view (with its `exact`
+  flag), the target's report, diagnostics, notices. Interface 0.6 (one new
+  export; the hosts refuse 0.5). The C ABI stays 0.7.
+- Q: Limits? → A: The engine's, unchanged: `parent_link_parents` and
+  `parent_link_label_bytes` (4096 each, raisable), checked with the C
+  ABI's messages before anything sized by the parents is allocated; over
+  them is `FH_E_INVALID_ARGUMENT`.
+- Q: Memory? → A: The engine gains an additive `try_verify_parent_links`
+  (`ParentLinkError::OutOfMemory`) that, in the module only, reserves and
+  releases working room before each step that grows with the inputs (the
+  tables, each input's read, the verdicts), as combine does; the document
+  is counted and then written into one fallibly allocated buffer. Running
+  out is `FH_E_RANGE` with the instance usable, never a verdict or a trap,
+  in the swept shapes (contract); natively nothing is reserved and the
+  results are unchanged.
+
 ## User Scenarios & Testing
 
 ### User Story 1: a JavaScript program verifies a file (P1)
@@ -273,13 +297,13 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.5 since specs/019; 0.4 added the last exports; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.
 - **FR-007**: A JVM host (`java/`, Maven, Java 17+, Chicory 1.7.5 runtime and compiler) with the module in the jar.
 - **FR-008**: Parity: a native generator writes every case and its native result; Node and Chicory (Java 17 and 21) replay all of them and require identical bytes. Receipts record the counts.
-- **FR-009**: The C ABI's symbols and the PyO3 API are unchanged; the main lockfile and notices are unchanged. The engine crate changes by the additive `Engine::stripper` (slice 1b), the bounded SeqCol (`SeqColError::Limit`, `SeqColError::OutOfMemory`; slice 2a), the in-memory combine's single, fallibly allocated buffer (`CombineError::OutOfMemory`; slice 2b) and the whole-input strip's (`Engine::try_strip_bytes`, `StripBytesError::OutOfMemory`; T013g), which the C ABI reports as `FH_E_RANGE` and PyO3 as `MemoryError`.
+- **FR-009**: The C ABI's symbols and the PyO3 API are unchanged; the main lockfile and notices are unchanged. The engine crate changes by the additive `Engine::stripper` (slice 1b), the bounded SeqCol (`SeqColError::Limit`, `SeqColError::OutOfMemory`; slice 2a), the in-memory combine's single, fallibly allocated buffer (`CombineError::OutOfMemory`; slice 2b) the whole-input strip's (`Engine::try_strip_bytes`, `StripBytesError::OutOfMemory`; T013g) and the parent-link check's working room (`Engine::try_verify_parent_links`, `ParentLinkError::OutOfMemory`, `Engine::check_parent_link_limits`; slice 2c; the C ABI and PyO3 keep the infallible call), which the C ABI reports as `FH_E_RANGE` and PyO3 as `MemoryError`.
 - **FR-012**: A chunked strip (`fh_strip_stream_*`) whose concatenated output, when stripped, equals the whole-input strip; whose rejections carry the truthful `written_bytes`; whose feeds each release less than 2.1 MiB and report what they consumed, so memory grows with neither the input nor its compression ratio; and whose host wrappers throw on a rejection.
 - **FR-010**: Binary size and checksum throughput (native, Node, Chicory) are measured and reported in the PR.
 - **FR-011**: Nothing is published to npm or Maven Central by CI. The names are decided (Session 2026-12-07).
@@ -289,7 +313,7 @@ input's.
 
 ## Success Criteria
 
-- **SC-001**: 100% of the parity cases (28,223 after slice 2b, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
+- **SC-001**: 100% of the parity cases (28,542 after slice 2c, every corpus count pinned) are byte-identical under Node and under Chicory on Java 17 and 21.
 - **SC-002**: CI builds the module and runs both harnesses on every PR.
 - **SC-003**: The PR reports the module's size and throughput.
 - **SC-004**: Warm verify under Chicory's compiled mode is at least 50 MiB/s on the research R6 fixture and host, on Java 17 and 21; cold start is reported separately (research R10).

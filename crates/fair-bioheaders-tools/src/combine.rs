@@ -1036,12 +1036,25 @@ impl Engine {
         if !room::RESERVED {
             return Ok(());
         }
-        let node_limit = self.size_limit(LimitKind::YamlNodes);
-        let gzip = metadata.starts_with(&crate::gzip::MAGIC);
-        if gzip {
-            // The inflating pass below holds an inflater.
+        if metadata.starts_with(&crate::gzip::MAGIC) {
+            // The inflating pass of `metadata_room` holds an inflater.
             reserve_room(room::FIXED, "read the metadata")?;
         }
+        reserve_room(self.metadata_room(container, metadata), "read the metadata")
+    }
+
+    /// The working room for reading `input` as `container` (a metadata
+    /// container, or a sequence container whose header is read) through an
+    /// `Operation::Verify` read and holding the record it gives: the
+    /// allowances of [`room`] for the text read (the header block, at most
+    /// `header_bytes`, or the metadata, at most `metadata_bytes`), its YAML
+    /// nodes and its exponents' digits, plus the framer's room. Counted
+    /// without allocating (a gzip input by an inflating pass that keeps
+    /// nothing). Also the parent-link call's room for each input it reads
+    /// (`Engine::try_verify_parent_links`).
+    pub(crate) fn metadata_room(&self, container: Container, metadata: &[u8]) -> usize {
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let gzip = metadata.starts_with(&crate::gzip::MAGIC);
         let (read, nodes, expansion, framer) = match container.kind() {
             Some(kind) => {
                 let cap = self.size_limit(LimitKind::HeaderBytes);
@@ -1066,20 +1079,16 @@ impl Engine {
                     // The buffer grows by doubling past the limit: the old
                     // block and the new one, twice its size, at once.
                     let buffer = limit.saturating_add(crate::engine::FEED_CHUNK);
-                    return reserve_room(
-                        room::FIXED.saturating_add(buffer.saturating_mul(3)),
-                        "read the metadata",
-                    );
+                    return room::FIXED.saturating_add(buffer.saturating_mul(3));
                 }
                 (size, nodes, expansion, 0)
             }
         };
-        let bytes = room::FIXED
+        room::FIXED
             .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
-            .saturating_add(framer);
-        reserve_room(bytes, "read the metadata")
+            .saturating_add(framer)
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).

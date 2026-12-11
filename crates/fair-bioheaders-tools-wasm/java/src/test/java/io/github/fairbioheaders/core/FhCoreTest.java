@@ -1182,4 +1182,191 @@ class FhCoreTest {
         assertTrue(core.memoryBytes() - base <= 8L << 20, "linear memory grew " + (core.memoryBytes() - base));
         System.out.println("2.5 GB strip: linear memory " + core.memoryBytes() + " bytes (after the header " + base + ")");
     }
+
+    // ------------------------------------------------------------ parent links (interface 0.6)
+
+    private static byte[] fht(String rel) throws Exception {
+        return corpus("fht-v0.7.0/" + rel);
+    }
+
+    private static byte[] devParent(String name) throws Exception {
+        String spec = System.getenv("FH_SPEC_34BBE21A");
+        need(spec != null, "set FH_SPEC_34BBE21A");
+        return Files.readAllBytes(Path.of(spec, "drafts/fht/upstream/conformance/parents", name));
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    // A FASTA whose header holds `keys` extension keys of `width` bytes, with a `body`-byte body.
+    private static byte[] parentWithHeader(int keys, int width, int body) throws Exception {
+        StringBuilder header = new StringBuilder();
+        for (String line : new String(extensionMetadata(keys, width), StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isEmpty()) {
+                header.append(";~").append(line).append('\n');
+            }
+        }
+        return concat(header.toString().getBytes(StandardCharsets.UTF_8), fastaBody(body));
+    }
+
+    @Test
+    void parentLinksVerdictsShapesAndArguments() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] parent = devParent("parent-genome.fhr.fasta");
+        byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+        List<FhParent> one = List.of(FhParent.of("parents/parent-genome.fhr.fasta", parent));
+        JsonNode r = JSON.readTree(engine.verifyParentLinks(target, one));
+        List<String> keys = new ArrayList<>();
+        r.fieldNames().forEachRemaining(keys::add);
+        assertEquals(List.of("status", "require_all", "claims", "parents", "target", "diagnostics", "notices"), keys);
+        assertEquals("fail", r.get("status").asText());
+        assertEquals("checked-fail", r.get("claims").get(0).get("verdict").asText());
+        assertEquals("compared-no-match", r.get("parents").get(0).get("disposition").asText());
+        JsonNode reference = r.get("parents").get(0).get("reference");
+        assertEquals("read", reference.get("status").asText());
+        assertTrue(reference.get("exact").isNull());
+        assertEquals(r.get("parents").get(0).get("report").get("checksum").get("computed"), reference.get("checksum"));
+        assertEquals("valid", r.get("target").get("outcome").asText());
+        assertEquals(0, r.get("diagnostics").get(1).get("parent").asInt());
+        // No parents: not-run, never pass; require-all makes it a failure.
+        assertEquals("not-run", JSON.readTree(engine.verifyParentLinks(target, List.of())).get("status").asText());
+        assertEquals("fail", JSON.readTree(engine.verifyParentLinks(FhCore.C_AUTO, target, List.of(), true))
+                .get("status").asText());
+        // gzip parents and target give the same document; the same array given twice is copied
+        // once and gives what two copies give.
+        String plain = engine.verifyParentLinks(target, one);
+        assertEquals(plain, engine.verifyParentLinks(gzip(target, 9), List.of(
+                new FhParent(one.get(0).label(), FhCore.C_FASTA, gzip(parent, 6)))));
+        String twice = engine.verifyParentLinks(target, List.of(FhParent.of("a", parent), FhParent.of("a", parent)));
+        assertEquals(twice, engine.verifyParentLinks(target, List.of(FhParent.of("a", parent), FhParent.of("a", parent.clone()))));
+        // The reference view's exact flag: an order-dependent reason is inexact.
+        byte[] inexact = concat((";~x-junk: [" + "9".repeat(4301) + ", " + "9".repeat(4302) + "]\n")
+                .getBytes(StandardCharsets.UTF_8), parent);
+        // The parent's own report carries the long numbers: read it without Jackson's
+        // 1,000-digit cap.
+        ObjectMapper longNumbers = new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
+                .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder()
+                        .maxNumberLength(Integer.MAX_VALUE).build())
+                .build());
+        JsonNode view = longNumbers.readTree(engine.verifyParentLinks(parent, List.of(
+                FhParent.of("twice.fa", FhCore.C_FASTA, inexact), FhParent.of("m.yaml", FhCore.C_METADATA_YAML, parent))))
+                .get("parents");
+        assertEquals("unread", view.get(0).get("reference").get("status").asText());
+        assertEquals(false, view.get(0).get("reference").get("exact").asBoolean());
+        assertEquals("unsupported file type", view.get(1).get("reference").get("reason").asText());
+
+        // Arguments: codes, before the limits; limits raisable.
+        FhException e = assertThrows(FhException.class, () -> engine.verifyParentLinks(7, target, one, false));
+        assertEquals(3, e.code());
+        assertEquals(3, assertThrows(FhException.class, () -> engine.verifyParentLinks(target,
+                List.of(new FhParent(new byte[] {(byte) 0xff}, 0, parent)))).code());
+        assertEquals(3, core.rawParentLinks(engine.handle(), 0, target, one, 2).rc());
+        assertEquals(2, core.rawParentLinks(987654, 0, target, one, 0).rc());
+        assertEquals(3, core.raw("fh_verify_parent_links", engine.handle(), 0, target, new byte[19], 0).rc());
+        byte[] nullLabel = java.nio.ByteBuffer.allocate(20).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(0).putInt(5).putInt(0).putInt(0).putInt(0).array();
+        assertEquals(1, core.raw("fh_verify_parent_links", engine.handle(), 0, target, nullLabel, 0).rc());
+        FhEngine narrow = core.engine("{\"limits\":{\"parent_link_parents\":1,\"parent_link_label_bytes\":4}}");
+        e = assertThrows(FhException.class, () -> narrow.verifyParentLinks(target, List.of(one.get(0), one.get(0))));
+        assertEquals(3, e.code());
+        assertTrue(e.getMessage().contains("2 parents supplied; the parent_link_parents limit is 1"), e.getMessage());
+        e = assertThrows(FhException.class, () -> narrow.verifyParentLinks(target, List.of(FhParent.of("12345", parent))));
+        assertTrue(e.getMessage().contains("parent 0: label is 5 bytes"), e.getMessage());
+        List<FhParent> many = new ArrayList<>();
+        byte[] tiny = ">s\nA\n".getBytes(StandardCharsets.US_ASCII);
+        for (int i = 0; i < 4097; i++) {
+            many.add(FhParent.of("p" + i, tiny));
+        }
+        assertEquals(3, assertThrows(FhException.class, () -> engine.verifyParentLinks(target, many)).code());
+        JsonNode raised = JSON.readTree(core.engine("{\"raise_limits\":{\"parent_link_parents\":5000}}")
+                .verifyParentLinks(target, many));
+        assertEquals(4097, raised.get("parents").size());
+        assertTrue(!core.poisoned());
+    }
+
+    @Test
+    void parentLinksAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // Spec 017 T013c: free memory swept from where the inputs just fit to 1 MiB past where the
+        // call first gives its result. Every step is FH_E_RANGE or that result, byte for byte,
+        // and the instance stays usable. Fewer and smaller cases than the JS host's (each step
+        // holds the rest of Chicory's 2 GiB): the golden vector, gzip parents, large headers, many
+        // parents and many claims.
+        byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+        byte[] parent = devParent("parent-genome.fhr.fasta");
+        byte[] tiny = ">s\nA\n".getBytes(StandardCharsets.US_ASCII);
+        StringBuilder claims = new StringBuilder(";~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom:\n");
+        for (int i = 0; i < 1000; i++) {
+            claims.append(";~- headerType: FHR\n;~  checksum: c").append(i).append('\n');
+        }
+        byte[] manyClaims = (claims + ">s\nACGT\n").getBytes(StandardCharsets.UTF_8);
+        List<FhParent> manyParents = new ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            manyParents.add(FhParent.of("l".repeat(100) + i, i % 2 == 0 ? tiny : parent));
+        }
+        List<FhParent> claimParents = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            claimParents.add(FhParent.of("p" + i, i % 2 == 0 ? tiny : parent));
+        }
+        Object[][] cases = {
+            {"golden", target, List.of(FhParent.of("parents/parent-genome.fhr.fasta", parent)), 1L << 16},
+            {"gzip parents", target, List.of(FhParent.of("g0", gzip(parentWithHeader(10, 20, 1 << 20), 9)),
+                FhParent.of("g1", gzip(parentWithHeader(11, 20, 1 << 20), 9))), 1L << 16},
+            {"a large header", target, List.of(FhParent.of("h", FhCore.C_FASTA, parentWithHeader(2000, 100, 4096))), 1L << 18},
+            {"many parents", target, manyParents, 1L << 16},
+            {"many claims", manyClaims, claimParents, 1L << 16},
+        };
+        long max = 32767L * 65536;
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] t = (byte[]) c[1];
+            @SuppressWarnings("unchecked")
+            List<FhParent> parents = (List<FhParent>) c[2];
+            long step = (long) c[3];
+            String expected = FhCore.load().engine().verifyParentLinks(t, parents);
+            java.util.IdentityHashMap<byte[], Boolean> inputs = new java.util.IdentityHashMap<>();
+            inputs.put(t, true);
+            parents.forEach(p -> inputs.put(p.data(), true));
+            long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
+            int range = 0;
+            long fits = Long.MAX_VALUE;
+            for (long free = start; fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += step) {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                long toHold = max - core.memoryBytes() - free;
+                List<long[]> held = new ArrayList<>();
+                while (toHold > (1 << 16)) {
+                    long before = core.memoryBytes();
+                    long n = Math.min(Integer.MAX_VALUE - 131072, toHold - 32);
+                    long p = core.call("fh_alloc", n)[0];
+                    assertTrue(p != 0, what);
+                    held.add(new long[] {p, n});
+                    toHold -= core.memoryBytes() - before;
+                }
+                String where = what + ", " + free + " bytes free";
+                try {
+                    assertEquals(expected, engine.verifyParentLinks(t, parents), where);
+                    fits = Math.min(fits, free);
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate")
+                            || e.getMessage().contains("does not fit"), e.getMessage());
+                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
+                    range++;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
+            }
+            System.out.println("parent links " + what + ": inputs " + start + " bytes, first result with " + fits
+                    + " bytes free (" + range + " range steps)");
+            assertTrue(range > 0 && fits < Long.MAX_VALUE, what + ": " + range + " ranges, fits " + fits);
+        }
+    }
 }

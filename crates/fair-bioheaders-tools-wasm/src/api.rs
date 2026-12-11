@@ -17,17 +17,19 @@
 
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
-    ChecksumResult, CombineError, Combined, Container, Converted, Diagnostic, Engine,
-    EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
-    LimitKind, Location, Operation, Progress, Provenance, Report, Selection, SeqCol,
-    SeqColDigester, SeqColError, SeqColLevel1, StripBytesError, StripError, StripSummary, Stripper,
-    Value, Verifier, VitalStats, VitalStatsError,
+    ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
+    Engine, EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
+    LimitKind, Location, NotCheckedReason, Operation, ParentDisposition, ParentInput,
+    ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress, Provenance,
+    ReferenceParent, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1,
+    StripBytesError, StripError, StripSummary, Stripper, Value, Verifier, VitalStats,
+    VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 5);
+pub const WASM_INTERFACE: (u32, u32) = (0, 6);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -1138,6 +1140,448 @@ pub fn convert_bytes(
         }
         Err(e) => written_error(e),
     }
+}
+
+/// `FH_PL_REQUIRE_ALL`: promote every unchecked claim to a failure.
+pub const PL_REQUIRE_ALL: u32 = 1;
+
+/// One candidate parent of [`verify_parent_links`], as the host passed it:
+/// its label (UTF-8, display text only), its container code (`FH_C_*`,
+/// `FH_C_AUTO` sniffing its content) and its bytes (gzip/BGZF allowed).
+#[derive(Clone, Copy, Debug)]
+pub struct Parent<'a> {
+    /// The label's bytes.
+    pub label: &'a [u8],
+    /// The container code.
+    pub container: i32,
+    /// The parent's bytes.
+    pub bytes: &'a [u8],
+}
+
+/// The parents of a [`verify_parent_links`] call: the Wasm export reads
+/// them from the host's descriptor table, a native caller from a slice.
+/// `get` may fail (a NULL pointer with a nonzero length).
+pub trait Parents<'a> {
+    /// How many parents there are.
+    fn count(&self) -> usize;
+    /// Parent `i` (`i < count()`).
+    fn get(&self, i: usize) -> Result<Parent<'a>, Failure>;
+}
+
+impl<'a> Parents<'a> for [Parent<'a>] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn get(&self, i: usize) -> Result<Parent<'a>, Failure> {
+        Ok(self[i])
+    }
+}
+
+/// `fh_engine_verify_parent_links` on bytes (rule C3): the target's
+/// `derivedFrom` claims checked against the parents, each identified by its
+/// 0-based index. `flags` is 0 or [`PL_REQUIRE_ALL`].
+///
+/// The arguments are checked first, in the C ABI's order where it has one:
+/// the target container, the flags, then each parent (its container and
+/// label, as `fh_parent_set_add` checks them), then the engine's limits
+/// (more parents than `parent_link_parents`, a label over
+/// `parent_link_label_bytes`), all before anything sized by the parents is
+/// allocated. Then `Engine::try_verify_parent_links` reads the inputs, and
+/// the document is written ([`parentlinks_document`]). Memory that runs out
+/// (in Wasm, where working room is reserved before each step) is
+/// `FH_E_RANGE`, never a verdict.
+pub fn verify_parent_links<'a, P: Parents<'a> + ?Sized>(
+    engine: &Engine,
+    target_c: i32,
+    target: &[u8],
+    parents: &P,
+    flags: u32,
+) -> Result<String, Failure> {
+    let bad = |m: String| Failure::new(rc::INVALID_ARGUMENT, m);
+    let target_container =
+        container(target_c).map_err(|_| bad("unknown target container".to_owned()))?;
+    if flags & !PL_REQUIRE_ALL != 0 {
+        return Err(bad(format!("unknown flags {flags:#x}")));
+    }
+    let count = parents.count();
+    for i in 0..count {
+        let p = parents.get(i)?;
+        std::str::from_utf8(p.label).map_err(|_| bad(format!("parent {i}: label is not UTF-8")))?;
+        container(p.container).map_err(|_| bad(format!("parent {i}: unknown container")))?;
+    }
+    engine.check_parent_link_limits(count, |i| parents.get(i).map_or(0, |p| p.label.len()))?;
+    let mut inputs: Vec<ParentInput<'a>> = Vec::new();
+    if inputs.try_reserve_exact(count).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out holding the table of {count} parents in the parent-link check; \
+                 use a host with more memory"
+            ),
+        ));
+    }
+    for i in 0..count {
+        let p = parents.get(i)?;
+        inputs.push(ParentInput {
+            label: std::str::from_utf8(p.label).expect("checked above"),
+            container: container(p.container).expect("checked above"),
+            bytes: p.bytes,
+        });
+    }
+    let opts = ParentLinkOptions {
+        require_all: flags & PL_REQUIRE_ALL != 0,
+        target_container,
+    };
+    let report = match engine.try_verify_parent_links(target, &inputs, &opts) {
+        Ok(report) => report,
+        Err(ParentLinkError::Engine(e)) => return Err(e.into()),
+        Err(ParentLinkError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
+    };
+    drop(inputs);
+    parentlinks_document(&report)
+}
+
+/// The parent-link document: the PyO3 `verify_parent_links` dict, with
+/// reports in this interface's report shape ([`report`]):
+///
+/// - `status` (`pass`, `fail` or `not-run`) and `require_all`;
+/// - `claims`, in header order: `index`, `header_type`, `checksum`
+///   (each null for an incomplete claim's empty text), `relationship`,
+///   `verdict` (`checked-pass`, `checked-fail`, `not-checked`), `reason`
+///   (null, or `no-supplied-parent-of-type`, `no-readable-parent-of-type`,
+///   `incomplete-claim`) and `parents` (the indices it names);
+/// - `parents`, in call order: `label` (verbatim), `disposition`
+///   (`recorded-match`, `not-recorded`, `unchecked`, `compared-no-match`),
+///   `code` and `message` (an unchecked parent's first error), `report`
+///   (the parent's own verify report) and `reference` (the reference
+///   reader's view: `status` `read`, `unread`, `raised` or `limit`, with
+///   `checksum`, `header_type`, `metadata`, `reason`, `type`, `message`,
+///   `exact` and `diagnostic`, each null where it does not apply);
+/// - `target`, the target's report;
+/// - `diagnostics`: the parent-link diagnostics, each with `parent` (the
+///   parent's index, or null);
+/// - `notices`.
+///
+/// Written without a JSON tree for the whole: each piece (a claim, a parent
+/// row, a report, a diagnostic) is built and written in turn, first into a
+/// counter, then into one buffer of exactly that size, allocated fallibly.
+/// In Wasm room for the largest piece's tree is reserved and released
+/// before each pass, so a document that does not fit is `FH_E_RANGE`.
+pub fn parentlinks_document(report: &ParentLinkReport) -> Result<String, Failure> {
+    let piece_room = largest_piece(report);
+    reserve_document_room(piece_room)?;
+    let mut count = Count(0);
+    write_parentlinks(&mut count, report).expect("counting cannot fail");
+    let mut out = parentlinks_buffer(count.0, isize::MAX as u64)?;
+    reserve_document_room(piece_room)?;
+    write_parentlinks(&mut out, report).expect("a Vec takes the bytes");
+    debug_assert_eq!(
+        out.len() as u64,
+        count.0,
+        "the document's size was counted exactly"
+    );
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+}
+
+/// Room beside the largest piece's tree: the writer's small buffers.
+const DOCUMENT_FIXED: usize = 256 << 10;
+
+/// Reserve and release room for one piece's JSON tree (Wasm only, where
+/// memory only grows; natively a freed block goes back to the system).
+fn reserve_document_room(piece: usize) -> Result<(), Failure> {
+    if !cfg!(target_arch = "wasm32") {
+        return Ok(());
+    }
+    let bytes = DOCUMENT_FIXED.saturating_add(piece);
+    let mut room = Vec::<u8>::new();
+    if room.try_reserve_exact(bytes).is_err() {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out reserving room to write the parent-link document ({bytes} \
+                 bytes); use a host with more memory"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// [`document_buffer`] for the parent-link document.
+fn parentlinks_buffer(len: u64, max: u64) -> Result<Vec<u8>, Failure> {
+    let mut out = Vec::new();
+    let fits = len <= max
+        && usize::try_from(len)
+            .ok()
+            .is_some_and(|n| out.try_reserve_exact(n).is_ok());
+    if !fits {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the parent-link document of {len} bytes does not fit in the module's memory; \
+                 use a host with more memory"
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+/// Bytes a JSON tree node costs, about (a `serde_json::Value`, its map
+/// entry or array slot and the map's index), for the room estimate.
+const TREE_NODE: usize = 128;
+
+/// An upper estimate of the JSON tree of `v` (`Value::to_json`): its nodes
+/// and its text, twice.
+fn value_tree(v: &Value) -> usize {
+    match v {
+        Value::Null | Value::Bool(_) => TREE_NODE,
+        Value::Number(n) => TREE_NODE.saturating_add(2 * n.json_text().len()),
+        Value::String(s) => TREE_NODE.saturating_add(2 * s.len()),
+        Value::Array(items) => items
+            .iter()
+            .fold(TREE_NODE, |a, item| a.saturating_add(value_tree(item))),
+        Value::Object(entries) => entries.iter().fold(TREE_NODE, |a, (k, item)| {
+            a.saturating_add(TREE_NODE + 2 * k.len())
+                .saturating_add(value_tree(item))
+        }),
+    }
+}
+
+fn diagnostic_tree(d: &Diagnostic) -> usize {
+    let text = d.message.len()
+        + d.code.len()
+        + d.rule.map_or(0, str::len)
+        + d.location.json_pointer.as_ref().map_or(0, String::len);
+    16 * TREE_NODE + 2 * text
+}
+
+fn report_tree(r: &Report) -> usize {
+    let diagnostics = r
+        .diagnostics
+        .iter()
+        .fold(0usize, |a, d| a.saturating_add(diagnostic_tree(d)));
+    let limits = r.provenance.limits_applied.len() * 4 * TREE_NODE;
+    (64 * TREE_NODE + 4096)
+        .saturating_add(limits)
+        .saturating_add(diagnostics)
+        .saturating_add(r.metadata.as_ref().map_or(0, value_tree))
+}
+
+fn reference_tree(view: &ReferenceParent) -> usize {
+    16 * TREE_NODE
+        + match view {
+            ReferenceParent::Read {
+                checksum, metadata, ..
+            } => (2 * checksum.len()).saturating_add(value_tree(metadata)),
+            ReferenceParent::Unread { reason, .. } => 2 * reason.len(),
+            ReferenceParent::Raised {
+                python_type,
+                message,
+                ..
+            } => 2 * (python_type.len() + message.len()),
+            ReferenceParent::Limit(d) => diagnostic_tree(d),
+        }
+}
+
+/// The largest piece's tree, estimated (see [`parentlinks_document`]).
+fn largest_piece(r: &ParentLinkReport) -> usize {
+    let claims = r.claims.iter().map(|c| {
+        let n = match &c.verdict {
+            ClaimVerdict::CheckedPass { parents } => parents.len(),
+            ClaimVerdict::CheckedFail { compared } => compared.len(),
+            ClaimVerdict::NotChecked {
+                reason: NotCheckedReason::NoReadableParentOfType { unreadable, .. },
+            } => unreadable.len(),
+            ClaimVerdict::NotChecked { .. } => 0,
+        };
+        let text =
+            c.header_type.len() + c.checksum.len() + c.relationship.as_ref().map_or(0, String::len);
+        (16 * TREE_NODE + 2 * text).saturating_add(n.saturating_mul(TREE_NODE))
+    });
+    let parents = r.parents.iter().map(|p| {
+        (16 * TREE_NODE + 2 * p.label.len())
+            .saturating_add(report_tree(&p.report))
+            .saturating_add(reference_tree(&p.reference))
+            .saturating_add(match &p.disposition {
+                ParentDisposition::Unchecked { code, message } => 2 * (code.len() + message.len()),
+                _ => 0,
+            })
+    });
+    let diagnostics = r.diagnostics.iter().map(diagnostic_tree);
+    claims
+        .chain(parents)
+        .chain(diagnostics)
+        .chain(std::iter::once(report_tree(&r.target_report)))
+        .max()
+        .unwrap_or(0)
+}
+
+fn claim_json(claim: &Claim) -> Json {
+    let Claim {
+        index,
+        header_type,
+        checksum,
+        relationship,
+        verdict,
+    } = claim;
+    // Empty claim text (an incomplete claim) is null, as PyO3 gives None
+    // and the C ABI reports it absent (FH_E_RANGE).
+    let text = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+    let (name, reason, parents): (&str, Option<&str>, &[usize]) = match verdict {
+        ClaimVerdict::CheckedPass { parents } => ("checked-pass", None, parents),
+        ClaimVerdict::CheckedFail { compared } => ("checked-fail", None, compared),
+        ClaimVerdict::NotChecked { reason } => match reason {
+            NotCheckedReason::NoSuppliedParentOfType { header_type: _ } => {
+                ("not-checked", Some("no-supplied-parent-of-type"), &[])
+            }
+            NotCheckedReason::NoReadableParentOfType {
+                header_type: _,
+                unreadable,
+            } => (
+                "not-checked",
+                Some("no-readable-parent-of-type"),
+                unreadable,
+            ),
+            NotCheckedReason::IncompleteClaim => ("not-checked", Some("incomplete-claim"), &[]),
+        },
+    };
+    json!({
+        "index": index,
+        "header_type": text(header_type),
+        "checksum": text(checksum),
+        "relationship": relationship,
+        "verdict": name,
+        "reason": reason,
+        "parents": parents,
+    })
+}
+
+/// The reference reader's view of a parent (PyO3 `reference_to_py`).
+fn reference_json(view: &ReferenceParent) -> Json {
+    let mut out = json!({
+        "status": "read",
+        "checksum": null,
+        "header_type": null,
+        "metadata": null,
+        "reason": null,
+        "type": null,
+        "message": null,
+        "exact": null,
+        "diagnostic": null,
+    });
+    match view {
+        ReferenceParent::Read {
+            checksum,
+            header_type,
+            metadata: record,
+        } => {
+            out["checksum"] = json!(checksum);
+            out["header_type"] = json!(header_type);
+            out["metadata"] = metadata(record);
+        }
+        ReferenceParent::Unread {
+            reason,
+            reason_exact,
+        } => {
+            out["status"] = json!("unread");
+            out["reason"] = json!(reason);
+            out["exact"] = json!(reason_exact);
+        }
+        ReferenceParent::Raised {
+            python_type,
+            message,
+            message_exact,
+        } => {
+            out["status"] = json!("raised");
+            out["type"] = json!(python_type);
+            out["message"] = json!(message);
+            out["exact"] = json!(message_exact);
+        }
+        ReferenceParent::Limit(d) => {
+            out["status"] = json!("limit");
+            out["diagnostic"] = diagnostic(d);
+        }
+    }
+    out
+}
+
+/// One parent row, without its report and view (written after it).
+fn parent_head(row: &ParentRow) -> Json {
+    let ParentRow {
+        label,
+        disposition,
+        report: _,
+        reference: _,
+    } = row;
+    let (code, message) = match disposition {
+        ParentDisposition::Unchecked { code, message } => (Some(code), Some(message)),
+        ParentDisposition::RecordedMatch
+        | ParentDisposition::NotRecorded
+        | ParentDisposition::ComparedNoMatch => (None, None),
+    };
+    json!({
+        "label": label,
+        "disposition": disposition.as_str(),
+        "code": code,
+        "message": message,
+    })
+}
+
+/// Write `{` then the members of a JSON object `head` without its closing
+/// brace (so more members can follow).
+fn write_open(out: &mut impl std::io::Write, head: &Json) -> std::io::Result<()> {
+    let text = serde_json::to_vec(head)?;
+    out.write_all(&text[..text.len() - 1])
+}
+
+/// The parent-link document, piece by piece (see [`parentlinks_document`]).
+fn write_parentlinks(out: &mut impl std::io::Write, r: &ParentLinkReport) -> std::io::Result<()> {
+    let ParentLinkReport {
+        status,
+        require_all,
+        claims,
+        parents,
+        target: _,
+        target_report,
+        diagnostics,
+        diagnostic_parents,
+        notices,
+    } = r;
+    out.write_all(b"{\"status\":")?;
+    serde_json::to_writer(&mut *out, status.as_str())?;
+    write!(out, ",\"require_all\":{require_all},\"claims\":[")?;
+    for (i, claim) in claims.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, &claim_json(claim))?;
+    }
+    out.write_all(b"],\"parents\":[")?;
+    for (i, row) in parents.iter().enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        write_open(out, &parent_head(row))?;
+        out.write_all(b",\"report\":")?;
+        serde_json::to_writer(&mut *out, &report_json(&row.report))?;
+        out.write_all(b",\"reference\":")?;
+        serde_json::to_writer(&mut *out, &reference_json(&row.reference))?;
+        out.write_all(b"}")?;
+    }
+    out.write_all(b"],\"target\":")?;
+    serde_json::to_writer(&mut *out, &report_json(target_report))?;
+    out.write_all(b",\"diagnostics\":[")?;
+    for (i, (d, parent)) in diagnostics.iter().zip(diagnostic_parents).enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        let mut item = diagnostic(d);
+        item["parent"] = json!(parent);
+        serde_json::to_writer(&mut *out, &item)?;
+    }
+    out.write_all(b"],\"notices\":")?;
+    serde_json::to_writer(&mut *out, notices)?;
+    out.write_all(b"}")
 }
 
 #[cfg(test)]

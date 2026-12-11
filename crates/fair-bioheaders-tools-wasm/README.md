@@ -10,17 +10,18 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.5**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.6**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.5)
+## Exports (0.6)
 
-0.5 has 0.4's exports; it moves the SeqCol collection onto its own engine
-limit, `seqcol_memory_bytes` (below).
+0.6 adds parent links on bytes (`fh_verify_parent_links`) to 0.5's
+exports; 0.5 moved the SeqCol collection onto its own engine limit,
+`seqcol_memory_bytes` (below).
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
   (`fh_stream_new/feed/finish`).
@@ -89,6 +90,30 @@ limit, `seqcol_memory_bytes` (below).
   `output` (null when rejected); Java `FhEngine.combine(metadataContainer,
   metadata, container, sequence)` and `FhEngine.convert(from, data, to)`,
   returning an `FhCore.Result` whose `data` is the output.
+- Parent links (new in 0.6) on whole inputs (`fh_verify_parent_links`):
+  the target's `derivedFrom` claims checked against candidate parents, as
+  `fh_engine_verify_parent_links` in C and `verify_parent_links` in PyO3.
+  The host passes the target (its container, or auto) and a table of
+  parents, each a label (UTF-8, display only), a container (auto sniffs
+  content, never the label) and its bytes (gzip/BGZF allowed); a parent is
+  identified by its index. The document: `status` (`pass`, `fail`,
+  `not-run`), `require_all`, the claims with their verdicts and parent
+  indices, a row per parent with its disposition, its own report and the
+  reference reader's view (`reference`, with `exact`), the target's report,
+  diagnostics and notices. More parents than `parent_link_parents`, or a
+  label over `parent_link_label_bytes` (4096 each, raisable), is
+  `FH_E_INVALID_ARGUMENT`. In the module the check reserves working room
+  before each step that grows with the inputs, and writes the document
+  into one fallibly allocated buffer: running out of memory is
+  `FH_E_RANGE`, never a verdict, and the instance stays usable (swept in
+  64 KiB steps in both hosts; the contract lists the shapes and the least
+  memory each needs, about 1.7 MiB free for a small check and up to tens
+  of MiB for thousands of claims or very large headers). JS
+  `engine.verifyParentLinks(target, [{ label, data, container }], {
+  requireAll, targetContainer })`; Java `FhEngine.verifyParentLinks(
+  targetContainer, target, List.of(FhParent.of(label, container, bytes)),
+  requireAll)`, returning the JSON. One buffer may back several parents
+  (copied in once).
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -235,7 +260,9 @@ sequence file's header, `header_bytes`), not the file's: about 8 times
 the metadata, so about 0.5 GiB at the default limit.
 
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
-  call and leaves the instance usable. So does a combine whose output, or
+  call and leaves the instance usable. So does a parent-link check whose
+  working room or document does not fit (swept likewise), and a combine
+  whose output, or
   the working room reserved beside it, does not fit (swept across that
   point in 64 KiB steps in both hosts for the shapes the contract lists:
   `FH_E_RANGE` or written at every step), a whole-input strip whose payload
@@ -302,6 +329,8 @@ const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: g
 const combined = engine.combine(yaml, fasta, { metadataContainer: "metadata-yaml", container: "fasta" });
 // combined.status === "written": combined.output (a Uint8Array), combined.checksum, combined.warnings
 const json = engine.convert(fasta, { from: "fasta", to: "metadata-json" }).output;
+const links = engine.verifyParentLinks(derived, [{ label: "parent.fa", data: parent }]);
+// links.status: "pass" | "fail" | "not-run"; links.claims, links.parents[i].reference
 ```
 
 Stripping a file of any size, all-or-nothing, with backpressure (`onPayload`
@@ -357,6 +386,8 @@ try (FhEngine engine = core.engine()) {
     FhCore.Result combined = engine.combine(FhCore.C_METADATA_YAML, yaml, FhCore.C_FASTA, fasta);
     // combined.json(): {"status": "written", "checksum": ..., ...}; combined.data(): the output
     byte[] json = engine.convert(FhCore.C_FASTA, fasta, FhCore.C_METADATA_JSON).data();
+    String links = engine.verifyParentLinks(derived, List.of(FhParent.of("parent.fa", parent)));
+    // {"status": "pass", "require_all": false, "claims": [...], "parents": [...], ...}
 }
 ```
 

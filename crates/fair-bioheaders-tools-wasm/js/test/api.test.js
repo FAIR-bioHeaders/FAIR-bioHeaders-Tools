@@ -23,6 +23,7 @@ import {
   MAX_INPUT_BYTES,
   MAX_RESULT_DATA_BYTES,
   MAX_RESULT_JSON_BYTES,
+  PARENT_LINKS,
   WASM_INTERFACE,
 } from "../index.js";
 
@@ -1117,4 +1118,251 @@ test("a 3 GB gzip of N lines (about 290:1) strips in bounded memory", { skip }, 
   const BOUND = 32 * 2 ** 20;
   assert.ok(core.memoryBytes <= BOUND, `linear memory ${core.memoryBytes} > ${BOUND}`);
   console.log(`3 GB gzip strip (${gz.length} compressed bytes, one chunk): linear memory ${core.memoryBytes} bytes, largest piece ${largest}`);
+});
+
+// ---------------------------------------------------------------- parent links (interface 0.6)
+
+const fht = (rel) => corpus(`fht-v0.7.0/${rel}`);
+const devParent = (name) => new Uint8Array(readFileSync(join(SPEC, "drafts/fht/upstream/conformance/parents", name)));
+const latin1 = (b) => Buffer.from(b).toString("latin1");
+const fromLatin1 = (t) => new Uint8Array(Buffer.from(t, "latin1"));
+
+// A target whose one claim names `parent`'s recomputed digest: the
+// mismatched vector with its claimed checksum replaced, restamped.
+function passingTarget(engine, parent) {
+  const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+  const claimed = engine.verifyParentLinks(target, []).claims[0].checksum;
+  const digest = engine.verify(parent).checksum.computed;
+  const edited = fromLatin1(latin1(target).replace(claimed, digest));
+  const restamped = engine.combine(edited, edited, { metadataContainer: "fasta", container: "fasta" });
+  return restamped.status === "written" ? restamped.output : edited;
+}
+
+test("parent links: verdicts, shapes, reference views, gzip parents, a buffer given twice", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const parent = devParent("parent-genome.fhr.fasta");
+  const mismatched = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+
+  const r = engine.verifyParentLinks(mismatched, [{ label: "parents/parent-genome.fhr.fasta", data: parent }]);
+  assert.deepEqual(Object.keys(r), ["status", "require_all", "claims", "parents", "target", "diagnostics", "notices"]);
+  assert.equal(r.status, "fail");
+  assert.equal(r.require_all, false);
+  assert.deepEqual(Object.keys(r.claims[0]), ["index", "header_type", "checksum", "relationship", "verdict", "reason", "parents"]);
+  assert.equal(r.claims[0].verdict, "checked-fail");
+  assert.deepEqual(r.claims[0].parents, [0]);
+  assert.deepEqual(Object.keys(r.parents[0]), ["label", "disposition", "code", "message", "report", "reference"]);
+  assert.equal(r.parents[0].disposition, "compared-no-match");
+  assert.equal(r.parents[0].report.outcome, "invalid");
+  assert.deepEqual(Object.keys(r.parents[0].reference), ["status", "checksum", "header_type", "metadata", "reason", "type", "message", "exact", "diagnostic"]);
+  assert.equal(r.parents[0].reference.status, "read");
+  assert.equal(r.parents[0].reference.checksum, r.parents[0].report.checksum.computed);
+  assert.equal(r.parents[0].reference.exact, null);
+  assert.equal(r.target.outcome, "valid");
+  assert.equal(r.diagnostics[0].code, "C3.link-checksum-mismatch");
+  assert.equal(r.diagnostics[0].parent, null);
+  assert.equal(r.diagnostics[1].parent, 0);
+  assert.equal(r.notices.length, 1);
+  assert.equal(typeof r.json, "string");
+
+  // Without parents nothing is checked: not-run, never pass; require_all
+  // makes it a failure.
+  assert.equal(engine.verifyParentLinks(mismatched, []).status, "not-run");
+  const strict = engine.verifyParentLinks(mismatched, [], { requireAll: true });
+  assert.equal(strict.status, "fail");
+  assert.equal(strict.require_all, true);
+  assert.equal(strict.diagnostics.at(-1).code, "C3.strict-unchecked-required");
+
+  // A claim that matches: pass, recorded-match.
+  const passing = passingTarget(engine, parent);
+  const ok = engine.verifyParentLinks(passing, [{ label: "p", data: parent, container: "fasta" }], { targetContainer: "fasta" });
+  assert.equal(ok.status, "pass");
+  assert.equal(ok.claims[0].verdict, "checked-pass");
+  assert.equal(ok.parents[0].disposition, "recorded-match");
+
+  // gzip and BGZF-like (multi-member) parents and target give the same document.
+  const members = new Uint8Array([...gzipSync(parent.subarray(0, 100)), ...gzipSync(parent.subarray(100))]);
+  for (const [what, data] of [["gzip", gzipSync(parent)], ["members", members]]) {
+    const g = engine.verifyParentLinks(passing, [{ label: "p", data, container: "fasta" }], { targetContainer: "fasta" });
+    assert.equal(g.json, ok.json, what);
+    assert.equal(engine.verifyParentLinks(gzipSync(passing), [{ label: "p", data }]).json, engine.verifyParentLinks(passing, [{ label: "p", data: parent }]).json, `${what} target`);
+  }
+
+  // The reference view: an unread reason and its exact flag; an unsupported
+  // container; a raise (a YAML syntax error: its message is not PyYAML's own
+  // text, so not exact, as natively).
+  const head = latin1(parent);
+  const views = engine.verifyParentLinks(parent, [
+    { label: "inf.fa", data: fromLatin1(";~x-junk: .inf\n" + head), container: "fasta" },
+    { label: "twice.fa", data: fromLatin1(`;~x-junk: [${"9".repeat(4301)}, ${"9".repeat(4302)}]\n` + head), container: "fasta" },
+    { label: "meta.yaml", data: parent, container: "metadata-yaml" },
+    { label: "yaml.fa", data: fromLatin1(";~a: b: c\n" + head), container: "fasta" },
+  ]);
+  const ref = views.parents.map((p) => p.reference);
+  assert.deepEqual(ref.map((v) => [v.status, v.exact]), [["unread", true], ["unread", false], ["unread", true], ["raised", false]]);
+  assert.equal(ref[0].reason, "FHR: x-junk is not a finite number (FORMAT.md R13)");
+  assert.equal(ref[2].reason, "unsupported file type");
+  assert.equal(ref[3].type, "YAMLError");
+
+  // Labels are verbatim in the rows and escaped in messages; the same
+  // buffer given as two parents (and as the target) is copied in once and
+  // gives what two copies give.
+  const labels = [{ label: "a\nb‮", data: parent }, { label: "a\nb‮", data: parent.slice() }];
+  const twice = engine.verifyParentLinks(mismatched, labels);
+  assert.equal(twice.parents[0].label, "a\nb‮");
+  assert.ok(twice.diagnostics[0].message.includes("a\\x0ab\\u202e"), twice.diagnostics[0].message);
+  assert.equal(engine.verifyParentLinks(mismatched, [labels[0], { ...labels[1], data: parent }]).json, twice.json);
+  assert.equal(engine.verifyParentLinks(parent, [{ label: "self", data: parent }]).parents[0].report.outcome, "invalid");
+  assert.equal(core.poisoned, false);
+});
+
+test("parent links: argument checks and limits", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const parent = devParent("parent-genome.fhr.fasta");
+  const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+  const one = [{ label: "p", data: parent }];
+  const code = (f) => {
+    try {
+      f();
+    } catch (e) {
+      assert.ok(e instanceof FhError, String(e));
+      return [e.code, e.message];
+    }
+    return [0, ""];
+  };
+  // Container names are checked by the host, codes by the module.
+  assert.equal(code(() => engine.verifyParentLinks(target, [{ label: "p", data: parent, container: "nope" }]))[0], 3);
+  assert.deepEqual(code(() => engine.verifyParentLinks(target, one, { targetContainer: 7 })), [3, "unknown target container"]);
+  assert.deepEqual(code(() => engine.verifyParentLinks(target, [{ label: "p", data: parent, container: -2 }])), [3, "parent 0: unknown container"]);
+  assert.deepEqual(code(() => engine.verifyParentLinks(target, [one[0], { label: new Uint8Array([0xff]), data: parent }])), [3, "parent 1: label is not UTF-8"]);
+  assert.throws(() => engine.verifyParentLinks(target, "nope"), TypeError);
+  const raw = (flags) => core.rawParentLinks(engine.handle, 0, target, one, flags);
+  assert.equal(raw(PARENT_LINKS.REQUIRE_ALL).rc, 0);
+  assert.equal(raw(2).rc, 3);
+  assert.equal(JSON.parse(raw(0x80000001).json).message, "unknown flags 0x80000001");
+  assert.equal(core.rawParentLinks(987654, 0, target, one, 0).rc, 2);
+  // The descriptor table: not a multiple of 20 bytes, and NULL pointers
+  // with nonzero lengths.
+  assert.equal(core.raw("fh_verify_parent_links", engine.handle, 0, target, new Uint8Array(19), 0).rc, 3);
+  const table = (words) => {
+    const t = new Uint8Array(20);
+    const v = new DataView(t.buffer);
+    words.forEach((w, i) => v.setUint32(4 * i, w, true));
+    return t;
+  };
+  const nullLabel = core.raw("fh_verify_parent_links", engine.handle, 0, target, table([0, 5, 0, 0, 0]), 0);
+  assert.deepEqual([nullLabel.rc, JSON.parse(nullLabel.json).message], [1, "parent 0: label is NULL with nonzero length"]);
+  assert.equal(core.raw("fh_verify_parent_links", engine.handle, 0, target, table([0, 0, 0, 0, 7]), 0).rc, 1);
+  // An empty table and an empty target are fine.
+  assert.equal(core.raw("fh_verify_parent_links", engine.handle, 0, target, table([0, 0, 0, 0, 0]), 0).rc, 0);
+  assert.equal(engine.verifyParentLinks(new Uint8Array(0), []).status, "not-run");
+
+  // Limits: the engine's, checked after the arguments and before anything
+  // is read; raisable.
+  const narrow = core.engine({ limits: { parent_link_parents: 1, parent_link_label_bytes: 4 } });
+  assert.deepEqual(code(() => narrow.verifyParentLinks(target, [one[0], one[0]])), [3, "invalid argument: 2 parents supplied; the parent_link_parents limit is 1"]);
+  assert.deepEqual(code(() => narrow.verifyParentLinks(target, [{ label: "12345", data: parent }])), [3, "invalid argument: parent 0: label is 5 bytes; the parent_link_label_bytes limit is 4"]);
+  assert.equal(narrow.verifyParentLinks(target, [{ label: "1234", data: parent }]).status, "fail");
+  assert.equal(code(() => narrow.verifyParentLinks(target, [one[0], { label: new Uint8Array([0xff]), data: parent }]))[0], 3);
+  const tiny = utf8(">s\nA\n");
+  const many = Array.from({ length: 4097 }, (_, i) => ({ label: `p${i}`, data: tiny }));
+  assert.equal(code(() => engine.verifyParentLinks(target, many))[0], 3);
+  assert.equal(code(() => engine.verifyParentLinks(target, [{ label: "x".repeat(4097), data: tiny }]))[0], 3);
+  const raised = core.engine({ raise_limits: { parent_link_parents: 5000 } });
+  const r = raised.verifyParentLinks(target, many);
+  assert.equal(r.parents.length, 4097);
+  assert.equal(r.parents[4096].label, "p4096");
+  assert.equal(r.claims[0].reason, "no-readable-parent-of-type");
+  assert.equal(core.poisoned, false);
+});
+
+// Parents with header blocks of `keys` extension keys of `width` bytes and
+// a FASTA body of `body` bytes.
+function parentWithHeader(keys, width, body) {
+  const header = latin1(extensionMetadata(keys, width))
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((l) => `;~${l}\n`)
+    .join("");
+  const b = fastaBody(body);
+  const out = new Uint8Array(header.length + b.length);
+  out.set(fromLatin1(header));
+  out.set(b, header.length);
+  return out;
+}
+
+test("parent links across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Spec 017 T013c: free memory swept in 64 KiB steps from where the inputs
+  // just fit to 2 MiB past where the call first gives its result. Every step
+  // is FH_E_RANGE (the host's condition) or that result, byte for byte, and
+  // the instance stays usable: working room is reserved fallibly for the
+  // call's tables, before each input is read, for the verdicts and for the
+  // document, which is written into one buffer of its exact size.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+  const parent = devParent("parent-genome.fhr.fasta");
+  const big = parentWithHeader(10, 20, 2 * 2 ** 20);
+  const header = (i) => parentWithHeader(2000 + i, 100, 4096);
+  const dense = fromLatin1(`;~x: [${"{a: 1}, ".repeat(6500)}1]\n` + latin1(parent));
+  const tiny = utf8(">s\nA\n");
+  const claimLines = Array.from({ length: 2000 }, (_, i) => `;~- headerType: FHR\n;~  checksum: c${i}\n`).join("");
+  const manyClaims = fromLatin1(`;~schema: https://w3id.org/fair-bioheaders/fht/v0.7.0\n;~derivedFrom:\n${claimLines}>s\nACGT\n`);
+  const cases = [
+    ["golden", target, [{ label: "parents/parent-genome.fhr.fasta", data: parent }]],
+    ["a 2 MiB parent", target, [{ label: "big", data: big }]],
+    ["gzip parents", target, [0, 1, 2].map((i) => ({ label: `g${i}`, data: gzipSync(parentWithHeader(10, 20, 2 ** 20 + i), { level: 9 }) }))],
+    ["gzip parent, sniffed", target, [{ label: "g", data: gzipSync(parent) }]],
+    ["large headers", target, [0, 1, 2].map((i) => ({ label: `h${i}`, data: header(i), container: "fasta" }))],
+    ["large header, gzip", target, [{ label: "hz", data: gzipSync(header(0)) }]],
+    ["a dense header", target, [{ label: "d", data: dense, container: "fasta" }]],
+    ["large metadata", target, [{ label: "m.yaml", data: extensionMetadata(2000, 100), container: "metadata-yaml" }]],
+    ["many parents", target, Array.from({ length: 1000 }, (_, i) => ({ label: `${"l".repeat(100)}${i}`, data: i % 2 ? parent : tiny }))],
+    ["many claims", manyClaims, Array.from({ length: 100 }, (_, i) => ({ label: `p${i}`, data: i % 2 ? parent : tiny }))],
+    ["a large target", parentWithHeader(2000, 100, 2 ** 20), [{ label: "p", data: parent }]],
+  ];
+  const MAX = 2 ** 32;
+  const STEP = 2 ** 16;
+  const verifyFile = corpus("valid/fasta-lf.fhr.fasta");
+  for (const [what, t, parents] of cases) {
+    const seen = { range: 0, result: 0 };
+    let fits = Infinity;
+    const reference = load().engine().verifyParentLinks(t, parents);
+    const inputs = new Set([t, ...parents.map((p) => p.data)]);
+    const start = [...inputs].reduce((n, b) => n + b.length, 0);
+    for (let free = start; free <= fits + 2 ** 21; free += STEP) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      let toHold = MAX - core.memoryBytes - free;
+      const held = [];
+      while (toHold > STEP) {
+        const before = core.memoryBytes;
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        const p = core.rawNumber("fh_alloc", n);
+        assert.ok(p > 0, what);
+        held.push([p, n]);
+        toHold -= core.memoryBytes - before;
+      }
+      let r;
+      try {
+        r = engine.verifyParentLinks(t, parents);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
+        seen.range += 1;
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(verifyFile).outcome, "valid", what);
+      if (r !== undefined) {
+        assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
+        seen.result += 1;
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      }
+    }
+    console.log(`parent links ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${seen.range} range steps)`);
+    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+  }
 });

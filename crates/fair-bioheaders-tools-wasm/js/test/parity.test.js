@@ -145,6 +145,21 @@ function run(core, engines, c) {
       return core.raw("fh_combine_bytes", engine(), c.meta_c, input(c.metadata), c.seq_c, input(c.sequence));
     case "convert":
       return core.raw("fh_convert_bytes", engine(), c.from_c, input(c.data), c.to_c);
+    case "parent_links": {
+      // A file named by several parents is read and copied in once.
+      const files = new Map();
+      const data = (spec) => {
+        const key = spec.path ?? spec.b64;
+        if (!files.has(key)) files.set(key, input(spec));
+        return files.get(key);
+      };
+      const parents = c.parents.map((p) => ({
+        label: new Uint8Array(Buffer.from(p.label_b64, "base64")),
+        container: p.container,
+        data: data(p.data),
+      }));
+      return core.rawParentLinks(engine(), c.target_c, data(c.target), parents, c.flags);
+    }
     case "engine_new": {
       const r = core.raw("fh_engine_new", utf8(c.options));
       if (r.rc !== 0) return r;

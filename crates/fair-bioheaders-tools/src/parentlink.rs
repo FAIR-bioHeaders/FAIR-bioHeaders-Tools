@@ -46,6 +46,7 @@ use crate::engine::{
 };
 use crate::report::{Diagnostic, Outcome, Report, Severity};
 use crate::value::Value;
+use std::mem::size_of;
 
 /// One candidate parent file. The engine never opens it: `label` is display
 /// text, and the parent's identity in every verdict is its position in the
@@ -117,6 +118,62 @@ impl Default for ParentLinkOptions {
             target_container: Container::Auto,
         }
     }
+}
+
+/// Why [`Engine::try_verify_parent_links`] returned no report.
+#[derive(Clone, Debug)]
+pub enum ParentLinkError {
+    /// The call failed as [`Engine::verify_parent_links`] fails (an invalid
+    /// argument or limit, an internal failure).
+    Engine(EngineError),
+    /// Memory ran out reading the inputs or holding the report: a condition
+    /// of the host, not of the inputs (with more memory the same call may
+    /// succeed). The Wasm module reports it as a call failure
+    /// (`FH_E_RANGE`) with this message. Never a verdict.
+    OutOfMemory(String),
+}
+
+impl From<EngineError> for ParentLinkError {
+    fn from(error: EngineError) -> ParentLinkError {
+        ParentLinkError::Engine(error)
+    }
+}
+
+/// Whether [`Engine::verify_parent_links_inner`] reserves working room
+/// before each step (see [`room`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reserve {
+    No,
+    Yes,
+}
+
+/// Working room for a parent-link call on bytes, where memory only grows
+/// (Wasm): reserved and released before each step whose memory scales with
+/// the inputs, so a call that cannot have it returns
+/// [`ParentLinkError::OutOfMemory`] instead of running out where it cannot
+/// recover (spec 017 T013c). The steps are: the call's tables (per parent),
+/// each input's read (the room [`Engine::metadata_room`] gives for reading
+/// it, twice for a parent, whose reference view reads its header again and
+/// keeps a second record), and the verdicts (counted exactly first). As for
+/// combine's room, the allowances are measured, not bounds, and natively
+/// nothing is reserved ([`crate::combine`]'s `room::RESERVED`).
+pub(crate) mod room {
+    /// Per parent, for the call's tables: the computed parent, its row, its
+    /// reference view, its file identity, flags and indices, and two
+    /// diagnostics (a Vec grown by doubling holds three times its size at
+    /// once).
+    pub(crate) const PER_PARENT: usize = 3
+        * (std::mem::size_of::<super::ComputedParent>()
+            + std::mem::size_of::<super::ParentRow>()
+            + std::mem::size_of::<crate::header_report::ReferenceParent>()
+            + std::mem::size_of::<crate::engine::FileId>()
+            + 2 * std::mem::size_of::<crate::report::Diagnostic>()
+            + 4 * std::mem::size_of::<usize>()
+            + 2);
+    /// Per diagnostic message: a message names at most 8 parents, each
+    /// label cut at 128 characters and escaped (at most 10 bytes each),
+    /// plus the claim's text cut likewise.
+    pub(crate) const PER_MESSAGE: usize = 16 << 10;
 }
 
 /// Why a claim could not be checked against any supplied parent.
@@ -424,16 +481,66 @@ struct ComputedParent {
 }
 
 fn claim_strings(entry: &Value) -> Option<(String, String, Option<String>)> {
-    let header_type = entry.get("headerType")?.as_str()?.to_owned();
-    let checksum = entry.get("checksum")?.as_str()?.to_owned();
+    let (header_type, checksum, relationship) = claim_str(entry)?;
+    Some((
+        header_type.to_owned(),
+        checksum.to_owned(),
+        relationship.map(str::to_owned),
+    ))
+}
+
+/// [`claim_strings`], borrowed.
+fn claim_str(entry: &Value) -> Option<(&str, &str, Option<&str>)> {
+    let header_type = entry.get("headerType")?.as_str()?;
+    let checksum = entry.get("checksum")?.as_str()?;
     if header_type.is_empty() || checksum.is_empty() {
         return None;
     }
-    let relationship = entry
-        .get("relationship")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let relationship = entry.get("relationship").and_then(Value::as_str);
     Some((header_type, checksum, relationship))
+}
+
+/// Reserve `bytes` and release them at once (see [`room`]).
+fn reserve(bytes: usize, what: &str) -> Result<(), ParentLinkError> {
+    if !crate::combine::room::RESERVED {
+        return Ok(());
+    }
+    let mut reserved = Vec::<u8>::new();
+    if reserved.try_reserve_exact(bytes).is_err() {
+        return Err(out_of_memory(bytes, what));
+    }
+    Ok(())
+}
+
+/// [`ParentLinkError::OutOfMemory`] for the room to `what`.
+fn out_of_memory(bytes: usize, what: &str) -> ParentLinkError {
+    ParentLinkError::OutOfMemory(format!(
+        "memory ran out reserving room to {what} ({bytes} bytes) in the parent-link check; use a \
+         host with more memory"
+    ))
+}
+
+/// The container an `Auto` read of `input` sniffs (from its decompressed
+/// start, as the read does), or `None` when the room to sniff a gzip input
+/// cannot be had.
+fn sniffed(input: &[u8]) -> Option<Container> {
+    if !input.starts_with(&crate::gzip::MAGIC) {
+        return Some(Engine::sniff_container(input));
+    }
+    let limit = crate::engine::SNIFF_LIMIT;
+    let mut start: Vec<u8> = Vec::new();
+    start.try_reserve_exact(limit).ok()?;
+    let mut decoder = crate::gzip::Decoder::new();
+    let _ = decoder.push(input, &mut |piece: &[u8]| {
+        let take = piece.len().min(limit - start.len());
+        start.extend_from_slice(&piece[..take]);
+        if start.len() >= limit {
+            Err(())
+        } else {
+            Ok(())
+        }
+    });
+    Some(Engine::sniff_container(&start))
 }
 
 impl Engine {
@@ -473,29 +580,76 @@ impl Engine {
         parents: &[ParentSource<'_>],
         opts: &ParentLinkOptions,
     ) -> Result<ParentLinkReport, EngineError> {
-        guard(|| self.verify_parent_links_inner(target, parents, opts))
+        guard(|| {
+            self.verify_parent_links_inner(target, parents, opts, Reserve::No)
+                .map_err(|e| match e {
+                    ParentLinkError::Engine(e) => e,
+                    ParentLinkError::OutOfMemory(m) => EngineError::Internal {
+                        message: format!("unexpected out-of-memory report: {m}"),
+                    },
+                })
+        })
     }
 
-    fn check_parent_limits(&self, parents: &[ParentSource<'_>]) -> Result<(), EngineError> {
+    /// [`Engine::verify_parent_links`], where memory that runs out is an
+    /// error rather than an abort (spec 017 T013c): where memory only grows
+    /// (Wasm), working room is reserved fallibly before each step whose
+    /// memory scales with the inputs (see [`room`]), so a call that cannot
+    /// have it is [`ParentLinkError::OutOfMemory`]. The arguments and limits
+    /// are checked first, exactly as [`Engine::verify_parent_links`] checks
+    /// them, so an invalid call is [`ParentLinkError::Engine`] whatever the
+    /// memory. Whenever memory suffices the report is
+    /// [`Engine::verify_parent_links`]'s; natively nothing is reserved and
+    /// the two are the same call.
+    pub fn try_verify_parent_links(
+        &self,
+        target: &[u8],
+        parents: &[ParentInput<'_>],
+        opts: &ParentLinkOptions,
+    ) -> Result<ParentLinkReport, ParentLinkError> {
+        guard(|| {
+            self.check_parent_link_limits(parents.len(), |i| parents[i].label.len())?;
+            let mut sources: Vec<ParentSource<'_>> = Vec::new();
+            if sources.try_reserve_exact(parents.len()).is_err() {
+                return Err(out_of_memory(
+                    parents.len().saturating_mul(size_of::<ParentSource<'_>>()),
+                    "hold the parents' table",
+                ));
+            }
+            sources.extend(parents.iter().copied().map(ParentSource::from));
+            self.verify_parent_links_inner(InputSource::Bytes(target), &sources, opts, Reserve::Yes)
+        })
+    }
+
+    /// The parent-link call's own argument limits: more than
+    /// [`LimitKind::ParentLinkParents`] parents, or a label (`label_bytes(i)`
+    /// for parent `i`) longer than [`LimitKind::ParentLinkLabelBytes`], is
+    /// [`EngineError::InvalidArgument`] with the message
+    /// [`Engine::verify_parent_links`] gives. A binding checks them before
+    /// it builds anything sized by the parents (the Wasm module does).
+    pub fn check_parent_link_limits(
+        &self,
+        count: usize,
+        label_bytes: impl Fn(usize) -> usize,
+    ) -> Result<(), EngineError> {
         let max_parents = self.limit(LimitKind::ParentLinkParents).unwrap_or(u64::MAX);
-        if parents.len() as u64 > max_parents {
+        if count as u64 > max_parents {
             return Err(EngineError::InvalidArgument {
                 message: format!(
-                    "{} parents supplied; the parent_link_parents limit is {max_parents}",
-                    parents.len()
+                    "{count} parents supplied; the parent_link_parents limit is {max_parents}"
                 ),
             });
         }
         let max_label = self
             .limit(LimitKind::ParentLinkLabelBytes)
             .unwrap_or(u64::MAX);
-        for (i, parent) in parents.iter().enumerate() {
-            if parent.label.len() as u64 > max_label {
+        for i in 0..count {
+            let len = label_bytes(i);
+            if len as u64 > max_label {
                 return Err(EngineError::InvalidArgument {
                     message: format!(
-                        "parent {i}: label is {} bytes; the parent_link_label_bytes limit is \
-                         {max_label}",
-                        parent.label.len()
+                        "parent {i}: label is {len} bytes; the parent_link_label_bytes limit is \
+                         {max_label}"
                     ),
                 });
             }
@@ -503,15 +657,132 @@ impl Engine {
         Ok(())
     }
 
+    /// The room for reading `source` as `container` and keeping what the
+    /// call keeps of it (`views` records: 1 for the target, 2 for a parent),
+    /// reserved and released (see [`room`]).
+    fn reserve_read_room(
+        &self,
+        container: Container,
+        source: InputSource<'_>,
+        views: usize,
+        what: &str,
+    ) -> Result<(), ParentLinkError> {
+        if !crate::combine::room::RESERVED {
+            return Ok(());
+        }
+        let InputSource::Bytes(input) = source else {
+            return Ok(());
+        };
+        if input.starts_with(&crate::gzip::MAGIC) {
+            // Sniffing and the counting pass below each hold an inflater.
+            reserve(crate::combine::room::FIXED, what)?;
+        }
+        let container = match container {
+            Container::Auto => sniffed(input).ok_or_else(|| {
+                out_of_memory(crate::engine::SNIFF_LIMIT, &format!("sniff {what}"))
+            })?,
+            other => other,
+        };
+        let read = self.metadata_room(container, input);
+        reserve(
+            crate::combine::room::FIXED.saturating_add(read.saturating_mul(views)),
+            what,
+        )
+    }
+
+    /// The room for the verdicts (see [`room`]): counted exactly from the
+    /// claims and the digests, without allocating.
+    fn reserve_verdict_room(
+        &self,
+        entries: Option<&Vec<Value>>,
+        computed: &[ComputedParent],
+        labels: usize,
+    ) -> Result<(), ParentLinkError> {
+        if !crate::combine::room::RESERVED {
+            return Ok(());
+        }
+        let undigestible = computed.iter().filter(|p| p.digest.is_none()).count();
+        let mut indices = 0usize;
+        let mut text = 0usize;
+        let mut most = 0usize;
+        let entries = entries.map_or(&[][..], Vec::as_slice);
+        for entry in entries {
+            let Some((header_type, checksum, relationship)) = claim_str(entry) else {
+                continue;
+            };
+            text = text
+                .saturating_add(header_type.len())
+                .saturating_add(checksum.len())
+                .saturating_add(relationship.map_or(0, str::len));
+            let matched = computed
+                .iter()
+                .filter(|p| p.digest.as_deref() == Some(checksum))
+                .count();
+            let same_type = computed
+                .iter()
+                .filter(|p| p.digest.is_some() && p.header_type.as_deref() == Some(header_type))
+                .count();
+            most = most.max(matched.saturating_add(same_type));
+            let kept = if matched > 0 {
+                matched
+            } else if same_type > 0 {
+                same_type
+            } else {
+                undigestible
+            };
+            indices = indices.saturating_add(kept);
+        }
+        let claims = entries.len();
+        let bytes = crate::combine::room::FIXED
+            // The claims (a Vec grown by doubling) and their kept indices,
+            // the largest transient pair of index lists, the claim texts
+            // (cloned for the claim and for its reason).
+            .saturating_add(claims.saturating_mul(3 * size_of::<Claim>()))
+            .saturating_add(
+                indices
+                    .saturating_add(most)
+                    .saturating_mul(size_of::<usize>()),
+            )
+            .saturating_add(undigestible.saturating_mul(size_of::<usize>()))
+            .saturating_add(text.saturating_mul(3))
+            // One diagnostic per claim and per parent, plus `require_all`'s,
+            // in Vecs grown by doubling, and their messages and pointers.
+            .saturating_add(
+                claims
+                    .saturating_add(computed.len())
+                    .saturating_add(1)
+                    .saturating_mul(
+                        3 * size_of::<Diagnostic>()
+                            + 3 * size_of::<Option<usize>>()
+                            + room::PER_MESSAGE,
+                    ),
+            )
+            // The labels, copied into the rows.
+            .saturating_add(labels);
+        reserve(bytes, "hold the parent-link verdicts")
+    }
+
     fn verify_parent_links_inner(
         &self,
         target: InputSource<'_>,
         parents: &[ParentSource<'_>],
         opts: &ParentLinkOptions,
-    ) -> Result<ParentLinkReport, EngineError> {
-        self.check_parent_limits(parents)?;
+        reserve_room: Reserve,
+    ) -> Result<ParentLinkReport, ParentLinkError> {
+        let reserving = reserve_room == Reserve::Yes;
+        self.check_parent_link_limits(parents.len(), |i| parents[i].label.len())?;
+        if reserving && crate::combine::room::RESERVED {
+            reserve(
+                crate::combine::room::FIXED
+                    .saturating_add(parents.len().saturating_mul(room::PER_PARENT)),
+                "hold the parent-link tables",
+            )?;
+        }
         // Every path is opened (and refused) before any is read.
         let ids = check_sources(std::iter::once(target).chain(parents.iter().map(|p| p.source)))?;
+        if reserving {
+            self.reserve_read_room(opts.target_container, target, 1, "read the target")?;
+        }
         let target_report =
             self.verify_source(opts.target_container, reopen_source(target, ids[0])?)?;
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -520,7 +791,15 @@ impl Engine {
         // Recompute every parent once; all verdicts read these values.
         let mut computed: Vec<ComputedParent> = Vec::with_capacity(parents.len());
         let mut references = Vec::with_capacity(parents.len());
-        for (parent, id) in parents.iter().zip(&ids[1..]) {
+        for (i, (parent, id)) in parents.iter().zip(&ids[1..]).enumerate() {
+            if reserving {
+                self.reserve_read_room(
+                    parent.container,
+                    parent.source,
+                    2,
+                    &format!("read parent {i}"),
+                )?;
+            }
             let (report, kept) = self
                 .verify_source_keeping_scan(parent.container, reopen_source(parent.source, *id)?)?;
             references.push(match &kept {
@@ -577,6 +856,10 @@ impl Engine {
             },
             None => None,
         };
+        if reserving {
+            let labels = parents.iter().map(|p| p.label.len()).sum();
+            self.reserve_verdict_room(entries, &computed, labels)?;
+        }
         let mut used: Vec<bool> = vec![false; computed.len()];
         let mut compared_by_fail: Vec<bool> = vec![false; computed.len()];
         if let Some(items) = entries {

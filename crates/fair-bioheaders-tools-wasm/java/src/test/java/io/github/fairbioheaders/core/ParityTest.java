@@ -188,6 +188,25 @@ class ParityTest {
             case "convert":
                 return core.raw("fh_convert_bytes", engine.get(), c.get("from_c").asInt(),
                         input(c.get("data")), c.get("to_c").asInt());
+            case "parent_links": {
+                // A file named by several parents is read and copied in once.
+                Map<String, byte[]> files = new HashMap<>();
+                java.util.function.Function<JsonNode, byte[]> data = spec -> files.computeIfAbsent(
+                        spec.has("path") ? spec.get("path").asText() : spec.get("b64").asText(), k -> {
+                            try {
+                                return input(spec);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+                List<FhParent> parents = new ArrayList<>();
+                for (JsonNode p : c.get("parents")) {
+                    parents.add(new FhParent(Base64.getDecoder().decode(p.get("label_b64").asText()),
+                            p.get("container").asInt(), data.apply(p.get("data"))));
+                }
+                return core.rawParentLinks(engine.get(), c.get("target_c").asInt(),
+                        data.apply(c.get("target")), parents, (int) c.get("flags").asLong());
+            }
             case "engine_new": {
                 FhCore.Result r = core.raw("fh_engine_new", (Object) utf8(c.get("options").asText()));
                 if (r.rc() != 0) {

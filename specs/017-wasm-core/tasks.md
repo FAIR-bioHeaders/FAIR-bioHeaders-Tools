@@ -67,11 +67,78 @@
 - [x] T051 Re-review of #308: the exponent cutoff allows for normalization (a number is charged its exponent plus its mantissa digits, up to 1,000, and nothing only past 1,000 by more than those digits: `10000e-1004` is held as `1e-1000`); the header scan's bound applies only to the inflating pass over a gzip file and counts only lines that are not header lines (64 MiB), so comment, pragma and stray lines in a plain file cost nothing; engine tests and host cases (normalized exponents; GFF3 pragmas, FASTA stray lines and GFA comments in the header phase).
 - [x] T052 specs/019: the SeqCol collection's own limit, `seqcol_memory_bytes` (2 GiB), in the engine options and `limits_applied`; `LIMIT.seqcol-memory-bytes`; Wasm interface 0.5 (both hosts), parity cases under a small `seqcol_memory_bytes`, host tests (default, boundary, raise, independence from `in_memory_decompressed_bytes`, out of memory below the default limit is `FH_E_RANGE`).
 
+## Phase 6: PR 6, slice 2c: parent links on bytes (T013c)
+
+Design: bytes only (the target and every parent are buffers; there are no
+paths in Wasm), one call, the C ABI's arguments and checks, the PyO3 dict's
+shape. Wasm interface 0.6 (one export added; the hosts refuse 0.5). The C
+ABI stays 0.7: the engine gains an additive Rust API only.
+
+- [x] T053 Engine (additive): `Engine::try_verify_parent_links(target,
+  parents, opts) -> Result<ParentLinkReport, ParentLinkError>`, with
+  `ParentLinkError::{Engine, OutOfMemory}`, and
+  `Engine::check_parent_link_limits(count, label_bytes)` (the limit check
+  `verify_parent_links` already made, now callable before a binding sizes
+  anything by the parents; same messages). In Wasm (only where memory only
+  grows, as combine's room) working room is reserved and released before
+  each step whose memory scales with the inputs: the call's tables (per
+  parent), each input's read (`Engine::metadata_room`, combine's estimate
+  of a Verify read of that container, refactored out of
+  `reserve_metadata_room` unchanged, once for the target and twice for a
+  parent, whose reference view reads its header again; an `auto` input is
+  sniffed first, a gzip one by inflating at most 64 KiB), and the verdicts
+  (claims, kept indices, diagnostics and labels, counted exactly first). The
+  limits come first; natively nothing is reserved and the report is
+  `verify_parent_links`'s. The C ABI and PyO3 are unchanged.
+- [x] T054 `src/api.rs`: `verify_parent_links(engine, target_c, target,
+  parents, flags)` over a `Parents` table (the export's descriptors, or a
+  slice natively). Checks in order: the target container ("unknown target
+  container"), the flags (0 or 1, `FH_PL_REQUIRE_ALL`; "unknown flags 0x..")
+  each parent's label (UTF-8) and container, the engine's limits
+  (`parent_link_parents`, `parent_link_label_bytes`, 4096 each), then the
+  parents' table is allocated fallibly. The document is the PyO3 dict
+  (`status`, `require_all`, `claims`, `parents` with `report` and
+  `reference`, `target`, `diagnostics` with `parent`, `notices`), the
+  reference view with its `exact` flag, reports in this interface's shape;
+  structs destructured without `..`. It is written piece by piece (count,
+  then one fallibly reserved buffer of the exact size), with room for the
+  largest piece's tree reserved before each pass in Wasm.
+  `src/abi.rs`: `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n,
+  flags)`; the descriptor table is 20 bytes per parent (label pointer and
+  length, container, data pointer and length; little-endian u32), a size
+  that is not a multiple of 20 is `FH_E_INVALID_ARGUMENT`, a NULL pointer
+  with a nonzero length `FH_E_NULL_ARG`. Interface 0.6.
+- [x] T055 Parity: every configuration of `c3-parentlink-golden.json` (44;
+  each checked natively against the golden summary that the C ABI and PyO3
+  suites pin), its parents and targets again as gzip and BGZF, a quarter
+  under narrow header limits; every pooled read of
+  `genome-reference-parity.json` (57) as a parent with its named container
+  and with `auto`, and all at once in both strictness modes; the C ABI
+  suite's ten reference views; labels (controls, format characters,
+  non-ASCII, 300 characters, duplicates, empty); empty inputs and no
+  parents; every container; limits (at, over, past the default 4,096,
+  raised); argument failures, each before the limits (299 cases; 28,542 in
+  all). `tests/shapes.rs` against PyO3 `parentlinks_to_py` and
+  `reference_to_py`.
+- [x] T056 Hosts: JS `engine.verifyParentLinks(target, [{label, data,
+  container}], {requireAll, targetContainer})`, `core.rawParentLinks`,
+  `PARENT_LINKS`, types; Java `FhEngine.verifyParentLinks`, `FhParent`,
+  `FhCore.rawParentLinks`, `FhCore.PL_REQUIRE_ALL`. A data buffer given more
+  than once (or as the target too) is copied in once. The JS host turns a
+  result document whose string cannot be allocated into `FH_E_RANGE` too.
+  API tests (verdicts, shapes, reference views and `exact`, gzip parents and
+  target, labels, a buffer given twice, argument checks, the descriptor
+  table, limits and a raised limit) and sweeps of free memory in 64 KiB
+  steps across the fit point (`FH_E_RANGE` or the reference result, byte
+  for byte, never a trap, the instance usable after) in both hosts; both
+  parity replays.
+- [x] T057 Docs: contract 0.6, spec, plan, research R3, README, CHANGELOG.
+
 ## Later (not in this PR)
 
 - [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
 - [x] T013b Combine/convert on bytes (Phase 5).
-- [ ] T013c Parent links on bytes.
+- [x] T013c Parent links on bytes (Phase 6).
 - [ ] T013d FHGM.
 - [ ] T013e A chunked vitalStats (needs a push form of the engine's windowed reader).
 - [ ] T013f A chunked combine (needs a push form of the engine's two passes: the host feeds the sequence once to hash it, then again to write it, as `combine_path` reads the file twice and checks it did not change), and, if wanted, a chunked convert from a sequence file (the verify stream plus the writer).

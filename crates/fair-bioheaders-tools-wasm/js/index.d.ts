@@ -14,6 +14,8 @@ export declare const CONTAINER: Readonly<{
   AUTO: 0; FASTA: 1; FHP_FASTA: 2; GFA: 3; GFF3: 4; METADATA_YAML: 5; METADATA_JSON: 6; UNSUPPORTED: -1;
 }>;
 export declare const ERROR_NAMES: readonly string[];
+/** `FH_PL_*` flags of a parent-link call. */
+export declare const PARENT_LINKS: Readonly<{ REQUIRE_ALL: 1 }>;
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 /** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
 export declare const MAX_INPUT_BYTES: number;
@@ -152,6 +154,18 @@ export declare class FhCore {
   engine(options?: EngineOptions): Engine;
   containerForName(name: string | Uint8Array): number;
   raw(name: string, ...args: (number | Uint8Array)[]): RawResult;
+  /**
+   * The raw parent-link call (`fh_verify_parent_links`): the target and each parent's label and
+   * data copied in (a data object given more than once copied once), the descriptor table built.
+   * Never throws on an rc.
+   */
+  rawParentLinks(
+    engineHandle: number,
+    targetContainer: ContainerName | number | undefined,
+    target: Bytes,
+    parents: ParentInput[],
+    flags: number,
+  ): RawResult;
   /** An export that returns a number, not a result handle (`fh_alloc`, ...); pointers and lengths come back unsigned. */
   rawNumber(name: string, ...args: number[]): number;
   rawVoid(name: string, ...args: number[]): void;
@@ -224,7 +238,79 @@ export declare class Engine {
    * not stamped (`checksum` null).
    */
   convert(data: Bytes, options: { from: ContainerName | number; to: ContainerName | number }): WrittenResult;
+  /**
+   * Verify the target's `derivedFrom` parent claims (rule C3) against candidate parents held
+   * whole (PyO3 `verify_parent_links`, C `fh_engine_verify_parent_links`). Parents are identified
+   * by their index; labels are display text. More parents than `parent_link_parents` or a label
+   * over `parent_link_label_bytes` (4096 each) is `FhError` 3; memory that runs out is `FhError`
+   * 4 and the instance stays usable.
+   */
+  verifyParentLinks(
+    target: Bytes,
+    parents: ParentInput[],
+    options?: { requireAll?: boolean; targetContainer?: ContainerName | number },
+  ): ParentLinksResult;
   free(): void;
+}
+
+/** One candidate parent: `label` is display text (echoed verbatim, escaped in messages). */
+export interface ParentInput {
+  label: string | Uint8Array;
+  data: Bytes;
+  /** Default `auto` (sniffed from content, never from the label). */
+  container?: ContainerName | number;
+}
+
+/** One `derivedFrom` claim, in header order. */
+export interface ParentClaim {
+  index: number;
+  /** null for an incomplete claim's missing text. */
+  header_type: string | null;
+  checksum: string | null;
+  relationship: string | null;
+  verdict: "checked-pass" | "checked-fail" | "not-checked";
+  reason: null | "no-supplied-parent-of-type" | "no-readable-parent-of-type" | "incomplete-claim";
+  /** The parent indices it names: matched, compared, or unreadable. */
+  parents: number[];
+}
+
+/** How the reference reader (Tools-Python `cli._parent`) reads a parent. */
+export interface ReferenceView {
+  status: "read" | "unread" | "raised" | "limit";
+  checksum: string | null;
+  header_type: string | null;
+  metadata: unknown;
+  reason: string | null;
+  /** The Python exception type (raised). */
+  type: string | null;
+  message: string | null;
+  /** Whether `reason` or `message` is exactly the reference's text (unread, raised); null otherwise. */
+  exact: boolean | null;
+  diagnostic: Diagnostic | null;
+}
+
+/** One supplied parent, in call order (its index is its identity). */
+export interface ParentRowResult {
+  label: string;
+  disposition: "recorded-match" | "not-recorded" | "unchecked" | "compared-no-match";
+  /** An unchecked parent's first error. */
+  code: string | null;
+  message: string | null;
+  /** The parent's own verify report (its validity is never folded into `status`). */
+  report: Report;
+  reference: ReferenceView;
+}
+
+/** The parent-link document (the PyO3 `verify_parent_links` dict). */
+export interface ParentLinksResult extends WithJson {
+  /** `pass` only when every claim matched; `not-run` is never a pass. */
+  status: "pass" | "fail" | "not-run";
+  require_all: boolean;
+  claims: ParentClaim[];
+  parents: ParentRowResult[];
+  target: Report;
+  diagnostics: (Diagnostic & { parent: number | null })[];
+  notices: string[];
 }
 
 /**

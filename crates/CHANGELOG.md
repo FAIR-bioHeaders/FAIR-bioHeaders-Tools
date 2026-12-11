@@ -7,6 +7,59 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Parent links on bytes in the Wasm module (spec 017 T013c; Wasm
+  interface 0.6).** New export `fh_verify_parent_links(e, target_c, t_p,
+  t_n, d_p, d_n, flags)`: the target's `derivedFrom` claims checked against
+  candidate parents held whole (rule C3), as the C ABI's
+  `fh_engine_verify_parent_links` and PyO3 `verify_parent_links` do, with
+  their argument checks and the PyO3 dict's shape (claims, parent rows with
+  each parent's report and the reference reader's view and its `exact`
+  flag, the target's report, diagnostics with their parent, notices). The
+  parents are a descriptor table of 20 bytes each (label, container, data);
+  bytes only, no paths. More parents than `parent_link_parents` or a label
+  over `parent_link_label_bytes` (4096 each, raisable) is
+  `FH_E_INVALID_ARGUMENT`, checked before anything sized by the parents is
+  allocated. Hosts: JS `engine.verifyParentLinks(target, [{label, data,
+  container}], {requireAll, targetContainer})` and `core.rawParentLinks`;
+  Java `FhEngine.verifyParentLinks` with `FhParent`. A buffer given as
+  several parents (or as the target too) is copied in once. The 0.6 hosts
+  refuse a 0.5 module and a 0.5 host refuses 0.6. The C ABI stays 0.7.
+  - **Engine (additive):** `Engine::try_verify_parent_links` returning
+    `ParentLinkError` (`Engine(EngineError)` or `OutOfMemory(message)`),
+    and `Engine::check_parent_link_limits` (the limit check
+    `verify_parent_links` makes, with its messages, callable first).
+    Natively it is `verify_parent_links`. In Wasm, where memory only grows,
+    it reserves and releases working room before each step whose memory
+    grows with the inputs: the call's tables (per parent), each input's
+    read (combine's estimate for reading that container, now
+    `Engine::metadata_room`, once for the target and twice for a parent,
+    whose reference view reads its header again), and the verdicts
+    (counted exactly first). The Wasm document is written piece by piece
+    into one fallibly reserved buffer of its exact size, with room for the
+    largest piece reserved first. Memory that runs out is `FH_E_RANGE`
+    (host code 4), never a verdict and never a trap; the instance stays
+    usable. Argument and limit failures come first, whatever the memory.
+  - Whenever memory suffices the document is the native one, byte for
+    byte: 299 new parity cases (every configuration of
+    `c3-parentlink-golden.json`, each also checked natively against the
+    golden summary the C ABI and PyO3 suites pin, with gzip and BGZF
+    parents and targets; every pooled read of
+    `genome-reference-parity.json`; the C ABI suite's reference views;
+    labels, limits, empty inputs, every container, argument failures)
+    replay identically under Node and Chicory (28,542 cases in all).
+  - Swept across the point where memory runs out, in 64 KiB steps, 0
+    traps: under Node 11 shapes (the golden vector, a 2 MiB parent, gzip
+    parents plain and sniffed, large headers plain and gzip, a dense
+    header, large metadata, 1,000 parents, 2,000 claims against 100
+    parents, a large target), under Chicory 5. The room raises the least
+    memory a call needs: about 1.7 MiB free for the golden vector, 8 MiB
+    for a small gzip parent, 20 to 30 MiB for headers of about 220 KB, 21
+    MiB for 1,000 parents and 44 MiB for 2,000 claims against 100 parents
+    (Node). The room is measured, not a bound, as combine's is.
+  - The JS host turns a result document whose string cannot be allocated
+    into `FH_E_RANGE` (it poisoned the instance before), as it already did
+    for binary data.
+
 - **The whole-input strip runs out of memory as an error, not a trap or an
   abort (spec 017 T013g).** New `Engine::try_strip_bytes`, returning
   `StripBytesError` (`Strip(StripError)`, or `OutOfMemory(message)`): the
