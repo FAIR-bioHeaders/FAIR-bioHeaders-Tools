@@ -45,7 +45,7 @@ After instantiation the host calls `_initialize()` once.
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
-  output).
+  output, the whole-input strip's payload).
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -123,6 +123,67 @@ The strip stream is the push form of the engine's streaming strip
   boundaries, as on every streaming path; `fh_strip_bytes` is
   all-or-nothing instead (a rejection has no payload).
 A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
+
+The whole-input strip's memory (`fh_strip_bytes`, T013g): the call strips
+twice. First it does a dry run of the same pipeline into a sink that only
+counts. A rejection or a call failure comes out of the dry run exactly as
+0.5's `fh_strip_bytes` gave it (same code, diagnostic and document), before
+anything input-sized is reserved, so a cheap rejection is never
+`FH_E_RANGE`. Otherwise the dry run gives the payload's exact size (for
+gzip/BGZF, decompressed). The payload buffer is then reserved once, at that
+size, so it never grows by doubling. With it, room for the rest of the
+call is reserved and released at once, then the strip runs into the
+buffer. The room is 512 KiB for a gzip/BGZF input (its inflater). A plain
+input builds no inflater, so it gets 16 KiB (the framer's state, the
+result document and its table entry), plus the input up to 64 KiB when the
+container is sniffed (the sniffing buffer, used only when the input is too
+short or too blank to sniff in place). A gzip/BGZF input also reserves and
+releases 512 KiB before the dry run, for its inflater; a plain input
+builds none, so it needs no room before its rejection. The framer's buffers (the header line
+being framed, a held piece, GFF3's line 1) grow fallibly in both passes.
+They grow by doubling, and GFF3's line 1 is kept at most to `header_bytes`
++ 2 bytes, so it peaks at about three times what is kept.
+
+The dry run costs time: measured under Node, a realistic gzip strip takes
+about 1.65 times as long (128 MiB of ACGT: 0.84 s before, 1.39 s now) and
+a plain one 15-30% longer (1 GiB: 2.70 s before, 3.55 s now). The chunked
+strip (`fh_strip_stream_*`) and the native bindings do not run it; for
+large inputs, strip in chunks, which is also bounded in memory.
+
+When memory runs out the call fails with `FH_E_RANGE`, the buffers are
+dropped first, and the instance stays usable. The message names what did
+not fit:
+
+- "memory ran out holding the stripped payload in memory (n bytes or more);
+  use a host with more memory, or strip in chunks or file to file where the
+  binding can". `n` is the payload's size. When the room beside it is what
+  did not fit, the message adds ", with m bytes of working room beside it".
+- "memory ran out holding the header block while stripping in memory; ...".
+- "memory ran out reserving room to strip the input (524288 bytes); ...".
+- A payload over the largest buffer the module can allocate (2^31 - 1
+  bytes) says so instead, without suggesting more memory.
+
+A container sniffed from a whole input buffers at most the 64 KiB sniffing
+reads and frames the rest in place, however the input is split.
+
+Swept across the point where memory runs out in 64 KiB steps, in both
+hosts, every step was `FH_E_RANGE` or the result, with the same payload:
+
+- a 1-2 MiB FASTA with a header: plain and gzip, explicit and sniffed;
+- BGZF;
+- a late header line (rejected);
+- GFF3, gzip: one line; line 1 split across gzip members; line 1 split at
+  17 bytes and sniffed; line 1 led by 100,000 blanks; each at the default
+  `header_bytes` and at 1 GiB;
+- (Node) a gzip FASTA under a 1 GiB `header_bytes`.
+
+A rejection with a 64 MiB (Node) or 32 MiB (Chicory) gzip payload and 8 or
+4 MiB free is the rejection, not `FH_E_RANGE`: a BOM, a late header line,
+a GFF3 header before its version line, a header over its limit, and
+(`FH_E_INVALID_ARGUMENT`) a sniffed metadata document. Whenever memory
+suffices, the payload, the document, the diagnostics and the call failures
+are 0.5's `fh_strip_bytes`'s (the parity cases are byte-identical to main
+`0c4b06e`). Only a trap became `FH_E_RANGE`.
 A verify stream handle passed to a strip stream export, or the reverse, is
 `FH_E_INVALID_HANDLE`.
 
@@ -272,7 +333,9 @@ had:
   plus the framer's room for the sequence: three times its
   header block (one header line at a time, grown by doubling) and, for
   GFF3, twice its line 1 (held up to `header_bytes` + 2 bytes while it may
-  still be a version line, grown once to that cap); a plain sequence is
+  still be a version line; in a gzip sequence it can span decoder pieces and
+  grows by doubling to that cap, which never holds more than twice the cap;
+  review of #313); a plain sequence is
   scanned for both, a gzip one is charged `header_bytes`.
 
 The header is written only as far as the header limits: once what is
@@ -393,7 +456,8 @@ JSON reader sees the same shape.
 
 Both hosts bound what they copy out of a result: the document
 (`MAX_RESULT_JSON_BYTES`, above) and the binary data
-(`MAX_RESULT_DATA_BYTES`: JS 2^32 bytes, more than the module can hold;
+(`MAX_RESULT_DATA_BYTES`: JS 2^32 bytes, more than any buffer of the
+module, at most 2^31 - 1 bytes;
 Java `Integer.MAX_VALUE - 8`, the longest array). Either bound can be
 lowered (`maxResultJsonBytes`, `maxResultDataBytes`). Data over it, or (JS)
 data whose copy the JavaScript heap cannot allocate, is `FH_E_RANGE`; the
@@ -429,3 +493,14 @@ call without poisoning the instance.
   the engine options accept `seqcol_memory_bytes`. A changed code is outside what
   a minor may change, so it is a new minor: the 0.5 hosts refuse 0.4 and
   0.6, and a 0.4 host refuses a 0.5 module.
+- T013g (still 0.5): `fh_strip_bytes` that runs out of memory is
+  `FH_E_RANGE` where it trapped. Whenever memory suffices it is 0.5's call:
+  the same exports and signatures, sentinels, documents and keys, payloads,
+  diagnostics and codes. Rejections and call failures come first, as
+  before, and the parity cases are byte-identical to the 0.5 module's.
+  `FH_E_RANGE` is a code every 0.5 host already handles on every call (an
+  input it cannot allocate). A trap is not behaviour a host can rely on: it
+  discards the instance. So the minor is unchanged, and a 0.5 host works
+  with the module before and after. (The C ABI stays 0.7 for the same
+  reason: `fh_engine_strip_bytes` returns `FH_E_RANGE` where the process
+  aborted.)

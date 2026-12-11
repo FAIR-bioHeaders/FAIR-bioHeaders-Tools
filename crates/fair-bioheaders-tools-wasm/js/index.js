@@ -63,8 +63,9 @@ export const MAX_INPUT_BYTES = 0x7fffffff;
 export const MAX_RESULT_JSON_BYTES = 536870888;
 
 // The largest binary output (a strip payload, a combine or convert output)
-// this host copies out of the module: 2^32 bytes, the whole of a 4 GiB
-// linear memory (no output can be larger), so by default only a lowered
+// this host copies out of the module: 2^32 bytes, more than any output
+// can be (one module buffer is at most 2^31 - 1 bytes, wasm32's isize::MAX;
+// a larger payload is FH_E_RANGE in the module), so by default only a lowered
 // bound (`maxResultDataBytes`) refuses one. A larger one is a range error
 // (FH_E_RANGE), freed in the module, and the instance stays usable; so is
 // an output the JavaScript heap cannot allocate a copy of.

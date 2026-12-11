@@ -16,7 +16,7 @@
 
 mod corpus;
 
-use fair_bioheaders_tools::{Container, Engine, StripError, StripSummary};
+use fair_bioheaders_tools::{Container, Engine, StripBytesError, StripError, StripSummary};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -194,6 +194,59 @@ fn strip_parity_against_the_pinned_reference() {
         "expected the full pinned inventory, ran {ran} (skipped {skipped})"
     );
     eprintln!("strip parity: {ran} entries verified, {skipped} skipped");
+}
+
+/// Spec 017 T013g: the fallible whole-input strip (`try_strip_bytes`, which
+/// the C ABI, PyO3 and Wasm `strip_bytes` call) gives `strip_bytes`'s
+/// payload, summary and diagnostic for every resolvable manifest entry,
+/// with its explicit container and sniffed.
+#[test]
+fn try_strip_bytes_matches_strip_bytes_on_the_manifest() {
+    let engine = Engine::new().unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/strip-parity.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut compared = 0usize;
+    for entry in manifest["entries"].as_array().unwrap() {
+        let rel = entry["file"].as_str().unwrap();
+        let Some(path) = resolve(rel) else { continue };
+        let bytes = std::fs::read(&path).unwrap();
+        for container in [
+            container_for(entry["kind"].as_str().unwrap()),
+            Container::Auto,
+        ] {
+            let expected = engine.strip_bytes(container, &bytes);
+            let got = engine.try_strip_bytes(container, &bytes);
+            match (&expected, &got) {
+                (Ok((p, s)), Ok((q, t))) => {
+                    assert_eq!(p, q, "{rel} {container:?}");
+                    assert_eq!(
+                        (s.header_lines, s.header_bytes, s.payload_bytes),
+                        (t.header_lines, t.header_bytes, t.payload_bytes),
+                        "{rel} {container:?}"
+                    );
+                }
+                (
+                    Err(StripError::Framing { diagnostic: d, .. }),
+                    Err(StripBytesError::Strip(StripError::Framing { diagnostic: e, .. })),
+                ) => assert_eq!(d, e, "{rel} {container:?}"),
+                (
+                    Err(StripError::Engine(a)),
+                    Err(StripBytesError::Strip(StripError::Engine(b))),
+                ) => {
+                    assert_eq!(a, b, "{rel} {container:?}")
+                }
+                _ => panic!("{rel} {container:?}: {expected:?} vs {got:?}"),
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared >= 1000, "compared {compared}");
+    eprintln!("try_strip_bytes: {compared} strips identical to strip_bytes");
 }
 
 #[test]

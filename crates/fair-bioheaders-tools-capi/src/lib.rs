@@ -29,7 +29,7 @@ use fair_bioheaders_tools::{
     HeaderReportError, InputSource, Layer, LayerStatus, LimitKind, NotCheckedReason, Number,
     NumberKind, Operation, Outcome, ParentDisposition, ParentLinkOptions, ParentLinkReport,
     ParentLinkStatus, ParentSource, ReferenceParent, Report, SeqCol, SeqColError, Severity,
-    StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
+    StripBytesError, StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -1596,7 +1596,8 @@ fn strip_result(
 /// Strip the header block from a buffer, all-or-nothing (ABI 0.2). The input
 /// may be gzip/BGZF; the payload is plain. A framing rejection is FH_OK with
 /// status FH_STRIP_REJECTED and no payload; a metadata container is
-/// FH_E_INVALID_ARGUMENT.
+/// FH_E_INVALID_ARGUMENT. Memory that runs out holding the payload is
+/// FH_E_RANGE (a call failure, not a verdict), not an abort.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_strip_bytes(
     e: *const fh_engine,
@@ -1617,10 +1618,11 @@ pub unsafe extern "C" fn fh_engine_strip_bytes(
             let c = container(c).ok_or((FH_E_INVALID_ARGUMENT, "unknown container".to_owned()))?;
             let input = bytes_in(data, n)
                 .ok_or((FH_E_NULL_ARG, "data is NULL with nonzero length".to_owned()))?;
-            let result = engine
-                .engine
-                .strip_bytes(c, input)
-                .map(|(payload, summary)| (Some(payload), summary));
+            let result = match engine.engine.try_strip_bytes(c, input) {
+                Ok((payload, summary)) => Ok((Some(payload), summary)),
+                Err(StripBytesError::Strip(e)) => Err(e),
+                Err(StripBytesError::OutOfMemory(m)) => return Err((FH_E_RANGE, m)),
+            };
             *out = Box::into_raw(Box::new(strip_result(result, false)?));
             Ok(())
         })

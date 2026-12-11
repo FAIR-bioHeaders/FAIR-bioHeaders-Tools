@@ -925,7 +925,8 @@ void fh_stream_free(fh_stream *s);
  Strip the header block from a buffer, all-or-nothing (ABI 0.2). The input
  may be gzip/BGZF; the payload is plain. A framing rejection is FH_OK with
  status FH_STRIP_REJECTED and no payload; a metadata container is
- FH_E_INVALID_ARGUMENT.
+ FH_E_INVALID_ARGUMENT. Memory that runs out holding the payload is
+ FH_E_RANGE (a call failure, not a verdict), not an abort.
  */
 fh_rc fh_engine_strip_bytes(const fh_engine *e,
                             int32_t c,

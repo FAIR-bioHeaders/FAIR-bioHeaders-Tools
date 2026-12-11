@@ -20,8 +20,8 @@ use fair_bioheaders_tools::{
     ChecksumResult, CombineError, Combined, Container, Converted, Diagnostic, Engine,
     EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
     LimitKind, Location, Operation, Progress, Provenance, Report, Selection, SeqCol,
-    SeqColDigester, SeqColError, SeqColLevel1, StripError, StripSummary, Stripper, Value, Verifier,
-    VitalStats, VitalStatsError,
+    SeqColDigester, SeqColError, SeqColLevel1, StripBytesError, StripError, StripSummary, Stripper,
+    Value, Verifier, VitalStats, VitalStatsError,
 };
 use serde_json::{Map, Value as Json, json};
 
@@ -568,17 +568,23 @@ fn rejected_json(d: &Diagnostic, written_bytes: u64) -> String {
 
 /// `fh_engine_strip_bytes`: the header block removed, all-or-nothing. The
 /// JSON is the PyO3 `strip_bytes` shape without the payload, which is
-/// returned beside it (empty on a rejection).
+/// returned beside it (empty on a rejection). `Engine::try_strip_bytes`: a
+/// dry run gives a rejection or call failure first, as before, or the
+/// payload's exact size; the buffer is then allocated fallibly, once, with
+/// working room reserved beside it, and the framer's buffers grow
+/// fallibly, so memory that runs out is `FH_E_RANGE`, not a trap (spec 017
+/// T013g).
 pub fn strip_bytes(engine: &Engine, c: i32, data: &[u8]) -> Result<(String, Vec<u8>), Failure> {
-    match engine.strip_bytes(container(c)?, data) {
+    match engine.try_strip_bytes(container(c)?, data) {
         Ok((payload, summary)) => Ok((stripped_json(summary), payload)),
         // The atomic path returns nothing on a rejection, so no byte
         // reached the caller (PyO3 reports 0 the same way).
-        Err(StripError::Framing {
+        Err(StripBytesError::Strip(StripError::Framing {
             diagnostic: d,
             written_bytes: _,
-        }) => Ok((rejected_json(&d, 0), Vec::new())),
-        Err(StripError::Engine(e)) => Err(e.into()),
+        })) => Ok((rejected_json(&d, 0), Vec::new())),
+        Err(StripBytesError::Strip(StripError::Engine(e))) => Err(e.into()),
+        Err(StripBytesError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
     }
 }
 

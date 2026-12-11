@@ -230,7 +230,10 @@ the panic message in an owned `fh_error`; a stream that panicked returns
 `FH_E_STATE` afterwards. The library must be built with `panic = "unwind"`.
 
 **Not contained**: `panic = "abort"` builds; a panic while already panicking; a
-panic in `Drop` during unwinding; allocation failure (Rust aborts); stack
+panic in `Drop` during unwinding; allocation failure (Rust aborts), except
+the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
+result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload);
+stack
 overflow; `abort` inside a dependency; and memory corruption caused by a host
 that violates the pointer, length or ownership rules. Input-sized allocations
 are bounded by the engine limits before they are made, and YAML/JSON nesting is

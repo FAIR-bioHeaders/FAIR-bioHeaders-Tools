@@ -20,8 +20,8 @@ export declare const MAX_INPUT_BYTES: number;
 /** The largest result document decoded (V8's longest string); a larger one is an `FhError` with code 4 (range). */
 export declare const MAX_RESULT_JSON_BYTES: number;
 /**
- * The largest binary output copied out of the module (2^32 bytes: more than a 4 GiB linear memory
- * holds); only a lowered `maxResultDataBytes` refuses one, as `FhError` code 4 (range), as is an
+ * The largest binary output copied out of the module (2^32 bytes: more than any output can be, as
+ * one module buffer is at most 2^31 - 1 bytes); only a lowered `maxResultDataBytes` refuses one, as `FhError` code 4 (range), as is an
  * output the JavaScript heap cannot allocate a copy of. The instance stays usable.
  */
 export declare const MAX_RESULT_DATA_BYTES: number;

@@ -7,6 +7,70 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The whole-input strip runs out of memory as an error, not a trap or an
+  abort (spec 017 T013g).** New `Engine::try_strip_bytes`, returning
+  `StripBytesError` (`Strip(StripError)`, or `OutOfMemory(message)`): the
+  same payload, summary and diagnostics as `Engine::strip_bytes`, with the
+  payload buffer allocated fallibly. `Engine::strip_bytes` is unchanged.
+  - **Wasm** (`fh_strip_bytes`):
+    - The strip first does a dry run of the same pipeline into a counting
+      sink. A rejection or a call failure comes from it exactly as before,
+      before anything input-sized is reserved, so a cheap rejection is
+      never `FH_E_RANGE`. Otherwise it gives the payload's exact size.
+    - The buffer is then reserved once at that size (never grown by
+      doubling), with room reserved and released beside it: 512 KiB for a
+      gzip input, which also reserves 512 KiB before the dry run for its
+      inflater; 16 KiB for a plain input (plus the input up to 64 KiB when
+      its container is sniffed), so a small plain strip still works with
+      little memory free.
+    - The dry run costs time. Measured under Node, a realistic gzip strip
+      takes about 1.65 times as long (128 MiB of ACGT: 0.84 s before,
+      1.39 s now), and a plain one 15-30% longer (1 GiB: 2.70 s before,
+      3.55 s now). The native bindings and the chunked strip
+      (`fh_strip_stream_*`) are unaffected. For large inputs, strip in
+      chunks.
+    - The framer's buffers grow fallibly.
+    - A payload, room or header block that does not fit is `FH_E_RANGE`
+      (host code 4: "memory ran out holding the stripped payload in memory
+      (n bytes or more); use a host with more memory, or strip in chunks
+      or file to file where the binding can"), and the instance stays
+      usable. Before, it trapped and poisoned the instance. A payload over
+      one buffer's limit (2^31 - 1 bytes) says so instead of asking for
+      more memory.
+    - Swept across the point where memory runs out in both hosts, 0 traps:
+      plain, gzip, BGZF, sniffed, a rejection, and gzip GFF3 that is one
+      line, whose line 1 is split across members or led by blanks, at the
+      default and a 1 GiB `header_bytes`.
+    - Whenever memory suffices, payloads, documents, diagnostics and call
+      failures are unchanged (the parity cases are byte-identical to
+      0.7.0's).
+    - The Wasm interface stays 0.5 and the C ABI 0.7: only a trap or an
+      abort became `FH_E_RANGE`, a code every host already handles.
+    - Combine has the same count-then-reserve shape: Tools#314.
+  - **GFF3's line 1, split across decoder pieces, grows by doubling up to
+    what is kept, not straight to the cap (review of #313).** Under a
+    raised `header_bytes` a short version line split across gzip members
+    reserved the whole limit (1 GiB). Combine's framer room is unchanged:
+    a gzip line 1 is charged twice the cap, which bounds the doubling
+    (each step is capped there), and a plain line 1 arrives in one piece.
+  - **C ABI** (`fh_engine_strip_bytes`) and **PyO3** (`Engine.strip_bytes`,
+    so `fair_bioheaders_tools.Engine.strip` on bytes): memory that runs out
+    holding the payload is `FH_E_RANGE` / `MemoryError` instead of an
+    abort; in Python the payload's `bytes` copy is fallible too (it
+    panicked with `PyObject pointer is null`), on `strip_path` without an
+    output as well. Natively the strip is still one pass with the same allocations
+    (the input's size first, growing as before), each now fallible, so
+    nothing else changes; no room is reserved there. The ABI stays 0.7
+    (no symbol or signature changed).
+  - A sniffed container buffers at most the 64 KiB sniffing reads, and the
+    rest of a piece is framed in place. Before, a whole plain input was
+    copied into the sniffing buffer, and so was a large chunk after a short
+    first one. This applies to every binding: one input-sized allocation
+    fewer for `auto`.
+  - `strip::fault::fail_output_allocation` (fault injection) makes the
+    payload allocation fail; a C test checks the `FH_E_RANGE` arm, and a
+    Python test under `RLIMIT_AS` the `MemoryError` arm (a 512 MiB strip).
+
 ## 0.7.0 — 2026-12-10
 
 C ABI 0.7 (additive over 0.6: SeqCol's own limit, `seqcol_memory_bytes`),

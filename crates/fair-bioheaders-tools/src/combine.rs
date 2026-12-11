@@ -371,12 +371,12 @@ impl<'a> Stamp<'a> {
 ///
 /// The allowances are measured, not bounds: metadata of a shape the
 /// measurements did not cover can need more.
-mod room {
+pub(crate) mod room {
     /// Whether the room is reserved at all: only where memory only grows.
-    pub(super) const RESERVED: bool = cfg!(target_arch = "wasm32");
+    pub(crate) const RESERVED: bool = cfg!(target_arch = "wasm32");
     /// Fixed allowance (the inflater, the hasher, small buffers, the
     /// binding's result).
-    pub(super) const FIXED: usize = 512 << 10;
+    pub(crate) const FIXED: usize = 512 << 10;
     /// Per byte of metadata read (its text, the decoded scalars, the record,
     /// the header written from it); measured at up to about 14 times for
     /// long scalars, with the input itself counted.
@@ -970,8 +970,13 @@ impl Engine {
 
     /// Memory a framer holds for a sequence file of `kind` (`input`, plain
     /// or gzip): one header line at a time, grown by doubling (up to three
-    /// times the header block), and GFF3's line 1 (its first piece and the
-    /// buffer, capped at the header limit). A plain input is scanned for
+    /// times the header block), and GFF3's line 1, charged twice (kept up
+    /// to the header limit). A plain input reaches the framer in one piece,
+    /// so its line 1 is never grown. A gzip input's may span decoder pieces
+    /// and grow by doubling (review of #313), which peaks at up to three
+    /// times what is kept, but never past twice the cap (each step is
+    /// capped there: the old block below the cap plus the new one at it),
+    /// and a gzip input is charged the cap. A plain input is scanned for
     /// both without allocating; a gzip input is charged the limit.
     fn framer_room(&self, kind: Kind, input: &[u8]) -> usize {
         let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
@@ -1719,6 +1724,25 @@ mod tests {
         let mut items = items.clone();
         items.push((key.to_owned(), value));
         Value::Object(items)
+    }
+
+    /// Review of #313 (m1): GFF3's line 1 grows by doubling capped at what
+    /// is kept, so in a gzip input its peak is never past twice the cap; a
+    /// plain input's arrives in one piece. Both are charged what main
+    /// charged (twice line 1, the cap for gzip).
+    #[test]
+    fn gff3_line_one_room_is_at_most_twice_the_cap() {
+        let engine = Engine::new().unwrap();
+        let cap = engine.size_limit(LimitKind::HeaderBytes) + 2;
+        let short = b"##gff-version 3\nchr1\t.\tgene\n";
+        assert_eq!(engine.framer_room(Kind::Gff3, short), 2 * 16);
+        let mut long = b"##gff-version 3".to_vec();
+        long.resize(3 << 20, b'A');
+        assert_eq!(engine.framer_room(Kind::Gff3, &long), 2 * cap);
+        assert_eq!(
+            engine.framer_room(Kind::Gff3, &gzip(&long)),
+            3 * cap + 2 * cap
+        );
     }
 
     /// Review of #305 (round 3, L-1): a FASTA whose first line is neither

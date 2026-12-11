@@ -13,8 +13,8 @@ use fair_bioheaders_tools::{
     FhgmContract, FhgmError, FhgmOptions, FhgmReport, GenomeInput, GenomeMatch,
     GenomeReferenceResult, GenomeSource, HeaderReport, HeaderReportError, InputSource, Layer,
     LimitKind, NotCheckedReason, NumberKind, Operation, ParentDisposition, ParentLinkOptions,
-    ParentLinkReport, ParentSource, ReferenceParent, Report, SeqCol, SeqColError, StripError,
-    StripSummary, Value, Verifier, VitalStats, VitalStatsError,
+    ParentLinkReport, ParentSource, ReferenceParent, Report, SeqCol, SeqColError, StripBytesError,
+    StripError, StripSummary, Value, Verifier, VitalStats, VitalStatsError,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
@@ -281,7 +281,13 @@ fn strip_to_py<'py>(
     match result {
         Ok((payload, summary)) => {
             out.set_item("status", "stripped")?;
-            out.set_item("payload", payload.map(|p| PyBytes::new(py, &p)))?;
+            // Copied fallibly: memory that runs out raises MemoryError, not
+            // a panic (spec 017 T013g); the payload is freed first.
+            let payload = match payload {
+                Some(p) => Some(py_bytes(py, &p)?),
+                None => None,
+            };
+            out.set_item("payload", payload)?;
             out.set_item("header_lines", summary.header_lines)?;
             out.set_item("header_bytes", summary.header_bytes)?;
             out.set_item("payload_bytes", summary.payload_bytes)?;
@@ -1264,6 +1270,8 @@ impl NativeEngine {
     }
 
     /// Strip the header block from an in-memory input, all-or-nothing.
+    /// Memory that runs out holding the payload raises `MemoryError` (a
+    /// condition of the machine, not a verdict), not an abort.
     fn strip_bytes<'py>(
         &self,
         py: Python<'py>,
@@ -1273,12 +1281,19 @@ impl NativeEngine {
         let c = container(container_name)?;
         let result = if let Ok(bytes) = data.cast::<PyBytes>() {
             let slice: &[u8] = bytes.as_bytes();
-            py.detach(|| self.engine.strip_bytes(c, slice))
+            py.detach(|| self.engine.try_strip_bytes(c, slice))
         } else {
             let owned: Vec<u8> = data.extract()?;
-            py.detach(|| self.engine.strip_bytes(c, &owned))
+            py.detach(|| self.engine.try_strip_bytes(c, &owned))
         };
-        strip_to_py(py, result.map(|(p, s)| (Some(p), s)), false)
+        let result = match result {
+            Ok((payload, summary)) => Ok((Some(payload), summary)),
+            Err(StripBytesError::Strip(e)) => Err(e),
+            Err(StripBytesError::OutOfMemory(m)) => {
+                return Err(pyo3::exceptions::PyMemoryError::new_err(m));
+            }
+        };
+        strip_to_py(py, result, false)
     }
 
     /// Strip a file, streaming. With `output`, the plain payload replaces

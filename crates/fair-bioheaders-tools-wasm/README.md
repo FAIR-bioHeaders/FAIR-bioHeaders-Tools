@@ -175,6 +175,27 @@ memory by the input plus 1.002 times the output under Node (160 MiB under
 Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
 (Chicory 1.025; most of the excess is the working room's charge for a gzip
 sequence's header).
+A whole-input strip (`fh_strip_bytes`) holds the input and one payload
+buffer, sized exactly. A dry run of the strip into a counting sink comes
+first. It gives a rejection or a call failure exactly as before, before
+anything input-sized is reserved, and otherwise the payload's size
+(decompressed, for gzip/BGZF). The buffer is reserved once at that size,
+with room reserved and released beside it: 512 KiB for a gzip input,
+which also reserves 512 KiB before the dry run for its inflater; for a
+plain input 16 KiB, plus the input up to 64 KiB when its container is
+sniffed. The framer's buffers grow fallibly. A payload, room or header block that does not fit is
+`FH_E_RANGE` ("memory ran out holding the stripped payload in memory (n
+bytes or more); use a host with more memory, or strip in chunks or file to
+file where the binding can"), not a trap (task T013g). Measured under Node,
+a 2 MiB plain FASTA strips from about 4.5 MiB free and its gzip from about
+2.5 MiB. Whenever memory suffices, the payload, document and diagnostics
+are 0.5's `fh_strip_bytes`'s.
+The dry run costs time. Measured under Node, a realistic gzip strip takes
+about 1.65 times as long (128 MiB of ACGT: 0.84 s before, 1.39 s now) and a
+plain one 15-30% longer (1 GiB: 2.70 s before, 3.55 s now). The native
+bindings and the chunked strip (`fh_strip_stream_*`, `stripChunks`,
+`FhEngine.stripStream`) are unaffected: for large inputs, strip in chunks,
+which is also bounded in memory.
 So about the strip column's sizes for a plain sequence; for a gzip
 sequence, the compressed input plus the decompressed output. A restamp
 (the same buffer as both inputs) holds the file once, plus its output.
@@ -217,16 +238,19 @@ the metadata, so about 0.5 GiB at the default limit.
   call and leaves the instance usable. So does a combine whose output, or
   the working room reserved beside it, does not fit (swept across that
   point in 64 KiB steps in both hosts for the shapes the contract lists:
-  `FH_E_RANGE` or written at every step), and a SeqCol whose collection does not. Running out of memory
+  `FH_E_RANGE` or written at every step), a whole-input strip whose payload
+  or working room does not fit (likewise swept: `FH_E_RANGE` or its result,
+  plain, gzip, BGZF, sniffed, gzip GFF3 shapes including a line 1 split
+  across members, at the default and a raised header limit, a rejection),
+  and a SeqCol whose collection does not. Running out of memory
   elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
-  poisoned. That is: a whole-input strip whose payload no longer fits
-  (task T013g); a convert of metadata near the limits on a nearly full
+  poisoned. That is: a convert of metadata near the limits on a nearly full
   instance (it reserves no room); a combine whose metadata needs more than
   the measured room (metadata of an unusual shape); and any small
   allocation of another call that meets full memory.
 - Both hosts bound a result's binary output, as they bound its document
   (`MAX_RESULT_JSON_BYTES`): `MAX_RESULT_DATA_BYTES` (JS 2^32, more than
-  the module can hold; Java `Integer.MAX_VALUE - 8`, the longest array),
+  any module buffer, which is at most 2^31 - 1 bytes; Java `Integer.MAX_VALUE - 8`, the longest array),
   lowerable for tests (`maxResultDataBytes`). An output over it, or (JS) one
   whose copy the JavaScript heap cannot allocate, is `FH_E_RANGE`, freed in
   the module, and the instance stays usable; on the JVM a heap too small for
