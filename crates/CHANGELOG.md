@@ -16,14 +16,19 @@ are released together from `core-vX.Y.Z` tags; see
   hashes each chunk whole; its end stamps the checksum and validates the
   header (`write` or `rejected`); pass 2 releases the output in pieces
   below 2.1 MiB (plus the header the first time), answering how much of the
-  chunk it consumed; the finish gives the rest and `fh_combine_bytes`'s
-  document, whose `output_bytes` counts every byte released. Output and
-  document equal `fh_combine_bytes` on the whole sequence however either
-  pass is split. Nothing is released before the header is valid. A pass 2
+  chunk it consumed; the finish gives the rest and the written document,
+  whose `output_bytes` counts every byte released. Output and document
+  equal the native `combine_path` on a file of the sequence however either
+  pass is split (and `fh_combine_bytes` on the whole sequence except for
+  inputs with two faults, where whole-input and file calls already
+  differ). Nothing is released before the header is valid. A pass 2
   that differs from pass 1 (by a keyed digest and the length of the
   stripped stream, as natively) fails at the finish with
-  `FH_E_INVALID_ARGUMENT`, one that frames differently ends `rejected`; in
-  both cases output already went out. Memory is the record and header, the
+  `FH_E_INVALID_ARGUMENT` with `"reason": "sequence-changed"` (JS
+  `FhError.reason`, Java `FhException.reason()`; a new optional member of
+  the failure JSON), one that frames differently ends `rejected`; in both
+  cases output already went out, so output is provisional until `finish`.
+  The digest is keyed from WASI `random_get`, which must be a CSPRNG. Memory is the record and header, the
   gzip decoder, the framer's header lines and one call's output: a 4.5 GiB
   FASTA in 6.7 MiB of linear memory under Node (about 45 seconds). Running
   out of memory is `FH_E_RANGE` and finishes only that stream; calls out of
@@ -46,6 +51,18 @@ are released together from `core-vX.Y.Z` tags; see
     (main's PyO3 and C ABI against the new ones over 496 adversarial
     cases). A GFF3 line 1 is held to `header_bytes` + 16 bytes while it may
     be a version line (a longer one is rejected as before).
+  - **Review of #318:** in Wasm a long GFF3 version line's copies are
+    reserved as room, so it is `FH_E_RANGE` instead of a trap, in the
+    stream and in `fh_combine_bytes`; the allocator's emergency block now
+    serves only allocations of at most 4 KiB (a fallible 64 KiB buffer
+    could take it and leave the failure to trap); the strip stream reserves
+    its payload fallibly and runs out as `FH_E_RANGE` (it could trap); the
+    framer judges a GFF3 line 1 ending in a CR just past the header cap
+    the same however the CR is split from what follows (natively too); a
+    gzip write's buffer is presized as for the default budget whatever the
+    budget. The framer's order of the header-size and in-memory limits on
+    one header line over both is chunk-dependent, as before this PR (every
+    stream; a whole-input call and a file call can differ).
 
 - **A chunked vitalStats in the Wasm module (spec 017 T013e; Wasm interface
   0.8).** New exports `fh_vital_stats_stream_new(e)`,

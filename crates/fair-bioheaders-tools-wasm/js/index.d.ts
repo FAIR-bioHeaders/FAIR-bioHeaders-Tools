@@ -38,6 +38,11 @@ export declare const MAX_RESULT_DATA_BYTES: number;
 export declare class FhError extends Error {
   readonly code: number;
   readonly error: string;
+  /**
+   * A machine-readable reason for a few failures, else null. Interface 0.9 has one:
+   * `"sequence-changed"`, a combine stream whose second pass differs from its first (code 3).
+   */
+  readonly reason: string | null;
 }
 
 export interface EngineOptions {

@@ -119,11 +119,15 @@ function options(value, what) {
 }
 
 export class FhError extends Error {
-  constructor(code, message) {
+  constructor(code, message, reason = null) {
     super(message);
     this.name = "FhError";
     this.code = code;
     this.error = ERROR_NAMES[code] ?? "unknown";
+    // A machine-readable reason for a few failures (interface 0.9:
+    // "sequence-changed", a combine stream's second pass that differs from
+    // its first), null otherwise.
+    this.reason = reason;
   }
 }
 
@@ -528,7 +532,7 @@ export class FhCore {
     const out = this.#take(this.#call(f));
     if (out.rc !== 0) {
       const failure = JSON.parse(out.json);
-      throw new FhError(out.rc, failure.message);
+      throw new FhError(out.rc, failure.message, failure.reason ?? null);
     }
     return out;
   }
@@ -1322,6 +1326,9 @@ export class CombineStream {
         if (progress.progress === "rejected") this.rejected = true;
         if (out.data.length > 0) yield out.data;
         if (this.rejected) return;
+        // The module consumes something of a non-empty chunk unless it
+        // rejects; a call that does not would make this loop spin.
+        if (!(progress.consumed > 0) && off < n) throw new FhError(9, "fh_combine_stream_write: consumed nothing of a non-empty chunk");
         off += progress.consumed;
       } while (off < n);
     } finally {
@@ -1433,6 +1440,9 @@ export class StripStream {
         if (progress.progress === "rejected") this.rejected = true;
         if (out.data.length > 0) yield out.data;
         if (this.rejected) return;
+        // The module consumes something of a non-empty chunk unless it
+        // rejects; a call that does not would make this loop spin.
+        if (!(progress.consumed > 0) && off < n) throw new FhError(9, "fh_strip_stream_feed: consumed nothing of a non-empty chunk");
         off += progress.consumed;
       } while (off < n);
     } finally {

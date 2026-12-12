@@ -466,9 +466,15 @@ impl Framer {
                     .iter()
                     .take_while(|b| matches!(b, b' ' | b'\t'))
                     .count();
-                let line_done = complete || is_final || held_cr;
-                if self.first_line.len() >= limit && !(self.first_line.len() == limit && line_done)
-                {
+                // A CR held at the end of a piece does not end line 1 here:
+                // it is presented again with the next piece, which says
+                // whether an LF follows, and line 1 is judged then with its
+                // line break counted as when it is read whole (review of
+                // #318: a line 1 at or one byte over the limit, split just
+                // after its CR, passed where the whole line is G1).
+                let line_done = complete || is_final;
+                let len = self.first_line.len();
+                if len >= limit && !(len == limit && (line_done || held_cr)) {
                     let text = rstrip(&self.first_line[..limit], b"\r\n");
                     let stripped = &text[self.first_blank.min(text.len())..];
                     if stripped.starts_with(VERSION_PREFIX) || VERSION_PREFIX.starts_with(stripped)

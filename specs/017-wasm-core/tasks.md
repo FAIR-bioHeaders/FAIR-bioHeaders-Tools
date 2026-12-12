@@ -401,6 +401,22 @@ refuse 0.8). The C ABI stays 0.7. A chunked convert is left for later
   before is unharmed, the instance usable. A 4.5 GiB combine under Node
   (`FH_WASM_LONG=1`, not in CI). Both parity replays.
 - [x] T076 Docs: contract 0.9, spec, plan, research R3, README, CHANGELOG.
+- [x] T077 Review of #318: a long GFF3 version line's copies (the
+  verifier's, the check's) reserved as room, 3 bytes a lead byte, in the
+  stream and `fh_combine_bytes` (it trapped between about 2.9 and 4.2 MB
+  free); the emergency block only for allocations of at most 4 KiB, and
+  the strip stream's payload reserved fallibly with room (a 64 KiB write
+  or feed with nothing left beside it trapped); the framer's GFF3 line 1
+  judged the same when a chunk ends at a held CR just past the cap; a
+  gzip presize no larger than the default budget's; `"reason":
+  "sequence-changed"` on a changed second pass (JS `FhError.reason`,
+  Java `FhException.reason()`); host loops that throw rather than spin on
+  a call consuming nothing; the stray Python receipts removed; docs (the
+  stream equals `combine_path`; output provisional until `finish`; a
+  CSPRNG for `random_get`; the GFF3 lead in the first piece; the
+  chunk-dependent limit order of the framer, which predates the PR);
+  CI timeouts raised (node 45, build 55 minutes) and the node-limit
+  sweep shape trimmed to 4,000 items.
 
 ## Later (not in this PR)
 

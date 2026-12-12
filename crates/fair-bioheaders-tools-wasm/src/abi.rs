@@ -32,16 +32,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // ------------------------------------------------------ emergency room
 
 /// The module's allocator: the system's, with a small emergency block held
-/// back (review of #315). When an allocation of at most its size fails, the
-/// block is released and the allocation tried again, so the few small
-/// allocations that report a failure (its message, its JSON, the result's
-/// table entry) never meet full memory, which would abort and trap. It is
-/// taken back after each call that returns a result ([`rearm`]), when
-/// memory allows; until then a call has no emergency room.
+/// back (review of #315). When an allocation of at most [`RELEASE_BYTES`]
+/// fails, the block is released and the allocation tried again, so the few
+/// small allocations that report a failure (its message, its JSON, the
+/// result's table entry) never meet full memory, which would abort and
+/// trap. A larger allocation never draws on it (review of #318: a stream's
+/// fallible 64 KiB output buffer took the whole block, and the failure
+/// that followed had nothing left for its message). It is taken back after
+/// each call that returns a result ([`rearm`]), when memory allows; until
+/// then a call has no emergency room.
 struct Allocator;
 
 /// The emergency block's size: far more than reporting a failure needs.
 const EMERGENCY_BYTES: usize = 64 << 10;
+/// The largest allocation the block is released for: reporting a failure
+/// allocates far less, and what it serves leaves most of the block free.
+const RELEASE_BYTES: usize = 4 << 10;
 const EMERGENCY: Layout = match Layout::from_size_align(EMERGENCY_BYTES, 16) {
     Ok(layout) => layout,
     Err(_) => panic!("emergency layout"),
@@ -53,7 +59,7 @@ static EMERGENCY_BLOCK: AtomicUsize = AtomicUsize::new(0);
 /// Release the emergency block for an allocation of `size` bytes that
 /// failed; whether there was one to release.
 fn release(size: usize) -> bool {
-    if size > EMERGENCY_BYTES {
+    if size > RELEASE_BYTES {
         return false;
     }
     match EMERGENCY_BLOCK.swap(0, Ordering::Relaxed) {

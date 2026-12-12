@@ -102,7 +102,13 @@ public final class FhCombineStream implements AutoCloseable {
                 if (rejected) {
                     return;
                 }
-                done += FhStripStream.numberOf(r.json(), "consumed");
+                long consumed = FhStripStream.numberOf(r.json(), "consumed");
+                // The module consumes something of a non-empty chunk unless it rejects; a call
+                // that does not would make this loop spin.
+                if (consumed <= 0 && done < len) {
+                    throw new FhException(9, "fh_combine_stream_write: consumed nothing of a non-empty chunk");
+                }
+                done += consumed;
             } while (done < len);
         } finally {
             core.unhold(p, len);

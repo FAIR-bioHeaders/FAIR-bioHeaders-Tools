@@ -6,6 +6,7 @@ package io.github.fairbioheaders.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -2020,7 +2021,12 @@ class FhCoreTest {
                     () -> combineStreamed(engine, FhCore.C_FASTA, file, body, FhCore.C_FASTA, 64, 64, second));
             assertEquals(3, e.code());
             assertTrue(e.getMessage().contains("changed"), e.getMessage());
+            assertEquals("sequence-changed", e.reason());
         }
+        assertNull(new FhException(3, "x").reason());
+        assertEquals("r", FhException.stringOf(
+                "{\"error\":\"x\",\"code\":3,\"message\":\"a \\\"reason\\\":\\\"no\\\"\",\"reason\":\"r\"}", "reason"));
+        assertNull(FhException.stringOf("{\"error\":\"x\",\"code\":3,\"message\":\"\\\"reason\\\":\\\"no\\\"\"}", "reason"));
         FhCore.Result reframed = combineStreamed(engine, FhCore.C_FASTA, file, body, FhCore.C_FASTA, 64, 64,
                 utf8(">s\nACGT\n;~late: x\n"));
         assertEquals("R10.late-header", JSON.readTree(reframed.json()).get("diagnostic").get("code").asText());
@@ -2029,6 +2035,72 @@ class FhCoreTest {
                 () -> new ByteArrayInputStream(reads[0]++ == 0 ? body : flipped), java.io.OutputStream.nullOutputStream(),
                 64)).code());
         assertFalse(core.poisoned());
+    }
+
+    /** Everything but one block of {@code n} bytes; returns what to release. */
+    private static List<long[]> leaveOnly(FhCore core, long n) {
+        long budget = n > 0 ? core.call("fh_alloc", n)[0] : 0;
+        List<long[]> held = new ArrayList<>();
+        for (long size = Integer.MAX_VALUE - 131071L; size >= 16; size = size > 256 ? size >>> 1 : size - 16) {
+            for (long p; (p = core.call("fh_alloc", size)[0]) != 0; ) {
+                held.add(new long[] {p, size});
+            }
+        }
+        if (budget != 0) {
+            core.call("fh_free", budget, n);
+        }
+        return held;
+    }
+
+    @Test
+    void a64KiBChunkWithNoMemoryLeftIsRangeNeverATrap() throws Exception {
+        // Review of #318 (P2-2): a write's fallible 64 KiB output buffer took the emergency block
+        // and the failure that followed trapped. Combine and strip streams, chunk 64 KiB.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        int chunk = 65536;
+        String line = "ACGTNacgtn".repeat(6) + "\n";
+        byte[] seq = utf8((">s1\n" + line.repeat(20000)).substring(0, 8 * chunk));
+        for (String what : new String[] {"combine", "strip"}) {
+            FhCore core = FhCore.load();
+            FhEngine engine = core.engine();
+            FhCombineStream c = null;
+            FhStripStream st = null;
+            if (what.equals("combine")) {
+                c = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);
+                for (int i = 0; i < 8; i++) {
+                    c.hash(java.util.Arrays.copyOfRange(seq, i * chunk, (i + 1) * chunk));
+                }
+                c.endHash();
+                c.write(java.util.Arrays.copyOfRange(seq, 0, chunk));
+            } else {
+                st = engine.stripStream(FhCore.C_FASTA);
+                st.feed(java.util.Arrays.copyOfRange(seq, 0, chunk));
+            }
+            byte[] next = java.util.Arrays.copyOfRange(seq, chunk, 2 * chunk);
+            List<long[]> held = leaveOnly(core, chunk); // the host's copy of the chunk takes it
+            FhCombineStream cs = c;
+            FhStripStream ss = st;
+            FhException e = assertThrows(FhException.class, () -> {
+                if (cs != null) {
+                    cs.write(next);
+                } else {
+                    ss.feed(next);
+                }
+            }, what);
+            assertEquals(4, e.code(), what + ": " + e.getMessage());
+            assertFalse(core.poisoned(), what);
+            for (long[] h : held) {
+                core.call("fh_free", h[0], h[1]);
+            }
+            if (c != null) {
+                assertEquals(5, assertThrows(FhException.class, cs::finish).code(), what);
+                c.close();
+            } else {
+                assertEquals(5, assertThrows(FhException.class, ss::finish).code(), what);
+                st.close();
+            }
+            assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), what);
+        }
     }
 
     @Test

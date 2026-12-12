@@ -58,14 +58,17 @@ After instantiation the host calls `_initialize()` once.
   cannot grow); the host reports `FH_E_RANGE` and the instance stays usable.
   Running out of memory inside a call traps (below), except where an export
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
-  output, the whole-input strip's payload, the parent-link call, the FHGM
-  call, vitalStats whole and chunked).
+  output, the whole-input strip's payload, the strip stream (0.9), the
+  parent-link call, the FHGM call, vitalStats whole and chunked, the
+  combine stream).
 - The module holds back an emergency block of 64 KiB (review of #315). An
-  allocation of at most that size that fails releases it and is tried
-  again, so a call that reports running out of memory builds its failure
-  (the message, the JSON, the result's handle) from it rather than meeting
-  full memory, which would trap: with almost nothing left beside the
-  inputs such a call is `FH_E_RANGE`. The block is taken back after each
+  allocation of at most 4 KiB that fails releases it and is tried again,
+  so a call that reports running out of memory builds its failure (the
+  message, the JSON, the result's handle) from it rather than meeting full
+  memory, which would trap: with almost nothing left beside the inputs
+  such a call is `FH_E_RANGE`. A larger allocation never takes the block,
+  so a fallible reservation (a 64 KiB output buffer, say) cannot spend it
+  and leave the failure nothing to be built from (review of #318, 0.9). The block is taken back after each
   call that returns a result, when memory allows (until then a call has
   none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
   reserves 256 KiB before it starts, for the same reason.
@@ -73,7 +76,12 @@ After instantiation the host calls `_initialize()` once.
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
   engine or stream), `fh_result_free(r)`. On a failure the JSON is
-  `{"error": name, "code": n, "message": text}`.
+  `{"error": name, "code": n, "message": text}`, with `"reason"` (a
+  machine-readable discriminator) after the message for the few failures a
+  host may need to tell apart from others of their code. 0.9 has one:
+  `"sequence-changed"`, a combine stream whose second pass differs from its
+  first (`FH_E_INVALID_ARGUMENT`). Hosts expose it as `FhError.reason` (JS)
+  and `FhException.reason()` (Java), null otherwise.
 - `FH_E_*`: 1 null-arg, 2 invalid-handle, 3 invalid-argument, 4 range,
   5 state, 6 io, 7 cancelled, 8 incompatible, 9 internal.
 - Handles are never reused. A dead or wrong-kind handle is
@@ -156,6 +164,17 @@ The strip stream is the push form of the engine's streaming strip
   boundaries, as on every streaming path; `fh_strip_bytes` is
   all-or-nothing instead (a rejection has no payload).
 A metadata container is `FH_E_INVALID_ARGUMENT` at `fh_strip_stream_new`.
+
+The strip stream's memory (0.9, review of #318): the payload buffer of a
+feed is reserved fallibly before the step (the chunk, at most 1 MiB +
+68 KiB, for a plain input; 1 MiB + 1,096 KiB for a gzip one), the framer's
+header lines grow fallibly, and in Wasm 256 KiB of working room is
+reserved and released before each feed and the finish. Memory that runs
+out is `FH_E_RANGE` ("memory ran out stripping in chunks (the header block
+or the payload of one call); use a host with more memory"), never a
+verdict; it finishes only that stream (later calls `FH_E_STATE`). Before
+0.9 it trapped (FH_E_INTERNAL, the instance poisoned) once the emergency
+block went to a 64 KiB payload.
 
 The whole-input strip's memory (`fh_strip_bytes`, T013g): the call strips
 twice. First it does a dry run of the same pipeline into a sink that only
@@ -486,6 +505,11 @@ the room grows with the header: a scalar of 300,000 line breaks, whose
 header is about 600,000 lines, needs about 126 MiB.
 A gzip restamp is charged for its header block, as a plain one is (an
 8 MiB gzip restamp gives its result from about 11.6 MiB free).
+A GFF3 sequence is charged 3 times its line 1, up to `header_bytes` + 16
+bytes, for the copies of a version line (review of #318): a GFF3 of one
+1 MiB line needs about 9.5 MiB free where 6.5 MiB once sufficed, a version
+line padded to 600 KB about 4.6 MiB, one of 3 MB with `header_bytes`
+raised to 8 MiB about 20.5 MiB.
 Combine with large metadata needs about 8 to 14 times the metadata before
 the record is written or rejected. A restamp's file passed as both inputs
 (the same `Uint8Array` view in JS, the same `byte[]` in Java) is copied
@@ -523,16 +547,36 @@ the sequence twice:
   `fh_combine_stream_finish` releases the rest and returns the written
   document, whose `output_bytes` counts every byte released.
 - **Equal to combine.** The output, every write's data then the finish's,
-  concatenated, and the document equal `fh_combine_bytes` on the whole
-  sequence (and `combine_path` on a file of it), however either pass is
-  split, and the passes may be split differently: 1-byte chunks, empty
+  concatenated, and the document equal native `combine_path` on a file of
+  the sequence, however either pass is split, and the passes may be split differently: 1-byte chunks, empty
   chunks, a CR and its LF apart, a GFF3 version line cut anywhere, a gzip
   member or BGZF block cut anywhere, a 3 MiB chunk. Checked by the engine's
   differential (`tests/combine_stream.rs`: the stream against
   `combine_path`, written to files, over the parity manifest's sequences
   and 186 synthetic ones, at default and narrow limits and output budgets
   of 1 MiB, 4 KiB and 1 byte) and the parity cases (every combine case
-  replayed as a stream, and stream-only cases).
+  replayed as a stream, and stream-only cases). They equal
+  `fh_combine_bytes` on the whole sequence too, except for an input with two
+  faults, where the one reported depends on the order they are met and the
+  whole-input call (one piece) and `combine_path` (64 KiB reads) already
+  differ on main: a truncated gzip GFF3 with no version line is
+  `R1.gzip-truncated` whole and `G1.bad-version-line` from a file; a FASTA
+  header line over both `header_bytes` and a third of
+  `in_memory_decompressed_bytes` is `LIMIT.header-bytes` when one piece
+  holds it past both limits and `LIMIT.in-memory-decompressed-bytes` when
+  it arrives in smaller pieces (the framer checks the header size before
+  the retained copies on each piece: shared by every stream, verify and
+  strip included, and so chunk-dependent there too). The stream follows
+  `combine_path`, and so for the second case its pass 1 chunk size (1 MiB
+  or more against smaller).
+- **Output is provisional until `finish`.** Pieces go out as pass 2 makes
+  them, before the comparison of the passes and before a late rejection;
+  only a `written` document from `finish` makes them a combined file. A
+  host writing to a file writes a temporary one and renames it only then.
+- **The first piece carries the GFF3 lead.** For GFF3 the first write's
+  data is the version line (up to `header_bytes` + 16 bytes, held until
+  its end is known), then the stamped header, then body; for FASTA the
+  header, then body.
 - **Rejections are results.** A rejection of the metadata (it does not
   read, its family does not fit the container) makes a stream that is
   already `rejected` (`"progress": "rejected"` from `new`). A framing
@@ -545,11 +589,13 @@ the sequence twice:
   is released before pass 1 has ended and the header is valid, so a
   rejection there writes nothing.
 - **The two passes must agree.** As `combine_path` does natively, pass 1
-  keeps a keyed digest (SipHash, keyed from WASI `random_get`) and the
-  length of the stripped stream; pass 2 recomputes them and `finish`
-  compares: when they differ `finish` fails with `FH_E_INVALID_ARGUMENT`
-  ("the sequence changed while combining (the second pass differs from the
-  first)"; natively the message names the file). A pass 2 that frames
+  keeps a keyed digest (SipHash, keyed from WASI `random_get`, which the
+  host must back with a CSPRNG: a predictable key lets an adversarial
+  second pass collide with the first) and the length of the stripped
+  stream; pass 2 recomputes them and `finish` compares: when they differ
+  `finish` fails with `FH_E_INVALID_ARGUMENT` ("the sequence changed while
+  combining (the second pass differs from the first)"; natively the message
+  names the file) and `"reason": "sequence-changed"`. A pass 2 that frames
   differently (a late header line it did not have) is `rejected` from the
   write that finds it. In both cases output was already released and is
   wrong: a host that writes to a file writes a temporary one and keeps it
@@ -559,10 +605,13 @@ Memory: a combine stream holds, apart from the host's chunk copy, the
 record and its stamped header (bounded by the header limits), the gzip
 decoder (about 110 KiB), the header lines the framer holds, a GFF3 lead of
 at most `header_bytes` + 16 bytes (a longer line 1 is not a version line,
-which the framer rejects) and one call's output, never the sequence or the
+which the framer rejects; in Wasm its copies, the verifier's and the
+check's, are reserved as room, 3 bytes per lead byte, so a long line 1
+is `FH_E_RANGE` rather than a trap, review of #318) and one call's output, never the sequence or the
 whole output. The output buffer of a write is sized before the call,
 fallibly: the header the first time, plus the chunk or 1 MiB + 64 KiB for a
-plain sequence, 1 MiB + 1,096 KiB for a gzip one (decided from the chunk
+plain sequence, 1 MiB + 1,096 KiB for a gzip one (a lower output budget
+lowers both) (decided from the chunk
 while the transport is still being sniffed); past it the buffer grows
 fallibly. In Wasm working room is reserved and released before each call
 (for what the call allocates infallibly: the decoder, the framer's few
@@ -586,10 +635,13 @@ not, as the host holds it; to 16 KiB): 0.55 MiB in 64 KiB chunks, for a
 after 3 MB (rejected); 1.5 MiB for a 900 KB header line in the sequence
 (hashed in 4 KiB chunks); 2.2 MiB when pass 2 grows from 4 KiB to 1 MiB
 chunks; 2.4 MiB for a gzip of 400,000 records (290:1) as one chunk; 4.2 MiB
-for BGZF-shaped members in 1 MiB chunks; 2.8 MiB for a GFF3 line 1 of
-1 MiB (rejected); 9.1 MiB for 220 KB of metadata (to 64 KiB); 90 MiB for
-metadata of 19,988 items each failing its schema, at the `yaml_nodes`
-limit (rejected at `hash_end`; to 2 MiB). A 4.5 GiB FASTA, generated and
+for BGZF-shaped members in 1 MiB chunks; 6.3 MiB for a GFF3 line 1 of
+1 MiB (rejected; 2.8 MiB before its lead was charged as room, review of
+#318), 6.2 MiB for a version line padded to 600 KB and 26.4 MiB for one
+of 3 MB with `header_bytes` raised to 8 MiB; 9.1 MiB for 220 KB of
+metadata (to 64 KiB); 18.3 MiB for metadata of 4,000 items each failing
+its schema (rejected at `hash_end`; to 256 KiB; review of #315's 19,988
+items at the `yaml_nodes` limit needed 90 MiB). A 4.5 GiB FASTA, generated and
 fed in 1 MiB chunks, combines in 6.7 MiB of linear memory under Node
 (7,012,352 bytes; 44 s for both passes, the output checked by a verify
 stream in a second instance).

@@ -264,9 +264,11 @@ Claim: Tools#214 comment 7432243768.
   whole); its end stamps the checksum and validates the header; pass 2
   releases the output in pieces of at most about 2 MiB (plus the header
   the first time), answering how much of the chunk it consumed, as the
-  strip stream does; `finish` gives the rest and `fh_combine_bytes`'s
-  document. Output and document are `fh_combine_bytes`'s on the whole
-  sequence however either pass is split. Interface 0.9 (new exports; the
+  strip stream does; `finish` gives the rest and the written document.
+  Output and document are the native `combine_path`'s on a file of the
+  sequence however either pass is split (`fh_combine_bytes`'s on the whole
+  sequence too, except for inputs with two faults, where whole-input and
+  file calls already differ; review of #318). Interface 0.9 (new exports; the
   hosts refuse 0.8). The C ABI stays 0.7.
 - Q: The engine change? → A: The two passes of `combine_path` become push
   state machines on the strip pump (`Engine::combine_stream`,

@@ -28,7 +28,7 @@ mod corpus;
 use data_encoding::BASE64;
 use fair_bioheaders_tools::{
     CombineError, CombinePhase, CombineStream, Container, Engine, EngineBuilder, EngineError,
-    LimitKind, Stripper, Value,
+    LimitKind, Operation, Stripper, Value,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -818,4 +818,137 @@ fn a_large_sequence_streams_in_bounded_calls() {
             "a write released {largest} bytes"
         );
     }
+}
+
+/// Review of #318 (low): a huge output budget is not reserved up front: a
+/// gzip sequence (and a plain one, and a strip stream) with `usize::MAX`
+/// combines as with the default, the buffer sized as the default sizes it.
+#[test]
+fn a_huge_output_budget_is_not_reserved_up_front() {
+    let engine = Engine::new().unwrap();
+    let record = example_record(&engine, "examples/example.fhr.fasta", Container::Fasta);
+    let dir = Scratch::new("huge-budget");
+    let plain = b">s\nACGT\nACGT\n".repeat(1000);
+    for input in [plain.clone(), gzip(&plain)] {
+        let mut stream = engine
+            .combine_stream(&record, Container::Fasta)
+            .unwrap()
+            .with_output_budget(usize::MAX);
+        stream.hash(&input).unwrap();
+        stream.end_hash().unwrap();
+        let mut output = Vec::new();
+        assert_eq!(stream.write(&input, &mut output).unwrap(), input.len());
+        let summary = stream.finish(&mut output).unwrap();
+        assert_eq!(
+            written(&summary, output),
+            native(&engine, &record, Container::Fasta, &input, &dir.0)
+        );
+        let mut stripper = engine
+            .stripper(Container::Fasta)
+            .unwrap()
+            .with_output_budget(usize::MAX);
+        assert!(stripper.reserve_feed(&input));
+        let mut payload = Vec::new();
+        assert_eq!(stripper.feed(&input, &mut payload).unwrap(), input.len());
+        stripper.finish(&mut payload).unwrap();
+        assert_eq!(payload, plain);
+    }
+}
+
+/// Review of #318 (P3-1): a GFF3 line 1 around the lead's cap (the header
+/// limit + 16 bytes), ending in a lone CR, a CRLF or an LF, split at every
+/// byte in pass 1, gives `combine_path`'s outcome: a lone CR at the end of
+/// a chunk must not decide the line differently from one mid-chunk.
+#[test]
+fn a_gff3_line_1_near_the_lead_cap_however_it_is_split() {
+    let scratch = Scratch::new("lead-cap");
+    let mut compared = 0;
+    for header_bytes in [64u64, 300] {
+        let engine = EngineBuilder::new()
+            .limit(LimitKind::HeaderBytes, header_bytes)
+            .build()
+            .unwrap();
+        // Read at the default limits: the header is past these, so the
+        // line 1's verdict (which comes first) is what is compared.
+        let record = example_record(
+            &Engine::new().unwrap(),
+            "examples/r4-current/fhgff3/annotation.fhgff3.gff3",
+            Container::Gff3,
+        );
+        let hb = header_bytes as usize;
+        for pad in [
+            hb - 20,
+            hb - 16,
+            hb - 15,
+            hb - 14,
+            hb,
+            hb + 1,
+            hb + 2,
+            hb + 16,
+        ] {
+            for end in ["\r", "\r\n", "\n"] {
+                let sequence = format!(
+                    "##gff-version 3{}{end}chr1\ts\tgene\t1\t2\t.\t+\t.\tID=g1\n",
+                    " ".repeat(pad - 15)
+                )
+                .into_bytes();
+                let expected = native(&engine, &record, Container::Gff3, &sequence, &scratch.0);
+                // The framer under it (the verify and strip streams) too.
+                let framed = |pieces: &[&[u8]]| {
+                    let mut verifier = engine.stream(Operation::Verify, Container::Gff3);
+                    let mut stripper = engine.stripper(Container::Gff3).unwrap();
+                    let mut out = Vec::new();
+                    let mut stripped = Ok(());
+                    for piece in pieces {
+                        verifier.feed(piece).unwrap();
+                        if stripped.is_ok() {
+                            stripped = stripper.feed(piece, &mut out).map(|_| ());
+                        }
+                    }
+                    if stripped.is_ok() {
+                        stripped = stripper.finish(&mut out).map(|_| ());
+                    }
+                    let codes: Vec<String> = verifier
+                        .finish()
+                        .unwrap()
+                        .diagnostics
+                        .iter()
+                        .map(|d| d.code.to_string())
+                        .collect();
+                    // `written_bytes` depends on the split (documented).
+                    let stripped = match stripped {
+                        Ok(()) => "stripped".to_owned(),
+                        Err(fair_bioheaders_tools::StripError::Framing { diagnostic, .. }) => {
+                            diagnostic.code.to_string()
+                        }
+                        Err(e) => format!("{e:?}"),
+                    };
+                    (codes, stripped)
+                };
+                let whole = framed(&[&sequence]);
+                for at in 0..=sequence.len() {
+                    let (a, b) = sequence.split_at(at);
+                    assert_eq!(
+                        framed(&[a, b]),
+                        whole,
+                        "framed: header_bytes {header_bytes}, line 1 of {pad} bytes + {end:?}, split at {at}"
+                    );
+                    let got = streamed(
+                        &engine,
+                        &record,
+                        Container::Gff3,
+                        &[a, b],
+                        &[&sequence],
+                        1 << 20,
+                    );
+                    assert_eq!(
+                        got, expected,
+                        "header_bytes {header_bytes}, line 1 of {pad} bytes + {end:?}, split at {at}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{compared} comparisons");
 }

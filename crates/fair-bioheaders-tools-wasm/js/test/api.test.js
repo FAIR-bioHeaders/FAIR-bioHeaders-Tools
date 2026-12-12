@@ -7,13 +7,13 @@
 // and FH_WASM_FAULT_MODULE (a build with the fault-injection feature). With
 // FH_WASM_REQUIRE=1 (CI) a missing input fails instead of skipping.
 
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   FhCore,
@@ -33,6 +33,14 @@ const SPEC = process.env.FH_SPEC_34BBE21A;
 const FAULT = process.env.FH_WASM_FAULT_MODULE;
 const REQUIRE = process.env.FH_WASM_REQUIRE === "1";
 const skip = !MODULE || !SPEC;
+
+// The memory sweeps are slow, so they are registered by their own files
+// (api-memory-N.test.js, which import this one), which `node --test` runs
+// in parallel; this file, run as itself, registers the rest. The part is
+// the entry file's name.
+const PART = /^api-(memory-\d+)\.test\.js$/.exec(basename(process.argv[1] ?? ""))?.[1] ?? "api";
+const test = (...args) => (PART === "api" ? nodeTest(...args) : undefined);
+const sweep = (part) => (...args) => (PART === part ? nodeTest(...args) : undefined);
 
 test("required inputs are present (FH_WASM_REQUIRE)", { skip: !REQUIRE }, () => {
   for (const [name, value] of Object.entries({ FH_WASM_MODULE: MODULE, FH_SPEC_34BBE21A: SPEC, FH_WASM_FAULT_MODULE: FAULT })) {
@@ -140,7 +148,7 @@ test("header report and strip", { skip }, () => {
   assert.ok(!new TextDecoder().decode(stripped.payload).includes(";~"));
 });
 
-test("SeqCol bombs stop at the seqcol_memory_bytes limit; whitespace runs are not held", { skip }, async () => {
+sweep("memory-4")("SeqCol bombs stop at the seqcol_memory_bytes limit; whitespace runs are not held", { skip }, async () => {
   const core = await FhCore.load(readFileSync(MODULE));
   const base = core.memoryBytes;
   // A 1 MiB seqcol_memory_bytes: a small gzip of one 64 MiB name, or of 20,000
@@ -231,7 +239,7 @@ function seqcolGzip(lengths) {
   );
 }
 
-test("SeqCol at the seqcol_memory_bytes limit: the largest accepted count, measured", { skip }, async () => {
+sweep("memory-4")("SeqCol at the seqcol_memory_bytes limit: the largest accepted count, measured", { skip }, async () => {
   // A 64 MiB seqcol_memory_bytes; short names, names of 2^16 and
   // 2^16 + 1, 2^20 and 2^20 + 1 bytes (a buffer that doubled as the name
   // grew) and mixed lengths, whole and chunked. The largest count the limit
@@ -274,7 +282,7 @@ test("SeqCol at the seqcol_memory_bytes limit: the largest accepted count, measu
   }
 });
 
-test("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, not a trap", { skip }, () => {
+sweep("memory-4")("SeqCol when the module's memory runs out below the limit is FH_E_RANGE, not a trap", { skip }, () => {
   // Hold all but about 256 MiB of the module's 4 GiB, so that memory runs
   // out below the limit, both the default seqcol_memory_bytes (2 GiB) and one
   // raised to 3 GiB, and compute a collection that cannot be allocated: 300
@@ -599,12 +607,15 @@ function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 
 // Review of #315: an FHR record whose `relatedLink` list fails the schema
 // item by item (two diagnostics each, a schema error and a link warning),
 // 4,000 items by default: as metadata (`yaml`) or a FASTA header (`fasta`).
+const GFF3_V = "##gff-version 3";
+const GFF3_ROW = "chr1\ts\tgene\t1\t2\t.\t+\t.\tID=g1\n";
+
 function failingList(as, items = 4000, item = "v") {
   const lines = ["schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0", "schemaVersion: '2.1'", "genome: g", `relatedLink: [${`${item}, `.repeat(items)}${item}]`];
   return as === "yaml" ? utf8(lines.join("\n") + "\n") : utf8(lines.map((l) => `;~${l}\n`).join("") + ">s\nACGT\n");
 }
 
-test("combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Review of #305 (M1): free memory swept from where the inputs just fit
   // to 2 MiB past where the combine first gives its result (written, or its
   // rejection; `sweepFree`: 64 KiB steps from 8 MiB below it, 1 MiB steps
@@ -662,6 +673,10 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
     // step is slow, so the fine steps are 256 KiB.
     ["metadata failing its schema item by item", failingList("yaml"), "metadata-yaml", tiny, "fasta", undefined, { fine: 2 ** 18 }],
     ["restamp failing its schema item by item", failingList("fasta"), "fasta", failingList("fasta"), "fasta", undefined, { fine: 2 ** 18 }],
+    // Review of #318 (P2-1): a long GFF3 version line, copied for the
+    // verifier and the check.
+    ["gff3, a version line padded to 600 KB", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(600_000) + "\r\n" + GFF3_ROW.repeat(1000)), "gff3"],
+    ["gff3, a version line of 3 MB, header_bytes raised", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(3_000_000) + "\n" + GFF3_ROW.repeat(10)), "gff3", { raise_limits: { header_bytes: 8 << 20 } }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -704,7 +719,7 @@ test("combine across the point where memory runs out: FH_E_RANGE or its result, 
   }
 });
 
-test("strip across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-2")("strip across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Spec 017 T013g: the whole-input strip's payload buffer is allocated
   // fallibly and exactly (a gzip/BGZF input's decompressed size counted
   // first, so it never grows by doubling), with the strip's working room
@@ -1079,7 +1094,7 @@ test("a chunked strip: payload pieces, the result, and a rejection", { skip }, a
   assert.equal(core.poisoned, false);
 });
 
-test("a 3.2 GB FASTA strips in bounded memory", { skip }, () => {
+sweep("memory-2")("a 3.2 GB FASTA strips in bounded memory", { skip }, () => {
   // A human-genome-sized input, generated chunk by chunk and never held:
   // the header block of a corpus file, then 1 MiB chunks of 80-column
   // sequence. Linear memory must stay under a fixed bound however much
@@ -1120,7 +1135,7 @@ test("a 3.2 GB FASTA strips in bounded memory", { skip }, () => {
   console.log(`3.2 GB strip: linear memory ${core.memoryBytes} bytes (after the header ${base})`);
 });
 
-test("a 3 GB gzip of N lines (about 290:1) strips in bounded memory", { skip }, async () => {
+sweep("memory-2")("a 3 GB gzip of N lines (about 290:1) strips in bounded memory", { skip }, async () => {
   // Gzip members of 1 MiB of N lines each (about 3.6 KiB compressed), 3,000
   // of them: 11 MB compressed fed as ONE chunk, 3 GB of payload. A feed stops
   // once it has released its budget, so linear memory stays small however
@@ -1350,7 +1365,7 @@ function parentWithHeader(keys, width, body) {
   return out;
 }
 
-test("parent links across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-3")("parent links across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Spec 017 T013c: free memory swept from where the inputs just fit to
   // 2 MiB past where the call first gives its result (`sweepFree`: 64 KiB
   // steps from 8 MiB below it, 1 MiB steps before that). Every step
@@ -1644,7 +1659,7 @@ test("FHGM: a closed lane needs no contracts' room, before or after an open run 
   }
 });
 
-test("FHGM across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Spec 017 T013d: as the parent-link sweep (`sweepFree`). Room is
   // reserved fallibly before each step that grows with the inputs: the
   // carrier's and each predecessor's header, the schema checks (with the
@@ -2019,7 +2034,69 @@ function holdAllBut(core, free) {
   return held;
 }
 
-test("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+// Everything but one block of `n` bytes: take the block, take every other
+// free byte (down to 16-byte blocks), give the block back. Returns what to
+// release.
+function leaveOnly(core, n) {
+  const budget = n > 0 ? core.rawNumber("fh_alloc", n) : 0;
+  const held = [];
+  for (let size = 2 ** 31 - 2 ** 17; size >= 16; size = size > 256 ? size >>> 1 : size - 16) {
+    for (let p; (p = core.rawNumber("fh_alloc", size)) !== 0; ) held.push([p, size]);
+  }
+  if (budget !== 0) core.rawVoid("fh_free", budget, n);
+  return held;
+}
+
+sweep("memory-2")("a 64 KiB chunk with no memory left beside it: FH_E_RANGE from a combine or strip stream, never a trap", { skip }, () => {
+  // Review of #318 (P2-2): a write's fallible 64 KiB output buffer took the
+  // allocator's emergency block, and the failure that followed met full
+  // memory and trapped. Now only allocations of at most 4 KiB take it.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const line = "ACGTNacgtn".repeat(6) + "\n";
+  for (const chunk of [65536, 65400]) {
+    const seq = utf8((">s1\n" + line.repeat(20000)).slice(0, 8 * chunk));
+    const part = (i) => seq.subarray(i * chunk, (i + 1) * chunk);
+    for (const free of [0, 64, 192, 4096]) {
+      for (const what of ["combine", "strip"]) {
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        let s;
+        let call;
+        if (what === "combine") {
+          s = engine.combineStream(file, COMBINE);
+          for (let i = 0; i < 8; i++) s.hash(part(i));
+          s.endHash();
+          s.write(part(0));
+          call = () => s.write(part(1));
+        } else {
+          s = engine.stripStream({ container: "fasta" });
+          s.feed(part(0));
+          call = () => s.feed(part(1));
+        }
+        const held = leaveOnly(core, chunk + free); // the host's copy of the chunk takes it
+        const label = `${what}, chunk ${chunk}, ${free} bytes free`;
+        let ranOut = false;
+        try {
+          call();
+        } catch (e) {
+          assert.ok(e instanceof FhError && e.code === 4, `${label}: ${e.code} ${e.message}`);
+          assert.equal(core.poisoned, false, label);
+          ranOut = true;
+          // The module's failure finished the stream.
+          if (/memory ran out/.test(e.message)) assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
+        }
+        if (free === 0) assert.ok(ranOut, `${label}: the call fit`);
+        assert.equal(core.poisoned, false, label);
+        s.free();
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        assert.equal(engine.verify(file).outcome, "valid", label);
+      }
+    }
+  }
+});
+
+sweep("memory-4")("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Free memory swept upward in 1 MiB steps until the stream gives its
   // result, then in `fine` steps (16 KiB) from 1 MiB below that point to
   // 256 KiB past it: every step is FH_E_RANGE (from a feed or the finish)
@@ -2111,7 +2188,7 @@ test("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or
   }
 });
 
-test("whole-input vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-4")("whole-input vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Interface 0.8: the whole-input call is one update of the same stream,
   // so it is FH_E_RANGE too when the module runs out (the input is held).
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
@@ -2357,13 +2434,13 @@ test("a chunked combine: combine's output however each pass is split", { skip },
     t.hash(body);
     assert.equal(t.endHash(), "write");
     t.write(second);
-    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 3 && /changed/.test(e.message));
-    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 5);
+    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 3 && /changed/.test(e.message) && e.reason === "sequence-changed");
+    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 5 && e.reason === null);
     t.free();
   }
   const flipped = new Uint8Array(body);
   flipped[flipped.length - 3] ^= 0x01;
-  assert.throws(() => combineStreamed(engine, file, body, COMBINE, 64, 64, flipped), (e) => e instanceof FhError && e.code === 3);
+  assert.throws(() => combineStreamed(engine, file, body, COMBINE, 64, 64, flipped), (e) => e instanceof FhError && e.code === 3 && e.reason === "sequence-changed");
   const reframed = combineStreamed(engine, file, body, COMBINE, 64, 64, utf8(">s\nACGT\n;~late: x\n"));
   assert.equal(reframed.status, "rejected");
   assert.equal(reframed.diagnostic.code, "R10.late-header");
@@ -2485,7 +2562,7 @@ function* cutInto(data, sizes) {
   }
 }
 
-test("a chunked combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+sweep("memory-1")("a chunked combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Free memory beside the engine (and a combine stream made before)
   // swept upward in `coarse` steps (1 MiB) until the chunked combine gives
   // its result, then in `fine` steps (16 KiB) from one coarse step below
@@ -2516,21 +2593,21 @@ test("a chunked combine across the point where memory runs out: FH_E_RANGE or it
     ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body, "fasta", 65536, 65536, { fine: 2 ** 16 }],
     ["a sequence with a 900 KB header line (dropped)", file, "fasta", utf8(`;~k: ${"v".repeat(900_000)}\n>s\nACGT\n`), "fasta", 4096, 65536],
     ["gff3, a line 1 of 1 MiB (rejected)", gff3Meta, "gff3", oneLine, "gff3", 4096, 4096],
-    // Review of #315's record at the YAML node limit (19,988 items, each
-    // failing the schema, at the end of pass 1; one more is LIMIT.yaml-nodes;
-    // the header's line limit raised so the schema is checked): about
-    // 90 MiB and 2 s a step, so coarse steps of 16 MiB and fine of 2 MiB.
-    ["metadata failing its schema at the node limit (rejected)", failingList("yaml", 19988), "metadata-yaml", body, "fasta", 65536, 65536, { coarse: 2 ** 24, fine: 2 ** 21, past: 2 ** 21, engine: { raise_limits: { header_lines: 10000000 } } }],
+    // Review of #318 (P2-1): a long GFF3 version line is held as the lead,
+    // and copied for the verifier and the check: room reserved, not a trap.
+    ["gff3, a version line padded to 600 KB", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(600_000) + "\r\n" + GFF3_ROW.repeat(1000)), "gff3", 4096, 4096],
+    ["gff3, a version line of 3 MB, header_bytes raised", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(3_000_000) + "\n" + GFF3_ROW.repeat(10)), "gff3", 65536, 65536, { engine: { raise_limits: { header_bytes: 8 << 20 } } }],
+    // Review of #315's record failing its schema item by item (4,000 items,
+    // at the end of pass 1; the node-limit shape of 19,988 items took 35 s
+    // of CI for the same path, review of #318): fine steps of 256 KiB.
+    ["metadata failing its schema item by item (rejected)", failingList("yaml"), "metadata-yaml", body, "fasta", 65536, 65536, { fine: 2 ** 18 }],
     ["a late header after 3 MB (rejected in pass 1)", file, "fasta", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), "fasta", 65536, 65536],
   ];
   const minimums = {};
   for (const [what, metadata, metadataContainer, seq, container, hashSizes, writeSizes, { coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18, engine: engineOptions } = {}] of cases) {
     const opts = { metadataContainer, container };
     const reference = load().engine(engineOptions).combine(metadata, seq, opts);
-    if (what.includes("node limit")) {
-      assert.equal(reference.diagnostic.code, "SCHEMA.fhr");
-      assert.equal(load().engine(engineOptions).combine(failingList("yaml", 19989), seq, opts).diagnostic.code, "LIMIT.yaml-nodes");
-    }
+    if (what.includes("item by item")) assert.equal(reference.diagnostic.code, "SCHEMA.fhr");
     const ranOut = new Set();
     const started = Date.now();
     let attempts = 0;
@@ -2625,7 +2702,7 @@ test("a chunked combine across the point where memory runs out: FH_E_RANGE or it
     ["gzip members (BGZF's shape), pass 2 growing", "write after write"],
     ["a sequence with a 900 KB header line (dropped)", "hash after hash"],
     ["gff3, a line 1 of 1 MiB (rejected)", "hash after hash"],
-    ["metadata failing its schema at the node limit (rejected)", "endHash"],
+    ["metadata failing its schema item by item (rejected)", "endHash"],
   ]) {
     assert.ok(minimums[what].ranOut.has(phase), `${what}: ${[...minimums[what].ranOut]}`);
   }

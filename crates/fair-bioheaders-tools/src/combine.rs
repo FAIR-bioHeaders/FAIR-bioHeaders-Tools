@@ -327,7 +327,17 @@ impl Stamp {
         checksum: &str,
     ) -> Result<(Vec<u8>, Vec<Diagnostic>), CombineError> {
         let header = self.header(checksum)?;
-        let mut check = Vec::with_capacity(lead.len() + header.len());
+        let mut check = Vec::new();
+        if check
+            .try_reserve_exact(lead.len().saturating_add(header.len()))
+            .is_err()
+        {
+            return Err(CombineError::OutOfMemory(format!(
+                "memory ran out checking the header ({} bytes with the GFF3 version line); \
+                 use a host with more memory",
+                lead.len().saturating_add(header.len())
+            )));
+        }
         check.extend_from_slice(lead);
         check.extend_from_slice(&header);
         let report = self
@@ -373,6 +383,11 @@ pub(crate) mod room {
     pub(crate) const PER_METADATA_BYTE: usize = 12;
     /// Per byte of the header, for its copies, its validation and its parse.
     pub(super) const PER_HEADER_BYTE: usize = 16;
+    /// Per byte of a GFF3 sequence's line 1 (the lead before the header),
+    /// for the stamp's copies of it: the checksum stream's framer, the
+    /// header check's buffer and its framer (review of #318: a line 1 of
+    /// 600 KB trapped there).
+    pub(super) const PER_LEAD_BYTE: usize = 3;
     /// Per YAML node of the record (its tree, the parser's events, the
     /// validator's state); measured at up to about 400 bytes for a flow
     /// list of small mappings.
@@ -1246,6 +1261,23 @@ impl Engine {
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
             .saturating_add(self.framer_room(stamp.kind, sequence))
+            .saturating_add(self.lead_room(stamp.kind, sequence))
+    }
+
+    /// The room for the stamp's copies of a GFF3 sequence's line 1
+    /// ([`room::PER_LEAD_BYTE`]): line 1 of a plain input, up to the header
+    /// limit, or the limit for a gzip one.
+    fn lead_room(&self, kind: Kind, sequence: &[u8]) -> usize {
+        if kind != Kind::Gff3 {
+            return 0;
+        }
+        let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(16);
+        let first = if sequence.starts_with(&crate::gzip::MAGIC) {
+            cap
+        } else {
+            memchr::memchr2(b'\n', b'\r', sequence).map_or(sequence.len(), |i| i + 1)
+        };
+        first.min(cap).saturating_mul(room::PER_LEAD_BYTE)
     }
 
     /// Reserve and release at once room for reading `metadata` and writing
@@ -1631,6 +1663,22 @@ fn invalid(message: String) -> CombineError {
 /// The error when pass 2 did not read the bytes pass 1 hashed: `sequence`
 /// is the path read twice, `None` for a [`CombineStream`] (whose host fed
 /// both passes).
+/// The failure of a [`CombineStream`] whose second pass differs from its
+/// first ([`CombineError::is_sequence_changed`]).
+const SEQUENCE_CHANGED: &str =
+    "the sequence changed while combining (the second pass differs from the first)";
+
+impl CombineError {
+    /// Whether this is a [`CombineStream`]'s refusal of a second pass that
+    /// differs from the first (an [`EngineError::InvalidArgument`], as
+    /// [`Engine::combine_path`]'s for a file that changed): a binding can
+    /// tell it from other argument errors without reading the message.
+    pub fn is_sequence_changed(&self) -> bool {
+        matches!(self, CombineError::Engine(EngineError::InvalidArgument { message })
+            if message == SEQUENCE_CHANGED)
+    }
+}
+
 fn changed(sequence: Option<&Path>) -> CombineError {
     invalid(match sequence {
         Some(sequence) if descriptor_path(sequence) => format!(
@@ -1643,9 +1691,7 @@ fn changed(sequence: Option<&Path>) -> CombineError {
              reads)",
             sequence.display()
         ),
-        None => "the sequence changed while combining (the second pass differs from the \
-                 first)"
-            .to_owned(),
+        None => SEQUENCE_CHANGED.to_owned(),
     })
 }
 
@@ -1773,7 +1819,15 @@ impl<W: Write> Pass<W> {
             self.written += (self.lead.len() + header.len()) as u64;
         }
         if let Some(placeholder) = self.placeholder.take() {
-            self.hasher = Some(self.stamp.hasher_with(&self.lead, &placeholder?)?);
+            let placeholder = placeholder?;
+            if self.fallible {
+                // The checksum stream's framer copies the lead.
+                reserve_room(
+                    self.lead.len().saturating_mul(room::PER_LEAD_BYTE),
+                    "hash the GFF3 version line",
+                )?;
+            }
+            self.hasher = Some(self.stamp.hasher_with(&self.lead, &placeholder)?);
         }
         self.lead_done = true;
         Ok(())
@@ -1949,6 +2003,11 @@ impl HashPass {
         self.pump
             .push_input(chunk)
             .map_err(|e| classify(&mut self.pump, e))
+    }
+
+    /// The lead kept so far.
+    fn lead_len(&mut self) -> usize {
+        self.pump.writer_mut().lead.len()
     }
 
     /// Whether the checksum stream has its header (the lead is known).
@@ -2210,11 +2269,14 @@ impl CombineStream {
                 Phase::Writing(_) => return Err(stream_state("the first pass is over")),
                 Phase::Finished => return Err(stream_state("the combine stream is finished")),
             }
-            let Phase::Hashing(pass) = std::mem::replace(phase, Phase::Finished) else {
+            let Phase::Hashing(mut pass) = std::mem::replace(phase, Phase::Finished) else {
                 unreachable!("matched above")
             };
             let schema = room::SchemaRoom::arm();
-            reserve_room(header_room, "combine in chunks")?;
+            // The header's room, and the header check's copies of a GFF3
+            // version line.
+            let lead = pass.lead_len().saturating_mul(room::PER_LEAD_BYTE);
+            reserve_room(header_room.saturating_add(lead), "combine in chunks")?;
             let first = pass.finish();
             if let Some(bytes) = schema.fault() {
                 return Err(schema_out_of_memory(bytes, "the header"));
@@ -2298,7 +2360,8 @@ impl CombineStream {
 /// Size a write's output buffer before it starts: the header the first
 /// write releases, and the most the call can release (a plain input
 /// releases at most what it consumes beyond what the framer held; a
-/// compressed one up to the budget plus one step's expansion). Beyond it
+/// compressed one up to the budget, capped at the default, plus one step's
+/// expansion, so a huge budget is not reserved up front). Beyond it
 /// the buffer still grows, fallibly.
 fn presize(
     pass: &mut WritePass<OutputBuffer>,
@@ -2314,12 +2377,7 @@ fn presize(
             .len()
             .saturating_add(pass.pump.writer_mut().lead.len())
     };
-    let body = if pass.pump.compressed_with(rest) {
-        budget.saturating_add(crate::Stripper::MAX_STEP_OUTPUT)
-    } else {
-        rest.len()
-            .min(budget.saturating_add(crate::strip::PLAIN_STEP))
-    };
+    let body = crate::strip::presize_bound(pass.pump.compressed_with(rest), budget, rest.len());
     let output = &mut pass.writer().bytes;
     if output
         .try_reserve_exact(header.saturating_add(body))

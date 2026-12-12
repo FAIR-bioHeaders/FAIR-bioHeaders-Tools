@@ -925,8 +925,16 @@ impl Engine {
     pub fn stripper(&self, container: Container) -> Result<Stripper, StripError> {
         crate::engine::guard(|| {
             Ok(Stripper {
-                pump: Some(StripPump::new(self, container, Vec::new())?),
+                pump: Some(StripPump::new(
+                    self,
+                    container,
+                    ReservingVec {
+                        bytes: Vec::new(),
+                        out_of_memory: false,
+                    },
+                )?),
                 budget: Stripper::DEFAULT_OUTPUT_BUDGET,
+                out_of_memory: false,
             })
         })
     }
@@ -1314,8 +1322,9 @@ impl Drop for Cleanup {
 /// After an error the stripper is finished: later calls are
 /// [`EngineError::State`].
 pub struct Stripper {
-    pump: Option<StripPump<Vec<u8>>>,
+    pump: Option<StripPump<ReservingVec>>,
     budget: usize,
+    out_of_memory: bool,
 }
 
 fn stripper_finished() -> StripError {
@@ -1373,6 +1382,21 @@ impl<W: Write> StripPump<W> {
     }
 }
 
+/// The payload buffer sized before a feed of `rest` (a plain input releases
+/// about what it consumes, up to the budget and one step; a compressed one
+/// up to the budget and [`Stripper::MAX_STEP_OUTPUT`]). A budget above the
+/// default sizes it as the default does, so a huge budget does not reserve
+/// itself up front: past the presize the buffer grows fallibly.
+pub(crate) fn presize_bound(compressed: bool, budget: usize, rest: usize) -> usize {
+    if compressed {
+        budget
+            .min(Stripper::DEFAULT_OUTPUT_BUDGET)
+            .saturating_add(Stripper::MAX_STEP_OUTPUT)
+    } else {
+        rest.min(budget.saturating_add(PLAIN_STEP))
+    }
+}
+
 impl Stripper {
     /// The default output budget of one feed (1 MiB).
     pub const DEFAULT_OUTPUT_BUDGET: usize = 1 << 20;
@@ -1400,17 +1424,18 @@ impl Stripper {
         let pump = self.pump.as_mut().ok_or_else(stripper_finished)?;
         let mut consumed = 0;
         let result = crate::engine::guard(|| {
-            while consumed < chunk.len() && pump.writer.len() < budget {
+            while consumed < chunk.len() && pump.writer.bytes.len() < budget {
                 let end = consumed + pump.step(&chunk[consumed..]);
                 pump.push_input(Some(&chunk[consumed..end]))?;
                 consumed = end;
             }
             Ok(())
         });
-        drain(&mut pump.writer, out);
+        drain(&mut pump.writer.bytes, out);
         match result {
             Ok(()) => Ok(consumed),
             Err(e) => {
+                self.out_of_memory = pump.writer.out_of_memory || pump.out_of_memory();
                 self.pump = None;
                 Err(e)
             }
@@ -1420,10 +1445,49 @@ impl Stripper {
     /// End of input: the remaining payload bytes are appended to `out`, and
     /// the summary is returned.
     pub fn finish(mut self, out: &mut Vec<u8>) -> Result<StripSummary, StripError> {
+        self.end(out)
+    }
+
+    /// [`Stripper::finish`] in place, so that [`Stripper::out_of_memory`]
+    /// can be asked after it fails; the stripper is then finished.
+    pub fn end(&mut self, out: &mut Vec<u8>) -> Result<StripSummary, StripError> {
         let mut pump = self.pump.take().ok_or_else(stripper_finished)?;
         let result = crate::engine::guard(|| pump.push_input(None));
-        drain(&mut pump.writer, out);
+        drain(&mut pump.writer.bytes, out);
+        if result.is_err() {
+            self.out_of_memory = pump.writer.out_of_memory || pump.out_of_memory();
+        }
         result.map(|()| pump.summary())
+    }
+
+    /// The same stripper with the framer's buffers grown fallibly: memory
+    /// that runs out holding the header block fails the call, and
+    /// [`Stripper::out_of_memory`] says so (its error is then not a
+    /// verdict). The payload buffer always grows fallibly.
+    pub fn fallible(mut self) -> Stripper {
+        self.pump = self.pump.map(StripPump::fallible);
+        self
+    }
+
+    /// Whether the call that failed ran out of memory (growing the payload
+    /// buffer, or with [`Stripper::fallible`] the framer's): its error is
+    /// then the host's condition, not a verdict about the input.
+    pub fn out_of_memory(&self) -> bool {
+        self.out_of_memory
+    }
+
+    /// Reserve, fallibly, the payload buffer the next feed of `chunk` fills
+    /// (`presize_bound`, plus the 16 sniffed bytes); false when it does not
+    /// fit. Past it the buffer still grows fallibly. Nothing to do once finished.
+    pub fn reserve_feed(&mut self, chunk: &[u8]) -> bool {
+        let budget = self.budget;
+        let Some(pump) = self.pump.as_mut() else {
+            return true;
+        };
+        let bound =
+            presize_bound(pump.compressed_with(chunk), budget, chunk.len()).saturating_add(16);
+        let more = bound.saturating_sub(pump.writer.bytes.len());
+        pump.writer.bytes.try_reserve_exact(more).is_ok()
     }
 }
 

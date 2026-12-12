@@ -34,6 +34,8 @@ moved the SeqCol collection onto its own engine limit,
   payload it released and how much input it consumed: a feed stops once it
   has released about 1 MiB (less than 2.1 MiB in all, whatever the
   compression ratio), and the host feeds the rest of the chunk again.
+  Running out of memory in a feed or the finish is `FH_E_RANGE` (since
+  0.9; it could trap before) and finishes only that stream.
 - SeqCol (new in 0.3): the GA4GH sequence collection of a FASTA, on whole
   inputs (`fh_seqcol_bytes`) or chunked (`fh_seqcol_stream_new/feed/finish`;
   each feed consumes its whole chunk synchronously, handing the digester
@@ -111,13 +113,22 @@ moved the SeqCol collection onto its own engine limit,
   checksum and validates the header) and pass 2 (`write`, which releases
   the output in pieces below 2.1 MiB plus the header, and answers how much
   of the chunk it consumed; then `finish`, the rest and the result). The
-  output and result are `fh_combine_bytes`'s on the whole sequence however
-  either pass is split. A sequence of any size works (a 4.5 GiB FASTA in
+  output and result are the native `combine_path`'s on a file of the
+  sequence however either pass is split (and `fh_combine_bytes`'s on the
+  whole sequence, but for inputs with two faults, where whole-input and
+  file calls already differ: see the contract). For GFF3 the first piece
+  carries the version line (up to `header_bytes` + 16 bytes) before the
+  header. A sequence of any size works (a 4.5 GiB FASTA in
   6.7 MiB of linear memory under Node, both passes in about 45 seconds).
   Nothing is released before the header is valid; pass 2 must feed the
-  same bytes, or `finish` fails with `FH_E_INVALID_ARGUMENT` (and a pass 2
-  that frames differently ends `rejected`) after output went out, so write
-  to a temporary file and keep it only when the status is `written`.
+  same bytes, or `finish` fails with `FH_E_INVALID_ARGUMENT` and the
+  reason `sequence-changed` (JS `FhError.reason`, Java
+  `FhException.reason()`; a pass 2 that frames differently ends `rejected`)
+  after output went out. Output is provisional until `finish` says
+  `written`: write to a temporary file and rename it only then. The passes
+  are compared by a SipHash keyed from WASI `random_get`, which the host
+  must back with a CSPRNG (both hosts do: JS `crypto.getRandomValues`,
+  Java `SecureRandom`).
   Running out of memory is `FH_E_RANGE` and finishes only that stream;
   calls out of order are `FH_E_STATE`. JS `engine.combineStream(metadata,
   { metadataContainer, container })` (`hash`, `endHash`, `pieces`/`write`,
@@ -327,7 +338,8 @@ sequence file's header, `header_bytes`), not the file's: about 8 times
 the metadata, so about 0.5 GiB at the default limit.
 
 - The module's allocator holds back a 64 KiB emergency block, released
-  when a small allocation fails (review of #315): a call that runs out of
+  when an allocation of at most 4 KiB fails (review of #315; 4 KiB since
+  0.9, so a fallible 64 KiB buffer cannot spend it, review of #318): a call that runs out of
   memory with almost nothing left beside its inputs builds its
   `FH_E_RANGE` failure from it instead of trapping. A call that spends it
   leaves none: it is taken back after a later call that returns a result,
