@@ -127,6 +127,9 @@ print(engine.convert(b"...", from_container="metadata-json", to="metadata-yaml")
 print(engine.vital_stats("genome.fasta").values)  # the vitalStats object
 ```
 
+If memory runs out, `vital_stats` raises `MemoryError` (a call failure, not a
+verdict); before 0.8.0 it aborted the process.
+
 A path sequence is read twice and hashed with SHA-512/256 once; a change
 between the reads raises `ValueError`. A regular output path is normally
 replaced only on success; symbolic links are followed. For buffered sequences,
