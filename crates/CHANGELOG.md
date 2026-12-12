@@ -60,7 +60,17 @@ are released together from `core-vX.Y.Z` tags; see
     framer judges a GFF3 line 1 ending in a CR just past the header cap
     the same however the CR is split from what follows (natively too); a
     gzip write's buffer is presized as for the default budget whatever the
-    budget. The framer's order of the header-size and in-memory limits on
+    budget. **Verdict change:** a strip stream (native `strip_stream` with any
+    reader, and the Wasm strip stream) given a GFF3 line 1 at the header
+    limit split just after its CR used to answer `stripped` where
+    `strip_bytes` and `strip_path` answer `rejected`; it now rejects under
+    every chunking, as they do. **Least memory:** verify and the verify
+    stream (which the contract already allows to trap when memory runs out)
+    no longer get the emergency block for their 64 KiB buffer, so they need
+    about 64 KiB more free memory than before (plain `fh_verify_bytes`
+    369,152 to 431,872 bytes; verify stream 133,568 to 198,016; gzip verify
+    stream 119,936 to 184,448); the strip stream needs about 256 KiB free
+    for its room, about 393 KiB for a 64 KiB plain chunk. The framer's order of the header-size and in-memory limits on
     one header line over both is chunk-dependent, as before this PR (every
     stream; a whole-input call and a file call can differ).
 
