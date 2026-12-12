@@ -1107,6 +1107,7 @@ repository have their [own concept DOI](https://doi.org/10.5281/zenodo.24576019)
 
 | GitHub release | Zenodo version DOI |
 | --- | --- |
+| [core-v0.7.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.7.0) | [10.5281/zenodo.25064996](https://doi.org/10.5281/zenodo.25064996) |
 | [core-v0.6.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.6.0) | [10.5281/zenodo.24943486](https://doi.org/10.5281/zenodo.24943486) |
 | [core-v0.5.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.5.0) | [10.5281/zenodo.24943472](https://doi.org/10.5281/zenodo.24943472) |
 | [core-v0.4.0](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases/tag/core-v0.4.0) | [10.5281/zenodo.24943451](https://doi.org/10.5281/zenodo.24943451) |
