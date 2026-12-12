@@ -150,7 +150,7 @@ enum Transport {
 /// The strip pipeline: transport (plain/gzip) → container sniff (16
 /// decompressed bytes, more while blank, when `Auto`) → framing; each byte
 /// is delivered once.
-struct StripPump<W> {
+pub(crate) struct StripPump<W> {
     /// The engine (an `Arc` clone), so a [`Stripper`] can own its pump.
     engine: Engine,
     #[allow(dead_code)] // recorded for diagnostics of the resolved container
@@ -175,7 +175,11 @@ struct StripPump<W> {
 }
 
 impl<W: Write> StripPump<W> {
-    fn new(engine: &Engine, container: Container, writer: W) -> Result<StripPump<W>, StripError> {
+    pub(crate) fn new(
+        engine: &Engine,
+        container: Container,
+        writer: W,
+    ) -> Result<StripPump<W>, StripError> {
         if !matches!(container, Container::Auto) && container.kind().is_none() {
             return Err(StripError::Engine(EngineError::InvalidArgument {
                 message: format!(
@@ -208,14 +212,14 @@ impl<W: Write> StripPump<W> {
 
     /// The framer's buffers grow fallibly: memory that runs out sets
     /// `out_of_memory` and fails the push, rather than aborting.
-    fn fallible(mut self) -> StripPump<W> {
+    pub(crate) fn fallible(mut self) -> StripPump<W> {
         self.fallible = true;
         self.framer = self.framer.take().map(Framer::fallible_memory);
         self
     }
 
     /// One compressed-domain chunk (or EOF via `None`).
-    fn push_input(&mut self, chunk: Option<&[u8]>) -> Result<(), StripError> {
+    pub(crate) fn push_input(&mut self, chunk: Option<&[u8]>) -> Result<(), StripError> {
         if self.io_error.is_some() {
             return Ok(());
         }
@@ -280,26 +284,62 @@ impl<W: Write> StripPump<W> {
     }
 
     /// One decompressed piece; in windowed mode, gathered into whole
-    /// windows first.
+    /// windows first. The windows are the consecutive `size`-byte slices
+    /// of the decompressed input (the last one shorter, at the end), however
+    /// the input arrives: a window wholly inside the piece is framed where it
+    /// lies, and only a partial window is held (in a buffer of at most
+    /// `size` bytes, grown fallibly), so memory does not grow with the piece.
     fn deliver(&mut self, piece: &[u8]) -> Result<(), StripError> {
         let Some((size, mut held)) = self.window.take() else {
             return self.deliver_now(piece);
         };
-        held.extend_from_slice(piece);
-        let mut start = 0;
-        let mut outcome = Ok(());
-        while held.len() - start >= size {
-            outcome = self
-                .deliver_now(&held[start..start + size])
-                .and_then(|()| self.window_end());
-            start += size;
-            if outcome.is_err() {
-                break;
-            }
-        }
-        held.drain(..start);
+        let outcome = self.windows(size, &mut held, piece);
         self.window = Some((size, held));
         outcome
+    }
+
+    fn windows(
+        &mut self,
+        size: usize,
+        held: &mut Vec<u8>,
+        mut piece: &[u8],
+    ) -> Result<(), StripError> {
+        if !held.is_empty() {
+            let take = (size - held.len()).min(piece.len());
+            self.hold(held, &piece[..take], size)?;
+            piece = &piece[take..];
+            if held.len() < size {
+                return Ok(());
+            }
+            self.deliver_now(held)?;
+            self.window_end()?;
+            held.clear();
+        }
+        while piece.len() >= size {
+            let (window, rest) = piece.split_at(size);
+            self.deliver_now(window)?;
+            self.window_end()?;
+            piece = rest;
+        }
+        self.hold(held, piece, size)
+    }
+
+    /// Append `bytes` to the partial window `held` (never past `size`
+    /// bytes), growing it fallibly by doubling up to `size`: memory that
+    /// runs out sets `out_of_memory` and fails the push.
+    fn hold(&mut self, held: &mut Vec<u8>, bytes: &[u8], size: usize) -> Result<(), StripError> {
+        let needed = held.len() + bytes.len();
+        if needed > held.capacity() {
+            let target = held.capacity().saturating_mul(2).min(size).max(needed);
+            if held.try_reserve_exact(target - held.len()).is_err() {
+                self.out_of_memory = true;
+                return Err(StripError::Engine(EngineError::Internal {
+                    message: "memory ran out holding a window of the input".to_owned(),
+                }));
+            }
+        }
+        held.extend_from_slice(bytes);
+        Ok(())
     }
 
     /// A window framed cleanly: the writer may use what it received.
@@ -461,8 +501,31 @@ impl<W: Write> StripPump<W> {
         self.summary
     }
 
-    fn into_writer(self) -> W {
+    pub(crate) fn into_writer(self) -> W {
         self.writer
+    }
+
+    /// Windowed mode: the decompressed input is framed in windows of `size`
+    /// bytes (at least 1), and the writer is flushed after each window
+    /// frames cleanly ([`StripPump::deliver`]).
+    pub(crate) fn windowed(mut self, size: usize) -> StripPump<W> {
+        self.window = Some((size.max(1), Vec::new()));
+        self
+    }
+
+    /// Whether the transport is still undecided (fewer than two bytes seen).
+    pub(crate) fn sniffing(&self) -> bool {
+        matches!(self.transport, Transport::Sniff(_))
+    }
+
+    /// Whether a buffer the pump grows fallibly could not grow (the
+    /// framer's, with [`StripPump::fallible`], or a window's).
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory
+    }
+
+    pub(crate) fn writer_mut(&mut self) -> &mut W {
+        &mut self.writer
     }
 }
 
@@ -719,7 +782,7 @@ impl Engine {
 const PLAIN_ROOM: usize = 16 << 10;
 
 /// Reserve `bytes` and release them at once: whether they could be had.
-fn reserve_and_release(bytes: usize) -> bool {
+pub(crate) fn reserve_and_release(bytes: usize) -> bool {
     Vec::<u8>::new().try_reserve_exact(bytes).is_ok()
 }
 
@@ -836,27 +899,11 @@ impl Engine {
     pub fn strip_reader<R: Read, W: Write>(
         &self,
         container: Container,
-        reader: R,
-        writer: W,
-    ) -> Result<StripSummary, StripError> {
-        self.strip_reader_windows(container, reader, writer, None)
-    }
-
-    /// [`Engine::strip_reader`], optionally framing the decompressed input
-    /// in windows of `window` bytes, as the reference reads it
-    /// (`read_chunks`, 1 MiB): the writer is flushed after each window
-    /// frames cleanly, so a writer that only acts on flush never sees data
-    /// from a window that holds a framing error (a late header line).
-    pub(crate) fn strip_reader_windows<R: Read, W: Write>(
-        &self,
-        container: Container,
         mut reader: R,
         writer: W,
-        window: Option<usize>,
     ) -> Result<StripSummary, StripError> {
         crate::engine::guard(|| {
             let mut pump = StripPump::new(self, container, writer)?;
-            pump.window = window.map(|size| (size, Vec::new()));
             let mut buffer = vec![0u8; 1 << 16];
             loop {
                 let read = reader.read(&mut buffer).map_err(|e| EngineError::io(&e))?;

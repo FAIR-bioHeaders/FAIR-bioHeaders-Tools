@@ -118,6 +118,8 @@ enum Object {
     StripStream(Box<api::StripStream>),
     /// A chunked SeqCol (`fh_seqcol_stream_*`).
     SeqColStream(Box<api::SeqColStream>),
+    /// A chunked vitalStats (`fh_vital_stats_stream_*`, interface 0.8).
+    VitalStatsStream(Box<api::VitalStatsStream>),
     /// A stream (either kind) that finish or a failed feed consumed: later
     /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
@@ -411,7 +413,8 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream of any kind (verify, strip or SeqCol), open or finished.
+/// Release a stream of any kind (verify, strip, SeqCol or vitalStats), open
+/// or finished. A dead handle (already freed) is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
@@ -422,6 +425,7 @@ pub extern "C" fn fh_stream_free(s: u32) {
                 Object::Stream(_)
                     | Object::StripStream(_)
                     | Object::SeqColStream(_)
+                    | Object::VitalStatsStream(_)
                     | Object::Finished
             )
         ) {
@@ -664,6 +668,63 @@ pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_vital_stats_bytes(e: u32, p: *const u8, n: usize) -> u32 {
     json_only(engine(e).and_then(|engine| api::vital_stats_bytes(&engine, unsafe { bytes(p, n) }?)))
+}
+
+/// Start a chunked vitalStats (interface 0.8); the stream is
+/// `fh_result_handle` of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_vital_stats_stream_new(e: u32) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::vital_stats_stream_new(&engine))
+        .map(|stream| {
+            let handle = insert(Object::VitalStatsStream(Box::new(stream)));
+            (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+fn take_vital_stats_stream(s: u32) -> Result<Box<api::VitalStatsStream>, Failure> {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::VitalStatsStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::VitalStatsStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid vitalStats stream handle",
+            )),
+        }
+    })
+}
+
+/// Feed a chunk to a chunked vitalStats (all of it is consumed):
+/// `{"progress": "need-more" | "complete"}`. A call failure (`FH_E_RANGE`
+/// when memory runs out, `FH_E_NULL_ARG`) finishes the stream: later calls
+/// are `FH_E_STATE`, and it must still be freed.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_vital_stats_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_vital_stats_stream(s).and_then(|mut stream| {
+        let fed = unsafe { bytes(p, n) }
+            .and_then(|chunk| api::vital_stats_stream_feed(&mut stream, chunk));
+        if fed.is_ok() {
+            TABLE.with(|t| t.borrow_mut().insert(s, Object::VitalStatsStream(stream)));
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// Finish a chunked vitalStats: the vitalStats document. The stream is
+/// then finished but must still be freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_vital_stats_stream_finish(s: u32) -> u32 {
+    json_only(take_vital_stats_stream(s).and_then(|stream| api::vital_stats_stream_finish(*stream)))
 }
 
 // ------------------------------------------------------ combine, convert

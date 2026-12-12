@@ -182,6 +182,44 @@ class ParityTest {
                     core.call("fh_stream_free", s.handle());
                 }
             }
+            case "vital_stats_stream": {
+                FhCore.Result s = core.raw("fh_vital_stats_stream_new", engine.get());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    // Pieces of "chunk" bytes, or exactly the listed sizes ("chunks", empty ones
+                    // fed too); with "after_complete", feeding goes on after the verdict, and
+                    // every later feed must answer "complete" too.
+                    JsonNode sizes = c.get("chunks");
+                    boolean afterComplete = c.has("after_complete") && c.get("after_complete").asBoolean();
+                    boolean complete = false;
+                    for (int i = 0, k = 0; sizes != null ? k < sizes.size() : i < data.length; k++) {
+                        int n = sizes == null ? c.get("chunk").asInt() : sizes.get(k).asInt();
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + n));
+                        i += n;
+                        FhCore.Result f = core.raw("fh_vital_stats_stream_feed", s.handle(), piece);
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        boolean now = f.json().contains("\"complete\"");
+                        if (complete && !now) {
+                            return new FhCore.Result(-1, "a feed after the verdict answered " + f.json(),
+                                    new byte[0], 0);
+                        }
+                        if (now) {
+                            complete = true;
+                            if (!afterComplete) {
+                                break;
+                            }
+                        }
+                    }
+                    return core.raw("fh_vital_stats_stream_finish", s.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
             case "combine":
                 return core.raw("fh_combine_bytes", engine.get(), c.get("meta_c").asInt(),
                         input(c.get("metadata")), c.get("seq_c").asInt(), input(c.get("sequence")));

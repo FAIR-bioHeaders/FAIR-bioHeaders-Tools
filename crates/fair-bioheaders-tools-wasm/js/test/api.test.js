@@ -1758,6 +1758,21 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
     ["combine", 2 * file.length, (e) => e.combine(file, file.slice(), { metadataContainer: "fasta", container: "fasta" })],
     ["strip", file.length, (e) => e.strip(file)],
     ["seqcol", file.length, (e) => e.seqcol(file)],
+    ["vitalStats", file.length, (e) => e.vitalStats(file)],
+    // The stream's chunk is the only input; the stream is made before.
+    [
+      "vitalStats stream",
+      file.length,
+      (e) => {
+        const s = e.vitalStatsStream();
+        try {
+          s.feed(file);
+          return s.finish();
+        } finally {
+          s.free();
+        }
+      },
+    ],
   ];
   for (const [what, inputs, call] of calls) {
     const seen = {};
@@ -1791,5 +1806,370 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
       call(engine);
     }
     assert.ok(seen.range > 0, `${what}: ${JSON.stringify(seen)}`);
+  }
+});
+
+// ---------------------------------------------------------- chunked vitalStats (interface 0.8)
+
+// A FASTA of `records` records of `bases` bases each (lines of 60, an N gap
+// every `gap` bases, 0 for none), CRLF when asked, after a small header.
+function vitalFasta({ records = 1, bases = 1000, gap = 0, crlf = false, header = ";~schema: x\n" } = {}) {
+  const eol = crlf ? "\r\n" : "\n";
+  const parts = [header];
+  for (let r = 0; r < records; r++) {
+    parts.push(`>r${r}${eol}`);
+    let line = "";
+    for (let i = 0; i < bases; i++) {
+      line += gap > 0 && i % gap === gap - 1 ? "N" : "ACGT"[i % 4];
+      if (line.length === 60) {
+        parts.push(line + eol);
+        line = "";
+      }
+    }
+    if (line) parts.push(line + eol);
+  }
+  return utf8(parts.join(""));
+}
+
+// Feed `data` to a new stream in `size`-byte chunks and finish.
+function vitalStreamed(engine, data, size) {
+  const s = engine.vitalStatsStream();
+  try {
+    for (let i = 0; i < data.length; i += size) {
+      if (s.feed(data.subarray(i, i + size)) === "complete") break;
+    }
+    return s.finish();
+  } finally {
+    s.free();
+  }
+}
+
+test("a chunked vitalStats: the whole input's result however it is split, early verdicts", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const inputs = [
+    file,
+    gzipSync(file),
+    vitalFasta({ records: 50, bases: 700, gap: 97, crlf: true }),
+    utf8(";~a: b\n>s\nACGT\n;~late: x\n"),
+    utf8(">s\nACGX\n"),
+    utf8(">s\n"),
+    utf8(""),
+  ];
+  for (const data of inputs) {
+    const whole = engine.vitalStats(data);
+    for (const size of [1, 2, 7, 61, 65536]) {
+      assert.equal(vitalStreamed(engine, data, size).json, whole.json, `chunks of ${size}`);
+    }
+    // Empty chunks anywhere, and an async iterable.
+    const pieces = [new Uint8Array(0)];
+    for (let i = 0; i < data.length; i += 5) pieces.push(data.subarray(i, i + 5), new Uint8Array(0));
+    assert.equal((await engine.vitalStatsChunks(pieces)).json, whole.json);
+    async function* chunks() {
+      for (const p of pieces) yield p;
+    }
+    assert.equal((await engine.vitalStatsChunks(chunks())).json, whole.json);
+  }
+  // A verdict found while feeding: "complete" once the 1 MiB window that
+  // holds it is framed (the reference's read size), later feeds read
+  // nothing.
+  const s = engine.vitalStatsStream();
+  const rest = new Uint8Array(2 ** 20).fill(0x41);
+  assert.equal(s.feed(utf8(";~a: b\n>s\nA\n")), "need-more");
+  assert.equal(s.feed(utf8(";~late: x\n>t\n")), "need-more");
+  assert.equal(s.feed(rest), "complete");
+  assert.equal(s.feed(utf8(">u\nACGT\n")), "complete");
+  const late = s.finish();
+  assert.equal(late.status, "rejected");
+  assert.equal(late.diagnostic.code, "R10.late-header");
+  assert.equal(late.json, engine.vitalStats(Buffer.concat([utf8(";~a: b\n>s\nA\n;~late: x\n>t\n"), rest, utf8(">u\nACGT\n")])).json);
+  s.free();
+  // vitalStatsChunks stops reading at the verdict.
+  let read = 0;
+  function* counted() {
+    for (const p of [utf8(">s\nAXGT\n"), utf8(">t\nACGT\n"), utf8(">u\nACGT\n")]) {
+      read += 1;
+      yield p;
+    }
+  }
+  // The data error is found when the stream's window is framed: at the end.
+  assert.equal((await engine.vitalStatsChunks(counted())).status, "no-stats");
+  assert.equal(read, 3);
+  read = 0;
+  const big = new Uint8Array(2 ** 20).fill(0x41);
+  big.set(utf8(">s\nAX"));
+  function* early() {
+    for (const p of [big, big, big]) {
+      read += 1;
+      yield p;
+    }
+  }
+  assert.equal((await engine.vitalStatsChunks(early())).status, "no-stats");
+  assert.equal(read, 1, "a window holding the error ends the read");
+  assert.equal(core.poisoned, false);
+});
+
+test("a chunked vitalStats: argument and handle checks never poison the instance", { skip }, async () => {
+  const core = load();
+  const engine = core.engine();
+  const s = engine.vitalStatsStream();
+  for (const bad of [null, undefined, 5, 1.5, {}, [1, 2], true, Symbol.iterator]) {
+    assert.throws(() => s.feed(bad), (e) => e instanceof FhError && e.code === 3, String(bad?.toString?.() ?? bad));
+  }
+  // The stream is untouched by refused chunks.
+  assert.equal(s.feed(utf8(">s\nAC")), "need-more");
+  assert.equal(s.feed(utf8("GT\n")), "need-more");
+  assert.equal(s.finish().total_base_pairs, 4);
+  // Use after finish: FH_E_STATE; after free: FH_E_INVALID_HANDLE; free twice is harmless.
+  assert.throws(() => s.feed(utf8("A")), (e) => e instanceof FhError && e.code === 5);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 5);
+  s.free();
+  s.free();
+  assert.throws(() => s.feed(utf8("A")), (e) => e instanceof FhError && e.code === 2);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 2);
+  // A handle of another kind, an engine freed after the stream was made.
+  const strip = engine.stripStream();
+  assert.equal(core.raw("fh_vital_stats_stream_feed", strip.handle, utf8("A")).rc, 2);
+  assert.equal(core.raw("fh_vital_stats_stream_finish", strip.handle).rc, 2);
+  strip.free();
+  assert.equal(core.raw("fh_vital_stats_stream_new", 0).rc, 2);
+  assert.equal(core.raw("fh_vital_stats_stream_new", 2 ** 31).rc, 2);
+  const other = core.engine();
+  const t = other.vitalStatsStream();
+  other.free();
+  assert.equal(t.feed(utf8(">s\nA\n")), "need-more");
+  assert.equal(t.finish().status, "computed");
+  t.free();
+  // A NULL pointer with a nonzero length: FH_E_NULL_ARG, and the stream is finished.
+  const u = engine.vitalStatsStream();
+  const raw = core.rawNumber;
+  assert.equal(core.raw("fh_vital_stats_stream_feed", u.handle, 0, 5).rc, 1);
+  assert.throws(() => u.finish(), (e) => e instanceof FhError && e.code === 5);
+  u.free();
+  // vitalStatsChunks: not an iterable, or a chunk (or a hole) that is not bytes.
+  for (const bad of [null, undefined, 5, {}, ">s\nACGT\n", new String(">s\nA\n")]) {
+    await assert.rejects(engine.vitalStatsChunks(bad), (e) => e instanceof FhError && e.code === 3);
+    await assert.rejects(engine.seqcolChunks(bad), (e) => e instanceof FhError && e.code === 3);
+  }
+  // A detached buffer (or a view on one) is refused, not read as empty;
+  // the stream is untouched (review of #317).
+  const detached = (view) => {
+    const buffer = utf8(">s\nACGT\n").buffer;
+    const out = view ? new view(buffer) : buffer;
+    structuredClone(buffer, { transfer: [buffer] });
+    return out;
+  };
+  for (const bad of [detached(), detached(Uint8Array), detached(DataView)]) {
+    const v = engine.vitalStatsStream();
+    assert.throws(() => v.feed(bad), (e) => e instanceof FhError && e.code === 3);
+    assert.equal(v.feed(utf8(">s\nA\n")), "need-more");
+    assert.equal(v.finish().total_base_pairs, 1);
+    v.free();
+    const c = engine.seqcolStream();
+    assert.throws(() => c.feed(bad), (e) => e instanceof FhError && e.code === 3);
+    c.free();
+    await assert.rejects(engine.vitalStatsChunks([utf8(">s\n"), bad]), (e) => e instanceof FhError && e.code === 3);
+    await assert.rejects(engine.seqcolChunks([utf8(">s\n"), bad]), (e) => e instanceof FhError && e.code === 3);
+  }
+  // A view on a SharedArrayBuffer is bytes.
+  const shared = new Uint8Array(new SharedArrayBuffer(5));
+  shared.set(utf8(">s\nA\n"));
+  assert.equal((await engine.vitalStatsChunks([shared])).total_base_pairs, 1);
+  // eslint-disable-next-line no-sparse-arrays
+  for (const bad of [[utf8(">s\n"), , utf8("A\n")], [utf8(">s\n"), 7], [null]]) {
+    await assert.rejects(engine.vitalStatsChunks(bad), (e) => e instanceof FhError && e.code === 3);
+  }
+  assert.equal(core.poisoned, false);
+  assert.equal(typeof raw, "function");
+  assert.equal(engine.vitalStats(utf8(">s\nA\n")).status, "computed");
+});
+
+// Hold all of the module's 4 GiB but about `free` bytes (in blocks of at
+// most 2^31 - 2^17 bytes); returns the blocks to release.
+function holdAllBut(core, free) {
+  const MAX = 2 ** 32;
+  let toHold = MAX - core.memoryBytes - free;
+  const held = [];
+  while (toHold > 2 ** 16) {
+    const before = core.memoryBytes;
+    const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+    const p = core.rawNumber("fh_alloc", n);
+    assert.ok(p > 0, "could not hold the memory");
+    held.push([p, n]);
+    toHold -= core.memoryBytes - before;
+  }
+  return held;
+}
+
+test("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Free memory swept upward in 1 MiB steps until the stream gives its
+  // result, then in `fine` steps (16 KiB) from 1 MiB below that point to
+  // 256 KiB past it: every step is FH_E_RANGE (from a feed or the finish)
+  // or the whole input's result byte for byte, never a trap; once the
+  // result fits it always fits. A feed that runs out finishes only that
+  // stream (later calls FH_E_STATE, free works), a stream made before is
+  // unharmed, and the instance stays usable.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const tiny = utf8(">s\nAN\n".repeat(400_000));
+  const longHeader = utf8(`;~k: ${"v".repeat(900_000)}\n>s\nACGT\n`);
+  const huge = new Uint8Array(12 * 2 ** 20).fill(0x47);
+  huge.set(utf8(">one\n"));
+  const raised = { raise_limits: { header_bytes: 2 ** 26 } };
+  const shapes = [
+    ["many tiny records", tiny, 65536],
+    ["many tiny records, gzip", gzipSync(tiny), 65536],
+    ["many tiny records, CRLF, one-byte chunks", utf8(">s\r\nAN\r\n".repeat(3000)), 1],
+    ["one huge sequence", huge, 2 ** 20],
+    ["one huge sequence, gzip, one chunk", gzipSync(huge), 2 ** 26],
+    ["long header line", longHeader, 65536],
+    ["8 MiB header line, raised limit, gzip", gzipSync(utf8(`;~k: ${"v".repeat(8 * 2 ** 20)}\n>s\nACGT\n`)), 65536, raised],
+    ["N gaps every 7 bases, CRLF", vitalFasta({ records: 30, bases: 20000, gap: 7, crlf: true }), 65536],
+    ["a late header after 3 MB (rejected)", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), 65536],
+  ];
+  for (const [what, input, size, options] of shapes) {
+    const reference = load().engine(options).vitalStats(input);
+    const attempt = (free) => {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine(options);
+      const before = engine.vitalStatsStream();
+      const held = holdAllBut(core, free);
+      const s = engine.vitalStatsStream === undefined ? null : (() => {
+        try {
+          return engine.vitalStatsStream();
+        } catch (e) {
+          assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} free (new): ${e.code} ${e.message}`);
+          return null;
+        }
+      })();
+      let r;
+      let failed = s === null;
+      if (s !== null) {
+        try {
+          for (let i = 0; i < input.length; i += size) {
+            if (s.feed(input.subarray(i, i + size)) === "complete") break;
+          }
+          r = s.finish();
+        } catch (e) {
+          assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} free: ${e.code} ${e.message}`);
+          assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
+          failed = true;
+          if (!/cannot allocate/.test(e.message)) {
+            // The module's failure finished the stream; a host copy that
+            // failed did not reach it.
+            assert.throws(() => s.feed(utf8("A")), (x) => x instanceof FhError && x.code === 5, what);
+            assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, what);
+          }
+        } finally {
+          s.free();
+        }
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      // The stream made before, and the instance, still work.
+      assert.equal(before.feed(utf8(">s\nACGT\n")), "need-more", what);
+      assert.equal(before.finish().total_base_pairs, 4, what);
+      before.free();
+      assert.equal(engine.vitalStats(utf8(">s\nACGT\n")).status, "computed", what);
+      if (failed) return "range";
+      assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    let coarse = Infinity;
+    for (let free = 0; coarse === Infinity; free += 2 ** 20) {
+      if (attempt(free) === "result") coarse = free;
+    }
+    let fits = Infinity;
+    let range = 0;
+    for (let free = Math.max(0, coarse - 2 ** 20); free <= coarse + 2 ** 18; free += 2 ** 14) {
+      if (attempt(free) === "result") {
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        range += 1;
+      }
+    }
+    assert.ok(fits <= coarse && (range > 0 || coarse === 0), `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    console.log(`vitalStats stream ${what} (${input.length} bytes in ${size}-byte chunks): its result from ${fits} bytes free beside the engine`);
+  }
+});
+
+test("whole-input vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Interface 0.8: the whole-input call is one update of the same stream,
+  // so it is FH_E_RANGE too when the module runs out (the input is held).
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const tiny = utf8(">s\nAN\n".repeat(400_000));
+  for (const [what, input] of [
+    ["many tiny records", tiny],
+    ["many tiny records, gzip", gzipSync(tiny)],
+  ]) {
+    const reference = load().engine().vitalStats(input);
+    let fits = Infinity;
+    const seen = { range: 0, result: 0 };
+    for (let free = input.length; free <= Math.min(fits, 64 * 2 ** 20) + 2 ** 20; free += 2 ** 18) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      const held = holdAllBut(core, free);
+      let r;
+      try {
+        r = engine.vitalStats(input);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free}: ${e.code} ${e.message}`);
+      }
+      assert.equal(core.poisoned, false, what);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.vitalStats(utf8(">s\nA\n")).status, "computed", what);
+      if (r === undefined) {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        seen.range += 1;
+      } else {
+        assert.equal(r.json, reference.json, what);
+        fits = Math.min(fits, free);
+        seen.result += 1;
+      }
+    }
+    assert.ok(seen.range > 0 && seen.result > 0, `${what}: ${JSON.stringify(seen)}`);
+    console.log(`vitalStats ${what} (${input.length} bytes, whole): its result from ${fits} bytes free beside the engine`);
+  }
+});
+
+test("a chunked vitalStats reads past the 4 GiB address space in bounded memory (FH_WASM_LONG=1)", { skip: skip || process.env.FH_WASM_LONG !== "1" }, () => {
+  // Not run in CI (15 to 18 s each, plain and gzip): 4.5 GiB of FASTA,
+  // generated chunk by chunk and never held, plain and gzip, against the
+  // totals counted here. Linear memory stays under 16 MiB.
+  const CHUNK = 2 ** 20;
+  const body = new Uint8Array(CHUNK);
+  const line = utf8("ACGTACGTTAacgtGGCCAATT".repeat(4).slice(0, 80) + "\n");
+  for (let i = 0; i < CHUNK; i += 81) body.set(line.subarray(0, Math.min(81, CHUNK - i)), i);
+  body.set(utf8("NNNN"), 4000);
+  let bases = 0;
+  let gc = 0;
+  let acgt = 0;
+  for (const b of body) {
+    if (b === 10) continue;
+    bases += 1;
+    const u = b & 0xdf;
+    if (u === 0x47 || u === 0x43) gc += 1;
+    if (u !== 0x4e) acgt += 1;
+  }
+  const n = Math.round((4.5 * 2 ** 30) / CHUNK);
+  for (const kind of ["plain", "gzip"]) {
+    const core = load();
+    const engine = core.engine();
+    const chunk = kind === "gzip" ? gzipSync(body, { level: 1 }) : body;
+    const header = utf8(";~schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0\n>chr1 big\n");
+    const started = Date.now();
+    const s = engine.vitalStatsStream();
+    s.feed(kind === "gzip" ? gzipSync(header) : header);
+    for (let i = 0; i < n; i++) assert.equal(s.feed(chunk), "need-more");
+    const r = s.finish();
+    s.free();
+    assert.equal(r.status, "computed");
+    assert.equal(r.total_base_pairs, n * bases);
+    assert.equal(r.number_scaffolds, 1);
+    assert.equal(r.number_contigs, n + 1);
+    assert.equal(r.gc_hundredths, Math.floor((20000 * gc + acgt) / (2 * acgt)));
+    assert.ok(core.memoryBytes <= 16 * 2 ** 20, `linear memory ${core.memoryBytes}`);
+    console.log(`4.5 GiB ${kind} vitalStats stream: ${(Date.now() - started) / 1000} s, linear memory ${core.memoryBytes} bytes`);
   }
 });

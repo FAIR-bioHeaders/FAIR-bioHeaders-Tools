@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 7 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 8 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -260,6 +260,36 @@ function asBytes(data) {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   throw new TypeError("expected a Uint8Array, ArrayBuffer, typed array or string");
+}
+
+// True for an ArrayBuffer, or a view on one, that has been detached
+// (transferred): its bytes are gone, and `asBytes` would read it as an
+// empty chunk (review of #317). A SharedArrayBuffer cannot be detached.
+function isDetached(data) {
+  const buffer = data instanceof ArrayBuffer ? data : ArrayBuffer.isView(data) ? data.buffer : null;
+  if (!(buffer instanceof ArrayBuffer)) return false;
+  if (typeof buffer.detached === "boolean") return buffer.detached;
+  try {
+    buffer.slice(0, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// The argument of `seqcolChunks` and `vitalStatsChunks`: an iterable or an
+// async iterable of chunks, not a string (whose iterator would feed its
+// characters one by one) (review of #317).
+function checkChunks(chunks, where) {
+  if (
+    chunks === null ||
+    chunks === undefined ||
+    typeof chunks === "string" ||
+    chunks instanceof String ||
+    (typeof chunks[Symbol.asyncIterator] !== "function" && typeof chunks[Symbol.iterator] !== "function")
+  ) {
+    throw new FhError(3, `${where}: chunks must be an iterable or async iterable of bytes (not a string)`);
+  }
 }
 
 function containerCode(c) {
@@ -848,6 +878,7 @@ export class Engine {
    * `seqcolStream`): use modest chunks.
    */
   async seqcolChunks(chunks) {
+    checkChunks(chunks, "seqcolChunks");
     const stream = this.seqcolStream();
     try {
       for await (const chunk of chunks) {
@@ -867,6 +898,43 @@ export class Engine {
    */
   vitalStats(data) {
     return parse(this.#ops.withBytes(data, (p, n) => this.#ops.result(() => this.#ops.x.fh_vital_stats_bytes(this.handle, p, n))));
+  }
+
+  /**
+   * A chunked vitalStats (interface 0.8): `feed(chunk)` returns "need-more"
+   * or "complete" (the verdict, a rejection or no statistics, is known:
+   * later chunks are ignored), `finish()` the vitalStats result, as
+   * `vitalStats` gives for the concatenated chunks however they are split.
+   * The module holds one 1 MiB window of the decompressed input and the
+   * contig and scaffold length lists (8 bytes a length, up to about 16
+   * after a list doubles and about 24 while it moves), never the file, so a
+   * file of any size (past 4 GiB too) can be read. Each feed runs
+   * synchronously until its whole chunk is read: feed modest chunks (64 KiB
+   * to a few MiB). Memory that runs out is `FhError` 4 (range): the stream
+   * is then finished (later calls `FhError` 5) and the instance usable.
+   */
+  vitalStatsStream() {
+    const out = this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_new(this.handle));
+    return new VitalStatsStream(out.handle, this.#ops);
+  }
+
+  /**
+   * The vitalStats of an async (or sync) iterable of chunks (a Node
+   * stream, a `ReadableStream`, an array): the same result as `vitalStats`
+   * on their concatenation, in memory bounded by the chunk size, one 1 MiB
+   * window and the length lists. Reading stops once the verdict is known.
+   */
+  async vitalStatsChunks(chunks) {
+    checkChunks(chunks, "vitalStatsChunks");
+    const stream = this.vitalStatsStream();
+    try {
+      for await (const chunk of chunks) {
+        if (stream.feed(chunk) === "complete") break;
+      }
+      return stream.finish();
+    } finally {
+      stream.free();
+    }
   }
 
   /**
@@ -1031,12 +1099,60 @@ export class SeqColStream {
 
   feed(chunk) {
     const ops = this.#ops;
+    if (isDetached(chunk)) throw new FhError(3, "SeqColStream.feed: the chunk's buffer is detached");
     const out = ops.withBytes(chunk, (p, n) => ops.result(() => ops.x.fh_seqcol_stream_feed(this.handle, p, n)));
     return JSON.parse(out.json).progress;
   }
 
   finish() {
     return parse(this.#ops.result(() => this.#ops.x.fh_seqcol_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
+  }
+}
+
+/**
+ * A chunked vitalStats (interface 0.8). `feed()` consumes the whole chunk
+ * and returns "need-more" or "complete" (the verdict is known; later feeds
+ * read nothing and answer "complete" again); `finish()` returns the
+ * vitalStats result. A chunk that is not bytes (a Uint8Array, an
+ * ArrayBuffer, a typed array or a string; not a detached buffer) is
+ * `FhError` 3, before the module is entered. A call failure (`FhError` 4 when memory runs out) finishes
+ * the stream: later calls are `FhError` 5 (state), after `free()` `FhError`
+ * 2 (invalid handle); `free()` twice is harmless. A chunk that cannot be
+ * copied into the module (`FhError` 4) leaves the stream as it was.
+ */
+export class VitalStatsStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    let b;
+    try {
+      if (chunk === null || chunk === undefined) throw new TypeError(`a chunk is ${chunk}`);
+      if (isDetached(chunk)) throw new TypeError("the chunk's buffer is detached");
+      b = asBytes(chunk);
+    } catch (e) {
+      if (e instanceof TypeError) throw new FhError(3, `VitalStatsStream.feed: ${e.message}`);
+      throw e;
+    }
+    const out = ops.withBytes(b, (p, n) => ops.result(() => ops.x.fh_vital_stats_stream_feed(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  finish() {
+    return parse(this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_finish(this.handle)));
   }
 
   free() {

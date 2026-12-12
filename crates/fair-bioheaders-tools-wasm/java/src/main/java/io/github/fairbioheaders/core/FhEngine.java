@@ -197,6 +197,37 @@ public final class FhEngine implements AutoCloseable {
         return core.checked("fh_vital_stats_bytes", handle, data).json();
     }
 
+    /** A chunked vitalStats (interface 0.8; see {@link FhVitalStatsStream}). */
+    public FhVitalStatsStream vitalStatsStream() {
+        return new FhVitalStatsStream(core, core.checked("fh_vital_stats_stream_new", handle).handle());
+    }
+
+    /**
+     * The vitalStats of {@code in}, read in chunks of {@code chunkSize} bytes: {@link
+     * #vitalStats(byte[])} of the whole input, in memory bounded by the chunk size, one 1 MiB
+     * window of decompressed input and the contig and scaffold length lists (8 bytes a length,
+     * up to about 16 after a list doubles and about 24 while it moves), so a file of any size can be read. Reading stops once the verdict is known. Each chunk is read
+     * synchronously: use modest chunks (64 KiB to a few MiB).
+     *
+     * @throws NullPointerException if {@code in} is null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String vitalStats(InputStream in, int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(in, "in");
+        checkChunkSize(chunkSize);
+        try (FhVitalStatsStream s = vitalStatsStream()) {
+            byte[] buffer = new byte[chunkSize];
+            int n;
+            while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                byte[] chunk = n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n);
+                if (s.feed(chunk)) {
+                    break;
+                }
+            }
+            return s.finish();
+        }
+    }
+
     /**
      * Combine FHR metadata with a sequence held whole, as the C ABI's {@code
      * fh_engine_combine_bytes} and PyO3 {@code combine_bytes}: any existing header is replaced and

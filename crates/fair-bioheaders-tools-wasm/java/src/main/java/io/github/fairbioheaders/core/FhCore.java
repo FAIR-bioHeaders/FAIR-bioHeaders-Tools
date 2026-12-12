@@ -142,7 +142,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 7;
+    public static final int WASM_INTERFACE_MINOR = 8;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;

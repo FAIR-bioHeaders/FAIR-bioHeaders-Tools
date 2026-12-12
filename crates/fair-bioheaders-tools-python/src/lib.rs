@@ -595,6 +595,11 @@ fn stats_to_py<'py>(
             out.set_item("message", m)?;
         }
         Err(VitalStatsError::Engine(e)) => return Err(to_py_err(e)),
+        // Memory that ran out is the host's condition, not the file's
+        // (natively only an allocation that failed, which before aborted).
+        Err(VitalStatsError::OutOfMemory(m)) => {
+            return Err(pyo3::exceptions::PyMemoryError::new_err(m));
+        }
     }
     Ok(out)
 }

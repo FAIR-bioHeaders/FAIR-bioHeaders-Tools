@@ -15,6 +15,7 @@
 //! structs without `..`, so a new engine field fails to compile here until
 //! it is projected.
 
+use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::{
@@ -31,7 +32,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 7);
+pub const WASM_INTERFACE: (u32, u32) = (0, 8);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -973,8 +974,17 @@ pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
 /// framing `diagnostic`, or `no-stats` with the reference's `message`), the
 /// statistics (`contig_nx` and `scaffold_nx` as `[N50, L50, N90, L90]`;
 /// `contig_nx` null when every base is N; `gc_hundredths` null without
-/// A/C/G/T/U) and the reference's `warnings`.
+/// A/C/G/T/U) and the reference's `warnings`. It is one update of the
+/// engine's [`EngineVitalStatsStream`] (interface 0.8): memory that runs
+/// out is `FH_E_RANGE`.
 pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure> {
+    vital_stats_json(engine.vital_stats_bytes(data))
+}
+
+/// The vitalStats document of a result, or the call failure.
+fn vital_stats_json(
+    result: Result<(VitalStats, Vec<String>), VitalStatsError>,
+) -> Result<String, Failure> {
     let mut out = json!({
         "status": "computed",
         "total_base_pairs": null,
@@ -987,7 +997,7 @@ pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure
         "message": null,
         "diagnostic": null,
     });
-    match engine.vital_stats_bytes(data) {
+    match result {
         Ok((v, warnings)) => {
             let VitalStats {
                 total_base_pairs,
@@ -1013,9 +1023,90 @@ pub fn vital_stats_bytes(engine: &Engine, data: &[u8]) -> Result<String, Failure
             out["status"] = json!("no-stats");
             out["message"] = json!(m);
         }
+        // Running out of memory is the host's condition, not the file's: a
+        // call failure, as for SeqCol.
+        Err(VitalStatsError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
         Err(VitalStatsError::Engine(e)) => return Err(e.into()),
     }
-    Ok(out.to_string())
+    exact_document(&out)
+}
+
+/// `value`'s compact JSON (the bytes `value.to_string()` gives), counted
+/// first and written into one buffer of exactly that size, reserved
+/// fallibly: `FH_E_RANGE` when it does not fit, never an abort.
+fn exact_document(value: &Json) -> Result<String, Failure> {
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).expect("counting cannot fail");
+    let mut out = Vec::new();
+    let fits = usize::try_from(count.0)
+        .ok()
+        .is_some_and(|n| out.try_reserve_exact(n).is_ok());
+    if !fits {
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "the result document of {} bytes does not fit in the module's memory; use a \
+                 host with more memory",
+                count.0
+            ),
+        ));
+    }
+    serde_json::to_writer(&mut out, value).expect("a Vec takes the bytes");
+    debug_assert_eq!(out.len() as u64, count.0, "counted exactly");
+    Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+}
+
+/// A chunked vitalStats (`fh_vital_stats_stream_*`, interface 0.8): the
+/// engine's push form, [`EngineVitalStatsStream`], which
+/// `Engine::vital_stats_reader` (the C ABI's `fh_engine_vital_stats_file`,
+/// PyO3's `vital_stats_path` and `vital_stats_stream`) is built on.
+pub struct VitalStatsStream {
+    stream: EngineVitalStatsStream,
+}
+
+/// `fh_vital_stats_stream_new`.
+pub fn vital_stats_stream_new(engine: &Engine) -> Result<VitalStatsStream, Failure> {
+    match engine.vital_stats_stream() {
+        Ok(stream) => Ok(VitalStatsStream { stream }),
+        Err(VitalStatsError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
+        Err(VitalStatsError::Engine(e)) => Err(e.into()),
+        Err(VitalStatsError::Framing(d)) => Err(Failure::new(
+            rc::INTERNAL,
+            format!("unexpected rejection: {}", d.message),
+        )),
+        Err(VitalStatsError::Data(m)) => Err(Failure::new(
+            rc::INTERNAL,
+            format!("unexpected data error: {m}"),
+        )),
+    }
+}
+
+/// `fh_vital_stats_stream_feed`: `{"progress": "need-more" | "complete"}`.
+/// The whole chunk is consumed, synchronously, in the reference's 1 MiB
+/// windows of decompressed input (memory does not grow with the chunk or
+/// its compression ratio, but the call's time does). `complete`: the
+/// verdict (a framing rejection, or no statistics) is known; later feeds
+/// read nothing and answer `complete` again, and `finish` returns its
+/// document. Memory that runs out is `FH_E_RANGE` and an engine error its
+/// code: the stream is then finished (`FH_E_STATE` after), as for every
+/// stream.
+pub fn vital_stats_stream_feed(
+    stream: &mut VitalStatsStream,
+    chunk: &[u8],
+) -> Result<String, Failure> {
+    let progress = |p: &str| json!({ "progress": p }).to_string();
+    match stream.stream.update(chunk) {
+        Ok(()) => Ok(progress("need-more")),
+        Err(VitalStatsError::Framing(_) | VitalStatsError::Data(_)) => Ok(progress("complete")),
+        Err(VitalStatsError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
+        Err(VitalStatsError::Engine(e)) => Err(e.into()),
+    }
+}
+
+/// `fh_vital_stats_stream_finish`: the vitalStats document, as
+/// [`vital_stats_bytes`] gives for the concatenated chunks.
+pub fn vital_stats_stream_finish(stream: VitalStatsStream) -> Result<String, Failure> {
+    vital_stats_json(stream.stream.finish())
 }
 
 /// `explicit_container` of the C ABI: any container but `FH_C_AUTO`.

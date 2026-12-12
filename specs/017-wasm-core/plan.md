@@ -29,8 +29,10 @@ Later work, each its own PR:
 - **Slice 2 (Tools):** SeqCol, vitalStats, combine/convert,
   parent links on bytes, and FHGM, all through the same parity pattern.
   Done: 2a SeqCol and vitalStats (0.3), 2b combine and convert (0.4),
-  2c parent links on bytes (0.6, `fh_verify_parent_links`), and FHGM on
-  bytes (0.7, `fh_fhgm_check_models`, T013d).
+  2c parent links on bytes (0.6, `fh_verify_parent_links`), FHGM on
+  bytes (0.7, `fh_fhgm_check_models`, T013d), and a chunked vitalStats
+  (0.8, `fh_vital_stats_stream_*`, T013e: the engine's windowed reader as
+  a push state machine).
 - **Release (Tools, T014):** notices for the Wasm workspace; the module, the
   npm package and the Maven jars built by `packaging/build.sh`, checked
   (`engine_release.py check-wasm`) and run installed in `wasm.yml`, and

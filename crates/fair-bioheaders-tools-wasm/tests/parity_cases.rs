@@ -22,7 +22,11 @@
 //! - every `strip-parity.json` entry: strip;
 //! - every input of `seqcol-parity.json` and `vitalstats-parity.json`
 //!   (files, inline and repeat recipes): verify, SeqCol (whole and chunked)
-//!   and vitalStats;
+//!   and vitalStats (whole and chunked, interface 0.8: at 61 bytes, 64 KiB
+//!   and byte by byte for small inputs, at seeded random splits with empty
+//!   chunks, under narrow header and in-memory limits, across the 1 MiB
+//!   windows, at gzip member and BGZF block boundaries, between CR and LF,
+//!   and fed on after the verdict);
 //! - every `combine-parity.json` entry (combine; the plain sequences also
 //!   gzip- and BGZF-compressed; the successes also under narrow limits) and
 //!   every `convert-parity.json` entry (convert; the successes also under
@@ -414,6 +418,63 @@ impl Cases {
         self.emit("vital_stats", case, rc, json, None);
     }
 
+    /// The host's chunked vitalStats (interface 0.8): feed the pieces (of
+    /// one size, or exactly the listed sizes, empty ones included) until the
+    /// end or a `complete` answer, then finish; with `after_complete` the
+    /// host feeds every piece, each later feed answering `complete` again.
+    /// Natively it must equal the whole-input vitalStats.
+    fn vital_stats_stream(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        pieces: VsPieces,
+        after_complete: bool,
+        input: &Input,
+    ) {
+        let bytes = input.bytes();
+        let sizes = match &pieces {
+            VsPieces::Uniform(chunk) => Pieces::Uniform(*chunk).sizes(bytes.len()),
+            VsPieces::Exact(sizes) => {
+                assert_eq!(sizes.iter().sum::<usize>(), bytes.len(), "{id}: sizes");
+                sizes.clone()
+            }
+        };
+        let result = (|| {
+            let mut stream = api::vital_stats_stream_new(self.engine(options))?;
+            let mut complete = false;
+            let mut at = 0;
+            for size in &sizes {
+                let progress = api::vital_stats_stream_feed(&mut stream, &bytes[at..at + size])?;
+                at += size;
+                if complete {
+                    assert!(
+                        progress.contains("\"complete\""),
+                        "{id}: a feed after the verdict"
+                    );
+                }
+                if progress.contains("\"complete\"") {
+                    complete = true;
+                    if !after_complete {
+                        break;
+                    }
+                }
+            }
+            api::vital_stats_stream_finish(stream)
+        })();
+        let (rc, json) = outcome(result);
+        let whole = outcome(api::vital_stats_bytes(self.engine(options), &bytes));
+        assert_eq!((rc, &json), (whole.0, &whole.1), "{id}: stream != bytes");
+        let mut case = json!({"id": id, "engine": options, "data": input.json()});
+        match pieces {
+            VsPieces::Uniform(chunk) => case["chunk"] = json!(chunk),
+            VsPieces::Exact(_) => case["chunks"] = json!(sizes),
+        }
+        if after_complete {
+            case["after_complete"] = json!(true);
+        }
+        self.emit("vital_stats_stream", case, rc, json, None);
+    }
+
     /// Combine, as the host calls it; returns the native result (rc, JSON,
     /// output) for the caller's checks.
     #[allow(clippy::too_many_arguments)]
@@ -624,6 +685,47 @@ impl Pieces {
         }
         out
     }
+}
+
+/// The pieces of a chunked vitalStats case.
+enum VsPieces {
+    /// Pieces of one size (case field `chunk`).
+    Uniform(usize),
+    /// Exactly these sizes, summing to the input's length; empty pieces are
+    /// fed too (case field `chunks`).
+    Exact(Vec<usize>),
+}
+
+/// Seeded random cuts of `len` bytes into pieces, some empty (xorshift64).
+fn seeded_cuts(seed: u64, len: usize, count: usize) -> Vec<usize> {
+    let mut x = seed | 1;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut cuts: Vec<usize> = (0..count)
+        .map(|_| (next() % (len as u64 + 1)) as usize)
+        .collect();
+    let again = cuts[(next() % count as u64) as usize];
+    cuts.extend([again, 0, len]);
+    sizes_at(len, &cuts)
+}
+
+/// The piece sizes of `len` bytes cut at `cuts` (any order; a repeated cut
+/// gives an empty piece).
+fn sizes_at(len: usize, cuts: &[usize]) -> Vec<usize> {
+    let mut cuts: Vec<usize> = cuts.iter().map(|c| (*c).min(len)).collect();
+    cuts.sort_unstable();
+    let mut sizes = Vec::new();
+    let mut at = 0;
+    for c in cuts {
+        sizes.push(c - at);
+        at = c;
+    }
+    sizes.push(len - at);
+    sizes
 }
 
 /// `count` piece sizes from 1 to `max` bytes, from a fixed seed (xorshift64),
@@ -932,17 +1034,53 @@ fn wasm_parity_cases() {
                 if len < 2048 {
                     chunks.insert(0, 1);
                 }
-                for chunk in chunks {
+                for chunk in chunks.iter().copied() {
                     cases.seqcol_stream(
                         &format!("seqcol-stream/{name}/{sha}/c{chunk}"),
                         chunk,
                         &input,
                     );
+                    cases.vital_stats_stream(
+                        &format!("vital-stats-stream/{name}/{sha}/c{chunk}"),
+                        DEFAULT,
+                        VsPieces::Uniform(chunk),
+                        false,
+                        &input,
+                    );
+                }
+                let n = seen.len() as u64;
+                if n % 4 == 0 {
+                    cases.vital_stats_stream(
+                        &format!("vital-stats-stream/{name}/{sha}/seeded"),
+                        DEFAULT,
+                        VsPieces::Exact(seeded_cuts(n, len, 9)),
+                        false,
+                        &input,
+                    );
+                }
+                // Header-bearing inputs under narrow header limits and a
+                // small in-memory limit, whole and chunked.
+                if n % 2 == 0 && input.bytes().starts_with(b";") {
+                    for options in [NARROW, SMALL_MEMORY] {
+                        let tag = if options == NARROW {
+                            "narrow"
+                        } else {
+                            "small-memory"
+                        };
+                        cases.vital_stats_stream(
+                            &format!("vital-stats-stream/{name}/{sha}/{tag}"),
+                            options,
+                            VsPieces::Uniform(61),
+                            false,
+                            &input,
+                        );
+                    }
                 }
             }
         }
         corpora.push((name, seen.len()));
     }
+    vital_stats_stream_cases(&mut cases);
 
     // --- every combine and convert entry. Each success must give the
     // reference's output (its SHA-256 and the stamped checksum) natively
@@ -1155,6 +1293,20 @@ fn wasm_parity_cases() {
     cases.seqcol("empty/seqcol", &Input::Bytes(Vec::new()));
     cases.seqcol_stream("empty/seqcol-stream", 61, &Input::Bytes(Vec::new()));
     cases.vital_stats("empty/vital-stats", &Input::Bytes(Vec::new()));
+    cases.vital_stats_stream(
+        "empty/vital-stats-stream",
+        DEFAULT,
+        VsPieces::Uniform(61),
+        false,
+        &Input::Bytes(Vec::new()),
+    );
+    cases.vital_stats_stream(
+        "empty/vital-stats-stream/empty-chunks",
+        DEFAULT,
+        VsPieces::Exact(vec![0, 0, 0]),
+        false,
+        &Input::Bytes(Vec::new()),
+    );
     // A late header line after a data error: the framing rejection wins,
     // however the input is split; a highly compressible gzip, fed as one
     // chunk, digests in bounded steps.
@@ -2336,6 +2488,150 @@ fn golden_summary(doc: &Json) -> Json {
     })
 }
 
+/// The chunked vitalStats's own cases (interface 0.8): inputs across the
+/// 1 MiB windows (gzip, so the cases stay small), splits at gzip member
+/// and BGZF block boundaries, between CR and LF and inside header lines,
+/// feeding on after the verdict, and a truncated gzip.
+fn vital_stats_stream_cases(cases: &mut Cases) {
+    const WINDOW: usize = 1 << 20;
+    // A bad base and a late header line on either side of a window
+    // boundary (the late line wins only in the bad base's window or an
+    // earlier one), LF and CRLF; many tiny records; one long line.
+    let window_input = |bad_at: usize, late_at: usize, eol: &[u8]| {
+        let mut out = b";~schema: x".to_vec();
+        out.extend_from_slice(eol);
+        out.extend_from_slice(b">r");
+        out.extend_from_slice(eol);
+        let (mut bad, mut late) = (Some(bad_at), Some(late_at));
+        while out.len() < 3 * WINDOW + 5000 {
+            if bad.is_some_and(|b| out.len() >= b) {
+                out.extend_from_slice(b"ACGX");
+                out.extend_from_slice(eol);
+                bad = None;
+            }
+            if late.is_some_and(|l| out.len() >= l) {
+                out.extend_from_slice(b";~late: 1");
+                out.extend_from_slice(eol);
+                late = None;
+            }
+            out.extend_from_slice(&b"ACGTNNacgt".repeat(8));
+            out.extend_from_slice(eol);
+        }
+        out
+    };
+    let mut inputs: Vec<(String, Vec<u8>)> = Vec::new();
+    for (bad, late) in [
+        (1000, WINDOW + 5000),
+        (WINDOW + 100, 2000),
+        (WINDOW - 90, WINDOW - 40),
+        (usize::MAX, usize::MAX),
+    ] {
+        for (tag, eol) in [("lf", &b"\n"[..]), ("crlf", b"\r\n")] {
+            let name = format!("window/bad{bad}/late{late}/{tag}")
+                .replace(&usize::MAX.to_string(), "none");
+            inputs.push((name, window_input(bad, late, eol)));
+        }
+    }
+    let mut tiny = Vec::new();
+    for i in 0..100_000 {
+        tiny.extend_from_slice(if i % 1000 == 7 { b">e\n" } else { b">s\nAN\n" });
+    }
+    inputs.push(("tiny-records".into(), tiny));
+    let mut long = b">one\n".to_vec();
+    long.extend(std::iter::repeat_n(b'G', 2 * WINDOW + 17));
+    inputs.push(("one-long-line".into(), long));
+    for (i, (name, plain)) in inputs.iter().enumerate() {
+        let gz = Input::Bytes(gzip(plain));
+        let len = gz.bytes().len();
+        cases.vital_stats(&format!("vital-stats/{name}/gzip"), &gz);
+        for (tag, pieces) in [
+            ("c65536", VsPieces::Uniform(65_536)),
+            (
+                "seeded",
+                VsPieces::Exact(seeded_cuts(100 + i as u64, len, 12)),
+            ),
+        ] {
+            cases.vital_stats_stream(
+                &format!("vital-stats-stream/{name}/gzip/{tag}"),
+                DEFAULT,
+                pieces,
+                false,
+                &gz,
+            );
+        }
+        // BGZF, cut at every block boundary and one byte either side.
+        let mut blocks = Vec::new();
+        let b = bgzf(plain, 65_280);
+        let mut at = 0;
+        while at < b.len() {
+            blocks.extend([at.saturating_sub(1), at, at + 1]);
+            let size = u16::from_le_bytes([b[at + 16], b[at + 17]]) as usize + 1;
+            at += size;
+        }
+        cases.vital_stats_stream(
+            &format!("vital-stats-stream/{name}/bgzf/blocks"),
+            DEFAULT,
+            VsPieces::Exact(sizes_at(b.len(), &blocks)),
+            false,
+            &Input::Bytes(b),
+        );
+    }
+    // Small inputs: CRLF split between CR and LF, header lines split
+    // inside, gzip members cut at their boundaries.
+    let small: [&[u8]; 4] = [
+        b";~a: b\r\n;~c: d\r\n>s1 x\r\nACGT\r\nNNNN\r\nacgt\r\n>e\r\n>s2\r\nGGCC\r\n",
+        b";~a: b\r;~c: d\r>s1\rACGTN\rAC\r",
+        b">s\nACGT\n;~late: x\n>t\nA\n",
+        b">s\nACGT\n>t\nAXGT\n;~late: x\n",
+    ];
+    for (i, data) in small.iter().enumerate() {
+        let mut cuts = Vec::new();
+        for (k, w) in data.windows(2).enumerate() {
+            if w == b"\r\n" || w[0] == b';' || w[1] == b'~' {
+                cuts.push(k + 1);
+            }
+        }
+        cases.vital_stats_stream(
+            &format!("vital-stats-stream/small/{i}/eol-cuts"),
+            DEFAULT,
+            VsPieces::Exact(sizes_at(data.len(), &cuts)),
+            false,
+            &Input::Bytes(data.to_vec()),
+        );
+        let mut members = Vec::new();
+        let mut cuts = Vec::new();
+        for piece in data.chunks(5) {
+            cuts.extend([members.len(), members.len() + 1]);
+            members.extend(gzip(piece));
+        }
+        cases.vital_stats_stream(
+            &format!("vital-stats-stream/small/{i}/gzip-members"),
+            DEFAULT,
+            VsPieces::Exact(sizes_at(members.len(), &cuts)),
+            false,
+            &Input::Bytes(members),
+        );
+        for chunk in [1, 3] {
+            cases.vital_stats_stream(
+                &format!("vital-stats-stream/small/{i}/after-complete/c{chunk}"),
+                DEFAULT,
+                VsPieces::Uniform(chunk),
+                true,
+                &Input::Bytes(data.to_vec()),
+            );
+        }
+    }
+    // A truncated gzip member (found at the finish), byte by byte.
+    let gz = gzip(b">s\nACGT\n");
+    cases.vital_stats_stream(
+        "vital-stats-stream/truncated-gzip/c1",
+        DEFAULT,
+        VsPieces::Uniform(1),
+        false,
+        &Input::Bytes(gz[..gz.len() - 3].to_vec()),
+    );
+}
+
 fn gzip_best(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(data).unwrap();
@@ -2377,4 +2673,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 31175;
+const CASES: u64 = 36334;

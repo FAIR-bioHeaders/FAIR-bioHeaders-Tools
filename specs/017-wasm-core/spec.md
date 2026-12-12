@@ -254,6 +254,39 @@ Claim: Tools#214 comment 7432243768.
   the swept shapes (contract); natively nothing is reserved and the
   results are unchanged.
 
+### Session 2026-12-11 (a chunked vitalStats, T013e)
+
+- Q: What does T013e export? → A: A chunked vitalStats,
+  `fh_vital_stats_stream_new/feed/finish` (freed by `fh_stream_free`): the
+  host pushes a FASTA of any size in chunks and `finish` gives what
+  `fh_vital_stats_bytes` (and natively `vital_stats_reader`, the C ABI's
+  `fh_engine_vital_stats_file`) gives for the whole file, however it is
+  split. A feed answers `need-more`, or `complete` once the verdict is
+  known (later feeds read nothing). Interface 0.8 (new exports; the hosts
+  refuse 0.7). The C ABI stays 0.7.
+- Q: The engine change? → A: The windowed reader becomes a push state
+  machine, `Engine::vital_stats_stream` (`VitalStatsStream::update`,
+  `finish`): the strip pump with the reference's 1 MiB windows of
+  decompressed input feeding the statistics. `vital_stats_reader` (64 KiB
+  reads) and `vital_stats_bytes` (one update) are built on it. A full
+  window inside a chunk is framed where it lies, only a partial one is
+  held, and the statistics copy no input (CR found in place, whitespace
+  skipped in place, the length lists sorted in place), so memory is one
+  window, its payload and the length lists, whatever the file's size.
+  Native results are unchanged whenever memory suffices (the parity
+  manifest, a differential against `FastaStats` as it was, and old-engine
+  PyO3 against the new one, bytes and path, over 8,798 varied inputs);
+  natively it is faster (2.5 to 2.8 times on line input, 1.6 to 1.8 on
+  40 million tiny records).
+- Q: Memory? → A: Every buffer that grows is grown fallibly, and in the
+  module 256 KiB of working room is reserved and released before each
+  feed, each window, the finish and after each growth of a length list, so
+  running out is `FH_E_RANGE` (new `VitalStatsError::OutOfMemory`; C
+  `FH_E_RANGE`, Python `MemoryError`, natively only when an allocation
+  fails, which aborted before) and finishes only that stream (later calls
+  `FH_E_STATE`); the instance stays usable. The whole-input call, one
+  update of the same stream, is `FH_E_RANGE` too where it trapped.
+
 ## User Scenarios & Testing
 
 ### User Story 1: a JavaScript program verifies a file (P1)
@@ -323,7 +356,7 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.7 since T013d, which added `fh_fhgm_check_models`; 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_fhgm_check_models`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.8 since T013e, which added `fh_vital_stats_stream_new/feed/finish`; 0.7 since T013d, which added `fh_fhgm_check_models`; 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_vital_stats_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_fhgm_check_models`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.

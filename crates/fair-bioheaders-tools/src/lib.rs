@@ -88,7 +88,7 @@ pub use report::{
 pub use seqcol::{SeqCol, SeqColDigester, SeqColError, SeqColLevel1};
 pub use strip::{StripBytesError, StripError, StripSummary, Stripper};
 pub use value::{Number, NumberKind, Value};
-pub use vitalstats::{FastaStats, VitalStats, VitalStatsError};
+pub use vitalstats::{FastaStats, VitalStats, VitalStatsError, VitalStatsStream};
 
 /// Named shared operations (Tools#213).
 pub mod ops {

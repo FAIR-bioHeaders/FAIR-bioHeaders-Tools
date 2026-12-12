@@ -1366,7 +1366,8 @@ void fh_written_free(fh_written *r);
  its FHR header skipped, gzip/BGZF decoded. A framing rejection
  (FH_STATS_REJECTED, one diagnostic) and data without statistics
  (FH_STATS_NO_STATS, the reference's message without its `--stats-from: `
- prefix) are FH_OK.
+ prefix) are FH_OK. Memory that runs out is FH_E_RANGE (a call failure,
+ not a verdict), not an abort.
  */
 fh_rc fh_engine_vital_stats_bytes(const fh_engine *e,
                                   const uint8_t *data,
@@ -1377,7 +1378,8 @@ fh_rc fh_engine_vital_stats_bytes(const fh_engine *e,
 /*
  vitalStats of a FASTA file, streamed (ABI 0.3; path as OS bytes;
  `Engine::vital_stats_reader`). Verdicts as `fh_engine_vital_stats_bytes`;
- a file that cannot be opened is FH_E_IO.
+ a file that cannot be opened is FH_E_IO. Memory that runs out is
+ FH_E_RANGE (a call failure, not a verdict), not an abort.
  */
 fh_rc fh_engine_vital_stats_file(const fh_engine *e,
                                  const uint8_t *path,

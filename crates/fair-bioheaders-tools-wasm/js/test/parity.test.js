@@ -141,6 +141,35 @@ function run(core, engines, c) {
         core.rawVoid("fh_stream_free", s.handle);
       }
     }
+    case "vital_stats_stream": {
+      const s = core.raw("fh_vital_stats_stream_new", engine());
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        // Pieces of `chunk` bytes, or exactly the listed sizes (`chunks`,
+        // empty ones fed too); with `after_complete`, feeding goes on after
+        // the verdict, and every later feed must answer "complete" too.
+        const sizes = c.chunks ?? [];
+        let complete = false;
+        for (let i = 0, k = 0; c.chunks ? k < sizes.length : i < data.length; k++) {
+          const n = c.chunks ? sizes[k] : c.chunk;
+          const f = core.raw("fh_vital_stats_stream_feed", s.handle, data.subarray(i, i + n));
+          i += n;
+          if (f.rc !== 0) return f;
+          const progress = JSON.parse(f.json).progress;
+          if (complete && progress !== "complete") {
+            return { rc: -1, json: `a feed after the verdict answered ${progress}`, data: new Uint8Array(0) };
+          }
+          if (progress === "complete") {
+            complete = true;
+            if (!c.after_complete) break;
+          }
+        }
+        return core.raw("fh_vital_stats_stream_finish", s.handle);
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "combine":
       return core.raw("fh_combine_bytes", engine(), c.meta_c, input(c.metadata), c.seq_c, input(c.sequence));
     case "convert":
