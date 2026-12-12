@@ -37,6 +37,27 @@ class ParityTest {
     // The most one strip stream feed may release: 1 MiB budget + one input step.
     private static final int FEED_BOUND = (1 << 20) + 1032 * 1024 + (64 << 10);
 
+    // The most one combine stream write may release: the stamped header and 1 MiB budget + one input step.
+    private static final int COMBINE_BOUND = (1 << 21) + 1032 * 1024 + (64 << 10);
+
+    // A pass's piece sizes: the listed "<pass>_chunks", or "<pass>_chunk" bytes at a time.
+    private static int[] sizes(JsonNode c, String pass, int len) {
+        JsonNode listed = c.get(pass + "_chunks");
+        if (listed != null && !listed.isNull()) {
+            int[] out = new int[listed.size()];
+            for (int k = 0; k < out.length; k++) {
+                out[k] = listed.get(k).asInt();
+            }
+            return out;
+        }
+        int chunk = c.get(pass + "_chunk").asInt();
+        int[] out = new int[(len + chunk - 1) / chunk];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Math.min(chunk, len - k * chunk);
+        }
+        return out;
+    }
+
     private static byte[] input(JsonNode spec) throws Exception {
         if (spec.has("path")) {
             return Files.readAllBytes(Path.of(spec.get("path").asText()));
@@ -223,6 +244,80 @@ class ParityTest {
             case "combine":
                 return core.raw("fh_combine_bytes", engine.get(), c.get("meta_c").asInt(),
                         input(c.get("metadata")), c.get("seq_c").asInt(), input(c.get("sequence")));
+            case "combine_stream": {
+                // New; pass 1 (the sequence in "hash_chunk" pieces or the listed "hash_chunks",
+                // until the end or "rejected"); its end; pass 2 (the "second" input or the
+                // sequence again, each piece fed again from what it consumed, until the end or
+                // "rejected"); finish. The data is every output byte released, concatenated.
+                FhCore.Result s = core.raw("fh_combine_stream_new", engine.get(), c.get("meta_c").asInt(),
+                        input(c.get("metadata")), c.get("seq_c").asInt());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("sequence"));
+                    boolean rejected = s.json().contains("\"rejected\"");
+                    int at = 0;
+                    for (int n : sizes(c, "hash", data.length)) {
+                        if (rejected) {
+                            break;
+                        }
+                        FhCore.Result f = core.raw("fh_combine_stream_hash", s.handle(),
+                                Arrays.copyOfRange(data, at, Math.min(data.length, at + n)));
+                        at += n;
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        rejected = f.json().contains("\"rejected\"");
+                    }
+                    FhCore.Result end = core.raw("fh_combine_stream_hash_end", s.handle());
+                    if (end.rc() != 0) {
+                        return end;
+                    }
+                    java.io.ByteArrayOutputStream released = new java.io.ByteArrayOutputStream();
+                    if (end.json().contains("\"write\"")) {
+                        byte[] again = c.hasNonNull("second") ? input(c.get("second")) : data;
+                        int from = 0;
+                        pieces:
+                        for (int n : sizes(c, "write", again.length)) {
+                            int stop = Math.min(again.length, from + n);
+                            // At least one call for an empty piece.
+                            for (int i = from; i < stop || i == from; ) {
+                                FhCore.Result f = core.raw("fh_combine_stream_write", s.handle(),
+                                        Arrays.copyOfRange(again, i, stop));
+                                if (f.rc() != 0) {
+                                    return f;
+                                }
+                                if (f.data().length >= COMBINE_BOUND) {
+                                    throw new AssertionError(c.get("id").asText() + ": one write released " + f.data().length);
+                                }
+                                released.write(f.data());
+                                JsonNode progress = JSON.readTree(f.json());
+                                if (progress.get("progress").asText().equals("rejected")) {
+                                    break pieces;
+                                }
+                                int consumed = progress.get("consumed").asInt();
+                                if (stop > i && consumed <= 0) {
+                                    throw new AssertionError(c.get("id").asText() + ": no progress");
+                                }
+                                i += consumed;
+                                if (i >= stop) {
+                                    break;
+                                }
+                            }
+                            from = stop;
+                        }
+                    }
+                    FhCore.Result fin = core.raw("fh_combine_stream_finish", s.handle());
+                    if (fin.rc() != 0) {
+                        return fin;
+                    }
+                    released.write(fin.data());
+                    return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
             case "convert":
                 return core.raw("fh_convert_bytes", engine.get(), c.get("from_c").asInt(),
                         input(c.get("data")), c.get("to_c").asInt());

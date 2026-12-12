@@ -38,6 +38,11 @@ export declare const MAX_RESULT_DATA_BYTES: number;
 export declare class FhError extends Error {
   readonly code: number;
   readonly error: string;
+  /**
+   * A machine-readable reason for a few failures, else null. Interface 0.9 has one:
+   * `"sequence-changed"`, a combine stream whose second pass differs from its first (code 3).
+   */
+  readonly reason: string | null;
 }
 
 export interface EngineOptions {
@@ -249,6 +254,27 @@ export declare class Engine {
     sequence: Bytes,
     options: { metadataContainer: ContainerName | number; container: ContainerName | number },
   ): WrittenResult;
+  /**
+   * A chunked combine (interface 0.9): the sequence is fed twice (hashed, then written), and the
+   * output is `combine`'s however either pass is split. `metadata` (bytes or a string) and the
+   * options are `combine`'s. Memory does not grow with the sequence. See `CombineStream`.
+   */
+  combineStream(
+    metadata: Bytes,
+    options: { metadataContainer: ContainerName | number; container: ContainerName | number },
+  ): CombineStream;
+  /**
+   * Combine with a sequence read twice in chunks: `sequence()` is called once per pass and returns
+   * an iterable or async iterable of bytes; each output piece goes to `onOutput` (awaited). The
+   * result is `combine`'s without `output`. A second pass that differs from the first throws
+   * `FhError` 3 after output went out: write to a temporary file and keep it only when `written`.
+   */
+  combineChunks(
+    metadata: Bytes,
+    sequence: () => AsyncIterable<Uint8Array | ArrayBuffer | ArrayBufferView> | Iterable<Uint8Array | ArrayBuffer | ArrayBufferView>,
+    onOutput: (piece: Uint8Array) => unknown,
+    options: { metadataContainer: ContainerName | number; container: ContainerName | number },
+  ): Promise<Omit<WrittenResult, "output">>;
   /**
    * Convert FHR metadata held whole (PyO3 `convert_bytes`): `from` any container but `auto` (a
    * sequence container's header is read), `to` a metadata form or a sequence header. Validated,
@@ -471,6 +497,27 @@ export declare class VitalStatsStream {
   readonly handle: number;
   feed(chunk: Bytes): "need-more" | "complete";
   finish(): VitalStatsResult;
+  free(): void;
+}
+
+/**
+ * A chunked combine (interface 0.9). Pass 1: `hash` (the whole chunk), then `endHash`. Pass 2:
+ * `pieces` (output pieces of at most about 2 MiB, the header first) or `write`, then `finish`. A
+ * rejection is a result (`rejected`; `finish` returns it); a second pass that differs from the
+ * first is `FhError` 3 at `finish`; calls out of order are `FhError` 5; a chunk that is not bytes
+ * (a string, null, a detached buffer) is `FhError` 3; a call failure (`FhError` 4 when memory runs
+ * out) finishes the stream (later calls `FhError` 5).
+ */
+export declare class CombineStream {
+  readonly handle: number;
+  readonly rejected: boolean;
+  hash(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): "need-more" | "rejected";
+  endHash(): "write" | "rejected";
+  /** Run to its end (`for...of`): the chunk is consumed as the generator runs. */
+  pieces(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): Generator<Uint8Array, void, undefined>;
+  write(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): Uint8Array;
+  /** The combine result; `output` holds the bytes released at the end (null when rejected). */
+  finish(): WrittenResult;
   free(): void;
 }
 

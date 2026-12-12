@@ -89,8 +89,24 @@ and 8.31 MiB (gzip) of linear memory. Slice 2b (0.4) adds combine and
 convert on whole inputs only: combine hashes the stripped sequence behind
 the placeholder header and then writes it behind the stamped one, two
 passes over the sequence that `combine_path` makes by reading the file
-twice, and the engine has no push form of either pass; a chunked combine
-(the host feeding the sequence twice) is T013f. Slice 2c (0.6) adds parent links on whole inputs only: the
+twice. T013f (0.9) adds the chunked combine: both passes become push
+state machines on the strip pump (`Engine::combine_stream`), which
+`combine_path` now runs over 64 KiB reads, and the host feeds the
+sequence twice. Pass 1 consumes each chunk whole (it releases nothing);
+pass 2's output is bounded per call as the strip stream's (1 MiB budget,
+one step past it), the host refeeding what a call did not consume. The
+passes' agreement is checked as natively, by a keyed digest and length of
+the stripped stream. A stream holds the record and its header, the gzip
+decoder, the framer's header lines, a GFF3 lead of at most `header_bytes`
++ 16 bytes and one call's output, sized before the call: a 4.5 GiB FASTA
+combines in 6.7 MiB of linear memory under Node. Equivalence: main's
+PyO3 and C ABI against the new ones over 496 adversarial cases (outputs,
+documents, messages identical); the stream against `combine_path` over
+the parity manifest and 186 synthetic sequences at many splits and output
+budgets; every combine parity case replayed as a stream in both hosts. A
+chunked convert (the verify stream plus the writer) is left for a
+follow-up: the verify stream's memory in Wasm is not yet bounded the
+same way. Slice 2c (0.6) adds parent links on whole inputs only: the
 check reads the target and every parent whole (a parent twice, once for
 its report and once for the reference reader's view), as the engine's
 `verify_parent_links_sources` does; there is nothing to stream. T013d

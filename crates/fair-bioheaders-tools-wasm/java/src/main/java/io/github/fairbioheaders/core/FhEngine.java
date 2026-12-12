@@ -254,6 +254,77 @@ public final class FhEngine implements AutoCloseable {
     }
 
     /**
+     * A chunked combine (interface 0.9; see {@link FhCombineStream}) of {@code metadata} (read
+     * whole, as {@link #combine}'s) with a sequence fed twice. Metadata that does not read, or
+     * whose family does not fit the container, gives a stream that is already {@link
+     * FhCombineStream#rejected}. The containers are checked as {@link #combine}'s.
+     *
+     * @throws NullPointerException if {@code metadata} is null
+     */
+    public FhCombineStream combineStream(int metadataContainer, byte[] metadata, int container) {
+        java.util.Objects.requireNonNull(metadata, "metadata");
+        FhCore.Result r = core.checked("fh_combine_stream_new", handle, metadataContainer, metadata, container);
+        return new FhCombineStream(core, r.handle(), r.json().contains("\"rejected\""));
+    }
+
+    /** Opens the sequence for one pass of {@link #combine(int, byte[], int, SequenceSource, java.io.OutputStream, int)}. */
+    @FunctionalInterface
+    public interface SequenceSource {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * Combine {@code metadata} with a sequence read twice in chunks of {@code chunkSize} bytes
+     * ({@code sequence.open()} once a pass; each stream is closed), writing the output to {@code
+     * out} in pieces of at most about 2 MiB: {@link #combine(int, byte[], int, byte[])} without
+     * holding the sequence or the output, so a sequence of any size (past 4 GiB too) can be
+     * combined. Returns the result JSON ({@code output_bytes} counts what went to {@code out}).
+     * Output starts only once pass 1 has ended and the stamped header is valid; a rejection there
+     * (or of the metadata) writes nothing and does not read the sequence again. A second read that
+     * differs from the first (the file changed) throws {@link FhException} code 3, and one that
+     * frames differently ends {@code rejected}, both after output went to {@code out}: write to a
+     * temporary file and keep it only when the status is {@code written}.
+     *
+     * @throws NullPointerException if {@code metadata}, {@code sequence} or {@code out} is null,
+     *     or {@code sequence.open()} returns null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String combine(int metadataContainer, byte[] metadata, int container, SequenceSource sequence,
+            java.io.OutputStream out, int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(metadata, "metadata");
+        java.util.Objects.requireNonNull(sequence, "sequence");
+        java.util.Objects.requireNonNull(out, "out");
+        checkChunkSize(chunkSize);
+        try (FhCombineStream s = combineStream(metadataContainer, metadata, container)) {
+            byte[] buffer = new byte[chunkSize];
+            if (!s.rejected()) {
+                try (InputStream in = java.util.Objects.requireNonNull(sequence.open(), "sequence.open()")) {
+                    int n;
+                    while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        if (s.hash(n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n))) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (s.endHash()) {
+                try (InputStream in = java.util.Objects.requireNonNull(sequence.open(), "sequence.open()")) {
+                    int n;
+                    while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        s.write(buffer, 0, n, out::write);
+                        if (s.rejected()) {
+                            break;
+                        }
+                    }
+                }
+            }
+            FhCore.Result result = s.finish();
+            out.write(result.data());
+            return result.json();
+        }
+    }
+
+    /**
      * Convert FHR metadata held whole, as the C ABI's {@code fh_engine_convert_bytes} and PyO3
      * {@code convert_bytes}: {@code from} is any container but {@link FhCore#C_AUTO} (a sequence
      * container reads that file's header), {@code to} is {@link FhCore#C_METADATA_YAML}, {@link

@@ -152,7 +152,8 @@ Claim: Tools#214 comment 7432243768.
   sequence twice). Convert reads metadata, whose size the limits bound, or
   a sequence file's header, which needs the whole file read for framing;
   a chunked convert from a sequence file would be the verify stream plus
-  the writer, and is part of T013f if wanted.
+  the writer, and is part of T013f if wanted. (T013f, 0.9: the chunked
+  combine; the chunked convert is left for later, below.)
 - Q: What bounds combine's memory? → A: In every binding the in-memory
   combine now holds one output buffer, the stripped sequence with room for
   the header (the placeholder checksum fixes its length), with the header
@@ -253,6 +254,41 @@ Claim: Tools#214 comment 7432243768.
   `FH_E_RANGE` with the instance usable, never a verdict or a trap, in
   the swept shapes (contract); natively nothing is reserved and the
   results are unchanged.
+
+### Session 2026-12-11 (a chunked combine, T013f)
+
+- Q: What does T013f export? → A: A chunked combine,
+  `fh_combine_stream_new/hash/hash_end/write/finish` (freed by
+  `fh_stream_free`): the metadata whole, the sequence fed twice, as
+  `combine_path` reads its file twice. Pass 1 hashes (each chunk consumed
+  whole); its end stamps the checksum and validates the header; pass 2
+  releases the output in pieces of at most about 2 MiB (plus the header
+  the first time), answering how much of the chunk it consumed, as the
+  strip stream does; `finish` gives the rest and the written document.
+  Output and document are the native `combine_path`'s on a file of the
+  sequence however either pass is split (`fh_combine_bytes`'s on the whole
+  sequence too, except for inputs with two faults, where whole-input and
+  file calls already differ; review of #318). Interface 0.9 (new exports; the
+  hosts refuse 0.8). The C ABI stays 0.7.
+- Q: The engine change? → A: The two passes of `combine_path` become push
+  state machines on the strip pump (`Engine::combine_stream`,
+  `Engine::combine_stream_bytes`, `CombineStream`), and `combine_path`
+  runs them over 64 KiB reads of the file. Native results are unchanged
+  (main's PyO3 `combine_path` and the C ABI's `fh_engine_combine_file`
+  against the new ones over 496 adversarial cases: identical outputs,
+  documents and messages; the parity manifest; a differential of the
+  stream against `combine_path`).
+- Q: How is a second pass that differs found? → A: As natively: pass 1
+  keeps a keyed digest and the length of the stripped stream, pass 2
+  recomputes them, and `finish` compares (`FH_E_INVALID_ARGUMENT`, the
+  message without a path). Output already released is then wrong, as it
+  is when pass 2 frames differently (`rejected`): hosts that write files
+  write a temporary one.
+- Q: A chunked convert? → A: Not in 0.9. Converting from a sequence
+  file's header needs the whole file framed, which is the verify stream,
+  whose memory in Wasm is not yet bounded and reserved as the streams'
+  here are; converting metadata is bounded by the metadata limits and
+  stays whole. A follow-up.
 
 ### Session 2026-12-11 (a chunked vitalStats, T013e)
 
@@ -356,7 +392,7 @@ input's.
 
 - **FR-001**: A crate `fair-bioheaders-tools-wasm` (its own workspace, excluded from the main one) builds one module, `fhcore_wasm.wasm`, for `wasm32-wasip1`.
 - **FR-002**: The module imports only the 15 documented `wasi_snapshot_preview1` functions and validates without SIMD or any feature beyond rustc's defaults. CI checks both.
-- **FR-003**: Exports (Wasm interface 0.8 since T013e, which added `fh_vital_stats_stream_new/feed/finish`; 0.7 since T013d, which added `fh_fhgm_check_models`; 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_vital_stats_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_combine_bytes`, `fh_convert_bytes`, `fh_verify_parent_links`, `fh_fhgm_check_models`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
+- **FR-003**: Exports (Wasm interface 0.9 since T013f, which added `fh_combine_stream_new/hash/hash_end/write/finish`; 0.8 since T013e, which added `fh_vital_stats_stream_new/feed/finish`; 0.7 since T013d, which added `fh_fhgm_check_models`; 0.6 since slice 2c, which added `fh_verify_parent_links`; 0.5 since specs/019; separate from the C ABI version): memory (`fh_alloc`, `fh_free`), results (`fh_result_*`), `fh_engine_new/free/info`, `fh_verify_bytes`, `fh_stream_new/feed/finish/free`, `fh_gff3_header_report`, `fh_strip_bytes`, `fh_strip_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_seqcol_bytes`, `fh_seqcol_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_vital_stats_bytes`, `fh_vital_stats_stream_new/feed/finish` (freed by `fh_stream_free`), `fh_combine_bytes`, `fh_combine_stream_new/hash/hash_end/write/finish` (freed by `fh_stream_free`), `fh_convert_bytes`, `fh_verify_parent_links`, `fh_fhgm_check_models`, `fh_container_for_name`, `fh_wasm_interface_major/minor` (contracts/wasm-interface.md).
 - **FR-004**: Results project every field of the engine's result structs (compile-time exhaustive destructuring), with exact metadata numbers.
 - **FR-005**: The C ABI's statuses, `FH_E_*` codes, options, limits and divergence markers.
 - **FR-006**: A JavaScript host (`js/`, ES module, no dependencies) with TypeScript types, for Node 20+ and browsers.

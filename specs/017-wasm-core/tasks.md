@@ -329,6 +329,95 @@ added; the hosts refuse 0.7). The C ABI stays 0.7.
   CI). Both parity replays.
 - [x] T070 Docs: contract 0.8, spec, plan, research R3, README, CHANGELOG.
 
+## Phase 9: PR 9, a chunked combine (T013f)
+
+Design: both passes of `combine_path` become push state machines on the
+strip pump (`Engine::combine_stream`, `CombineStream`), and
+`combine_path` runs them over 64 KiB reads of the file. The host feeds the
+sequence twice: pass 1 hashes (each chunk consumed whole, nothing
+released), its end stamps and validates the header, pass 2 releases the
+output in bounded pieces (`consumed`, as the strip stream), `finish` the
+rest and the document. Wasm interface 0.9 (five exports added; the hosts
+refuse 0.8). The C ABI stays 0.7. A chunked convert is left for later
+(T013h).
+
+- [x] T071 Engine: `Pass<W>` (the lead, capped at `header_bytes` + 16
+  and grown fallibly; the placeholder or final header; the keyed digest
+  and length of the stripped stream), `HashPass` and `WritePass<W>` on
+  `StripPump`, `FirstPass`; `combine_path`'s two passes rebuilt on them
+  over 64 KiB reads, outputs and messages unchanged. `CombineStream`
+  (`hash`, `end_hash`, `write`, `finish`, `phase`, `checksum`,
+  `with_output_budget`), `Engine::combine_stream(record, container)` and
+  `Engine::combine_stream_bytes(metadata, metadata_container, container)`
+  (the rooms of `combine_bytes` before the metadata is read and checked).
+  In Wasm: the header's room before the lead is known, then 256 KiB
+  (`combine::STREAM_ROOM`) each call; the header's and the check's room at
+  `end_hash`; each write's output buffer sized before the call (the
+  header, then the chunk or 1 MiB + 64 KiB plain, 1 MiB + 1,096 KiB gzip,
+  decided from the chunk while the transport is sniffed) and then the
+  room; the buffer grows fallibly past it and that is
+  `CombineError::OutOfMemory`, not an I/O error. Any error finishes the
+  stream.
+- [x] T072 Equivalence: `tests/combine_stream.rs`, the stream against
+  `combine_path` (outputs written to files): every distinct combine parity
+  input (a third again as gzip and BGZF) and 186 synthetic sequences (FASTA
+  shapes, CR-only, blank or long line 1, GFF3 version lines cut anywhere
+  and lead-only, existing headers, truncated gzip, GFA) under default and
+  narrow limits, at 1-byte to 64 KiB splits, seeded random splits with
+  empty chunks, every gzip member and BGZF block boundary, passes split
+  differently, output budgets of 1 MiB, 4 KiB and 1 byte (1,082
+  comparisons, the bound per write checked); a second pass that differs
+  (`InvalidArgument`); calls out of order (`State`); 64 MiB plain and gzip
+  in bounded calls. Main's PyO3 (`combine_path` to a file and in memory)
+  and C ABI (`fh_engine_combine_file`) against the new ones over 248
+  adversarial cases under default and narrow engines (496 rows: 330
+  written, 166 rejected): identical outputs, documents and messages.
+- [x] T073 `src/api.rs`: `CombineStream`, `combine_stream_new/hash/
+  hash_end/write/finish` (progress documents; the written document with
+  every released byte counted); `src/abi.rs`: the five exports, freed by
+  `fh_stream_free`; the order check (pass 1, pass 2) after the handle and
+  before the arguments; a call failure finishes the stream. Interface 0.9.
+- [x] T074 Parity: every combine parity case replayed as a stream (pass 1
+  and 2 split differently, BGZF cut at its blocks), and stream cases:
+  argument and container failures, empty sequences and chunks, restamps,
+  metadata rejections, a high-ratio gzip, gzip faults and members, GFF3
+  version lines (default and narrow limits, plain and gzip), second passes
+  that differ or frame differently (1,776 cases; 38,110 in all; every 0.8
+  case byte-identical but the five `fh_engine_new` ones).
+- [x] T075 Hosts: JS `engine.combineStream`, `engine.combineChunks` (the
+  sequence a function called once a pass; stops at a rejection in pass 1),
+  `CombineStream` (`hash`, `endHash`, `pieces`, `write`, `finish`, `free`),
+  types; Java `FhEngine.combineStream`, `FhEngine.combine(..., SequenceSource,
+  OutputStream, int)`, `FhCombineStream`. JS refuses chunks that are not
+  bytes (strings too, detached buffers, holes) with `FhError` 3, options
+  and container codes as `combine`; Java checks null arguments. API tests
+  (splits, BGZF, restamps, rejections, bounded pieces, changed and
+  reframed second passes, the order, handle and argument checks) and
+  sweeps of free memory across the fit point (Node: eleven shapes, 16 KiB
+  steps near it, coarser for the largest; Chicory: four in 256 KiB),
+  failing at every call including mid-pass 1 and mid-pass 2, and with
+  almost nothing left beside the input: `FH_E_RANGE` or combine's result,
+  byte for byte, never a trap; a stream that ran out is finished, one made
+  before is unharmed, the instance usable. A 4.5 GiB combine under Node
+  (`FH_WASM_LONG=1`, not in CI). Both parity replays.
+- [x] T076 Docs: contract 0.9, spec, plan, research R3, README, CHANGELOG.
+- [x] T077 Review of #318: a long GFF3 version line's copies (the
+  verifier's, the check's) reserved as room, 3 bytes a lead byte, in the
+  stream and `fh_combine_bytes` (it trapped between about 2.9 and 4.2 MB
+  free); the emergency block only for allocations of at most 4 KiB, and
+  the strip stream's payload reserved fallibly with room (a 64 KiB write
+  or feed with nothing left beside it trapped); the framer's GFF3 line 1
+  judged the same when a chunk ends at a held CR just past the cap; a
+  gzip presize no larger than the default budget's; `"reason":
+  "sequence-changed"` on a changed second pass (JS `FhError.reason`,
+  Java `FhException.reason()`); host loops that throw rather than spin on
+  a call consuming nothing; the stray Python receipts removed; docs (the
+  stream equals `combine_path`; output provisional until `finish`; a
+  CSPRNG for `random_get`; the GFF3 lead in the first piece; the
+  chunk-dependent limit order of the framer, which predates the PR);
+  CI timeouts raised (node 45, build 55 minutes) and the node-limit
+  sweep shape trimmed to 4,000 items.
+
 ## Later (not in this PR)
 
 - [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
@@ -336,7 +425,8 @@ added; the hosts refuse 0.7). The C ABI stays 0.7.
 - [x] T013c Parent links on bytes (Phase 6).
 - [x] T013d FHGM on bytes (Phase 7).
 - [x] T013e A chunked vitalStats (Phase 8).
-- [ ] T013f A chunked combine (needs a push form of the engine's two passes: the host feeds the sequence once to hash it, then again to write it, as `combine_path` reads the file twice and checks it did not change), and, if wanted, a chunked convert from a sequence file (the verify stream plus the writer).
+- [x] T013f A chunked combine (Phase 9).
+- [ ] T013h A chunked convert from a sequence file (the verify stream plus the writer), once the verify stream's memory in Wasm is bounded and reserved as the other streams' is.
 - [x] T013g The whole-input strip (`fh_strip_bytes`) with the combine's fallible, exactly sized buffer, so a payload that does not fit is `FH_E_RANGE` rather than a trap (today it is `Engine::strip_bytes`, which allocates infallibly and doubles for gzip). Done: `Engine::try_strip_bytes` (new `StripBytesError::OutOfMemory`). In Wasm it does a dry run of the strip into a counting sink: a rejection or call failure comes first, exactly as before; otherwise it gives the exact payload size, and the buffer is reserved once with 512 KiB of room beside it. The framer's buffers grow fallibly, GFF3's line 1 by doubling (review of #313), and a sniffed container buffers at most 64 KiB. The C ABI (`FH_E_RANGE`) and PyO3 (`MemoryError`, with a fallible `bytes` copy) `strip_bytes` use it too: natively one pass with `strip_bytes`'s allocations, each fallible. Wasm interface 0.5 and C ABI 0.7 are unchanged: results are main's whenever memory suffices. Tests: engine unit tests, a manifest differential, a C fault-injection test, a Python `RLIMIT_AS` test, Node and Chicory sweeps (0 traps, including the review's GFF3 shapes) and a rejection-first test; the parity cases are byte-identical to main. Combine's count-then-reserve: Tools#314.
 - [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).
 - [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).

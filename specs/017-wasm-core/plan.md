@@ -32,7 +32,9 @@ Later work, each its own PR:
   2c parent links on bytes (0.6, `fh_verify_parent_links`), FHGM on
   bytes (0.7, `fh_fhgm_check_models`, T013d), and a chunked vitalStats
   (0.8, `fh_vital_stats_stream_*`, T013e: the engine's windowed reader as
-  a push state machine).
+  a push state machine), and a chunked combine (0.9,
+  `fh_combine_stream_*`, T013f: both passes of `combine_path` as push
+  state machines, the host feeding the sequence twice).
 - **Release (Tools, T014):** notices for the Wasm workspace; the module, the
   npm package and the Maven jars built by `packaging/build.sh`, checked
   (`engine_release.py check-wasm`) and run installed in `wasm.yml`, and

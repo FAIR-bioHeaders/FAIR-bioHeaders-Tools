@@ -32,16 +32,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // ------------------------------------------------------ emergency room
 
 /// The module's allocator: the system's, with a small emergency block held
-/// back (review of #315). When an allocation of at most its size fails, the
-/// block is released and the allocation tried again, so the few small
-/// allocations that report a failure (its message, its JSON, the result's
-/// table entry) never meet full memory, which would abort and trap. It is
-/// taken back after each call that returns a result ([`rearm`]), when
-/// memory allows; until then a call has no emergency room.
+/// back (review of #315). When an allocation of at most [`RELEASE_BYTES`]
+/// fails, the block is released and the allocation tried again, so the few
+/// small allocations that report a failure (its message, its JSON, the
+/// result's table entry) never meet full memory, which would abort and
+/// trap. A larger allocation never draws on it (review of #318: a stream's
+/// fallible 64 KiB output buffer took the whole block, and the failure
+/// that followed had nothing left for its message). It is taken back after
+/// each call that returns a result ([`rearm`]), when memory allows; until
+/// then a call has no emergency room.
 struct Allocator;
 
 /// The emergency block's size: far more than reporting a failure needs.
 const EMERGENCY_BYTES: usize = 64 << 10;
+/// The largest allocation the block is released for: reporting a failure
+/// allocates far less, and what it serves leaves most of the block free.
+const RELEASE_BYTES: usize = 4 << 10;
 const EMERGENCY: Layout = match Layout::from_size_align(EMERGENCY_BYTES, 16) {
     Ok(layout) => layout,
     Err(_) => panic!("emergency layout"),
@@ -53,7 +59,7 @@ static EMERGENCY_BLOCK: AtomicUsize = AtomicUsize::new(0);
 /// Release the emergency block for an allocation of `size` bytes that
 /// failed; whether there was one to release.
 fn release(size: usize) -> bool {
-    if size > EMERGENCY_BYTES {
+    if size > RELEASE_BYTES {
         return false;
     }
     match EMERGENCY_BLOCK.swap(0, Ordering::Relaxed) {
@@ -120,6 +126,8 @@ enum Object {
     SeqColStream(Box<api::SeqColStream>),
     /// A chunked vitalStats (`fh_vital_stats_stream_*`, interface 0.8).
     VitalStatsStream(Box<api::VitalStatsStream>),
+    /// A chunked combine (`fh_combine_stream_*`, interface 0.9).
+    CombineStream(Box<api::CombineStream>),
     /// A stream (either kind) that finish or a failed feed consumed: later
     /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
@@ -413,8 +421,8 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream of any kind (verify, strip, SeqCol or vitalStats), open
-/// or finished. A dead handle (already freed) is a no-op.
+/// Release a stream of any kind (verify, strip, SeqCol, vitalStats or
+/// combine), open or finished. A dead handle (already freed) is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
@@ -426,6 +434,7 @@ pub extern "C" fn fh_stream_free(s: u32) {
                     | Object::StripStream(_)
                     | Object::SeqColStream(_)
                     | Object::VitalStatsStream(_)
+                    | Object::CombineStream(_)
                     | Object::Finished
             )
         ) {
@@ -754,6 +763,131 @@ pub unsafe extern "C" fn fh_combine_bytes(
         let seq = unsafe { bytes(seq_p, seq_n) }?;
         api::combine_bytes(&engine, meta_c, meta, seq_c, seq)
     })();
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+// -------------------------------------------------------- combine stream
+
+/// Start a chunked combine (interface 0.9): `meta_c`, `(meta_p, meta_n)`
+/// and `seq_c` as for `fh_combine_bytes`, without the sequence, which the
+/// host feeds twice. The stream is `fh_result_handle` of the result; the
+/// JSON is `{"stream": h, "progress": "need-more" | "rejected"}`
+/// (`rejected`: the metadata does not read or its family does not fit the
+/// container, and `fh_combine_stream_finish` returns its document).
+///
+/// # Safety
+/// `(meta_p, meta_n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_combine_stream_new(
+    e: u32,
+    meta_c: i32,
+    meta_p: *const u8,
+    meta_n: usize,
+    seq_c: i32,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let meta = unsafe { bytes(meta_p, meta_n) }?;
+        api::combine_stream_new(&engine, meta_c, meta, seq_c)
+    })()
+    .map(|(stream, progress)| {
+        let handle = insert(Object::CombineStream(Box::new(stream)));
+        (
+            format!("{{\"stream\":{handle},\"progress\":\"{progress}\"}}"),
+            Vec::new(),
+            handle,
+        )
+    });
+    emit(result)
+}
+
+/// The combine stream `s`, taken out of the table (left `Finished`), after
+/// the order check for `call`: a call failure from here on finishes it.
+fn take_combine_stream(s: u32, call: api::CombineCall) -> Result<Box<api::CombineStream>, Failure> {
+    let stream = TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::CombineStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::CombineStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid combine stream handle",
+            )),
+        }
+    })?;
+    stream.expect(call)?;
+    Ok(stream)
+}
+
+fn put_combine_stream(s: u32, stream: Box<api::CombineStream>) {
+    TABLE.with(|t| t.borrow_mut().insert(s, Object::CombineStream(stream)));
+}
+
+/// Pass 1: feed a chunk to hash (all of it is consumed): `{"progress":
+/// "need-more" | "rejected"}`. A call failure (`FH_E_RANGE` when memory runs
+/// out, `FH_E_NULL_ARG`, `FH_E_STATE` after the end of pass 1) finishes the
+/// stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_combine_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_combine_stream(s, api::CombineCall::Hash).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::combine_stream_hash(&mut stream, chunk));
+        if fed.is_ok() {
+            put_combine_stream(s, stream);
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// The end of pass 1: `{"progress": "write" | "rejected"}`. The checksum is
+/// computed and the stamped header validated; pass 2 follows.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_combine_stream_hash_end(s: u32) -> u32 {
+    let result = take_combine_stream(s, api::CombineCall::HashEnd).and_then(|mut stream| {
+        let ended = api::combine_stream_hash_end(&mut stream);
+        if ended.is_ok() {
+            put_combine_stream(s, stream);
+        }
+        ended
+    });
+    json_only(result)
+}
+
+/// Pass 2: feed a chunk to write: `{"progress": "need-more" | "rejected",
+/// "consumed": k}`, and the output this call released as the result's data
+/// (the header first). A call stops once it has released about 1 MiB, so
+/// the host feeds `(p + k, n - k)` again until the chunk is consumed.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_combine_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_combine_stream(s, api::CombineCall::Write).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::combine_stream_write(&mut stream, chunk));
+        if fed.is_ok() {
+            put_combine_stream(s, stream);
+        }
+        fed
+    });
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// Finish a chunked combine: the combine document, and the last output
+/// bytes as the result's data. A second pass that differs from the first is
+/// `FH_E_INVALID_ARGUMENT`. The stream is then finished but must still be
+/// freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_combine_stream_finish(s: u32) -> u32 {
+    let result = take_combine_stream(s, api::CombineCall::Finish)
+        .and_then(|stream| api::combine_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
 }
 

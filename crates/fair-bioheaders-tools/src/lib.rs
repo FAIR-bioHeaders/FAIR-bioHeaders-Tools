@@ -55,7 +55,7 @@ pub mod vitalstats;
 pub mod yaml;
 mod yaml_flow;
 
-pub use combine::{CombineError, CombineSummary, Combined};
+pub use combine::{CombineError, CombinePhase, CombineStream, CombineSummary, Combined};
 pub use convert::Converted;
 pub use engine::{
     ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,

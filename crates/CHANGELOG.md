@@ -7,6 +7,73 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **A chunked combine in the Wasm module (spec 017 T013f; Wasm interface
+  0.9).** New exports `fh_combine_stream_new(e, meta_c, meta_p, meta_n,
+  seq_c)`, `fh_combine_stream_hash(s, p, n)`, `fh_combine_stream_hash_end(s)`,
+  `fh_combine_stream_write(s, p, n)` and `fh_combine_stream_finish(s)`
+  (freed by `fh_stream_free`): the metadata is given whole and the host
+  feeds the sequence twice, as `combine_path` reads its file twice. Pass 1
+  hashes each chunk whole; its end stamps the checksum and validates the
+  header (`write` or `rejected`); pass 2 releases the output in pieces
+  below 2.1 MiB (plus the header the first time), answering how much of the
+  chunk it consumed; the finish gives the rest and the written document,
+  whose `output_bytes` counts every byte released. Output and document
+  equal the native `combine_path` on a file of the sequence however either
+  pass is split (and `fh_combine_bytes` on the whole sequence except for
+  inputs with two faults, where whole-input and file calls already
+  differ). Nothing is released before the header is valid. A pass 2
+  that differs from pass 1 (by a keyed digest and the length of the
+  stripped stream, as natively) fails at the finish with
+  `FH_E_INVALID_ARGUMENT` with `"reason": "sequence-changed"` (JS
+  `FhError.reason`, Java `FhException.reason()`; a new optional member of
+  the failure JSON), one that frames differently ends `rejected`; in both
+  cases output already went out, so output is provisional until `finish`.
+  The digest is keyed from WASI `random_get`, which must be a CSPRNG. Memory is the record and header, the
+  gzip decoder, the framer's header lines and one call's output: a 4.5 GiB
+  FASTA in 6.7 MiB of linear memory under Node (about 45 seconds). Running
+  out of memory is `FH_E_RANGE` and finishes only that stream; calls out of
+  order are `FH_E_STATE` and finish it too. Hosts: JS
+  `engine.combineStream(metadata, opts)` (`CombineStream`: `hash`,
+  `endHash`, `pieces`, `write`, `finish`, `free`) and
+  `engine.combineChunks(metadata, sequence, onOutput, opts)` (`sequence`
+  called once a pass); Java `FhEngine.combineStream(...)`,
+  `FhEngine.combine(..., SequenceSource, OutputStream, chunkSize)`,
+  `FhCombineStream`. JS refuses chunks that are not bytes, strings
+  included (`FhError` 3); Java checks null arguments. The 0.9 hosts refuse
+  a 0.8 module and a 0.8 host refuses 0.9. The C ABI stays 0.7.
+  - **Engine:** `Engine::combine_stream(record, container)` and
+    `Engine::combine_stream_bytes(metadata, metadata_container, container)`
+    returning `CombineStream` (`hash`, `end_hash`, `write`, `finish`,
+    `phase`, `checksum`, `with_output_budget`), `CombinePhase`,
+    `combine::STREAM_ROOM`. `combine_path` (and so the C ABI's
+    `fh_engine_combine_file` and PyO3 `combine_path`) runs the same push
+    passes over 64 KiB reads: outputs, documents and messages unchanged
+    (main's PyO3 and C ABI against the new ones over 496 adversarial
+    cases). A GFF3 line 1 is held to `header_bytes` + 16 bytes while it may
+    be a version line (a longer one is rejected as before).
+  - **Review of #318:** in Wasm a long GFF3 version line's copies are
+    reserved as room, so it is `FH_E_RANGE` instead of a trap, in the
+    stream and in `fh_combine_bytes`; the allocator's emergency block now
+    serves only allocations of at most 4 KiB (a fallible 64 KiB buffer
+    could take it and leave the failure to trap); the strip stream reserves
+    its payload fallibly and runs out as `FH_E_RANGE` (it could trap); the
+    framer judges a GFF3 line 1 ending in a CR just past the header cap
+    the same however the CR is split from what follows (natively too); a
+    gzip write's buffer is presized as for the default budget whatever the
+    budget. **Verdict change:** a strip stream (native `strip_stream` with any
+    reader, and the Wasm strip stream) given a GFF3 line 1 at the header
+    limit split just after its CR used to answer `stripped` where
+    `strip_bytes` and `strip_path` answer `rejected`; it now rejects under
+    every chunking, as they do. **Least memory:** verify and the verify
+    stream (which the contract already allows to trap when memory runs out)
+    no longer get the emergency block for their 64 KiB buffer, so they need
+    about 64 KiB more free memory than before (plain `fh_verify_bytes`
+    369,152 to 431,872 bytes; verify stream 133,568 to 198,016; gzip verify
+    stream 119,936 to 184,448); the strip stream needs about 256 KiB free
+    for its room, about 393 KiB for a 64 KiB plain chunk. The framer's order of the header-size and in-memory limits on
+    one header line over both is chunk-dependent, as before this PR (every
+    stream; a whole-input call and a file call can differ).
+
 - **A chunked vitalStats in the Wasm module (spec 017 T013e; Wasm interface
   0.8).** New exports `fh_vital_stats_stream_new(e)`,
   `fh_vital_stats_stream_feed(s, p, n)` and `fh_vital_stats_stream_finish(s)`
