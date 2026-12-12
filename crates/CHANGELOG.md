@@ -7,6 +7,70 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-12
+
+Wasm interface 0.9 (0.5 in 0.7.0): parent links and the FHGM model check on
+bytes, and chunked vitalStats and combine, so a Wasm host can compute
+vitalStats or combine a FASTA of any size in a few MiB of memory. The
+whole-input strip and vitalStats run out of memory as `FH_E_RANGE`
+(`MemoryError` in Python) instead of trapping or aborting. The C ABI stays
+0.7, so the toolkit's pin is unchanged. Natively vitalStats is 1.6 to 2.8
+times faster, and `combine_path` runs the new push passes with unchanged
+results. As in 0.7.0, the Wasm module, npm package and Maven jars are
+attached to the GitHub Release and are not published by CI. No dependency
+changed: the notices change only in the workspace crates' versions.
+
+Upgrading:
+- **Wasm hosts must use a 0.9 module.** The 0.9 JS and JVM hosts refuse
+  every other 0.x module, 0.5 to 0.8 included (minors match exactly), and
+  older hosts refuse a 0.9 module. Use the npm package and jar of the same release as the module.
+- **New host API (additive).** JS: `engine.verifyParentLinks`,
+  `engine.fhgmCheckModels`, `engine.vitalStatsStream`/`vitalStatsChunks`,
+  `engine.combineStream`/`combineChunks`, `FhError.reason`. Java:
+  `FhEngine.verifyParentLinks` (`FhParent`), `fhgmCheckModels`,
+  `vitalStatsStream`/`vitalStats(InputStream, chunkSize)`,
+  `combineStream`/`combine(..., SequenceSource, OutputStream, chunkSize)`,
+  `FhException.reason()`. JS now refuses some arguments it used to coerce
+  (a string or detached buffer as a SeqCol chunk, a non-integer container
+  code, options that are not an object) with `FhError` 3.
+- **The C ABI is unchanged at 0.7**: no symbol or signature changed, and the
+  toolkit (`fair-bioheaders`) keeps working with this engine in
+  `BIOHEADERS_ENGINE=rust` mode under its ABI 0.7 pin.
+- **Behaviour changes:**
+  - Memory that runs out in vitalStats (C `fh_engine_vital_stats_bytes` and
+    `_file`, PyO3 `vital_stats`) and in the whole-input strip (C
+    `fh_engine_strip_bytes`, PyO3 `strip` on bytes) is `FH_E_RANGE` /
+    `MemoryError` instead of aborting the process; in Wasm, the whole-input
+    strip and vitalStats return `FH_E_RANGE` (host code 4) instead of
+    trapping.
+  - A strip stream (native `strip_stream` and the Wasm strip stream) given a
+    GFF3 line 1 at the header limit, split just after its CR, now answers
+    `rejected` under every chunking, as `strip_bytes` and `strip_path` do; it
+    answered `stripped` before.
+  - In Wasm, verify and the verify stream need about 64 KiB more free memory
+    (plain `fh_verify_bytes` 431,872 bytes, from 369,152). The new calls
+    reserve working room and need, measured under Node: about 256 KiB free
+    for a strip stream, 1.6 MiB for the parent-link golden vector, 0.25 to
+    1.0 MiB for a small FHGM check, 7.8 MiB of linear memory for a chunked
+    vitalStats of 4.5 GiB and 6.7 MiB for a chunked combine of 4.5 GiB.
+    Large or adversarial inputs need much more (entries below).
+  - The Wasm whole-input strip makes a counting dry run first: about 1.65
+    times as long for gzip and 15-30% longer for plain input. Strip large
+    inputs in chunks.
+
+Known issues:
+- Reading a very long integer takes time quadratic in its digits (about 35 s
+  for 900,000 digits in Wasm; Tools#307).
+- Constructing a gzip decoder can trap when the Wasm module's memory is
+  nearly full (Tools#310).
+- The whole-input combine's count-then-reserve can turn a cheap sequence
+  rejection into `FH_E_RANGE` and a full inflate (Tools#314).
+- Which of `LIMIT.header-bytes` and `LIMIT.in-memory-decompressed-bytes` a
+  header line over both limits reports depends on how the input is chunked
+  (Tools#319).
+- The Wasm SeqCol stream can trap instead of returning `FH_E_RANGE` on a
+  64 KiB chunk of one long name with no memory free (Tools#320).
+
 - **A chunked combine in the Wasm module (spec 017 T013f; Wasm interface
   0.9).** New exports `fh_combine_stream_new(e, meta_c, meta_p, meta_n,
   seq_c)`, `fh_combine_stream_hash(s, p, n)`, `fh_combine_stream_hash_end(s)`,

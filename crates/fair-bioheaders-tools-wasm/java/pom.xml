@@ -16,7 +16,7 @@
 
   <groupId>io.github.fair-bioheaders</groupId>
   <artifactId>fair-bioheaders-core-wasm</artifactId>
-  <version>0.7.0-SNAPSHOT</version>
+  <version>0.8.0-SNAPSHOT</version>
   <packaging>jar</packaging>
   <name>FAIR-bioHeaders core (Wasm, Chicory)</name>
   <description>The FAIR-bioHeaders Rust engine as one WebAssembly module, run on the JVM by Chicory</description>
