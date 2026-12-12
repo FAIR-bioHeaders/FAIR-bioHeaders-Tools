@@ -15,6 +15,7 @@
 //! structs without `..`, so a new engine field fails to compile here until
 //! it is projected.
 
+use fair_bioheaders_tools::CombineStream as EngineCombineStream;
 use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
@@ -32,7 +33,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 8);
+pub const WASM_INTERFACE: (u32, u32) = (0, 9);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -1139,7 +1140,7 @@ fn sequence_container(c: i32) -> Result<Container, Failure> {
 fn written_json(
     header_type: &str,
     checksum: Option<&str>,
-    output_bytes: usize,
+    output_bytes: u64,
     warnings: &[Diagnostic],
 ) -> String {
     json!({
@@ -1200,8 +1201,219 @@ pub fn combine_bytes(
                 header_type,
                 warnings,
             } = combined;
-            let json = written_json(&header_type, Some(&checksum), output.len(), &warnings);
+            let json = written_json(
+                &header_type,
+                Some(&checksum),
+                output.len() as u64,
+                &warnings,
+            );
             Ok((json, output))
+        }
+        Err(e) => written_error(e),
+    }
+}
+
+/// A chunked combine (`fh_combine_stream_*`, interface 0.9): the engine's
+/// push form, [`EngineCombineStream`], which `Engine::combine_path` (the C
+/// ABI's `fh_engine_combine_file`, PyO3's `combine_path`) reads its file
+/// through, fed the sequence twice; plus the pass the host is in and the
+/// rejection once one happened (a rejection is a result: later calls of
+/// the pass answer it again and `finish` returns its document).
+pub struct CombineStream {
+    stream: Option<EngineCombineStream>,
+    pass: CombinePass,
+    rejected: Option<String>,
+}
+
+/// The pass a chunked combine is in, as the host sees it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CombinePass {
+    Hash,
+    Write,
+}
+
+/// A call on a chunked combine, for its order check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CombineCall {
+    Hash,
+    HashEnd,
+    Write,
+    Finish,
+}
+
+/// The combine document of a rejection (as [`combine_bytes`] gives it).
+fn rejected_written(d: &Diagnostic) -> String {
+    written_error(CombineError::Rejected(Box::new(d.clone())))
+        .expect("a rejection is a document")
+        .0
+}
+
+/// `fh_combine_stream_new`: a chunked combine of `metadata` (read from
+/// `meta_c`, as [`combine_bytes`] reads it) with a sequence of `seq_c`. The
+/// containers are checked first, as for [`combine_bytes`]. A rejection of
+/// the metadata (it does not read, or its family does not fit the
+/// container) is a stream already `rejected`; the progress says which.
+pub fn combine_stream_new(
+    engine: &Engine,
+    meta_c: i32,
+    metadata: &[u8],
+    seq_c: i32,
+) -> Result<(CombineStream, &'static str), Failure> {
+    let meta_c = explicit_container(meta_c, "the metadata container")?;
+    let seq_c = sequence_container(seq_c)?;
+    let (stream, rejected) = match engine.combine_stream_bytes(metadata, meta_c, seq_c) {
+        Ok(stream) => (Some(stream), None),
+        Err(CombineError::Rejected(d)) => (None, Some(rejected_written(&d))),
+        Err(CombineError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
+        Err(CombineError::Engine(e)) => return Err(e.into()),
+    };
+    let progress = if rejected.is_some() {
+        "rejected"
+    } else {
+        "need-more"
+    };
+    Ok((
+        CombineStream {
+            stream,
+            pass: CombinePass::Hash,
+            rejected,
+        },
+        progress,
+    ))
+}
+
+impl CombineStream {
+    /// The order check, before the call's arguments: `hash` and its end in
+    /// pass 1, `write` and `finish` in pass 2 (`FH_E_STATE` otherwise).
+    pub fn expect(&self, call: CombineCall) -> Result<(), Failure> {
+        let wanted = match call {
+            CombineCall::Hash | CombineCall::HashEnd => CombinePass::Hash,
+            CombineCall::Write | CombineCall::Finish => CombinePass::Write,
+        };
+        if self.pass == wanted {
+            return Ok(());
+        }
+        Err(Failure::new(
+            rc::STATE,
+            if wanted == CombinePass::Write {
+                "the first pass is not over (fh_combine_stream_hash_end comes first)"
+            } else {
+                "the first pass is over"
+            },
+        ))
+    }
+
+    /// A failure of the engine stream: a rejection is kept (`Ok(None)`),
+    /// anything else is a call failure.
+    fn settle(&mut self, error: CombineError) -> Result<(), Failure> {
+        self.stream = None;
+        match error {
+            CombineError::Rejected(d) => {
+                self.rejected = Some(rejected_written(&d));
+                Ok(())
+            }
+            CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
+            CombineError::Engine(e) => Err(e.into()),
+        }
+    }
+
+    fn live(&mut self) -> Option<&mut EngineCombineStream> {
+        self.stream.as_mut()
+    }
+}
+
+fn progress_json(progress: &str) -> String {
+    json!({ "progress": progress }).to_string()
+}
+
+/// `fh_combine_stream_hash`: pass 1, `{"progress": "need-more" |
+/// "rejected"}`. The whole chunk is consumed, synchronously; nothing is
+/// released. After a rejection later chunks are not read.
+pub fn combine_stream_hash(stream: &mut CombineStream, chunk: &[u8]) -> Result<String, Failure> {
+    if let Some(live) = stream.live() {
+        if let Err(e) = live.hash(chunk) {
+            stream.settle(e)?;
+        }
+    }
+    Ok(progress_json(if stream.rejected.is_some() {
+        "rejected"
+    } else {
+        "need-more"
+    }))
+}
+
+/// `fh_combine_stream_hash_end`: the end of pass 1, `{"progress": "write" |
+/// "rejected"}`. The checksum is computed and the stamped header built and
+/// validated; pass 2 follows either way (a rejected stream answers its
+/// calls `rejected`).
+pub fn combine_stream_hash_end(stream: &mut CombineStream) -> Result<String, Failure> {
+    if let Some(live) = stream.live() {
+        if let Err(e) = live.end_hash() {
+            stream.settle(e)?;
+        }
+    }
+    stream.pass = CombinePass::Write;
+    Ok(progress_json(if stream.rejected.is_some() {
+        "rejected"
+    } else {
+        "write"
+    }))
+}
+
+/// `fh_combine_stream_write`: pass 2, `{"progress": "need-more" |
+/// "rejected", "consumed": k}` and the output this call released (the
+/// header with the first bytes). A call stops once it has released about
+/// 1 MiB (less than 2.1 MiB of body in all, whatever the compression
+/// ratio, beside the header the first time), so `consumed` may be less
+/// than the chunk: the host feeds the rest again. A rejected stream
+/// consumes nothing.
+pub fn combine_stream_write(
+    stream: &mut CombineStream,
+    chunk: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let respond =
+        |p: &str, n: usize, out| Ok((json!({ "progress": p, "consumed": n }).to_string(), out));
+    let mut out = Vec::new();
+    let Some(live) = stream.live() else {
+        return respond("rejected", 0, out);
+    };
+    match live.write(chunk, &mut out) {
+        Ok(n) => respond("need-more", n, out),
+        Err(e) => {
+            stream.settle(e)?;
+            respond("rejected", 0, out)
+        }
+    }
+}
+
+/// `fh_combine_stream_finish`: the combine document ([`combine_bytes`]'s,
+/// `output_bytes` counting every byte the writes released) and the last
+/// output bytes. A second pass that differs from the first is
+/// `FH_E_INVALID_ARGUMENT` (the output released is then wrong), as the
+/// native combine refuses a file that changed between its reads.
+pub fn combine_stream_finish(stream: CombineStream) -> Result<(String, Vec<u8>), Failure> {
+    let CombineStream {
+        stream,
+        pass: _,
+        rejected,
+    } = stream;
+    let Some(mut live) = stream else {
+        return Ok((
+            rejected.expect("a stream without its engine stream was rejected"),
+            Vec::new(),
+        ));
+    };
+    let mut out = Vec::new();
+    match live.finish(&mut out) {
+        Ok(summary) => {
+            let fair_bioheaders_tools::CombineSummary {
+                checksum,
+                header_type,
+                output_bytes,
+                warnings,
+            } = summary;
+            let json = written_json(&header_type, Some(&checksum), output_bytes, &warnings);
+            Ok((json, out))
         }
         Err(e) => written_error(e),
     }
@@ -1228,7 +1440,7 @@ pub fn convert_bytes(
                 header_type,
                 warnings,
             } = converted;
-            let json = written_json(&header_type, None, output.len(), &warnings);
+            let json = written_json(&header_type, None, output.len() as u64, &warnings);
             Ok((json, output))
         }
         Err(e) => written_error(e),

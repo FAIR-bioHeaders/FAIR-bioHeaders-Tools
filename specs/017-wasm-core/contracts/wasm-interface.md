@@ -1,6 +1,12 @@
-# Contract: Wasm interface 0.8
+# Contract: Wasm interface 0.9
 
-0.8 (T013e) adds the chunked vitalStats
+0.9 (T013f) adds the chunked combine
+(`fh_combine_stream_new/hash/hash_end/write/finish`), the push form of
+both passes of the engine's `combine_path`: the host feeds the sequence
+once to hash it and again to write it, and receives the output in bounded
+pieces, so a sequence of any size (past the 4 GiB address space too) is
+combined in a few MiB.
+0.8 (T013e) added the chunked vitalStats
 (`fh_vital_stats_stream_new/feed/finish`), the push form of the engine's
 windowed `vital_stats_reader`, and makes the whole-input
 `fh_vital_stats_bytes` one update of the same stream (memory that runs
@@ -98,7 +104,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - (verify, strip, SeqCol or vitalStats stream) |
+| `fh_stream_free(s)` | - | - (verify, strip, SeqCol, vitalStats or combine stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
@@ -113,6 +119,11 @@ After instantiation the host calls `_initialize()` once.
 | `fh_vital_stats_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` (the whole chunk is consumed; 0.8) |
 | `fh_vital_stats_stream_finish(s)` | result | vitalStats result (the stream is then finished: `FH_E_STATE`; 0.8) |
 | `fh_combine_bytes(e, meta_c, meta_p, meta_n, seq_c, seq_p, seq_n)` | result; data = the combined output | written result |
+| `fh_combine_stream_new(e, meta_c, meta_p, meta_n, seq_c)` | result; handle = combine stream | `{"stream": h, "progress": "need-more" \| "rejected"}` (0.9) |
+| `fh_combine_stream_hash(s, p, n)` | result | `{"progress": "need-more" \| "rejected"}` (pass 1; the whole chunk is consumed; 0.9) |
+| `fh_combine_stream_hash_end(s)` | result | `{"progress": "write" \| "rejected"}` (the end of pass 1; 0.9) |
+| `fh_combine_stream_write(s, p, n)` | result; data = output released by this call | `{"progress": "need-more" \| "rejected", "consumed": k}` (pass 2; 0.9) |
+| `fh_combine_stream_finish(s)` | result; data = the rest of the output | written result (`output_bytes`: every byte released; the stream is then finished: `FH_E_STATE`; 0.9) |
 | `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
 | `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
 | `fh_fhgm_check_models(e, p, n, d_p, d_n, contract, flags)` | result | FHGM result |
@@ -348,10 +359,10 @@ gzip/BGZF; the output is plain. Restamping a file is a combine with the
 file as both inputs. A rejection (the metadata does not read, its family
 does not fit the container, the sequence's framing fails, the stamped or
 converted record is invalid, a limit) is a successful call with status
-`rejected`, one diagnostic and no data. Both take whole inputs only in
-0.4: combine reads the sequence twice (to hash it behind the placeholder
-header, then to write it behind the stamped one), and the engine has no
-push form of either pass; a chunked combine is a later addition.
+`rejected`, one diagnostic and no data. Both take whole inputs. Combine
+reads the sequence twice (to hash it behind the placeholder header, then
+to write it behind the stamped one); 0.9 adds the push form of both
+passes, the combine stream below.
 
 Combine's memory: the module holds both inputs and one output buffer,
 the stripped sequence with room for the header (the placeholder checksum
@@ -487,6 +498,116 @@ the metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
 reads, so about 0.5 GiB at the default 64 MiB `metadata_bytes`; a sequence
 file's header is read by the verify path, which streams the rest. Convert
 reserves no room: running out of memory within those bounds traps.
+
+The combine stream (0.9) is the push form of both passes of
+`Engine::combine_path` (`Engine::combine_stream_bytes`, a `CombineStream`;
+the native `combine_path`, and so the C ABI's `fh_engine_combine_file` and
+PyO3's `combine_path`, now run the same two passes over 64 KiB reads of the
+file). `fh_combine_stream_new` takes the metadata whole, as
+`fh_combine_bytes` does (its containers checked first, the same rooms
+reserved before it is read), and keeps only the record. The host then feeds
+the sequence twice:
+
+- **Pass 1.** `fh_combine_stream_hash` consumes its whole chunk: it strips
+  and hashes it behind the placeholder header and releases nothing.
+  `fh_combine_stream_hash_end` computes the checksum, then writes and
+  validates the stamped header; it answers `write`, or `rejected`.
+- **Pass 2.** `fh_combine_stream_write` strips the chunk again and releases
+  the output: the stamped header (after a GFF3 version line) once the
+  sequence's lead is known, then the body. Its output is bounded as the
+  strip stream's is: a call stops once it has released 1 MiB (the header
+  aside), one step adds at most 1,032 KiB + 64 KiB, so a call's data is
+  below 2.1 MiB of body plus the header the first time, whatever the
+  compression ratio. `consumed` is the input it took (`k > 0` when `n > 0`
+  and the progress is `need-more`); the host feeds `(p + k, n - k)` again.
+  `fh_combine_stream_finish` releases the rest and returns the written
+  document, whose `output_bytes` counts every byte released.
+- **Equal to combine.** The output, every write's data then the finish's,
+  concatenated, and the document equal `fh_combine_bytes` on the whole
+  sequence (and `combine_path` on a file of it), however either pass is
+  split, and the passes may be split differently: 1-byte chunks, empty
+  chunks, a CR and its LF apart, a GFF3 version line cut anywhere, a gzip
+  member or BGZF block cut anywhere, a 3 MiB chunk. Checked by the engine's
+  differential (`tests/combine_stream.rs`: the stream against
+  `combine_path`, written to files, over the parity manifest's sequences
+  and 186 synthetic ones, at default and narrow limits and output budgets
+  of 1 MiB, 4 KiB and 1 byte) and the parity cases (every combine case
+  replayed as a stream, and stream-only cases).
+- **Rejections are results.** A rejection of the metadata (it does not
+  read, its family does not fit the container) makes a stream that is
+  already `rejected` (`"progress": "rejected"` from `new`). A framing
+  rejection found while hashing answers `rejected`; later hash calls
+  consume nothing and answer `rejected` again. A rejection of the stamped
+  header (its record invalid, a header limit) is `rejected` from
+  `hash_end`. A rejected stream's `write` consumes nothing and answers
+  `rejected` with `consumed` 0, and `finish` returns the rejected document
+  (`output_bytes` 0), the same document `fh_combine_bytes` gives. Nothing
+  is released before pass 1 has ended and the header is valid, so a
+  rejection there writes nothing.
+- **The two passes must agree.** As `combine_path` does natively, pass 1
+  keeps a keyed digest (SipHash, keyed from WASI `random_get`) and the
+  length of the stripped stream; pass 2 recomputes them and `finish`
+  compares: when they differ `finish` fails with `FH_E_INVALID_ARGUMENT`
+  ("the sequence changed while combining (the second pass differs from the
+  first)"; natively the message names the file). A pass 2 that frames
+  differently (a late header line it did not have) is `rejected` from the
+  write that finds it. In both cases output was already released and is
+  wrong: a host that writes to a file writes a temporary one and keeps it
+  only when `finish` says `written`.
+
+Memory: a combine stream holds, apart from the host's chunk copy, the
+record and its stamped header (bounded by the header limits), the gzip
+decoder (about 110 KiB), the header lines the framer holds, a GFF3 lead of
+at most `header_bytes` + 16 bytes (a longer line 1 is not a version line,
+which the framer rejects) and one call's output, never the sequence or the
+whole output. The output buffer of a write is sized before the call,
+fallibly: the header the first time, plus the chunk or 1 MiB + 64 KiB for a
+plain sequence, 1 MiB + 1,096 KiB for a gzip one (decided from the chunk
+while the transport is still being sniffed); past it the buffer grows
+fallibly. In Wasm working room is reserved and released before each call
+(for what the call allocates infallibly: the decoder, the framer's few
+bytes, a diagnostic, the result): until the lead is known, the room the
+header needs (as `fh_combine_bytes` reserves with its output buffer,
+without the output); after it 256 KiB (`combine::STREAM_ROOM`), after the
+output buffer is sized; at `hash_end` the header's room and the room to
+check it (as `fh_combine_bytes`). Memory that runs out is `FH_E_RANGE`
+("memory ran out reserving room to combine in chunks (n bytes)", or
+"memory ran out combining in chunks (the header block, the GFF3 version
+line or the output of one call)", or the check's message), never a
+verdict, and never a trap unless the allocator's 64 KiB emergency block is
+already spent and almost nothing is left. A failure finishes only that
+stream (later calls `FH_E_STATE`, `fh_stream_free` releases it); other
+streams and the instance are unaffected; a chunk the host cannot copy in
+never reaches the stream. Measured minimums under Node, total free linear
+memory beside the engine and a stream made before (MiB = 2^20; the
+metadata and the host's chunk copies included, the rest of the sequence
+not, as the host holds it; to 16 KiB): 0.55 MiB in 64 KiB chunks, for a
+2 MiB and a 16 MiB sequence alike, 300,000 CRLF records, and a late header
+after 3 MB (rejected); 1.5 MiB for a 900 KB header line in the sequence
+(hashed in 4 KiB chunks); 2.2 MiB when pass 2 grows from 4 KiB to 1 MiB
+chunks; 2.4 MiB for a gzip of 400,000 records (290:1) as one chunk; 4.2 MiB
+for BGZF-shaped members in 1 MiB chunks; 2.8 MiB for a GFF3 line 1 of
+1 MiB (rejected); 9.1 MiB for 220 KB of metadata (to 64 KiB); 90 MiB for
+metadata of 19,988 items each failing its schema, at the `yaml_nodes`
+limit (rejected at `hash_end`; to 2 MiB). A 4.5 GiB FASTA, generated and
+fed in 1 MiB chunks, combines in 6.7 MiB of linear memory under Node
+(7,012,352 bytes; 44 s for both passes, the output checked by a verify
+stream in a second instance).
+
+Argument checks, in order: at `fh_combine_stream_new` the engine handle
+(`FH_E_INVALID_HANDLE`), the metadata (`FH_E_NULL_ARG` for a NULL pointer
+with a nonzero length), then the containers (`FH_E_INVALID_ARGUMENT`, as
+`fh_combine_bytes`). At every later call: the stream handle
+(`FH_E_INVALID_HANDLE` for a handle that is not a combine stream, of
+another stream type too), then `FH_E_STATE` once finished or failed, then
+the pass order (`FH_E_STATE`: `hash` and `hash_end` belong to pass 1,
+`write` and `finish` to pass 2, so a write before `hash_end`, a hash or a
+second `hash_end` after it, and `finish` before it are refused), then the
+chunk (`FH_E_NULL_ARG` for a NULL pointer with a nonzero length). Every
+failure from the pass order on, and every failure of the call itself,
+finishes the stream; a rejection does not (it is a result). `fh_stream_free`
+releases a stream in any state (a handle already freed is ignored). The
+engine may be freed while its streams live.
 
 Parent links (0.6) are `fh_engine_verify_parent_links` of the C ABI on
 bytes: the target's `derivedFrom` claims checked against candidate parents
@@ -899,3 +1020,13 @@ call without poisoning the instance.
   `VitalStatsError::OutOfMemory`, which the C ABI maps to the existing
   `FH_E_RANGE` and PyO3 to `MemoryError` (natively reached only when an
   allocation fails, which aborted before).
+- 0.9 adds five exports (`fh_combine_stream_new/hash/hash_end/write/finish`)
+  and `fh_stream_free` accepts their stream. Every 0.8 parity case is
+  byte-identical, but for the five `fh_engine_new` cases (`wasm_interface`
+  "0.9"). The 0.9 hosts refuse 0.8 (whose module lacks the exports) and
+  0.10; an 0.8 host refuses a 0.9 module by the same rule. The C ABI stays
+  0.7: the engine gains an additive Rust API (`Engine::combine_stream`,
+  `Engine::combine_stream_bytes`, `CombineStream`, `CombinePhase`,
+  `combine::STREAM_ROOM`), and the native `combine_path` runs on the same
+  push passes, its outputs and messages byte-identical (checked against
+  main's C ABI and PyO3 over 496 adversarial cases).

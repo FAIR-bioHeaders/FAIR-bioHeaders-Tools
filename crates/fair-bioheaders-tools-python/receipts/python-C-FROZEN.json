@@ -1,0 +1,113 @@
+{
+  "abiVersion": "0.7",
+  "bundleId": "fhb-e4069b5663d5922e",
+  "ciRunId": null,
+  "corpus": "C-FROZEN",
+  "engineVersion": "0.7.0",
+  "failures": [],
+  "manifest": "conformance/manifest.json",
+  "manifestSha256": "cdbb79b1fbfda52b27a9f54b73d3bae1efb662efcbb4c41ba02b9e3be40a51e1",
+  "packageVersion": "0.7.0",
+  "perFormat": {
+    "fasta": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 98,
+      "run": 98,
+      "superseded": 0,
+      "total": 98
+    },
+    "fhgff3": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 21,
+      "run": 38,
+      "superseded": 17,
+      "total": 38
+    },
+    "fhp-fasta": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 23,
+      "run": 36,
+      "superseded": 13,
+      "total": 36
+    },
+    "gfa": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 56,
+      "run": 56,
+      "superseded": 0,
+      "total": 56
+    },
+    "jsonld": {
+      "failed": 0,
+      "notRun": {
+        "outside-engine-scope:jsonld": 37
+      },
+      "passed": 0,
+      "run": 0,
+      "superseded": 0,
+      "total": 37
+    },
+    "microdata": {
+      "failed": 0,
+      "notRun": {
+        "outside-engine-scope:microdata": 26
+      },
+      "passed": 0,
+      "run": 0,
+      "superseded": 0,
+      "total": 26
+    }
+  },
+  "platform": "x86_64-linux",
+  "profileId": "python",
+  "python": "3.13.14",
+  "runner": {
+    "harness": "pytest (installed wheel)"
+  },
+  "specCommit": "0ae18b00ee4bd71ab2dc28bae706b0f9d195076b",
+  "supersededByCrosswalk": {
+    "count": 30,
+    "ids": [
+      "fhp-fasta-lf",
+      "fhp-fasta-crlf",
+      "fhp-fasta-no-final-newline",
+      "fhp-fasta-comments-and-blank-lines",
+      "fhp-fasta-escaped-record-markers",
+      "fhp-fasta-gzip",
+      "fhp-fasta-bgzf",
+      "fhp-fasta-mixed-sources",
+      "fhp-fasta-rich",
+      "fhp-fasta-busco-lineage-dotted",
+      "fhgff3-minimal-checksum-link",
+      "fhgff3-both-links",
+      "fhgff3-directives-interleaved",
+      "fhgff3-directives-after-header",
+      "fhgff3-triple-hash-before-features",
+      "fhgff3-embedded-fasta",
+      "fhgff3-header-only",
+      "fhgff3-version-3-1-26",
+      "fhgff3-version-3-trailing-whitespace",
+      "fhgff3-crlf",
+      "fhgff3-gzip",
+      "fhgff3-bgzf",
+      "fhgff3-nested-parent-checksum",
+      "fhgff3-busco-lineage-dotted",
+      "fhp-fasta-schema-canonical-raw-main",
+      "fhgff3-schema-canonical-raw-main",
+      "fhp-fasta-schema-raw-tag",
+      "fhgff3-schema-raw-main",
+      "fhp-fasta-extension-fields",
+      "fhgff3-extension-fields"
+    ]
+  },
+  "totals": {
+    "failed": 0,
+    "passed": 198,
+    "run": 228,
+    "total": 291
+  }
+}

@@ -10,17 +10,18 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.8**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.9**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.8)
+## Exports (0.9)
 
-0.8 adds a chunked vitalStats (`fh_vital_stats_stream_new/feed/finish`) to
-0.7's exports; 0.7 added the FHGM model check on bytes
+0.9 adds a chunked combine (`fh_combine_stream_new/hash/hash_end/write/finish`)
+to 0.8's exports; 0.8 added a chunked vitalStats
+(`fh_vital_stats_stream_new/feed/finish`); 0.7 added the FHGM model check on bytes
 (`fh_fhgm_check_models`); 0.6 added parent links on bytes (`fh_verify_parent_links`); 0.5
 moved the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (below).
@@ -98,13 +99,33 @@ moved the SeqCol collection onto its own engine limit,
   room for the rest of the call: memory that runs out is `FH_E_RANGE` (the
   host's condition, not a verdict) and the instance stays usable (see
   *Memory* for what can still trap). The same buffer passed as both inputs
-  (a restamp) is copied in once. There is no chunked combine (the engine reads the
-  sequence twice, to hash and then to write, and has no push form; task
-  T013f). JS `engine.combine(metadata, sequence, { metadataContainer,
+  (a restamp) is copied in once. JS `engine.combine(metadata, sequence, { metadataContainer,
   container })` and `engine.convert(data, { from, to })`, each result with
   `output` (null when rejected); Java `FhEngine.combine(metadataContainer,
   metadata, container, sequence)` and `FhEngine.convert(from, data, to)`,
   returning an `FhCore.Result` whose `data` is the output.
+- Combine in chunks (new in 0.9; `fh_combine_stream_new/hash/hash_end/write/finish`,
+  freed by `fh_stream_free`): the metadata is given whole, the sequence is
+  fed twice, as the engine's `combine_path` reads its file twice: pass 1
+  (`hash`, the whole chunk consumed; then `hash_end`, which stamps the
+  checksum and validates the header) and pass 2 (`write`, which releases
+  the output in pieces below 2.1 MiB plus the header, and answers how much
+  of the chunk it consumed; then `finish`, the rest and the result). The
+  output and result are `fh_combine_bytes`'s on the whole sequence however
+  either pass is split. A sequence of any size works (a 4.5 GiB FASTA in
+  6.7 MiB of linear memory under Node, both passes in about 45 seconds).
+  Nothing is released before the header is valid; pass 2 must feed the
+  same bytes, or `finish` fails with `FH_E_INVALID_ARGUMENT` (and a pass 2
+  that frames differently ends `rejected`) after output went out, so write
+  to a temporary file and keep it only when the status is `written`.
+  Running out of memory is `FH_E_RANGE` and finishes only that stream;
+  calls out of order are `FH_E_STATE`. JS `engine.combineStream(metadata,
+  { metadataContainer, container })` (`hash`, `endHash`, `pieces`/`write`,
+  `finish`, `free`) and `engine.combineChunks(metadata, () => chunks,
+  onOutput, opts)` (the function is called once a pass); Java
+  `FhEngine.combineStream(metadataContainer, metadata, container)` and
+  `FhEngine.combine(metadataContainer, metadata, container, () -> in, out,
+  chunkSize)`.
 - Parent links (new in 0.6) on whole inputs (`fh_verify_parent_links`):
   the target's `derivedFrom` claims checked against candidate parents, as
   `fh_engine_verify_parent_links` in C and `verify_parent_links` in PyO3.
@@ -544,7 +565,7 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 28,223 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 38,110 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other

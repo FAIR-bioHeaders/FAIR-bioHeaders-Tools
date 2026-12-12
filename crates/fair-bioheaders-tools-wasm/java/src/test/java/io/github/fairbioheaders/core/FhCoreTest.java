@@ -1705,6 +1705,7 @@ class FhCoreTest {
             {"fhgm", (long) fhgmRevision.length + fhgmSmall.length + 8},
             {"vitalStats", (long) file.length},
             {"vitalStats stream", (long) file.length},
+            {"combine stream", (long) file.length},
         };
         for (Object[] c : calls) {
             String what = (String) c[0];
@@ -1739,6 +1740,13 @@ class FhCoreTest {
                     } else if (what.equals("vitalStats stream")) {
                         try (FhVitalStatsStream s = engine.vitalStatsStream()) {
                             s.feed(file);
+                            s.finish();
+                        }
+                    } else if (what.equals("combine stream")) {
+                        try (FhCombineStream s = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA)) {
+                            s.hash(file);
+                            s.endHash();
+                            s.write(file);
                             s.finish();
                         }
                     } else {
@@ -1895,6 +1903,317 @@ class FhCoreTest {
             });
             System.out.println("vitalStats stream " + what + ": first result with " + swept[0]
                     + " bytes free beside the engine (" + swept[1] + " range steps)");
+        }
+    }
+
+    // ---------------------------------------------------------- chunked combine (interface 0.9)
+
+    // The most one combine stream write may release: the header, a 1 MiB budget and one step.
+    private static final int COMBINE_PIECE = (1 << 21) + 1032 * 1024 + (64 << 10);
+
+    /**
+     * {@code metadata} combined with {@code seq} through a chunked combine: pass 1 in {@code
+     * hashSize}-byte chunks, pass 2 in {@code writeSize}-byte chunks of {@code second}. The result
+     * JSON and the output concatenated (empty unless written).
+     */
+    private static FhCore.Result combineStreamed(FhEngine engine, int mc, byte[] metadata, byte[] seq, int sc,
+            int hashSize, int writeSize, byte[] second) throws Exception {
+        try (FhCombineStream s = engine.combineStream(mc, metadata, sc)) {
+            if (!s.rejected()) {
+                for (int i = 0; i < seq.length; i += hashSize) {
+                    if (s.hash(java.util.Arrays.copyOfRange(seq, i, Math.min(seq.length, i + hashSize)))) {
+                        break;
+                    }
+                }
+            }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (s.endHash()) {
+                for (int i = 0; i == 0 || i < second.length; i += writeSize) {
+                    s.write(second, i, Math.min(second.length, i + writeSize) - i, piece -> {
+                        assertTrue(piece.length <= COMBINE_PIECE, "a piece of " + piece.length);
+                        out.write(piece);
+                    });
+                    if (s.rejected()) {
+                        break;
+                    }
+                }
+            }
+            FhCore.Result r = s.finish();
+            out.write(r.data());
+            boolean written = r.json().contains("\"status\":\"written\"");
+            return new FhCore.Result(r.rc(), r.json(), written ? out.toByteArray() : new byte[0], 0);
+        }
+    }
+
+    private static byte[] gzipMembers(byte[] data, int size) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < data.length; i += size) {
+            out.write(gzip(java.util.Arrays.copyOfRange(data, i, Math.min(data.length, i + size)), 6));
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void aChunkedCombineMatchesCombineHoweverEachPassIsSplit() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        int start = new String(file, StandardCharsets.ISO_8859_1).indexOf('>');
+        byte[] body = java.util.Arrays.copyOfRange(file, start, file.length);
+        byte[] gff3 = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        byte[] crlf = utf8(">s\r\nACGTN\r\nNNAC\r\n>e\r\n\r\n>t\r\n" + "ACGT".repeat(500) + "\r\n");
+        Object[][] cases = {
+            {"plain", FhCore.C_FASTA, file, body, FhCore.C_FASTA},
+            {"CRLF", FhCore.C_FASTA, file, crlf, FhCore.C_FASTA},
+            {"gzip members", FhCore.C_FASTA, file, gzipMembers(concat(crlf, fastaBody(20000)), 3000), FhCore.C_FASTA},
+            {"restamp", FhCore.C_FASTA, file, file, FhCore.C_FASTA},
+            {"empty", FhCore.C_FASTA, file, new byte[0], FhCore.C_FASTA},
+            {"gff3", FhCore.C_GFF3, gff3, gff3, FhCore.C_GFF3},
+            {"late header", FhCore.C_FASTA, file, utf8(">s\nACGT\n;~late: x\n"), FhCore.C_FASTA},
+            {"truncated gzip", FhCore.C_FASTA, file, java.util.Arrays.copyOf(gzip(fastaBody(5000), 6), 900), FhCore.C_FASTA},
+            {"metadata failing its schema", FhCore.C_METADATA_YAML, failingList(false, 30), body, FhCore.C_FASTA},
+            {"metadata not a record", FhCore.C_METADATA_YAML, utf8("- a\n"), body, FhCore.C_FASTA},
+        };
+        int[] sizes = {1, 7, 4096, 1 << 26};
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            int mc = (int) c[1];
+            byte[] metadata = (byte[]) c[2];
+            byte[] seq = (byte[]) c[3];
+            int sc = (int) c[4];
+            FhCore.Result whole = engine.combine(mc, metadata, sc, seq);
+            for (int k = 0; k < sizes.length; k++) {
+                int writeSize = sizes[(k + 1) % sizes.length];
+                FhCore.Result r = combineStreamed(engine, mc, metadata, seq, sc, sizes[k], writeSize, seq);
+                String where = what + ", pass 1 in " + sizes[k] + ", pass 2 in " + writeSize;
+                assertEquals(whole.json(), r.json(), where);
+                assertEquals(HexFormat.of().formatHex(whole.data()), HexFormat.of().formatHex(r.data()), where);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                String json = engine.combine(mc, metadata, sc, () -> new ByteArrayInputStream(seq), out, sizes[k]);
+                assertEquals(whole.json(), json, where + " (streams)");
+                if (whole.json().contains("\"written\"")) {
+                    assertTrue(java.util.Arrays.equals(whole.data(), out.toByteArray()), where + " (streams)");
+                } else {
+                    assertEquals(0, out.size(), where + ": no output for a rejection in pass 1");
+                }
+            }
+        }
+        // A 3 MiB chunk in pass 2, plain and gzip: bounded pieces.
+        byte[] big = fastaBody(3 << 20);
+        for (byte[] seq : new byte[][] {big, gzip(big, 9)}) {
+            FhCore.Result r = combineStreamed(engine, FhCore.C_FASTA, file, seq, FhCore.C_FASTA, 1 << 26, 1 << 26, seq);
+            assertTrue(java.util.Arrays.equals(engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq).data(), r.data()));
+        }
+        // A rejection in pass 1 reads the sequence once.
+        int[] opened = {0};
+        String late = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, () -> {
+            opened[0]++;
+            return new ByteArrayInputStream(utf8(">s\nA\n;~late: x\n"));
+        }, java.io.OutputStream.nullOutputStream(), 4);
+        assertEquals("R10.late-header", JSON.readTree(late).get("diagnostic").get("code").asText());
+        assertEquals(1, opened[0]);
+        // A second pass that differs: code 3 at finish; one that frames differently: rejected.
+        byte[] flipped = body.clone();
+        flipped[flipped.length - 3] ^= 1;
+        for (byte[] second : new byte[][] {flipped, java.util.Arrays.copyOf(body, body.length - 1), concat(body, body)}) {
+            FhException e = assertThrows(FhException.class,
+                    () -> combineStreamed(engine, FhCore.C_FASTA, file, body, FhCore.C_FASTA, 64, 64, second));
+            assertEquals(3, e.code());
+            assertTrue(e.getMessage().contains("changed"), e.getMessage());
+        }
+        FhCore.Result reframed = combineStreamed(engine, FhCore.C_FASTA, file, body, FhCore.C_FASTA, 64, 64,
+                utf8(">s\nACGT\n;~late: x\n"));
+        assertEquals("R10.late-header", JSON.readTree(reframed.json()).get("diagnostic").get("code").asText());
+        int[] reads = {0};
+        assertEquals(3, assertThrows(FhException.class, () -> engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                () -> new ByteArrayInputStream(reads[0]++ == 0 ? body : flipped), java.io.OutputStream.nullOutputStream(),
+                64)).code());
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedCombinesArgumentOrderAndHandleChecksNeverPoison() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        int start = new String(file, StandardCharsets.ISO_8859_1).indexOf('>');
+        byte[] body = java.util.Arrays.copyOfRange(file, start, file.length);
+        // Null arguments: the host's own NullPointerException, before the module.
+        assertThrows(NullPointerException.class, () -> engine.combineStream(FhCore.C_FASTA, null, FhCore.C_FASTA));
+        assertThrows(NullPointerException.class, () -> engine.combine(FhCore.C_FASTA, null, FhCore.C_FASTA,
+                () -> new ByteArrayInputStream(body), java.io.OutputStream.nullOutputStream(), 64));
+        assertThrows(NullPointerException.class, () -> engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                (FhEngine.SequenceSource) null, java.io.OutputStream.nullOutputStream(), 64));
+        assertThrows(NullPointerException.class, () -> engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                () -> new ByteArrayInputStream(body), null, 64));
+        assertThrows(NullPointerException.class, () -> engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                () -> null, java.io.OutputStream.nullOutputStream(), 64));
+        assertThrows(IllegalArgumentException.class, () -> engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA,
+                () -> new ByteArrayInputStream(body), java.io.OutputStream.nullOutputStream(), 0));
+        // Containers: auto, a metadata container for the sequence, an unknown code.
+        for (int[] cs : new int[][] {{FhCore.C_AUTO, FhCore.C_FASTA}, {FhCore.C_FASTA, FhCore.C_AUTO},
+            {FhCore.C_FASTA, FhCore.C_METADATA_YAML}, {FhCore.C_FASTA, 99}}) {
+            assertEquals(3, assertThrows(FhException.class, () -> engine.combineStream(cs[0], file, cs[1])).code());
+        }
+        try (FhCombineStream s = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA)) {
+            assertThrows(NullPointerException.class, () -> s.hash(null));
+            assertFalse(s.hash(body));
+            assertTrue(s.endHash());
+            assertThrows(NullPointerException.class, () -> s.write(null));
+            assertThrows(NullPointerException.class, () -> s.write(body, 0, 1, null));
+            assertThrows(IndexOutOfBoundsException.class, () -> s.write(body, 1, body.length, piece -> { }));
+            byte[] out = concat(s.write(body), s.finish().data());
+            assertTrue(java.util.Arrays.equals(engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, body).data(), out));
+            // After finish: FH_E_STATE.
+            assertEquals(5, assertThrows(FhException.class, () -> s.hash(body)).code());
+            assertEquals(5, assertThrows(FhException.class, s::endHash).code());
+            assertEquals(5, assertThrows(FhException.class, () -> s.write(body)).code());
+            assertEquals(5, assertThrows(FhException.class, s::finish).code());
+        }
+        // Out of order: FH_E_STATE, and the stream is finished.
+        java.util.List<java.util.function.Consumer<FhCombineStream>> outOfOrder = List.of(
+                t -> t.write(body), t -> t.finish(), t -> { t.endHash(); t.hash(body); }, t -> { t.endHash(); t.endHash(); });
+        for (java.util.function.Consumer<FhCombineStream> call : outOfOrder) {
+            try (FhCombineStream t = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA)) {
+                t.hash(body);
+                FhException e = assertThrows(FhException.class, () -> call.accept(t));
+                assertEquals(5, e.code());
+                assertTrue(e.getMessage().contains("first pass"), e.getMessage());
+                assertEquals(5, assertThrows(FhException.class, t::finish).code());
+            }
+        }
+        // After close: FH_E_INVALID_HANDLE; closing twice is harmless.
+        FhCombineStream closed = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);
+        closed.close();
+        closed.close();
+        assertEquals(2, assertThrows(FhException.class, () -> closed.hash(body)).code());
+        assertEquals(2, assertThrows(FhException.class, closed::finish).code());
+        // The order check before the arguments: a NULL pointer with a length is FH_E_STATE in
+        // the wrong pass, FH_E_NULL_ARG (finishing the stream) in the right one.
+        FhCore.Result made = core.raw("fh_combine_stream_new", engine.handle(), FhCore.C_FASTA, file, FhCore.C_FASTA);
+        assertEquals(0, made.rc());
+        long h = made.handle();
+        assertEquals(5, core.raw("fh_combine_stream_write", h, 0L, 5L).rc());
+        core.call("fh_stream_free", made.handle());
+        made = core.raw("fh_combine_stream_new", engine.handle(), FhCore.C_FASTA, file, FhCore.C_FASTA);
+        h = made.handle();
+        assertEquals(1, core.raw("fh_combine_stream_hash", h, 0L, 5L).rc());
+        assertEquals(5, core.raw("fh_combine_stream_hash_end", h).rc());
+        core.call("fh_stream_free", made.handle());
+        // A handle of another kind; an engine handle that is not one.
+        int vital = core.raw("fh_vital_stats_stream_new", engine.handle()).handle();
+        try (FhStripStream st = engine.stripStream(FhCore.C_AUTO)) {
+            for (long other : new long[] {vital, st.handle(), engine.handle(), 0L}) {
+                assertEquals(2, core.raw("fh_combine_stream_hash", other, 0L, 0L).rc());
+                assertEquals(2, core.raw("fh_combine_stream_hash_end", other).rc());
+                assertEquals(2, core.raw("fh_combine_stream_write", other, 0L, 0L).rc());
+                assertEquals(2, core.raw("fh_combine_stream_finish", other).rc());
+            }
+            try (FhCombineStream c = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA)) {
+                assertEquals(2, core.raw("fh_vital_stats_stream_feed", (long) c.handle(), 0L, 0L).rc());
+                assertEquals(2, core.raw("fh_strip_stream_feed", (long) c.handle(), 0L, 0L).rc());
+                assertFalse(c.hash(body), "untouched by calls of other kinds");
+            }
+        }
+        core.call("fh_stream_free", vital);
+        assertEquals(2, core.raw("fh_combine_stream_new", 0L, (long) FhCore.C_FASTA, 0L, 0L, (long) FhCore.C_FASTA).rc());
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedCombineAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // Spec 017 T013f, coarser than the JS host's sweep (CI time): every step is FH_E_RANGE
+        // (from whichever call ran out) or combine's result, byte for byte; a stream that ran out
+        // is finished (FH_E_STATE after), a stream made before is unharmed and the instance usable.
+        // The shapes run out in pass 1 after earlier chunks hashed (a long header line in the
+        // sequence) and in pass 2 after earlier writes (small chunks, then large).
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] body = fastaBody(2 << 20);
+        byte[] tiny = utf8(">s\nAN\n".repeat(200_000));
+        Object[][] cases = {
+            {"plain", body, 65536, 65536},
+            {"gzip, whole chunks", gzip(tiny, 9), 1 << 26, 1 << 26},
+            {"a sequence with a 900 KB header line", utf8(";~k: " + "v".repeat(900_000) + "\n>s\nACGT\n"), 4096, 65536},
+            {"plain, pass 2 growing", body, 65536, -1},
+        };
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] seq = (byte[]) c[1];
+            int hashSize = (int) c[2];
+            int writeSize = (int) c[3];
+            FhCore.Result expected = FhCore.load().engine().combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
+            java.util.Set<String> ranOut = new java.util.TreeSet<>();
+            long[] swept = sweepFree(what, 0, 1 << 18, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                FhCombineStream before = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                String[] phase = {"new", ""};
+                boolean result;
+                FhCombineStream s = null;
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                try {
+                    s = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);
+                    for (int i = 0; i < seq.length; i += hashSize) {
+                        phase[1] = phase[0].equals("hash") ? " after hash" : "";
+                        phase[0] = "hash";
+                        s.hash(java.util.Arrays.copyOfRange(seq, i, Math.min(seq.length, i + hashSize)));
+                    }
+                    phase[0] = "endHash";
+                    phase[1] = "";
+                    assertTrue(s.endHash(), where);
+                    for (int i = 0, k = 0; i < seq.length; k++) {
+                        int n = writeSize > 0 ? writeSize : k < 16 ? 4096 : 1 << 20;
+                        phase[1] = phase[0].equals("write") ? " after write" : "";
+                        phase[0] = "write";
+                        s.write(seq, i, Math.min(seq.length, i + n) - i, out::write);
+                        i += n;
+                    }
+                    phase[0] = "finish";
+                    phase[1] = "";
+                    FhCore.Result r = s.finish();
+                    out.write(r.data());
+                    assertEquals(expected.json(), r.json(), where);
+                    assertTrue(java.util.Arrays.equals(expected.data(), out.toByteArray()), where);
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + " (" + phase[0] + "): " + e.getMessage());
+                    String m = e.getMessage();
+                    assertTrue(m.contains("memory ran out") || m.contains("cannot allocate") || m.contains("does not fit"),
+                            m);
+                    if (!m.contains("cannot allocate")) {
+                        ranOut.add(phase[0] + phase[1]);
+                        if (s != null) {
+                            FhCombineStream t = s;
+                            assertEquals(5, assertThrows(FhException.class, t::finish).code(), where);
+                        }
+                    }
+                    result = false;
+                } finally {
+                    if (s != null) {
+                        s.close();
+                    }
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertFalse(before.hash(utf8(">s\nACGT\n")), where);
+                assertTrue(before.endHash(), where);
+                before.write(utf8(">s\nACGT\n"));
+                assertTrue(before.finish().json().contains("\"written\""), where);
+                before.close();
+                return result;
+            });
+            System.out.println("combine stream " + what + ": first result with " + swept[0]
+                    + " bytes free beside the engine (" + swept[1] + " range steps); ran out in " + ranOut);
+            if (what.contains("header line")) {
+                assertTrue(ranOut.contains("hash after hash"), what + ": " + ranOut);
+            }
+            if (what.contains("growing")) {
+                assertTrue(ranOut.contains("write after write"), what + ": " + ranOut);
+            }
         }
     }
 }

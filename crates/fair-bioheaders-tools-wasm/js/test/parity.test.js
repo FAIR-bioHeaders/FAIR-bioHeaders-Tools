@@ -172,6 +172,61 @@ function run(core, engines, c) {
     }
     case "combine":
       return core.raw("fh_combine_bytes", engine(), c.meta_c, input(c.metadata), c.seq_c, input(c.sequence));
+    case "combine_stream": {
+      // New; pass 1 (the sequence in `hash_chunk` pieces or the listed
+      // `hash_chunks`, until the end or "rejected"); its end; pass 2 (the
+      // `second` input or the sequence again, each piece fed again from
+      // what it consumed, until the end or "rejected"); finish. The data is
+      // every output byte released, concatenated.
+      const s = core.raw("fh_combine_stream_new", engine(), c.meta_c, input(c.metadata), c.seq_c);
+      if (s.rc !== 0) return s;
+      try {
+        const sizes = (pass, len) => {
+          if (c[`${pass}_chunks`]) return c[`${pass}_chunks`];
+          const out = [];
+          for (let i = 0; i < len; i += c[`${pass}_chunk`]) out.push(Math.min(c[`${pass}_chunk`], len - i));
+          return out;
+        };
+        const data = input(c.sequence);
+        let rejected = JSON.parse(s.json).progress === "rejected";
+        let at = 0;
+        for (const n of sizes("hash", data.length)) {
+          if (rejected) break;
+          const f = core.raw("fh_combine_stream_hash", s.handle, data.subarray(at, at + n));
+          at += n;
+          if (f.rc !== 0) return f;
+          rejected = JSON.parse(f.json).progress === "rejected";
+        }
+        const end = core.raw("fh_combine_stream_hash_end", s.handle);
+        if (end.rc !== 0) return end;
+        const pieces = [];
+        if (JSON.parse(end.json).progress === "write") {
+          const again = c.second ? input(c.second) : data;
+          let at = 0;
+          pieces: for (const n of sizes("write", again.length)) {
+            let rest = again.subarray(at, at + n);
+            at += n;
+            for (;;) {
+              const f = core.raw("fh_combine_stream_write", s.handle, rest);
+              if (f.rc !== 0) return f;
+              if (f.data.length >= 2 ** 21 + 1032 * 1024 + 64 * 1024) throw new Error(`${c.id}: one write released ${f.data.length} bytes`);
+              pieces.push(f.data);
+              const progress = JSON.parse(f.json);
+              if (progress.progress === "rejected") break pieces;
+              if (rest.length > 0 && !(progress.consumed > 0)) throw new Error(`${c.id}: no progress`);
+              rest = rest.subarray(progress.consumed);
+              if (rest.length === 0) break;
+            }
+          }
+        }
+        const fin = core.raw("fh_combine_stream_finish", s.handle);
+        if (fin.rc !== 0) return fin;
+        pieces.push(fin.data);
+        return { ...fin, data: Buffer.concat(pieces) };
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "convert":
       return core.raw("fh_convert_bytes", engine(), c.from_c, input(c.data), c.to_c);
     case "parent_links": {

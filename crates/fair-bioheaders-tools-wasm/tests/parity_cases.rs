@@ -28,7 +28,13 @@
 //!   windows, at gzip member and BGZF block boundaries, between CR and LF,
 //!   and fed on after the verdict);
 //! - every `combine-parity.json` entry (combine; the plain sequences also
-//!   gzip- and BGZF-compressed; the successes also under narrow limits) and
+//!   gzip- and BGZF-compressed; the successes also under narrow limits;
+//!   chunked, interface 0.9: each pass in 61-byte or 64 KiB pieces, a
+//!   quarter also as gzip at seeded cuts and as BGZF cut at its block
+//!   boundaries, an eighth under narrow limits; and the chunked combine's
+//!   own cases: GFF3 version lines split at their CR and LF, a high-ratio
+//!   gzip, gzip faults, metadata refused at the start, second passes that
+//!   differ from the first) and
 //!   every `convert-parity.json` entry (convert; the successes also under
 //!   narrow limits, the metadata files also under a small `metadata_bytes`);
 //! - parent links (rule C3): every configuration of
@@ -501,6 +507,115 @@ impl Cases {
         let parsed = serde_json::from_str(&json).unwrap();
         self.emit("combine", case, rc, json, data.as_deref());
         (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// The host's chunked combine (interface 0.9): new, pass 1 (the
+    /// sequence in `hash` pieces, until the end or `rejected`), its end,
+    /// pass 2 (`second`, or the sequence again, in `write` pieces, each fed
+    /// again from what it consumed, until the end or `rejected`), finish.
+    /// The data is every output byte released, concatenated. Without
+    /// `second` it must equal the whole-input combine natively.
+    #[allow(clippy::too_many_arguments)]
+    fn combine_stream(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        meta_c: i32,
+        metadata: &Input,
+        seq_c: i32,
+        sequence: &Input,
+        hash: VsPieces,
+        write: VsPieces,
+        second: Option<&Input>,
+    ) -> (i32, String, Option<Vec<u8>>) {
+        let bytes = sequence.bytes();
+        let again = second.map_or_else(|| bytes.clone(), Input::bytes);
+        let sizes = |pieces: &VsPieces, len: usize| match pieces {
+            VsPieces::Uniform(chunk) => Pieces::Uniform(*chunk).sizes(len),
+            VsPieces::Exact(sizes) => {
+                assert_eq!(sizes.iter().sum::<usize>(), len, "{id}: sizes");
+                sizes.clone()
+            }
+        };
+        let (hash_sizes, write_sizes) = (sizes(&hash, bytes.len()), sizes(&write, again.len()));
+        let engine = self.engine(options);
+        let result: Result<(String, Vec<u8>), Failure> = (|| {
+            let (mut stream, progress) =
+                api::combine_stream_new(engine, meta_c, &metadata.bytes(), seq_c)?;
+            let mut rejected = progress == "rejected";
+            let mut at = 0;
+            for size in &hash_sizes {
+                if rejected {
+                    break;
+                }
+                let progress = api::combine_stream_hash(&mut stream, &bytes[at..at + size])?;
+                at += size;
+                rejected = progress.contains("\"rejected\"");
+            }
+            stream.expect(api::CombineCall::HashEnd)?;
+            let progress = api::combine_stream_hash_end(&mut stream)?;
+            let mut output = Vec::new();
+            if progress.contains("\"write\"") {
+                let mut at = 0;
+                'pieces: for size in &write_sizes {
+                    let mut rest = &again[at..at + size];
+                    at += size;
+                    loop {
+                        stream.expect(api::CombineCall::Write)?;
+                        let (json, data) = api::combine_stream_write(&mut stream, rest)?;
+                        assert!(
+                            data.len() < (2 << 20) + 1032 * 1024 + 64 * 1024,
+                            "{id}: a write released {} bytes",
+                            data.len()
+                        );
+                        output.extend_from_slice(&data);
+                        let progress: Json = serde_json::from_str(&json).unwrap();
+                        if progress["progress"] == "rejected" {
+                            break 'pieces;
+                        }
+                        let consumed = progress["consumed"].as_u64().unwrap() as usize;
+                        assert!(rest.is_empty() || consumed > 0, "{id}: no progress");
+                        rest = &rest[consumed..];
+                        if rest.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let (json, data) = api::combine_stream_finish(stream)?;
+            output.extend_from_slice(&data);
+            Ok((json, output))
+        })();
+        let (rc, json, data) = match result {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        if second.is_none() {
+            let whole = match api::combine_bytes(engine, meta_c, &metadata.bytes(), seq_c, &bytes) {
+                Ok((json, data)) => (api::rc::OK, json, Some(data)),
+                Err(f) => (f.code, f.to_json(), None),
+            };
+            assert_eq!(
+                (rc, &json, &data),
+                (whole.0, &whole.1, &whole.2),
+                "{id}: the chunked combine differs from the whole-input one"
+            );
+        }
+        let mut case = json!({"id": id, "engine": options, "meta_c": meta_c, "metadata": metadata.json(), "seq_c": seq_c, "sequence": sequence.json()});
+        for (key, pieces, sizes) in [
+            ("hash", &hash, &hash_sizes),
+            ("write", &write, &write_sizes),
+        ] {
+            match pieces {
+                VsPieces::Uniform(chunk) => case[format!("{key}_chunk")] = json!(chunk),
+                VsPieces::Exact(_) => case[format!("{key}_chunks")] = json!(sizes),
+            }
+        }
+        if let Some(second) = second {
+            case["second"] = second.json();
+        }
+        self.emit("combine_stream", case, rc, json.clone(), data.as_deref());
+        (rc, json, data)
     }
 
     /// Convert, as the host calls it; returns the native result.
@@ -1113,6 +1228,7 @@ fn wasm_parity_cases() {
         let id = format!("combine/{i}");
         let (rc, json, data) = cases.combine(&id, DEFAULT, meta_c, &metadata, seq_c, &sequence);
         assert_eq!(rc, api::rc::OK, "{id}: {json}");
+        combine_stream_entry(&mut cases, i, meta_c, &metadata, seq_c, &sequence);
         if entry.get("error").is_some() {
             assert_eq!(json["status"], "rejected", "{id}: expected a rejection");
             continue;
@@ -1531,6 +1647,7 @@ fn wasm_parity_cases() {
         (again["status"].as_str(), data),
         (Some("written"), good.2.clone())
     );
+    combine_stream_cases(&mut cases, &yaml, &stamped, &ns);
     for (label, meta) in [
         ("not-utf8", b"schema: \xff\n".to_vec()),
         ("not-object", b"- a\n- b\n".to_vec()),
@@ -2632,6 +2749,336 @@ fn vital_stats_stream_cases(cases: &mut Cases) {
     );
 }
 
+/// The chunked combine of one `combine-parity.json` entry (interface 0.9):
+/// pass 1 in 61-byte pieces and pass 2 in 64 KiB ones (the other way round
+/// for odd entries); a quarter also as gzip at seeded cuts (pass 2 cut
+/// elsewhere) and as BGZF cut at its block boundaries; an eighth under
+/// narrow limits.
+fn combine_stream_entry(
+    cases: &mut Cases,
+    i: usize,
+    meta_c: i32,
+    metadata: &Input,
+    seq_c: i32,
+    sequence: &Input,
+) {
+    let (hash, write) = if i % 2 == 0 {
+        (61, 65_536)
+    } else {
+        (65_536, 61)
+    };
+    cases.combine_stream(
+        &format!("combine-stream/{i}"),
+        DEFAULT,
+        meta_c,
+        metadata,
+        seq_c,
+        sequence,
+        VsPieces::Uniform(hash),
+        VsPieces::Uniform(write),
+        None,
+    );
+    let plain = sequence.bytes();
+    if i % 4 == 0 && !plain.starts_with(&[0x1f, 0x8b]) {
+        let gz = gzip(&plain);
+        let len = gz.len();
+        cases.combine_stream(
+            &format!("combine-stream/{i}/gzip/seeded"),
+            DEFAULT,
+            meta_c,
+            metadata,
+            seq_c,
+            &Input::Bytes(gz),
+            VsPieces::Exact(seeded_cuts(i as u64, len, 7)),
+            VsPieces::Exact(seeded_cuts(i as u64 + 1, len, 5)),
+            None,
+        );
+        let b = bgzf(&plain, 4096);
+        let blocks = bgzf_blocks(&b);
+        cases.combine_stream(
+            &format!("combine-stream/{i}/bgzf/blocks"),
+            DEFAULT,
+            meta_c,
+            metadata,
+            seq_c,
+            &Input::Bytes(b.clone()),
+            VsPieces::Exact(sizes_at(b.len(), &blocks)),
+            VsPieces::Uniform(997),
+            None,
+        );
+    }
+    if i % 8 == 0 {
+        cases.combine_stream(
+            &format!("combine-stream/{i}/narrow"),
+            NARROW,
+            meta_c,
+            metadata,
+            seq_c,
+            sequence,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+            None,
+        );
+    }
+}
+
+/// Every BGZF block boundary of `b`, and one byte either side.
+fn bgzf_blocks(b: &[u8]) -> Vec<usize> {
+    let mut blocks = Vec::new();
+    let mut at = 0;
+    while at < b.len() {
+        blocks.extend([at.saturating_sub(1), at, at + 1]);
+        at += u16::from_le_bytes([b[at + 16], b[at + 17]]) as usize + 1;
+    }
+    blocks
+}
+
+/// The chunked combine's own cases (interface 0.9): the containers checked
+/// first, empty inputs, metadata refused at the start, a high-ratio gzip
+/// whose writes stop at their budget, gzip faults, GFF3 version lines split
+/// at their CR and LF (CR only, CRLF, none, past the header limit), a
+/// restamp, and second passes that differ from the first (refused at the
+/// finish), that frame differently (a rejection after output), or that are
+/// the same bytes compressed.
+fn combine_stream_cases(cases: &mut Cases, yaml: &Input, stamped: &Input, ns: &[u8]) {
+    let fasta = Input::Bytes(b";~a: b\n>s\nACGT\n".to_vec());
+    let empty = Input::Bytes(Vec::new());
+    let u = VsPieces::Uniform;
+    for (i, (meta_c, seq_c)) in [
+        (0, 1),
+        (-1, 1),
+        (7, 1),
+        (5, 0),
+        (5, 5),
+        (5, 6),
+        (5, 42),
+        (5, -1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cases.combine_stream(
+            &format!("bad-args/combine-stream/{i}"),
+            DEFAULT,
+            meta_c,
+            yaml,
+            seq_c,
+            &fasta,
+            u(61),
+            u(61),
+            None,
+        );
+    }
+    for (meta_c, seq_c) in [(5, 1), (6, 3), (1, 1), (4, 4)] {
+        let id = format!("empty/combine-stream/{meta_c}-{seq_c}");
+        cases.combine_stream(
+            &id,
+            DEFAULT,
+            meta_c,
+            &empty,
+            seq_c,
+            &empty,
+            u(61),
+            u(61),
+            None,
+        );
+        cases.combine_stream(
+            &format!("{id}/metadata"),
+            DEFAULT,
+            meta_c,
+            yaml,
+            seq_c,
+            &empty,
+            u(61),
+            u(61),
+            None,
+        );
+    }
+    let mut fasta_cuts = Vec::new();
+    for size in [1, 2, 3, 7, 61, 65_536] {
+        fasta_cuts.push(size);
+        cases.combine_stream(
+            &format!("combine-stream/inline/c{size}"),
+            DEFAULT,
+            5,
+            yaml,
+            1,
+            &fasta,
+            u(size),
+            u(fasta_cuts[fasta_cuts.len() / 2]),
+            None,
+        );
+    }
+    cases.combine_stream(
+        "combine-stream/inline/empty-chunks",
+        DEFAULT,
+        5,
+        yaml,
+        1,
+        &fasta,
+        VsPieces::Exact(vec![0, 3, 0, 0, 12, 0]),
+        VsPieces::Exact(vec![0, 0, 15, 0]),
+        None,
+    );
+    cases.combine_stream(
+        "combine-stream/inline/restamp",
+        DEFAULT,
+        1,
+        stamped,
+        1,
+        stamped,
+        u(5),
+        u(64),
+        None,
+    );
+    for (label, meta) in [
+        ("not-utf8", b"schema: \xff\n".to_vec()),
+        ("not-object", b"- a\n- b\n".to_vec()),
+        ("not-yaml", b"a: [\n".to_vec()),
+    ] {
+        cases.combine_stream(
+            &format!("combine-stream/metadata/{label}"),
+            DEFAULT,
+            5,
+            &Input::Bytes(meta),
+            1,
+            &fasta,
+            u(61),
+            u(61),
+            None,
+        );
+    }
+    // A high-ratio gzip: 8 MiB of N lines in a few KiB; each 64 KiB write
+    // stops at its budget and the host feeds the rest again.
+    for (hash, write) in [(65_536, 65_536), (7, 1 << 20)] {
+        cases.combine_stream(
+            &format!("combine-stream/gzip/high-ratio/h{hash}/w{write}"),
+            DEFAULT,
+            5,
+            yaml,
+            1,
+            &Input::Bytes(ns.to_vec()),
+            u(hash),
+            u(write),
+            None,
+        );
+    }
+    let late = gzip(b";~a: b\n>s\nACGT\n;~late: x\n>t\nA\n");
+    let good = gzip(b";~a: b\n>s\nACGTACGT\nACGT\n");
+    let mut bad_crc = good.clone();
+    let at = bad_crc.len() - 8;
+    bad_crc[at..at + 4].copy_from_slice(&[0; 4]);
+    for (label, data) in [
+        ("late-header", late),
+        ("truncated", good[..good.len() - 4].to_vec()),
+        ("bad-crc", bad_crc),
+        ("members", {
+            let mut m = Vec::new();
+            for piece in b";~a: b\r\n>s\r\nACGT\r\nACGT\r\n".chunks(3) {
+                m.extend(gzip(piece));
+            }
+            m
+        }),
+    ] {
+        for size in [1, 61] {
+            cases.combine_stream(
+                &format!("combine-stream/gzip/{label}/c{size}"),
+                DEFAULT,
+                5,
+                yaml,
+                1,
+                &Input::Bytes(data.clone()),
+                u(size),
+                u(3),
+                None,
+            );
+        }
+    }
+    // GFF3: the version line kept first, its end split from the rest; the
+    // record is an FHGFF3 file's own header.
+    let fhgff3 = Input::Path(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/r4-current/fhgff3/annotation.fhgff3.gff3"),
+    );
+    let mut long_data = b"chr1\t".to_vec();
+    long_data.extend(std::iter::repeat_n(b'x', 2_000));
+    long_data.push(b'\n');
+    let mut blanks = b"##gff-version 3".to_vec();
+    blanks.extend(std::iter::repeat_n(b' ', 2_000));
+    blanks.extend_from_slice(b"\nchr1\n");
+    let gff3: [(&str, Vec<u8>); 8] = [
+        ("lf", b"##gff-version 3\nchr1\t.\tgene\n".to_vec()),
+        ("crlf", b"##gff-version 3\r\nchr1\t.\tgene\r\n".to_vec()),
+        ("cr", b"##gff-version 3\rchr1\t.\tgene\r".to_vec()),
+        ("cr-end", b"##gff-version 3\r".to_vec()),
+        ("no-end", b"##gff-version 3".to_vec()),
+        ("not-a-version", b"chr1\t.\tgene\n".to_vec()),
+        ("long-data-line", long_data),
+        ("version-and-blanks", blanks),
+    ];
+    for (label, data) in gff3 {
+        let at_ends: Vec<usize> = data
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\r' || **b == b'\n')
+            .flat_map(|(k, _)| [k, k + 1])
+            .collect();
+        let input = Input::Bytes(data.clone());
+        for (options, tag) in [(DEFAULT, "default"), (NARROW, "narrow")] {
+            cases.combine_stream(
+                &format!("combine-stream/gff3/{label}/{tag}/eol"),
+                options,
+                4,
+                &fhgff3,
+                4,
+                &input,
+                VsPieces::Exact(sizes_at(data.len(), &at_ends)),
+                u(1),
+                None,
+            );
+        }
+        cases.combine_stream(
+            &format!("combine-stream/gff3/{label}/gzip"),
+            DEFAULT,
+            4,
+            &fhgff3,
+            4,
+            &Input::Bytes(gzip(&data)),
+            u(1),
+            u(61),
+            None,
+        );
+    }
+    // Second passes that are not the first.
+    let base = b";~a: b\n>s\nACGT\n>t\nGG\n".to_vec();
+    let input = Input::Bytes(base.clone());
+    for (label, second) in [
+        ("changed", b";~a: b\n>s\nACGA\n>t\nGG\n".to_vec()),
+        ("longer", b";~a: b\n>s\nACGT\n>t\nGGG\n".to_vec()),
+        ("shorter", b";~a: b\n>s\nACGT\n".to_vec()),
+        ("empty", Vec::new()),
+        (
+            "other-header",
+            b";~other: header\n>s\nACGT\n>t\nGG\n".to_vec(),
+        ),
+        ("gzip-of-same", gzip(&base)),
+        ("late-header", b";~a: b\n>s\nACGT\n;~late: x\n".to_vec()),
+    ] {
+        let len = second.len();
+        cases.combine_stream(
+            &format!("combine-stream/second/{label}"),
+            DEFAULT,
+            5,
+            yaml,
+            1,
+            &input,
+            u(5),
+            VsPieces::Exact(sizes_at(len, &[len / 2])),
+            Some(&Input::Bytes(second)),
+        );
+    }
+}
+
 fn gzip_best(data: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(data).unwrap();
@@ -2673,4 +3120,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 36334;
+const CASES: u64 = 38110;

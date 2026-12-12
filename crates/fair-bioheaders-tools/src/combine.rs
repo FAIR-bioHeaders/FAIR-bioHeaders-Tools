@@ -38,12 +38,13 @@ use crate::framing::{Kind, is_gff3_version_line};
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
 use crate::strip::{
-    Cleanup, ReservingStripError, StripError, descriptor_path, open_descriptor, resolve_symlinks,
-    same_file, temporary_beside,
+    Cleanup, ReservingStripError, StripError, StripPump, descriptor_path, open_descriptor,
+    resolve_symlinks, same_file, temporary_beside,
 };
 use crate::value::Value;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The placeholder the reference stamps before hashing (`"A" * 43 + "="`).
 const PLACEHOLDER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -195,11 +196,7 @@ fn split_lead(body: &[u8]) -> Result<usize, CombineError> {
         None => body.len(),
     };
     if !is_gff3_version_line(&body[..end]) {
-        return Err(rejected(Diagnostic::new(
-            Code::G1BadVersionLine,
-            "GFF3 must begin with ##gff-version 3, optionally with a .x.y version \
-             (FAIR-bioHeaders-Specification docs/FHGFF3.md G1)",
-        )));
+        return Err(bad_version_line());
     }
     Ok(end)
 }
@@ -246,20 +243,17 @@ fn metadata_of(report: Report) -> Result<Value, CombineError> {
 }
 
 /// The stamping state shared by the in-memory and path entry points.
-struct Stamp<'a> {
-    engine: &'a Engine,
+struct Stamp {
+    /// The engine (an `Arc` clone), so a [`CombineStream`] can own its stamp.
+    engine: Engine,
     container: Container,
     kind: Kind,
     record: Value,
     header_type: String,
 }
 
-impl<'a> Stamp<'a> {
-    fn new(
-        engine: &'a Engine,
-        record: &Value,
-        container: Container,
-    ) -> Result<Stamp<'a>, CombineError> {
+impl Stamp {
+    fn new(engine: &Engine, record: &Value, container: Container) -> Result<Stamp, CombineError> {
         let kind = sequence_kind(container)?;
         if !matches!(record, Value::Object(_)) {
             return Err(rejected(Diagnostic::new(
@@ -273,7 +267,7 @@ impl<'a> Stamp<'a> {
             return Err(rejected(d));
         }
         Ok(Stamp {
-            engine,
+            engine: engine.clone(),
             container,
             kind,
             record: record.clone(),
@@ -294,15 +288,11 @@ impl<'a> Stamp<'a> {
             self.engine.size_limit(LimitKind::HeaderLines),
         )
         .map(String::into_bytes)
-        .map_err(|e| serialize_error(self.engine, &record, e))
+        .map_err(|e| serialize_error(&self.engine, &record, e))
     }
 
-    /// A checksum stream already fed `lead` and the placeholder header.
-    fn hasher(&self, lead: &[u8]) -> Result<crate::Verifier, CombineError> {
-        self.hasher_with(lead, &self.header(PLACEHOLDER)?)
-    }
-
-    /// [`Stamp::hasher`] with the placeholder header already written.
+    /// A checksum stream already fed `lead` and the placeholder header
+    /// (`self.header(PLACEHOLDER)`).
     fn hasher_with(
         &self,
         lead: &[u8],
@@ -1155,7 +1145,7 @@ impl Engine {
     /// [`room`]), by its size, counted without writing it, up to the
     /// header limits. A record the writer refuses reserves nothing: the
     /// error comes when the header is written.
-    fn reserve_header_room(&self, stamp: &Stamp<'_>) -> Result<(), CombineError> {
+    fn reserve_header_room(&self, stamp: &Stamp) -> Result<(), CombineError> {
         if !room::RESERVED {
             return Ok(());
         }
@@ -1238,7 +1228,7 @@ impl Engine {
     /// strip's framer.
     fn working_room(
         &self,
-        stamp: &Stamp<'_>,
+        stamp: &Stamp,
         header_len: usize,
         header_lines: usize,
         sequence: &[u8],
@@ -1415,85 +1405,39 @@ impl Engine {
     }
 
     /// Pass 1: hash lead + placeholder header + stripped body, and digest
-    /// the stripped stream; build and validate the final header.
-    fn combine_first_pass<'a>(
-        &'a self,
+    /// the stripped stream; build and validate the final header. The file
+    /// is read 64 KiB at a time into the push form ([`HashPass`]), which
+    /// [`CombineStream`] feeds from the host's chunks.
+    fn combine_first_pass(
+        &self,
         record: &Value,
         sequence: &Path,
         container: Container,
-    ) -> Result<FirstPass<'a>, CombineError> {
+    ) -> Result<FirstPass, CombineError> {
         let stamp = Stamp::new(self, record, container)?;
         check_sequence(sequence)?;
-        let keys = std::collections::hash_map::RandomState::new();
-        let mut sink = Pass::new(&stamp, None, &keys, true);
-        let stripped = self.strip_reader(
-            container,
-            std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?,
-            &mut sink,
-        );
-        if let Some(e) = sink.error.take() {
-            return Err(e);
-        }
-        stripped?;
-        let hasher = sink.take_hasher()?;
-        let seen = sink.seen();
-        let checksum = stamp.checksum(hasher)?;
-        let (header, warnings) = stamp.finish(&sink.lead, &checksum)?;
-        drop(sink);
+        let mut pass = HashPass::new(Arc::new(stamp), false)?;
+        let file = std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?;
+        read_chunks(file, |chunk| pass.push(Some(chunk)))?;
+        let first = pass.finish()?;
         #[cfg(test)]
         tests::between_passes();
-        Ok(FirstPass {
-            stamp,
-            keys,
-            seen,
-            checksum,
-            header,
-            warnings,
-        })
+        Ok(first)
     }
 
     /// Pass 2: write lead + header + stripped body, checking that the
-    /// stripped stream is the one pass 1 hashed.
+    /// stripped stream is the one pass 1 hashed ([`WritePass`]).
     fn combine_second_pass(
         &self,
-        first: &FirstPass<'_>,
+        first: &FirstPass,
         sequence: &Path,
         writer: &mut dyn Write,
     ) -> Result<u64, CombineError> {
-        let mut pass = Pass::new(
-            &first.stamp,
-            Some((writer, &first.header)),
-            &first.keys,
-            false,
-        );
-        let stripped = self.strip_reader(
-            first.stamp.container,
-            std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?,
-            &mut pass,
-        );
-        if let Some(e) = pass.error.take() {
-            return Err(e);
-        }
-        stripped?;
-        let written = pass.finish_writing()?;
-        if pass.seen() != first.seen {
-            return Err(invalid(if descriptor_path(sequence) {
-                format!(
-                    "input {} cannot be read twice (combine reads the sequence twice); \
-                     copy it to a file first",
-                    sequence.display()
-                )
-            } else {
-                format!(
-                    "input {} changed while combining (it differs between the two \
-                     reads)",
-                    sequence.display()
-                )
-            }));
-        }
-        Ok(written)
+        let mut pass = WritePass::new(first, writer, false)?;
+        let file = std::fs::File::open(sequence).map_err(|e| EngineError::io_at(sequence, &e))?;
+        read_chunks(file, |chunk| pass.push(Some(chunk)))?;
+        pass.finish(first, Some(sequence))
     }
-
     fn combine_path_inner(
         &self,
         record: &Value,
@@ -1569,7 +1513,7 @@ impl Engine {
     /// is not all-or-nothing).
     fn combine_replace(
         &self,
-        first: &FirstPass<'_>,
+        first: &FirstPass,
         sequence: &Path,
         resolved: &Path,
         existing: Option<&std::fs::Metadata>,
@@ -1659,9 +1603,9 @@ fn check_sequence(sequence: &Path) -> Result<std::fs::Metadata, CombineError> {
     Ok(meta)
 }
 
-/// What pass 1 of a path combine leaves for pass 2.
-struct FirstPass<'a> {
-    stamp: Stamp<'a>,
+/// What pass 1 of a combine leaves for pass 2.
+struct FirstPass {
+    stamp: Arc<Stamp>,
     keys: std::collections::hash_map::RandomState,
     seen: (u64, u64),
     checksum: String,
@@ -1669,11 +1613,11 @@ struct FirstPass<'a> {
     warnings: Vec<Diagnostic>,
 }
 
-impl FirstPass<'_> {
+impl FirstPass {
     fn summary(self, output_bytes: u64) -> CombineSummary {
         CombineSummary {
             checksum: self.checksum,
-            header_type: self.stamp.header_type,
+            header_type: self.stamp.header_type.clone(),
             output_bytes,
             warnings: self.warnings,
         }
@@ -1684,43 +1628,128 @@ fn invalid(message: String) -> CombineError {
     CombineError::Engine(EngineError::InvalidArgument { message })
 }
 
+/// The error when pass 2 did not read the bytes pass 1 hashed: `sequence`
+/// is the path read twice, `None` for a [`CombineStream`] (whose host fed
+/// both passes).
+fn changed(sequence: Option<&Path>) -> CombineError {
+    invalid(match sequence {
+        Some(sequence) if descriptor_path(sequence) => format!(
+            "input {} cannot be read twice (combine reads the sequence twice); \
+             copy it to a file first",
+            sequence.display()
+        ),
+        Some(sequence) => format!(
+            "input {} changed while combining (it differs between the two \
+             reads)",
+            sequence.display()
+        ),
+        None => "the sequence changed while combining (the second pass differs from the \
+                 first)"
+            .to_owned(),
+    })
+}
+
+/// Read `reader` to its end in 64 KiB reads (`strip_reader`'s), handing
+/// each read to `push`.
+fn read_chunks(
+    mut reader: impl std::io::Read,
+    mut push: impl FnMut(&[u8]) -> Result<(), CombineError>,
+) -> Result<(), CombineError> {
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = reader.read(&mut buffer).map_err(|e| EngineError::io(&e))?;
+        if read == 0 {
+            return Ok(());
+        }
+        push(&buffer[..read])?;
+    }
+}
+
+/// The message of [`CombineError::OutOfMemory`] from a chunked combine.
+fn stream_out_of_memory() -> CombineError {
+    CombineError::OutOfMemory(
+        "memory ran out combining in chunks (the header block, the GFF3 version line or the \
+         output of one call); use a host with more memory"
+            .to_owned(),
+    )
+}
+
+/// The diagnostic of a GFF3 lead that is not a version line
+/// ([`split_lead`]'s).
+fn bad_version_line() -> CombineError {
+    rejected(Diagnostic::new(
+        Code::G1BadVersionLine,
+        "GFF3 must begin with ##gff-version 3, optionally with a .x.y version \
+         (FAIR-bioHeaders-Specification docs/FHGFF3.md G1)",
+    ))
+}
+
 /// A strip sink for one pass: it holds back the GFF3 lead line, then
 /// writes (pass 2) lead, final header and body, and digests every stripped
 /// byte with a keyed hash (both passes). Pass 1 also feeds the checksum
 /// stream: lead, placeholder header and body. Pass 2 does not hash with
 /// SHA-512/256 again; its digest and length must equal pass 1's.
-struct Pass<'s, 'w> {
-    stamp: &'s Stamp<'s>,
+///
+/// The lead is kept up to [`Pass::lead_cap`] bytes. A longer one is never a
+/// version line: the framer refuses a line 1 that could still be one once
+/// it is longer than the `header_bytes` limit (G1, "too long"), so a lead
+/// past the cap is refused as [`split_lead`] would refuse it, when it ends,
+/// without holding it (its bytes are still digested, hashed and written as
+/// before).
+struct Pass<W> {
+    stamp: Arc<Stamp>,
     lead: Vec<u8>,
+    /// The most lead bytes kept, whether more came, and whether the last
+    /// lead byte was a CR (whose LF may follow in the next piece).
+    lead_cap: usize,
+    lead_overlong: bool,
+    lead_cr: bool,
     lead_done: bool,
-    checksum: bool,
+    /// Pass 1: the placeholder header (written when the pass starts; its
+    /// error is reported where the reference reports it, once the lead is
+    /// known), and the checksum stream.
+    placeholder: Option<Result<Vec<u8>, CombineError>>,
     hasher: Option<crate::Verifier>,
     digest: std::collections::hash_map::DefaultHasher,
     length: u64,
-    writer: Option<(&'w mut dyn Write, &'w [u8])>,
+    /// Pass 2: the writer and the final header.
+    writer: Option<(W, Vec<u8>)>,
     written: u64,
     error: Option<CombineError>,
+    /// Whether the lead grows fallibly, and whether it could not.
+    fallible: bool,
+    out_of_memory: bool,
 }
 
-impl<'s, 'w> Pass<'s, 'w> {
+impl<W: Write> Pass<W> {
     fn new(
-        stamp: &'s Stamp<'s>,
-        writer: Option<(&'w mut dyn Write, &'w Vec<u8>)>,
+        stamp: Arc<Stamp>,
+        placeholder: Option<Result<Vec<u8>, CombineError>>,
+        writer: Option<(W, Vec<u8>)>,
         keys: &std::collections::hash_map::RandomState,
-        checksum: bool,
-    ) -> Pass<'s, 'w> {
+        fallible: bool,
+    ) -> Pass<W> {
         use std::hash::BuildHasher;
+        let lead_cap = stamp
+            .engine
+            .size_limit(LimitKind::HeaderBytes)
+            .saturating_add(16);
         Pass {
             stamp,
             lead: Vec::new(),
+            lead_cap,
+            lead_overlong: false,
+            lead_cr: false,
             lead_done: false,
-            checksum,
+            placeholder,
             hasher: None,
             digest: keys.build_hasher(),
             length: 0,
-            writer: writer.map(|(w, h)| (w, h.as_slice())),
+            writer,
             written: 0,
             error: None,
+            fallible,
+            out_of_memory: false,
         }
     }
 
@@ -1733,6 +1762,9 @@ impl<'s, 'w> Pass<'s, 'w> {
     /// Start the body: the lead is complete (or there is none).
     fn start(&mut self) -> Result<(), CombineError> {
         if self.stamp.kind == Kind::Gff3 {
+            if self.lead_overlong {
+                return Err(bad_version_line());
+            }
             split_lead(&self.lead)?;
         }
         if let Some((writer, header)) = &mut self.writer {
@@ -1740,10 +1772,31 @@ impl<'s, 'w> Pass<'s, 'w> {
             writer.write_all(header)?;
             self.written += (self.lead.len() + header.len()) as u64;
         }
-        if self.checksum {
-            self.hasher = Some(self.stamp.hasher(&self.lead)?);
+        if let Some(placeholder) = self.placeholder.take() {
+            self.hasher = Some(self.stamp.hasher_with(&self.lead, &placeholder?)?);
         }
         self.lead_done = true;
+        Ok(())
+    }
+
+    /// Keep `bytes` of the lead (up to the cap).
+    fn keep(&mut self, bytes: &[u8]) -> Result<(), CombineError> {
+        if let Some(&last) = bytes.last() {
+            self.lead_cr = last == b'\r';
+        }
+        if self.lead_overlong {
+            return Ok(());
+        }
+        if self.lead.len().saturating_add(bytes.len()) > self.lead_cap {
+            self.lead_overlong = true;
+            self.lead = Vec::new();
+            return Ok(());
+        }
+        if self.fallible && self.lead.try_reserve(bytes.len()).is_err() {
+            self.out_of_memory = true;
+            return Err(stream_out_of_memory());
+        }
+        self.lead.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -1771,23 +1824,37 @@ impl<'s, 'w> Pass<'s, 'w> {
         if !self.lead_done && self.stamp.kind != Kind::Gff3 {
             self.start()?;
         }
-        if !self.lead_done {
+        if !self.lead_done && !data.is_empty() {
             // The lead ends at the first CR or LF; a CR needs one more byte
             // to know whether an LF follows.
-            while !data.is_empty() && !self.lead_done {
-                if self.lead.last() == Some(&b'\r') {
-                    if data[0] == b'\n' {
-                        self.lead.push(b'\n');
-                        data = &data[1..];
-                    }
-                    self.start()?;
-                    break;
+            if self.lead_cr {
+                if data[0] == b'\n' {
+                    self.keep(b"\n")?;
+                    data = &data[1..];
                 }
-                let byte = data[0];
-                self.lead.push(byte);
-                data = &data[1..];
-                if byte == b'\n' {
-                    self.start()?;
+                self.start()?;
+            } else {
+                match memchr::memchr2(b'\n', b'\r', data) {
+                    None => {
+                        self.keep(data)?;
+                        data = &[];
+                    }
+                    Some(i) if data[i] == b'\n' => {
+                        self.keep(&data[..=i])?;
+                        data = &data[i + 1..];
+                        self.start()?;
+                    }
+                    Some(i) => {
+                        self.keep(&data[..=i])?;
+                        data = &data[i + 1..];
+                        if let Some(&next) = data.first() {
+                            if next == b'\n' {
+                                self.keep(b"\n")?;
+                                data = &data[1..];
+                            }
+                            self.start()?;
+                        }
+                    }
                 }
             }
         }
@@ -1825,7 +1892,7 @@ impl<'s, 'w> Pass<'s, 'w> {
     }
 }
 
-impl Write for Pass<'_, '_> {
+impl<W: Write> Write for Pass<W> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         if self.error.is_some() {
             return Err(std::io::Error::other("combine failed"));
@@ -1841,6 +1908,514 @@ impl Write for Pass<'_, '_> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// A pass's failure from the strip stage's error: memory that ran out
+/// first (a chunked combine's fallible buffers), then the sink's own error,
+/// then the strip stage's.
+fn classify<W: Write>(pump: &mut StripPump<Pass<W>>, error: StripError) -> CombineError {
+    let out_of_memory = pump.out_of_memory();
+    let pass = pump.writer_mut();
+    if out_of_memory || pass.out_of_memory {
+        return stream_out_of_memory();
+    }
+    if let Some(e) = pass.error.take() {
+        return e;
+    }
+    CombineError::from(error)
+}
+
+/// Pass 1 in push form: the strip pipeline into a [`Pass`] that hashes.
+struct HashPass {
+    pump: StripPump<Pass<std::io::Sink>>,
+    keys: std::collections::hash_map::RandomState,
+}
+
+impl HashPass {
+    fn new(stamp: Arc<Stamp>, fallible: bool) -> Result<HashPass, CombineError> {
+        let keys = std::collections::hash_map::RandomState::new();
+        let placeholder = stamp.header(PLACEHOLDER);
+        let engine = stamp.engine.clone();
+        let container = stamp.container;
+        let pass = Pass::new(stamp, Some(placeholder), None, &keys, fallible);
+        let pump = StripPump::new(&engine, container, pass)?;
+        let pump = if fallible { pump.fallible() } else { pump };
+        Ok(HashPass { pump, keys })
+    }
+
+    /// The next input (`None`: the end).
+    fn push(&mut self, chunk: Option<&[u8]>) -> Result<(), CombineError> {
+        self.pump
+            .push_input(chunk)
+            .map_err(|e| classify(&mut self.pump, e))
+    }
+
+    /// Whether the checksum stream has its header (the lead is known).
+    fn started(&mut self) -> bool {
+        self.pump.writer_mut().lead_done
+    }
+
+    /// End of input: the checksum, the final header and its validation.
+    fn finish(mut self) -> Result<FirstPass, CombineError> {
+        self.push(None)?;
+        let mut pass = self.pump.into_writer();
+        let hasher = pass.take_hasher()?;
+        let seen = pass.seen();
+        let stamp = pass.stamp.clone();
+        let checksum = stamp.checksum(hasher)?;
+        let (header, warnings) = stamp.finish(&pass.lead, &checksum)?;
+        Ok(FirstPass {
+            stamp,
+            keys: self.keys,
+            seen,
+            checksum,
+            header,
+            warnings,
+        })
+    }
+}
+
+/// Pass 2 in push form: the strip pipeline into a [`Pass`] that writes.
+struct WritePass<W: Write> {
+    pump: StripPump<Pass<W>>,
+}
+
+impl<W: Write> WritePass<W> {
+    fn new(first: &FirstPass, writer: W, fallible: bool) -> Result<WritePass<W>, CombineError> {
+        let pass = Pass::new(
+            first.stamp.clone(),
+            None,
+            Some((writer, first.header.clone())),
+            &first.keys,
+            fallible,
+        );
+        let pump = StripPump::new(&first.stamp.engine, first.stamp.container, pass)?;
+        let pump = if fallible { pump.fallible() } else { pump };
+        Ok(WritePass { pump })
+    }
+
+    fn push(&mut self, chunk: Option<&[u8]>) -> Result<(), CombineError> {
+        self.pump
+            .push_input(chunk)
+            .map_err(|e| classify(&mut self.pump, e))
+    }
+
+    /// End of input: the bytes written, once the stripped stream is known
+    /// to be pass 1's (`sequence` names it in the error).
+    fn finish(&mut self, first: &FirstPass, sequence: Option<&Path>) -> Result<u64, CombineError> {
+        self.push(None)?;
+        let pass = self.pump.writer_mut();
+        let written = pass.finish_writing()?;
+        if pass.seen() != first.seen {
+            return Err(changed(sequence));
+        }
+        Ok(written)
+    }
+
+    fn writer(&mut self) -> &mut W {
+        &mut self
+            .pump
+            .writer_mut()
+            .writer
+            .as_mut()
+            .expect("pass 2 writes")
+            .0
+    }
+}
+
+impl WritePass<OutputBuffer> {
+    /// [`WritePass::push`], an output buffer that could not grow being
+    /// memory running out (not the I/O error the pass reports for its
+    /// writer).
+    fn push_out(&mut self, chunk: Option<&[u8]>) -> Result<(), CombineError> {
+        let pushed = self.push(chunk);
+        self.out_of_memory(pushed)
+    }
+
+    /// [`WritePass::finish`], as [`WritePass::push_out`].
+    fn finish_out(&mut self, first: &FirstPass) -> Result<u64, CombineError> {
+        let written = self.finish(first, None);
+        self.out_of_memory(written)
+    }
+
+    fn out_of_memory<T>(&mut self, result: Result<T, CombineError>) -> Result<T, CombineError> {
+        match result {
+            Err(_) if self.writer().out_of_memory => Err(stream_out_of_memory()),
+            other => other,
+        }
+    }
+}
+
+/// The output of a [`CombineStream`] call: a buffer grown fallibly.
+#[derive(Default)]
+struct OutputBuffer {
+    bytes: Vec<u8>,
+    out_of_memory: bool,
+}
+
+impl Write for OutputBuffer {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        // Beyond the presized room (rare): amortized growth, or exactly
+        // what is needed when that does not fit.
+        if self.bytes.try_reserve(data.len()).is_err()
+            && self.bytes.try_reserve_exact(data.len()).is_err()
+        {
+            self.out_of_memory = true;
+            return Err(std::io::Error::other("out of memory"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where a [`CombineStream`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombinePhase {
+    /// Pass 1: the sequence is fed to [`CombineStream::hash`].
+    Hashing,
+    /// Pass 2: the sequence is fed again to [`CombineStream::write`].
+    Writing,
+    /// Finished, or failed: every call is [`EngineError::State`].
+    Finished,
+}
+
+enum Phase {
+    Hashing(Box<HashPass>),
+    Writing(Box<(WritePass<OutputBuffer>, FirstPass)>),
+    Finished,
+}
+
+/// Working room reserved and released (in Wasm only, where memory only
+/// grows) before each call of a [`CombineStream`] once the checksum stream
+/// has its header: for what a call allocates infallibly (the gzip decoder,
+/// about 110 KiB, made at the first push of a gzip input; the framer's few
+/// bytes of state; a diagnostic; the binding's result).
+pub const STREAM_ROOM: usize = 256 << 10;
+
+/// A combine in push form: the host feeds the sequence twice, once to hash
+/// it ([`CombineStream::hash`], then [`CombineStream::end_hash`]) and once
+/// to write it ([`CombineStream::write`], then [`CombineStream::finish`]),
+/// as [`Engine::combine_path`] reads its file twice. The output is
+/// [`Engine::combine_path`]'s for the same sequence, however either pass is
+/// split (the passes may be split differently): the header (and a GFF3
+/// version line before it) comes out of the first write, the body after.
+///
+/// Pass 2 must feed the bytes pass 1 did: a keyed digest and the length of
+/// the stripped stream are compared at [`CombineStream::finish`], which
+/// fails with [`EngineError::InvalidArgument`] when they differ (the
+/// output already released is then wrong; discard it). Likewise a pass-2
+/// rejection (possible only when the input changed) follows released
+/// output.
+///
+/// Memory does not grow with the sequence: the record and its two headers,
+/// the header lines the framer holds (bounded by the header limits), at
+/// most `header_bytes` of a GFF3 version line, the gzip decoder and one
+/// call's output (a write stops once it has released its budget,
+/// [`Stripper`](crate::Stripper)'s rule). Every buffer that grows does so
+/// fallibly, and in Wasm working room is reserved before each call, so
+/// memory that runs out is [`CombineError::OutOfMemory`]. After any error
+/// the stream is finished: later calls are [`EngineError::State`].
+pub struct CombineStream {
+    phase: Phase,
+    /// Wasm: the room for feeding the checksum stream its header, and for
+    /// checking and validating the stamped header.
+    header_room: usize,
+    budget: usize,
+}
+
+fn stream_state(message: &str) -> CombineError {
+    CombineError::Engine(EngineError::State {
+        message: message.to_owned(),
+    })
+}
+
+impl CombineStream {
+    /// The default output budget of one [`CombineStream::write`] (1 MiB).
+    pub const DEFAULT_OUTPUT_BUDGET: usize = crate::Stripper::DEFAULT_OUTPUT_BUDGET;
+
+    /// The same stream, stopping each write once it has released `bytes`
+    /// (at least 1) of output.
+    pub fn with_output_budget(mut self, bytes: usize) -> CombineStream {
+        self.budget = bytes.max(1);
+        self
+    }
+
+    /// Where the stream is.
+    pub fn phase(&self) -> CombinePhase {
+        match self.phase {
+            Phase::Hashing(_) => CombinePhase::Hashing,
+            Phase::Writing(_) => CombinePhase::Writing,
+            Phase::Finished => CombinePhase::Finished,
+        }
+    }
+
+    /// Run `f`, finishing the stream when it fails.
+    fn run<T>(
+        &mut self,
+        f: impl FnOnce(&mut Phase, usize, usize) -> Result<T, CombineError>,
+    ) -> Result<T, CombineError> {
+        let (room, budget) = (self.header_room, self.budget);
+        let result = crate::engine::guard(|| f(&mut self.phase, room, budget));
+        if result.is_err() {
+            self.phase = Phase::Finished;
+        }
+        result
+    }
+
+    /// Pass 1: the next bytes of the sequence (any size, empty too), all
+    /// consumed.
+    pub fn hash(&mut self, chunk: &[u8]) -> Result<(), CombineError> {
+        self.run(|phase, header_room, _| {
+            let pass = match phase {
+                Phase::Hashing(pass) => pass,
+                Phase::Writing(_) => return Err(stream_state("the first pass is over")),
+                Phase::Finished => return Err(stream_state("the combine stream is finished")),
+            };
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            let room = if pass.started() {
+                STREAM_ROOM
+            } else {
+                header_room
+            };
+            reserve_room(room, "combine in chunks")?;
+            // While the transport is undecided its first bytes are
+            // buffered: one byte at a time then, so a large chunk after a
+            // one-byte one is not copied into that buffer.
+            let mut rest = chunk;
+            while pass.pump.sniffing() && !rest.is_empty() {
+                pass.push(Some(&rest[..1]))?;
+                rest = &rest[1..];
+            }
+            if !rest.is_empty() {
+                pass.push(Some(rest))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// End of pass 1: the checksum is computed and the stamped header
+    /// built and validated (a rejection here is the record's or the end
+    /// of the sequence's). Pass 2 follows.
+    pub fn end_hash(&mut self) -> Result<(), CombineError> {
+        self.run(|phase, header_room, _| {
+            match phase {
+                Phase::Hashing(_) => {}
+                Phase::Writing(_) => return Err(stream_state("the first pass is over")),
+                Phase::Finished => return Err(stream_state("the combine stream is finished")),
+            }
+            let Phase::Hashing(pass) = std::mem::replace(phase, Phase::Finished) else {
+                unreachable!("matched above")
+            };
+            let schema = room::SchemaRoom::arm();
+            reserve_room(header_room, "combine in chunks")?;
+            let first = pass.finish();
+            if let Some(bytes) = schema.fault() {
+                return Err(schema_out_of_memory(bytes, "the header"));
+            }
+            let first = first?;
+            let write = WritePass::new(&first, OutputBuffer::default(), true)?;
+            *phase = Phase::Writing(Box::new((write, first)));
+            Ok(())
+        })
+    }
+
+    /// The stamped checksum, once pass 1 has ended.
+    pub fn checksum(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Writing(w) => Some(&w.1.checksum),
+            _ => None,
+        }
+    }
+
+    /// Pass 2: feed `chunk` until all of it is consumed or this call has
+    /// released its output budget; the output released is appended to
+    /// `out` (the header first, with the first byte of the body). Returns
+    /// the input bytes consumed, at least one step of a non-empty chunk (64
+    /// KiB plain, 1 KiB compressed): the caller feeds the rest again. One
+    /// call releases less than the budget plus
+    /// [`Stripper::MAX_STEP_OUTPUT`](crate::Stripper::MAX_STEP_OUTPUT) (and
+    /// the header, the first time).
+    pub fn write(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<usize, CombineError> {
+        let mut consumed = 0;
+        let result = self.run(|phase, _, budget| {
+            let pair = match phase {
+                Phase::Writing(pair) => pair,
+                Phase::Hashing(_) => return Err(stream_state("the first pass is not over")),
+                Phase::Finished => return Err(stream_state("the combine stream is finished")),
+            };
+            let (pass, first) = &mut **pair;
+            // The output buffer first, then the room beside it.
+            presize(pass, first, chunk, budget)?;
+            reserve_room(STREAM_ROOM, "combine in chunks")?;
+            let pushed = (|| {
+                while consumed < chunk.len() && pass.writer().bytes.len() < budget {
+                    let step = if pass.pump.sniffing() {
+                        1
+                    } else {
+                        pass.pump.step(&chunk[consumed..])
+                    };
+                    pass.push_out(Some(&chunk[consumed..consumed + step]))?;
+                    consumed += step;
+                }
+                Ok(())
+            })();
+            let drained = drain(&mut pass.writer().bytes, out);
+            pushed.and(drained)
+        });
+        result.map(|()| consumed)
+    }
+
+    /// End of pass 2: the rest of the output is appended to `out`, and the
+    /// summary returned once the second pass is known to be the first's.
+    pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<CombineSummary, CombineError> {
+        self.run(|phase, _, _| {
+            match phase {
+                Phase::Writing(_) => {}
+                Phase::Hashing(_) => return Err(stream_state("the first pass is not over")),
+                Phase::Finished => return Err(stream_state("the combine stream is finished")),
+            }
+            let Phase::Writing(pair) = std::mem::replace(phase, Phase::Finished) else {
+                unreachable!("matched above")
+            };
+            let (mut pass, first) = *pair;
+            reserve_room(STREAM_ROOM, "combine in chunks")?;
+            let written = pass.finish_out(&first);
+            let drained = drain(&mut pass.writer().bytes, out);
+            let written = written?;
+            drained?;
+            Ok(first.summary(written))
+        })
+    }
+}
+
+/// Size a write's output buffer before it starts: the header the first
+/// write releases, and the most the call can release (a plain input
+/// releases at most what it consumes beyond what the framer held; a
+/// compressed one up to the budget plus one step's expansion). Beyond it
+/// the buffer still grows, fallibly.
+fn presize(
+    pass: &mut WritePass<OutputBuffer>,
+    first: &FirstPass,
+    rest: &[u8],
+    budget: usize,
+) -> Result<(), CombineError> {
+    let header = if pass.pump.writer_mut().lead_done {
+        0
+    } else {
+        first
+            .header
+            .len()
+            .saturating_add(pass.pump.writer_mut().lead.len())
+    };
+    let body = if pass.pump.compressed_with(rest) {
+        budget.saturating_add(crate::Stripper::MAX_STEP_OUTPUT)
+    } else {
+        rest.len()
+            .min(budget.saturating_add(crate::strip::PLAIN_STEP))
+    };
+    let output = &mut pass.writer().bytes;
+    if output
+        .try_reserve_exact(header.saturating_add(body))
+        .is_err()
+    {
+        pass.writer().out_of_memory = true;
+        return Err(stream_out_of_memory());
+    }
+    Ok(())
+}
+
+/// Move what a call released into `out` (the buffers are swapped when `out`
+/// is empty, so the stream keeps nothing; else `out` grows fallibly).
+fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<(), CombineError> {
+    let released = std::mem::take(released);
+    if out.is_empty() {
+        *out = released;
+    } else {
+        if out.try_reserve(released.len()).is_err() {
+            return Err(stream_out_of_memory());
+        }
+        out.extend_from_slice(&released);
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// A chunked combine ([`CombineStream`]) of `record` with a sequence of
+    /// `container` (`Fasta`, `FhpFasta`, `Gfa` or `Gff3`; the sequence may
+    /// be gzip/BGZF, the output is plain). The record's rejections (not an
+    /// object, a family the container does not carry) come here, as at the
+    /// start of [`Engine::combine_path`].
+    pub fn combine_stream(
+        &self,
+        record: &Value,
+        container: Container,
+    ) -> Result<CombineStream, CombineError> {
+        crate::engine::guard(|| {
+            let stamp = Stamp::new(self, record, container)?;
+            self.reserve_header_room(&stamp)?;
+            let header_room = self.stream_header_room(&stamp);
+            let pass = HashPass::new(Arc::new(stamp), true)?;
+            Ok(CombineStream {
+                phase: Phase::Hashing(Box::new(pass)),
+                header_room,
+                budget: CombineStream::DEFAULT_OUTPUT_BUDGET,
+            })
+        })
+    }
+
+    /// [`Engine::combine_stream`] with `metadata` read from
+    /// `metadata_container` ([`Engine::read_metadata`]), as
+    /// [`Engine::combine_bytes`] reads it (in Wasm with the same working
+    /// room).
+    pub fn combine_stream_bytes(
+        &self,
+        metadata: &[u8],
+        metadata_container: Container,
+        container: Container,
+    ) -> Result<CombineStream, CombineError> {
+        let schema = room::SchemaRoom::arm();
+        let record = crate::engine::guard(|| {
+            self.reserve_metadata_room(metadata_container, metadata)?;
+            self.read_metadata(metadata_container, metadata)
+        });
+        if let Some(bytes) = schema.fault() {
+            return Err(schema_out_of_memory(bytes, "the metadata"));
+        }
+        let stream = self.combine_stream(&record?, container);
+        if let Some(bytes) = schema.fault() {
+            return Err(schema_out_of_memory(bytes, "the header"));
+        }
+        stream
+    }
+
+    /// The room a [`CombineStream`] reserves (in Wasm) before the checksum
+    /// stream is fed its header and before the stamped header is checked:
+    /// [`Engine::working_room`]'s allowances for the header and the record,
+    /// without the sequence's (whose framer grows fallibly here).
+    fn stream_header_room(&self, stamp: &Stamp) -> usize {
+        if !room::RESERVED {
+            return 0;
+        }
+        let (size, lines) = match stamp.header(PLACEHOLDER) {
+            Ok(header) => (header.len(), memchr::memchr_iter(b'\n', &header).count()),
+            Err(_) => (0, 0),
+        };
+        let header = size.min(self.size_limit(LimitKind::HeaderBytes));
+        let lines = lines.min(self.size_limit(LimitKind::HeaderLines).saturating_add(1));
+        let (nodes, expansion) = count_nodes(&stamp.record);
+        let nodes = nodes.min(self.size_limit(LimitKind::YamlNodes));
+        room::FIXED
+            .saturating_add(header.saturating_mul(room::PER_HEADER_BYTE))
+            .saturating_add(lines.saturating_mul(room::PER_HEADER_LINE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
     }
 }
 

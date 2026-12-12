@@ -1773,6 +1773,23 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
         }
       },
     ],
+    // Interface 0.9: the metadata is the input of making the stream, each
+    // chunk of the calls after it.
+    [
+      "combine stream",
+      file.length,
+      (e) => {
+        const s = e.combineStream(file, COMBINE);
+        try {
+          s.hash(file);
+          s.endHash();
+          s.write(file);
+          return s.finish();
+        } finally {
+          s.free();
+        }
+      },
+    ],
   ];
   for (const [what, inputs, call] of calls) {
     const seen = {};
@@ -2172,4 +2189,490 @@ test("a chunked vitalStats reads past the 4 GiB address space in bounded memory 
     assert.ok(core.memoryBytes <= 16 * 2 ** 20, `linear memory ${core.memoryBytes}`);
     console.log(`4.5 GiB ${kind} vitalStats stream: ${(Date.now() - started) / 1000} s, linear memory ${core.memoryBytes} bytes`);
   }
+});
+
+// ---------------------------------------------------------- chunked combine (interface 0.9)
+
+const COMBINE = { metadataContainer: "fasta", container: "fasta" };
+// A write call releases at most about 2 MiB of body (1 MiB, then at most
+// one more step of a gzip member or 64 KiB of plain input), the header
+// beside it the first time.
+const COMBINE_PIECE = 2 ** 21 + 1032 * 1024 + 65536;
+
+// Combine `metadata` with `seq` through a chunked combine: pass 1 in
+// `hashSize`-byte chunks, pass 2 in `writeSize`-byte chunks of `second`
+// (the same bytes by default). Returns `combine`'s result, its output the
+// pieces concatenated (null unless written), and the pieces' sizes.
+function combineStreamed(engine, metadata, seq, opts, hashSize, writeSize, second = seq) {
+  const s = engine.combineStream(metadata, opts);
+  try {
+    if (!s.rejected) {
+      for (let i = 0; i < seq.length; i += hashSize) {
+        if (s.hash(seq.subarray(i, i + hashSize)) === "rejected") break;
+      }
+    }
+    const parts = [];
+    if (s.endHash() === "write") {
+      // At least one write, so an empty sequence gets its header.
+      for (let i = 0; i === 0 || i < second.length; i += writeSize) {
+        for (const piece of s.pieces(second.subarray(i, i + writeSize))) parts.push(piece);
+        if (s.rejected) break;
+      }
+    }
+    const r = s.finish();
+    if (r.output !== null) parts.push(r.output);
+    r.output = r.status === "written" ? new Uint8Array(Buffer.concat(parts)) : null;
+    r.pieces = parts.map((p) => p.length);
+    return r;
+  } finally {
+    s.free();
+  }
+}
+
+// gzip members of `size` input bytes each, concatenated (BGZF's shape).
+function gzipMembers(data, size) {
+  const members = [];
+  for (let i = 0; i < data.length; i += size) members.push(gzipSync(data.subarray(i, i + size)));
+  return new Uint8Array(Buffer.concat(members));
+}
+
+const combineOutcome = (r) => (r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`);
+
+test("a chunked combine: combine's output however each pass is split", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const body = file.subarray(file.indexOf(">".charCodeAt(0)));
+  const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+  const crlf = vitalFasta({ records: 20, bases: 300, gap: 13, crlf: true, header: "" });
+  const restamp = new Uint8Array(Buffer.concat([file, fastaBody(30000)]));
+  const yaml = extensionMetadata(20, 10);
+  const cases = [
+    ["plain", file, "fasta", body, "fasta"],
+    ["CRLF", file, "fasta", crlf, "fasta"],
+    ["gzip", file, "fasta", gzipSync(crlf), "fasta"],
+    ["gzip members (BGZF's shape)", file, "fasta", gzipMembers(fastaBody(40000), 7000), "fasta"],
+    ["restamp", restamp, "fasta", restamp, "fasta"],
+    ["metadata YAML", yaml, "metadata-yaml", crlf, "fasta"],
+    ["empty sequence", file, "fasta", new Uint8Array(0), "fasta"],
+    ["gff3", gff3Meta, "gff3", gff3Meta, "gff3"],
+    ["late header (rejected)", file, "fasta", utf8(">s\nACGT\n;~late: x\n>t\nA\n"), "fasta"],
+    ["truncated gzip (rejected)", file, "fasta", gzipSync(fastaBody(5000)).subarray(0, 900), "fasta"],
+    ["metadata failing its schema (rejected)", failingList("yaml", 30), "metadata-yaml", body, "fasta"],
+  ];
+  const sizes = [1, 2, 7, 61, 4096, 65536, 2 ** 26];
+  let runs = 0;
+  for (const [what, metadata, metadataContainer, seq, container] of cases) {
+    const opts = { metadataContainer, container };
+    const whole = engine.combine(metadata, seq, opts);
+    for (const [i, hashSize] of sizes.entries()) {
+      // Pass 2 split differently from pass 1.
+      for (const writeSize of [sizes[(i + 3) % sizes.length], hashSize]) {
+        if (seq.length > 50000 && (hashSize < 61 || writeSize < 61)) continue;
+        const r = combineStreamed(engine, metadata, seq, opts, hashSize, writeSize);
+        const tag = `${what}, pass 1 in ${hashSize}, pass 2 in ${writeSize}`;
+        assert.equal(combineOutcome(r), combineOutcome(whole), tag);
+        assert.deepEqual(r.output, whole.output, tag);
+        for (const k of ["status", "header_type", "checksum", "output_bytes", "warnings", "diagnostic"]) assert.deepEqual(r[k], whole[k], `${tag}: ${k}`);
+        runs += 1;
+      }
+    }
+  }
+  // A 3 MiB chunk in pass 2: its output comes in bounded pieces.
+  const big = fastaBody(3 * 2 ** 20);
+  for (const seq of [big, gzipSync(big, { level: 9 })]) {
+    const r = combineStreamed(engine, file, seq, COMBINE, 2 ** 26, 2 ** 26);
+    assert.deepEqual(r.output, engine.combine(file, seq, COMBINE).output);
+    assert.ok(r.pieces.length > 1 && r.pieces.every((n) => n <= COMBINE_PIECE), `pieces ${r.pieces}`);
+  }
+  // combineChunks: `sequence()` once per pass, empty chunks anywhere, an
+  // async generator; the output through `onOutput`.
+  const seq = gzipMembers(crlf, 3000);
+  const whole = engine.combine(file, seq, COMBINE);
+  const pieces = [new Uint8Array(0)];
+  for (let i = 0; i < seq.length; i += 777) pieces.push(seq.subarray(i, i + 777), new Uint8Array(0));
+  let passes = 0;
+  for (const sequence of [
+    () => {
+      passes += 1;
+      return pieces;
+    },
+    () => {
+      passes += 1;
+      return (async function* () {
+        for (const p of pieces) yield p;
+      })();
+    },
+  ]) {
+    const out = [];
+    const r = await engine.combineChunks(file, sequence, async (p) => out.push(p.slice()), COMBINE);
+    assert.equal(r.output, undefined);
+    assert.equal(r.status, "written");
+    assert.equal(r.checksum, whole.checksum);
+    assert.deepEqual(new Uint8Array(Buffer.concat(out)), whole.output);
+  }
+  assert.equal(passes, 4);
+  // A rejection in pass 1 ends the read there: no second pass, no output.
+  let read = 0;
+  const lateBig = new Uint8Array(2 ** 20).fill(0x41);
+  lateBig.set(utf8(">s\nA\n;~late: x\n"));
+  const late = await engine.combineChunks(
+    file,
+    () => {
+      passes += 1;
+      return (function* () {
+        for (const p of [lateBig, lateBig, lateBig]) {
+          read += 1;
+          yield p;
+        }
+      })();
+    },
+    () => assert.fail("no output for a rejection in pass 1"),
+    COMBINE,
+  );
+  assert.equal(late.status, "rejected");
+  assert.equal(late.diagnostic.code, "R10.late-header");
+  assert.equal(read, 1);
+  assert.equal(passes, 5);
+  // Metadata that is not a record is rejected when the stream is made:
+  // `rejected` from the start, the sequence never read. (A record failing
+  // its schema is rejected at the end of pass 1, with the stamped header.)
+  const notRecord = utf8("- a\n");
+  const yamlOpts = { metadataContainer: "metadata-yaml", container: "fasta" };
+  assert.equal(engine.combine(notRecord, body, yamlOpts).status, "rejected");
+  const s = engine.combineStream(notRecord, yamlOpts);
+  assert.equal(s.rejected, true);
+  assert.equal(s.hash(body), "rejected");
+  assert.equal(s.endHash(), "rejected");
+  assert.equal(s.write(body).length, 0);
+  assert.equal(s.finish().status, "rejected");
+  s.free();
+  const never = await engine.combineChunks(notRecord, () => assert.fail("not read"), () => assert.fail("no output"), yamlOpts);
+  const { output: _, ...rejectedWhole } = engine.combine(notRecord, body, yamlOpts);
+  assert.deepEqual(never, rejectedWhole);
+  // A second pass that differs from the first: FhError 3 at finish, the
+  // stream finished. One that frames differently: rejected while writing.
+  for (const second of [utf8(body.toString().replace("A", "C")), body.subarray(0, body.length - 1), new Uint8Array(Buffer.concat([body, body]))]) {
+    const t = engine.combineStream(file, COMBINE);
+    t.hash(body);
+    assert.equal(t.endHash(), "write");
+    t.write(second);
+    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 3 && /changed/.test(e.message));
+    assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 5);
+    t.free();
+  }
+  const flipped = new Uint8Array(body);
+  flipped[flipped.length - 3] ^= 0x01;
+  assert.throws(() => combineStreamed(engine, file, body, COMBINE, 64, 64, flipped), (e) => e instanceof FhError && e.code === 3);
+  const reframed = combineStreamed(engine, file, body, COMBINE, 64, 64, utf8(">s\nACGT\n;~late: x\n"));
+  assert.equal(reframed.status, "rejected");
+  assert.equal(reframed.diagnostic.code, "R10.late-header");
+  assert.equal(core.poisoned, false);
+  console.log(`chunked combine: ${runs} split pairs equal to combine`);
+});
+
+test("a chunked combine: argument, order and handle checks never poison the instance", { skip }, async () => {
+  const core = load();
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const body = file.subarray(file.indexOf(">".charCodeAt(0)));
+  const expected = engine.combine(file, body, COMBINE);
+  const code = (c) => (e) => e instanceof FhError && e.code === c;
+  const detached = (view) => {
+    const buffer = utf8(">s\nACGT\n").buffer;
+    const out = view ? new view(buffer) : buffer;
+    structuredClone(buffer, { transfer: [buffer] });
+    return out;
+  };
+  // Making the stream: options, containers and metadata, checked by the host.
+  for (const opts of [null, 5, "fasta", true]) assert.throws(() => engine.combineStream(file, opts), code(3), String(opts));
+  for (const opts of [{}, { metadataContainer: "fasta" }, { metadataContainer: "auto", container: "fasta" }, { metadataContainer: "fasta", container: "metadata-yaml" }, { metadataContainer: 1.5, container: "fasta" }, { metadataContainer: "fasta", container: NaN }, { metadataContainer: "fasta", container: 2 ** 32 + 1 }]) {
+    assert.throws(() => engine.combineStream(file, opts), code(3), JSON.stringify(opts));
+  }
+  const label = (v) => (typeof v === "symbol" ? "a symbol" : Object.prototype.toString.call(v));
+  for (const bad of [null, undefined, 5, {}, true, detached(), detached(Uint8Array)]) assert.throws(() => engine.combineStream(bad, COMBINE), code(3), label(bad));
+  // Chunks that are not bytes: refused before the module is entered, the
+  // stream untouched.
+  const badChunks = [null, undefined, 5, 1.5, {}, [1, 2], true, Symbol.iterator, ">s\nA\n", new String(">s\nA\n"), detached(), detached(Uint8Array), detached(DataView)];
+  const s = engine.combineStream(file, COMBINE);
+  for (const bad of badChunks) assert.throws(() => s.hash(bad), code(3), label(bad));
+  assert.equal(s.hash(body.subarray(0, 10)), "need-more");
+  assert.equal(s.hash(body.subarray(10)), "need-more");
+  assert.equal(s.endHash(), "write");
+  for (const bad of badChunks) assert.throws(() => s.write(bad), code(3), label(bad));
+  const first = s.write(new Uint8Array(0));
+  const rest = s.write(body);
+  const done = s.finish();
+  assert.equal(done.checksum, expected.checksum);
+  assert.deepEqual(new Uint8Array(Buffer.concat([first, rest, done.output])), expected.output);
+  // After finish: FH_E_STATE; after free: FH_E_INVALID_HANDLE; free twice is harmless.
+  for (const call of [() => s.hash(body), () => s.endHash(), () => s.write(body), () => s.finish()]) assert.throws(call, code(5));
+  s.free();
+  s.free();
+  for (const call of [() => s.hash(body), () => s.endHash(), () => s.write(body), () => s.finish()]) assert.throws(call, code(2));
+  // Calls out of order: FH_E_STATE, and the stream is finished.
+  const outOfOrder = [
+    ["write before the end of pass 1", (t) => t.write(body)],
+    ["finish before the end of pass 1", (t) => t.finish()],
+    ["hash after the end of pass 1", (t) => (t.endHash(), t.hash(body))],
+    ["end of pass 1 twice", (t) => (t.endHash(), t.endHash())],
+  ];
+  for (const [what, call] of outOfOrder) {
+    const t = engine.combineStream(file, COMBINE);
+    t.hash(body);
+    assert.throws(() => call(t), (e) => code(5)(e) && /first pass/.test(e.message), what);
+    assert.throws(() => t.finish(), (e) => code(5)(e) && /finished/.test(e.message), what);
+    t.free();
+  }
+  // The order check comes before the arguments: a NULL pointer with a
+  // length in the wrong pass is FH_E_STATE; in the right one FH_E_NULL_ARG,
+  // which finishes the stream.
+  for (const [fn, before] of [["fh_combine_stream_write", () => {}], ["fh_combine_stream_hash", (t) => t.endHash()]]) {
+    const t = engine.combineStream(file, COMBINE);
+    before(t);
+    assert.equal(core.raw(fn, t.handle, 0, 5).rc, 5, fn);
+    t.free();
+  }
+  for (const [fn, before] of [["fh_combine_stream_hash", () => {}], ["fh_combine_stream_write", (t) => t.endHash()]]) {
+    const t = engine.combineStream(file, COMBINE);
+    before(t);
+    assert.equal(core.raw(fn, t.handle, 0, 5).rc, 1, fn);
+    assert.throws(() => t.finish(), code(5), fn);
+    t.free();
+  }
+  // A handle of another kind, an unknown handle, a freed engine.
+  const strip = engine.stripStream();
+  const vital = engine.vitalStatsStream();
+  for (const h of [strip.handle, vital.handle, engine.handle, 0, 2 ** 31]) {
+    assert.equal(core.raw("fh_combine_stream_hash", h, 0, 0).rc, 2, String(h));
+    assert.equal(core.raw("fh_combine_stream_hash_end", h).rc, 2, String(h));
+    assert.equal(core.raw("fh_combine_stream_write", h, 0, 0).rc, 2, String(h));
+    assert.equal(core.raw("fh_combine_stream_finish", h).rc, 2, String(h));
+  }
+  const c = engine.combineStream(file, COMBINE);
+  assert.equal(core.raw("fh_stream_feed", c.handle, 0, 0).rc, 2);
+  assert.equal(core.raw("fh_strip_stream_feed", c.handle, 0, 0).rc, 2);
+  assert.equal(core.raw("fh_vital_stats_stream_feed", c.handle, 0, 0).rc, 2);
+  assert.equal(c.hash(body), "need-more", "untouched by calls of other kinds");
+  c.free();
+  strip.free();
+  vital.free();
+  assert.equal(core.raw("fh_combine_stream_new", 0, 1, 0, 0, 1).rc, 2);
+  const other = core.engine();
+  const o = other.combineStream(file, COMBINE);
+  other.free();
+  assert.equal(combineOutcome((o.hash(body), o.endHash(), o.write(body), o.finish())), "written");
+  o.free();
+  // combineChunks: `sequence` and `onOutput` must be functions; each pass
+  // an iterable of bytes (a hole in an array is not bytes).
+  for (const bad of [null, [body], body]) await assert.rejects(engine.combineChunks(file, bad, () => {}, COMBINE), code(3));
+  await assert.rejects(engine.combineChunks(file, () => [body], null, COMBINE), code(3));
+  // eslint-disable-next-line no-sparse-arrays
+  for (const pass of [null, 5, "ACGT", [body, , body], [body, "A"], [body, 7], [detached(Uint8Array)]]) {
+    await assert.rejects(engine.combineChunks(file, () => pass, () => {}, COMBINE), code(3), label(pass));
+  }
+  assert.equal(core.poisoned, false);
+  assert.equal(engine.combine(file, body, COMBINE).checksum, expected.checksum);
+});
+
+// The chunks of `data`: `sizes` in turn, the last repeated.
+function* cutInto(data, sizes) {
+  const list = typeof sizes === "number" ? [sizes] : sizes;
+  for (let i = 0, k = 0; i < data.length; k += 1) {
+    const n = list[Math.min(k, list.length - 1)];
+    yield data.subarray(i, i + n);
+    i += n;
+  }
+}
+
+test("a chunked combine across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // Free memory beside the engine (and a combine stream made before)
+  // swept upward in `coarse` steps (1 MiB) until the chunked combine gives
+  // its result, then in `fine` steps (16 KiB) from one coarse step below
+  // that point to 256 KiB past it: every step is FH_E_RANGE (from
+  // whichever call ran out: making the stream, pass 1, its end, pass 2 or
+  // the finish) or `combine`'s result byte for byte, never a trap; once the
+  // result fits it always fits. A call that runs out finishes only its
+  // stream (later calls FH_E_STATE, free works), the stream made before is
+  // unharmed, and the instance stays usable. The free memory counts the
+  // chunk the host copies in, not the sequence, which is never held: a
+  // 16 MiB sequence needs no more than a 2 MiB one.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+  const body = fastaBody(2 * 2 ** 20);
+  const tiny = utf8(">s\nAN\n".repeat(400_000));
+  const oneLine = new Uint8Array(2 ** 20).fill(0x41);
+  oneLine.set(utf8("##gff-version 3"));
+  // Pass 2 in small chunks, then large ones: the later calls need more.
+  const growing = [...Array(16).fill(4096), 2 ** 20];
+  const cases = [
+    ["plain", file, "fasta", body, "fasta", 65536, 65536],
+    ["one huge sequence", file, "fasta", fastaBody(16 * 2 ** 20), "fasta", 65536, 65536],
+    ["many tiny records, CRLF", file, "fasta", utf8(">s\r\nAN\r\n".repeat(300_000)), "fasta", 65536, 4096],
+    ["many tiny records, gzip, whole chunks", file, "fasta", gzipSync(tiny, { level: 9 }), "fasta", 2 ** 26, 2 ** 26],
+    ["gzip members (BGZF's shape), pass 2 growing", file, "fasta", gzipMembers(tiny, 65280), "fasta", 2 ** 20, [1, 1, 1, ...growing]],
+    ["plain, pass 2 growing", file, "fasta", body, "fasta", 65536, growing],
+    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", body, "fasta", 65536, 65536, { fine: 2 ** 16 }],
+    ["a sequence with a 900 KB header line (dropped)", file, "fasta", utf8(`;~k: ${"v".repeat(900_000)}\n>s\nACGT\n`), "fasta", 4096, 65536],
+    ["gff3, a line 1 of 1 MiB (rejected)", gff3Meta, "gff3", oneLine, "gff3", 4096, 4096],
+    // Review of #315's record at the YAML node limit (19,988 items, each
+    // failing the schema, at the end of pass 1; one more is LIMIT.yaml-nodes;
+    // the header's line limit raised so the schema is checked): about
+    // 90 MiB and 2 s a step, so coarse steps of 16 MiB and fine of 2 MiB.
+    ["metadata failing its schema at the node limit (rejected)", failingList("yaml", 19988), "metadata-yaml", body, "fasta", 65536, 65536, { coarse: 2 ** 24, fine: 2 ** 21, past: 2 ** 21, engine: { raise_limits: { header_lines: 10000000 } } }],
+    ["a late header after 3 MB (rejected in pass 1)", file, "fasta", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), "fasta", 65536, 65536],
+  ];
+  const minimums = {};
+  for (const [what, metadata, metadataContainer, seq, container, hashSizes, writeSizes, { coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18, engine: engineOptions } = {}] of cases) {
+    const opts = { metadataContainer, container };
+    const reference = load().engine(engineOptions).combine(metadata, seq, opts);
+    if (what.includes("node limit")) {
+      assert.equal(reference.diagnostic.code, "SCHEMA.fhr");
+      assert.equal(load().engine(engineOptions).combine(failingList("yaml", 19989), seq, opts).diagnostic.code, "LIMIT.yaml-nodes");
+    }
+    const ranOut = new Set();
+    const started = Date.now();
+    let attempts = 0;
+    const attempt = (free) => {
+      attempts += 1;
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine(engineOptions);
+      const before = engine.combineStream(file, COMBINE);
+      const held = holdAllBut(core, free);
+      let phase = "new";
+      let calls = 0;
+      const enter = (p) => {
+        calls = p === phase ? calls + 1 : 0;
+        phase = p;
+      };
+      let s = null;
+      let r;
+      const parts = [];
+      try {
+        s = engine.combineStream(metadata, opts);
+        if (!s.rejected) {
+          for (const chunk of cutInto(seq, hashSizes)) {
+            enter("hash");
+            if (s.hash(chunk) === "rejected") break;
+          }
+        }
+        enter("endHash");
+        if (s.endHash() === "write") {
+          for (const chunk of cutInto(seq, writeSizes)) {
+            enter("write");
+            for (const piece of s.pieces(chunk)) parts.push(piece);
+          }
+        }
+        enter("finish");
+        r = s.finish();
+        if (r.output !== null) parts.push(r.output);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} free (${phase}): ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
+        if (/cannot allocate/.test(e.message)) {
+          ranOut.add(`${phase} (the host's copy)`);
+        } else {
+          ranOut.add(calls > 0 ? `${phase} after ${phase}` : phase);
+          // The module's failure finished the stream; a host copy that
+          // failed did not reach it.
+          if (s !== null) {
+            assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, what);
+            assert.throws(() => s.write(utf8("A")), (x) => x instanceof FhError && x.code === 5, what);
+          }
+        }
+      } finally {
+        s?.free();
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      // The stream made before, and the instance, still work.
+      const small = utf8(">s\nACGT\n");
+      assert.equal(before.hash(small), "need-more", what);
+      assert.equal(before.endHash(), "write", what);
+      before.write(small);
+      assert.equal(before.finish().status, "written", what);
+      before.free();
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r === undefined) return "range";
+      assert.equal(combineOutcome(r), combineOutcome(reference), `${what}, ${free} bytes free`);
+      if (r.status === "written") assert.deepEqual(new Uint8Array(Buffer.concat(parts)), reference.output, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    let coarse = Infinity;
+    for (let free = 0; coarse === Infinity; free += up) {
+      if (attempt(free) === "result") coarse = free;
+    }
+    let fits = Infinity;
+    let range = 0;
+    for (let free = Math.max(0, coarse - up); free <= coarse + past; free += fine) {
+      if (attempt(free) === "result") {
+        fits = Math.min(fits, free);
+      } else {
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        range += 1;
+      }
+    }
+    assert.ok(fits <= coarse && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    minimums[what] = { fits, ranOut };
+    console.log(`combine stream ${what} (${metadata.length} bytes of metadata, ${seq.length} of sequence): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
+  }
+  // Bounded independent of the sequence's size; failures in the middle of
+  // each pass, after calls of that pass that succeeded.
+  assert.ok(Math.abs(minimums["one huge sequence"].fits - minimums.plain.fits) <= 2 ** 16, "the huge sequence needs more");
+  for (const [what, phase] of [
+    ["plain, pass 2 growing", "write after write"],
+    ["gzip members (BGZF's shape), pass 2 growing", "write after write"],
+    ["a sequence with a 900 KB header line (dropped)", "hash after hash"],
+    ["gff3, a line 1 of 1 MiB (rejected)", "hash after hash"],
+    ["metadata failing its schema at the node limit (rejected)", "endHash"],
+  ]) {
+    assert.ok(minimums[what].ranOut.has(phase), `${what}: ${[...minimums[what].ranOut]}`);
+  }
+});
+
+test("a chunked combine of a sequence past the 4 GiB address space, in bounded memory (FH_WASM_LONG=1)", { skip: skip || process.env.FH_WASM_LONG !== "1" }, () => {
+  // Not run in CI (about 45 s): 4.5 GiB of FASTA, generated
+  // 1 MiB at a time and never held, fed twice; the output, never held
+  // either, goes to a verify stream in another instance, which finds the
+  // stamped checksum valid. Linear memory stays under 16 MiB.
+  const CHUNK = 2 ** 20;
+  const body = new Uint8Array(CHUNK);
+  const line = utf8("ACGTACGTTAacgtGGCCAATT".repeat(4).slice(0, 80) + "\n");
+  for (let i = 0; i < CHUNK; i += 81) body.set(line.subarray(0, Math.min(81, CHUNK - i)), i);
+  const first = utf8(">chr1 big\n");
+  const n = Math.round((4.5 * 2 ** 30) / CHUNK);
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const core = load();
+  const engine = core.engine();
+  const checker = load().engine().stream({ op: "verify", container: "fasta" });
+  const started = Date.now();
+  const s = engine.combineStream(file, COMBINE);
+  assert.equal(s.hash(first), "need-more");
+  for (let i = 0; i < n; i++) assert.equal(s.hash(body), "need-more");
+  assert.equal(s.endHash(), "write");
+  const hashed = Date.now();
+  let written = 0;
+  let largest = 0;
+  const out = (piece) => {
+    written += piece.length;
+    largest = Math.max(largest, piece.length);
+    checker.feed(piece);
+  };
+  for (const piece of s.pieces(first)) out(piece);
+  for (let i = 0; i < n; i++) for (const piece of s.pieces(body)) out(piece);
+  const r = s.finish();
+  out(r.output);
+  s.free();
+  const seconds = (Date.now() - started) / 1000;
+  assert.equal(r.status, "written");
+  assert.equal(r.output_bytes, written);
+  assert.ok(written > first.length + n * CHUNK && written < first.length + n * CHUNK + 4096, `${written}`);
+  assert.ok(largest <= COMBINE_PIECE, `a piece of ${largest} bytes`);
+  const report = checker.finish();
+  assert.equal(report.outcome, "valid");
+  assert.equal(report.checksum.matches, true);
+  assert.equal(report.checksum.computed, r.checksum);
+  assert.ok(core.memoryBytes <= 16 * 2 ** 20, `linear memory ${core.memoryBytes}`);
+  console.log(`4.5 GiB chunked combine (${written} bytes out): ${seconds} s (pass 1 ${(hashed - started) / 1000} s, pass 2 with the verify stream ${(Date.now() - hashed) / 1000} s), linear memory ${core.memoryBytes} bytes, largest piece ${largest} bytes`);
 });

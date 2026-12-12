@@ -1325,7 +1325,7 @@ fn stripper_finished() -> StripError {
 }
 
 /// Plain input per step: `strip_reader`'s read buffer.
-const PLAIN_STEP: usize = 1 << 16;
+pub(crate) const PLAIN_STEP: usize = 1 << 16;
 /// Compressed input per step.
 const GZIP_STEP: usize = 1 << 10;
 
@@ -1346,19 +1346,30 @@ fn drain(released: &mut Vec<u8>, out: &mut Vec<u8>) {
 impl<W: Write> StripPump<W> {
     /// The next step of `rest`: plain input in `strip_reader`-sized steps,
     /// compressed input in small ones.
-    fn step(&self, rest: &[u8]) -> usize {
-        let gzip = match &self.transport {
+    pub(crate) fn step(&self, rest: &[u8]) -> usize {
+        if let Transport::Sniff(buffer) = &self.transport {
+            if buffer.len() + rest.len() < 2 {
+                return rest.len();
+            }
+        }
+        rest.len().min(if self.compressed_with(rest) {
+            GZIP_STEP
+        } else {
+            PLAIN_STEP
+        })
+    }
+
+    /// Whether the input is gzip/BGZF, or will be once `rest` is sniffed
+    /// (false while fewer than two bytes are known).
+    pub(crate) fn compressed_with(&self, rest: &[u8]) -> bool {
+        match &self.transport {
             Transport::Plain => false,
             Transport::Gzip(_) => true,
             Transport::Sniff(buffer) => {
-                if buffer.len() + rest.len() < 2 {
-                    return rest.len();
-                }
-                let head: Vec<u8> = buffer.iter().chain(rest).take(2).copied().collect();
-                head == gzip::MAGIC
+                buffer.len() + rest.len() >= 2
+                    && buffer.iter().chain(rest).take(2).eq(gzip::MAGIC.iter())
             }
-        };
-        rest.len().min(if gzip { GZIP_STEP } else { PLAIN_STEP })
+        }
     }
 }
 

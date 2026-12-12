@@ -1,0 +1,62 @@
+{
+  "abiVersion": "0.7",
+  "bundleId": "fhb-e4069b5663d5922e",
+  "ciRunId": null,
+  "corpus": "C-POLICY",
+  "engineVersion": "0.7.0",
+  "failures": [],
+  "manifest": "conformance/reader-policy/cases.json",
+  "manifestSha256": "b42d9c545d47ff9654f72b38a294f08640ed0e42aa4ff7fc756b0c33217db7c7",
+  "packageVersion": "0.7.0",
+  "perFormat": {
+    "fasta": {
+      "failed": 0,
+      "passed": 12,
+      "run": 12,
+      "total": 12
+    },
+    "fhgff3": {
+      "failed": 0,
+      "passed": 21,
+      "run": 21,
+      "total": 21
+    },
+    "fhp": {
+      "failed": 0,
+      "passed": 14,
+      "run": 14,
+      "total": 14
+    },
+    "fhp-fasta": {
+      "failed": 0,
+      "passed": 7,
+      "run": 7,
+      "total": 7
+    },
+    "fhr": {
+      "failed": 0,
+      "passed": 4,
+      "run": 4,
+      "total": 4
+    },
+    "gfa": {
+      "failed": 0,
+      "passed": 6,
+      "run": 6,
+      "total": 6
+    }
+  },
+  "platform": "x86_64-linux",
+  "profileId": "python",
+  "python": "3.13.14",
+  "runner": {
+    "harness": "pytest (installed wheel)"
+  },
+  "specCommit": "34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b",
+  "totals": {
+    "failed": 0,
+    "passed": 64,
+    "run": 64,
+    "total": 64
+  }
+}

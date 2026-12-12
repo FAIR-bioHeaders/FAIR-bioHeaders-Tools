@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 8 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 9 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -289,6 +289,21 @@ function checkChunks(chunks, where) {
     (typeof chunks[Symbol.asyncIterator] !== "function" && typeof chunks[Symbol.iterator] !== "function")
   ) {
     throw new FhError(3, `${where}: chunks must be an iterable or async iterable of bytes (not a string)`);
+  }
+}
+
+// A sequence chunk of the chunked combine: bytes (a Uint8Array, an
+// ArrayBuffer or a typed array), not a string, null or a detached buffer
+// (`FhError` 3, before the module is entered).
+function chunkBytes(chunk, where) {
+  if (chunk === null || chunk === undefined) throw new FhError(3, `${where}: a chunk is ${chunk}`);
+  if (typeof chunk === "string" || chunk instanceof String) throw new FhError(3, `${where}: a chunk is a string, not bytes`);
+  if (isDetached(chunk)) throw new FhError(3, `${where}: the chunk's buffer is detached`);
+  try {
+    return asBytes(chunk);
+  } catch (e) {
+    if (e instanceof TypeError) throw new FhError(3, `${where}: ${e.message}`);
+    throw e;
   }
 }
 
@@ -979,6 +994,80 @@ export class Engine {
   }
 
   /**
+   * A chunked combine (interface 0.9): the sequence is fed twice, once to
+   * hash it (`hash(chunk)`, then `endHash()`) and once to write it
+   * (`pieces(chunk)` or `write(chunk)`, then `finish()`), as the native
+   * `combine_path` reads its file twice. The output is `combine`'s for the
+   * same sequence however either pass is split (the passes may be split
+   * differently): the header comes out with the first bytes of pass 2.
+   * `metadata` (bytes or a string, held whole) and the options are
+   * `combine`'s. The module never holds the sequence: memory is the record
+   * and its headers, the header lines the framer holds, the gzip decoder
+   * and one call's output (about 1 MiB, at most about 2 MiB, whatever the
+   * compression ratio), so a sequence of any size (past 4 GiB too) can be
+   * combined. See `CombineStream`.
+   */
+  combineStream(metadata, opts) {
+    const { metadataContainer, container } = options(opts, "combineStream");
+    const ops = this.#ops;
+    const mc = containerCode(metadataContainer);
+    const sc = containerCode(container);
+    if (metadata === null || metadata === undefined) throw new FhError(3, `combineStream: metadata is ${metadata}`);
+    if (isDetached(metadata)) throw new FhError(3, "combineStream: the metadata's buffer is detached");
+    let m;
+    try {
+      m = asBytes(metadata);
+    } catch (e) {
+      if (e instanceof TypeError) throw new FhError(3, `combineStream: metadata: ${e.message}`);
+      throw e;
+    }
+    const out = ops.withBytes(m, (p, n) => ops.result(() => ops.x.fh_combine_stream_new(this.handle, mc, p, n, sc)));
+    return new CombineStream(out.handle, ops, JSON.parse(out.json).progress === "rejected");
+  }
+
+  /**
+   * Combine metadata with a sequence read twice in chunks: `sequence()` is
+   * called once per pass and returns an iterable or async iterable of
+   * bytes (`() => fs.createReadStream(path)`, say); each output piece goes
+   * to `onOutput(piece)`, awaited before the next is made (see
+   * `stripChunks`). Returns `combine`'s result without `output`. Output
+   * starts only once pass 1 has ended and the stamped header is valid; a
+   * rejection in pass 1 (or of the metadata) writes nothing. A second pass
+   * that differs from the first (the file changed between the reads)
+   * throws `FhError` 3 at the end, and one that frames differently ends
+   * `rejected`, both after output went to `onOutput`: write to a temporary
+   * file and keep it only when the status is `written`.
+   */
+  async combineChunks(metadata, sequence, onOutput, opts) {
+    if (typeof sequence !== "function") throw new FhError(3, "combineChunks: sequence must be a function returning the chunks of one pass");
+    if (typeof onOutput !== "function") throw new FhError(3, "combineChunks: onOutput must be a function");
+    const stream = this.combineStream(metadata, opts);
+    try {
+      if (!stream.rejected) {
+        const chunks = sequence();
+        checkChunks(chunks, "combineChunks: the first pass");
+        for await (const chunk of chunks) {
+          if (stream.hash(chunk) === "rejected") break;
+        }
+      }
+      if (stream.endHash() === "write") {
+        const chunks = sequence();
+        checkChunks(chunks, "combineChunks: the second pass");
+        for await (const chunk of chunks) {
+          for (const piece of stream.pieces(chunk)) await onOutput(piece);
+          if (stream.rejected) break;
+        }
+      }
+      const result = stream.finish();
+      if (result.output !== null && result.output.length > 0) await onOutput(result.output);
+      delete result.output;
+      return result;
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
    * Convert FHR metadata held whole to another form, as the C ABI's
    * `fh_engine_convert_bytes` and PyO3 `convert_bytes`:
    * `convert(data, { from, to })`. `from` is any container but `auto` (a
@@ -1153,6 +1242,109 @@ export class VitalStatsStream {
 
   finish() {
     return parse(this.#ops.result(() => this.#ops.x.fh_vital_stats_stream_finish(this.handle)));
+  }
+
+  free() {
+    try {
+      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+    } catch {
+      // a poisoned instance has nothing left to free
+    }
+  }
+}
+
+/**
+ * A chunked combine (interface 0.9). Pass 1: `hash(chunk)` consumes the
+ * whole chunk and returns "need-more" or "rejected"; `endHash()` computes
+ * the checksum and validates the stamped header and returns "write" or
+ * "rejected". Pass 2: `pieces(chunk)` (a generator, as `StripStream`'s)
+ * copies the chunk in once and yields the output it releases, one module
+ * call per piece of at most about 2 MiB (the header first); `write(chunk)`
+ * is the same, concatenated. `finish()` returns `combine`'s result, its
+ * `output` the last bytes (null when rejected).
+ *
+ * A rejection is a result: `rejected` turns true, later calls of the pass
+ * answer "rejected", and `finish()` returns the `rejected` result. A second
+ * pass that differs from the first is `FhError` 3 at `finish()` (discard
+ * the output). Calls out of order (`write` before `endHash`, `hash` after
+ * it) are `FhError` 5. A chunk that is not bytes (null, a string, a
+ * number, a detached buffer) is `FhError` 3, before the module is entered.
+ * A call failure (`FhError` 4 when memory runs out) finishes the stream:
+ * later calls are `FhError` 5, after `free()` `FhError` 2; `free()` twice
+ * is harmless. A chunk that cannot be copied into the module (`FhError` 4)
+ * leaves the stream as it was.
+ */
+export class CombineStream {
+  constructor(handle, ops, rejected) {
+    this.handle = handle;
+    this.rejected = rejected;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  /** Pass 1: hash `chunk` (all of it). */
+  hash(chunk) {
+    const ops = this.#ops;
+    const b = chunkBytes(chunk, "CombineStream.hash");
+    const out = ops.withBytes(b, (p, n) => ops.result(() => ops.x.fh_combine_stream_hash(this.handle, p, n)));
+    const progress = JSON.parse(out.json).progress;
+    if (progress === "rejected") this.rejected = true;
+    return progress;
+  }
+
+  /** The end of pass 1: "write" or "rejected". */
+  endHash() {
+    const out = this.#ops.result(() => this.#ops.x.fh_combine_stream_hash_end(this.handle));
+    const progress = JSON.parse(out.json).progress;
+    if (progress === "rejected") this.rejected = true;
+    return progress;
+  }
+
+  /**
+   * Pass 2: feed `chunk`, yielding each output piece it releases. Run the
+   * generator to its end (a `for...of` loop): the chunk is consumed only as
+   * it runs, and its copy in the module is freed when it finishes or the
+   * loop exits early.
+   */
+  *pieces(chunk) {
+    const ops = this.#ops;
+    const b = chunkBytes(chunk, "CombineStream.pieces");
+    const n = b.length;
+    const p = ops.copyIn(b);
+    try {
+      // At least one call, so a call out of order or on a finished stream
+      // fails even for an empty chunk.
+      let off = 0;
+      do {
+        const out = ops.result(() => ops.x.fh_combine_stream_write(this.handle, p + off, n - off));
+        const progress = JSON.parse(out.json);
+        if (progress.progress === "rejected") this.rejected = true;
+        if (out.data.length > 0) yield out.data;
+        if (this.rejected) return;
+        off += progress.consumed;
+      } while (off < n);
+    } finally {
+      ops.release(p, n);
+    }
+  }
+
+  /** Pass 2: feed `chunk`; every output byte it releases, concatenated. */
+  write(chunk) {
+    const parts = [...this.pieces(chunk)];
+    if (parts.length === 1) return parts[0];
+    const all = new Uint8Array(parts.reduce((k, part) => k + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      all.set(part, at);
+      at += part.length;
+    }
+    return all;
+  }
+
+  /** The combine result, with the output bytes released at the end as `output` (null when rejected). */
+  finish() {
+    return written(this.#ops.result(() => this.#ops.x.fh_combine_stream_finish(this.handle)));
   }
 
   free() {

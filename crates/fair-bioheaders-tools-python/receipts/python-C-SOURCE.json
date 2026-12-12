@@ -1,0 +1,82 @@
+{
+  "abiVersion": "0.7",
+  "bundleId": "fhb-e4069b5663d5922e",
+  "ciRunId": null,
+  "corpus": "C-SOURCE",
+  "engineVersion": "0.7.0",
+  "failures": [],
+  "manifest": "conformance/manifest.json",
+  "manifestSha256": "7c10fb83bbac5c5739240bff695e5469730ac26a066a51a44d5275598b2df3f6",
+  "packageVersion": "0.7.0",
+  "perFormat": {
+    "fasta": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 107,
+      "run": 107,
+      "superseded": 0,
+      "total": 107
+    },
+    "fhgff3": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 46,
+      "run": 46,
+      "superseded": 0,
+      "total": 46
+    },
+    "fhp-fasta": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 43,
+      "run": 43,
+      "superseded": 0,
+      "total": 43
+    },
+    "gfa": {
+      "failed": 0,
+      "notRun": {},
+      "passed": 58,
+      "run": 58,
+      "superseded": 0,
+      "total": 58
+    },
+    "jsonld": {
+      "failed": 0,
+      "notRun": {
+        "outside-engine-scope:jsonld": 38
+      },
+      "passed": 0,
+      "run": 0,
+      "superseded": 0,
+      "total": 38
+    },
+    "microdata": {
+      "failed": 0,
+      "notRun": {
+        "outside-engine-scope:microdata": 27
+      },
+      "passed": 0,
+      "run": 0,
+      "superseded": 0,
+      "total": 27
+    }
+  },
+  "platform": "x86_64-linux",
+  "profileId": "python",
+  "python": "3.13.14",
+  "runner": {
+    "harness": "pytest (installed wheel)"
+  },
+  "specCommit": "34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b",
+  "supersededByCrosswalk": {
+    "count": 0,
+    "ids": []
+  },
+  "totals": {
+    "failed": 0,
+    "passed": 254,
+    "run": 254,
+    "total": 319
+  }
+}
