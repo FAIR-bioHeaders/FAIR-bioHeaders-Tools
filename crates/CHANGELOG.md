@@ -7,6 +7,53 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+Wasm interface 0.10: a chunked convert (`fh_convert_stream_new/feed/finish`),
+the verify stream's read of a sequence file with convert's writer at its
+finish, so a Wasm host converts a FASTA of any size in bounded memory. The
+verify stream's memory is now bounded and reserved as the other streams'
+is: each feed and the finish reserve room, a chunk is framed in place
+rather than copied (except while the transport, the container or a header
+line is undecided), the header block, the GFF3 directives it compares and
+the report are allocated fallibly and exactly sized, the record's
+evaluation room is reserved and its checks run under the check room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
+out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7 and
+the native results are unchanged.
+
+Least memory in Node (free bytes beside the engine; measured with a
+581-byte FASTA, bisected then swept in 256-byte steps, memory held in one
+block or in every free block):
+
+| Call | main (0.9) | 0.10 |
+| --- | --- | --- |
+| `fh_verify_bytes`, plain | 0 (fits in the emergency block) | 530,176 / 611,072 |
+| `fh_verify_bytes`, gzip | traps below about 57-122 KB | 643,072 / 724,224 |
+| verify stream, plain | 0 | 530,176 / 600,576 |
+| verify stream, gzip | traps below about 57-122 KB | 643,072 / 724,224 |
+| `fh_convert_bytes` | traps when short | 530,176 / 648,704 |
+| convert stream | - | 530,176 / 640,000 |
+| convert stream, gzip | - | 643,072 / 762,368 |
+| any of them, 1 MiB body | traps (the verify stream copied a 1 MiB chunk twice: about 3.1 MB) | about 0.5 MiB beside the chunk |
+
+The floor is the fixed 512 KiB of the record's evaluation room; it no
+longer grows with the input (the same for a 2 MiB and a 16 MiB FASTA in
+64 KiB chunks), only with the header block or metadata (12 bytes a byte,
+512 a YAML node, plus the check room: about 23.5 MiB for a header of 5,000
+short lines). Near the floor a fresh engine can fit or not at random
+within a narrow band, since its lazily compiled schema validator follows
+the CSPRNG-seeded hashing: `FH_E_RANGE` or the result, never a trap.
+
+Upgrading:
+- **Wasm hosts must use a 0.10 module.** The 0.10 JS and JVM hosts refuse
+  every other 0.x module (minors match exactly), and older hosts refuse a
+  0.10 module.
+- **New host API (additive).** JS: `engine.convertStream`,
+  `engine.convertChunks`, `ConvertStream`. Java: `FhEngine.convertStream`,
+  `FhEngine.convert(from, InputStream, to, chunkSize)`, `FhConvertStream`.
+- **New Rust API (additive).** `Engine::convert_stream`,
+  `Engine::try_convert_bytes`, `ConvertStream`, `Engine::try_verify_bytes`,
+  `Verifier::bounded`, `Verifier::try_feed`, `Verifier::try_finish`,
+  `VerifyError`, `VERIFY_ROOM`.
+
 ## 0.8.0 — 2026-12-12
 
 Wasm interface 0.9 (0.5 in 0.7.0): parent links and the FHGM model check on

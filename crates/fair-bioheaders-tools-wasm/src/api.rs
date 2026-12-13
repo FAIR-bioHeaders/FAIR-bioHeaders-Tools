@@ -16,6 +16,7 @@
 //! it is projected.
 
 use fair_bioheaders_tools::CombineStream as EngineCombineStream;
+use fair_bioheaders_tools::ConvertStream as EngineConvertStream;
 use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
@@ -25,7 +26,7 @@ use fair_bioheaders_tools::{
     LimitKind, Location, NotCheckedReason, Operation, ParentDisposition, ParentInput,
     ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress, Provenance,
     ReferenceParent, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1,
-    StripBytesError, StripError, StripSummary, Stripper, Value, Verifier, VitalStats,
+    StripBytesError, StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats,
     VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
@@ -33,7 +34,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 9);
+pub const WASM_INTERFACE: (u32, u32) = (0, 10);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -335,6 +336,28 @@ pub fn report(r: &Report) -> String {
     report_json(r).to_string()
 }
 
+/// [`report`] in bounded memory (interface 0.10): room for its JSON tree
+/// reserved and released first (Wasm only), then the document counted and
+/// written into one buffer of exactly its size, reserved fallibly, so a
+/// report that does not fit is `FH_E_RANGE`, never a trap. The bytes are
+/// [`report`]'s.
+pub fn report_document(r: &Report) -> Result<String, Failure> {
+    reserve_room(
+        DOCUMENT_FIXED.saturating_add(report_tree(r)),
+        "write the report",
+    )?;
+    exact_document(&report_json(r))
+}
+
+/// A bounded read's failure: running out of memory is the host's condition
+/// (`FH_E_RANGE`), not a verdict.
+fn verify_failure(error: VerifyError) -> Failure {
+    match error {
+        VerifyError::Engine(e) => e.into(),
+        VerifyError::OutOfMemory(m) => Failure::new(rc::RANGE, m),
+    }
+}
+
 fn report_json(r: &Report) -> Json {
     let Report {
         outcome,
@@ -406,31 +429,42 @@ fn report_json(r: &Report) -> Json {
 }
 
 /// `fh_verify_bytes`: validate (`FH_OP_VALIDATE`) or verify
-/// (`FH_OP_VERIFY`, with the checksum) one input held whole.
+/// (`FH_OP_VERIFY`, with the checksum) one input held whole. In bounded
+/// memory (interface 0.10, `Engine::try_verify_bytes`): memory that runs out
+/// is `FH_E_RANGE`; the report is `Engine::verify_bytes`'s whenever memory
+/// suffices.
 pub fn verify_bytes(engine: &Engine, op: i32, c: i32, data: &[u8]) -> Result<String, Failure> {
-    let report_value = engine.verify_bytes(operation(op)?, container(c)?, data)?;
-    Ok(report(&report_value))
+    let report_value = engine
+        .try_verify_bytes(operation(op)?, container(c)?, data)
+        .map_err(verify_failure)?;
+    report_document(&report_value)
 }
 
-/// `fh_stream_new`: a chunked read, for inputs not held whole.
+/// `fh_stream_new`: a chunked read, for inputs not held whole, in bounded
+/// memory (`Verifier::bounded`, interface 0.10).
 pub fn stream_new(engine: &Engine, op: i32, c: i32) -> Result<Verifier, Failure> {
-    Ok(engine.stream(operation(op)?, container(c)?))
+    Ok(engine.stream(operation(op)?, container(c)?).bounded())
+}
+
+fn progress_of(progress: Progress) -> String {
+    let progress = match progress {
+        Progress::NeedMore => "need-more",
+        Progress::Complete => "complete",
+    };
+    json!({ "progress": progress }).to_string()
 }
 
 /// `fh_stream_feed`: `{"progress": "need-more" | "complete"}`. After
 /// `complete` a validate stream needs no more input (its verdict is
-/// decided); a verify stream reads to the end for the checksum.
+/// decided); a verify stream reads to the end for the checksum. Memory that
+/// runs out is `FH_E_RANGE` (the stream is then finished).
 pub fn stream_feed(stream: &mut Verifier, chunk: &[u8]) -> Result<String, Failure> {
-    let progress = match stream.feed(chunk)? {
-        Progress::NeedMore => "need-more",
-        Progress::Complete => "complete",
-    };
-    Ok(json!({ "progress": progress }).to_string())
+    Ok(progress_of(stream.try_feed(chunk).map_err(verify_failure)?))
 }
 
 /// `fh_stream_finish`: the report.
 pub fn stream_finish(stream: Verifier) -> Result<String, Failure> {
-    Ok(report(&stream.finish()?))
+    report_document(&stream.try_finish().map_err(verify_failure)?)
 }
 
 /// A genome for [`header_report`]: its label (the path as given), its
@@ -1184,6 +1218,15 @@ fn written_json(
     output_bytes: u64,
     warnings: &[Diagnostic],
 ) -> String {
+    written_value(header_type, checksum, output_bytes, warnings).to_string()
+}
+
+fn written_value(
+    header_type: &str,
+    checksum: Option<&str>,
+    output_bytes: u64,
+    warnings: &[Diagnostic],
+) -> Json {
     json!({
         "status": "written",
         "header_type": header_type,
@@ -1192,27 +1235,34 @@ fn written_json(
         "warnings": warnings.iter().map(diagnostic).collect::<Vec<_>>(),
         "diagnostic": null,
     })
-    .to_string()
 }
 
 /// A combine/convert error: a rejection is a verdict (status `rejected`,
 /// one `diagnostic`, no output); running out of memory holding the output
 /// is the host's condition (`FH_E_RANGE`), and an engine error is a call
 /// failure.
+///
+/// The rejection document is built as the written one is: its room reserved
+/// (in Wasm) and the document allocated fallibly at its exact size, so a
+/// rejection that meets full memory is `FH_E_RANGE`, not a trap (review of
+/// #322; the bytes are unchanged).
 fn written_error(error: CombineError) -> Result<(String, Vec<u8>), Failure> {
     match error {
-        CombineError::Rejected(d) => Ok((
-            json!({
+        CombineError::Rejected(d) => {
+            reserve_room(
+                DOCUMENT_FIXED.saturating_add(diagnostic_tree(&d)),
+                "write the rejection",
+            )?;
+            let json = exact_document(&json!({
                 "status": "rejected",
                 "header_type": null,
                 "checksum": null,
                 "output_bytes": 0,
                 "warnings": [],
                 "diagnostic": diagnostic(&d),
-            })
-            .to_string(),
-            Vec::new(),
-        )),
+            }))?;
+            Ok((json, Vec::new()))
+        }
         CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
         CombineError::Engine(e) => Err(e.into()),
     }
@@ -1282,11 +1332,10 @@ pub enum CombineCall {
     Finish,
 }
 
-/// The combine document of a rejection (as [`combine_bytes`] gives it).
-fn rejected_written(d: &Diagnostic) -> String {
-    written_error(CombineError::Rejected(Box::new(d.clone())))
-        .expect("a rejection is a document")
-        .0
+/// The combine document of a rejection (as [`combine_bytes`] gives it);
+/// memory that runs out building it is `FH_E_RANGE`.
+fn rejected_written(d: &Diagnostic) -> Result<String, Failure> {
+    written_error(CombineError::Rejected(Box::new(d.clone()))).map(|(json, _)| json)
 }
 
 /// `fh_combine_stream_new`: a chunked combine of `metadata` (read from
@@ -1304,7 +1353,7 @@ pub fn combine_stream_new(
     let seq_c = sequence_container(seq_c)?;
     let (stream, rejected) = match engine.combine_stream_bytes(metadata, meta_c, seq_c) {
         Ok(stream) => (Some(stream), None),
-        Err(CombineError::Rejected(d)) => (None, Some(rejected_written(&d))),
+        Err(CombineError::Rejected(d)) => (None, Some(rejected_written(&d)?)),
         Err(CombineError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
         Err(CombineError::Engine(e)) => return Err(e.into()),
     };
@@ -1350,7 +1399,7 @@ impl CombineStream {
         self.stream = None;
         match error {
             CombineError::Rejected(d) => {
-                self.rejected = Some(rejected_written(&d));
+                self.rejected = Some(rejected_written(&d)?);
                 Ok(())
             }
             CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
@@ -1474,7 +1523,10 @@ pub fn combine_stream_finish(stream: CombineStream) -> Result<(String, Vec<u8>),
 /// and written in `to_c` (metadata YAML or JSON, or a FASTA, FHP-FASTA, GFA
 /// or GFF3 header). The JSON is the convert document (`checksum` null: the
 /// record is not stamped); the output is returned beside it, empty on a
-/// rejection.
+/// rejection. In bounded memory (interface 0.10): the convert stream fed
+/// `data` in the 64 KiB pieces `Engine::convert_bytes` reads it in
+/// (`Engine::try_convert_bytes`), so memory that runs out is `FH_E_RANGE`
+/// and the result is otherwise `Engine::convert_bytes`'s.
 pub fn convert_bytes(
     engine: &Engine,
     from_c: i32,
@@ -1483,18 +1535,80 @@ pub fn convert_bytes(
 ) -> Result<(String, Vec<u8>), Failure> {
     let from_c = explicit_container(from_c, "the input container")?;
     let to_c = explicit_container(to_c, "the output container")?;
-    match engine.convert_bytes(data, from_c, to_c) {
+    converted(engine.try_convert_bytes(data, from_c, to_c))
+}
+
+/// The convert document of a result, and its output (empty on a
+/// rejection): the JSON written into one buffer of its exact size, with
+/// room for its tree reserved first (Wasm only), so it is `FH_E_RANGE`
+/// rather than a trap when it does not fit.
+fn converted(result: Result<Converted, CombineError>) -> Result<(String, Vec<u8>), Failure> {
+    match result {
         Ok(converted) => {
             let Converted {
                 output,
                 header_type,
                 warnings,
             } = converted;
-            let json = written_json(&header_type, None, output.len() as u64, &warnings);
+            let tree = warnings.iter().fold(header_type.len() * 2, |a, d| {
+                a.saturating_add(diagnostic_tree(d))
+            });
+            reserve_room(
+                DOCUMENT_FIXED.saturating_add(tree),
+                "write the convert document",
+            )?;
+            let json = exact_document(&written_value(
+                &header_type,
+                None,
+                output.len() as u64,
+                &warnings,
+            ))?;
             Ok((json, output))
         }
         Err(e) => written_error(e),
     }
+}
+
+/// A chunked convert (`fh_convert_stream_*`, interface 0.10): the engine's
+/// [`EngineConvertStream`], a bounded verify stream reading the input (a
+/// sequence file's header, read to its end, or a metadata file) and the
+/// writer of `fh_convert_bytes`.
+pub struct ConvertStream {
+    stream: EngineConvertStream,
+}
+
+/// `fh_convert_stream_new`: a chunked convert from `from_c` (any container
+/// but auto) into `to_c`, the containers checked as for [`convert_bytes`].
+pub fn convert_stream_new(
+    engine: &Engine,
+    from_c: i32,
+    to_c: i32,
+) -> Result<ConvertStream, Failure> {
+    let from_c = explicit_container(from_c, "the input container")?;
+    let to_c = explicit_container(to_c, "the output container")?;
+    Ok(ConvertStream {
+        stream: engine.convert_stream(from_c, to_c),
+    })
+}
+
+/// `fh_convert_stream_feed`: `{"progress": "need-more" | "complete"}`. The
+/// whole chunk is consumed. `complete`: the read failed, so the convert is
+/// rejected (`finish` gives the rejection); later chunks are not read.
+/// Memory that runs out is `FH_E_RANGE` and an engine error its code: the
+/// stream is then finished.
+pub fn convert_stream_feed(stream: &mut ConvertStream, chunk: &[u8]) -> Result<String, Failure> {
+    // A feed only reads (the rejection comes from the finish), so its
+    // errors are the reader's: memory, or a call failure.
+    match stream.stream.feed(chunk) {
+        Ok(progress) => Ok(progress_of(progress)),
+        Err(e) => Err(verify_failure(e)),
+    }
+}
+
+/// `fh_convert_stream_finish`: [`convert_bytes`]'s document and output for
+/// the concatenated chunks.
+pub fn convert_stream_finish(stream: ConvertStream) -> Result<(String, Vec<u8>), Failure> {
+    converted(stream.stream.finish())
 }
 
 /// `FH_PL_REQUIRE_ALL`: promote every unchecked claim to a failure.
@@ -1636,17 +1750,25 @@ const DOCUMENT_FIXED: usize = 256 << 10;
 /// Reserve and release room for one piece's JSON tree (Wasm only, where
 /// memory only grows; natively a freed block goes back to the system).
 fn reserve_document_room(piece: usize) -> Result<(), Failure> {
+    reserve_room(
+        DOCUMENT_FIXED.saturating_add(piece),
+        "write the parent-link document",
+    )
+}
+
+/// Reserve and release `bytes` of room to `what` (Wasm only): `FH_E_RANGE`
+/// when they cannot be had.
+fn reserve_room(bytes: usize, what: &str) -> Result<(), Failure> {
     if !cfg!(target_arch = "wasm32") {
         return Ok(());
     }
-    let bytes = DOCUMENT_FIXED.saturating_add(piece);
     let mut room = Vec::<u8>::new();
     if room.try_reserve_exact(bytes).is_err() {
         return Err(Failure::new(
             rc::RANGE,
             format!(
-                "memory ran out reserving room to write the parent-link document ({bytes} \
-                 bytes); use a host with more memory"
+                "memory ran out reserving room to {what} ({bytes} bytes); use a host with more \
+                 memory"
             ),
         ));
     }

@@ -49,9 +49,9 @@
 //! [`crate::serialize`] for the values only one side reads.
 
 use crate::Container;
-use crate::combine::{CombineError, serialize_error};
+use crate::combine::{CombineError, metadata_of, room, serialize_error};
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, Operation};
+use crate::engine::{Engine, EngineError, FEED_CHUNK, Operation, Progress, Verifier, VerifyError};
 use crate::framing::Kind;
 use crate::report::{Diagnostic, Severity};
 use crate::serialize::{self, SerializeError};
@@ -66,6 +66,79 @@ pub struct Converted {
     pub header_type: String,
     /// Advisory diagnostics from validation (V5–V7, R14).
     pub warnings: Vec<Diagnostic>,
+}
+
+/// A chunked convert (spec 017 T013h): [`Engine::convert_bytes`] of an input
+/// pushed in pieces of any size, for a sequence file that is not held
+/// whole. The input is read by a bounded verify stream
+/// ([`Verifier::bounded`]; an `Operation::Verify` read of a sequence
+/// container, which reads to its end for the framing, as
+/// [`Engine::read_metadata`] reads it; `Operation::Validate` of a metadata
+/// container), and [`ConvertStream::finish`] writes the record it gives, as
+/// [`Engine::convert_value`] does. The stream holds the header block (or the
+/// metadata file), never the sequence.
+///
+/// The result is [`Engine::convert_bytes`]'s for the concatenated pieces
+/// (which reads them in 64 KiB pieces) and [`Engine::read_metadata_path`]
+/// with [`Engine::convert_value`]'s for a file of them, however they are
+/// split, except where those two already differ: the framer's order of the
+/// header-size and in-memory limits on one header line over both depends on
+/// the pieces (Tools#319).
+///
+/// Memory that runs out is [`CombineError::OutOfMemory`], never an abort:
+/// the reader's buffers grow fallibly, and in Wasm working room is reserved
+/// and released before each feed, before the record is evaluated (by its
+/// size, nodes and exponents), and before it is converted
+/// ([`Engine::convert_room`]), with the record checks' room armed
+/// (`combine::room::SchemaRoom`).
+pub struct ConvertStream {
+    engine: Engine,
+    reader: Verifier,
+    to: Container,
+}
+
+impl From<VerifyError> for CombineError {
+    fn from(error: VerifyError) -> CombineError {
+        match error {
+            VerifyError::Engine(e) => CombineError::Engine(e),
+            VerifyError::OutOfMemory(m) => CombineError::OutOfMemory(m),
+        }
+    }
+}
+
+impl ConvertStream {
+    /// Feed one piece: [`Progress::Complete`] once the read has failed (the
+    /// conversion will be rejected; later pieces are not read), otherwise
+    /// [`Progress::NeedMore`]. A feed only reads, so it never rejects: its
+    /// errors are the reader's. A call failure leaves the stream unusable.
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Progress, VerifyError> {
+        self.reader.try_feed(chunk)
+    }
+
+    /// End of input: the converted document, or the rejection.
+    pub fn finish(self) -> Result<Converted, CombineError> {
+        let ConvertStream { engine, reader, to } = self;
+        // As `convert_bytes` reads: a panic reading the record or reserving
+        // its room is a call failure (`guard`), not an unwind.
+        let record = crate::engine::guard(|| -> Result<Value, CombineError> {
+            let record = metadata_of(reader.try_finish()?)?;
+            crate::combine::reserve_room(
+                if room::RESERVED {
+                    engine.convert_room(&record)
+                } else {
+                    0
+                },
+                "convert the record",
+            )?;
+            Ok(record)
+        })?;
+        let schema = room::SchemaRoom::arm();
+        let converted = engine.convert_value(&record, to);
+        if let Some(bytes) = schema.fault() {
+            return Err(crate::combine::schema_out_of_memory(bytes, "the record"));
+        }
+        converted
+    }
 }
 
 fn rejected(diagnostic: Diagnostic) -> CombineError {
@@ -154,5 +227,40 @@ impl Engine {
     ) -> Result<Converted, CombineError> {
         let record = crate::engine::guard(|| self.read_metadata(from, input))?;
         self.convert_value(&record, to)
+    }
+
+    /// A chunked convert of an input of container `from` (a metadata file,
+    /// or a sequence file whose header is read) into `to`: see
+    /// [`ConvertStream`].
+    pub fn convert_stream(&self, from: Container, to: Container) -> ConvertStream {
+        let op = if from.kind().is_some() {
+            Operation::Verify
+        } else {
+            Operation::Validate
+        };
+        ConvertStream {
+            engine: self.clone(),
+            reader: self.stream(op, from).bounded(),
+            to,
+        }
+    }
+
+    /// [`Engine::convert_bytes`] in bounded memory: the [`ConvertStream`]
+    /// fed the input in the 64 KiB pieces [`Engine::convert_bytes`] reads it
+    /// in, so the result is its result whenever memory suffices, and memory
+    /// that runs out is [`CombineError::OutOfMemory`].
+    pub fn try_convert_bytes(
+        &self,
+        input: &[u8],
+        from: Container,
+        to: Container,
+    ) -> Result<Converted, CombineError> {
+        let mut stream = self.convert_stream(from, to);
+        for chunk in input.chunks(FEED_CHUNK) {
+            if stream.feed(chunk)? == Progress::Complete {
+                break;
+            }
+        }
+        stream.finish()
     }
 }

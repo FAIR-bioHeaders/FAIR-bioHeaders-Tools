@@ -23,7 +23,7 @@ public final class FhStream implements AutoCloseable {
 
     /** Feed a chunk; true once the read is complete (a validate verdict needs no more input). */
     public boolean feed(byte[] chunk) {
-        return core.checked("fh_stream_feed", handle, chunk).json().contains("\"complete\"");
+        return FhCore.progressComplete(core.checked("fh_stream_feed", handle, chunk).json());
     }
 
     /** Finish the read: the report (JSON). */

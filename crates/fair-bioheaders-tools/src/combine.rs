@@ -230,7 +230,7 @@ pub(crate) fn serialize_error(
 }
 
 /// The record a metadata read returned, or its first framing/YAML error.
-fn metadata_of(report: Report) -> Result<Value, CombineError> {
+pub(crate) fn metadata_of(report: Report) -> Result<Value, CombineError> {
     if let Some(d) = first_error(&report, &[Layer::Framing, Layer::Yaml]) {
         return Err(rejected(d));
     }
@@ -1014,7 +1014,7 @@ impl HeaderScan {
 
 /// [`CombineError::OutOfMemory`] for a schema check whose room
 /// ([`room::SchemaRoom`]) did not fit.
-fn schema_out_of_memory(bytes: usize, what: &str) -> CombineError {
+pub(crate) fn schema_out_of_memory(bytes: usize, what: &str) -> CombineError {
     CombineError::OutOfMemory(format!(
         "memory ran out reserving room to check {what} ({bytes} bytes); use a host with more \
          memory"
@@ -1022,7 +1022,7 @@ fn schema_out_of_memory(bytes: usize, what: &str) -> CombineError {
 }
 
 /// Reserve `bytes` and release them at once (see [`room`]).
-fn reserve_room(bytes: usize, what: &str) -> Result<(), CombineError> {
+pub(crate) fn reserve_room(bytes: usize, what: &str) -> Result<(), CombineError> {
     if !room::RESERVED {
         return Ok(());
     }
@@ -1236,6 +1236,60 @@ impl Engine {
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
             .saturating_add(self.plain_framer_room(kind, input))
+    }
+
+    /// The room for converting `record` ([`Engine::convert_value`], in a
+    /// convert stream; see [`room`]): its YAML, read back and checked, and
+    /// the output written from it, each sized as the record's FASTA header
+    /// (counted without writing it; the YAML is that header without its
+    /// prefixes, and JSON about as long), with the allowances for reading
+    /// metadata and writing a header; and its nodes and exponents' digits.
+    /// A record the writer refuses is charged the fixed room only: the
+    /// error comes when it is written.
+    pub(crate) fn convert_room(&self, record: &Value) -> usize {
+        let (nodes, expansion) = count_nodes(record);
+        let nodes = nodes.min(self.size_limit(LimitKind::YamlNodes));
+        let size =
+            serialize::header_size_within(record, Kind::Fasta, usize::MAX, usize::MAX).unwrap_or(0);
+        room::FIXED
+            .saturating_add(
+                size.saturating_mul(room::PER_METADATA_BYTE + room::PER_WRITTEN_HEADER_BYTE),
+            )
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+    }
+
+    /// The room for evaluating the header block a bounded verify read
+    /// holds (`Verifier::try_finish`, spec 017 T013h): the header lines of a
+    /// sequence of `kind` as its scan keeps them (prefix, text and line
+    /// end), with [`Engine::metadata_room`]'s allowances for the text read,
+    /// its YAML nodes and its exponents' digits, counted without
+    /// allocating. The framer's room is not charged: the block is framed.
+    pub(crate) fn held_header_room(&self, kind: Kind, lines: &[(Vec<u8>, u64)]) -> usize {
+        let node_limit = self.size_limit(LimitKind::YamlNodes);
+        let cap = self.size_limit(LimitKind::HeaderBytes);
+        let mut scan = HeaderScan::new(kind, cap, node_limit, None);
+        for (line, _) in lines {
+            scan.feed(line);
+            if !line.ends_with(b"\n") && !line.ends_with(b"\r") {
+                scan.feed(b"\n");
+            }
+        }
+        let (read, nodes, expansion) = scan.finish();
+        room::FIXED
+            .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+    }
+
+    /// [`Engine::held_header_room`] for a metadata file a bounded verify
+    /// read holds whole (decoded, at most `metadata_bytes`).
+    pub(crate) fn held_metadata_room(&self, text: &[u8]) -> usize {
+        let (nodes, expansion) = text_estimate(text, self.size_limit(LimitKind::YamlNodes));
+        room::FIXED
+            .saturating_add(text.len().saturating_mul(room::PER_METADATA_BYTE))
+            .saturating_add(nodes.saturating_mul(room::PER_NODE))
+            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
     }
 
     /// The room beside the output buffer (see [`room`]): the header (at most

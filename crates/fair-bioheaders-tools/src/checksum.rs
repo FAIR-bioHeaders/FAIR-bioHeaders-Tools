@@ -34,6 +34,43 @@ pub struct Scan {
     pub directives: Vec<(String, String)>,
     directive_line: Option<Vec<u8>>,
     continued_line: bool,
+    /// Whether the header lines and directive lines it keeps are copied
+    /// fallibly ([`Scan::fallible_memory`]), and whether one could not be.
+    fallible: bool,
+    out_of_memory: bool,
+}
+
+/// `data` copied, fallibly when `fallible` (`None` when memory ran out).
+fn copy(data: &[u8], fallible: bool) -> Option<Vec<u8>> {
+    if !fallible {
+        return Some(data.to_vec());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(data.len()).ok()?;
+    out.extend_from_slice(data);
+    Some(out)
+}
+
+/// `String::from_utf8_lossy(data)` owned, fallibly when `fallible` (`None`
+/// when memory ran out): the same text, its size counted first (an invalid
+/// sequence becomes U+FFFD, 3 bytes) and allocated once.
+fn lossy(data: &[u8], fallible: bool) -> Option<String> {
+    if !fallible {
+        return Some(String::from_utf8_lossy(data).into_owned());
+    }
+    let len: usize = data
+        .utf8_chunks()
+        .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { 3 })
+        .sum();
+    let mut out = String::new();
+    out.try_reserve_exact(len).ok()?;
+    for chunk in data.utf8_chunks() {
+        out.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    Some(out)
 }
 
 /// Directive names compared with an FHGFF3 header.
@@ -69,11 +106,31 @@ impl Scan {
             directives: Vec::new(),
             directive_line: None,
             continued_line: false,
+            fallible: false,
+            out_of_memory: false,
         }
+    }
+
+    /// Copy what the scan keeps (header lines, the checksum line, a GFF3
+    /// directive line) fallibly: when memory runs out the scan stops
+    /// keeping anything and [`Scan::out_of_memory`] is true, and the caller
+    /// fails rather than abort (spec 017 T013h; the bounded verify stream).
+    /// What it kept is then incomplete and must not be evaluated.
+    pub(crate) fn fallible_memory(mut self) -> Scan {
+        self.fallible = true;
+        self
+    }
+
+    /// Whether a fallible copy could not be made ([`Scan::fallible_memory`]).
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory
     }
 
     /// Feed one framed part.
     pub fn part(&mut self, part: &Part<'_>) {
+        if self.out_of_memory {
+            return;
+        }
         match part {
             Part::Header(line, number) => self.header_line(line, *number),
             Part::End => {
@@ -114,7 +171,15 @@ impl Scan {
     }
 
     fn header_line(&mut self, line: &[u8], number: u64) {
-        self.header.push((line.to_vec(), number));
+        let Some(kept) = copy(line, self.fallible) else {
+            self.out_of_memory = true;
+            return;
+        };
+        if self.fallible && self.header.try_reserve(1).is_err() {
+            self.out_of_memory = true;
+            return;
+        }
+        self.header.push((kept, number));
         let metadata = &line[self.prefix.len()..];
         let stripped_all = trim_start(metadata, is_py_space);
         let has_text = metadata.iter().any(|b| !is_py_space(*b));
@@ -128,7 +193,11 @@ impl Scan {
             }
             if Some(indent) == self.root_indent && is_checksum_candidate(line, self.prefix) {
                 self.matches += 1;
-                self.checksum_line = Some((line.to_vec(), number));
+                let Some(kept) = copy(line, self.fallible) else {
+                    self.out_of_memory = true;
+                    return;
+                };
+                self.checksum_line = Some((kept, number));
                 self.excluded = None;
                 if self.matches == 1 {
                     if let Some(digest) = self.digest.as_ref() {
@@ -171,13 +240,20 @@ impl Scan {
             if let Some(line) = self.directive_line.as_mut() {
                 if line.len() + data.len() > MAX_DIRECTIVE_BYTES {
                     self.directive_line = None;
+                } else if self.fallible && line.try_reserve(data.len()).is_err() {
+                    self.out_of_memory = true;
+                    return;
                 } else {
                     line.extend_from_slice(data);
                 }
             }
         } else if data.starts_with(b"#") && !self.recorded_directive_prefix(data) {
             self.directive_line = if data.len() <= MAX_DIRECTIVE_BYTES {
-                Some(data.to_vec())
+                let Some(kept) = copy(data, self.fallible) else {
+                    self.out_of_memory = true;
+                    return;
+                };
+                Some(kept)
             } else {
                 None
             };
@@ -204,29 +280,50 @@ impl Scan {
         let Some(line) = self.directive_line.take() else {
             return;
         };
-        if let Some((name, value)) = gff3_directive(&line) {
-            if !self.directives.iter().any(|(n, _)| *n == name) {
-                self.directives.push((name, value));
-            }
+        let Some((name, value)) = gff3_directive_bytes(&line) else {
+            return;
+        };
+        if self.directives.iter().any(|(n, _)| n.as_bytes() == name) {
+            return;
         }
+        // A bounded scan decodes the value fallibly: up to 3 bytes a byte
+        // of a 64 KiB line (spec 017 T013h, review of #322).
+        let decoded = lossy(name, self.fallible).zip(lossy(value, self.fallible));
+        let Some(directive) = decoded else {
+            self.out_of_memory = true;
+            return;
+        };
+        if self.fallible && self.directives.try_reserve(1).is_err() {
+            self.out_of_memory = true;
+            return;
+        }
+        self.directives.push(directive);
+    }
+
+    /// The bytes of the compared GFF3 directives kept (names and decoded
+    /// values), for the room their evaluation needs.
+    pub(crate) fn directive_bytes(&self) -> usize {
+        self.directives.iter().map(|(n, v)| n.len() + v.len()).sum()
     }
 }
 
 /// `(name, value)` for a compared native directive line.
 pub fn gff3_directive(line: &[u8]) -> Option<(String, String)> {
+    let (name, value) = gff3_directive_bytes(line)?;
+    Some((
+        String::from_utf8_lossy(name).into_owned(),
+        String::from_utf8_lossy(value).into_owned(),
+    ))
+}
+
+/// [`gff3_directive`]'s name and value, undecoded.
+fn gff3_directive_bytes(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let text = trim_end(line, |b| b == b'\r' || b == b'\n');
-    for name in GFF3_DIRECTIVES {
-        if text.starts_with(name)
-            && (text.len() == name.len() || matches!(text[name.len()], b' ' | b'\t'))
-        {
-            let value = trim(&text[name.len()..], is_py_space);
-            return Some((
-                String::from_utf8_lossy(name).into_owned(),
-                String::from_utf8_lossy(value).into_owned(),
-            ));
-        }
-    }
-    None
+    GFF3_DIRECTIVES.into_iter().find_map(|name| {
+        (text.starts_with(name)
+            && (text.len() == name.len() || matches!(text[name.len()], b' ' | b'\t')))
+        .then(|| (name, trim(&text[name.len()..], is_py_space)))
+    })
 }
 
 /// `^<prefix>[ \t]*checksum[ \t]*:` on the full line.

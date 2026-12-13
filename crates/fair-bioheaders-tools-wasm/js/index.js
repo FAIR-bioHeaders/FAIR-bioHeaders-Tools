@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 9 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 10 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -701,6 +701,7 @@ export class FhCore {
     const out = this.#withBytes(text, (p, n) => this.#result(() => this.#x.fh_engine_new(p, n)));
     return new Engine(this, out.handle, {
       call: (f) => this.#call(f),
+      poisoned: () => this.poisoned,
       result: (f) => this.#result(f),
       withBytes: (d, f) => this.#withBytes(d, f),
       copyIn: (b) => this.#copyIn(b),
@@ -756,7 +757,12 @@ export class Engine {
     return this.verify(data, { op: "validate", container });
   }
 
-  /** A chunked read, for inputs not held whole. */
+  /**
+   * A chunked read, for inputs not held whole. Its memory is bounded
+   * (interface 0.10): the module holds the header block (or a metadata
+   * file), never the sequence; memory that runs out is `FhError` 4 (range),
+   * which finishes the stream, and the instance stays usable.
+   */
   stream(opts) {
     const { op, container } = options(opts, "stream");
     const o = opCode(op);
@@ -1089,6 +1095,42 @@ export class Engine {
   }
 
   /**
+   * A chunked convert (interface 0.10): `convert` of the concatenated
+   * chunks, for a sequence file not held whole: `convertStream({ from, to
+   * })` with `convert`'s options; `feed(chunk)` consumes the whole chunk
+   * and answers "need-more", or "complete" once the read has failed (the
+   * convert is rejected; later chunks are not read); `finish()` returns
+   * `convert`'s result. The module holds the header block (or a metadata
+   * file), never the sequence. See `ConvertStream`.
+   */
+  convertStream(opts) {
+    const { from, to } = options(opts, "convertStream");
+    const fc = containerCode(from);
+    const tc = containerCode(to);
+    const out = this.#ops.result(() => this.#ops.x.fh_convert_stream_new(this.handle, fc, tc));
+    return new ConvertStream(out.handle, this.#ops);
+  }
+
+  /**
+   * Convert an async (or sync) iterable of chunks (a Node stream, a
+   * `ReadableStream`, an array): `convert` of their concatenation, in
+   * memory bounded by the chunk size and the header block. Reading stops
+   * once the read has failed.
+   */
+  async convertChunks(chunks, opts) {
+    checkChunks(chunks, "convertChunks");
+    const stream = this.convertStream(opts);
+    try {
+      for await (const chunk of chunks) {
+        if (stream.feed(chunk) === "complete") break;
+      }
+      return stream.finish();
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
    * Verify the target's `derivedFrom` parent claims (rule C3) against
    * candidate parent files held whole, as the C ABI's
    * `fh_engine_verify_parent_links` and PyO3 `verify_parent_links`:
@@ -1202,11 +1244,10 @@ export class SeqColStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1249,11 +1290,10 @@ export class VitalStatsStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1355,11 +1395,49 @@ export class CombineStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+  }
+}
+
+/**
+ * A chunked convert (interface 0.10). `feed()` consumes the whole chunk and
+ * returns "need-more", or "complete" once the read has failed (the convert
+ * is rejected: later feeds read nothing and answer "complete" again);
+ * `finish()` returns `convert`'s result, its `output` the converted
+ * document (null when rejected). A chunk that is not bytes (null, a string,
+ * a number, a detached buffer) is `FhError` 3, before the module is
+ * entered. A call failure (`FhError` 4 when memory runs out) finishes the
+ * stream: later calls are `FhError` 5, after `free()` `FhError` 2;
+ * `free()` twice is harmless. A chunk that cannot be copied into the module
+ * (`FhError` 4) leaves the stream as it was.
+ */
+export class ConvertStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  feed(chunk) {
+    const ops = this.#ops;
+    const b = chunkBytes(chunk, "ConvertStream.feed");
+    const out = ops.withBytes(b, (p, n) => ops.result(() => ops.x.fh_convert_stream_feed(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  finish() {
+    return written(this.#ops.result(() => this.#ops.x.fh_convert_stream_finish(this.handle)));
+  }
+
+  free() {
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1384,11 +1462,10 @@ export class Stream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1472,10 +1549,9 @@ export class StripStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }

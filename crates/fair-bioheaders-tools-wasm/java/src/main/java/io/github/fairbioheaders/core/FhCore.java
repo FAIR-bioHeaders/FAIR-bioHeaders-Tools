@@ -142,7 +142,7 @@ public final class FhCore {
     /** The Wasm interface major version this host speaks. */
     public static final int WASM_INTERFACE_MAJOR = 0;
     /** The Wasm interface minor version this host speaks (while the major is 0, it must match). */
-    public static final int WASM_INTERFACE_MINOR = 9;
+    public static final int WASM_INTERFACE_MINOR = 10;
 
     private static final int ERRNO_SUCCESS = 0;
     private static final int ERRNO_BADF = 8;
@@ -151,6 +151,22 @@ public final class FhCore {
 
     /** A raw call result: the {@code FH_*} code, the JSON, binary data and a created handle. */
     public record Result(int rc, String json, byte[] data, int handle) {}
+
+    /**
+     * Whether a feed's progress document ({@code {"progress":"need-more"}} or
+     * {@code {"progress":"complete"}}, as the module writes it) says complete. Any
+     * other document is the module's error: {@link FhException} code 9 (internal).
+     */
+    static boolean progressComplete(String json) {
+        switch (json) {
+            case "{\"progress\":\"complete\"}":
+                return true;
+            case "{\"progress\":\"need-more\"}":
+                return false;
+            default:
+                throw new FhException(9, "unexpected progress document: " + json);
+        }
+    }
 
     private final Instance instance;
     private final Memory memory;

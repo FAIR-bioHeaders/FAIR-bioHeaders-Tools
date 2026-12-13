@@ -89,7 +89,11 @@ and 8.31 MiB (gzip) of linear memory. Slice 2b (0.4) adds combine and
 convert on whole inputs only: combine hashes the stripped sequence behind
 the placeholder header and then writes it behind the stamped one, two
 passes over the sequence that `combine_path` makes by reading the file
-twice. T013f (0.9) adds the chunked combine: both passes become push
+twice. T013h (0.10) adds the chunked convert: the verify stream, which
+holds the header block and never the body, with convert's writer at its
+finish; its feeds and finish reserve room as the other streams' do, so
+it, `fh_verify_bytes` and `fh_convert_bytes` run out as `FH_E_RANGE`.
+T013f (0.9) adds the chunked combine: both passes become push
 state machines on the strip pump (`Engine::combine_stream`), which
 `combine_path` now runs over 64 KiB reads, and the host feeds the
 sequence twice. Pass 1 consumes each chunk whole (it releases nothing);

@@ -282,6 +282,18 @@ export declare class Engine {
    */
   convert(data: Bytes, options: { from: ContainerName | number; to: ContainerName | number }): WrittenResult;
   /**
+   * A chunked convert (interface 0.10): `convert` of the concatenated chunks however they are
+   * split, for a sequence file not held whole. The module holds the header block (or a metadata
+   * file), never the sequence. Feeds answer `complete` once the read has failed. See
+   * `ConvertStream`.
+   */
+  convertStream(options: { from: ContainerName | number; to: ContainerName | number }): ConvertStream;
+  /** The convert of chunks (stops reading once the read has failed). Not an iterable, or a string: `FhError` 3. */
+  convertChunks(
+    chunks: AsyncIterable<Uint8Array | ArrayBuffer | ArrayBufferView> | Iterable<Uint8Array | ArrayBuffer | ArrayBufferView>,
+    options: { from: ContainerName | number; to: ContainerName | number },
+  ): Promise<WrittenResult>;
+  /**
    * Verify the target's `derivedFrom` parent claims (rule C3) against candidate parents held
    * whole (PyO3 `verify_parent_links`, C `fh_engine_verify_parent_links`). Parents are identified
    * by their index; labels are display text. More parents than `parent_link_parents` or a label
@@ -521,6 +533,21 @@ export declare class CombineStream {
   free(): void;
 }
 
+/**
+ * A chunked convert (interface 0.10): each feed consumes its whole chunk and answers `complete`
+ * once the read has failed (the convert is rejected); later feeds read nothing. A chunk that is
+ * not bytes (a string, null, a detached buffer) is `FhError` 3; a call failure (`FhError` 4 when
+ * memory runs out) finishes the stream (later calls `FhError` 5).
+ */
+export declare class ConvertStream {
+  readonly handle: number;
+  feed(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): "need-more" | "complete";
+  /** `convert`'s result; `output` is the converted document (null when rejected). */
+  finish(): WrittenResult;
+  free(): void;
+}
+
+/** A chunked read, in bounded memory (interface 0.10): memory that runs out is `FhError` 4 and finishes the stream. */
 export declare class Stream {
   readonly handle: number;
   readonly op: number;

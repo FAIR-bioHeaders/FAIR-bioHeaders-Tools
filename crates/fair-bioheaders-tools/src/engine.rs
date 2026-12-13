@@ -832,6 +832,25 @@ impl Engine {
         }
     }
 
+    /// [`Engine::verify_bytes`] in bounded memory: a bounded stream
+    /// ([`Verifier::bounded`]) fed the input in the same pieces, so the
+    /// report is [`Engine::verify_bytes`]'s whenever memory suffices, and
+    /// memory that runs out is [`VerifyError::OutOfMemory`].
+    pub fn try_verify_bytes(
+        &self,
+        op: Operation,
+        container: Container,
+        input: &[u8],
+    ) -> Result<Report, VerifyError> {
+        let mut stream = self.stream(op, container).bounded();
+        for chunk in input.chunks(FEED_CHUNK) {
+            if stream.try_feed(chunk)? == Progress::Complete && op == Operation::Validate {
+                break;
+            }
+        }
+        stream.try_finish()
+    }
+
     /// Read an in-memory input.
     pub fn verify_bytes(
         &self,
@@ -1045,6 +1064,73 @@ pub struct Verifier {
     /// A Validate stream that frames and decodes the whole input
     /// ([`Engine::validate_whole_stream`]), not the header block only.
     whole_input: bool,
+    /// Whether the stream's memory is bounded ([`Verifier::bounded`]), and
+    /// whether a fallible allocation of a bounded stream failed.
+    bounded: bool,
+    out_of_memory: bool,
+    /// Whether a chunk was fed ([`Verifier::bounded`] must come before).
+    fed: bool,
+}
+
+/// Why a bounded read ([`Verifier::bounded`]) gave no report.
+#[derive(Clone, Debug)]
+pub enum VerifyError {
+    /// A call failure, as [`Verifier::feed`] and [`Verifier::finish`] give it.
+    Engine(EngineError),
+    /// Memory ran out: a condition of the host, not of the input (with more
+    /// memory the same input gives its report). The bindings report it as a
+    /// call failure (`FH_E_RANGE`) with this message.
+    OutOfMemory(String),
+}
+
+impl From<EngineError> for VerifyError {
+    fn from(error: EngineError) -> VerifyError {
+        VerifyError::Engine(error)
+    }
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VerifyError::Engine(e) => e.fmt(f),
+            VerifyError::OutOfMemory(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for VerifyError {}
+
+/// Working room a bounded read ([`Verifier::bounded`]) reserves and releases
+/// before each feed and before the end of its input, in Wasm only (where
+/// memory only grows; combine's `room::RESERVED`): for what those steps
+/// allocate infallibly (the gzip decoder, about 110 KiB, made at the first
+/// push of a gzip input, and its pieces; the framer's few bytes of state; a
+/// diagnostic; the binding's result).
+pub const VERIFY_ROOM: usize = 256 << 10;
+
+/// Room a bounded read charges per byte of the GFF3 directives it keeps
+/// (names and decoded values, up to 3 bytes a byte of a 64 KiB line),
+/// beside the header block's: an FHGFF3 record's directive warnings quote
+/// the values in messages that grow by doubling (review of #322). Measured
+/// in Node: four 64 KiB directive lines of invalid UTF-8 quoted in warnings
+/// trap without it and fit with 2 bytes a byte; 4 leaves a margin.
+const PER_DIRECTIVE_BYTE: usize = 4;
+
+/// [`EngineError::State`] for [`Verifier::feed`] or [`Verifier::finish`] of
+/// a bounded stream.
+fn bounded_misuse() -> EngineError {
+    EngineError::State {
+        message: "a bounded stream is read with try_feed and try_finish".into(),
+    }
+}
+
+/// The message of [`VerifyError::OutOfMemory`] for the input's pieces.
+fn verify_out_of_memory() -> VerifyError {
+    VerifyError::OutOfMemory(
+        "memory ran out reading the input (the header block, or the room to read a piece of \
+         it); use a host with more memory"
+            .to_owned(),
+    )
 }
 
 /// A sequence scan an evaluation read, with the sequence kind it was read as,
@@ -1068,7 +1154,33 @@ impl Verifier {
             keep_scan: false,
             kept: None,
             whole_input: false,
+            bounded: false,
+            out_of_memory: false,
+            fed: false,
         }
+    }
+
+    /// Bound the stream's memory (spec 017 T013h): what it keeps grows
+    /// fallibly (the sniffing and undecided buffers, a metadata input, the
+    /// framer's header lines, the scan's copies), and a chunk is framed in
+    /// place rather than copied. [`Verifier::try_feed`] and
+    /// [`Verifier::try_finish`] then return [`VerifyError::OutOfMemory`]
+    /// where memory runs out, rather than abort. In Wasm (combine's
+    /// `room::RESERVED`) each feed and the end of input first reserve and
+    /// release [`VERIFY_ROOM`], and the evaluation reserves room for the
+    /// record read from the header block (by its size, nodes and numbers'
+    /// exponents, as combine charges a metadata read) and arms the record
+    /// checks' room (combine's `room::SchemaRoom`). The report is the
+    /// unbounded stream's whenever memory suffices. Call it before the
+    /// first feed (a debug build asserts it). A bounded stream is read only
+    /// with [`Verifier::try_feed`] and [`Verifier::try_finish`]:
+    /// [`Verifier::feed`] and [`Verifier::finish`] refuse it
+    /// ([`EngineError::State`]), since they could not report memory that
+    /// ran out, and their report would be read from an incomplete input.
+    pub fn bounded(mut self) -> Verifier {
+        debug_assert!(!self.fed, "Verifier::bounded after the first feed");
+        self.bounded = true;
+        self
     }
 
     /// Whether this stream reads only up to the end of the header block:
@@ -1083,8 +1195,18 @@ impl Verifier {
         CancelHandle(self.cancelled.clone())
     }
 
-    /// Feed one chunk.
+    /// Feed one chunk. A bounded stream ([`Verifier::bounded`]) is fed with
+    /// [`Verifier::try_feed`] instead: here it is [`EngineError::State`].
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Progress, EngineError> {
+        if self.bounded {
+            return Err(bounded_misuse());
+        }
+        self.feed_checked(chunk)
+    }
+
+    /// [`Verifier::feed`] of either kind of stream.
+    fn feed_checked(&mut self, chunk: &[u8]) -> Result<Progress, EngineError> {
+        self.fed = true;
         if matches!(self.state, StreamState::Poisoned) {
             return Err(EngineError::State {
                 message: "the stream failed internally and cannot be used".into(),
@@ -1100,6 +1222,38 @@ impl Verifier {
                 })
             }
         }
+    }
+
+    /// [`Verifier::feed`] of a bounded stream ([`Verifier::bounded`]): memory
+    /// that runs out is [`VerifyError::OutOfMemory`], and the stream must
+    /// not be used after it.
+    pub fn try_feed(&mut self, chunk: &[u8]) -> Result<Progress, VerifyError> {
+        if !self.bounded {
+            return Err(VerifyError::Engine(EngineError::State {
+                message: "Verifier::try_feed on a stream that is not bounded".into(),
+            }));
+        }
+        if self.out_of_memory {
+            return Err(verify_out_of_memory());
+        }
+        // An empty chunk, or one after the read's verdict, reads nothing:
+        // it needs no room (review of #322).
+        if !chunk.is_empty() && self.failure.is_none() && !self.room(VERIFY_ROOM) {
+            self.out_of_memory = true;
+            return Err(verify_out_of_memory());
+        }
+        let progress = self.feed_checked(chunk)?;
+        if self.out_of_memory {
+            return Err(verify_out_of_memory());
+        }
+        Ok(progress)
+    }
+
+    /// Reserve and release `bytes` (a bounded stream in Wasm only):
+    /// whether they could be had.
+    fn room(&self, bytes: usize) -> bool {
+        !(self.bounded && crate::combine::room::RESERVED)
+            || crate::strip::reserve_and_release(bytes)
     }
 
     fn check_cancel(&self) -> Result<(), EngineError> {
@@ -1142,7 +1296,24 @@ impl Verifier {
             return Ok(());
         }
         if let Transport::Sniff(buffer) = &mut self.transport {
+            // In a bounded stream, a chunk that decides the transport by
+            // itself is routed in place (pushed as the buffer would have
+            // been: the same bytes in one piece), not copied. An unbounded
+            // stream copies it as before, so its allocations, and so the
+            // heap other calls' reserved rooms meet in Wasm, are unchanged.
+            if let Some(c) = chunk.filter(|c| self.bounded && buffer.is_empty() && c.len() >= 2) {
+                self.transport = if c.starts_with(&gzip::MAGIC) {
+                    Transport::Gzip(Box::default())
+                } else {
+                    Transport::Plain
+                };
+                return self.transport_push(Some(c));
+            }
             if let Some(c) = chunk {
+                if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                    self.out_of_memory = true;
+                    return Ok(());
+                }
                 buffer.extend_from_slice(c);
                 if buffer.len() < 2 {
                     return Ok(());
@@ -1173,7 +1344,9 @@ impl Verifier {
                     // The sink stops the decoder once a Validate header block
                     // has ended, so the rest of this chunk is not decoded.
                     let mut sink = |piece: &[u8]| -> Result<(), Option<EngineError>> {
-                        if self.validate_header_complete() {
+                        // A bounded stream that ran out of memory decodes
+                        // no further.
+                        if self.validate_header_complete() || self.out_of_memory {
                             return Err(None);
                         }
                         self.body_push(Some(piece)).map_err(Some)
@@ -1212,7 +1385,7 @@ impl Verifier {
     }
 
     fn body_push(&mut self, chunk: Option<&[u8]>) -> Result<(), EngineError> {
-        if self.failure.is_some() {
+        if self.failure.is_some() || self.out_of_memory {
             return Ok(());
         }
         if let Some(c) = chunk {
@@ -1223,55 +1396,38 @@ impl Verifier {
             }
         }
         if let Body::Undecided(buffer) = &mut self.body {
-            if let Some(c) = chunk {
-                buffer.extend_from_slice(c);
-                // Only sniffing needs a start. A named container starts
-                // framing at once, as strip and SeqCol do, so a late line
-                // in the first 16 decoded bytes is found before a gzip
-                // fault after it (review of #289).
-                if self.container == Container::Auto && !sniff_ready(buffer, &mut self.sniffed) {
-                    return Ok(());
+            // In a bounded stream, a piece that decides the container by
+            // itself (any piece for a named container) is framed in place:
+            // the same bytes in one piece, as the buffer would have held
+            // them, not copied. An unbounded stream copies it as before.
+            let in_place = chunk.filter(|c| {
+                self.bounded
+                    && !c.is_empty()
+                    && buffer.is_empty()
+                    && (self.container != Container::Auto || sniff_ready(c, &mut self.sniffed))
+            });
+            let buffer = if let Some(c) = in_place {
+                self.start_body(c);
+                return self.body_push(Some(c));
+            } else {
+                if let Some(c) = chunk {
+                    if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                        self.out_of_memory = true;
+                        return Ok(());
+                    }
+                    buffer.extend_from_slice(c);
+                    // Only sniffing needs a start. A named container starts
+                    // framing at once, as strip and SeqCol do, so a late line
+                    // in the first 16 decoded bytes is found before a gzip
+                    // fault after it (review of #289).
+                    if self.container == Container::Auto && !sniff_ready(buffer, &mut self.sniffed)
+                    {
+                        return Ok(());
+                    }
                 }
-            }
-            let buffer = std::mem::take(buffer);
-            let container = match self.container {
-                Container::Auto => sniff(&buffer),
-                other => other,
+                std::mem::take(buffer)
             };
-            self.container = container;
-            let limits = &self.engine.inner.limits;
-            let header_only = self.header_only();
-            let hashed = self.op == Operation::Verify;
-            self.body = match container.kind() {
-                Some(kind) => Body::Sequence {
-                    kind,
-                    framer: Box::new({
-                        let framer = Framer::new(
-                            kind,
-                            limits.get(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
-                            limits.get(LimitKind::HeaderLines).unwrap_or(u64::MAX),
-                        )
-                        .with_memory_limit(
-                            limits
-                                .get(LimitKind::InMemoryDecompressedBytes)
-                                .unwrap_or(u64::MAX),
-                        );
-                        // Validate is header-only (decision of 2026-11-28),
-                        // unless it was asked for the whole input.
-                        if header_only {
-                            framer.header_only()
-                        } else {
-                            framer
-                        }
-                    }),
-                    // Only Verify reads the digest.
-                    scan: Box::new(Scan::with_digest(kind, hashed)),
-                },
-                None => Body::Metadata {
-                    json: container == Container::MetadataJson,
-                    buffer: Vec::new(),
-                },
-            };
+            self.start_body(&buffer);
             if !buffer.is_empty() {
                 self.body_push(Some(&buffer))?;
             }
@@ -1296,11 +1452,15 @@ impl Verifier {
         match &mut self.body {
             Body::Sequence { framer, scan, .. } => {
                 let mut sink = |part: Part<'_>| scan.part(&part);
-                if let Err(FramingError {
+                let pushed = framer.push(chunk, &mut sink);
+                if framer.out_of_memory() || scan.out_of_memory() {
+                    // Not a verdict: a bounded stream's memory ran out.
+                    self.out_of_memory = true;
+                } else if let Err(FramingError {
                     code,
                     message,
                     line,
-                }) = framer.push(chunk, &mut sink)
+                }) = pushed
                 {
                     let mut d = Diagnostic::new(code, message);
                     if let Some(line) = line {
@@ -1311,6 +1471,10 @@ impl Verifier {
             }
             Body::Metadata { buffer, .. } => {
                 if let Some(c) = chunk {
+                    if self.bounded && buffer.try_reserve(c.len()).is_err() {
+                        self.out_of_memory = true;
+                        return Ok(());
+                    }
                     buffer.extend_from_slice(c);
                     if buffer.len() as u64 > metadata_limit {
                         failure = Some(Diagnostic::new(
@@ -1338,9 +1502,68 @@ impl Verifier {
         Ok(())
     }
 
+    /// Decide the container (sniffed from `start`, the decoded input's
+    /// start, when it is `Auto`) and set up the body that reads it.
+    fn start_body(&mut self, start: &[u8]) {
+        let container = match self.container {
+            Container::Auto => sniff(start),
+            other => other,
+        };
+        self.container = container;
+        let limits = &self.engine.inner.limits;
+        let header_only = self.header_only();
+        let hashed = self.op == Operation::Verify;
+        let bounded = self.bounded;
+        self.body = match container.kind() {
+            Some(kind) => Body::Sequence {
+                kind,
+                framer: Box::new({
+                    let framer = Framer::new(
+                        kind,
+                        limits.get(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
+                        limits.get(LimitKind::HeaderLines).unwrap_or(u64::MAX),
+                    )
+                    .with_memory_limit(
+                        limits
+                            .get(LimitKind::InMemoryDecompressedBytes)
+                            .unwrap_or(u64::MAX),
+                    );
+                    let framer = if bounded {
+                        framer.fallible_memory()
+                    } else {
+                        framer
+                    };
+                    // Validate is header-only (decision of 2026-11-28),
+                    // unless it was asked for the whole input.
+                    if header_only {
+                        framer.header_only()
+                    } else {
+                        framer
+                    }
+                }),
+                // Only Verify reads the digest.
+                scan: Box::new({
+                    let scan = Scan::with_digest(kind, hashed);
+                    if bounded {
+                        scan.fallible_memory()
+                    } else {
+                        scan
+                    }
+                }),
+            },
+            None => Body::Metadata {
+                json: container == Container::MetadataJson,
+                buffer: Vec::new(),
+            },
+        };
+    }
+
     /// End of input for [`Engine::scan_sequence`]: the raw scan instead of a
     /// report.
     fn finish_scan(mut self) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
+        if self.bounded {
+            return Err(bounded_misuse());
+        }
         if matches!(self.state, StreamState::Poisoned) {
             return Err(EngineError::State {
                 message: "the stream failed internally and cannot be used".into(),
@@ -1380,12 +1603,104 @@ impl Verifier {
         Ok((report, self.kept.take()))
     }
 
-    /// End of input: evaluate and return the report.
+    /// End of input: evaluate and return the report. A bounded stream
+    /// ([`Verifier::bounded`]) ends with [`Verifier::try_finish`] instead:
+    /// here it is [`EngineError::State`].
     pub fn finish(mut self) -> Result<Report, EngineError> {
         self.finish_report()
     }
 
+    /// [`Verifier::finish`] of a bounded stream ([`Verifier::bounded`]):
+    /// memory that runs out (at the end of the input, or evaluating the
+    /// record) is [`VerifyError::OutOfMemory`]. The report is
+    /// [`Verifier::finish`]'s whenever memory suffices.
+    pub fn try_finish(mut self) -> Result<Report, VerifyError> {
+        if !self.bounded {
+            return Err(VerifyError::Engine(EngineError::State {
+                message: "Verifier::try_finish on a stream that is not bounded".into(),
+            }));
+        }
+        if matches!(self.state, StreamState::Poisoned) {
+            return Err(VerifyError::Engine(EngineError::State {
+                message: "the stream failed internally and cannot be used".into(),
+            }));
+        }
+        if self.out_of_memory || !self.room(VERIFY_ROOM) {
+            return Err(verify_out_of_memory());
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<Report, VerifyError> {
+            self.check_cancel()?;
+            if self.failure.is_none() && !self.validate_header_complete() {
+                self.transport_push(None)?;
+            }
+            // The scan's last directive line is decoded now (fallibly), so
+            // the room below counts every directive (review of #322).
+            if self.failure.is_none() {
+                if let Body::Sequence { scan, .. } = &mut self.body {
+                    scan.finish();
+                    self.out_of_memory |= scan.out_of_memory();
+                }
+            }
+            if self.out_of_memory {
+                return Err(verify_out_of_memory());
+            }
+            let room = self.evaluation_room();
+            if !self.room(room) {
+                return Err(VerifyError::OutOfMemory(format!(
+                    "memory ran out reserving room to read the header block ({room} bytes); use \
+                     a host with more memory"
+                )));
+            }
+            let schema = self.bounded.then(crate::combine::room::SchemaRoom::arm);
+            let report = self.evaluate();
+            if let Some(bytes) = schema.as_ref().and_then(|s| s.fault()) {
+                return Err(VerifyError::OutOfMemory(format!(
+                    "memory ran out reserving room to check the record ({bytes} bytes); use a \
+                     host with more memory"
+                )));
+            }
+            Ok(report)
+        }));
+        match result {
+            Ok(r) => r,
+            Err(payload) => Err(VerifyError::Engine(EngineError::Internal {
+                message: panic_message(&payload),
+            })),
+        }
+    }
+
+    /// The room [`Verifier::try_finish`] reserves before it evaluates a
+    /// bounded stream in Wasm (0 otherwise): for the record read from the
+    /// header block or the metadata it holds, by their size, nodes and
+    /// numbers' exponents (combine's allowances for a metadata read). A
+    /// read that failed is reported as it is, with no record.
+    fn evaluation_room(&self) -> usize {
+        if !(self.bounded && crate::combine::room::RESERVED) || self.failure.is_some() {
+            return 0;
+        }
+        let engine = &self.engine;
+        match &self.body {
+            Body::Sequence { kind, scan, .. } => engine
+                .held_header_room(*kind, &scan.header)
+                .saturating_add(scan.directive_bytes().saturating_mul(PER_DIRECTIVE_BYTE)),
+            Body::Metadata { buffer, .. } => engine.held_metadata_room(buffer),
+            Body::Undecided(buffer) => {
+                let container = match self.container {
+                    Container::Auto => sniff(buffer),
+                    other => other,
+                };
+                match container.kind() {
+                    Some(kind) => engine.plain_header_room(kind, buffer),
+                    None => engine.held_metadata_room(buffer),
+                }
+            }
+        }
+    }
+
     fn finish_report(&mut self) -> Result<Report, EngineError> {
+        if self.bounded {
+            return Err(bounded_misuse());
+        }
         if matches!(self.state, StreamState::Poisoned) {
             return Err(EngineError::State {
                 message: "the stream failed internally and cannot be used".into(),
