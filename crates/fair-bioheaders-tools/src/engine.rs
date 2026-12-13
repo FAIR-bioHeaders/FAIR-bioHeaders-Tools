@@ -1251,10 +1251,12 @@ impl Verifier {
             return Ok(());
         }
         if let Transport::Sniff(buffer) = &mut self.transport {
-            // A chunk that decides the transport by itself is routed in
-            // place (pushed as the buffer would have been: the same bytes in
-            // one piece), not copied.
-            if let Some(c) = chunk.filter(|c| buffer.is_empty() && c.len() >= 2) {
+            // In a bounded stream, a chunk that decides the transport by
+            // itself is routed in place (pushed as the buffer would have
+            // been: the same bytes in one piece), not copied. An unbounded
+            // stream copies it as before, so its allocations, and so the
+            // heap other calls' reserved rooms meet in Wasm, are unchanged.
+            if let Some(c) = chunk.filter(|c| self.bounded && buffer.is_empty() && c.len() >= 2) {
                 self.transport = if c.starts_with(&gzip::MAGIC) {
                     Transport::Gzip(Box::default())
                 } else {
@@ -1349,11 +1351,13 @@ impl Verifier {
             }
         }
         if let Body::Undecided(buffer) = &mut self.body {
-            // A piece that decides the container by itself (any piece for a
-            // named container) is framed in place: the same bytes in one
-            // piece, as the buffer would have held them, not copied.
+            // In a bounded stream, a piece that decides the container by
+            // itself (any piece for a named container) is framed in place:
+            // the same bytes in one piece, as the buffer would have held
+            // them, not copied. An unbounded stream copies it as before.
             let in_place = chunk.filter(|c| {
-                !c.is_empty()
+                self.bounded
+                    && !c.is_empty()
                     && buffer.is_empty()
                     && (self.container != Container::Auto || sniff_ready(c, &mut self.sniffed))
             });

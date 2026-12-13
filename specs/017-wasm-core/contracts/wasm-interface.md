@@ -1145,7 +1145,12 @@ call without poisoning the instance.
   rule. The C ABI stays 0.7: the engine gains an additive Rust API
   (`Engine::convert_stream`, `Engine::try_convert_bytes`, `ConvertStream`,
   `Verifier::bounded`, `Verifier::try_feed`, `Verifier::try_finish`,
-  `Engine::try_verify_bytes`, `VerifyError`, `VERIFY_ROOM`). The native
-  verify and convert give the same results: the verifier now frames a
-  chunk in place where it copied it first, and holds a header line,
-  metadata and framer state fallibly only when bounded.
+  `Engine::try_verify_bytes`, `VerifyError`, `VERIFY_ROOM`). An unbounded
+  verifier (the native verify and convert, and in Wasm the metadata read
+  of combine, parent links and FHGM) is unchanged, its allocations
+  included: only a bounded one frames a chunk in place and holds a header
+  line, metadata and framer state fallibly. (Framing in place in every
+  verifier moved where the heap's hash-seeded allocations leave room in
+  Wasm, and so made the restamp of a record failing its schema item by
+  item give `FH_E_RANGE` or its rejection at random across about 360 KB
+  of free memory; review of #322.)

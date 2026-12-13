@@ -428,8 +428,10 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
 (three exports added; the hosts refuse 0.9). The C ABI stays 0.7.
 
 - [x] T078 Engine: `Scan` and the framer allocate fallibly when bounded;
-  the verifier frames a chunk in place (the sniffing transport and an
-  undecided body no longer copy it); `Verifier::bounded`, `try_feed`
+  a bounded verifier frames a chunk in place (the sniffing transport and
+  an undecided body no longer copy it; an unbounded one allocates as
+  before, since framing in place there made a combine sweep's edge depend
+  on the hash seeds, review of #322); `Verifier::bounded`, `try_feed`
   (256 KiB `VERIFY_ROOM` reserved and released first), `try_finish` (the
   record's check room from the held header block or metadata, then
   `SchemaRoom`), `VerifyError`, `Engine::try_verify_bytes`;
