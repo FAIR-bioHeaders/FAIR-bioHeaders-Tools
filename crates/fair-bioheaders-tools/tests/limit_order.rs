@@ -21,10 +21,10 @@
 //! `large_inputs_agree` uses the issue's shape (a header line of 2 MiB) at
 //! the engine's 64 KiB feed and 1 MiB read boundaries.
 
-use fair_bioheaders_tools::framing::{HEADER_COPIES, header_bytes_crossed_at, memory_crossed_at};
 use fair_bioheaders_tools::{
-    CombineError, Container, Engine, EngineBuilder, LimitKind, Operation, Report, SeqColError,
-    StripBytesError, StripError, Value, VerifyError, VitalStatsError,
+    CombineError, Container, Engine, EngineBuilder, FhgmContract, FhgmError, FhgmOptions,
+    LimitKind, Operation, Report, SeqColError, StripBytesError, StripError, Value, VerifyError,
+    VitalStatsError,
 };
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -32,6 +32,21 @@ use std::path::PathBuf;
 const HEADER: &str = "LIMIT.header-bytes";
 const MEMORY: &str = "LIMIT.in-memory-decompressed-bytes";
 const METADATA: &str = "LIMIT.metadata-bytes";
+const LINES: &str = "LIMIT.header-lines";
+/// The copies of each header byte the in-memory limit charges.
+const HEADER_COPIES: u64 = 3;
+
+/// The header byte at which `header_bytes` H is crossed: the first past it.
+fn header_at(h: u64) -> u64 {
+    h + 1
+}
+
+/// The header byte at which the in-memory limit M is crossed: the first n
+/// whose charge, 3n, is over M (computed here, not with the crate's
+/// function: the smallest n with 3n >= M + 1).
+fn memory_at(m: u64) -> u64 {
+    (m + 1).div_ceil(HEADER_COPIES)
+}
 
 const FHR: &str = "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0
 schemaVersion: '2.1'
@@ -90,7 +105,7 @@ fn engine(header_bytes: u64, memory: u64) -> Engine {
 
 /// The code the rule expects for a header block crossing both limits.
 fn expected(header_bytes: u64, memory: u64) -> &'static str {
-    if header_bytes_crossed_at(header_bytes) <= memory_crossed_at(memory) {
+    if header_at(header_bytes) <= memory_at(memory) {
         HEADER
     } else {
         MEMORY
@@ -179,12 +194,43 @@ impl Read for Pieces<'_> {
 
 /// Every stream's result for `input` fed in `size`-byte pieces, labelled.
 fn streams(e: &Engine, record: &Value, input: &[u8], size: usize) -> Vec<(&'static str, String)> {
+    streams_of(&FASTA, e, record, input, size)
+}
+
+/// How a shape is read: the container the reading calls are given (`Auto`
+/// to sniff it), the one combine and convert are given, and the metadata
+/// combine stamps.
+struct Kinds {
+    read: Container,
+    named: Container,
+    metadata: &'static str,
+    /// Whether the writers (combine, convert) and the FASTA-only calls run
+    /// too, or only verify and strip.
+    all: bool,
+}
+
+const FASTA: Kinds = Kinds {
+    read: Container::Fasta,
+    named: Container::Fasta,
+    metadata: FHR,
+    all: true,
+};
+
+/// [`streams`] for any container.
+fn streams_of(
+    k: &Kinds,
+    e: &Engine,
+    record: &Value,
+    input: &[u8],
+    size: usize,
+) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
+    let fasta = k.all && k.named == Container::Fasta;
     for (label, op) in [
         ("verify stream", Operation::Verify),
         ("validate stream", Operation::Validate),
     ] {
-        let mut s = e.stream(op, Container::Fasta);
+        let mut s = e.stream(op, k.read);
         let mut failed = None;
         for piece in input.chunks(size) {
             if let Err(err) = s.feed(piece) {
@@ -198,7 +244,7 @@ fn streams(e: &Engine, record: &Value, input: &[u8], size: usize) -> Vec<(&'stat
         ("bounded verify stream", Operation::Verify),
         ("bounded validate stream", Operation::Validate),
     ] {
-        let mut s = e.stream(op, Container::Fasta).bounded();
+        let mut s = e.stream(op, k.read).bounded();
         let mut failed = None;
         for piece in input.chunks(size) {
             if let Err(err) = s.try_feed(piece) {
@@ -213,7 +259,7 @@ fn streams(e: &Engine, record: &Value, input: &[u8], size: usize) -> Vec<(&'stat
     }
     // Strip, each piece's unconsumed rest fed again.
     let strip = (|| {
-        let mut s = e.stripper(Container::Fasta)?;
+        let mut s = e.stripper(k.read)?;
         let mut sink = Vec::new();
         for piece in input.chunks(size) {
             let mut rest = piece;
@@ -226,84 +272,95 @@ fn streams(e: &Engine, record: &Value, input: &[u8], size: usize) -> Vec<(&'stat
         s.finish(&mut sink)
     })();
     out.push(("strip stream", strip_code(strip)));
-    out.push((
-        "seqcol (chunked reader)",
-        seqcol_code(e.seqcol_reader(Pieces { data: input, size })),
-    ));
+    if fasta {
+        out.push((
+            "seqcol (chunked reader)",
+            seqcol_code(e.seqcol_reader(Pieces { data: input, size })),
+        ));
+    }
     out.push((
         "verify (chunked reader)",
-        report_code(e.verify_reader(
-            Operation::Verify,
-            Container::Fasta,
-            Pieces { data: input, size },
-        )),
+        report_code(e.verify_reader(Operation::Verify, k.read, Pieces { data: input, size })),
     ));
-    let vital = (|| {
-        let mut s = e.vital_stats_stream()?;
-        for piece in input.chunks(size) {
-            s.update(piece)?;
-        }
-        s.finish()
-    })();
-    out.push(("vitalStats stream", vital_code(vital)));
-    // The combine stream's first pass frames the sequence: its rejection
-    // comes at a hash or at the pass's end.
-    let combine = (|| {
-        let mut s = e.combine_stream(record, Container::Fasta)?;
-        for piece in input.chunks(size) {
-            s.hash(piece)?;
-        }
-        s.end_hash()
-    })();
-    out.push(("combine stream", combine_code(combine)));
-    let convert = (|| {
-        let mut s = e.convert_stream(Container::Fasta, Container::MetadataYaml);
-        for piece in input.chunks(size) {
-            if s.feed(piece)
-                .map_err(|err| CombineError::OutOfMemory(format!("{err:?}")))?
-                == fair_bioheaders_tools::Progress::Complete
-            {
-                break;
+    if fasta {
+        let vital = (|| {
+            let mut s = e.vital_stats_stream()?;
+            for piece in input.chunks(size) {
+                s.update(piece)?;
             }
-        }
-        s.finish()
-    })();
-    out.push(("convert stream", combine_code(convert)));
+            s.finish()
+        })();
+        out.push(("vitalStats stream", vital_code(vital)));
+    }
+    if k.all {
+        // The combine stream's first pass frames the sequence: its rejection
+        // comes at a hash or at the pass's end.
+        let combine = (|| {
+            let mut s = e.combine_stream(record, k.named)?;
+            for piece in input.chunks(size) {
+                s.hash(piece)?;
+            }
+            s.end_hash()
+        })();
+        out.push(("combine stream", combine_code(combine)));
+        let convert = (|| {
+            let mut s = e.convert_stream(k.named, Container::MetadataYaml);
+            for piece in input.chunks(size) {
+                if s.feed(piece)
+                    .map_err(|err| CombineError::OutOfMemory(format!("{err:?}")))?
+                    == fair_bioheaders_tools::Progress::Complete
+                {
+                    break;
+                }
+            }
+            s.finish()
+        })();
+        out.push(("convert stream", combine_code(convert)));
+    }
     out
 }
 
 /// Every whole-input call's result (bytes, and a file of them by path).
 fn whole(e: &Engine, record: &Value, input: &[u8], dir: &Scratch) -> Vec<(&'static str, String)> {
+    whole_of(&FASTA, e, record, input, dir)
+}
+
+/// [`whole`] for any container.
+fn whole_of(
+    k: &Kinds,
+    e: &Engine,
+    record: &Value,
+    input: &[u8],
+    dir: &Scratch,
+) -> Vec<(&'static str, String)> {
+    let fasta = k.all && k.named == Container::Fasta;
     let file = dir.write("input", input);
     let output = dir.0.join("output");
-    let out = vec![
+    let mut out = vec![
         (
             "verify_bytes",
-            report_code(e.verify_bytes(Operation::Verify, Container::Fasta, input)),
+            report_code(e.verify_bytes(Operation::Verify, k.read, input)),
         ),
         (
             "validate verify_bytes",
-            report_code(e.verify_bytes(Operation::Validate, Container::Fasta, input)),
+            report_code(e.verify_bytes(Operation::Validate, k.read, input)),
         ),
         (
             "try_verify_bytes",
-            report_code(e.try_verify_bytes(Operation::Verify, Container::Fasta, input)),
+            report_code(e.try_verify_bytes(Operation::Verify, k.read, input)),
         ),
         (
             "verify_path",
-            report_code(e.verify_path(Operation::Verify, Container::Fasta, &file)),
+            report_code(e.verify_path(Operation::Verify, k.read, &file)),
         ),
         (
             "validate verify_path",
-            report_code(e.verify_path(Operation::Validate, Container::Fasta, &file)),
+            report_code(e.verify_path(Operation::Validate, k.read, &file)),
         ),
-        (
-            "strip_bytes",
-            strip_code(e.strip_bytes(Container::Fasta, input)),
-        ),
+        ("strip_bytes", strip_code(e.strip_bytes(k.read, input))),
         (
             "try_strip_bytes",
-            match e.try_strip_bytes(Container::Fasta, input) {
+            match e.try_strip_bytes(k.read, input) {
                 Err(StripBytesError::Strip(s)) => strip_code::<()>(Err(s)),
                 Ok(_) => "stripped".to_owned(),
                 Err(other) => format!("failed: {other:?}"),
@@ -311,7 +368,7 @@ fn whole(e: &Engine, record: &Value, input: &[u8], dir: &Scratch) -> Vec<(&'stat
         ),
         (
             "strip_path",
-            strip_code(e.strip_path(Container::Fasta, &file, &output)),
+            strip_code(e.strip_path(k.read, &file, &output)),
         ),
         ("seqcol_bytes", seqcol_code(e.seqcol_bytes(input))),
         (
@@ -326,16 +383,16 @@ fn whole(e: &Engine, record: &Value, input: &[u8], dir: &Scratch) -> Vec<(&'stat
         (
             "combine_bytes",
             combine_code(e.combine_bytes(
-                FHR.as_bytes(),
+                k.metadata.as_bytes(),
                 Container::MetadataYaml,
                 input,
-                Container::Fasta,
+                k.named,
             )),
         ),
         (
             "combine_stream_bytes",
             combine_code(
-                e.combine_stream_bytes(FHR.as_bytes(), Container::MetadataYaml, Container::Fasta)
+                e.combine_stream_bytes(k.metadata.as_bytes(), Container::MetadataYaml, k.named)
                     .and_then(|mut s| {
                         s.hash(input)?;
                         s.end_hash()
@@ -344,22 +401,32 @@ fn whole(e: &Engine, record: &Value, input: &[u8], dir: &Scratch) -> Vec<(&'stat
         ),
         (
             "combine_path",
-            combine_code(e.combine_path(record, &file, Container::Fasta, &output, &[])),
+            combine_code(e.combine_path(record, &file, k.named, &output, &[])),
         ),
         (
             "convert_bytes",
-            combine_code(e.convert_bytes(input, Container::Fasta, Container::MetadataYaml)),
+            combine_code(e.convert_bytes(input, k.named, Container::MetadataYaml)),
         ),
         (
             "try_convert_bytes",
-            combine_code(e.try_convert_bytes(input, Container::Fasta, Container::MetadataYaml)),
+            combine_code(e.try_convert_bytes(input, k.named, Container::MetadataYaml)),
         ),
         (
             "read_metadata_path",
-            combine_code(e.read_metadata_path(Container::Fasta, &file)),
+            combine_code(e.read_metadata_path(k.named, &file)),
         ),
     ];
     let _ = std::fs::remove_file(&output);
+    if !fasta {
+        out.retain(|(label, _)| !label.starts_with("seqcol") && !label.starts_with("vital"));
+    }
+    if !k.all {
+        out.retain(|(label, _)| {
+            ["verify", "validate", "try_verify", "strip", "try_strip"]
+                .iter()
+                .any(|p| label.starts_with(p))
+        });
+    }
     out
 }
 
@@ -383,14 +450,8 @@ const LIMITS: [(u64, u64); 6] = [
 
 #[test]
 fn the_crossing_points() {
-    assert_eq!(HEADER_COPIES, 3);
-    assert_eq!(header_bytes_crossed_at(300), 301);
-    assert_eq!(memory_crossed_at(900), 301);
-    assert_eq!(memory_crossed_at(902), 301);
-    assert_eq!(memory_crossed_at(903), 302);
-    assert_eq!(memory_crossed_at(899), 300);
-    assert_eq!(header_bytes_crossed_at(u64::MAX), u64::MAX);
-    assert_eq!(memory_crossed_at(u64::MAX), u64::MAX / 3 + 1);
+    assert_eq!(header_at(300), 301);
+    assert_eq!([899, 900, 902, 903].map(memory_at), [300, 301, 301, 302]);
     let wanted: Vec<_> = LIMITS.iter().map(|(h, m)| expected(*h, *m)).collect();
     assert_eq!(wanted, [HEADER, MEMORY, HEADER, HEADER, HEADER, MEMORY]);
 }
@@ -573,23 +634,327 @@ fn metadata_reports_the_first_limit_crossed() {
     }
 }
 
-#[test]
-fn dump_old() {
-    let dir = Scratch::new("dump");
-    for (long, h, m) in [
-        (2usize << 20, 1u64 << 20, 70_000u64),
-        (1100, 900, 900),
-        (1100, 300, 899),
-    ] {
-        let plain = fasta(long);
-        let e = engine(h, m);
-        let record = e
-            .read_metadata(Container::MetadataYaml, FHR.as_bytes())
-            .unwrap();
-        for (t, input) in [("plain", plain.clone()), ("gzip", gzip(&plain))] {
-            for (label, got) in whole(&e, &record, &input, &dir) {
-                eprintln!("DUMP {long} {h} {m} {t} {label}: {got}");
+const FHGFF3: &str = "schema: https://w3id.org/fair-bioheaders/fhgff3/v0.6.0
+schemaVersion: '1.2'
+annotation: Synthetic annotation
+taxon:
+  name: Homo sapiens
+  uri: https://identifiers.org/taxonomy:9606
+version: 1.0.0
+metadataAuthor:
+- name: A
+dateCreated: '2026-10-13'
+";
+
+#[derive(Clone, Copy, Debug)]
+enum Eol {
+    Lf,
+    Crlf,
+    Cr,
+}
+
+impl Eol {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Eol::Lf => b"\n",
+            Eol::Crlf => b"\r\n",
+            Eol::Cr => b"\r",
+        }
+    }
+}
+
+/// An input built from segments, each a header line or not (comment,
+/// blank, version and record lines): the oracle counts header bytes by it,
+/// independently of the framer.
+struct Shape {
+    file: Vec<u8>,
+    /// The file offset (0-based) of each header byte, in order.
+    offsets: Vec<usize>,
+    /// The header byte count at the end of each header line.
+    line_ends: Vec<u64>,
+    /// The ordinal of the long header line's first byte and its length.
+    long: (u64, u64),
+}
+
+/// A header block of three header lines (the second long) with a comment
+/// line and a blank line between the first two, in `kind`'s syntax.
+fn shape(kind: Container, eol: Eol) -> Shape {
+    let e = eol.bytes();
+    let line = |t: &str| [t.as_bytes(), e].concat();
+    let prefix = if kind == Container::Fasta { ";~" } else { "#~" };
+    let comment = if kind == Container::Fasta {
+        "; comment"
+    } else {
+        "# comment"
+    };
+    let mut segments: Vec<(Vec<u8>, bool)> = Vec::new();
+    if kind == Container::Gff3 {
+        segments.push((line("##gff-version 3"), false));
+    }
+    segments.push((line(&format!("{prefix}a: b")), true));
+    segments.push((line(comment), false));
+    segments.push((line("  "), false));
+    segments.push((line(&format!("{prefix}note: {}", noise(100, 5))), true));
+    segments.push((line(&format!("{prefix}z: y")), true));
+    segments.push((
+        match kind {
+            Container::Fasta => [line(">s"), line("ACGT")].concat(),
+            Container::Gfa => line("S\t1\tACGT"),
+            _ => line("chr1\t.\tgene\t1\t4\t.\t+\t.\tID=g"),
+        },
+        false,
+    ));
+    let mut shape = Shape {
+        file: Vec::new(),
+        offsets: Vec::new(),
+        line_ends: Vec::new(),
+        long: (0, 0),
+    };
+    for (index, (bytes, header)) in segments.iter().enumerate() {
+        if *header {
+            if bytes.windows(5).any(|w| w == b"note:") {
+                shape.long = (shape.offsets.len() as u64 + 1, bytes.len() as u64);
             }
+            shape
+                .offsets
+                .extend(shape.file.len()..shape.file.len() + bytes.len());
+            shape.line_ends.push(shape.offsets.len() as u64);
+        }
+        shape.file.extend_from_slice(bytes);
+        let _ = index;
+    }
+    shape
+}
+
+/// The limit the rule reports for `shape` under (H, M, L), or `None`: each
+/// limit is crossed at a header byte (H + 1; the first n with 3n > M; the
+/// last byte of header line L + 1), the earliest is reported, and on a tie
+/// header-bytes, then the in-memory limit, then header-lines.
+fn oracle(shape: &Shape, h: u64, m: u64, l: Option<u64>) -> Option<(&'static str, u64)> {
+    let total = shape.offsets.len() as u64;
+    let mut crossed = vec![(header_at(h), 0, HEADER), (memory_at(m), 1, MEMORY)];
+    if let Some(&end) = l.and_then(|l| shape.line_ends.get(l as usize)) {
+        crossed.push((end, 2, LINES));
+    }
+    crossed
+        .into_iter()
+        .filter(|(at, _, _)| *at <= total)
+        .min()
+        .map(|(at, _, code)| (code, at))
+}
+
+/// Tools#319 beyond one shape: FASTA, GFA and GFF3 (after its version
+/// line); LF, CRLF and CR-only line breaks; a comment and a blank line in
+/// the header block; the crossing byte at the block's second byte (limits
+/// are positive; not in GFF3, whose line 1 `header_bytes` also bounds), a line's
+/// first and second prefix bytes, mid line, its line break (both bytes of a
+/// CRLF) and the next line's first byte; header first, in-memory first,
+/// ties and either alone; `header_lines` crossed at the same byte or not;
+/// negative controls (the block exactly at `header_bytes`, at floor(M / 3),
+/// at the line limit); named and sniffed (`Auto`) containers; plain and
+/// gzip; pieces cut around the crossing byte. The expected code comes from
+/// the segment oracle above.
+#[test]
+fn every_shape_reports_the_first_limit_crossed() {
+    const BIG_H: u64 = 1 << 20;
+    const BIG_M: u64 = 1 << 30;
+    let dir = Scratch::new("shapes");
+    let plain_engine = Engine::new().unwrap();
+    let mut checked = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    for kind in [Container::Fasta, Container::Gfa, Container::Gff3] {
+        let metadata = if kind == Container::Gff3 { FHGFF3 } else { FHR };
+        let record = plain_engine
+            .read_metadata(Container::MetadataYaml, metadata.as_bytes())
+            .unwrap();
+        for eol in [Eol::Lf, Eol::Crlf, Eol::Cr] {
+            let s = shape(kind, eol);
+            let total = s.offsets.len() as u64;
+            let (first, len) = s.long;
+            let eol_len = eol.bytes().len() as u64;
+            let last = first + len - 1;
+            let points = [
+                2,
+                first,
+                first + 1,
+                first + 40,
+                last + 1 - eol_len,
+                last,
+                last + 1,
+            ];
+            let mut limits: Vec<(u64, u64, Option<u64>)> = Vec::new();
+            for p in points {
+                limits.extend([
+                    (p - 1, 3 * p, None),
+                    (p, 3 * (p - 1), None),
+                    (p - 1, 3 * (p - 1), None),
+                    (p - 1, 3 * p - 1, None),
+                    (p - 1, BIG_M, None),
+                    (BIG_H, 3 * (p - 1), None),
+                ]);
+            }
+            limits.extend([
+                (BIG_H, BIG_M, Some(1)),
+                (last - 1, BIG_M, Some(1)),
+                (BIG_H, 3 * (last - 1), Some(1)),
+                (last, BIG_M, Some(1)),
+                (first + 39, BIG_M, Some(1)),
+                (total, 3 * total, None),
+                (total, 3 * total, Some(3)),
+                (total, 3 * total - 1, None),
+                (total - 1, 3 * total, None),
+            ]);
+            // GFF3's line 1 must fit `header_bytes` to be read as a version
+            // line (G1), so tiny header limits are not this rule's there.
+            limits.retain(|(h, _, _)| kind != Container::Gff3 || *h >= 32);
+            for (h, m, l) in limits {
+                let want = oracle(&s, h, m, l);
+                seen.insert(want.map(|w| w.0));
+                let mut builder = EngineBuilder::new()
+                    .limit(LimitKind::HeaderBytes, h)
+                    .limit(LimitKind::InMemoryDecompressedBytes, m);
+                if let Some(l) = l {
+                    builder = builder.limit(LimitKind::HeaderLines, l);
+                }
+                let e = builder.build().unwrap();
+                let gz = gzip(&s.file);
+                for (transport, input) in [("plain", &s.file), ("gzip", &gz)] {
+                    let n = input.len();
+                    let mut sizes = vec![1, 2, 3, 7, 16, 17, n / 2, n - 1, n];
+                    if let (Some((_, at)), "plain") = (want, transport) {
+                        let off = s.offsets[at as usize - 1] + 1;
+                        sizes.extend([off - 1, off, off + 1]);
+                    }
+                    sizes.retain(|z| (1..=n).contains(z));
+                    sizes.sort_unstable();
+                    sizes.dedup();
+                    for read in [kind, Container::Auto] {
+                        let k = Kinds {
+                            read,
+                            named: kind,
+                            metadata,
+                            all: read != Container::Auto,
+                        };
+                        let context = format!(
+                            "{kind:?} {eol:?} {transport} read as {read:?}, H {h}, M {m}, L {l:?}"
+                        );
+                        let mut results = whole_of(&k, &e, &record, input, &dir);
+                        for size in &sizes {
+                            for (label, got) in streams_of(&k, &e, &record, input, *size) {
+                                results.push((label, format!("{got} (pieces of {size})")));
+                            }
+                        }
+                        for (label, got) in results {
+                            // Combine reads its metadata under these limits
+                            // and stamps a header of its own, which can cross
+                            // them: only the input's limit errors (which come
+                            // first) are compared.
+                            if label.starts_with("combine")
+                                && (want.is_none() || label.contains("bytes"))
+                            {
+                                continue;
+                            }
+                            let code = got.split(' ').next().unwrap();
+                            match want {
+                                Some((w, _)) => assert_eq!(code, w, "{label}: {context}: {got}"),
+                                None => assert!(
+                                    !code.starts_with("LIMIT.") && !code.starts_with("failed"),
+                                    "{label}: {context}: {got}"
+                                ),
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [None, Some(HEADER), Some(LINES), Some(MEMORY)]
+    );
+    assert!(checked > 100_000, "{checked}");
+}
+
+/// Combine's generated header (the record stamped into the output) is
+/// framed under the same limits: past them its rejection is the one a
+/// verify of the whole stamped file gives, and that is the limit crossed
+/// first.
+#[test]
+fn combines_generated_header_reports_the_first_limit_crossed() {
+    let plain = Engine::new().unwrap();
+    let mut yaml = FHR.to_owned();
+    yaml.push_str(&format!("description: {}\n", noise(1100, 9)));
+    let record = plain
+        .read_metadata(Container::MetadataYaml, yaml.as_bytes())
+        .unwrap();
+    let body = b">s\nACGT\n";
+    for (h, m) in LIMITS {
+        let e = engine(h, m);
+        let want = expected(h, m);
+        let whole = e.combine_value(&record, body, Container::Fasta);
+        assert_eq!(combine_code(whole), want, "combine_value {h} {m}");
+        for size in [1, 3, body.len()] {
+            let streamed = (|| {
+                let mut s = e.combine_stream(&record, Container::Fasta)?;
+                for piece in body.chunks(size) {
+                    s.hash(piece)?;
+                }
+                s.end_hash()
+            })();
+            assert_eq!(
+                combine_code(streamed),
+                want,
+                "combine stream {h} {m} {size}"
+            );
+        }
+        let dir = Scratch::new("generated");
+        let file = dir.write("seq.fa", body);
+        let out = dir.0.join("out.fa");
+        assert_eq!(
+            combine_code(e.combine_path(&record, &file, Container::Fasta, &out, &[])),
+            want,
+            "combine_path {h} {m}"
+        );
+    }
+}
+
+/// The FHGM model check frames its carrier under the reader's limits,
+/// `in_memory_decompressed_bytes` included (Tools#319), so it reports the
+/// limit a verify of the carrier reports.
+#[test]
+fn fhgm_reports_the_first_limit_crossed() {
+    let mut carrier = b"##gff-version 3\n#~short: x\n#~note: ".to_vec();
+    carrier.extend_from_slice(noise(1100, 13).as_bytes());
+    carrier.extend_from_slice(b"\nchr1\t.\tgene\t1\t4\t.\t+\t.\tID=g\n");
+    for (h, m, want) in [
+        (900, 900, Some(MEMORY)),
+        (300, 2700, Some(HEADER)),
+        (300, 900, Some(HEADER)),
+        (300, 899, Some(MEMORY)),
+        (1 << 20, 900, Some(MEMORY)),
+        (1 << 20, 1 << 30, None),
+    ] {
+        let e = engine(h, m);
+        let verify = report_code(e.verify_bytes(Operation::Verify, Container::Gff3, &carrier));
+        let fhgm = e.fhgm_check_models(
+            &carrier,
+            &[],
+            FhgmOptions {
+                enabled: true,
+                contract: FhgmContract::Native,
+            },
+        );
+        let fhgm = match fhgm {
+            Err(FhgmError::Limit(d)) => d.code.to_owned(),
+            other => format!("{:?}", other.map(|_| "report")),
+        };
+        match want {
+            Some(w) => {
+                assert_eq!(verify, w, "verify {h} {m}");
+                assert_eq!(fhgm, w, "fhgm {h} {m}");
+            }
+            None => assert!(!fhgm.starts_with("LIMIT."), "fhgm {h} {m}: {fhgm}"),
         }
     }
 }

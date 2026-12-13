@@ -111,6 +111,13 @@ const ORDER_TIE: &str = r#"{"limits":{"header_bytes":300,"in_memory_decompressed
 /// 100,001: a 150 KB header line read whole crosses both in one piece.
 const ORDER_LARGE: &str =
     r#"{"limits":{"header_bytes":100000,"in_memory_decompressed_bytes":65536}}"#;
+/// A metadata file: the in-memory limit crossed first (byte 401; 601 for
+/// `metadata_bytes`).
+const ORDER_META_MEMORY: &str =
+    r#"{"limits":{"metadata_bytes":600,"in_memory_decompressed_bytes":400}}"#;
+/// A metadata file: both crossed at byte 401 (`LIMIT.metadata-bytes`).
+const ORDER_META_TIE: &str =
+    r#"{"limits":{"metadata_bytes":400,"in_memory_decompressed_bytes":400}}"#;
 
 /// Where an input comes from: a file the harness reads, or inline bytes.
 #[derive(Clone)]
@@ -176,6 +183,8 @@ impl Cases {
             ORDER_MEMORY,
             ORDER_TIE,
             ORDER_LARGE,
+            ORDER_META_MEMORY,
+            ORDER_META_TIE,
         ] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
         }
@@ -3317,6 +3326,101 @@ fn limit_order_cases(cases: &mut Cases) {
             assert!(!json.contains(other), "{case}: {json}");
         }
     }
+    // FHGM frames its carrier under the same limits (the in-memory one
+    // included), so it reports what verify reports.
+    let mut carrier = b"##gff-version 3\n#~short: x\n#~note: ".to_vec();
+    carrier.extend_from_slice(&long_header_fasta(1100)[20..1110]);
+    carrier.extend_from_slice(b"\nchr1\t.\tgene\t1\t4\t.\t+\t.\tID=g\n");
+    let carrier = Input::Bytes(carrier);
+    for (label, options, code) in [
+        ("header-first", ORDER_HEADER, "LIMIT.header-bytes"),
+        (
+            "memory-first",
+            ORDER_MEMORY,
+            "LIMIT.in-memory-decompressed-bytes",
+        ),
+        ("tie", ORDER_TIE, "LIMIT.header-bytes"),
+    ] {
+        let id = format!("limit-order/fhgm/{label}");
+        let doc = cases.fhgm(
+            &id,
+            options,
+            &carrier,
+            &[],
+            api::FHGM_NATIVE,
+            api::FHGM_ENABLED,
+        );
+        assert!(doc.to_string().contains(code), "{id}: {doc}");
+        let id = format!("limit-order/fhgm/{label}/verify");
+        cases.verify(&id, options, 1, 4, &carrier);
+        assert!(cases.last_json[&id].contains(code), "{id}");
+    }
+    // A metadata file: `metadata_bytes` and the in-memory limit both count
+    // the bytes held; the first crossed is reported, `metadata_bytes` on a
+    // tie.
+    let mut yaml = FHR.to_vec();
+    yaml.extend_from_slice(b"description: ");
+    yaml.extend_from_slice(&long_header_fasta(700)[20..700]);
+    yaml.extend_from_slice(b"\n");
+    for (label, options, code, other) in [
+        (
+            "memory-first",
+            ORDER_META_MEMORY,
+            "LIMIT.in-memory-decompressed-bytes",
+            "LIMIT.metadata-bytes",
+        ),
+        (
+            "tie",
+            ORDER_META_TIE,
+            "LIMIT.metadata-bytes",
+            "LIMIT.in-memory-decompressed-bytes",
+        ),
+    ] {
+        for (transport, data) in [("plain", yaml.clone()), ("gzip", gzip(&yaml))] {
+            let input = Input::Bytes(data.clone());
+            let id = |call: &str| format!("limit-order/metadata/{label}/{transport}/{call}");
+            let mut ids = Vec::new();
+            for op in [0, 1] {
+                cases.verify(&id(&format!("verify/{op}")), options, op, 5, &input);
+                ids.push(id(&format!("verify/{op}")));
+            }
+            cases.convert(&id("convert"), options, 5, &input, 6);
+            ids.push(id("convert"));
+            let mut sizes = vec![1, 7, 399, 400, 401, data.len()];
+            sizes.retain(|z| *z <= data.len());
+            sizes.dedup();
+            for size in sizes {
+                for op in [0, 1] {
+                    cases.stream(
+                        &id(&format!("stream/{op}/{size}")),
+                        options,
+                        op,
+                        5,
+                        size,
+                        &input,
+                    );
+                    ids.push(id(&format!("stream/{op}/{size}")));
+                }
+                cases.convert_stream(
+                    &id(&format!("convert-stream/{size}")),
+                    options,
+                    5,
+                    &input,
+                    6,
+                    VsPieces::Uniform(size),
+                    false,
+                );
+                ids.push(id(&format!("convert-stream/{size}")));
+            }
+            for case in ids {
+                let json = &cases.last_json[&case];
+                assert!(
+                    json.contains(code) && !json.contains(other),
+                    "{case}: {json}"
+                );
+            }
+        }
+    }
 }
 
 /// Every BGZF block boundary of `b`, and one byte either side.
@@ -3617,4 +3721,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 43593;
+const CASES: u64 = 43683;

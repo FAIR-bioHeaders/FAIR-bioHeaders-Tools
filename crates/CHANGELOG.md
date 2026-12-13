@@ -16,8 +16,9 @@ rather than copied (except while the transport, the container or a header
 line is undecided), the header block, the GFF3 directives it compares and
 the report are allocated fallibly and exactly sized, the record's
 evaluation room is reserved and its checks run under the check room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
-out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7 and
-the native results are unchanged.
+out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7.
+Native results are unchanged except for the limit order of Tools#319
+(Changed, below).
 
 Least memory in Node (free bytes beside the engine; measured with a
 581-byte FASTA, bisected then swept in 256-byte steps, memory held in one
@@ -53,10 +54,10 @@ Changed:
   block); the in-memory limit M, which charges each header byte three
   times, at header byte floor(M / 3) + 1; a byte crossing both reports
   `LIMIT.header-bytes`. Before, a piece that crossed both reported
-  `LIMIT.header-bytes`, so pieces of about 1 MiB or more, and whole-input
-  calls that frame the input in one piece (`strip_bytes`,
-  `combine_bytes`, `convert_bytes`, `seqcol_bytes`, `vital_stats_bytes`,
-  a whole-input validate), could differ from a file or smaller pieces.
+  `LIMIT.header-bytes`, so large pieces, and the whole-input calls that
+  frame a plain input in one piece (`strip_bytes`, `try_strip_bytes`,
+  `combine_bytes`, `combine_stream_bytes`), could differ from a file or
+  smaller pieces.
   Changed diagnostics, all for inputs over both limits where the
   in-memory limit is crossed first:
   - `LIMIT.header-bytes` becomes `LIMIT.in-memory-decompressed-bytes`
@@ -64,10 +65,11 @@ Changed:
     in-memory limit of M bytes`, same line). For example a 2 MiB header
     line under the default `header_bytes` (1 MiB) and
     `in_memory_decompressed_bytes` 70,000 (crossed at header byte 23,334)
-    was `LIMIT.header-bytes` from `strip_bytes`, `combine_bytes` and
-    `convert_bytes`, and from any stream fed it in one piece; it is now
-    `LIMIT.in-memory-decompressed-bytes` everywhere, as a file already
-    gave. With `header_bytes` 900 and the in-memory limit 900, a 1,100-byte
+    was, plain, `LIMIT.header-bytes` from `strip_bytes`, `try_strip_bytes`,
+    `combine_bytes` and `combine_stream_bytes` and from any stream fed it
+    in one piece; it is now `LIMIT.in-memory-decompressed-bytes`
+    everywhere, as a file, verify, convert, SeqCol, vitalStats and every
+    gzip input already gave. With `header_bytes` 900 and the in-memory limit 900, a 1,100-byte
     header line was `LIMIT.header-bytes` from every whole-input and file
     call and `LIMIT.in-memory-decompressed-bytes` in pieces that put header
     bytes 301 and 901 (the two crossing points) apart; it is now the
@@ -77,6 +79,14 @@ Changed:
     1, `LIMIT.metadata-bytes` on a tie): `LIMIT.metadata-bytes` becomes
     `LIMIT.in-memory-decompressed-bytes` when M < `metadata_bytes` and one
     piece crossed both (the defaults, 64 MiB and 1 GiB, never do).
+  - The FHGM model check (`fhgm_check_models`, `fh_engine_fhgm_check_models`,
+    `fh_fhgm_check_models`) now applies `in_memory_decompressed_bytes` to its
+    carrier's header block as the reader does; it applied only
+    `header_bytes` and `header_lines`. A carrier over the in-memory limit
+    is now `LIMIT.in-memory-decompressed-bytes` where FHGM read it or
+    reported `LIMIT.header-bytes` (for example a 1,100-byte header line
+    with both limits 900 bytes, or with `header_bytes` 2,000 and the
+    in-memory limit 900), so FHGM and verify report the same limit.
   Inputs over one limit, or where the header limit is crossed first or at
   the same byte, are unchanged. The Wasm interface stays 0.10 (not yet
   released) and the C ABI 0.7: no symbol, export, signature or code

@@ -216,6 +216,40 @@ def test_the_first_limit_crossed_is_reported(
     assert engine.strip(path, container="fasta", output=out).diagnostic.code == code
 
 
+# Tools#319 for a metadata file: metadata_bytes and in_memory_decompressed_bytes
+# both count the bytes held; the first crossed is reported (metadata_bytes on
+# a tie), from bytes, a path and a stream.
+@pytest.mark.parametrize(
+    "metadata, memory, code",
+    [
+        (600, 400, "LIMIT.in-memory-decompressed-bytes"),
+        (400, 600, "LIMIT.metadata-bytes"),
+        (400, 400, "LIMIT.metadata-bytes"),
+        (401, 400, "LIMIT.in-memory-decompressed-bytes"),
+    ],
+)
+def test_metadata_reports_the_first_limit_crossed(metadata, memory, code, tmp_path):
+    data = (
+        FHR.encode()
+        + b"description: "
+        + bytes(97 + (i * 7919) % 26 for i in range(700))
+        + b"\n"
+    )
+    path = tmp_path / "m.yaml"
+    path.write_bytes(data)
+    engine = fht.Engine(
+        limits={"metadata_bytes": metadata, "in_memory_decompressed_bytes": memory}
+    )
+    for op in (engine.verify, engine.validate):
+        for source in (data, str(path)):
+            assert op(source, container="metadata-yaml").first_error().code == code
+    for size in (1, 7, 399, 400, 401, len(data)):
+        with engine.stream("verify", container="metadata-yaml") as stream:
+            for i in range(0, len(data), size):
+                stream.feed(data[i : i + size])
+            assert stream.finish().first_error().code == code, size
+
+
 class HeaderThenRaise(io.RawIOBase):
     """Returns ``first`` on the first read and raises on any later read."""
 

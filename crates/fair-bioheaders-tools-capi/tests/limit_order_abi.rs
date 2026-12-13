@@ -191,3 +191,129 @@ fn the_first_limit_crossed_through_the_abi() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn engine_with(limits: &[(i32, u64)]) -> (*mut fh_engine, *mut fh_options) {
+    let mut o = ptr::null_mut();
+    unsafe { fh_options_new(&mut o) };
+    for (kind, value) in limits {
+        assert_eq!(unsafe { fh_options_set_limit(o, *kind, *value) }, FH_OK);
+    }
+    let mut e = ptr::null_mut();
+    assert_eq!(unsafe { fh_engine_new(o, &mut e, ptr::null_mut()) }, FH_OK);
+    (e, o)
+}
+
+/// A metadata file over both `FH_LIMIT_METADATA_BYTES` and the in-memory
+/// limit reports the first crossed (byte limit + 1 each;
+/// `LIMIT.metadata-bytes` on a tie), from a buffer, a file and a stream.
+#[test]
+fn metadata_reports_the_first_limit_crossed_through_the_abi() {
+    let mut yaml = b"schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\ndescription: ".to_vec();
+    yaml.extend_from_slice(&fasta()[20..720]);
+    yaml.push(b'\n');
+    let dir = std::env::temp_dir().join(format!("fh-abi-319-meta-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    let path = path.to_str().unwrap().as_bytes().to_vec();
+    for (metadata, memory, want) in [
+        (600, 400, MEMORY),
+        (400, 600, "LIMIT.metadata-bytes"),
+        (400, 400, "LIMIT.metadata-bytes"),
+        (401, 400, MEMORY),
+    ] {
+        let (e, o) = engine_with(&[
+            (FH_LIMIT_METADATA_BYTES, metadata),
+            (FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES, memory),
+        ]);
+        for op in [FH_OP_VALIDATE, FH_OP_VERIFY] {
+            let c = FH_C_METADATA_YAML;
+            let mut r = ptr::null_mut();
+            let rc = unsafe {
+                fh_verify_bytes(e, op, c, yaml.as_ptr(), yaml.len(), &mut r, ptr::null_mut())
+            };
+            assert_eq!(rc, FH_OK);
+            assert_eq!(result_code(r), want, "bytes {metadata} {memory}");
+            let mut r = ptr::null_mut();
+            let rc = unsafe {
+                fh_verify_file(e, op, c, path.as_ptr(), path.len(), &mut r, ptr::null_mut())
+            };
+            assert_eq!(rc, FH_OK);
+            assert_eq!(result_code(r), want, "file {metadata} {memory}");
+            for size in [1, 7, 399, 400, 401, yaml.len()] {
+                let mut s = ptr::null_mut();
+                unsafe { fh_stream_new(e, op, c, &mut s, ptr::null_mut()) };
+                for chunk in yaml.chunks(size) {
+                    let mut complete = 0;
+                    let rc = unsafe {
+                        fh_stream_feed(
+                            s,
+                            chunk.as_ptr(),
+                            chunk.len(),
+                            &mut complete,
+                            ptr::null_mut(),
+                        )
+                    };
+                    assert_eq!(rc, FH_OK);
+                }
+                let mut r = ptr::null_mut();
+                assert_eq!(
+                    unsafe { fh_stream_finish(s, &mut r, ptr::null_mut()) },
+                    FH_OK
+                );
+                unsafe { fh_stream_free(s) };
+                assert_eq!(result_code(r), want, "stream {metadata} {memory} {size}");
+            }
+        }
+        unsafe {
+            fh_engine_free(e);
+            fh_options_free(o);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The FHGM model check frames its carrier under the reader's limits,
+/// the in-memory one included, so it reports what verify reports.
+#[test]
+fn fhgm_reports_the_first_limit_crossed_through_the_abi() {
+    let mut carrier = b"##gff-version 3\n#~short: x\n#~note: ".to_vec();
+    carrier.extend_from_slice(&fasta()[20..1110]);
+    carrier.extend_from_slice(b"\nchr1\t.\tgene\t1\t4\t.\t+\t.\tID=g\n");
+    for (header_bytes, memory, want) in [
+        (900, 900, MEMORY),
+        (300, 2700, HEADER),
+        (300, 900, HEADER),
+        (1 << 20, 900, MEMORY),
+    ] {
+        let (e, o) = engine(header_bytes, memory);
+        let mut r = ptr::null_mut();
+        let rc = unsafe {
+            fh_engine_fhgm_check_models(
+                e,
+                carrier.as_ptr(),
+                carrier.len(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                FH_FHGM_NATIVE,
+                FH_FHGM_ENABLED,
+                &mut r,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, FH_OK);
+        assert_eq!(unsafe { fh_fhgm_status(r) }, FH_FHGM_LIMIT);
+        let (mut p, mut n) = (ptr::null(), 0);
+        assert_eq!(
+            unsafe { fh_fhgm_diag_text(r, FH_DIAG_CODE, &mut p, &mut n) },
+            FH_OK
+        );
+        assert_eq!(bytes_of(p, n), want.as_bytes(), "{header_bytes} {memory}");
+        unsafe {
+            fh_fhgm_free(r);
+            fh_engine_free(e);
+            fh_options_free(o);
+        }
+    }
+}

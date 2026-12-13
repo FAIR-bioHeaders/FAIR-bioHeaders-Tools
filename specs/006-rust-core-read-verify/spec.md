@@ -483,11 +483,16 @@ release once published, which is byte-for-byte the same code.
     each header byte three times (`HEADER_COPIES`: the retained lines, their
     decoded texts and the joined YAML document), so it is crossed at the
     first header byte n with 3n > M, that is n = floor(M / 3) + 1. A byte
-    that crosses both reports `LIMIT.header-bytes`. The engine fails at the
-    piece holding that byte, without reading on. A metadata input follows
+    that crosses both reports `LIMIT.header-bytes`. The engine fails as
+    soon as the framer has framed that byte: at most the next feed or the
+    finish (a CR ending a piece waits for the next byte, a line's first
+    bytes for its prefix, up to 6 for GFF3's `##FASTA`, and the first 2
+    bytes for the gzip magic or 16 for sniffing an `auto` input); later
+    bytes never change the result. A metadata input follows
     the same rule for `metadata_bytes` (crossed at byte `metadata_bytes` +
     1) and the in-memory limit (byte M + 1), `LIMIT.metadata-bytes` on a
-    tie.
+    tie. The FHGM model check frames its carrier under the same three
+    limits (`header_bytes`, `header_lines`, `in_memory_decompressed_bytes`).
 
 **Selection and validation** (#213 criteria 1–4)
 

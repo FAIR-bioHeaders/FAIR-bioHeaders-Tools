@@ -118,8 +118,12 @@ After instantiation the host calls `_initialize()` once.
   byte three times (the retained lines, their decoded texts and the joined
   YAML document), so it is crossed at the first header byte n with
   3n > M, n = floor(M / 3) + 1. A byte that crosses both reports
-  `LIMIT.header-bytes`. The call fails in the feed holding that byte; it
-  never reads on to decide. A metadata input follows the same rule for
+  `LIMIT.header-bytes`. The call fails as soon as the framer has framed
+  that byte, at most the next feed or the finish (a CR ending a feed waits
+  for the next byte, a line's first bytes for its prefix, up to 6 for
+  GFF3's `##FASTA`, the first 2 bytes for the gzip magic or 16 for
+  sniffing `auto`); later bytes never change the result. The FHGM call
+  frames its carrier under the same limits. A metadata input follows the same rule for
   `metadata_bytes` (byte `metadata_bytes` + 1) and the in-memory limit
   (byte M + 1), `LIMIT.metadata-bytes` on a tie. (Before, the framer
   checked the header size before the copies on each piece, so a piece
@@ -1205,7 +1209,8 @@ call without poisoning the instance.
 - Still 0.10 (Tools#319, before 0.10 is released): the limit order above.
   It changes the diagnostic of some inputs over both header limits (from
   `LIMIT.header-bytes` to `LIMIT.in-memory-decompressed-bytes`, or for
-  metadata from `LIMIT.metadata-bytes` to it) relative to 0.9, which
+  metadata from `LIMIT.metadata-bytes` to it, and makes `fh_fhgm_check_models`
+  apply `in_memory_decompressed_bytes` to its carrier) relative to 0.9, which
   0.10 already refuses; no export, signature, document key or code is
   added or removed, so the minor is not bumped again. The C ABI stays 0.7
   (its symbols are unchanged; the same codes, reported by the rule).

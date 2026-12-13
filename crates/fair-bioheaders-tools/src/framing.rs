@@ -144,7 +144,7 @@ pub const HEADER_COPIES: u64 = 3;
 /// The 1-based header byte (prefixes and line breaks counted, from the start
 /// of the header block) at which the header block crosses `header_bytes`:
 /// the first byte past the limit.
-pub fn header_bytes_crossed_at(header_bytes: u64) -> u64 {
+pub(crate) fn header_bytes_crossed_at(header_bytes: u64) -> u64 {
     header_bytes.saturating_add(1)
 }
 
@@ -157,7 +157,7 @@ pub fn header_bytes_crossed_at(header_bytes: u64) -> u64 {
 /// When a header byte crosses both limits at once (the same byte), the
 /// header-bytes limit is reported; otherwise the one crossed at the earlier
 /// byte is, however the input is split (Tools#319).
-pub fn memory_crossed_at(in_memory_decompressed_bytes: u64) -> u64 {
+pub(crate) fn memory_crossed_at(in_memory_decompressed_bytes: u64) -> u64 {
     in_memory_decompressed_bytes / HEADER_COPIES + 1
 }
 
@@ -677,6 +677,19 @@ fn mib(bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tools#319: the header byte at which each limit is crossed.
+    #[test]
+    fn the_crossing_points() {
+        assert_eq!(HEADER_COPIES, 3);
+        assert_eq!(header_bytes_crossed_at(300), 301);
+        assert_eq!(memory_crossed_at(900), 301);
+        assert_eq!(memory_crossed_at(902), 301);
+        assert_eq!(memory_crossed_at(903), 302);
+        assert_eq!(memory_crossed_at(899), 300);
+        assert_eq!(header_bytes_crossed_at(u64::MAX), u64::MAX);
+        assert_eq!(memory_crossed_at(u64::MAX), u64::MAX / 3 + 1);
+    }
 
     type Framed = (Vec<(Vec<u8>, u64)>, Vec<u8>, bool);
 
