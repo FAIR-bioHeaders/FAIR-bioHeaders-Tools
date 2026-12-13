@@ -473,14 +473,15 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
   - An empty feed, or one after the verdict, reserves nothing.
   - The rejection document of combine and convert is reserved and exactly sized.
   - `ConvertStream::feed` returns `VerifyError`, which has no rejection; its finish is guarded like `convert_bytes`.
-  - JS stream `free()` swallows only a poisoned instance's failure; Java parses the convert progress document.
+  - JS stream `free()` swallows only a poisoned instance's failure; Java parses the progress documents of the verify, vitalStats and convert streams strictly.
   - Docs:
     - framing in place except while the transport, container or a header line is undecided;
     - the evaluation room, not `SchemaRoom`, holds the fixed 512 KiB;
     - large headers cost more;
     - the seed band of a fresh engine's lazily compiled validator.
   - Sweeps:
-    - no exact edge is asserted (a 256 KiB band);
+    - no exact edge is asserted for calls that check a record on a fresh engine (a 256 KiB band; strip, vitalStats and the combine stream keep theirs);
+    - the fine pass starts a coarse step and the band below the coarse fit;
     - new Node shapes: GFF3 directives, GFA, `auto`, validate, whole-input verify and convert, fine from 0 under 4 MiB, repeats for schema-failing shapes (`api-memory-6`);
     - Chicory: the directive shape, chunked and whole;
     - a test that an empty feed reserves nothing.

@@ -585,11 +585,13 @@ function extensionMetadata(keys, width) {
 // of MiB, so a 64 KiB sweep from the inputs up took most of an hour; the
 // largest take coarser steps, or the node job runs out of time). Every step
 // is FH_E_RANGE or the result, and once the result fits it always fits.
-function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 } = {}) {
-  // No exact edge is asserted (decided 2026-12-13): a fresh engine's lazily
-  // compiled schema validator follows the CSPRNG-seeded hashing, so within
-  // BAND above its first result a call may still run out by chance (review
-  // of #322), but never past it, and never traps.
+function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16, band = 0 } = {}) {
+  // `band`: for a call that checks a record on a fresh engine (BAND), no
+  // exact edge is asserted (decided 2026-12-13): its lazily compiled schema
+  // validator follows the CSPRNG-seeded hashing, so within `band` above its
+  // first result it may still run out by chance (review of #322), never
+  // past it, and never traps. Other calls keep an exact edge (band 0). The
+  // fine pass starts 8 MiB below the coarse fit, well below any band.
   let coarse = Infinity;
   for (let free = start; coarse === Infinity; free += up) {
     if (attempt(free) === "result") coarse = free;
@@ -600,11 +602,11 @@ function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 
     if (attempt(free) === "result") {
       fits = Math.min(fits, free);
     } else {
-      assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+      assert.ok(fits === Infinity || free <= fits + band, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
       range += 1;
     }
   }
-  assert.ok(fits <= coarse + BAND, what);
+  assert.ok(fits <= coarse + band, what);
   return { fits, range };
 }
 
@@ -717,7 +719,8 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
       assert.deepEqual(r.output, reference.output, what);
       return "result";
     };
-    const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt, steps);
+    // Combine checks the record on a fresh engine: BAND.
+    const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt, { ...steps, band: BAND });
     console.log(`combine ${what}: first result with ${fits} bytes free (${range} range steps)`);
     assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }
@@ -808,7 +811,7 @@ sweep("memory-2")("strip across the point where memory runs out: FH_E_RANGE or i
         seen.result += 1;
         fits = Math.min(fits, free);
       } else {
-        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
       }
     }
     // A rejection found early needs no input-sized memory (the dry run
@@ -1449,7 +1452,8 @@ sweep("memory-3")("parent links across the point where memory runs out: FH_E_RAN
       assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
       return "result";
     };
-    const { fits, range } = sweepFree(what, start, attempt, steps);
+    // The call checks records on a fresh engine: BAND.
+    const { fits, range } = sweepFree(what, start, attempt, { ...steps, band: BAND });
     console.log(`parent links ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${range} range steps)`);
     assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }
@@ -1748,7 +1752,8 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
       assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
       return "result";
     };
-    const { fits, range } = sweepFree(what, start, attempt, steps);
+    // The call checks records on a fresh engine: BAND.
+    const { fits, range } = sweepFree(what, start, attempt, { ...steps, band: BAND });
     console.log(`FHGM ${what}: inputs ${start} bytes, first result with ${fits} bytes free (${(fits / 2 ** 20).toFixed(2)} MiB, ${range} range steps)`);
     assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
   }
@@ -2183,11 +2188,11 @@ sweep("memory-4")("a chunked vitalStats across the point where memory runs out: 
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
-        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
         range += 1;
       }
     }
-    assert.ok(fits <= coarse + BAND && (range > 0 || coarse === 0), `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    assert.ok(fits <= coarse && (range > 0 || coarse === 0), `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
     console.log(`vitalStats stream ${what} (${input.length} bytes in ${size}-byte chunks): its result from ${fits} bytes free beside the engine`);
   }
 });
@@ -2218,7 +2223,7 @@ sweep("memory-4")("whole-input vitalStats across the point where memory runs out
       for (const [p, n] of held) core.rawVoid("fh_free", p, n);
       assert.equal(engine.vitalStats(utf8(">s\nA\n")).status, "computed", what);
       if (r === undefined) {
-        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
         seen.range += 1;
       } else {
         assert.equal(r.json, reference.json, what);
@@ -2690,11 +2695,11 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
-        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
         range += 1;
       }
     }
-    assert.ok(fits <= coarse + BAND && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    assert.ok(fits <= coarse && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
     minimums[what] = { fits, ranOut };
     console.log(`combine stream ${what} (${metadata.length} bytes of metadata, ${seq.length} of sequence): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
   }
@@ -3039,7 +3044,10 @@ function boundedSweep(shapes) {
     }
     let fits = Infinity;
     let range = 0;
-    const from = coarse <= 2 ** 22 ? 0 : coarse - up;
+    // From 0 for a fit within 4 MiB; else from one coarse step and BAND
+    // below it, since a chance FH_E_RANGE at the coarse step just above the
+    // true fit puts the coarse fit a step too high (review of #322).
+    const from = coarse <= 2 ** 22 ? 0 : Math.max(0, coarse - up - BAND);
     for (let free = from; free <= coarse + past; free += fine) {
       const outcomes = attempt(free);
       if (outcomes.has("result")) fits = Math.min(fits, free);

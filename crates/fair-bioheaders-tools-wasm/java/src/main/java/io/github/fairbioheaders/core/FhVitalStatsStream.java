@@ -37,7 +37,7 @@ public final class FhVitalStatsStream implements AutoCloseable {
      */
     public boolean feed(byte[] chunk) {
         Objects.requireNonNull(chunk, "chunk");
-        return core.checked("fh_vital_stats_stream_feed", handle, chunk).json().contains("\"complete\"");
+        return FhCore.progressComplete(core.checked("fh_vital_stats_stream_feed", handle, chunk).json());
     }
 
     /** Finish: the vitalStats document (JSON). */

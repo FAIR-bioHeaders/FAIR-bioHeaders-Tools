@@ -516,13 +516,25 @@ class FhCoreTest {
     }
 
     /**
-     * The width above a call's first result within which it may still run out by chance: a
-     * fresh engine's lazily compiled schema validator follows the module's CSPRNG-seeded hashing
-     * (review of #322). No sweep asserts an exact edge (decided 2026-12-13); none may trap.
+     * The width above a call's first result within which a call that checks a record on a fresh
+     * engine may still run out by chance: its lazily compiled schema validator follows the
+     * module's CSPRNG-seeded hashing (review of #322). Such sweeps assert no exact edge (decided
+     * 2026-12-13); none may trap. Other sweeps keep an exact edge.
      */
     private static final long BAND = 1 << 18;
 
     private static long[] sweepFree(String what, long start, long fine, Attempt attempt) throws Exception {
+        return sweepFree(what, start, fine, 0, attempt);
+    }
+
+    /**
+     * {@link #sweepFree(String, long, long, Attempt)} for a call whose first result may vary by
+     * {@code band} ({@link #BAND} for one that checks a record on a fresh engine). The fine pass
+     * starts a coarse step and the band below the coarse fit, so a chance FH_E_RANGE at the
+     * coarse step just above the true fit cannot hide every FH_E_RANGE step.
+     */
+    private static long[] sweepFree(String what, long start, long fine, long band, Attempt attempt)
+            throws Exception {
         long coarse = Long.MAX_VALUE;
         for (long free = start; coarse == Long.MAX_VALUE; free += 1 << 20) {
             if (attempt.test(free)) {
@@ -531,17 +543,23 @@ class FhCoreTest {
         }
         long fits = Long.MAX_VALUE;
         long range = 0;
-        for (long free = Math.max(start, coarse - (2 << 20)); free <= Math.min(fits, coarse) + (1 << 20);
-                free += fine) {
+        // On the fine grid through the coarse fit: whole fine steps below it, at least 2 MiB and
+        // the band, but not below the start.
+        long below = ((2L << 20) + band + fine - 1) / fine * fine;
+        long lowest = coarse - below;
+        while (lowest < start) {
+            lowest += fine;
+        }
+        for (long free = lowest; free <= Math.min(fits, coarse) + (1 << 20); free += fine) {
             if (attempt.test(free)) {
                 fits = Math.min(fits, free);
             } else {
-                assertTrue(fits == Long.MAX_VALUE || free <= fits + BAND, what + ": FH_E_RANGE with " + free
+                assertTrue(fits == Long.MAX_VALUE || free <= fits + band, what + ": FH_E_RANGE with " + free
                         + " bytes free, its result from " + fits);
                 range++;
             }
         }
-        assertTrue(fits <= coarse + BAND && range > 0, what + ": " + range + " ranges, fits " + fits);
+        assertTrue(fits <= coarse + band && range > 0, what + ": " + range + " ranges, fits " + fits);
         return new long[] {fits, range};
     }
 
@@ -663,7 +681,7 @@ class FhCoreTest {
             FhCore.Result reference = (options == null ? FhCore.load().engine() : FhCore.load().engine(options))
                     .combine(metadataContainer, metadata, container, seq);
             String expected = outcome(reference);
-            long[] swept = sweepFree(what, metadata == seq ? seq.length : seq.length + metadata.length, step,
+            long[] swept = sweepFree(what, metadata == seq ? seq.length : seq.length + metadata.length, step, BAND,
                     free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = options == null ? core.engine() : core.engine(options);
@@ -778,7 +796,7 @@ class FhCoreTest {
                     assertEquals(4, e.code(), where + ": " + e.getMessage());
                     assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
                             e.getMessage());
-                    assertTrue(fits == Long.MAX_VALUE || free <= fits + BAND, where + ": its result from " + fits);
+                    assertEquals(Long.MAX_VALUE, fits, where + ": its result with " + fits);
                     range++;
                 }
                 assertTrue(!core.poisoned(), where);
@@ -1411,7 +1429,7 @@ class FhCoreTest {
             inputs.put(t, true);
             parents.forEach(p -> inputs.put(p.data(), true));
             long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
-            long[] swept = sweepFree(what, start, step, free -> {
+            long[] swept = sweepFree(what, start, step, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
@@ -1666,7 +1684,7 @@ class FhCoreTest {
             inputs.put(data, true);
             predecessors.forEach(p -> inputs.put(p, true));
             long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
-            long[] swept = sweepFree(what, start, step, free -> {
+            long[] swept = sweepFree(what, start, step, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
@@ -2449,7 +2467,7 @@ class FhCoreTest {
                 FhEngine base = FhCore.load().engine();
                 FhCore.Result expected = convert ? base.convert(from, input, FhCore.C_METADATA_YAML) : null;
                 String report = convert ? null : base.verify(input, FhCore.OP_VERIFY, from);
-                long[] swept = sweepFree(what, 0, 1 << 18, free -> {
+                long[] swept = sweepFree(what, 0, 1 << 18, BAND, free -> {
                     FhCore core = FhCore.load();
                     FhEngine engine = core.engine();
                     FhConvertStream before = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_JSON);
@@ -2548,7 +2566,7 @@ class FhCoreTest {
         for (boolean convert : new boolean[] {false, true}) {
             String what = convert ? "convert, GFF3 directives" : "verify, GFF3 directives, gzip";
             byte[] input = convert ? plain : gz;
-            long[] swept = sweepFree(what, input.length, 1 << 18, free -> {
+            long[] swept = sweepFree(what, input.length, 1 << 18, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
