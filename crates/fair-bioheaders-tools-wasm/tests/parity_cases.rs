@@ -100,6 +100,17 @@ const SMALL_METADATA: &str = r#"{"limits":{"metadata_bytes":512}}"#;
 const PL_NARROW: &str = r#"{"limits":{"parent_link_parents":2,"parent_link_label_bytes":8}}"#;
 /// A raised parent-link limit: 5,000 parents.
 const PL_RAISED: &str = r#"{"raise_limits":{"parent_link_parents":5000}}"#;
+/// Tools#319, the limit order: `header_bytes` crossed first (header byte
+/// 301; the in-memory limit at 901).
+const ORDER_HEADER: &str = r#"{"limits":{"header_bytes":300,"in_memory_decompressed_bytes":2700}}"#;
+/// The in-memory limit crossed first (header byte 301; `header_bytes` at 901).
+const ORDER_MEMORY: &str = r#"{"limits":{"header_bytes":900,"in_memory_decompressed_bytes":900}}"#;
+/// Both crossed at header byte 301 (`LIMIT.header-bytes`).
+const ORDER_TIE: &str = r#"{"limits":{"header_bytes":300,"in_memory_decompressed_bytes":900}}"#;
+/// The in-memory limit crossed at header byte 21,846, `header_bytes` at
+/// 100,001: a 150 KB header line read whole crosses both in one piece.
+const ORDER_LARGE: &str =
+    r#"{"limits":{"header_bytes":100000,"in_memory_decompressed_bytes":65536}}"#;
 
 /// Where an input comes from: a file the harness reads, or inline bytes.
 #[derive(Clone)]
@@ -130,6 +141,8 @@ struct Cases {
     count: BTreeMap<&'static str, usize>,
     markers: BTreeMap<&'static str, usize>,
     ids: BTreeSet<String>,
+    /// The result document of each `limit-order/` case, by id.
+    last_json: BTreeMap<String, String>,
 }
 
 fn outcome(result: Result<String, Failure>) -> (i32, String) {
@@ -159,6 +172,10 @@ impl Cases {
             SMALL_METADATA,
             PL_NARROW,
             PL_RAISED,
+            ORDER_HEADER,
+            ORDER_MEMORY,
+            ORDER_TIE,
+            ORDER_LARGE,
         ] {
             engines.insert(options, api::engine_new(options.as_bytes()).expect(options));
         }
@@ -168,6 +185,7 @@ impl Cases {
             count: BTreeMap::new(),
             markers: BTreeMap::new(),
             ids: BTreeSet::new(),
+            last_json: BTreeMap::new(),
         }
     }
 
@@ -200,6 +218,9 @@ impl Cases {
             }
         }
         *self.count.entry(call).or_default() += 1;
+        if id.starts_with("limit-order/") {
+            self.last_json.insert(id.clone(), json.clone());
+        }
         case["call"] = json!(call);
         case["rc"] = json!(rc);
         case["json"] = json!(json);
@@ -274,12 +295,16 @@ impl Cases {
     }
 
     fn strip(&mut self, id: &str, c: i32, input: &Input) {
+        self.strip_with(id, DEFAULT, c, input);
+    }
+
+    fn strip_with(&mut self, id: &str, options: &'static str, c: i32, input: &Input) {
         let bytes = input.bytes();
-        let (rc, json, data) = match api::strip_bytes(self.engine(DEFAULT), c, &bytes) {
+        let (rc, json, data) = match api::strip_bytes(self.engine(options), c, &bytes) {
             Ok((json, data)) => (api::rc::OK, json, Some(data)),
             Err(f) => (f.code, f.to_json(), None),
         };
-        let case = json!({"id": id, "engine": DEFAULT, "container": c, "data": input.json()});
+        let case = json!({"id": id, "engine": options, "container": c, "data": input.json()});
         self.emit("strip", case, rc, json, data.as_deref());
     }
 
@@ -291,10 +316,21 @@ impl Cases {
     /// independent path), and against `strip_bytes` when the strip
     /// succeeds; no feed may release 2.1 MiB or more.
     fn strip_stream(&mut self, id: &str, c: i32, chunk: usize, input: &Input) {
+        self.strip_stream_with(id, DEFAULT, c, chunk, input);
+    }
+
+    fn strip_stream_with(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        c: i32,
+        chunk: usize,
+        input: &Input,
+    ) {
         let bytes = input.bytes();
         let mut payload = Vec::new();
         let result = (|| {
-            let mut stream = api::strip_stream_new(self.engine(DEFAULT), c)?;
+            let mut stream = api::strip_stream_new(self.engine(options), c)?;
             'chunks: for piece in bytes.chunks(chunk) {
                 let mut rest = piece;
                 while !rest.is_empty() {
@@ -317,7 +353,7 @@ impl Cases {
         let (rc, json) = outcome(result);
         if let Ok(container) = api::container(c) {
             let mut sink = Vec::new();
-            let pulled = self.engine(DEFAULT).strip_reader(
+            let pulled = self.engine(options).strip_reader(
                 container,
                 Steps {
                     data: &bytes,
@@ -336,7 +372,7 @@ impl Cases {
                     assert_eq!(sink, payload, "{id}: payload != strip_reader");
                     assert_eq!(
                         json,
-                        strip_bytes_json(self.engine(DEFAULT), c, &bytes, &payload, summary),
+                        strip_bytes_json(self.engine(options), c, &bytes, &payload, summary),
                         "{id}"
                     );
                 }
@@ -350,7 +386,7 @@ impl Cases {
                 Err(fair_bioheaders_tools::StripError::Engine(_)) => assert_ne!(rc, 0, "{id}"),
             }
         }
-        let case = json!({"id": id, "engine": DEFAULT, "container": c, "chunk": chunk, "data": input.json()});
+        let case = json!({"id": id, "engine": options, "container": c, "chunk": chunk, "data": input.json()});
         self.emit("strip_stream", case, rc, json, Some(&payload));
     }
 
@@ -424,9 +460,13 @@ impl Cases {
     }
 
     fn vital_stats(&mut self, id: &str, input: &Input) {
+        self.vital_stats_with(id, DEFAULT, input);
+    }
+
+    fn vital_stats_with(&mut self, id: &str, options: &'static str, input: &Input) {
         let bytes = input.bytes();
-        let (rc, json) = outcome(api::vital_stats_bytes(self.engine(DEFAULT), &bytes));
-        let case = json!({"id": id, "engine": DEFAULT, "data": input.json()});
+        let (rc, json) = outcome(api::vital_stats_bytes(self.engine(options), &bytes));
+        let case = json!({"id": id, "engine": options, "data": input.json()});
         self.emit("vital_stats", case, rc, json, None);
     }
 
@@ -1782,6 +1822,9 @@ fn wasm_parity_cases() {
         );
     }
 
+    // --- the limit order (Tools#319).
+    limit_order_cases(&mut cases);
+
     // --- parent links (rule C3).
     let pl = parent_link_cases(&mut cases, &spec_current);
     corpora.extend(pl);
@@ -3126,6 +3169,156 @@ fn convert_stream_cases(cases: &mut Cases, yaml: &Input, stamped: &Input, ns: &[
     }
 }
 
+/// A FASTA whose header block is a short line, then a `long`-byte line of
+/// letters (from a small LCG, so its gzip is not much shorter), then a record.
+fn long_header_fasta(long: usize) -> Vec<u8> {
+    let mut out = b";~short: x\n;~note: ".to_vec();
+    let mut x = 7u64;
+    for _ in 0..long - 9 {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        out.push(b'a' + ((x >> 33) % 26) as u8);
+    }
+    out.extend_from_slice(b"\n>s\nACGT\n");
+    out
+}
+
+/// Tools#319: a header block over both `header_bytes` and
+/// `in_memory_decompressed_bytes` reports the limit crossed first in byte
+/// order, however it is split. Every stream (verify, validate, strip,
+/// SeqCol, vitalStats, the combine stream, convert) at piece sizes around
+/// the crossing points and from 1 byte to the whole input, plain and gzip,
+/// and every whole-input call, at limits where the header limit is crossed
+/// first, where the in-memory one is, and where one byte crosses both; and
+/// a 150 KB header line read whole and in 64 KiB pieces. The native
+/// harness checks each stream against its whole-input call, and the code
+/// against the rule; `tests/limit_order.rs` in the engine sweeps every size.
+fn limit_order_cases(cases: &mut Cases) {
+    const FHR: &[u8] = b"schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschemaVersion: '2.1'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: '1'\nmetadataAuthor:\n- name: A\nassemblyAuthor:\n- name: B\ndateCreated: '2022-03-21'\nmasking: soft-masked\n";
+    let metadata = Input::Bytes(FHR.to_vec());
+    let plain = long_header_fasta(1100);
+    let large = long_header_fasta(150_000);
+    let mut runs = Vec::new();
+    for (label, options, code) in [
+        ("header-first", ORDER_HEADER, "LIMIT.header-bytes"),
+        (
+            "memory-first",
+            ORDER_MEMORY,
+            "LIMIT.in-memory-decompressed-bytes",
+        ),
+        ("tie", ORDER_TIE, "LIMIT.header-bytes"),
+    ] {
+        for (transport, data) in [("plain", plain.clone()), ("gzip", gzip(&plain))] {
+            let len = data.len();
+            let mut sizes = vec![1, 2, 3, 13, 64, 299, 300, 301, 302, 1000, len - 1, len];
+            sizes.retain(|s| *s <= len);
+            sizes.dedup();
+            runs.push((format!("{label}/{transport}"), options, code, data, sizes));
+        }
+    }
+    for (transport, data) in [("plain", large.clone()), ("gzip", gzip(&large))] {
+        let len = data.len();
+        runs.push((
+            format!("large/{transport}"),
+            ORDER_LARGE,
+            "LIMIT.in-memory-decompressed-bytes",
+            data,
+            vec![65_536, len],
+        ));
+    }
+    for (label, options, code, data, sizes) in runs {
+        let input = Input::Bytes(data);
+        let id = |call: &str| format!("limit-order/{label}/{call}");
+        let mut ids = Vec::new();
+        for op in [0, 1] {
+            cases.verify(&id(&format!("verify/{op}")), options, op, 1, &input);
+            ids.push(id(&format!("verify/{op}")));
+        }
+        cases.strip_with(&id("strip"), options, 1, &input);
+        cases.seqcol_with(&id("seqcol"), options, &input);
+        cases.vital_stats_with(&id("vital-stats"), options, &input);
+        cases.combine(&id("combine"), options, 5, &metadata, 1, &input);
+        cases.convert(&id("convert"), options, 1, &input, 5);
+        ids.extend(["strip", "seqcol", "vital-stats", "combine", "convert"].map(id));
+        for size in sizes {
+            for op in [0, 1] {
+                cases.stream(
+                    &id(&format!("stream/{op}/{size}")),
+                    options,
+                    op,
+                    1,
+                    size,
+                    &input,
+                );
+                ids.push(id(&format!("stream/{op}/{size}")));
+            }
+            cases.strip_stream_with(
+                &id(&format!("strip-stream/{size}")),
+                options,
+                1,
+                size,
+                &input,
+            );
+            cases.seqcol_pieces(
+                &id(&format!("seqcol-stream/{size}")),
+                options,
+                Pieces::Uniform(size),
+                false,
+                &input,
+            );
+            cases.vital_stats_stream(
+                &id(&format!("vital-stats-stream/{size}")),
+                options,
+                VsPieces::Uniform(size),
+                false,
+                &input,
+            );
+            cases.combine_stream(
+                &id(&format!("combine-stream/{size}")),
+                options,
+                5,
+                &metadata,
+                1,
+                &input,
+                VsPieces::Uniform(size),
+                VsPieces::Uniform(size),
+                None,
+            );
+            cases.convert_stream(
+                &id(&format!("convert-stream/{size}")),
+                options,
+                1,
+                &input,
+                5,
+                VsPieces::Uniform(size),
+                false,
+            );
+            ids.extend(
+                [
+                    "strip-stream",
+                    "seqcol-stream",
+                    "vital-stats-stream",
+                    "combine-stream",
+                    "convert-stream",
+                ]
+                .map(|call| id(&format!("{call}/{size}"))),
+            );
+        }
+        // Every case reports the rule's limit.
+        for case in ids {
+            let json = &cases.last_json[&case];
+            assert!(json.contains(code), "{case}: {json}");
+            let other = if code == "LIMIT.header-bytes" {
+                "LIMIT.in-memory-decompressed-bytes"
+            } else {
+                "LIMIT.header-bytes"
+            };
+            assert!(!json.contains(other), "{case}: {json}");
+        }
+    }
+}
+
 /// Every BGZF block boundary of `b`, and one byte either side.
 fn bgzf_blocks(b: &[u8]) -> Vec<usize> {
     let mut blocks = Vec::new();
@@ -3424,4 +3617,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 43005;
+const CASES: u64 = 43593;

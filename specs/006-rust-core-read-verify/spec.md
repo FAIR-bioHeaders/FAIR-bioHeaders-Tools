@@ -473,6 +473,21 @@ release once published, which is byte-for-byte the same code.
   header block and decoder window; any path that must buffer decompressed data
   MUST be bounded by `in_memory_decompressed_bytes` (default 1 GiB,
   configurable, decision 14).
+  - **Limit order** (decided 2026-12-13, revised; Tools#319): when a header
+    block crosses both `header_bytes` and `in_memory_decompressed_bytes`,
+    the limit crossed first in byte order is reported, however the input is
+    split into pieces, for every stream and whole-input call (bytes, reader,
+    path; native, C ABI, PyO3, Wasm). Both count header bytes, prefixes and
+    line breaks included, from the start of the header block. `header_bytes`
+    (H) is crossed at header byte H + 1. The in-memory limit (M) charges
+    each header byte three times (`HEADER_COPIES`: the retained lines, their
+    decoded texts and the joined YAML document), so it is crossed at the
+    first header byte n with 3n > M, that is n = floor(M / 3) + 1. A byte
+    that crosses both reports `LIMIT.header-bytes`. The engine fails at the
+    piece holding that byte, without reading on. A metadata input follows
+    the same rule for `metadata_bytes` (crossed at byte `metadata_bytes` +
+    1) and the in-memory limit (byte M + 1), `LIMIT.metadata-bytes` on a
+    tie.
 
 **Selection and validation** (#213 criteria 1–4)
 

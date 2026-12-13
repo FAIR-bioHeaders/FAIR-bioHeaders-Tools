@@ -219,6 +219,13 @@ on any difference. The Linux shared library has SONAME `libfhcore.so.0`.
   undefined behaviour.
 - A verdict (invalid, unsupported, limit) is `FH_OK` with a result; return
   codes are call failures. There is no thread-local "last error".
+- A header block over both `FH_LIMIT_HEADER_BYTES` and
+  `FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES` reports the limit crossed first in
+  byte order, the same from a buffer, a file or a stream however it is fed:
+  the header limit H at header byte H + 1, the in-memory limit M (three
+  copies a byte) at header byte M / 3 + 1 (rounded down before adding),
+  `LIMIT.header-bytes` when one byte crosses both (Tools#319). A metadata
+  input likewise reports the first of `FH_LIMIT_METADATA_BYTES` and M.
 - Engines and results are immutable and may be shared across threads. A
   stream may move between threads but must not be fed concurrently;
   `fh_stream_cancel` is safe from any thread.

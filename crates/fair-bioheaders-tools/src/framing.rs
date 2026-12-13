@@ -141,6 +141,26 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// the joined YAML document parsed from them.
 pub const HEADER_COPIES: u64 = 3;
 
+/// The 1-based header byte (prefixes and line breaks counted, from the start
+/// of the header block) at which the header block crosses `header_bytes`:
+/// the first byte past the limit.
+pub fn header_bytes_crossed_at(header_bytes: u64) -> u64 {
+    header_bytes.saturating_add(1)
+}
+
+/// The 1-based header byte at which the header block crosses
+/// `in_memory_decompressed_bytes`: each header byte is charged
+/// [`HEADER_COPIES`] bytes as it is framed, so the limit is crossed at the
+/// first byte whose charge, with every header byte before it, is over the
+/// limit (`HEADER_COPIES * n > limit`, so `n = limit / HEADER_COPIES + 1`).
+///
+/// When a header byte crosses both limits at once (the same byte), the
+/// header-bytes limit is reported; otherwise the one crossed at the earlier
+/// byte is, however the input is split (Tools#319).
+pub fn memory_crossed_at(in_memory_decompressed_bytes: u64) -> u64 {
+    in_memory_decompressed_bytes / HEADER_COPIES + 1
+}
+
 /// The incremental framer.
 pub struct Framer {
     kind: Kind,
@@ -263,7 +283,9 @@ impl Framer {
     /// (`in_memory_decompressed_bytes`, FR-031). Each header byte is held
     /// [`HEADER_COPIES`] times before evaluation, so the check is made on that
     /// multiple, before the line buffer grows. Body bytes are never retained
-    /// and stay unbounded in total.
+    /// and stay unbounded in total. Of this limit and `header_bytes`, the
+    /// one crossed at the earlier header byte is reported
+    /// ([`memory_crossed_at`], [`header_bytes_crossed_at`]).
     pub fn with_memory_limit(mut self, limit: u64) -> Framer {
         self.max_retained_bytes = limit;
         self
@@ -521,7 +543,18 @@ impl Framer {
             }
             if self.line == Some(LineKind::Header) {
                 self.header_size += piece.len() as u64;
-                if self.header_size > self.max_header_bytes {
+                // Both limits count header bytes from the start of the block,
+                // so each is crossed at a fixed header byte, whatever the
+                // pieces: the one crossed first in byte order is reported
+                // (decided 2026-12-13; Tools#319), not the one checked first
+                // on the piece that crossed both.
+                let over_bytes = self.header_size > self.max_header_bytes;
+                let over_memory = self.header_size > self.max_retained_bytes / HEADER_COPIES;
+                if over_bytes
+                    && (!over_memory
+                        || header_bytes_crossed_at(self.max_header_bytes)
+                            <= memory_crossed_at(self.max_retained_bytes))
+                {
                     return Err(FramingError::new(
                         Code::LimitHeaderBytes,
                         format!(
@@ -531,8 +564,7 @@ impl Framer {
                         Some(self.header_line_number),
                     ));
                 }
-                let retained = self.header_size.saturating_mul(HEADER_COPIES);
-                if retained > self.max_retained_bytes {
+                if over_memory {
                     return Err(FramingError::new(
                         Code::LimitDecompressed,
                         // The limit, not the bytes counted so far: those depend

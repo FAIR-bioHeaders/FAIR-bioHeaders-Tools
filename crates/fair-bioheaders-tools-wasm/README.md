@@ -282,6 +282,13 @@ RUSTFLAGS="--remap-path-prefix=$REPO=/fair-bioheaders-tools --remap-path-prefix=
 
 ## Limits
 
+A header block over both `header_bytes` and `in_memory_decompressed_bytes`
+reports the limit crossed first in byte order, in every call and stream
+however it is fed (`header_bytes` H at header byte H + 1, the in-memory
+limit M, three copies a byte, at header byte floor(M / 3) + 1,
+`LIMIT.header-bytes` when one byte crosses both; a metadata input likewise
+for `metadata_bytes`; Tools#319, the contract's Conventions).
+
 One call takes one input held whole in the module's linear memory. Measured
 on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 
@@ -596,7 +603,8 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 38,110 cases. With `FH_WASM_CASES=<file>` it writes the cases with their
+     at 43,593 cases (the `limit-order/` ones check the limit order of
+     Tools#319 too). With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other
@@ -608,6 +616,9 @@ notice (`vendor/README.md`).
    - `FH_WASM_FAULT_MODULE` points at a `--features fault-injection` build, for
      the trap test; `FH_WASM_NATIVE_RECEIPT` makes the per-call counts match
      the native receipt.
+   - `test/limit-order.test.js` feeds every stream pieces of every size, from
+     1 byte to the whole input, plain and gzip, and requires the limit
+     crossed first (Tools#319).
 3. **Chicory.** In `java/`, run `mvn verify -Dfhcore.wasm=... -Dfhcore.cases=...`.
    - `-Dfhcore.faultModule` enables the trap test; `-Dfhcore.nativeReceipt`
      compares the per-call counts.

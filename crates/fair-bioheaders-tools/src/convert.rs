@@ -81,9 +81,8 @@ pub struct Converted {
 /// The result is [`Engine::convert_bytes`]'s for the concatenated pieces
 /// (which reads them in 64 KiB pieces) and [`Engine::read_metadata_path`]
 /// with [`Engine::convert_value`]'s for a file of them, however they are
-/// split, except where those two already differ: the framer's order of the
-/// header-size and in-memory limits on one header line over both depends on
-/// the pieces (Tools#319).
+/// split (a header block over both the header-size and in-memory limits
+/// reports the one crossed first in byte order, Tools#319).
 ///
 /// Memory that runs out is [`CombineError::OutOfMemory`], never an abort:
 /// the reader's buffers grow fallibly, and in Wasm working room is reserved
