@@ -649,6 +649,7 @@ impl Cases {
     /// end or a `complete` answer, then finish; with `after_complete` the
     /// host feeds every piece, each later feed answering `complete` again.
     /// Natively it must equal the whole-input convert.
+    #[allow(clippy::too_many_arguments)]
     fn convert_stream(
         &mut self,
         id: &str,
