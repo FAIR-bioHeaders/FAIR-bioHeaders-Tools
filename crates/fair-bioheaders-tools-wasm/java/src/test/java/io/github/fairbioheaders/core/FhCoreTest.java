@@ -4,6 +4,7 @@
 
 package io.github.fairbioheaders.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -1707,10 +1708,15 @@ class FhCoreTest {
             {"vitalStats", (long) file.length},
             {"vitalStats stream", (long) file.length},
             {"combine stream", (long) file.length},
+            {"verify stream", (long) file.length},
+            {"gzip verify", -1L},
+            {"convert", (long) file.length},
+            {"convert stream", (long) file.length},
         };
         for (Object[] c : calls) {
             String what = (String) c[0];
-            long inputs = (long) c[1];
+            byte[] zipped = gzip(file, 6);
+            long inputs = (long) c[1] < 0 ? zipped.length : (long) c[1];
             int range = 0;
             for (long delta = -64; delta <= 1600; delta += 128) {
                 FhCore core = FhCore.load();
@@ -1740,6 +1746,20 @@ class FhCoreTest {
                         engine.vitalStats(file);
                     } else if (what.equals("vitalStats stream")) {
                         try (FhVitalStatsStream s = engine.vitalStatsStream()) {
+                            s.feed(file);
+                            s.finish();
+                        }
+                    } else if (what.equals("verify stream")) {
+                        try (FhStream s = engine.stream(FhCore.OP_VERIFY, FhCore.C_FASTA)) {
+                            s.feed(file);
+                            s.finish();
+                        }
+                    } else if (what.equals("gzip verify")) {
+                        engine.verify(zipped);
+                    } else if (what.equals("convert")) {
+                        engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_YAML);
+                    } else if (what.equals("convert stream")) {
+                        try (FhConvertStream s = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_YAML)) {
                             s.feed(file);
                             s.finish();
                         }
@@ -2285,6 +2305,200 @@ class FhCoreTest {
             }
             if (what.contains("growing")) {
                 assertTrue(ranOut.contains("write after write"), what + ": " + ranOut);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- chunked convert (interface 0.10)
+
+    private static FhCore.Result convertStreamed(FhEngine engine, int from, byte[] data, int size, int to) {
+        try (FhConvertStream s = engine.convertStream(from, to)) {
+            for (int i = 0; i < data.length; i += size) {
+                if (s.feed(java.util.Arrays.copyOfRange(data, i, Math.min(data.length, i + size)))) {
+                    break;
+                }
+            }
+            return s.finish();
+        }
+    }
+
+    private static void sameResult(FhCore.Result want, FhCore.Result got, String where) {
+        assertEquals(want.rc(), got.rc(), where);
+        assertEquals(want.json(), got.json(), where);
+        assertArrayEquals(want.data(), got.data(), where);
+    }
+
+    @Test
+    void aChunkedConvertMatchesConvertHoweverItIsSplit() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] yaml = engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_YAML).data();
+        byte[] big = new byte[file.length + (3 << 20)];
+        System.arraycopy(file, 0, big, 0, file.length);
+        byte[] body = utf8(">s\n" + "ACGTACGTAC".repeat(30_000) + "\n");
+        for (int i = file.length; i < big.length; i += body.length) {
+            System.arraycopy(body, 0, big, i, Math.min(body.length, big.length - i));
+        }
+        Object[][] inputs = {
+            {"fasta", file, FhCore.C_FASTA},
+            {"fasta, gzip", gzip(file, 6), FhCore.C_FASTA},
+            {"fasta, gzip members", gzipMembers(file, 97), FhCore.C_FASTA},
+            {"fasta and 3 MiB of body", big, FhCore.C_FASTA},
+            {"yaml", yaml, FhCore.C_METADATA_YAML},
+            {"a late header line", utf8(";~a: b\n>s\nACGT\n;~late: x\n"), FhCore.C_FASTA},
+            {"empty", new byte[0], FhCore.C_FASTA},
+        };
+        for (Object[] c : inputs) {
+            String what = (String) c[0];
+            byte[] data = (byte[]) c[1];
+            int from = (int) c[2];
+            for (int to : new int[] {FhCore.C_METADATA_YAML, FhCore.C_METADATA_JSON, FhCore.C_FASTA, FhCore.C_GFA}) {
+                FhCore.Result whole = engine.convert(from, data, to);
+                for (int size : data.length > 4096 ? new int[] {61, 65536} : new int[] {1, 7, 61, 65536}) {
+                    String where = what + " -> " + to + ", chunks of " + size;
+                    sameResult(whole, convertStreamed(engine, from, data, size, to), where);
+                }
+                sameResult(whole, engine.convert(from, new java.io.ByteArrayInputStream(data), to, 4099), what);
+            }
+        }
+        // A failed read: complete from the feed that meets it, later feeds too; convert's rejection.
+        try (FhConvertStream s = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_YAML)) {
+            assertFalse(s.feed(utf8(";~a: b\n>s\nACGT\n")));
+            assertTrue(s.feed(utf8(";~late: x\n")));
+            assertTrue(s.feed(utf8(">t\nACGT\n")));
+            FhCore.Result late = s.finish();
+            assertEquals(engine.convert(FhCore.C_FASTA, utf8(";~a: b\n>s\nACGT\n;~late: x\n>t\nACGT\n"),
+                    FhCore.C_METADATA_YAML).json(), late.json());
+            assertTrue(late.json().contains("\"status\":\"rejected\""), late.json());
+        }
+        // The verify stream gives verify's report however the input is split.
+        for (byte[] data : new byte[][] {file, gzip(file, 6)}) {
+            String whole = engine.verify(data);
+            for (int size : new int[] {1, 2, 7, 65536}) {
+                try (FhStream s = engine.stream(FhCore.OP_VERIFY, FhCore.C_AUTO)) {
+                    for (int i = 0; i < data.length; i += size) {
+                        s.feed(java.util.Arrays.copyOfRange(data, i, Math.min(data.length, i + size)));
+                    }
+                    assertEquals(whole, s.finish(), "verify stream, chunks of " + size);
+                }
+            }
+        }
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedConvertsArgumentAndHandleChecksNeverPoison() throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        for (int[] bad : new int[][] {{FhCore.C_AUTO, FhCore.C_FASTA}, {FhCore.C_FASTA, FhCore.C_AUTO}, {42, 1}, {1, -1}}) {
+            assertEquals(3, assertThrows(FhException.class, () -> engine.convertStream(bad[0], bad[1])).code(),
+                    bad[0] + " " + bad[1]);
+        }
+        FhConvertStream s = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_YAML);
+        assertThrows(RuntimeException.class, () -> s.feed(null));
+        for (int i = 0; i < file.length; i += 50) {
+            assertFalse(s.feed(java.util.Arrays.copyOfRange(file, i, Math.min(file.length, i + 50))));
+        }
+        sameResult(engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_YAML), s.finish(), "after a refused chunk");
+        assertEquals(5, assertThrows(FhException.class, () -> s.feed(utf8("A"))).code());
+        assertEquals(5, assertThrows(FhException.class, s::finish).code());
+        s.close();
+        s.close();
+        // A stream outlives a refused one beside it.
+        try (FhConvertStream t = engine.convertStream(FhCore.C_FASTA, FhCore.C_FASTA)) {
+            assertEquals(3, assertThrows(FhException.class, () -> engine.convertStream(FhCore.C_FASTA, 42)).code());
+            assertFalse(t.feed(file));
+            assertTrue(t.finish().json().contains("\"status\":\"written\""));
+        }
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedConvertAndVerifyStreamAcrossThePointWhereMemoryRunsOutAreRangeOrTheResultNeverATrap()
+            throws Exception {
+        // Spec 017 T013h, coarser than the JS host's sweep (CI time). Every step is FH_E_RANGE (a
+        // feed or the finish) or the whole input's result, byte for byte; a stream that ran out
+        // is finished (FH_E_STATE after), a stream made before is unharmed and the instance usable.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] huge = new byte[file.length + (12 << 20)];
+        java.util.Arrays.fill(huge, (byte) 'G');
+        System.arraycopy(file, 0, huge, 0, file.length);
+        System.arraycopy(utf8(">one\n"), 0, huge, file.length, 5);
+        Object[][] cases = {
+            {"one huge sequence", huge, 65536},
+            {"one huge sequence, gzip, one chunk", gzip(huge, 9), 1 << 26},
+            {"long header line", utf8(";~x-k: " + "v".repeat(900_000) + "\n>s\nACGT\n"), 65536},
+        };
+        for (Object[] c : cases) {
+            for (boolean convert : new boolean[] {true, false}) {
+                String what = (convert ? "convert stream, " : "verify stream, ") + c[0];
+                byte[] input = (byte[]) c[1];
+                int size = (int) c[2];
+                FhEngine base = FhCore.load().engine();
+                FhCore.Result expected = convert ? base.convert(FhCore.C_FASTA, input, FhCore.C_METADATA_YAML) : null;
+                String report = convert ? null : base.verify(input, FhCore.OP_VERIFY, FhCore.C_FASTA);
+                long[] swept = sweepFree(what, 0, 1 << 18, free -> {
+                    FhCore core = FhCore.load();
+                    FhEngine engine = core.engine();
+                    FhConvertStream before = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_JSON);
+                    List<long[]> held = holdAllBut(core, free, what);
+                    String where = what + ", " + free + " bytes free";
+                    boolean result;
+                    AutoCloseable s = null;
+                    try {
+                        FhConvertStream cs = null;
+                        FhStream vs = null;
+                        if (convert) {
+                            s = cs = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_YAML);
+                        } else {
+                            s = vs = engine.stream(FhCore.OP_VERIFY, FhCore.C_FASTA);
+                        }
+                        for (int i = 0; i < input.length; i += size) {
+                            byte[] chunk = java.util.Arrays.copyOfRange(input, i, Math.min(input.length, i + size));
+                            if (convert) {
+                                if (cs.feed(chunk)) {
+                                    break;
+                                }
+                            } else {
+                                vs.feed(chunk);
+                            }
+                        }
+                        if (convert) {
+                            sameResult(expected, cs.finish(), where);
+                        } else {
+                            assertEquals(report, vs.finish(), where);
+                        }
+                        result = true;
+                    } catch (FhException e) {
+                        assertEquals(4, e.code(), where + ": " + e.getMessage());
+                        String m = e.getMessage();
+                        assertTrue(m.contains("memory ran out") || m.contains("cannot allocate") || m.contains("does not fit"),
+                                m);
+                        if (s != null && !m.contains("cannot allocate")) {
+                            int code = convert
+                                    ? assertThrows(FhException.class, ((FhConvertStream) s)::finish).code()
+                                    : assertThrows(FhException.class, ((FhStream) s)::finish).code();
+                            assertEquals(5, code, where);
+                        }
+                        result = false;
+                    } finally {
+                        if (s != null) {
+                            s.close();
+                        }
+                    }
+                    assertTrue(!core.poisoned(), where);
+                    for (long[] h : held) {
+                        core.call("fh_free", h[0], h[1]);
+                    }
+                    assertFalse(before.feed(file), where);
+                    assertTrue(before.finish().json().contains("\"status\":\"written\""), where);
+                    before.close();
+                    return result;
+                });
+                System.out.println(what + ": first result with " + swept[0] + " bytes free beside the engine ("
+                        + swept[1] + " range steps)");
             }
         }
     }

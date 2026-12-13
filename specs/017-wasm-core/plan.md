@@ -34,7 +34,9 @@ Later work, each its own PR:
   (0.8, `fh_vital_stats_stream_*`, T013e: the engine's windowed reader as
   a push state machine), and a chunked combine (0.9,
   `fh_combine_stream_*`, T013f: both passes of `combine_path` as push
-  state machines, the host feeding the sequence twice).
+  state machines, the host feeding the sequence twice), and a chunked
+  convert (0.10, `fh_convert_stream_*`, T013h: the verify stream, its
+  memory now bounded and reserved, with convert's writer at its finish).
 - **Release (Tools, T014):** notices for the Wasm workspace; the module, the
   npm package and the Maven jars built by `packaging/build.sh`, checked
   (`engine_release.py check-wasm`) and run installed in `wasm.yml`, and

@@ -153,7 +153,8 @@ Claim: Tools#214 comment 7432243768.
   a sequence file's header, which needs the whole file read for framing;
   a chunked convert from a sequence file would be the verify stream plus
   the writer, and is part of T013f if wanted. (T013f, 0.9: the chunked
-  combine; the chunked convert is left for later, below.)
+  combine; the chunked convert is left for later, below. T013h, 0.10:
+  the chunked convert, with the verify stream's memory bounded.)
 - Q: What bounds combine's memory? → A: In every binding the in-memory
   combine now holds one output buffer, the stripped sequence with room for
   the header (the placeholder checksum fixes its length), with the header
@@ -254,6 +255,35 @@ Claim: Tools#214 comment 7432243768.
   `FH_E_RANGE` with the instance usable, never a verdict or a trap, in
   the swept shapes (contract); natively nothing is reserved and the
   results are unchanged.
+
+### Session 2026-12-12 (a chunked convert, T013h)
+
+- Q: What does T013h export? → A: A chunked convert,
+  `fh_convert_stream_new(e, from_c, to_c)/feed/finish` (freed by
+  `fh_stream_free`; interface 0.10, the hosts refuse 0.9): the verify
+  stream's read (op `verify` for a sequence container, `validate` for
+  metadata, as `convert_bytes` reads them) with convert's writer at the
+  finish. Both containers are explicit. The result is `fh_convert_bytes`'
+  on the whole input, byte for byte, however the input is split.
+- Q: How is the verify stream's memory bounded? → A: As the other
+  streams': each feed and the finish reserve and release 256 KiB
+  (`VERIFY_ROOM`); a chunk is framed in place, never copied; the header
+  lines, metadata document and framer state are allocated fallibly; the
+  finish reserves room to check the record (`SchemaRoom`, counted from the
+  held header block or metadata) and, in convert, to write it; documents
+  are exactly sized and fallible; the emergency block serves only
+  allocations of at most 4 KiB. Running out is `FH_E_RANGE`, never a trap
+  and never a verdict. `fh_verify_bytes` and `fh_convert_bytes` run the
+  same bounded stream over the whole input.
+- Q: Does a small verify need more memory now? → A: Yes, about 0.5 MiB
+  (the fixed part of the check's room) where a small plain file needed
+  almost nothing; in exchange no input traps (0.9 trapped on any gzip
+  input under about 57-120 KB free and on any file with a 1 MiB body). A
+  maintainer decision whether the fixed part should shrink for small
+  records.
+- Q: Does convert's limit order depend on chunking? → A: As the verify
+  stream's does (Tools#319): the framer's order of limits under some
+  splits. Unchanged by this PR, left to that issue's decision.
 
 ### Session 2026-12-11 (a chunked combine, T013f)
 

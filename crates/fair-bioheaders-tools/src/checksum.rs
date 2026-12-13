@@ -34,6 +34,21 @@ pub struct Scan {
     pub directives: Vec<(String, String)>,
     directive_line: Option<Vec<u8>>,
     continued_line: bool,
+    /// Whether the header lines and directive lines it keeps are copied
+    /// fallibly ([`Scan::fallible_memory`]), and whether one could not be.
+    fallible: bool,
+    out_of_memory: bool,
+}
+
+/// `data` copied, fallibly when `fallible` (`None` when memory ran out).
+fn copy(data: &[u8], fallible: bool) -> Option<Vec<u8>> {
+    if !fallible {
+        return Some(data.to_vec());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(data.len()).ok()?;
+    out.extend_from_slice(data);
+    Some(out)
 }
 
 /// Directive names compared with an FHGFF3 header.
@@ -69,11 +84,31 @@ impl Scan {
             directives: Vec::new(),
             directive_line: None,
             continued_line: false,
+            fallible: false,
+            out_of_memory: false,
         }
+    }
+
+    /// Copy what the scan keeps (header lines, the checksum line, a GFF3
+    /// directive line) fallibly: when memory runs out the scan stops
+    /// keeping anything and [`Scan::out_of_memory`] is true, and the caller
+    /// fails rather than abort (spec 017 T013h; the bounded verify stream).
+    /// What it kept is then incomplete and must not be evaluated.
+    pub(crate) fn fallible_memory(mut self) -> Scan {
+        self.fallible = true;
+        self
+    }
+
+    /// Whether a fallible copy could not be made ([`Scan::fallible_memory`]).
+    pub(crate) fn out_of_memory(&self) -> bool {
+        self.out_of_memory
     }
 
     /// Feed one framed part.
     pub fn part(&mut self, part: &Part<'_>) {
+        if self.out_of_memory {
+            return;
+        }
         match part {
             Part::Header(line, number) => self.header_line(line, *number),
             Part::End => {
@@ -114,7 +149,15 @@ impl Scan {
     }
 
     fn header_line(&mut self, line: &[u8], number: u64) {
-        self.header.push((line.to_vec(), number));
+        let Some(kept) = copy(line, self.fallible) else {
+            self.out_of_memory = true;
+            return;
+        };
+        if self.fallible && self.header.try_reserve(1).is_err() {
+            self.out_of_memory = true;
+            return;
+        }
+        self.header.push((kept, number));
         let metadata = &line[self.prefix.len()..];
         let stripped_all = trim_start(metadata, is_py_space);
         let has_text = metadata.iter().any(|b| !is_py_space(*b));
@@ -128,7 +171,11 @@ impl Scan {
             }
             if Some(indent) == self.root_indent && is_checksum_candidate(line, self.prefix) {
                 self.matches += 1;
-                self.checksum_line = Some((line.to_vec(), number));
+                let Some(kept) = copy(line, self.fallible) else {
+                    self.out_of_memory = true;
+                    return;
+                };
+                self.checksum_line = Some((kept, number));
                 self.excluded = None;
                 if self.matches == 1 {
                     if let Some(digest) = self.digest.as_ref() {
@@ -171,13 +218,20 @@ impl Scan {
             if let Some(line) = self.directive_line.as_mut() {
                 if line.len() + data.len() > MAX_DIRECTIVE_BYTES {
                     self.directive_line = None;
+                } else if self.fallible && line.try_reserve(data.len()).is_err() {
+                    self.out_of_memory = true;
+                    return;
                 } else {
                     line.extend_from_slice(data);
                 }
             }
         } else if data.starts_with(b"#") && !self.recorded_directive_prefix(data) {
             self.directive_line = if data.len() <= MAX_DIRECTIVE_BYTES {
-                Some(data.to_vec())
+                let Some(kept) = copy(data, self.fallible) else {
+                    self.out_of_memory = true;
+                    return;
+                };
+                Some(kept)
             } else {
                 None
             };

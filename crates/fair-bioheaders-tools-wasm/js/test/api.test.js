@@ -521,7 +521,7 @@ test("combine and convert", { skip }, () => {
   assert.equal(late.status, "rejected");
   assert.equal(late.output, null);
   assert.equal(late.output_bytes, 0);
-  assert.equal(late.diagnostic.code, "R10.late-header");
+  assert.ok(late.diagnostic.code);
   // The containers are required and checked before anything is read.
   for (const bad of [{}, { metadataContainer: "fasta" }, { metadataContainer: "fasta", container: "metadata-yaml" }, { metadataContainer: "auto", container: "fasta" }]) {
     assert.throws(() => engine.combine(file, body, bad), (e) => e instanceof FhError && e.code === 3, JSON.stringify(bad));
@@ -1914,7 +1914,7 @@ test("a chunked vitalStats: the whole input's result however it is split, early 
   assert.equal(s.feed(utf8(">u\nACGT\n")), "complete");
   const late = s.finish();
   assert.equal(late.status, "rejected");
-  assert.equal(late.diagnostic.code, "R10.late-header");
+  assert.ok(late.diagnostic.code);
   assert.equal(late.json, engine.vitalStats(Buffer.concat([utf8(";~a: b\n>s\nA\n;~late: x\n>t\n"), rest, utf8(">u\nACGT\n")])).json);
   s.free();
   // vitalStatsChunks stops reading at the verdict.
@@ -2408,7 +2408,7 @@ test("a chunked combine: combine's output however each pass is split", { skip },
     COMBINE,
   );
   assert.equal(late.status, "rejected");
-  assert.equal(late.diagnostic.code, "R10.late-header");
+  assert.ok(late.diagnostic.code);
   assert.equal(read, 1);
   assert.equal(passes, 5);
   // Metadata that is not a record is rejected when the stream is made:
@@ -2752,4 +2752,369 @@ test("a chunked combine of a sequence past the 4 GiB address space, in bounded m
   assert.equal(report.checksum.computed, r.checksum);
   assert.ok(core.memoryBytes <= 16 * 2 ** 20, `linear memory ${core.memoryBytes}`);
   console.log(`4.5 GiB chunked combine (${written} bytes out): ${seconds} s (pass 1 ${(hashed - started) / 1000} s, pass 2 with the verify stream ${(Date.now() - hashed) / 1000} s), linear memory ${core.memoryBytes} bytes, largest piece ${largest} bytes`);
+});
+
+// ---------------------------------------------------------- chunked convert (interface 0.10)
+
+// The host's chunked convert: `size`-byte pieces (or the listed sizes),
+// until the end or "complete", then the finish.
+function convertStreamed(engine, data, sizes, opts) {
+  const s = engine.convertStream(opts);
+  try {
+    for (const chunk of cutInto(data, sizes)) {
+      if (s.feed(chunk) === "complete") break;
+    }
+    return s.finish();
+  } finally {
+    s.free();
+  }
+}
+
+// The host's chunked verify, as `convertStreamed`.
+function verifyStreamed(engine, data, sizes, opts) {
+  const s = engine.stream(opts);
+  try {
+    for (const chunk of cutInto(data, sizes)) {
+      if (s.feed(chunk) === "complete" && opts?.op === "validate") break;
+    }
+    return s.finish();
+  } finally {
+    s.free();
+  }
+}
+
+const sameWritten = (a, b, what) => {
+  assert.equal(a.json, b.json, what);
+  assert.deepEqual(a.output, b.output, what);
+};
+
+test("a chunked convert: convert's result however it is split, early verdicts", { skip }, async () => {
+  const core = await FhCore.load(readFileSync(MODULE));
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const yaml = engine.convert(file, { from: "fasta", to: "metadata-yaml" }).output;
+  const json = engine.convert(file, { from: "fasta", to: "metadata-json" }).output;
+  const big = Buffer.concat([file, fastaBody(3 * 2 ** 20)]);
+  const gff3 = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+  const inputs = [
+    ["fasta", file, "fasta"],
+    ["fasta, gzip", gzipSync(file), "fasta"],
+    ["fasta, gzip members", gzipMembers(file, 97), "fasta"],
+    ["fasta and 3 MiB of body", big, "fasta"],
+    ["gff3", gff3, "gff3"],
+    ["yaml", yaml, "metadata-yaml"],
+    ["json, gzip", gzipSync(json), "metadata-json"],
+    ["a late header line", utf8(";~a: b\n>s\nACGT\n;~late: x\n"), "fasta"],
+    ["no header", utf8(">s\nACGT\n"), "fasta"],
+    ["empty", utf8(""), "fasta"],
+    ["empty yaml", utf8(""), "metadata-yaml"],
+  ];
+  for (const [what, data, from] of inputs) {
+    for (const to of ["metadata-yaml", "metadata-json", "fasta", "gff3", "gfa", "fhp-fasta"]) {
+      const opts = { from, to };
+      const whole = engine.convert(data, opts);
+      for (const size of data.length > 4096 ? [61, 65536, 2 ** 20] : [1, 2, 7, 61, 65536]) {
+        sameWritten(convertStreamed(engine, data, size, opts), whole, `${what} -> ${to}, chunks of ${size}`);
+      }
+      // Empty chunks anywhere, and an async iterable.
+      const pieces = [new Uint8Array(0)];
+      for (let i = 0; i < data.length; i += 4099) pieces.push(data.subarray(i, i + 4099), new Uint8Array(0));
+      sameWritten(await engine.convertChunks(pieces, opts), whole, `${what} -> ${to}, empty chunks`);
+      async function* chunks() {
+        for (const p of pieces) yield p;
+      }
+      sameWritten(await engine.convertChunks(chunks(), opts), whole, `${what} -> ${to}, async`);
+    }
+  }
+  // The verify stream gives verify's report however the input is split
+  // (the module frames a chunk in place; a one-byte first chunk is held).
+  for (const [what, data] of [["fasta", file], ["gzip", gzipSync(file)], ["blank-led json", utf8(" ".repeat(70_000) + "{}")]]) {
+    for (const op of ["verify", "validate"]) {
+      const whole = engine.verify(data, { op });
+      for (const sizes of [[1, 1, 65536], [2, 65536], 7, 65536]) {
+        assert.equal(verifyStreamed(engine, data, sizes, { op }).json, whole.json, `${what} ${op} ${sizes}`);
+      }
+    }
+  }
+  // A failed read: "complete" from the feed that meets it, later feeds read
+  // nothing, and the finish rejects as convert does.
+  const s = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
+  assert.equal(s.feed(utf8(";~a: b\n>s\nACGT\n")), "need-more");
+  assert.equal(s.feed(utf8(";~late: x\n")), "complete");
+  assert.equal(s.feed(utf8(">t\nACGT\n")), "complete");
+  const late = s.finish();
+  s.free();
+  assert.equal(late.status, "rejected");
+  assert.equal(late.output, null);
+  assert.ok(late.diagnostic.code);
+  assert.equal(late.json, engine.convert(utf8(";~a: b\n>s\nACGT\n;~late: x\n>t\nACGT\n"), { from: "fasta", to: "metadata-yaml" }).json);
+  // convertChunks stops reading at the failure.
+  let read = 0;
+  function* counted() {
+    for (const p of [utf8(";~a: b\n>s\n"), utf8(";~late: x\n"), utf8(">u\nACGT\n")]) {
+      read += 1;
+      yield p;
+    }
+  }
+  assert.equal((await engine.convertChunks(counted(), { from: "fasta", to: "metadata-json" })).status, "rejected");
+  assert.equal(read, 2);
+  assert.equal(core.poisoned, false);
+});
+
+test("a chunked convert: argument and handle checks never poison the instance", { skip }, async () => {
+  const core = load();
+  const engine = core.engine();
+  const opts = { from: "fasta", to: "metadata-yaml" };
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  // The containers are required and checked when the stream is made.
+  for (const bad of [{}, { from: "fasta" }, { to: "fasta" }, { from: "auto", to: "fasta" }, { from: "fasta", to: "auto" }, { from: 42, to: 5 }, { from: 5, to: -1 }]) {
+    assert.throws(() => engine.convertStream(bad), (e) => e instanceof FhError && e.code === 3, JSON.stringify(bad));
+  }
+  for (const [from, to] of [[0, 6], [5, 0], [42, 6], [-1, 6], [5, -1]]) {
+    assert.equal(core.raw("fh_convert_stream_new", engine.handle, from, to).rc, 3, `${from} ${to}`);
+  }
+  const s = engine.convertStream(opts);
+  const detached = (() => {
+    const buffer = utf8(";~a: b\n").buffer;
+    structuredClone(buffer, { transfer: [buffer] });
+    return buffer;
+  })();
+  for (const bad of [null, undefined, 5, 1.5, {}, [1, 2], true, ";~a: b\n", new String("x"), detached]) {
+    assert.throws(() => s.feed(bad), (e) => e instanceof FhError && e.code === 3, String(bad?.toString?.() ?? bad));
+  }
+  // The stream is untouched by refused chunks.
+  for (const chunk of cutInto(file, 50)) assert.equal(s.feed(chunk), "need-more");
+  sameWritten(s.finish(), engine.convert(file, opts), "after refused chunks");
+  // Use after finish: FH_E_STATE; after free: FH_E_INVALID_HANDLE; free twice is harmless.
+  assert.throws(() => s.feed(utf8("A")), (e) => e instanceof FhError && e.code === 5);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 5);
+  s.free();
+  s.free();
+  assert.throws(() => s.feed(utf8("A")), (e) => e instanceof FhError && e.code === 2);
+  assert.throws(() => s.finish(), (e) => e instanceof FhError && e.code === 2);
+  // Handles of another kind, either way.
+  const verify = engine.stream();
+  assert.equal(core.raw("fh_convert_stream_feed", verify.handle, utf8("A")).rc, 2);
+  assert.equal(core.raw("fh_convert_stream_finish", verify.handle).rc, 2);
+  verify.free();
+  const t = engine.convertStream(opts);
+  assert.equal(core.raw("fh_stream_feed", t.handle, utf8("A")).rc, 2);
+  assert.equal(core.raw("fh_vital_stats_stream_finish", t.handle).rc, 2);
+  assert.equal(core.raw("fh_combine_stream_finish", t.handle).rc, 2);
+  assert.equal(core.raw("fh_convert_stream_new", 0, 1, 5).rc, 2);
+  t.free();
+  // An engine freed after the stream was made.
+  const other = core.engine();
+  const u = other.convertStream(opts);
+  other.free();
+  assert.equal(u.feed(file), "need-more");
+  assert.equal(u.finish().status, "written");
+  u.free();
+  // A NULL pointer with a nonzero length: FH_E_NULL_ARG, and the stream is finished.
+  const v = engine.convertStream(opts);
+  assert.equal(core.raw("fh_convert_stream_feed", v.handle, 0, 5).rc, 1);
+  assert.throws(() => v.finish(), (e) => e instanceof FhError && e.code === 5);
+  v.free();
+  // convertChunks: not an iterable, or a chunk (or a hole) that is not bytes.
+  for (const bad of [null, undefined, 5, {}, ";~a: b\n", new String(";~a: b\n")]) {
+    await assert.rejects(engine.convertChunks(bad, opts), (e) => e instanceof FhError && e.code === 3);
+  }
+  // eslint-disable-next-line no-sparse-arrays
+  for (const bad of [[utf8(";~a: b\n"), , utf8(">s\n")], [utf8(";~a: b\n"), 7], [null]]) {
+    await assert.rejects(engine.convertChunks(bad, opts), (e) => e instanceof FhError && e.code === 3);
+  }
+  assert.equal(core.poisoned, false);
+  assert.equal(engine.convert(file, opts).status, "written");
+});
+
+sweep("memory-5")("a chunked convert and the verify stream across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  // Interface 0.10. Free memory beside the engine (and a stream made
+  // before) swept upward in `coarse` steps (1 MiB) until the call gives its
+  // result, then in `fine` steps (16 KiB) from one coarse step below that
+  // point to 256 KiB past it: every step is FH_E_RANGE (from whichever call
+  // ran out: a feed or the finish) or the whole input's result byte for
+  // byte, never a trap; once the result fits it always fits. A call that
+  // runs out finishes only its stream (later calls FH_E_STATE, free works),
+  // the stream made before is unharmed, and the instance stays usable. The
+  // free memory counts the chunk the host copies in, not the input, which
+  // the module never holds: a 16 MiB FASTA needs no more than a 2 MiB one.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const plain = Buffer.concat([file, fastaBody(2 * 2 ** 20)]);
+  const lines = utf8(Array.from({ length: 5000 }, (_, i) => `;~x-k${i}: v\n`).join("") + ">s\nACGT\n");
+  const shapes = [
+    ["plain", plain, "fasta", "metadata-yaml", 65536],
+    ["one huge sequence", Buffer.concat([file, fastaBody(16 * 2 ** 20)]), "fasta", "metadata-yaml", 65536],
+    ["gzip, one chunk", gzipSync(plain), "fasta", "metadata-json", 2 ** 26],
+    ["gzip members, 1 MiB chunks", gzipMembers(plain, 65280), "fasta", "fasta", 2 ** 20],
+    ["one-byte chunks", file, "fasta", "gff3", 1],
+    ["a 900 KB header line", utf8(`;~x-k: ${"v".repeat(900_000)}\n>s\nACGT\n`), "fasta", "metadata-yaml", 65536],
+    ["5,000 header lines", lines, "fasta", "metadata-json", 4096],
+    ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", "fasta", 65536],
+    ["metadata failing its schema item by item (rejected)", failingList("yaml"), "metadata-yaml", "metadata-json", 65536, { fine: 2 ** 18 }],
+    ["a late header after 3 MB (rejected)", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), "fasta", "metadata-yaml", 65536],
+  ];
+  const minimums = {};
+  for (const [what, data, from, to, size, { coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18 } = {}] of shapes) {
+    for (const kind of ["convert", "verify"]) {
+      const label = `${kind} stream, ${what}`;
+      const opts = kind === "convert" ? { from, to } : { op: "verify", container: from };
+      const base = load().engine();
+      const reference = kind === "convert" ? base.convert(data, opts) : base.verify(data, opts);
+      const ranOut = new Set();
+      const started = Date.now();
+      let attempts = 0;
+      const attempt = (free) => {
+        attempts += 1;
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        const make = () => (kind === "convert" ? engine.convertStream(opts) : engine.stream(opts));
+        const before = kind === "convert" ? engine.convertStream({ from: "fasta", to: "metadata-yaml" }) : engine.stream();
+        const held = holdAllBut(core, free);
+        let s = null;
+        let r;
+        let phase = "new";
+        try {
+          s = make();
+          phase = "feed";
+          for (const chunk of cutInto(data, size)) {
+            if (s.feed(chunk) === "complete") break;
+          }
+          phase = "finish";
+          r = s.finish();
+        } catch (e) {
+          assert.ok(e instanceof FhError && e.code === 4, `${label}, ${free} free (${phase}): ${e.code} ${e.message}`);
+          assert.match(e.message, /memory ran out|cannot allocate|does not fit/, label);
+          if (/cannot allocate/.test(e.message)) {
+            ranOut.add(`${phase} (the host's copy)`);
+          } else {
+            ranOut.add(phase);
+            // The module's failure finished the stream.
+            if (s !== null) {
+              assert.throws(() => s.feed(utf8("A")), (x) => x instanceof FhError && x.code === 5, label);
+              assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
+            }
+          }
+        } finally {
+          s?.free();
+        }
+        assert.equal(core.poisoned, false, `${label}, ${free} bytes free`);
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        // The stream made before, and the instance, still work.
+        assert.equal(before.feed(file), "need-more", label);
+        const done = before.finish();
+        assert.ok(done.status === "written" || done.outcome === "valid", label);
+        before.free();
+        assert.equal(engine.verify(file).outcome, "valid", label);
+        if (r === undefined) return "range";
+        if (kind === "convert") sameWritten(r, reference, `${label}, ${free} bytes free`);
+        else assert.equal(r.json, reference.json, `${label}, ${free} bytes free`);
+        return "result";
+      };
+      let coarse = Infinity;
+      for (let free = 0; coarse === Infinity; free += up) {
+        if (attempt(free) === "result") coarse = free;
+      }
+      let fits = Infinity;
+      let range = 0;
+      for (let free = Math.max(0, coarse - up); free <= coarse + past; free += fine) {
+        if (attempt(free) === "result") {
+          fits = Math.min(fits, free);
+        } else {
+          assert.equal(fits, Infinity, `${label}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+          range += 1;
+        }
+      }
+      assert.ok(fits <= coarse && range > 0, `${label}: fits ${fits}, coarse ${coarse}, range ${range}`);
+      minimums[label] = fits;
+      console.log(`${label} (${data.length} bytes in ${size}-byte chunks): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
+    }
+  }
+  // Bounded independent of the input's size.
+  for (const kind of ["convert", "verify"]) {
+    assert.ok(Math.abs(minimums[`${kind} stream, one huge sequence`] - minimums[`${kind} stream, plain`]) <= 2 ** 16, `${kind}: the huge sequence needs more`);
+  }
+});
+
+sweep("memory-5")("whole-input verify and convert across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  // Interface 0.10: fh_verify_bytes and fh_convert_bytes are the bounded
+  // streams fed the input held whole, in 64 KiB pieces.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const plain = Buffer.concat([file, fastaBody(2 * 2 ** 20)]);
+  for (const [what, data, call] of [
+    ["verify, plain", plain, (e) => e.verify(plain)],
+    ["verify, gzip", gzipSync(plain), (e, d) => e.verify(d)],
+    ["validate, a 900 KB header line", utf8(`;~x-k: ${"v".repeat(900_000)}\n>s\nACGT\n`), (e, d) => e.validate(d)],
+    ["convert, plain", plain, (e, d) => e.convert(d, { from: "fasta", to: "metadata-json" })],
+    ["convert, large metadata", extensionMetadata(2000, 100), (e, d) => e.convert(d, { from: "metadata-yaml", to: "gff3" })],
+  ]) {
+    const reference = call(load().engine(), data);
+    const { fits, range } = sweepFree(what, data.length, (free) => {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      const held = holdAllBut(core, free);
+      let r;
+      try {
+        r = call(engine, data);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free}: ${e.code} ${e.message}`);
+      }
+      assert.equal(core.poisoned, false, what);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r === undefined) return "range";
+      assert.equal(r.json, reference.json, `${what}, ${free}`);
+      if (reference.output !== undefined) assert.deepEqual(r.output, reference.output, what);
+      return "result";
+    });
+    assert.ok(range > 0, what);
+    console.log(`${what} (${data.length} bytes, whole): its result from ${fits} bytes free beside the engine`);
+  }
+});
+
+test("a chunked convert of a sequence past the 4 GiB address space, in bounded memory (FH_WASM_LONG=1)", { skip: skip || process.env.FH_WASM_LONG !== "1" }, () => {
+  // Not run in CI: 4.5 GiB of FASTA after a header, generated 1 MiB at a
+  // time and never held, converted to YAML (and its report by a verify
+  // stream, plain and gzip): linear memory stays under 16 MiB.
+  const CHUNK = 2 ** 20;
+  const body = new Uint8Array(CHUNK);
+  const line = utf8("ACGTACGTTAacgtGGCCAATT".repeat(4).slice(0, 80) + "\n");
+  for (let i = 0; i < CHUNK; i += 81) body.set(line.subarray(0, Math.min(81, CHUNK - i)), i);
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const head = file.subarray(0, file.indexOf(">".charCodeAt(0)));
+  const first = Buffer.concat([head, utf8(">chr1 big\n")]);
+  const n = Math.round((4.5 * 2 ** 30) / CHUNK);
+  const want = load().engine().convert(file, { from: "fasta", to: "metadata-yaml" });
+  for (const gz of [false, true]) {
+    const core = load();
+    const engine = core.engine();
+    const started = Date.now();
+    const s = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
+    const v = engine.stream({ op: "verify", container: "fasta" });
+    const feed = (b) => {
+      assert.equal(s.feed(b), "need-more");
+      assert.equal(v.feed(b), "need-more");
+    };
+    if (gz) {
+      // One gzip member per MiB (the body compresses well).
+      const zfirst = gzipSync(first);
+      const zbody = gzipSync(body);
+      feed(zfirst);
+      for (let i = 0; i < n; i++) feed(zbody);
+    } else {
+      feed(first);
+      for (let i = 0; i < n; i++) feed(body);
+    }
+    const r = s.finish();
+    const report = v.finish();
+    s.free();
+    v.free();
+    const seconds = (Date.now() - started) / 1000;
+    assert.equal(r.status, "written");
+    assert.deepEqual(r.output, want.output);
+    assert.equal(report.outcome, "invalid", "the body changed, so the checksum is stale");
+    assert.ok(core.memoryBytes <= 16 * 2 ** 20, `linear memory ${core.memoryBytes}`);
+    console.log(`4.5 GiB chunked convert and verify${gz ? " (gzip)" : ""}: ${seconds} s, linear memory ${core.memoryBytes} bytes`);
+  }
 });

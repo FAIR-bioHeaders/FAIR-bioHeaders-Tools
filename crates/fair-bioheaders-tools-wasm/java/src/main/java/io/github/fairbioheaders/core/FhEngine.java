@@ -43,7 +43,11 @@ public final class FhEngine implements AutoCloseable {
         return verify(data, FhCore.OP_VALIDATE, container);
     }
 
-    /** A chunked read, for inputs not held whole. */
+    /**
+     * A chunked read, for inputs not held whole, in bounded memory (interface 0.10): the module
+     * holds the header block (or a metadata file), never the sequence; memory that runs out is
+     * {@link FhException} code 4 (range), which finishes the stream, and the instance stays usable.
+     */
     public FhStream stream(int op, int container) {
         return new FhStream(core, core.checked("fh_stream_new", handle, op, container).handle(), op);
     }
@@ -334,6 +338,39 @@ public final class FhEngine implements AutoCloseable {
      */
     public FhCore.Result convert(int from, byte[] data, int to) {
         return core.checked("fh_convert_bytes", handle, from, data, to);
+    }
+
+    /**
+     * A chunked convert (interface 0.10; see {@link FhConvertStream}): {@code from} and {@code to}
+     * as for {@link #convert(int, byte[], int)}.
+     */
+    public FhConvertStream convertStream(int from, int to) {
+        return new FhConvertStream(core, core.checked("fh_convert_stream_new", handle, from, to).handle());
+    }
+
+    /**
+     * Convert {@code in}, read in chunks of {@code chunkSize} bytes: {@link #convert(int, byte[],
+     * int)} of the whole input, in memory bounded by the chunk size and the header block (or the
+     * metadata file), so a sequence file of any size can be read. Reading stops once the read has
+     * failed.
+     *
+     * @throws NullPointerException if {@code in} is null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public FhCore.Result convert(int from, InputStream in, int to, int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(in, "in");
+        checkChunkSize(chunkSize);
+        try (FhConvertStream s = convertStream(from, to)) {
+            byte[] buffer = new byte[chunkSize];
+            int n;
+            while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                byte[] chunk = n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n);
+                if (s.feed(chunk)) {
+                    break;
+                }
+            }
+            return s.finish();
+        }
     }
 
     /**

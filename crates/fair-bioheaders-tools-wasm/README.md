@@ -10,24 +10,29 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.9**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.10**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.9)
+## Exports (0.10)
 
-0.9 adds a chunked combine (`fh_combine_stream_new/hash/hash_end/write/finish`)
-to 0.8's exports; 0.8 added a chunked vitalStats
+0.10 adds a chunked convert (`fh_convert_stream_new/feed/finish`) to 0.9's
+exports, and bounds the verify stream's memory; 0.9 added a chunked combine
+(`fh_combine_stream_new/hash/hash_end/write/finish`); 0.8 added a chunked vitalStats
 (`fh_vital_stats_stream_new/feed/finish`); 0.7 added the FHGM model check on bytes
 (`fh_fhgm_check_models`); 0.6 added parent links on bytes (`fh_verify_parent_links`); 0.5
 moved the SeqCol collection onto its own engine limit,
 `seqcol_memory_bytes` (below).
 
 - Verify and validate: on whole inputs (`fh_verify_bytes`) or chunked
-  (`fh_stream_new/feed/finish`).
+  (`fh_stream_new/feed/finish`). The stream holds the header block, never
+  the body, and reserves room for each read and for the record's checks;
+  running out of memory is `FH_E_RANGE` (since 0.10; it could trap before)
+  and finishes only that stream. `fh_verify_bytes` is that stream fed the
+  whole input.
 - The FHGFF3 header report (`fh_gff3_header_report`).
 - Strip: on whole inputs (`fh_strip_bytes`) or chunked
   (`fh_strip_stream_new/feed/finish`, new in 0.2). Each feed returns the
@@ -106,6 +111,17 @@ moved the SeqCol collection onto its own engine limit,
   `output` (null when rejected); Java `FhEngine.combine(metadataContainer,
   metadata, container, sequence)` and `FhEngine.convert(from, data, to)`,
   returning an `FhCore.Result` whose `data` is the output.
+- Convert in chunks (new in 0.10; `fh_convert_stream_new/feed/finish`,
+  freed by `fh_stream_free`; JS `engine.convertStream({ from, to })` and
+  `engine.convertChunks(chunks, { from, to })`, Java
+  `FhEngine.convertStream(from, to)` and `FhEngine.convert(from,
+  InputStream, to, chunkSize)`): the verify stream's read of the file with
+  convert's writer at the finish, so a sequence file of any size converts
+  in bounded memory (about 0.5 MiB beside the header block). Its JSON and
+  output are `fh_convert_bytes`' on the whole input however it is split;
+  a feed answers "complete" once the read has its verdict, and running
+  out of memory is `FH_E_RANGE`. `fh_convert_bytes` is that stream fed the
+  whole input.
 - Combine in chunks (new in 0.9; `fh_combine_stream_new/hash/hash_end/write/finish`,
   freed by `fh_stream_free`): the metadata is given whole, the sequence is
   fed twice, as the engine's `combine_path` reads its file twice: pass 1
@@ -351,7 +367,7 @@ the metadata, so about 0.5 GiB at the default limit.
   errors a node, all built at once. Combine and the parent-link call
   reserve room for each record's checks, counted from the record, before
   they run (see the contract), so such a record is `FH_E_RANGE` there, not
-  a trap; verify, validate and convert reserve none.
+  a trap; so do verify, validate and convert (since 0.10).
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine
@@ -362,10 +378,11 @@ the metadata, so about 0.5 GiB at the default limit.
   or working room does not fit (likewise swept: `FH_E_RANGE` or its result,
   plain, gzip, BGZF, sniffed, gzip GFF3 shapes including a line 1 split
   across members, at the default and a raised header limit, a rejection),
-  and a SeqCol whose collection does not. Running out of memory
+  a SeqCol whose collection does not, and a verify or convert (whole or
+  chunked) whose header block, record checks or document does not (since
+  0.10, swept likewise). Running out of memory
   elsewhere *inside* a call traps: `FH_E_INTERNAL`, and the instance is
-  poisoned. That is: a convert of metadata near the limits on a nearly full
-  instance (it reserves no room); a combine whose metadata needs more than
+  poisoned. That is: a combine whose metadata needs more than
   the measured room (metadata of an unusual shape); and any small
   allocation of another call that meets full memory.
 - Both hosts bound a result's binary output, as they bound its document

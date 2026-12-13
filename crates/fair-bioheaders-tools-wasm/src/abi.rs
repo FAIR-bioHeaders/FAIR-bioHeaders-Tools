@@ -128,6 +128,8 @@ enum Object {
     VitalStatsStream(Box<api::VitalStatsStream>),
     /// A chunked combine (`fh_combine_stream_*`, interface 0.9).
     CombineStream(Box<api::CombineStream>),
+    /// A chunked convert (`fh_convert_stream_*`, interface 0.10).
+    ConvertStream(Box<api::ConvertStream>),
     /// A stream (either kind) that finish or a failed feed consumed: later
     /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
@@ -371,6 +373,8 @@ pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, 
 }
 
 /// Start a chunked read; the stream is `fh_result_handle` of the result.
+/// Its memory is bounded (interface 0.10): a feed or the finish that runs
+/// out is `FH_E_RANGE` and finishes the stream.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_new(e: u32, op: i32, c: i32) -> u32 {
     let result = engine(e)
@@ -421,8 +425,8 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream of any kind (verify, strip, SeqCol, vitalStats or
-/// combine), open or finished. A dead handle (already freed) is a no-op.
+/// Release a stream of any kind (verify, strip, SeqCol, vitalStats, combine
+/// or convert), open or finished. A dead handle (already freed) is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
@@ -435,6 +439,7 @@ pub extern "C" fn fh_stream_free(s: u32) {
                     | Object::SeqColStream(_)
                     | Object::VitalStatsStream(_)
                     | Object::CombineStream(_)
+                    | Object::ConvertStream(_)
                     | Object::Finished
             )
         ) {
@@ -895,7 +900,7 @@ pub extern "C" fn fh_combine_stream_finish(s: u32) -> u32 {
 /// container but `FH_C_AUTO` (a sequence container's header is read),
 /// `to_c` a metadata or sequence container. The JSON is the convert
 /// document and the converted document is the result's data, empty on a
-/// rejection.
+/// rejection. Memory that runs out is `FH_E_RANGE` (interface 0.10).
 ///
 /// # Safety
 /// `(p, n)` must be a host-written buffer.
@@ -911,6 +916,69 @@ pub unsafe extern "C" fn fh_convert_bytes(
         .and_then(|engine| api::convert_bytes(&engine, from_c, unsafe { bytes(p, n) }?, to_c))
         .map(|(json, data)| (json, data, 0));
     emit(result)
+}
+
+// -------------------------------------------------------- convert stream
+
+/// Start a chunked convert (interface 0.10): `from_c` and `to_c` as for
+/// `fh_convert_bytes`, without the input, which the host feeds. The stream
+/// is `fh_result_handle` of the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_convert_stream_new(e: u32, from_c: i32, to_c: i32) -> u32 {
+    let result = engine(e)
+        .and_then(|engine| api::convert_stream_new(&engine, from_c, to_c))
+        .map(|stream| {
+            let handle = insert(Object::ConvertStream(Box::new(stream)));
+            (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+        });
+    emit(result)
+}
+
+fn take_convert_stream(s: u32) -> Result<Box<api::ConvertStream>, Failure> {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::ConvertStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::ConvertStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid convert stream handle",
+            )),
+        }
+    })
+}
+
+/// Feed a chunk to a chunked convert (all of it is consumed):
+/// `{"progress": "need-more" | "complete"}` (`complete`: the read failed,
+/// and `fh_convert_stream_finish` gives the rejection). A call failure
+/// (`FH_E_RANGE` when memory runs out, `FH_E_NULL_ARG`) finishes the stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_convert_stream(s).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::convert_stream_feed(&mut stream, chunk));
+        if fed.is_ok() {
+            TABLE.with(|t| t.borrow_mut().insert(s, Object::ConvertStream(stream)));
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// Finish a chunked convert: `fh_convert_bytes`'s document for the
+/// concatenated chunks, and the converted document as the result's data
+/// (empty on a rejection). The stream is then finished but must still be
+/// freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_convert_stream_finish(s: u32) -> u32 {
+    let result = take_convert_stream(s).and_then(|stream| api::convert_stream_finish(*stream));
+    emit(result.map(|(json, data)| (json, data, 0)))
 }
 
 // --------------------------------------------------------- parent links

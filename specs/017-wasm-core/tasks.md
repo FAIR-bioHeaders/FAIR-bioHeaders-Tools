@@ -418,6 +418,53 @@ refuse 0.8). The C ABI stays 0.7. A chunked convert is left for later
   CI timeouts raised (node 45, build 55 minutes) and the node-limit
   sweep shape trimmed to 4,000 items.
 
+## Phase 10: PR 10, a chunked convert (T013h)
+
+Design: the verify stream's memory in Wasm is bounded and reserved as the
+strip, SeqCol, vitalStats and combine streams' is (`Verifier::bounded`,
+`try_feed`, `try_finish`); a chunked convert is that stream with convert's
+writer at its finish (`Engine::convert_stream`, `ConvertStream`), and the
+whole-input verify and convert run it over the input. Wasm interface 0.10
+(three exports added; the hosts refuse 0.9). The C ABI stays 0.7.
+
+- [x] T078 Engine: `Scan` and the framer allocate fallibly when bounded;
+  the verifier frames a chunk in place (the sniffing transport and an
+  undecided body no longer copy it); `Verifier::bounded`, `try_feed`
+  (256 KiB `VERIFY_ROOM` reserved and released first), `try_finish` (the
+  record's check room from the held header block or metadata, then
+  `SchemaRoom`), `VerifyError`, `Engine::try_verify_bytes`;
+  `ConvertStream` (`feed`, `finish`: the write room, then `SchemaRoom`),
+  `Engine::convert_stream`, `Engine::try_convert_bytes`.
+- [x] T079 Equivalence: `tests/convert_stream.rs`, bounded against
+  unbounded verify and the stream against `convert_bytes` and
+  `read_metadata_path` + `convert_value`, every convert parity input (a
+  third again as gzip and BGZF) and the combine parity sequences, under
+  default and narrow limits, at whole, 1-byte, 61-byte, 64 KiB, seeded
+  and member-boundary splits; a failed read is "complete".
+- [x] T080 `src/api.rs`, `src/abi.rs`: `fh_convert_stream_new/feed/finish`
+  (freed by `fh_stream_free`); the verify stream, `fh_verify_bytes` and
+  `fh_convert_bytes` bounded, their report or document exactly sized and
+  fallible. Interface 0.10.
+- [x] T081 Parity: every convert parity case replayed as a stream (61 or
+  64 KiB chunks, a quarter also gzip and BGZF, an eighth narrow), and
+  stream cases: argument failures, empty inputs, stamped files to five
+  containers, late headers, gzip faults, BGZF, a split magic, a
+  high-ratio member, metadata, a big header under small and narrow limits
+  (4,895 cases; 43,005 in all; every 0.9 case byte-identical but the five
+  `fh_engine_new` ones).
+- [x] T082 Hosts: JS `engine.convertStream`, `engine.convertChunks`,
+  `ConvertStream`, types; Java `FhEngine.convertStream`,
+  `FhEngine.convert(from, InputStream, to, chunkSize)`, `FhConvertStream`.
+  API tests (splits, gzip members, metadata, late headers, empty chunks,
+  async iterables, handle and argument checks) and sweeps of free memory
+  across the fit point (Node: ten shapes for both the convert and the
+  verify stream in 16 KiB steps, and five whole-input calls; Chicory:
+  three shapes for both in 256 KiB steps), and with almost nothing left
+  beside the input (verify stream, gzip verify, convert, convert stream):
+  `FH_E_RANGE` or the result, byte for byte, never a trap. A 4.5 GiB
+  chunked convert and verify under Node (`FH_WASM_LONG=1`, not in CI).
+- [x] T083 Docs: contract 0.10, spec, plan, research R3, README, CHANGELOG.
+
 ## Later (not in this PR)
 
 - [x] T013a Slice 2a (Phase 4): SeqCol (whole and chunked) and vitalStats.
@@ -426,7 +473,7 @@ refuse 0.8). The C ABI stays 0.7. A chunked convert is left for later
 - [x] T013d FHGM on bytes (Phase 7).
 - [x] T013e A chunked vitalStats (Phase 8).
 - [x] T013f A chunked combine (Phase 9).
-- [ ] T013h A chunked convert from a sequence file (the verify stream plus the writer), once the verify stream's memory in Wasm is bounded and reserved as the other streams' is.
+- [x] T013h A chunked convert from a sequence file (the verify stream plus the writer), once the verify stream's memory in Wasm is bounded and reserved as the other streams' is. Done (Phase 10): `fh_convert_stream_new/feed/finish` (interface 0.10) over a verify stream whose memory is bounded: each feed and the finish reserve room, chunks are framed in place, the header block and documents are fallible and exactly sized, and the record's checks run under `SchemaRoom`. The verify stream, `fh_verify_bytes` and `fh_convert_bytes` run out as `FH_E_RANGE` where they trapped; a sequence of any size converts in about 0.5 MiB beside its header block. The C ABI stays 0.7; every 0.9 parity case is byte-identical but `fh_engine_new`'s. Limit order by chunking: Tools#319, unchanged.
 - [x] T013g The whole-input strip (`fh_strip_bytes`) with the combine's fallible, exactly sized buffer, so a payload that does not fit is `FH_E_RANGE` rather than a trap (today it is `Engine::strip_bytes`, which allocates infallibly and doubles for gzip). Done: `Engine::try_strip_bytes` (new `StripBytesError::OutOfMemory`). In Wasm it does a dry run of the strip into a counting sink: a rejection or call failure comes first, exactly as before; otherwise it gives the exact payload size, and the buffer is reserved once with 512 KiB of room beside it. The framer's buffers grow fallibly, GFF3's line 1 by doubling (review of #313), and a sniffed container buffers at most 64 KiB. The C ABI (`FH_E_RANGE`) and PyO3 (`MemoryError`, with a fallible `bytes` copy) `strip_bytes` use it too: natively one pass with `strip_bytes`'s allocations, each fallible. Wasm interface 0.5 and C ABI 0.7 are unchanged: results are main's whenever memory suffices. Tests: engine unit tests, a manifest differential, a C fault-injection test, a Python `RLIMIT_AS` test, Node and Chicory sweeps (0 traps, including the review's GFF3 shapes) and a rejection-first test; the parity cases are byte-identical to main. Combine's count-then-reserve: Tools#314.
 - [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).
 - [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).

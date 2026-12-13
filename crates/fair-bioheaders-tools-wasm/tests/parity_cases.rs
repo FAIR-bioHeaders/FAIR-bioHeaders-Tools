@@ -36,7 +36,13 @@
 //!   gzip, gzip faults, metadata refused at the start, second passes that
 //!   differ from the first) and
 //!   every `convert-parity.json` entry (convert; the successes also under
-//!   narrow limits, the metadata files also under a small `metadata_bytes`);
+//!   narrow limits, the metadata files also under a small `metadata_bytes`;
+//!   chunked, interface 0.10: in 61-byte or 64 KiB pieces, a quarter also as
+//!   gzip at seeded cuts and as BGZF cut at its block boundaries, an eighth
+//!   under narrow limits; and the chunked convert's own cases: argument
+//!   failures, empty inputs and chunks, a late header line, gzip faults and
+//!   members, a high-ratio gzip, metadata over its limit, header lines over
+//!   the in-memory limit);
 //! - parent links (rule C3): every configuration of
 //!   `c3-parentlink-golden.json` (each checked natively against the golden
 //!   summary, which the C ABI and PyO3 suites pin), its parents and target
@@ -636,6 +642,76 @@ impl Cases {
         let parsed = serde_json::from_str(&json).unwrap();
         self.emit("convert", case, rc, json, data.as_deref());
         (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// The host's chunked convert (interface 0.10): feed the pieces (of one
+    /// size, or exactly the listed sizes, empty ones included) until the
+    /// end or a `complete` answer, then finish; with `after_complete` the
+    /// host feeds every piece, each later feed answering `complete` again.
+    /// Natively it must equal the whole-input convert.
+    fn convert_stream(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        from_c: i32,
+        input: &Input,
+        to_c: i32,
+        pieces: VsPieces,
+        after_complete: bool,
+    ) {
+        let bytes = input.bytes();
+        let sizes = match &pieces {
+            VsPieces::Uniform(chunk) => Pieces::Uniform(*chunk).sizes(bytes.len()),
+            VsPieces::Exact(sizes) => {
+                assert_eq!(sizes.iter().sum::<usize>(), bytes.len(), "{id}: sizes");
+                sizes.clone()
+            }
+        };
+        let result = (|| {
+            let mut stream = api::convert_stream_new(self.engine(options), from_c, to_c)?;
+            let mut complete = false;
+            let mut at = 0;
+            for size in &sizes {
+                let progress = api::convert_stream_feed(&mut stream, &bytes[at..at + size])?;
+                at += size;
+                if complete {
+                    assert!(
+                        progress.contains("\"complete\""),
+                        "{id}: a feed after the verdict"
+                    );
+                }
+                if progress.contains("\"complete\"") {
+                    complete = true;
+                    if !after_complete {
+                        break;
+                    }
+                }
+            }
+            api::convert_stream_finish(stream)
+        })();
+        let (rc, json, data) = match result {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        let whole = api::convert_bytes(self.engine(options), from_c, &bytes, to_c);
+        let whole = match whole {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        assert_eq!(
+            (rc, &json, &data),
+            (whole.0, &whole.1, &whole.2),
+            "{id}: stream != bytes"
+        );
+        let mut case = json!({"id": id, "engine": options, "from_c": from_c, "data": input.json(), "to_c": to_c});
+        match pieces {
+            VsPieces::Uniform(chunk) => case["chunk"] = json!(chunk),
+            VsPieces::Exact(_) => case["chunks"] = json!(sizes),
+        }
+        if after_complete {
+            case["after_complete"] = json!(true);
+        }
+        self.emit("convert_stream", case, rc, json, data.as_deref());
     }
 
     /// An FHGM call, as the host makes it; returns the native document (or
@@ -1278,6 +1354,7 @@ fn wasm_parity_cases() {
         let id = format!("convert/{i}");
         let (rc, json, data) = cases.convert(&id, DEFAULT, from_c, &input, to_c);
         assert_eq!(rc, api::rc::OK, "{id}: {json}");
+        convert_stream_entry(&mut cases, i, from_c, &input, to_c);
         if from_c >= 5 {
             cases.convert(
                 &format!("convert/{i}/small-metadata"),
@@ -1648,6 +1725,7 @@ fn wasm_parity_cases() {
         (Some("written"), good.2.clone())
     );
     combine_stream_cases(&mut cases, &yaml, &stamped, &ns);
+    convert_stream_cases(&mut cases, &yaml, &stamped, &ns);
     for (label, meta) in [
         ("not-utf8", b"schema: \xff\n".to_vec()),
         ("not-object", b"- a\n- b\n".to_vec()),
@@ -2822,6 +2900,231 @@ fn combine_stream_entry(
     }
 }
 
+/// Every convert parity entry replayed as a chunked convert (interface
+/// 0.10): in 61-byte or 64 KiB pieces, alternately; a quarter of the plain
+/// inputs also as gzip at seeded cuts with empty pieces and as BGZF cut at
+/// its block boundaries; an eighth under narrow limits.
+fn convert_stream_entry(cases: &mut Cases, i: usize, from_c: i32, input: &Input, to_c: i32) {
+    let chunk = if i % 2 == 0 { 61 } else { 65_536 };
+    cases.convert_stream(
+        &format!("convert-stream/{i}"),
+        DEFAULT,
+        from_c,
+        input,
+        to_c,
+        VsPieces::Uniform(chunk),
+        false,
+    );
+    let plain = input.bytes();
+    if i % 4 == 0 && !plain.starts_with(&[0x1f, 0x8b]) {
+        let gz = gzip(&plain);
+        let len = gz.len();
+        cases.convert_stream(
+            &format!("convert-stream/{i}/gzip/seeded"),
+            DEFAULT,
+            from_c,
+            &Input::Bytes(gz),
+            to_c,
+            VsPieces::Exact(seeded_cuts(i as u64, len, 7)),
+            false,
+        );
+        let b = bgzf(&plain, 512);
+        let blocks = bgzf_blocks(&b);
+        cases.convert_stream(
+            &format!("convert-stream/{i}/bgzf/blocks"),
+            DEFAULT,
+            from_c,
+            &Input::Bytes(b.clone()),
+            to_c,
+            VsPieces::Exact(sizes_at(b.len(), &blocks)),
+            false,
+        );
+    }
+    if i % 8 == 0 {
+        cases.convert_stream(
+            &format!("convert-stream/{i}/narrow"),
+            NARROW,
+            from_c,
+            input,
+            to_c,
+            VsPieces::Uniform(61),
+            false,
+        );
+    }
+}
+
+/// The chunked convert's own cases (interface 0.10): argument failures (the
+/// containers are checked before anything is read), empty inputs and
+/// chunks, one-byte chunks, a late header line after a body (`complete`,
+/// fed on after it too), gzip faults and members, a high-ratio gzip, a
+/// metadata file over `metadata_bytes`, header lines over the in-memory
+/// limit, and a stamped file.
+fn convert_stream_cases(cases: &mut Cases, yaml: &Input, stamped: &Input, ns: &[u8]) {
+    for (i, (from_c, to_c)) in [(0, 6), (5, 0), (42, 6), (5, 42), (-1, 6), (5, -1)]
+        .into_iter()
+        .enumerate()
+    {
+        cases.convert_stream(
+            &format!("convert-stream/bad-args/{i}"),
+            DEFAULT,
+            from_c,
+            yaml,
+            to_c,
+            VsPieces::Uniform(61),
+            false,
+        );
+    }
+    let empty = Input::Bytes(Vec::new());
+    for (from_c, to_c) in [(5, 6), (6, 5), (1, 3), (4, 1), (3, 5), (2, 6)] {
+        cases.convert_stream(
+            &format!("convert-stream/empty/{from_c}-{to_c}"),
+            DEFAULT,
+            from_c,
+            &empty,
+            to_c,
+            VsPieces::Exact(vec![0, 0]),
+            false,
+        );
+    }
+    let stamped_bytes = stamped.bytes();
+    let len = stamped_bytes.len();
+    for (label, pieces) in [
+        ("c1", VsPieces::Uniform(1)),
+        ("c3", VsPieces::Uniform(3)),
+        ("whole", VsPieces::Uniform(len.max(1))),
+        ("empty-chunks", VsPieces::Exact(seeded_cuts(11, len, 9))),
+    ] {
+        for to_c in [1, 3, 4, 5, 6] {
+            cases.convert_stream(
+                &format!("convert-stream/stamped/{label}/{to_c}"),
+                DEFAULT,
+                1,
+                stamped,
+                to_c,
+                match &pieces {
+                    VsPieces::Uniform(n) => VsPieces::Uniform(*n),
+                    VsPieces::Exact(sizes) => VsPieces::Exact(sizes.clone()),
+                },
+                false,
+            );
+        }
+    }
+    // A late header line after a body: `complete` from the feed that meets
+    // it, then fed on.
+    let mut late = stamped_bytes.clone();
+    late.extend(b"ACGT\n".repeat(20_000));
+    late.extend_from_slice(b";~late: x\n");
+    late.extend(b"ACGT\n".repeat(2_000));
+    for (label, data) in [("plain", late.clone()), ("gzip", gzip(&late))] {
+        for after in [false, true] {
+            cases.convert_stream(
+                &format!("convert-stream/late/{label}/{after}"),
+                DEFAULT,
+                1,
+                &Input::Bytes(data.clone()),
+                5,
+                VsPieces::Uniform(4096),
+                after,
+            );
+        }
+    }
+    // gzip: truncated, a corrupt trailer, members cut at their boundaries,
+    // a gzip cut inside its magic, a high-ratio body.
+    let g = gzip(&late[..late.len() - 10_000]);
+    let truncated = g[..g.len() - 4].to_vec();
+    let mut corrupt = g.clone();
+    let at = corrupt.len() - 6;
+    corrupt[at] ^= 0xff;
+    for (label, data) in [("truncated", truncated), ("corrupt", corrupt)] {
+        cases.convert_stream(
+            &format!("convert-stream/gzip/{label}"),
+            DEFAULT,
+            1,
+            &Input::Bytes(data),
+            6,
+            VsPieces::Uniform(997),
+            false,
+        );
+    }
+    let b = bgzf(&stamped_bytes, 64);
+    let blocks = bgzf_blocks(&b);
+    cases.convert_stream(
+        "convert-stream/bgzf/64",
+        DEFAULT,
+        1,
+        &Input::Bytes(b.clone()),
+        6,
+        VsPieces::Exact(sizes_at(b.len(), &blocks)),
+        false,
+    );
+    let g = gzip(&stamped_bytes);
+    cases.convert_stream(
+        "convert-stream/gzip/magic-split",
+        DEFAULT,
+        1,
+        &Input::Bytes(g.clone()),
+        5,
+        VsPieces::Exact(sizes_at(g.len(), &[1, 2, 3])),
+        false,
+    );
+    cases.convert_stream(
+        "convert-stream/gzip/high-ratio",
+        DEFAULT,
+        1,
+        &Input::Bytes(ns.to_vec()),
+        5,
+        VsPieces::Uniform(65_536),
+        false,
+    );
+    // Metadata: YAML and JSON in pieces, JSON led by blanks (sniffing is
+    // not involved: the container is named), over `metadata_bytes`.
+    let yaml_bytes = yaml.bytes();
+    let mut blank_json = vec![b' '; 70_000];
+    blank_json.extend_from_slice(br#"{"schema": "https://w3id.org/fair-bioheaders/fhr/v1.0.0"}"#);
+    for (label, options, from_c, data, chunk) in [
+        ("yaml", DEFAULT, 5, yaml_bytes.clone(), 7),
+        ("yaml/gzip", DEFAULT, 5, gzip(&yaml_bytes), 7),
+        (
+            "yaml/small-metadata",
+            SMALL_METADATA,
+            5,
+            yaml_bytes.clone(),
+            61,
+        ),
+        ("json/blank-led", DEFAULT, 6, blank_json.clone(), 4096),
+        ("json/blank-led/gzip", DEFAULT, 6, gzip(&blank_json), 1000),
+    ] {
+        cases.convert_stream(
+            &format!("convert-stream/metadata/{label}"),
+            options,
+            from_c,
+            &Input::Bytes(data),
+            1,
+            VsPieces::Uniform(chunk),
+            false,
+        );
+    }
+    // Header lines over the in-memory limit and over the narrow header
+    // limit (one size of pieces: the order of the two limits depends on the
+    // pieces, Tools#319).
+    let mut big = Vec::new();
+    for k in 0..3000 {
+        big.extend_from_slice(format!(";~key{k}: {}\n", "v".repeat(20)).as_bytes());
+    }
+    big.extend_from_slice(b">s\nACGT\n");
+    for (label, options) in [("small-memory", SMALL_MEMORY), ("narrow", NARROW)] {
+        cases.convert_stream(
+            &format!("convert-stream/big-header/{label}"),
+            options,
+            1,
+            &Input::Bytes(big.clone()),
+            5,
+            VsPieces::Uniform(4096),
+            false,
+        );
+    }
+}
+
 /// Every BGZF block boundary of `b`, and one byte either side.
 fn bgzf_blocks(b: &[u8]) -> Vec<usize> {
     let mut blocks = Vec::new();
@@ -3120,4 +3423,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 38110;
+const CASES: u64 = 43005;

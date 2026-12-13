@@ -1,6 +1,13 @@
-# Contract: Wasm interface 0.9
+# Contract: Wasm interface 0.10
 
-0.9 (T013f) adds the chunked combine
+0.10 (T013h) adds the chunked convert
+(`fh_convert_stream_new/feed/finish`): the verify stream's read of a
+sequence file (or a metadata document) and the writer, so a sequence file
+of any size is converted in bounded memory; and bounds and reserves the
+verify stream's memory as the other streams' is, so the verify stream,
+`fh_verify_bytes` and `fh_convert_bytes` that run out of memory are
+`FH_E_RANGE` where they trapped.
+0.9 (T013f) added the chunked combine
 (`fh_combine_stream_new/hash/hash_end/write/finish`), the push form of
 both passes of the engine's `combine_path`: the host feeds the sequence
 once to hash it and again to write it, and receives the output in bounded
@@ -60,7 +67,7 @@ After instantiation the host calls `_initialize()` once.
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
   output, the whole-input strip's payload, the strip stream (0.9), the
   parent-link call, the FHGM call, vitalStats whole and chunked, the
-  combine stream).
+  combine stream, and from 0.10 verify and convert, whole and chunked).
 - The module holds back an emergency block of 64 KiB (review of #315). An
   allocation of at most 4 KiB that fails releases it and is tried again,
   so a call that reports running out of memory builds its failure (the
@@ -78,7 +85,7 @@ After instantiation the host calls `_initialize()` once.
   engine or stream), `fh_result_free(r)`. On a failure the JSON is
   `{"error": name, "code": n, "message": text}`, with `"reason"` (a
   machine-readable discriminator) after the message for the few failures a
-  host may need to tell apart from others of their code. 0.9 has one:
+  host may need to tell apart from others of their code. 0.10 has one:
   `"sequence-changed"`, a combine stream whose second pass differs from its
   first (`FH_E_INVALID_ARGUMENT`). Hosts expose it as `FhError.reason` (JS)
   and `FhException.reason()` (Java), null otherwise.
@@ -112,7 +119,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - (verify, strip, SeqCol, vitalStats or combine stream) |
+| `fh_stream_free(s)` | - | - (verify, strip, SeqCol, vitalStats, combine or convert stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
@@ -133,6 +140,9 @@ After instantiation the host calls `_initialize()` once.
 | `fh_combine_stream_write(s, p, n)` | result; data = output released by this call | `{"progress": "need-more" \| "rejected", "consumed": k}` (pass 2; 0.9) |
 | `fh_combine_stream_finish(s)` | result; data = the rest of the output | written result (`output_bytes`: every byte released; the stream is then finished: `FH_E_STATE`; 0.9) |
 | `fh_convert_bytes(e, from_c, p, n, to_c)` | result; data = the converted document | written result |
+| `fh_convert_stream_new(e, from_c, to_c)` | result; handle = convert stream | `{"stream": h}` (0.10) |
+| `fh_convert_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` (the whole chunk is consumed; 0.10) |
+| `fh_convert_stream_finish(s)` | result; data = the converted document | written result (the stream is then finished: `FH_E_STATE`; 0.10) |
 | `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
 | `fh_fhgm_check_models(e, p, n, d_p, d_n, contract, flags)` | result | FHGM result |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
@@ -520,8 +530,51 @@ inputs, so it is never a `rejected` result. Convert's memory is bounded by
 the metadata limits (`metadata_bytes`, `header_bytes`, `yaml_nodes`,
 `scalar_bytes`), not by its input's size: about 8 times the metadata it
 reads, so about 0.5 GiB at the default 64 MiB `metadata_bytes`; a sequence
-file's header is read by the verify path, which streams the rest. Convert
-reserves no room: running out of memory within those bounds traps.
+file's header is read by the verify path, which streams the rest.
+Until 0.10 convert reserved no room and running out of memory within those
+bounds trapped; from 0.10 it is `FH_E_RANGE` (the verify stream and convert
+stream below).
+
+The verify stream's memory (0.10, T013h). The verify stream
+(`fh_stream_new`), and so `fh_verify_bytes` (the same stream fed the
+input in 64 KiB pieces), holds only the header block and what the
+transport needs (a gzip member's state, a few bytes to sniff), never the
+body: a chunk is framed in place, not copied. Every feed, and the finish,
+first reserves and releases `VERIFY_ROOM` (256 KiB), the most one read
+takes beside what it keeps; the header lines it keeps, the metadata
+document and the framer's state are allocated fallibly; the finish then
+reserves, from the header block (or metadata) it holds, room to evaluate
+the record (`SchemaRoom`, as the combine's: 512 KiB fixed plus 12 bytes
+per metadata byte, 512 per YAML node and 3 per exponent digit), and builds
+the report into an exactly sized, fallibly allocated document. Running out
+in any of these is `FH_E_RANGE` with a message that starts "memory ran
+out" and finishes the stream (later calls `FH_E_STATE`). The emergency
+block serves only allocations of at most 4 KiB and is re-armed after each
+call. The verdicts are the native verify's, however the input is split.
+
+The convert stream (0.10, T013h) is that verify stream (op `verify` for a
+sequence container, `validate` for a metadata one, as the native
+`convert_bytes` reads them) with convert's writer at its finish
+(`Engine::convert_stream`, a `ConvertStream`; `Engine::try_convert_bytes`
+is the same stream fed the whole input, which `fh_convert_bytes` now
+runs). `fh_convert_stream_new` takes both containers explicitly (`auto`
+or an unknown one is `FH_E_INVALID_ARGUMENT`). A feed is "complete" once
+the read has its verdict (a failed read: a late header, a malformed
+compressed stream): later feeds read nothing, and the finish returns the
+rejection convert returns. The finish reserves room to write the record
+(the room above plus 6 bytes per byte of the written header) and returns
+the converted document as an exactly sized result; its JSON and data are
+byte-identical to `fh_convert_bytes`' on the whole input.
+
+Least memory (Node, free bytes beside the engine and, for the whole-input
+calls, the input): about 530-540 KiB for the plain verify and convert
+streams, `fh_verify_bytes` and `fh_convert_bytes` (about 650 KiB
+gzipped), the same for a 581-byte, a 2 MiB and a 16 MiB FASTA in 64 KiB
+chunks; more for large header blocks or metadata (about 14 MiB to verify
+a 900 KB header line, 9.7 MiB for 220 KB of metadata). These floors are
+dominated by `SchemaRoom`'s 512 KiB fixed reservation: 0.9's verify of a
+small file fitted in almost nothing (the emergency block), but a gzipped
+one, or any file with a 1 MiB body, trapped.
 
 The combine stream (0.9) is the push form of both passes of
 `Engine::combine_path` (`Engine::combine_stream_bytes`, a `CombineStream`;
@@ -1082,3 +1135,17 @@ call without poisoning the instance.
   `combine::STREAM_ROOM`), and the native `combine_path` runs on the same
   push passes, its outputs and messages byte-identical (checked against
   main's C ABI and PyO3 over 496 adversarial cases).
+- 0.10 adds three exports (`fh_convert_stream_new/feed/finish`) and
+  `fh_stream_free` accepts their stream; the verify stream,
+  `fh_verify_bytes` and `fh_convert_bytes` that run out of memory are
+  `FH_E_RANGE` where they trapped. Every 0.9 parity case is
+  byte-identical, but for the five `fh_engine_new` cases
+  (`wasm_interface` "0.10"). The 0.10 hosts refuse 0.9 (whose module lacks
+  the exports) and 0.11; a 0.9 host refuses a 0.10 module by the same
+  rule. The C ABI stays 0.7: the engine gains an additive Rust API
+  (`Engine::convert_stream`, `Engine::try_convert_bytes`, `ConvertStream`,
+  `Verifier::bounded`, `Verifier::try_feed`, `Verifier::try_finish`,
+  `Engine::try_verify_bytes`, `VerifyError`, `VERIFY_ROOM`). The native
+  verify and convert give the same results: the verifier now frames a
+  chunk in place where it copied it first, and holds a header line,
+  metadata and framer state fallibly only when bounded.

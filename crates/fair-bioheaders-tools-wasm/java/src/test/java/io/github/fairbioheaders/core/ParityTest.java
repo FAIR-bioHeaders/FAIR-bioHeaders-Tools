@@ -321,6 +321,44 @@ class ParityTest {
             case "convert":
                 return core.raw("fh_convert_bytes", engine.get(), c.get("from_c").asInt(),
                         input(c.get("data")), c.get("to_c").asInt());
+            case "convert_stream": {
+                // Interface 0.10: pieces as for "vital_stats_stream", then the finish, whose data
+                // is the converted document.
+                FhCore.Result s = core.raw("fh_convert_stream_new", engine.get(), c.get("from_c").asInt(),
+                        c.get("to_c").asInt());
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    JsonNode sizes = c.get("chunks");
+                    boolean afterComplete = c.has("after_complete") && c.get("after_complete").asBoolean();
+                    boolean complete = false;
+                    for (int i = 0, k = 0; sizes != null ? k < sizes.size() : i < data.length; k++) {
+                        int n = sizes == null ? c.get("chunk").asInt() : sizes.get(k).asInt();
+                        byte[] piece = Arrays.copyOfRange(data, i, Math.min(data.length, i + n));
+                        i += n;
+                        FhCore.Result f = core.raw("fh_convert_stream_feed", s.handle(), piece);
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                        boolean now = f.json().contains("\"complete\"");
+                        if (complete && !now) {
+                            return new FhCore.Result(-1, "a feed after the verdict answered " + f.json(),
+                                    new byte[0], 0);
+                        }
+                        if (now) {
+                            complete = true;
+                            if (!afterComplete) {
+                                break;
+                            }
+                        }
+                    }
+                    return core.raw("fh_convert_stream_finish", s.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
             case "parent_links": {
                 // A file named by several parents is read and copied in once.
                 Map<String, byte[]> files = new HashMap<>();

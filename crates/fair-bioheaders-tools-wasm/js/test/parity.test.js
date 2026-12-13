@@ -229,6 +229,36 @@ function run(core, engines, c) {
     }
     case "convert":
       return core.raw("fh_convert_bytes", engine(), c.from_c, input(c.data), c.to_c);
+    case "convert_stream": {
+      // Interface 0.10. Pieces of `chunk` bytes, or exactly the listed sizes
+      // (`chunks`, empty ones fed too), until the end or "complete"; with
+      // `after_complete`, feeding goes on after it, and every later feed
+      // must answer "complete" too. The data is the finish's output.
+      const s = core.raw("fh_convert_stream_new", engine(), c.from_c, c.to_c);
+      if (s.rc !== 0) return s;
+      try {
+        const data = input(c.data);
+        const sizes = c.chunks ?? [];
+        let complete = false;
+        for (let i = 0, k = 0; c.chunks ? k < sizes.length : i < data.length; k++) {
+          const n = c.chunks ? sizes[k] : c.chunk;
+          const f = core.raw("fh_convert_stream_feed", s.handle, data.subarray(i, i + n));
+          i += n;
+          if (f.rc !== 0) return f;
+          const progress = JSON.parse(f.json).progress;
+          if (complete && progress !== "complete") {
+            return { rc: -1, json: `a feed after the verdict answered ${progress}`, data: new Uint8Array(0) };
+          }
+          if (progress === "complete") {
+            complete = true;
+            if (!c.after_complete) break;
+          }
+        }
+        return core.raw("fh_convert_stream_finish", s.handle);
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
     case "parent_links": {
       // A file named by several parents is read and copied in once.
       const files = new Map();
