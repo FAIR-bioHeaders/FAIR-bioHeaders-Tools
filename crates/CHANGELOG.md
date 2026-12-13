@@ -12,9 +12,10 @@ the verify stream's read of a sequence file with convert's writer at its
 finish, so a Wasm host converts a FASTA of any size in bounded memory. The
 verify stream's memory is now bounded and reserved as the other streams'
 is: each feed and the finish reserve room, a chunk is framed in place
-rather than copied, the header block and the report are allocated
-fallibly and exactly sized, and the record's checks run under reserved
-room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
+rather than copied (except while the transport, the container or a header
+line is undecided), the header block, the GFF3 directives it compares and
+the report are allocated fallibly and exactly sized, the record's
+evaluation room is reserved and its checks run under the check room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
 out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7 and
 the native results are unchanged.
 
@@ -33,9 +34,13 @@ block or in every free block):
 | convert stream, gzip | - | 643,072 / 762,368 |
 | any of them, 1 MiB body | traps (the verify stream copied a 1 MiB chunk twice: about 3.1 MB) | about 0.5 MiB beside the chunk |
 
-The floor is the fixed 512 KiB of the record's check room; it no longer
-grows with the input (the same for a 2 MiB and a 16 MiB FASTA in 64 KiB
-chunks).
+The floor is the fixed 512 KiB of the record's evaluation room; it no
+longer grows with the input (the same for a 2 MiB and a 16 MiB FASTA in
+64 KiB chunks), only with the header block or metadata (12 bytes a byte,
+512 a YAML node, plus the check room: about 23.5 MiB for a header of 5,000
+short lines). Near the floor a fresh engine can fit or not at random
+within a narrow band, since its lazily compiled schema validator follows
+the CSPRNG-seeded hashing: `FH_E_RANGE` or the result, never a trap.
 
 Upgrading:
 - **Wasm hosts must use a 0.10 module.** The 0.10 JS and JVM hosts refuse

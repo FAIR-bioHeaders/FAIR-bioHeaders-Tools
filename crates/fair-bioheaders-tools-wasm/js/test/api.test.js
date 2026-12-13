@@ -586,6 +586,10 @@ function extensionMetadata(keys, width) {
 // largest take coarser steps, or the node job runs out of time). Every step
 // is FH_E_RANGE or the result, and once the result fits it always fits.
 function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 } = {}) {
+  // No exact edge is asserted (decided 2026-12-13): a fresh engine's lazily
+  // compiled schema validator follows the CSPRNG-seeded hashing, so within
+  // BAND above its first result a call may still run out by chance (review
+  // of #322), but never past it, and never traps.
   let coarse = Infinity;
   for (let free = start; coarse === Infinity; free += up) {
     if (attempt(free) === "result") coarse = free;
@@ -596,11 +600,11 @@ function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16 
     if (attempt(free) === "result") {
       fits = Math.min(fits, free);
     } else {
-      assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+      assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
       range += 1;
     }
   }
-  assert.ok(fits <= coarse, what);
+  assert.ok(fits <= coarse + BAND, what);
   return { fits, range };
 }
 
@@ -804,7 +808,7 @@ sweep("memory-2")("strip across the point where memory runs out: FH_E_RANGE or i
         seen.result += 1;
         fits = Math.min(fits, free);
       } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
       }
     }
     // A rejection found early needs no input-sized memory (the dry run
@@ -2179,11 +2183,11 @@ sweep("memory-4")("a chunked vitalStats across the point where memory runs out: 
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
         range += 1;
       }
     }
-    assert.ok(fits <= coarse && (range > 0 || coarse === 0), `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    assert.ok(fits <= coarse + BAND && (range > 0 || coarse === 0), `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
     console.log(`vitalStats stream ${what} (${input.length} bytes in ${size}-byte chunks): its result from ${fits} bytes free beside the engine`);
   }
 });
@@ -2214,7 +2218,7 @@ sweep("memory-4")("whole-input vitalStats across the point where memory runs out
       for (const [p, n] of held) core.rawVoid("fh_free", p, n);
       assert.equal(engine.vitalStats(utf8(">s\nA\n")).status, "computed", what);
       if (r === undefined) {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
         seen.range += 1;
       } else {
         assert.equal(r.json, reference.json, what);
@@ -2686,11 +2690,11 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
         range += 1;
       }
     }
-    assert.ok(fits <= coarse && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    assert.ok(fits <= coarse + BAND && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
     minimums[what] = { fits, ranOut };
     console.log(`combine stream ${what} (${metadata.length} bytes of metadata, ${seq.length} of sequence): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
   }
@@ -2927,18 +2931,164 @@ test("a chunked convert: argument and handle checks never poison the instance", 
   assert.equal(engine.convert(file, opts).status, "written");
 });
 
-sweep("memory-5")("a chunked convert and the verify stream across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
-  // Interface 0.10. Free memory beside the engine (and a stream made
-  // before) swept upward in `coarse` steps (1 MiB) until the call gives its
-  // result, then in `fine` steps (16 KiB) from one coarse step below that
-  // point to 256 KiB past it: every step is FH_E_RANGE (from whichever call
-  // ran out: a feed or the finish) or the whole input's result byte for
-  // byte, never a trap; once the result fits it always fits. A call that
-  // runs out finishes only its stream (later calls FH_E_STATE, free works),
-  // the stream made before is unharmed, and the instance stays usable. The
-  // free memory counts the chunk the host copies in, not the input, which
-  // the module never holds: a 16 MiB FASTA needs no more than a 2 MiB one.
+// ------------------------------------- bounded verify and convert sweeps (0.10)
+
+// The width above a call's first result within which it may still run out
+// at random: a fresh engine's lazily compiled schema validator follows the
+// module's CSPRNG-seeded hashing, so near its least memory a call fits or
+// not by chance (review of #322; about 80 KB measured). No sweep asserts an
+// exact out-of-memory edge (decided 2026-12-13): every step must be
+// FH_E_RANGE or the result, never a trap, and past the band the result.
+const BAND = 2 ** 18;
+
+// GFF3 with four 64 KiB compared native directive lines (`byte` values),
+// an FHGFF3 record whose directive warnings quote them, and one row
+// (review of #322: the directives were decoded and quoted infallibly).
+function directiveGff3(byte = 0xff) {
+  const parts = [utf8("##gff-version 3\n")];
+  for (const name of ["##species", "##genome-build", "#!genome-build-accession", "#!genome-build"]) {
+    const line = new Uint8Array(65536).fill(byte);
+    line.set(utf8(name + " "));
+    line[65535] = 0x0a;
+    parts.push(line);
+  }
+  parts.push(utf8("#~schema: https://w3id.org/fair-bioheaders/fhgff3/v0.4.0\n#~schemaVersion: '1.0'\n#~taxon:\n#~  uri: https://identifiers.org/taxonomy:9606\n#~genomeReference:\n#~  accession: GCA_1\nctg1\ts\tgene\t1\t2\t.\t+\t.\tID=g1\n"));
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+// Sweep free memory beside the engine (and a stream made before) for each
+// shape: [label, data, opts, size, { kind, coarse, fine, past, repeat }].
+// `kind` is "convert" (opts { from, to }), "verify" (opts { op, container },
+// a stream) or "whole" (opts { call }: a whole-input call of the engine).
+// Upward in `coarse` steps (1 MiB) until the call gives its result, then in
+// `fine` steps (16 KiB) from 0 when that is within 4 MiB (else from one
+// coarse step below) to `past` (256 KiB) beyond it, each step `repeat`
+// times (fresh instances): every attempt is FH_E_RANGE (from whichever call
+// ran out) or the reference result byte for byte, never a trap; past the
+// first result plus BAND, always the result. A stream that ran out is
+// finished (later calls FH_E_STATE, free works), the stream made before is
+// unharmed and the instance stays usable.
+function boundedSweep(shapes) {
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const minimums = {};
+  for (const [label, data, opts, size, { kind, coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18, repeat = 1 } = {}] of shapes) {
+    const run = (engine) => {
+      if (kind === "whole") return opts.call(engine, data);
+      const s = kind === "convert" ? engine.convertStream(opts) : engine.stream(opts);
+      let phase = "feed";
+      try {
+        for (const chunk of cutInto(data, size)) {
+          if (s.feed(chunk) === "complete" && kind === "convert") break;
+        }
+        phase = "finish";
+        return s.finish();
+      } catch (e) {
+        e.phase = phase;
+        if (e instanceof FhError && e.code === 4 && !/cannot allocate/.test(e.message)) {
+          assert.throws(() => s.feed(utf8("A")), (x) => x instanceof FhError && x.code === 5, label);
+          assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
+        }
+        throw e;
+      } finally {
+        s.free();
+      }
+    };
+    const same = (r, reference, where) => {
+      assert.equal(r.json, reference.json, where);
+      if (reference.output !== undefined) assert.deepEqual(r.output, reference.output, where);
+    };
+    const reference = run(load().engine());
+    const ranOut = new Set();
+    const started = Date.now();
+    let attempts = 0;
+    const attempt = (free) => {
+      const outcomes = new Set();
+      for (let k = 0; k < repeat; k++) {
+        attempts += 1;
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        const before = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
+        const held = holdAllBut(core, free);
+        let r;
+        try {
+          r = run(engine);
+        } catch (e) {
+          assert.ok(e instanceof FhError && e.code === 4, `${label}, ${free} free (${e.phase ?? "call"}): ${e.code} ${e.message}`);
+          assert.match(e.message, /memory ran out|cannot allocate|does not fit/, label);
+          ranOut.add(/cannot allocate/.test(e.message) ? `${e.phase ?? "call"} (the host's copy)` : (e.phase ?? "call"));
+        }
+        assert.equal(core.poisoned, false, `${label}, ${free} bytes free`);
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        assert.equal(before.feed(file), "need-more", label);
+        assert.equal(before.finish().status, "written", label);
+        before.free();
+        assert.equal(engine.verify(file).outcome, "valid", label);
+        if (r === undefined) {
+          outcomes.add("range");
+        } else {
+          same(r, reference, `${label}, ${free} bytes free`);
+          outcomes.add("result");
+        }
+      }
+      return outcomes;
+    };
+    let coarse = Infinity;
+    for (let free = 0; coarse === Infinity; free += up) {
+      if (attempt(free).has("result")) coarse = free;
+    }
+    let fits = Infinity;
+    let range = 0;
+    const from = coarse <= 2 ** 22 ? 0 : coarse - up;
+    for (let free = from; free <= coarse + past; free += fine) {
+      const outcomes = attempt(free);
+      if (outcomes.has("result")) fits = Math.min(fits, free);
+      if (outcomes.has("range")) {
+        assert.ok(fits === Infinity || free <= fits + BAND, `${label}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        range += 1;
+      }
+    }
+    assert.ok(fits <= coarse + BAND && range > 0, `${label}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    minimums[label] = fits;
+    console.log(`${label} (${data.length} bytes${kind === "whole" ? ", whole" : ` in ${size}-byte chunks`}): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} attempts, ${(Date.now() - started) / 1000} s)`);
+  }
+  return minimums;
+}
+
+sweep("memory-6")("an empty feed reserves nothing: with 8 KiB left a verify or convert stream takes it, and a chunk is FH_E_RANGE", { skip }, () => {
+  // Review of #322 (L5): an empty feed, or one after the read's verdict,
+  // reads nothing, so it does not reserve the 256 KiB a read takes.
+  const core = load();
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const verify = engine.stream({ op: "verify", container: "fasta" });
+  const convert = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
+  const late = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
+  assert.equal(late.feed(utf8(";~a: b\n>s\nACGT\n;~late: x\n")), "complete");
+  const held = leaveOnly(core, 8192);
+  try {
+    for (const s of [verify, convert]) {
+      assert.equal(s.feed(new Uint8Array(0)), "need-more");
+      assert.equal(s.feed(new Uint8Array(0)), "need-more");
+    }
+    // After the verdict a chunk reads nothing either.
+    assert.equal(late.feed(file), "complete");
+    assert.throws(() => verify.feed(file.subarray(0, 64)), (e) => e instanceof FhError && e.code === 4 && /memory ran out/.test(e.message));
+  } finally {
+    for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+  }
+  assert.equal(core.poisoned, false);
+  assert.throws(() => verify.finish(), (e) => e instanceof FhError && e.code === 5);
+  for (const chunk of cutInto(file, 100)) assert.equal(convert.feed(chunk), "need-more");
+  assert.equal(convert.finish().json, engine.convert(file, { from: "fasta", to: "metadata-yaml" }).json);
+  assert.equal(late.finish().status, "rejected");
+  for (const s of [verify, convert, late]) s.free();
+});
+
+sweep("memory-5")("a chunked convert and the verify stream across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  // Interface 0.10 (boundedSweep). The free memory counts the chunk the
+  // host copies in, not the input, which the module never holds: a 16 MiB
+  // FASTA needs no more than a 2 MiB one.
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const plain = Buffer.concat([file, fastaBody(2 * 2 ** 20)]);
   const lines = utf8(Array.from({ length: 5000 }, (_, i) => `;~x-k${i}: v\n`).join("") + ">s\nACGT\n");
@@ -2951,126 +3101,54 @@ sweep("memory-5")("a chunked convert and the verify stream across the point wher
     ["a 900 KB header line", utf8(`;~x-k: ${"v".repeat(900_000)}\n>s\nACGT\n`), "fasta", "metadata-yaml", 65536],
     ["5,000 header lines", lines, "fasta", "metadata-json", 4096],
     ["large metadata", extensionMetadata(2000, 100), "metadata-yaml", "fasta", 65536],
-    ["metadata failing its schema item by item (rejected)", failingList("yaml"), "metadata-yaml", "metadata-json", 65536, { fine: 2 ** 18 }],
+    ["metadata failing its schema item by item (rejected)", failingList("yaml"), "metadata-yaml", "metadata-json", 65536, { fine: 2 ** 18, repeat: 3 }],
     ["a late header after 3 MB (rejected)", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), "fasta", "metadata-yaml", 65536],
   ];
-  const minimums = {};
-  for (const [what, data, from, to, size, { coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18 } = {}] of shapes) {
-    for (const kind of ["convert", "verify"]) {
-      const label = `${kind} stream, ${what}`;
-      const opts = kind === "convert" ? { from, to } : { op: "verify", container: from };
-      const base = load().engine();
-      const reference = kind === "convert" ? base.convert(data, opts) : base.verify(data, opts);
-      const ranOut = new Set();
-      const started = Date.now();
-      let attempts = 0;
-      const attempt = (free) => {
-        attempts += 1;
-        const core = FhCore.fromModule(module_);
-        const engine = core.engine();
-        const make = () => (kind === "convert" ? engine.convertStream(opts) : engine.stream(opts));
-        const before = kind === "convert" ? engine.convertStream({ from: "fasta", to: "metadata-yaml" }) : engine.stream();
-        const held = holdAllBut(core, free);
-        let s = null;
-        let r;
-        let phase = "new";
-        try {
-          s = make();
-          phase = "feed";
-          for (const chunk of cutInto(data, size)) {
-            if (s.feed(chunk) === "complete") break;
-          }
-          phase = "finish";
-          r = s.finish();
-        } catch (e) {
-          assert.ok(e instanceof FhError && e.code === 4, `${label}, ${free} free (${phase}): ${e.code} ${e.message}`);
-          assert.match(e.message, /memory ran out|cannot allocate|does not fit/, label);
-          if (/cannot allocate/.test(e.message)) {
-            ranOut.add(`${phase} (the host's copy)`);
-          } else {
-            ranOut.add(phase);
-            // The module's failure finished the stream.
-            if (s !== null) {
-              assert.throws(() => s.feed(utf8("A")), (x) => x instanceof FhError && x.code === 5, label);
-              assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
-            }
-          }
-        } finally {
-          s?.free();
-        }
-        assert.equal(core.poisoned, false, `${label}, ${free} bytes free`);
-        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
-        // The stream made before, and the instance, still work.
-        assert.equal(before.feed(file), "need-more", label);
-        const done = before.finish();
-        assert.ok(done.status === "written" || done.outcome === "valid", label);
-        before.free();
-        assert.equal(engine.verify(file).outcome, "valid", label);
-        if (r === undefined) return "range";
-        if (kind === "convert") sameWritten(r, reference, `${label}, ${free} bytes free`);
-        else assert.equal(r.json, reference.json, `${label}, ${free} bytes free`);
-        return "result";
-      };
-      let coarse = Infinity;
-      for (let free = 0; coarse === Infinity; free += up) {
-        if (attempt(free) === "result") coarse = free;
-      }
-      let fits = Infinity;
-      let range = 0;
-      for (let free = Math.max(0, coarse - up); free <= coarse + past; free += fine) {
-        if (attempt(free) === "result") {
-          fits = Math.min(fits, free);
-        } else {
-          assert.equal(fits, Infinity, `${label}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
-          range += 1;
-        }
-      }
-      assert.ok(fits <= coarse && range > 0, `${label}: fits ${fits}, coarse ${coarse}, range ${range}`);
-      minimums[label] = fits;
-      console.log(`${label} (${data.length} bytes in ${size}-byte chunks): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
-    }
+  const all = [];
+  for (const [what, data, from, to, size, steps = {}] of shapes) {
+    all.push([`convert stream, ${what}`, data, { from, to }, size, { kind: "convert", ...steps }]);
+    all.push([`verify stream, ${what}`, data, { op: "verify", container: from }, size, { kind: "verify", ...steps }]);
   }
+  const minimums = boundedSweep(all);
   // Bounded independent of the input's size.
   for (const kind of ["convert", "verify"]) {
     assert.ok(Math.abs(minimums[`${kind} stream, one huge sequence`] - minimums[`${kind} stream, plain`]) <= 2 ** 16, `${kind}: the huge sequence needs more`);
   }
 });
 
-sweep("memory-5")("whole-input verify and convert across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
-  // Interface 0.10: fh_verify_bytes and fh_convert_bytes are the bounded
-  // streams fed the input held whole, in 64 KiB pieces.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+sweep("memory-6")("GFF3 directives, GFA, auto and validate streams, and whole-input verify and convert, across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  // Interface 0.10 (boundedSweep). Review of #322: GFF3 native directives
+  // of invalid UTF-8 (decoded at 3 bytes a byte) and ASCII, quoted in
+  // warnings, which trapped from about 0.2 to 1 MiB free; GFA, sniffed
+  // (`auto`) and validate streams; and fh_verify_bytes and
+  // fh_convert_bytes, the bounded streams fed the input held whole in
+  // 64 KiB pieces.
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const plain = Buffer.concat([file, fastaBody(2 * 2 ** 20)]);
-  for (const [what, data, call] of [
-    ["verify, plain", plain, (e) => e.verify(plain)],
-    ["verify, gzip", gzipSync(plain), (e, d) => e.verify(d)],
-    ["validate, a 900 KB header line", utf8(`;~x-k: ${"v".repeat(900_000)}\n>s\nACGT\n`), (e, d) => e.validate(d)],
-    ["convert, plain", plain, (e, d) => e.convert(d, { from: "fasta", to: "metadata-json" })],
-    ["convert, large metadata", extensionMetadata(2000, 100), (e, d) => e.convert(d, { from: "metadata-yaml", to: "gff3" })],
-  ]) {
-    const reference = call(load().engine(), data);
-    const { fits, range } = sweepFree(what, data.length, (free) => {
-      const core = FhCore.fromModule(module_);
-      const engine = core.engine();
-      const held = holdAllBut(core, free);
-      let r;
-      try {
-        r = call(engine, data);
-      } catch (e) {
-        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free}: ${e.code} ${e.message}`);
-      }
-      assert.equal(core.poisoned, false, what);
-      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
-      assert.equal(engine.verify(file).outcome, "valid", what);
-      if (r === undefined) return "range";
-      assert.equal(r.json, reference.json, `${what}, ${free}`);
-      if (reference.output !== undefined) assert.deepEqual(r.output, reference.output, what);
-      return "result";
-    });
-    assert.ok(range > 0, what);
-    console.log(`${what} (${data.length} bytes, whole): its result from ${fits} bytes free beside the engine`);
-  }
+  const gfa = corpus("valid/gfa-lf.fhr.gfa");
+  const gff3 = directiveGff3();
+  const gff3Ascii = directiveGff3(0x61);
+  const failing = failingList("fasta");
+  const verify = (op, container) => (e, d) => e.verify(d, { op, container });
+  const convert = (from, to) => (e, d) => e.convert(d, { from, to });
+  boundedSweep([
+    ["verify stream, GFF3 directives of 0xFF, one chunk", gff3, { op: "verify", container: "gff3" }, 2 ** 26, { kind: "verify" }],
+    ["verify stream, GFF3 directives of ASCII, 61-byte chunks", gff3Ascii, { op: "verify", container: "gff3" }, 61, { kind: "verify" }],
+    ["convert stream, GFF3 directives of 0xFF, one chunk", gff3, { from: "gff3", to: "metadata-yaml" }, 2 ** 26, { kind: "convert" }],
+    ["verify, GFF3 directives of 0xFF, gzip", gzipSync(gff3), { call: verify("verify", "gff3") }, 0, { kind: "whole" }],
+    ["verify stream, GFA", gfa, { op: "verify", container: "gfa" }, 7, { kind: "verify" }],
+    ["convert stream, GFA", gfa, { from: "gfa", to: "fasta" }, 65536, { kind: "convert" }],
+    ["verify stream, auto, plain", plain, { op: "verify", container: "auto" }, 65536, { kind: "verify" }],
+    ["verify stream, auto, GFF3 gzip", gzipSync(gff3Ascii), { op: "verify", container: "auto" }, 5, { kind: "verify" }],
+    ["validate stream, plain", plain, { op: "validate", container: "fasta" }, 65536, { kind: "verify" }],
+    ["validate stream, a record failing its schema item by item", failing, { op: "validate", container: "fasta" }, 4096, { kind: "verify", fine: 2 ** 18, repeat: 3 }],
+    ["verify, plain", plain, { call: verify("verify", "fasta") }, 0, { kind: "whole" }],
+    ["verify, gzip", gzipSync(plain), { call: verify("verify", "fasta") }, 0, { kind: "whole" }],
+    ["validate, a 900 KB header line", utf8(`;~x-k: ${"v".repeat(900_000)}\n>s\nACGT\n`), { call: verify("validate", "fasta") }, 0, { kind: "whole" }],
+    ["convert, plain", plain, { call: convert("fasta", "metadata-json") }, 0, { kind: "whole" }],
+    ["convert, large metadata", extensionMetadata(2000, 100), { call: convert("metadata-yaml", "gff3") }, 0, { kind: "whole" }],
+    ["convert, a record failing its schema item by item, to GFF3", failing, { call: convert("fasta", "gff3") }, 0, { kind: "whole", fine: 2 ** 18, repeat: 3 }],
+  ]);
 });
 
 test("a chunked convert of a sequence past the 4 GiB address space, in bounded memory (FH_WASM_LONG=1)", { skip: skip || process.env.FH_WASM_LONG !== "1" }, () => {

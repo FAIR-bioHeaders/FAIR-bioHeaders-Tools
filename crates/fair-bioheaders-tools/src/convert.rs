@@ -109,23 +109,29 @@ impl From<VerifyError> for CombineError {
 impl ConvertStream {
     /// Feed one piece: [`Progress::Complete`] once the read has failed (the
     /// conversion will be rejected; later pieces are not read), otherwise
-    /// [`Progress::NeedMore`]. A call failure leaves the stream unusable.
-    pub fn feed(&mut self, chunk: &[u8]) -> Result<Progress, CombineError> {
-        Ok(self.reader.try_feed(chunk)?)
+    /// [`Progress::NeedMore`]. A feed only reads, so it never rejects: its
+    /// errors are the reader's. A call failure leaves the stream unusable.
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Progress, VerifyError> {
+        self.reader.try_feed(chunk)
     }
 
     /// End of input: the converted document, or the rejection.
     pub fn finish(self) -> Result<Converted, CombineError> {
         let ConvertStream { engine, reader, to } = self;
-        let record = metadata_of(reader.try_finish()?)?;
-        crate::combine::reserve_room(
-            if room::RESERVED {
-                engine.convert_room(&record)
-            } else {
-                0
-            },
-            "convert the record",
-        )?;
+        // As `convert_bytes` reads: a panic reading the record or reserving
+        // its room is a call failure (`guard`), not an unwind.
+        let record = crate::engine::guard(|| -> Result<Value, CombineError> {
+            let record = metadata_of(reader.try_finish()?)?;
+            crate::combine::reserve_room(
+                if room::RESERVED {
+                    engine.convert_room(&record)
+                } else {
+                    0
+                },
+                "convert the record",
+            )?;
+            Ok(record)
+        })?;
         let schema = room::SchemaRoom::arm();
         let converted = engine.convert_value(&record, to);
         if let Some(bytes) = schema.fault() {

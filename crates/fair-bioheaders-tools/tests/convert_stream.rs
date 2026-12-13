@@ -27,7 +27,8 @@
 mod corpus;
 
 use fair_bioheaders_tools::{
-    CombineError, Container, Converted, Engine, EngineBuilder, LimitKind, Operation, Progress,
+    CombineError, Container, Converted, Engine, EngineBuilder, EngineError, LimitKind, Operation,
+    Progress, VerifyError,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -528,6 +529,24 @@ fn synthetic_inputs() {
             with(&[b"#~schema: x\n", b"S\t1\tACGT\n"]),
             Container::Gfa,
         ),
+        // Review of #322 (H1): compared native directives of 64 KiB (the
+        // most kept), invalid UTF-8 and ASCII, an FHGFF3 record whose
+        // warnings quote them, and a directive line past the cap.
+        (
+            "gff3 directives 0xff",
+            directive_gff3(0xff, 65536),
+            Container::Gff3,
+        ),
+        (
+            "gff3 directives ascii",
+            directive_gff3(b'a', 65536),
+            Container::Gff3,
+        ),
+        (
+            "gff3 directives past the cap",
+            directive_gff3(0xff, 65537),
+            Container::Gff3,
+        ),
         (
             "long header line",
             with(&[b";~k: ", &vec![b'v'; 200_000], b"\n>s\nACGT\n"]),
@@ -584,6 +603,62 @@ fn synthetic_inputs() {
         }
     }
     println!("synthetic: bounded verify {verified}, chunked convert {converted} comparisons");
+}
+
+/// GFF3 with the four compared native directive lines, each `len` bytes
+/// (`byte` values), and an FHGFF3 record whose warnings quote them.
+fn directive_gff3(byte: u8, len: usize) -> Vec<u8> {
+    let mut out = b"##gff-version 3\n".to_vec();
+    for name in [
+        &b"##species"[..],
+        b"##genome-build",
+        b"#!genome-build-accession",
+        b"#!genome-build",
+    ] {
+        let mut line = vec![byte; len];
+        line[..name.len()].copy_from_slice(name);
+        line[name.len()] = b' ';
+        line[len - 1] = b'\n';
+        out.extend_from_slice(&line);
+    }
+    out.extend_from_slice(
+        b"#~schema: https://w3id.org/fair-bioheaders/fhgff3/v0.4.0\n#~schemaVersion: '1.0'\n\
+          #~taxon:\n#~  uri: https://identifiers.org/taxonomy:9606\n#~genomeReference:\n\
+          #~  accession: GCA_1\nctg1\ts\tgene\t1\t2\t.\t+\t.\tID=g1\n",
+    );
+    out
+}
+
+/// Review of #322 (L2): a bounded stream is read only with `try_feed` and
+/// `try_finish`, an unbounded one only with `feed` and `finish`; the other
+/// pair is `EngineError::State`, so a report is never read from a bounded
+/// input that ran out of memory.
+#[test]
+fn a_bounded_stream_refuses_the_unbounded_calls() {
+    let engine = Engine::new().unwrap();
+    let state = |e: &EngineError| matches!(e, EngineError::State { .. });
+    let mut bounded = engine.stream(Operation::Verify, Container::Fasta).bounded();
+    assert!(state(&bounded.feed(b";~a: b\n").unwrap_err()));
+    assert!(state(&bounded.finish().unwrap_err()));
+    let mut unbounded = engine.stream(Operation::Verify, Container::Fasta);
+    assert!(matches!(
+        unbounded.try_feed(b";~a: b\n"),
+        Err(VerifyError::Engine(EngineError::State { .. }))
+    ));
+    assert!(matches!(
+        unbounded.try_finish(),
+        Err(VerifyError::Engine(EngineError::State { .. }))
+    ));
+    // Empty pieces and pieces after the verdict are read as before.
+    let mut stream = engine.stream(Operation::Verify, Container::Fasta).bounded();
+    for piece in [&b""[..], b";~a: b\n", b"", b">s\nACGT\n", b""] {
+        assert_eq!(stream.try_feed(piece).unwrap(), Progress::NeedMore);
+    }
+    let report = stream.try_finish().unwrap();
+    let whole = engine
+        .verify_bytes(Operation::Verify, Container::Fasta, b";~a: b\n>s\nACGT\n")
+        .unwrap();
+    assert_eq!(format!("{report:?}"), format!("{whole:?}"));
 }
 
 /// A failed read answers `Complete`, and later pieces change nothing.

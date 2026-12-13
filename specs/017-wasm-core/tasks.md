@@ -433,8 +433,8 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
   before, since framing in place there made a combine sweep's edge depend
   on the hash seeds, review of #322); `Verifier::bounded`, `try_feed`
   (256 KiB `VERIFY_ROOM` reserved and released first), `try_finish` (the
-  record's check room from the held header block or metadata, then
-  `SchemaRoom`), `VerifyError`, `Engine::try_verify_bytes`;
+  record's evaluation room from the held header block or metadata, then
+  the check room, `SchemaRoom`), `VerifyError`, `Engine::try_verify_bytes`;
   `ConvertStream` (`feed`, `finish`: the write room, then `SchemaRoom`),
   `Engine::convert_stream`, `Engine::try_convert_bytes`.
 - [x] T079 Equivalence: `tests/convert_stream.rs`, bounded against
@@ -466,6 +466,25 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
   `FH_E_RANGE` or the result, byte for byte, never a trap. A 4.5 GiB
   chunked convert and verify under Node (`FH_WASM_LONG=1`, not in CI).
 - [x] T083 Docs: contract 0.10, spec, plan, research R3, README, CHANGELOG.
+- [x] T084 Review of #322:
+  - The unbounded verifier allocates as in 0.9: framing in place there had put combine's metadata read in a hash-seed band, about 360 KB wide, on node 22.
+  - GFF3 native directives in a bounded scan are decoded fallibly (up to 3 bytes a byte of a 64 KiB line) and charged 4 bytes a byte in the evaluation room. Four such lines of invalid UTF-8, quoted in warnings, trapped from about 0.2 to 1 MiB free.
+  - A bounded stream's plain `feed`/`finish`, and an unbounded one's `try_feed`/`try_finish`, are `EngineError::State`.
+  - An empty feed, or one after the verdict, reserves nothing.
+  - The rejection document of combine and convert is reserved and exactly sized.
+  - `ConvertStream::feed` returns `VerifyError`, which has no rejection; its finish is guarded like `convert_bytes`.
+  - JS stream `free()` swallows only a poisoned instance's failure; Java parses the convert progress document.
+  - Docs:
+    - framing in place except while the transport, container or a header line is undecided;
+    - the evaluation room, not `SchemaRoom`, holds the fixed 512 KiB;
+    - large headers cost more;
+    - the seed band of a fresh engine's lazily compiled validator.
+  - Sweeps:
+    - no exact edge is asserted (a 256 KiB band);
+    - new Node shapes: GFF3 directives, GFA, `auto`, validate, whole-input verify and convert, fine from 0 under 4 MiB, repeats for schema-failing shapes (`api-memory-6`);
+    - Chicory: the directive shape, chunked and whole;
+    - a test that an empty feed reserves nothing.
+  - Adam's decisions of 2026-12-13 are recorded in the spec.
 
 ## Later (not in this PR)
 
@@ -475,7 +494,7 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
 - [x] T013d FHGM on bytes (Phase 7).
 - [x] T013e A chunked vitalStats (Phase 8).
 - [x] T013f A chunked combine (Phase 9).
-- [x] T013h A chunked convert from a sequence file (the verify stream plus the writer), once the verify stream's memory in Wasm is bounded and reserved as the other streams' is. Done (Phase 10): `fh_convert_stream_new/feed/finish` (interface 0.10) over a verify stream whose memory is bounded: each feed and the finish reserve room, chunks are framed in place, the header block and documents are fallible and exactly sized, and the record's checks run under `SchemaRoom`. The verify stream, `fh_verify_bytes` and `fh_convert_bytes` run out as `FH_E_RANGE` where they trapped; a sequence of any size converts in about 0.5 MiB beside its header block. The C ABI stays 0.7; every 0.9 parity case is byte-identical but `fh_engine_new`'s. Limit order by chunking: Tools#319, unchanged.
+- [x] T013h A chunked convert from a sequence file (the verify stream plus the writer), once the verify stream's memory in Wasm is bounded and reserved as the other streams' is. Done (Phase 10): `fh_convert_stream_new/feed/finish` (interface 0.10) over a verify stream whose memory is bounded: each feed and the finish reserve room, chunks are framed in place (except while the transport, container or a header line is undecided), the header block, GFF3 directives and documents are fallible and exactly sized, the record's evaluation room is reserved and its checks run under `SchemaRoom`. The verify stream, `fh_verify_bytes` and `fh_convert_bytes` run out as `FH_E_RANGE` where they trapped; a sequence of any size converts in about 0.5 MiB plus the record's evaluation room (12 B a byte of the header block, 512 B a node) and its check room, so more for large headers (about 23.5 MiB for 5,000 short lines). The C ABI stays 0.7; every 0.9 parity case is byte-identical but `fh_engine_new`'s. Limit order by chunking: Tools#319, unchanged (decided 2026-12-13: a follow-up fixes the precedence for all streams).
 - [x] T013g The whole-input strip (`fh_strip_bytes`) with the combine's fallible, exactly sized buffer, so a payload that does not fit is `FH_E_RANGE` rather than a trap (today it is `Engine::strip_bytes`, which allocates infallibly and doubles for gzip). Done: `Engine::try_strip_bytes` (new `StripBytesError::OutOfMemory`). In Wasm it does a dry run of the strip into a counting sink: a rejection or call failure comes first, exactly as before; otherwise it gives the exact payload size, and the buffer is reserved once with 512 KiB of room beside it. The framer's buffers grow fallibly, GFF3's line 1 by doubling (review of #313), and a sniffed container buffers at most 64 KiB. The C ABI (`FH_E_RANGE`) and PyO3 (`MemoryError`, with a fallible `bytes` copy) `strip_bytes` use it too: natively one pass with `strip_bytes`'s allocations, each fallible. Wasm interface 0.5 and C ABI 0.7 are unchanged: results are main's whenever memory suffices. Tests: engine unit tests, a manifest differential, a C fault-injection test, a Python `RLIMIT_AS` test, Node and Chicory sweeps (0 traps, including the review's GFF3 shapes) and a rejection-first test; the parity cases are byte-identical to main. Combine's count-then-reserve: Tools#314.
 - [x] T014 Release (names decided on Tools#249, 2026-12-07; Phase 3): build and attest the module in `release.yml` (with the path remapping), generate third-party notices for the Wasm workspace and ship them and `LICENSE` in the npm package and the jar (publication gate, review finding 11).
 - [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).

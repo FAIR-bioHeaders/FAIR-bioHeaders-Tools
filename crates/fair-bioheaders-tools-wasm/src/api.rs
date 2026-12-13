@@ -1241,20 +1241,28 @@ fn written_value(
 /// one `diagnostic`, no output); running out of memory holding the output
 /// is the host's condition (`FH_E_RANGE`), and an engine error is a call
 /// failure.
+///
+/// The rejection document is built as the written one is: its room reserved
+/// (in Wasm) and the document allocated fallibly at its exact size, so a
+/// rejection that meets full memory is `FH_E_RANGE`, not a trap (review of
+/// #322; the bytes are unchanged).
 fn written_error(error: CombineError) -> Result<(String, Vec<u8>), Failure> {
     match error {
-        CombineError::Rejected(d) => Ok((
-            json!({
+        CombineError::Rejected(d) => {
+            reserve_room(
+                DOCUMENT_FIXED.saturating_add(diagnostic_tree(&d)),
+                "write the rejection",
+            )?;
+            let json = exact_document(&json!({
                 "status": "rejected",
                 "header_type": null,
                 "checksum": null,
                 "output_bytes": 0,
                 "warnings": [],
                 "diagnostic": diagnostic(&d),
-            })
-            .to_string(),
-            Vec::new(),
-        )),
+            }))?;
+            Ok((json, Vec::new()))
+        }
         CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
         CombineError::Engine(e) => Err(e.into()),
     }
@@ -1324,11 +1332,10 @@ pub enum CombineCall {
     Finish,
 }
 
-/// The combine document of a rejection (as [`combine_bytes`] gives it).
-fn rejected_written(d: &Diagnostic) -> String {
-    written_error(CombineError::Rejected(Box::new(d.clone())))
-        .expect("a rejection is a document")
-        .0
+/// The combine document of a rejection (as [`combine_bytes`] gives it);
+/// memory that runs out building it is `FH_E_RANGE`.
+fn rejected_written(d: &Diagnostic) -> Result<String, Failure> {
+    written_error(CombineError::Rejected(Box::new(d.clone()))).map(|(json, _)| json)
 }
 
 /// `fh_combine_stream_new`: a chunked combine of `metadata` (read from
@@ -1346,7 +1353,7 @@ pub fn combine_stream_new(
     let seq_c = sequence_container(seq_c)?;
     let (stream, rejected) = match engine.combine_stream_bytes(metadata, meta_c, seq_c) {
         Ok(stream) => (Some(stream), None),
-        Err(CombineError::Rejected(d)) => (None, Some(rejected_written(&d))),
+        Err(CombineError::Rejected(d)) => (None, Some(rejected_written(&d)?)),
         Err(CombineError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
         Err(CombineError::Engine(e)) => return Err(e.into()),
     };
@@ -1392,7 +1399,7 @@ impl CombineStream {
         self.stream = None;
         match error {
             CombineError::Rejected(d) => {
-                self.rejected = Some(rejected_written(&d));
+                self.rejected = Some(rejected_written(&d)?);
                 Ok(())
             }
             CombineError::OutOfMemory(m) => Err(Failure::new(rc::RANGE, m)),
@@ -1590,15 +1597,11 @@ pub fn convert_stream_new(
 /// Memory that runs out is `FH_E_RANGE` and an engine error its code: the
 /// stream is then finished.
 pub fn convert_stream_feed(stream: &mut ConvertStream, chunk: &[u8]) -> Result<String, Failure> {
+    // A feed only reads (the rejection comes from the finish), so its
+    // errors are the reader's: memory, or a call failure.
     match stream.stream.feed(chunk) {
         Ok(progress) => Ok(progress_of(progress)),
-        Err(CombineError::OutOfMemory(m)) => Err(Failure::new(rc::RANGE, m)),
-        Err(CombineError::Engine(e)) => Err(e.into()),
-        // A feed only reads: the rejection comes from the finish.
-        Err(CombineError::Rejected(d)) => Err(Failure::new(
-            rc::INTERNAL,
-            format!("unexpected rejection: {}", d.message),
-        )),
+        Err(e) => Err(verify_failure(e)),
     }
 }
 

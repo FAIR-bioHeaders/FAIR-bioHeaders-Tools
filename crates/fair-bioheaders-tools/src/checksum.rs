@@ -51,6 +51,28 @@ fn copy(data: &[u8], fallible: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// `String::from_utf8_lossy(data)` owned, fallibly when `fallible` (`None`
+/// when memory ran out): the same text, its size counted first (an invalid
+/// sequence becomes U+FFFD, 3 bytes) and allocated once.
+fn lossy(data: &[u8], fallible: bool) -> Option<String> {
+    if !fallible {
+        return Some(String::from_utf8_lossy(data).into_owned());
+    }
+    let len: usize = data
+        .utf8_chunks()
+        .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { 3 })
+        .sum();
+    let mut out = String::new();
+    out.try_reserve_exact(len).ok()?;
+    for chunk in data.utf8_chunks() {
+        out.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    Some(out)
+}
+
 /// Directive names compared with an FHGFF3 header.
 const GFF3_DIRECTIVES: [&[u8]; 4] = [
     b"##species",
@@ -258,29 +280,50 @@ impl Scan {
         let Some(line) = self.directive_line.take() else {
             return;
         };
-        if let Some((name, value)) = gff3_directive(&line) {
-            if !self.directives.iter().any(|(n, _)| *n == name) {
-                self.directives.push((name, value));
-            }
+        let Some((name, value)) = gff3_directive_bytes(&line) else {
+            return;
+        };
+        if self.directives.iter().any(|(n, _)| n.as_bytes() == name) {
+            return;
         }
+        // A bounded scan decodes the value fallibly: up to 3 bytes a byte
+        // of a 64 KiB line (spec 017 T013h, review of #322).
+        let decoded = lossy(name, self.fallible).zip(lossy(value, self.fallible));
+        let Some(directive) = decoded else {
+            self.out_of_memory = true;
+            return;
+        };
+        if self.fallible && self.directives.try_reserve(1).is_err() {
+            self.out_of_memory = true;
+            return;
+        }
+        self.directives.push(directive);
+    }
+
+    /// The bytes of the compared GFF3 directives kept (names and decoded
+    /// values), for the room their evaluation needs.
+    pub(crate) fn directive_bytes(&self) -> usize {
+        self.directives.iter().map(|(n, v)| n.len() + v.len()).sum()
     }
 }
 
 /// `(name, value)` for a compared native directive line.
 pub fn gff3_directive(line: &[u8]) -> Option<(String, String)> {
+    let (name, value) = gff3_directive_bytes(line)?;
+    Some((
+        String::from_utf8_lossy(name).into_owned(),
+        String::from_utf8_lossy(value).into_owned(),
+    ))
+}
+
+/// [`gff3_directive`]'s name and value, undecoded.
+fn gff3_directive_bytes(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let text = trim_end(line, |b| b == b'\r' || b == b'\n');
-    for name in GFF3_DIRECTIVES {
-        if text.starts_with(name)
-            && (text.len() == name.len() || matches!(text[name.len()], b' ' | b'\t'))
-        {
-            let value = trim(&text[name.len()..], is_py_space);
-            return Some((
-                String::from_utf8_lossy(name).into_owned(),
-                String::from_utf8_lossy(value).into_owned(),
-            ));
-        }
-    }
-    None
+    GFF3_DIRECTIVES.into_iter().find_map(|name| {
+        (text.starts_with(name)
+            && (text.len() == name.len() || matches!(text[name.len()], b' ' | b'\t')))
+        .then(|| (name, trim(&text[name.len()..], is_py_space)))
+    })
 }
 
 /// `^<prefix>[ \t]*checksum[ \t]*:` on the full line.

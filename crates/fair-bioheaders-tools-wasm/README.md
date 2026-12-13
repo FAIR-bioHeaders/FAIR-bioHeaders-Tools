@@ -117,7 +117,9 @@ moved the SeqCol collection onto its own engine limit,
   `FhEngine.convertStream(from, to)` and `FhEngine.convert(from,
   InputStream, to, chunkSize)`): the verify stream's read of the file with
   convert's writer at the finish, so a sequence file of any size converts
-  in bounded memory (about 0.5 MiB beside the header block). Its JSON and
+  in bounded memory: about 0.5 MiB plus the record's evaluation room (12
+  bytes a byte of the header block, 512 a YAML node) and its check room,
+  so more for large headers (about 23.5 MiB for 5,000 short lines). Its JSON and
   output are `fh_convert_bytes`' on the whole input however it is split;
   a feed answers "complete" once the read has its verdict, and running
   out of memory is `FH_E_RANGE`. `fh_convert_bytes` is that stream fed the

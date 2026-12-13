@@ -539,18 +539,31 @@ The verify stream's memory (0.10, T013h). The verify stream
 (`fh_stream_new`), and so `fh_verify_bytes` (the same stream fed the
 input in 64 KiB pieces), holds only the header block and what the
 transport needs (a gzip member's state, a few bytes to sniff), never the
-body: a chunk is framed in place, not copied. Every feed, and the finish,
-first reserves and releases `VERIFY_ROOM` (256 KiB), the most one read
-takes beside what it keeps; the header lines it keeps, the metadata
-document and the framer's state are allocated fallibly; the finish then
-reserves, from the header block (or metadata) it holds, room to evaluate
-the record (`SchemaRoom`, as the combine's: 512 KiB fixed plus 12 bytes
-per metadata byte, 512 per YAML node and 3 per exponent digit), and builds
-the report into an exactly sized, fallibly allocated document. Running out
-in any of these is `FH_E_RANGE` with a message that starts "memory ran
-out" and finishes the stream (later calls `FH_E_STATE`). The emergency
-block serves only allocations of at most 4 KiB and is re-armed after each
-call. The verdicts are the native verify's, however the input is split.
+body. A chunk is framed in place except while the transport, the
+container or a header line is undecided: a first chunk of one byte (the
+gzip magic needs two), an `auto` input's first piece of under 16 bytes,
+and a chunk that arrives in the middle of a header line are copied, so a
+piece can be held up to about three times (the piece boundaries are the
+native reader's, Tools#319). An empty feed, or one after the read's
+verdict, reads nothing and reserves nothing. Every other feed, and the
+finish, first reserves and releases `VERIFY_ROOM` (256 KiB), the most one
+read takes beside what it keeps; the header lines it keeps, the metadata
+document, the GFF3 native directives it compares (decoded) and the
+framer's state are allocated fallibly. The finish then reserves the
+evaluation room, counted from the header block (or metadata) it holds, as
+combine charges a metadata read: 512 KiB fixed (`room::FIXED`) plus 12
+bytes per metadata byte, 512 per YAML node, 3 per exponent digit and 4
+per byte of the compared GFF3 directives (their values are quoted in
+warnings). It arms the check room (`SchemaRoom`, as combine's: before
+each record check, room by the record's nodes and text, more for one that
+fails its schema), and builds the report into an exactly sized, fallibly
+allocated document. Running out in any of these is `FH_E_RANGE` with a
+message that starts "memory ran out" and finishes the stream (later calls
+`FH_E_STATE`). The emergency block serves only allocations of at most 4
+KiB and is re-armed after each call. The verdicts are the native
+verify's, however the input is split. A bounded engine stream is read
+only with `Verifier::try_feed` and `try_finish`: its plain `feed` and
+`finish` are `EngineError::State`.
 
 The convert stream (0.10, T013h) is that verify stream (op `verify` for a
 sequence container, `validate` for a metadata one, as the native
@@ -571,10 +584,29 @@ calls, the input): about 530-540 KiB for the plain verify and convert
 streams, `fh_verify_bytes` and `fh_convert_bytes` (about 650 KiB
 gzipped), the same for a 581-byte, a 2 MiB and a 16 MiB FASTA in 64 KiB
 chunks; more for large header blocks or metadata (about 14 MiB to verify
-a 900 KB header line, 9.7 MiB for 220 KB of metadata). These floors are
-dominated by `SchemaRoom`'s 512 KiB fixed reservation: 0.9's verify of a
-small file fitted in almost nothing (the emergency block), but a gzipped
-one, or any file with a 1 MiB body, trapped.
+a 900 KB header line, 9.7 MiB for 220 KB of metadata, about 23.5 MiB for
+a header of 5,000 short lines, about 4.7 MiB for four 64 KiB GFF3
+directive lines of invalid UTF-8): the 512 KiB fixed evaluation room plus
+the record's (12 bytes a byte, 512 a node) and its check room. These
+floors are dominated by the fixed 512 KiB: 0.9's verify of a small file
+fitted in almost nothing (the emergency block), but a gzipped one, or any
+file with a 1 MiB body, trapped. (Decided 2026-12-13, Adam: keep this
+floor in exchange for never trapping.)
+
+Where the floor is not exact. The module's hash tables are seeded from
+`random_get` (a CSPRNG; decided 2026-12-13, Adam: kept, for hash-flooding
+protection), and an engine compiles a schema's validator lazily, during
+its first check of a record, among allocations whose order follows those
+seeds. Near its least memory, a call on a fresh engine can therefore fit
+or not at random within a narrow band: measured, about 80 KB for
+`fh_convert_bytes` of a record that fails its schema item by item (from
+about 18.74 MB free; 1 to 2 fresh instances in 30 ran out within 50 KB
+above it), and none once the engine has checked a record before. Inside
+the band a call is `FH_E_RANGE` or its result, never a trap or a different
+result; the tests do not assert an exact edge. (Review of #322: before
+it, framing in place in the unbounded verifier also moved combine's
+metadata read into such a band, about 360 KB wide; the unbounded verifier
+now allocates as in 0.9.)
 
 The combine stream (0.9) is the push form of both passes of
 `Engine::combine_path` (`Engine::combine_stream_bytes`, a `CombineStream`;

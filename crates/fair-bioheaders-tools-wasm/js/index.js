@@ -701,6 +701,7 @@ export class FhCore {
     const out = this.#withBytes(text, (p, n) => this.#result(() => this.#x.fh_engine_new(p, n)));
     return new Engine(this, out.handle, {
       call: (f) => this.#call(f),
+      poisoned: () => this.poisoned,
       result: (f) => this.#result(f),
       withBytes: (d, f) => this.#withBytes(d, f),
       copyIn: (b) => this.#copyIn(b),
@@ -1243,11 +1244,10 @@ export class SeqColStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1290,11 +1290,10 @@ export class VitalStatsStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1396,11 +1395,10 @@ export class CombineStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1436,11 +1434,10 @@ export class ConvertStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1465,11 +1462,10 @@ export class Stream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }
 
@@ -1553,10 +1549,9 @@ export class StripStream {
   }
 
   free() {
-    try {
-      this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
-    } catch {
-      // a poisoned instance has nothing left to free
-    }
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
   }
 }

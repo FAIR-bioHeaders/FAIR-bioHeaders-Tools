@@ -267,23 +267,38 @@ Claim: Tools#214 comment 7432243768.
   on the whole input, byte for byte, however the input is split.
 - Q: How is the verify stream's memory bounded? → A: As the other
   streams': each feed and the finish reserve and release 256 KiB
-  (`VERIFY_ROOM`); a chunk is framed in place, never copied; the header
-  lines, metadata document and framer state are allocated fallibly; the
-  finish reserves room to check the record (`SchemaRoom`, counted from the
-  held header block or metadata) and, in convert, to write it; documents
+  (`VERIFY_ROOM`; not for an empty feed or one after the verdict); a
+  chunk is framed in place except while the transport, the container or a
+  header line is undecided; the header lines, the GFF3 directives
+  compared, the metadata document and framer state are allocated
+  fallibly; the finish reserves the evaluation room (counted from the held
+  header block or metadata), arms the check room (`SchemaRoom`) and, in
+  convert, reserves room to write the record; documents
   are exactly sized and fallible; the emergency block serves only
   allocations of at most 4 KiB. Running out is `FH_E_RANGE`, never a trap
   and never a verdict. `fh_verify_bytes` and `fh_convert_bytes` run the
   same bounded stream over the whole input.
 - Q: Does a small verify need more memory now? → A: Yes, about 0.5 MiB
-  (the fixed part of the check's room) where a small plain file needed
-  almost nothing; in exchange no input traps (0.9 trapped on any gzip
-  input under about 57-120 KB free and on any file with a 1 MiB body). A
-  maintainer decision whether the fixed part should shrink for small
-  records.
+  (the fixed 512 KiB of the evaluation room) where a small plain file
+  needed almost nothing; in exchange no input traps (0.9 trapped on any
+  gzip input under about 57-120 KB free and on any file with a 1 MiB
+  body). Decided 2026-12-13 (Adam): keep the floor in exchange for never
+  trapping.
 - Q: Does convert's limit order depend on chunking? → A: As the verify
   stream's does (Tools#319): the framer's order of limits under some
-  splits. Unchanged by this PR, left to that issue's decision.
+  splits. Decided 2026-12-13 (Adam): the convert stream matches verify;
+  #319 will be decided once for all streams with a fixed precedence (the
+  header-bytes limit reported before the in-memory-decompressed-bytes
+  one, regardless of chunking) in a follow-up PR after #322, not here.
+- Q: May the convert stream read metadata containers? → A: Decided
+  2026-12-13 (Adam): yes, like `fh_convert_bytes` (op `validate`).
+- Q: Should the module's hashing be deterministic, so memory edges are?
+  → A: Decided 2026-12-13 (Adam): no, keep CSPRNG-seeded hashing
+  (hash-flooding protection). Near its least memory a call on a fresh
+  engine may fit or not at random within a narrow band (the lazily
+  compiled schema validator follows the seeds): `FH_E_RANGE` or the
+  result, never a trap. Tests must not assert exact out-of-memory edges;
+  a fixed seed only in test builds is allowed if it helps.
 
 ### Session 2026-12-11 (a chunked combine, T013f)
 
