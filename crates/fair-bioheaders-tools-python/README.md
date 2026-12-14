@@ -29,7 +29,10 @@ byte order, however the input is split or read (bytes, path, stream):
 `header_bytes` H at header byte H + 1, the in-memory limit M (three copies
 a byte) at header byte M // 3 + 1, `LIMIT.header-bytes` when one byte
 crosses both (Tools#319); a metadata input likewise reports the first of
-`metadata_bytes` and M crossed. The SeqCol
+`metadata_bytes` and M crossed. Before 0.9.0, a plain block given whole
+as bytes (`strip`, `combine`) could report `LIMIT.header-bytes` where the
+in-memory limit is crossed first, and `fhgm_check_models` did not apply the
+in-memory limit. The SeqCol
 collection has its own limit, `seqcol_memory_bytes` (2 GiB, below; ABI 0.7).
 
 `validate` reading a path or file object stops once the header block has
