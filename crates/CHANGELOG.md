@@ -7,6 +7,71 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-13
+
+Wasm interface 0.10 (0.9 in 0.8.0): a chunked convert, so a Wasm host
+converts a FASTA of any size in bounded memory, and a verify stream whose
+memory is bounded and reserved like the other streams', so verify,
+`fh_verify_bytes` and `fh_convert_bytes` run out of memory as `FH_E_RANGE`
+instead of trapping. A header block over both the header limit and the
+in-memory limit now reports the limit crossed first in byte order, however
+the input is split (Tools#319): some inputs over both limits get a
+different diagnostic (Upgrading, below). The C ABI stays 0.7, so the
+toolkit's pin is unchanged. Native results are otherwise unchanged. As in
+0.8.0, the Wasm module, npm package and Maven jars are attached to the
+GitHub Release and are not published by CI. No dependency changed: the
+notices change only in the workspace crates' versions.
+
+Upgrading:
+- **Wasm hosts must use a 0.10 module.** The 0.10 JS and JVM hosts refuse
+  every other 0.x module, 0.9 included (minors match exactly), and older
+  hosts refuse a 0.10 module. Use the npm package and jar from the same
+  release as the module.
+- **New host API (additive).** JS: `engine.convertStream`,
+  `engine.convertChunks`, `ConvertStream`. Java: `FhEngine.convertStream`,
+  `FhEngine.convert(from, InputStream, to, chunkSize)`, `FhConvertStream`.
+- **New Rust API (additive).** `Engine::convert_stream`,
+  `Engine::try_convert_bytes`, `ConvertStream`, `Engine::try_verify_bytes`,
+  `Verifier::bounded`, `Verifier::try_feed`, `Verifier::try_finish`,
+  `VerifyError`, `VERIFY_ROOM`.
+- **The C ABI is unchanged at 0.7**: no symbol or signature changed, and the
+  toolkit (`fair-bioheaders`) keeps working with this engine in
+  `BIOHEADERS_ENGINE=rust` mode under its ABI 0.7 pin.
+- **Behaviour changes:**
+  - **Changed limit diagnostics (Tools#319).** For inputs over both
+    `header_bytes` and `in_memory_decompressed_bytes` where the in-memory
+    limit (three copies a header byte) is crossed first, `LIMIT.header-bytes`
+    becomes `LIMIT.in-memory-decompressed-bytes`: from the whole-input calls
+    that frame a plain input in one piece (`strip_bytes`, `try_strip_bytes`,
+    `combine_bytes`, `combine_stream_bytes`, and their C, PyO3 and Wasm
+    forms) and from any stream fed such a block in large pieces, in every
+    binding. A metadata input over both `metadata_bytes` and the in-memory
+    limit likewise reports the one crossed first (never with the default
+    limits). The FHGM model check now applies the in-memory limit to its
+    carrier's header block, so it reports
+    `LIMIT.in-memory-decompressed-bytes` where it read the carrier or
+    reported `LIMIT.header-bytes`. Inputs over one limit, or where the
+    header limit is crossed first or at the same byte, are unchanged.
+    Details and examples under "Changed" below.
+  - In Wasm, verify, the verify stream and convert reserve their working
+    room: they now need about 530 KB free beside the engine (the fixed
+    512 KiB evaluation room; table below) where plain verify needed none,
+    and they return `FH_E_RANGE` (host code 4) when short instead of
+    trapping. A 1 MiB chunk now needs about 0.5 MiB beside the chunk
+    (about 3.1 MB before).
+
+Known issues:
+- Reading a very long integer takes time quadratic in its digits (about 35 s
+  for 900,000 digits in Wasm; Tools#307).
+- Constructing a gzip decoder can trap when the Wasm module's memory is
+  nearly full (Tools#310).
+- The whole-input combine's count-then-reserve can turn a cheap sequence
+  rejection into `FH_E_RANGE` and a full inflate (Tools#314).
+- The Wasm SeqCol stream can trap instead of returning `FH_E_RANGE` on a
+  64 KiB chunk of one long name with no memory free (Tools#320).
+
+Changes:
+
 Wasm interface 0.10: a chunked convert (`fh_convert_stream_new/feed/finish`),
 the verify stream's read of a sequence file with convert's writer at its
 finish, so a Wasm host converts a FASTA of any size in bounded memory. The
@@ -88,21 +153,9 @@ Changed:
     with both limits 900 bytes, or with `header_bytes` 2,000 and the
     in-memory limit 900), so FHGM and verify report the same limit.
   Inputs over one limit, or where the header limit is crossed first or at
-  the same byte, are unchanged. The Wasm interface stays 0.10 (not yet
-  released) and the C ABI 0.7: no symbol, export, signature or code
+  the same byte, are unchanged. The Wasm interface stays 0.10 and the C ABI
+  0.7: no symbol, export, signature or code
   changes. The rule is in spec 006 FR-031 and the Wasm contract.
-
-Upgrading:
-- **Wasm hosts must use a 0.10 module.** The 0.10 JS and JVM hosts refuse
-  every other 0.x module (minors match exactly), and older hosts refuse a
-  0.10 module.
-- **New host API (additive).** JS: `engine.convertStream`,
-  `engine.convertChunks`, `ConvertStream`. Java: `FhEngine.convertStream`,
-  `FhEngine.convert(from, InputStream, to, chunkSize)`, `FhConvertStream`.
-- **New Rust API (additive).** `Engine::convert_stream`,
-  `Engine::try_convert_bytes`, `ConvertStream`, `Engine::try_verify_bytes`,
-  `Verifier::bounded`, `Verifier::try_feed`, `Verifier::try_finish`,
-  `VerifyError`, `VERIFY_ROOM`.
 
 ## 0.8.0 — 2026-12-12
 
@@ -169,7 +222,7 @@ Known issues:
   rejection into `FH_E_RANGE` and a full inflate (Tools#314).
 - Which of `LIMIT.header-bytes` and `LIMIT.in-memory-decompressed-bytes` a
   header line over both limits reports depends on how the input is chunked
-  (Tools#319; fixed after 0.8.0, see Unreleased).
+  (Tools#319; fixed in 0.9.0).
 - The Wasm SeqCol stream can trap instead of returning `FH_E_RANGE` on a
   64 KiB chunk of one long name with no memory free (Tools#320).
 
