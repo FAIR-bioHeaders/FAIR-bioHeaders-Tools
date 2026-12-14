@@ -670,6 +670,9 @@ struct Shape {
     file: Vec<u8>,
     /// The file offset (0-based) of each header byte, in order.
     offsets: Vec<usize>,
+    /// The 1-based file line (every line counted: version, comment, blank)
+    /// of each header byte, in order.
+    lines: Vec<u64>,
     /// The header byte count at the end of each header line.
     line_ends: Vec<u64>,
     /// The ordinal of the long header line's first byte and its length.
@@ -707,11 +710,16 @@ fn shape(kind: Container, eol: Eol) -> Shape {
     let mut shape = Shape {
         file: Vec::new(),
         offsets: Vec::new(),
+        lines: Vec::new(),
         line_ends: Vec::new(),
         long: (0, 0),
     };
+    // Every segment before the record is one line.
     for (index, (bytes, header)) in segments.iter().enumerate() {
         if *header {
+            shape
+                .lines
+                .extend(std::iter::repeat_n(index as u64 + 1, bytes.len()));
             if bytes.windows(5).any(|w| w == b"note:") {
                 shape.long = (shape.offsets.len() as u64 + 1, bytes.len() as u64);
             }
@@ -721,7 +729,6 @@ fn shape(kind: Container, eol: Eol) -> Shape {
             shape.line_ends.push(shape.offsets.len() as u64);
         }
         shape.file.extend_from_slice(bytes);
-        let _ = index;
     }
     shape
 }
@@ -729,7 +736,8 @@ fn shape(kind: Container, eol: Eol) -> Shape {
 /// The limit the rule reports for `shape` under (H, M, L), or `None`: each
 /// limit is crossed at a header byte (H + 1; the first n with 3n > M; the
 /// last byte of header line L + 1), the earliest is reported, and on a tie
-/// header-bytes, then the in-memory limit, then header-lines.
+/// header-bytes, then the in-memory limit, then header-lines. With the code
+/// comes the crossing byte's ordinal; its line is `shape.lines[at - 1]`.
 fn oracle(shape: &Shape, h: u64, m: u64, l: Option<u64>) -> Option<(&'static str, u64)> {
     let total = shape.offsets.len() as u64;
     let mut crossed = vec![(header_at(h), 0, HEADER), (memory_at(m), 1, MEMORY)];
@@ -838,6 +846,26 @@ fn every_shape_reports_the_first_limit_crossed() {
                         let context = format!(
                             "{kind:?} {eol:?} {transport} read as {read:?}, H {h}, M {m}, L {l:?}"
                         );
+                        // The reported line is the crossing byte's line, from
+                        // the verify stream at every size and whole.
+                        if let Some((_, at)) = want {
+                            let line = Some(s.lines[at as usize - 1]);
+                            let first_line =
+                                |r: Report| r.first_error().and_then(|d| d.location.header_line);
+                            let whole = e.verify_bytes(Operation::Verify, read, input).unwrap();
+                            assert_eq!(first_line(whole), line, "line, verify_bytes: {context}");
+                            for size in &sizes {
+                                let mut stream = e.stream(Operation::Verify, read);
+                                for piece in input.chunks(*size) {
+                                    stream.feed(piece).unwrap();
+                                }
+                                assert_eq!(
+                                    first_line(stream.finish().unwrap()),
+                                    line,
+                                    "line, verify stream in pieces of {size}: {context}"
+                                );
+                            }
+                        }
                         let mut results = whole_of(&k, &e, &record, input, &dir);
                         for size in &sizes {
                             for (label, got) in streams_of(&k, &e, &record, input, *size) {
