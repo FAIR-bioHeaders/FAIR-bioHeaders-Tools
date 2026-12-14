@@ -54,7 +54,7 @@ Upgrading:
     header limit is crossed first or at the same byte, are unchanged.
     Details and examples under "Changed" below.
   - In Wasm, verify, the verify stream and convert reserve their working
-    room: they now need about 530 KB free beside the engine (the fixed
+    room: they now need about 518 KiB free beside the engine (the fixed
     512 KiB evaluation room; table below) where plain verify needed none,
     and they return `FH_E_RANGE` (host code 4) when short instead of
     trapping. A 1 MiB chunk now needs about 0.5 MiB beside the chunk
@@ -80,8 +80,9 @@ is: each feed and the finish reserve room, a chunk is framed in place
 rather than copied (except while the transport, the container or a header
 line is undecided), the header block, the GFF3 directives it compares and
 the report are allocated fallibly and exactly sized, the record's
-evaluation room is reserved and its checks run under the check room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
-out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7.
+evaluation room is reserved and its checks run under the check room. So
+the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run out of
+memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7.
 Native results are unchanged except for the limit order of Tools#319
 (Changed, below).
 
@@ -134,11 +135,12 @@ Changed:
     `combine_bytes` and `combine_stream_bytes` and from any stream fed it
     in one piece; it is now `LIMIT.in-memory-decompressed-bytes`
     everywhere, as a file, verify, convert, SeqCol, vitalStats and every
-    gzip input already gave. With `header_bytes` 900 and the in-memory limit 900, a 1,100-byte
-    header line was `LIMIT.header-bytes` from every whole-input and file
-    call and `LIMIT.in-memory-decompressed-bytes` in pieces that put header
-    bytes 301 and 901 (the two crossing points) apart; it is now the
-    latter from all of them.
+    gzip input already gave. With `header_bytes` 900 and the in-memory
+    limit 900, a 1,100-byte header line was `LIMIT.header-bytes` from
+    every whole-input and file call and
+    `LIMIT.in-memory-decompressed-bytes` in pieces that put header bytes
+    301 and 901 (the two crossing points) apart; it is now the latter from
+    all of them.
   - A metadata file over both `metadata_bytes` and the in-memory limit
     reports the one crossed first (byte `metadata_bytes` + 1 against M +
     1, `LIMIT.metadata-bytes` on a tie): `LIMIT.metadata-bytes` becomes
