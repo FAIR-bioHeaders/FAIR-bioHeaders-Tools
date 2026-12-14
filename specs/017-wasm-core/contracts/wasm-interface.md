@@ -106,6 +106,30 @@ After instantiation the host calls `_initialize()` once.
   (`fh_container_for_name` only) -3 "not UTF-8". The two sentinels are
   distinct, so a host can never pass one where the other is meant: -3 as a
   `genome_c` is `FH_E_INVALID_ARGUMENT`.
+- Limit order (0.10; first limit crossed, in byte order, decided
+  2026-12-13, revised; #319). A header block over both `header_bytes` and
+  `in_memory_decompressed_bytes` reports the limit crossed first, in byte
+  order, however the input is split: in every stream (verify and validate,
+  strip, SeqCol, vitalStats, the combine stream's passes, convert) and
+  every whole-input call, as natively, in the C ABI and in PyO3, whether
+  bytes or a file. Both count header bytes (prefixes and line breaks
+  included) from the start of the header block: `header_bytes` H is
+  crossed at header byte H + 1; the in-memory limit M charges each header
+  byte three times (the retained lines, their decoded texts and the joined
+  YAML document), so it is crossed at the first header byte n with
+  3n > M, n = floor(M / 3) + 1. A byte that crosses both reports
+  `LIMIT.header-bytes`. The call fails as soon as the framer has framed
+  that byte, at most the next feed or the finish (a CR ending a feed waits
+  for the next byte, a line's first bytes for its prefix, up to 6 for
+  GFF3's `##FASTA`, the first 2 bytes for the gzip magic or 16 for
+  sniffing `auto`); later bytes never change the result. The FHGM call
+  frames its carrier under the same limits. A metadata input follows the same rule for
+  `metadata_bytes` (byte `metadata_bytes` + 1) and the in-memory limit
+  (byte M + 1), `LIMIT.metadata-bytes` on a tie. (Before, the framer
+  checked the header size before the copies on each piece, so a piece
+  that crossed both reported `LIMIT.header-bytes` even when the in-memory
+  limit was crossed first: chunk-dependent, and the whole-input and file
+  calls could differ.)
 
 ## Exports
 
@@ -544,7 +568,7 @@ container or a header line is undecided: a first chunk of one byte (the
 gzip magic needs two), an `auto` input's first piece of under 16 bytes,
 and a chunk that arrives in the middle of a header line are copied, so a
 piece can be held up to about three times (the piece boundaries are the
-native reader's, Tools#319). An empty feed, or one after the read's
+native reader's). An empty feed, or one after the read's
 verdict, reads nothing and reserves nothing. Every other feed, and the
 finish, first reserves and releases `VERIFY_ROOM` (256 KiB), the most one
 read takes beside what it keeps; the header lines it keeps, the metadata
@@ -645,15 +669,11 @@ the sequence twice:
   faults, where the one reported depends on the order they are met and the
   whole-input call (one piece) and `combine_path` (64 KiB reads) already
   differ on main: a truncated gzip GFF3 with no version line is
-  `R1.gzip-truncated` whole and `G1.bad-version-line` from a file; a FASTA
-  header line over both `header_bytes` and a third of
-  `in_memory_decompressed_bytes` is `LIMIT.header-bytes` when one piece
-  holds it past both limits and `LIMIT.in-memory-decompressed-bytes` when
-  it arrives in smaller pieces (the framer checks the header size before
-  the retained copies on each piece: shared by every stream, verify and
-  strip included, and so chunk-dependent there too). The stream follows
-  `combine_path`, and so for the second case its pass 1 chunk size (1 MiB
-  or more against smaller).
+  `R1.gzip-truncated` whole and `G1.bad-version-line` from a file. The
+  stream follows `combine_path` there. (A header block over both
+  `header_bytes` and `in_memory_decompressed_bytes` is no longer such a
+  case: the limit crossed first is reported however it is split; see
+  Limit order under Conventions.)
 - **Output is provisional until `finish`.** Pieces go out as pass 2 makes
   them, before the comparison of the passes and before a late rejection;
   only a `written` document from `finish` makes them a combined file. A
@@ -1186,3 +1206,11 @@ call without poisoning the instance.
   Wasm, and so made the restamp of a record failing its schema item by
   item give `FH_E_RANGE` or its rejection at random across about 360 KB
   of free memory; review of #322.)
+- Still 0.10 (Tools#319, before 0.10 is released): the limit order above.
+  It changes the diagnostic of some inputs over both header limits (from
+  `LIMIT.header-bytes` to `LIMIT.in-memory-decompressed-bytes`, or for
+  metadata from `LIMIT.metadata-bytes` to it, and makes `fh_fhgm_check_models`
+  apply `in_memory_decompressed_bytes` to its carrier) relative to 0.9, which
+  0.10 already refuses; no export, signature, document key or code is
+  added or removed, so the minor is not bumped again. The C ABI stays 0.7
+  (its symbols are unchanged; the same codes, reported by the rule).

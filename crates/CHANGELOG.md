@@ -16,8 +16,9 @@ rather than copied (except while the transport, the container or a header
 line is undecided), the header block, the GFF3 directives it compares and
 the report are allocated fallibly and exactly sized, the record's
 evaluation room is reserved and its checks run under the check room. So the verify stream, `fh_verify_bytes` and `fh_convert_bytes` run
-out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7 and
-the native results are unchanged.
+out of memory as `FH_E_RANGE` instead of trapping. The C ABI stays 0.7.
+Native results are unchanged except for the limit order of Tools#319
+(Changed, below).
 
 Least memory in Node (free bytes beside the engine; measured with a
 581-byte FASTA, bisected then swept in 256-byte steps, memory held in one
@@ -41,6 +42,55 @@ longer grows with the input (the same for a 2 MiB and a 16 MiB FASTA in
 short lines). Near the floor a fresh engine can fit or not at random
 within a narrow band, since its lazily compiled schema validator follows
 the CSPRNG-seeded hashing: `FH_E_RANGE` or the result, never a trap.
+
+Changed:
+- **Limit order: the first limit crossed, in byte order (Tools#319; decided
+  2026-12-13).** A header block over both `header_bytes` and
+  `in_memory_decompressed_bytes` reports the limit crossed first, however
+  the input is split, in every stream and whole-input call (verify and
+  validate, strip, SeqCol, vitalStats, combine, convert; bytes, reader and
+  path; CLI, PyO3, C ABI, Wasm). `header_bytes` H is crossed at header
+  byte H + 1 (prefixes and line breaks counted from the start of the
+  block); the in-memory limit M, which charges each header byte three
+  times, at header byte floor(M / 3) + 1; a byte crossing both reports
+  `LIMIT.header-bytes`. Before, a piece that crossed both reported
+  `LIMIT.header-bytes`, so large pieces, and the whole-input calls that
+  frame a plain input in one piece (`strip_bytes`, `try_strip_bytes`,
+  `combine_bytes`, `combine_stream_bytes`), could differ from a file or
+  smaller pieces.
+  Changed diagnostics, all for inputs over both limits where the
+  in-memory limit is crossed first:
+  - `LIMIT.header-bytes` becomes `LIMIT.in-memory-decompressed-bytes`
+    (message `FHR header lines held in memory (3 copies) exceed the
+    in-memory limit of M bytes`, same line). For example a 2 MiB header
+    line under the default `header_bytes` (1 MiB) and
+    `in_memory_decompressed_bytes` 70,000 (crossed at header byte 23,334)
+    was, plain, `LIMIT.header-bytes` from `strip_bytes`, `try_strip_bytes`,
+    `combine_bytes` and `combine_stream_bytes` and from any stream fed it
+    in one piece; it is now `LIMIT.in-memory-decompressed-bytes`
+    everywhere, as a file, verify, convert, SeqCol, vitalStats and every
+    gzip input already gave. With `header_bytes` 900 and the in-memory limit 900, a 1,100-byte
+    header line was `LIMIT.header-bytes` from every whole-input and file
+    call and `LIMIT.in-memory-decompressed-bytes` in pieces that put header
+    bytes 301 and 901 (the two crossing points) apart; it is now the
+    latter from all of them.
+  - A metadata file over both `metadata_bytes` and the in-memory limit
+    reports the one crossed first (byte `metadata_bytes` + 1 against M +
+    1, `LIMIT.metadata-bytes` on a tie): `LIMIT.metadata-bytes` becomes
+    `LIMIT.in-memory-decompressed-bytes` when M < `metadata_bytes` and one
+    piece crossed both (the defaults, 64 MiB and 1 GiB, never do).
+  - The FHGM model check (`fhgm_check_models`, `fh_engine_fhgm_check_models`,
+    `fh_fhgm_check_models`) now applies `in_memory_decompressed_bytes` to its
+    carrier's header block as the reader does; it applied only
+    `header_bytes` and `header_lines`. A carrier over the in-memory limit
+    is now `LIMIT.in-memory-decompressed-bytes` where FHGM read it or
+    reported `LIMIT.header-bytes` (for example a 1,100-byte header line
+    with both limits 900 bytes, or with `header_bytes` 2,000 and the
+    in-memory limit 900), so FHGM and verify report the same limit.
+  Inputs over one limit, or where the header limit is crossed first or at
+  the same byte, are unchanged. The Wasm interface stays 0.10 (not yet
+  released) and the C ABI 0.7: no symbol, export, signature or code
+  changes. The rule is in spec 006 FR-031 and the Wasm contract.
 
 Upgrading:
 - **Wasm hosts must use a 0.10 module.** The 0.10 JS and JVM hosts refuse
@@ -119,7 +169,7 @@ Known issues:
   rejection into `FH_E_RANGE` and a full inflate (Tools#314).
 - Which of `LIMIT.header-bytes` and `LIMIT.in-memory-decompressed-bytes` a
   header line over both limits reports depends on how the input is chunked
-  (Tools#319).
+  (Tools#319; fixed after 0.8.0, see Unreleased).
 - The Wasm SeqCol stream can trap instead of returning `FH_E_RANGE` on a
   64 KiB chunk of one long name with no memory free (Tools#320).
 

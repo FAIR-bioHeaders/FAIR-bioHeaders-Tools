@@ -23,7 +23,13 @@ default limits follow FAIR-bioHeaders-Specification docs/FORMAT.md; the 1 GiB
 the header lines a sequence read retains, counted three times for their
 copies; sequence bodies are streamed, not retained) can be lowered with
 `Engine(limits={"in_memory_decompressed_bytes": n})` or raised with
-`Engine(raise_limits={"in_memory_decompressed_bytes": n})`. The SeqCol
+`Engine(raise_limits={"in_memory_decompressed_bytes": n})`. A header block
+over both `header_bytes` and this limit reports the one crossed first in
+byte order, however the input is split or read (bytes, path, stream):
+`header_bytes` H at header byte H + 1, the in-memory limit M (three copies
+a byte) at header byte M // 3 + 1, `LIMIT.header-bytes` when one byte
+crosses both (Tools#319); a metadata input likewise reports the first of
+`metadata_bytes` and M crossed. The SeqCol
 collection has its own limit, `seqcol_memory_bytes` (2 GiB, below; ABI 0.7).
 
 `validate` reading a path or file object stops once the header block has

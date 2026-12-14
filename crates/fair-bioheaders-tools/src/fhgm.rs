@@ -1286,12 +1286,19 @@ enum HeaderFailure {
 
 /// Frame the carrier's exact bytes (no decompression, as the reference's
 /// library reads them): its header lines and its checksum scan, or the
-/// framing `ValueError` the reference raises.
+/// framing `ValueError` the reference raises. The header limits are the
+/// reader's, `in_memory_decompressed_bytes` included, so the first one
+/// crossed is reported as verify reports it (Tools#319).
 fn frame(engine: &Engine, data: &[u8]) -> Result<(Vec<Vec<u8>>, crate::checksum::Scan), FhgmError> {
     let mut framer = Framer::new(
         Kind::Gff3,
         engine.limit(LimitKind::HeaderBytes).unwrap_or(u64::MAX),
         engine.limit(LimitKind::HeaderLines).unwrap_or(u64::MAX),
+    )
+    .with_memory_limit(
+        engine
+            .limit(LimitKind::InMemoryDecompressedBytes)
+            .unwrap_or(u64::MAX),
     );
     let mut lines: Vec<Vec<u8>> = Vec::new();
     let mut scan = crate::checksum::Scan::new(Kind::Gff3);

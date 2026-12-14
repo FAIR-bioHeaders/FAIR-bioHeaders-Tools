@@ -284,12 +284,15 @@ Claim: Tools#214 comment 7432243768.
   gzip input under about 57-120 KB free and on any file with a 1 MiB
   body). Decided 2026-12-13 (Adam): keep the floor in exchange for never
   trapping.
-- Q: Does convert's limit order depend on chunking? → A: As the verify
-  stream's does (Tools#319): the framer's order of limits under some
-  splits. Decided 2026-12-13 (Adam): the convert stream matches verify;
-  #319 will be decided once for all streams with a fixed precedence (the
-  header-bytes limit reported before the in-memory-decompressed-bytes
-  one, regardless of chunking) in a follow-up PR after #322, not here.
+- Q: Does convert's limit order depend on chunking? → A: The convert
+  stream matches verify. Of `header_bytes` and
+  `in_memory_decompressed_bytes`, the first limit crossed, in byte order
+  (decided 2026-12-13, revised; #319), is reported for every stream and
+  whole-input call, regardless of chunking: `header_bytes` H is crossed at
+  header byte H + 1, the in-memory limit M (three copies charged per header
+  byte) at header byte floor(M / 3) + 1, and a byte that crosses both
+  reports `LIMIT.header-bytes` (spec 006 FR-031). Fixed for all streams in
+  the follow-up to #322.
 - Q: May the convert stream read metadata containers? → A: Decided
   2026-12-13 (Adam): yes, like `fh_convert_bytes` (op `validate`).
 - Q: Should the module's hashing be deterministic, so memory edges are?

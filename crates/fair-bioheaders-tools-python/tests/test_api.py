@@ -4,6 +4,7 @@
 """The binding's native values, errors and ownership (Tools#208 sections 4-5)."""
 
 import base64
+import gzip
 import hashlib
 import io
 import os
@@ -173,6 +174,80 @@ def test_memory_limit_bounds_sequence_headers():
                         report.first_error().code
                         == "LIMIT.in-memory-decompressed-bytes"
                     )
+
+
+# Tools#319 (decided 2026-12-13): a header block over both header_bytes and
+# in_memory_decompressed_bytes reports the limit crossed first in byte order
+# (header byte H + 1 against M // 3 + 1, header_bytes on a tie), from bytes,
+# a path, a file object and a stream fed pieces of any size.
+@pytest.mark.parametrize("transport", ["plain", "gzip"])
+@pytest.mark.parametrize(
+    "header_bytes, memory, code",
+    [
+        (300, 2700, "LIMIT.header-bytes"),
+        (900, 900, "LIMIT.in-memory-decompressed-bytes"),
+        (300, 900, "LIMIT.header-bytes"),
+        (300, 899, "LIMIT.in-memory-decompressed-bytes"),
+        (300, 903, "LIMIT.header-bytes"),
+    ],
+)
+def test_the_first_limit_crossed_is_reported(
+    transport, header_bytes, memory, code, tmp_path
+):
+    data = b";~short: x\n;~note: " + bytes(97 + (i * 7919) % 26 for i in range(1100))
+    data += b"\n>s\nACGT\n"
+    if transport == "gzip":
+        data = gzip.compress(data)
+    path = tmp_path / "x.fa"
+    path.write_bytes(data)
+    engine = fht.Engine(
+        limits={"header_bytes": header_bytes, "in_memory_decompressed_bytes": memory}
+    )
+    for op in (engine.verify, engine.validate):
+        for source in (data, str(path), io.BytesIO(data)):
+            assert op(source, container="fasta").first_error().code == code
+    for size in (1, 2, 7, 64, 300, 301, 1000, len(data)):
+        with engine.stream("verify", container="fasta") as stream:
+            for i in range(0, len(data), size):
+                stream.feed(data[i : i + size])
+            assert stream.finish().first_error().code == code, size
+    assert engine.strip(data, container="fasta").diagnostic.code == code
+    out = tmp_path / "out.fa"
+    assert engine.strip(path, container="fasta", output=out).diagnostic.code == code
+
+
+# Tools#319 for a metadata file: metadata_bytes and in_memory_decompressed_bytes
+# both count the bytes held; the first crossed is reported (metadata_bytes on
+# a tie), from bytes, a path and a stream.
+@pytest.mark.parametrize(
+    "metadata, memory, code",
+    [
+        (600, 400, "LIMIT.in-memory-decompressed-bytes"),
+        (400, 600, "LIMIT.metadata-bytes"),
+        (400, 400, "LIMIT.metadata-bytes"),
+        (401, 400, "LIMIT.in-memory-decompressed-bytes"),
+    ],
+)
+def test_metadata_reports_the_first_limit_crossed(metadata, memory, code, tmp_path):
+    data = (
+        FHR.encode()
+        + b"description: "
+        + bytes(97 + (i * 7919) % 26 for i in range(700))
+        + b"\n"
+    )
+    path = tmp_path / "m.yaml"
+    path.write_bytes(data)
+    engine = fht.Engine(
+        limits={"metadata_bytes": metadata, "in_memory_decompressed_bytes": memory}
+    )
+    for op in (engine.verify, engine.validate):
+        for source in (data, str(path)):
+            assert op(source, container="metadata-yaml").first_error().code == code
+    for size in (1, 7, 399, 400, 401, len(data)):
+        with engine.stream("verify", container="metadata-yaml") as stream:
+            for i in range(0, len(data), size):
+                stream.feed(data[i : i + size])
+            assert stream.finish().first_error().code == code, size
 
 
 class HeaderThenRaise(io.RawIOBase):

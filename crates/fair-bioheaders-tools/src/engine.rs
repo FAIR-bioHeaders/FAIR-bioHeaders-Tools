@@ -1476,7 +1476,14 @@ impl Verifier {
                         return Ok(());
                     }
                     buffer.extend_from_slice(c);
-                    if buffer.len() as u64 > metadata_limit {
+                    // Both limits count the buffered bytes, so of the two
+                    // the one crossed at the earlier byte is reported
+                    // (metadata_bytes when the same byte crosses both),
+                    // however the input is split (Tools#319).
+                    let held = buffer.len() as u64;
+                    if held > metadata_limit
+                        && (held <= memory_limit || metadata_limit <= memory_limit)
+                    {
                         failure = Some(Diagnostic::new(
                             Code::LimitMetadataBytes,
                             format!(
@@ -1484,7 +1491,7 @@ impl Verifier {
                                 metadata_limit >> 20
                             ),
                         ));
-                    } else if buffer.len() as u64 > memory_limit {
+                    } else if held > memory_limit {
                         failure = Some(Diagnostic::new(
                             Code::LimitDecompressed,
                             format!(
