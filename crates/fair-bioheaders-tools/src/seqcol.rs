@@ -63,7 +63,9 @@
 //! module, with its result document, grows to about the limit, plus up to
 //! about 20% for its allocator's fragmentation, plus the input when the
 //! input is passed whole. A name's buffer and the arrays grow with fallible
-//! allocations (and a sequence run is upper-cased on the stack), so memory
+//! allocations (in Wasm with 256 KiB of working room left free after each
+//! growth of the arrays or of a name past 4 KiB, Tools#320; and a sequence
+//! run is upper-cased on the stack), so memory
 //! that runs out below the limit stops the reading with
 //! [`SeqColError::OutOfMemory`], a call failure in the bindings rather than
 //! a verdict about the file, not an abort. The default 2 GiB holds about
@@ -364,6 +366,29 @@ fn allocation_error(max: u64, records: usize) -> SeqColError {
          seqcol_memory_bytes limit of {max} bytes; use a host with more memory, or read the input in \
          chunks if it was passed whole"
     ))
+}
+
+/// Working room reserved and released (in Wasm only, where memory only
+/// grows) after each growth of the collection's arrays and each growth of
+/// a name's buffer past [`ROOM_AFTER_NAME`] bytes (Tools#320): a growth is
+/// fallible, but what the call allocates infallibly after it (the
+/// binding's result, the strip stage's few bytes) is then there. Without
+/// it a growth could take the last free bytes, or the allocator's
+/// emergency block (released by a small allocation before it), and the
+/// next small allocation would abort. When the room does not fit the
+/// reading stops with [`SeqColError::OutOfMemory`], as when the growth
+/// itself does not.
+pub(crate) const ROOM: usize = 256 << 10;
+
+/// The name buffer's capacity past which a growth reserves [`ROOM`]: the
+/// Wasm module's emergency block serves allocations of at most 4 KiB, so a
+/// growth up to it cannot spend the block and leave the call's result
+/// nothing (and a room per short name would slow millions of records).
+const ROOM_AFTER_NAME: usize = 4 << 10;
+
+/// Whether the working room fits (always, natively).
+fn room() -> bool {
+    !crate::combine::room::RESERVED || crate::strip::reserve_and_release(ROOM)
 }
 
 /// Test-only fault injection: make the collection's allocation fail at a
@@ -687,7 +712,8 @@ impl SeqColDigester {
     /// them) and its old and new buffers as well, so one name can be at most
     /// about 0.4 of the limit when its length is a power of 2, and only
     /// about 0.2 of it just past a power of 2 (the step to the next power
-    /// needs 5 times the old capacity).
+    /// needs 5 times the old capacity). In Wasm a growth past
+    /// `ROOM_AFTER_NAME` also needs `ROOM` free beside it (Tools#320).
     fn push_name(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
         let needed = self.name.len() + bytes.len();
         let capacity = self.name.capacity();
@@ -704,6 +730,7 @@ impl SeqColDigester {
                 .name
                 .try_reserve_exact(target - self.name.len())
                 .is_err()
+                || (target > ROOM_AFTER_NAME && !room())
             {
                 return self.out_of_memory();
             }
@@ -730,11 +757,15 @@ impl SeqColDigester {
         }
         let c = &mut self.collection;
         let mut sequence = String::new();
+        let grows = c.names.len() == c.names.capacity()
+            || c.lengths.len() == c.lengths.capacity()
+            || c.sequences.len() == c.sequences.capacity();
         if fault::fails_at(c.names.len() + 1)
             || c.names.try_reserve(1).is_err()
             || c.lengths.try_reserve(1).is_err()
             || c.sequences.try_reserve(1).is_err()
             || sequence.try_reserve_exact(35).is_err()
+            || (grows && !room())
         {
             return self.out_of_memory();
         }
