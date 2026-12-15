@@ -2148,6 +2148,84 @@ class FhCoreTest {
         }
     }
 
+    /**
+     * One SeqCol stream over {@code input} in {@code chunk}-byte feeds on a fresh instance, all but
+     * {@code free} bytes beside the host's copy of feed {@code at} taken while it runs: "same" (the
+     * reference) or "range" (FH_E_RANGE from finish), never a trap; the instance then gives the
+     * reference again, whole and chunked.
+     */
+    private static String seqcolAtEdge(byte[] input, String reference, int chunk, int at, long free, String label)
+            throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        String outcome;
+        try (FhSeqColStream s = engine.seqcolStream()) {
+            try {
+                for (int i = 0; (long) i * chunk < input.length; i++) {
+                    byte[] part = java.util.Arrays.copyOfRange(input, i * chunk, Math.min(input.length, (i + 1) * chunk));
+                    List<long[]> held = i == at ? leaveOnly(core, part.length + free) : List.of();
+                    try {
+                        assertFalse(s.feed(part), label);
+                    } finally {
+                        if (!core.poisoned()) {
+                            for (long[] h : held) {
+                                core.call("fh_free", h[0], h[1]);
+                            }
+                        }
+                    }
+                }
+                assertEquals(reference, s.finish(), label);
+                outcome = "same";
+            } catch (FhException e) {
+                assertFalse(core.poisoned(), label + ": " + e.getMessage());
+                assertEquals(4, e.code(), label + ": " + e.getMessage());
+                assertTrue(e.getMessage().contains("memory ran out computing the sequence collection"), label + ": " + e.getMessage());
+                outcome = "range";
+            }
+        }
+        assertEquals(reference, engine.seqcol(input), label);
+        assertEquals(reference, engine.seqcol(new ByteArrayInputStream(input), 65536), label);
+        assertFalse(core.poisoned(), label);
+        return outcome;
+    }
+
+    @Test
+    void aSeqColStreamOfLongNamesAtEveryFreeMemoryEdgeIsRangeOrItsResultNeverATrap() throws Exception {
+        // Tools#320: a 64 KiB chunk of one long name with almost no memory free trapped (the name's
+        // buffer grew fallibly into the last free bytes, then the feed's result did not fit). Now
+        // each growth leaves room or the reading stops as out of memory: FH_E_RANGE from finish.
+        int issue = 0;
+        int same = 0;
+        int range = 0;
+        for (int nameLength : new int[] {65535, (1 << 18) + 1}) {
+            byte[] input = utf8(">" + "n".repeat(nameLength) + " description\nACGT\n>b\nAC\n");
+            String reference = FhCore.load().engine().seqcol(input);
+            for (int chunk : new int[] {65536, 65400}) {
+                int feeds = (input.length + chunk - 1) / chunk;
+                for (int at : java.util.stream.IntStream.of(0, 1, feeds - 1).distinct().filter(a -> a < feeds).toArray()) {
+                    for (long free : new long[] {0, 16, 32, 48, 64, 128, 192, 256, 4096, 1 << 16, (1 << 18) - 64, 1 << 18, 1 << 22}) {
+                        String label = "name " + nameLength + ", chunk " + chunk + ", feed " + at + ", " + free + " bytes free";
+                        String outcome = seqcolAtEdge(input, reference, chunk, at, free, label);
+                        if (outcome.equals("same")) {
+                            same++;
+                        } else {
+                            range++;
+                        }
+                        if (at == 0 && free <= 64 && nameLength == 65535) {
+                            assertEquals("range", outcome, label); // the issue's shape
+                            issue++;
+                        }
+                        if (free == 1 << 22) {
+                            assertEquals("same", outcome, label);
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(10, issue);
+        assertTrue(same > 0 && range > 0, same + " same, " + range + " range");
+    }
+
     @Test
     void aChunkedCombinesArgumentOrderAndHandleChecksNeverPoison() throws Exception {
         FhCore core = FhCore.load();
