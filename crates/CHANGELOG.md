@@ -7,6 +7,55 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The in-memory combine returns a sequence's rejection before reserving
+  its output, and no longer inflates a gzip sequence whole before framing
+  it (spec 017 T087, Tools#314).** `Engine::combine_value`, so
+  `combine_bytes`/`restamp_bytes` in every binding (C
+  `fh_engine_combine_bytes`, PyO3 `Engine.combine` on bytes, Wasm
+  `fh_combine_bytes`):
+  - A gzip/BGZF sequence is first measured by a dry run of the strip (the
+    strip's own pipeline into a sink that keeps nothing), replacing the
+    pass that inflated the whole sequence only to count it. The dry run
+    returns what the single pass returns first, in its order: the strip's
+    rejection or call failure (R7, R10, G1, `LIMIT.*`, R1 for a truncated
+    or trailing-garbage stream), then a GFF3 line 1 that is not a version
+    line (G1, judged as the payload passes), then a header that cannot be
+    written. It stops at the first rejected byte. Otherwise it gives the
+    payload's exact size, which the output buffer is reserved at.
+  - A plain sequence whose output buffer (or, in Wasm, the room beside it)
+    does not fit gets the same dry run before the error.
+  - So a sequence rejected at its first bytes (a BOM, a late header line,
+    a GFF3 header before its version line, a header over `header_bytes`)
+    whose output would not fit is that rejection instead of
+    `FH_E_RANGE`/`MemoryError`, and a gzip one is rejected in milliseconds
+    instead of after a full inflate. Measured (a loaded 8-core machine, so
+    timings are approximate): a gzip FASTA of a BOM and 5 GiB, Node,
+    26.0 s and `FH_E_RANGE` before, 0.036 s and R7 now (a late header,
+    G1 and a header over the limit likewise, 20-26 s before, 0.04-0.09 s
+    now); natively 0.53 s before, under 1 ms now. With 8 MiB free beside
+    the inputs, every 64 MiB rejected shape (plain, gzip, BGZF) was
+    `FH_E_RANGE` before and is its rejection now. A combine that is
+    written takes the same time within noise (natively 1 GiB gzip
+    3.3-3.6 s, 512 MiB plain 1.7 s, both before and after): the dry run
+    replaces the counting pass, and a plain sequence runs it only when its
+    buffer does not fit.
+  - In Wasm the framer's room for a gzip/BGZF sequence, and its GFF3
+    lead's, are sized by what the dry run measured (three times the header
+    block it held, three times its line 1), not charged at `header_bytes`.
+    The least memory a gzip combine needs falls to a plain one's (Node,
+    a 2 MiB FASTA: 5.5 MiB free beside the inputs before, 2.5 MiB now; a
+    gzip GFF3: 10.1 MiB before, 2.1 MiB now), and under a raised
+    `header_bytes` (1 GiB) a gzip combine, which was `FH_E_RANGE` at any
+    memory (it was charged several GiB of room), gives its result from
+    2.5 MiB free.
+  - Whenever memory suffices the outputs, checksums, diagnostics and their
+    order are unchanged: the parity cases are byte-identical to 0.9.0's,
+    and the whole-input combine now joins the chunked combine's
+    differential against `combine_path` (every parity input plain, gzip
+    and BGZF, and the synthetic shapes under default and narrow limits).
+    The C ABI stays 0.7 and the Wasm interface 0.10: only some
+    `FH_E_RANGE`/`MemoryError` became the result.
+
 ## 0.9.0 — 2026-12-13
 
 Wasm interface 0.10 (0.9 in 0.8.0): a chunked convert, so a Wasm host
