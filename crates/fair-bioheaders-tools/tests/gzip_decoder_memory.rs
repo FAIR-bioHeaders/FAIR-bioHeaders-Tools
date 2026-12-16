@@ -208,6 +208,15 @@ fn every_entry_point_reports_running_out_as_out_of_memory() {
             Err(ParentLinkError::OutOfMemory(m)) => is_decoder_memory(&m),
             other => panic!("parent links: {other:?}"),
         }
+        // The non-try entry (the C ABI's and PyO3's) keeps it typed, so
+        // they report it as `FH_E_RANGE` and `MemoryError`, with the
+        // message every other caller gives it (review of #329).
+        match refusing(|| engine.verify_parent_links(target, parents, &opts)) {
+            Err(error @ EngineError::DecoderMemory(_)) => {
+                is_decoder_memory(&gzip::decoder_memory(&error).unwrap())
+            }
+            other => panic!("parent links (non-try): {other:?}"),
+        }
     }
 
     // With the buffer allowed, the same calls give their results.

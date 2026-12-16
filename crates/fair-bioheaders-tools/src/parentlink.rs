@@ -135,10 +135,25 @@ pub enum ParentLinkError {
 
 impl From<EngineError> for ParentLinkError {
     fn from(error: EngineError) -> ParentLinkError {
-        match crate::gzip::decoder_memory(&error) {
+        // The gzip decoder's memory (Tools#310) stays typed inside the
+        // call: the non-try entry returns it as `EngineError::DecoderMemory`
+        // (`FH_E_RANGE` in the C ABI, `MemoryError` in Python), and the try
+        // entry as `OutOfMemory` with the decoder's message
+        // ([`decoder_memory_out_of_memory`]).
+        ParentLinkError::Engine(error)
+    }
+}
+
+/// [`ParentLinkError`] as [`Engine::try_verify_parent_links`] returns it:
+/// the gzip decoder's memory running out is `OutOfMemory`, with the
+/// message every other caller gives it (Tools#310).
+fn decoder_memory_out_of_memory(error: ParentLinkError) -> ParentLinkError {
+    match error {
+        ParentLinkError::Engine(e) => match crate::gzip::decoder_memory(&e) {
             Some(message) => ParentLinkError::OutOfMemory(message),
-            None => ParentLinkError::Engine(error),
-        }
+            None => ParentLinkError::Engine(e),
+        },
+        other => other,
     }
 }
 
@@ -665,6 +680,7 @@ impl Engine {
             sources.extend((0..count).map(|i| ParentSource::from(parent(i))));
             self.verify_parent_links_inner(InputSource::Bytes(target), &sources, opts, Reserve::Yes)
         })
+        .map_err(decoder_memory_out_of_memory)
     }
 
     /// The parent-link call's own argument limits: more than
