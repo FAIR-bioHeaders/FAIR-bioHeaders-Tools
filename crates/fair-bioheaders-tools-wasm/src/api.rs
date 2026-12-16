@@ -101,20 +101,23 @@ impl Failure {
 
 impl From<EngineError> for Failure {
     fn from(e: EngineError) -> Failure {
-        // The gzip decoder's memory ran out (Tools#310): the host's
-        // condition, as every other allocation that fails fallibly.
-        if let EngineError::DecoderMemory(m) = &e {
-            return Failure::new(rc::RANGE, m.out_of_memory_message());
-        }
         let code = match &e {
             EngineError::Io { .. } => rc::IO,
             EngineError::Cancelled => rc::CANCELLED,
             EngineError::InvalidArgument { .. } => rc::INVALID_ARGUMENT,
             EngineError::IncompatibleProfile { .. } => rc::INCOMPATIBLE,
             EngineError::State { .. } => rc::STATE,
-            EngineError::Internal { .. } | EngineError::DecoderMemory(_) => rc::INTERNAL,
+            EngineError::Internal { .. } => rc::INTERNAL,
+            // The gzip decoder's memory ran out (Tools#310): the host's
+            // condition, as every other allocation that fails fallibly,
+            // reported with the out-of-memory message.
+            EngineError::DecoderMemory(_) => rc::RANGE,
         };
-        Failure::new(code, e.to_string())
+        let message = match &e {
+            EngineError::DecoderMemory(m) => m.out_of_memory_message(),
+            _ => e.to_string(),
+        };
+        Failure::new(code, message)
     }
 }
 
