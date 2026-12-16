@@ -525,7 +525,10 @@ had:
   for its inflater ("memory ran out reserving room to inflate the
   sequence"); a header block its dry run cannot hold is `FH_E_RANGE`
   ("memory ran out holding the sequence's header block while combining in
-  memory").
+  memory"; the same message when the dry run cannot hold a GFF3 line 1
+  that is an unended version line, which it keeps to give its G1). Before
+  that G1 check the combine's working room is reserved and released
+  ("memory ran out reserving room to stamp the header (n bytes)").
 
 The header is written only as far as the header limits: once what is
 written, framed, is past `header_bytes` or holds more than `header_lines`
