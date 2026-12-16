@@ -1044,6 +1044,19 @@ mod tests {
     }
     use quiet_panics::{QuietPanics, caught};
 
+    /// Whether `canonical`, `expanded_digits` and so `==` must not be
+    /// called on `n` in this build. For an exponent within about 1,000 of
+    /// the `i64` limits (`1e9223372036854775807`) they overflow `i64`, in
+    /// the old code and the new alike: a debug build panics, which the
+    /// tests compare (both must panic), but a release build wraps and asks
+    /// for an absurd allocation (about 2^63 bytes), which aborts the whole
+    /// test process instead of unwinding. So release builds skip those
+    /// calls for exponents near the limits (the engine never makes them:
+    /// R13 rejects such a number first).
+    fn wraps_in_release(n: &Number) -> bool {
+        !cfg!(debug_assertions) && n.exponent.unsigned_abs() > i64::MAX.unsigned_abs() - (1 << 20)
+    }
+
     /// Every observable of `new` equals the pre-Tools#307 implementation's
     /// for the same lexeme. Operations that panicked there (an `i64`
     /// overflow in `canonical` and `expanded_digits` for exponents near the
@@ -1063,6 +1076,7 @@ mod tests {
                 (new, old) => panic!("{lexeme:?} (parse {parse}): {new:?} vs {old:?}"),
             };
             let at = |what: &str| format!("{what} of {lexeme:?} (parse {parse})");
+            let skip = wraps_in_release(&new);
             assert_eq!(new.kind(), old.kind(), "{}", at("kind"));
             assert_eq!(new.lexeme(), old.lexeme(), "{}", at("lexeme"));
             assert_eq!(
@@ -1084,18 +1098,22 @@ mod tests {
                 "{}",
                 at("Debug with flags")
             );
-            assert_eq!(
-                quiet(&|| new.canonical()),
-                quiet(&|| old.canonical()),
-                "{}",
-                at("canonical")
-            );
-            assert_eq!(
-                quiet(&|| new.json_text()),
-                quiet(&|| old.json_text()),
-                "{}",
-                at("json_text")
-            );
+            if !skip {
+                assert_eq!(
+                    quiet(&|| new.canonical()),
+                    quiet(&|| old.canonical()),
+                    "{}",
+                    at("canonical")
+                );
+            }
+            if !skip {
+                assert_eq!(
+                    quiet(&|| new.json_text()),
+                    quiet(&|| old.json_text()),
+                    "{}",
+                    at("json_text")
+                );
+            }
             assert_eq!(new.scientific(), old.scientific(), "{}", at("scientific"));
             assert_eq!(new.to_bigint(), old.to_bigint(), "{}", at("to_bigint"));
             assert_eq!(new.as_i64(), old.as_i64(), "{}", at("as_i64"));
@@ -1137,12 +1155,14 @@ mod tests {
                 at("overflows_binary64")
             );
             // Overflows (`-i64::MIN`) like `canonical`'s, alike.
-            assert_eq!(
-                quiet(&|| new.expanded_digits().to_string()),
-                quiet(&|| old.expanded_digits().to_string()),
-                "{}",
-                at("expanded_digits")
-            );
+            if !skip {
+                assert_eq!(
+                    quiet(&|| new.expanded_digits().to_string()),
+                    quiet(&|| old.expanded_digits().to_string()),
+                    "{}",
+                    at("expanded_digits")
+                );
+            }
             if new.kind() == NumberKind::Int {
                 assert_eq!(new.int_text(), old.int_text(), "{}", at("int_text"));
             }
@@ -1259,9 +1279,11 @@ mod tests {
                     let new = (Number::parse_json(pa), Number::parse_json(pb));
                     let old = (Old::parse_json(pa), Old::parse_json(pb));
                     if let ((Ok(n1), Ok(n2)), (Ok(o1), Ok(o2))) = (new, old) {
+                        if wraps_in_release(&n1) || wraps_in_release(&n2) {
+                            continue;
+                        }
                         // `==` compares canonical texts, which panic alike
                         // for exponents near the `i64` limits.
-                        let _quiet = QuietPanics::new();
                         assert_eq!(caught(|| n1 == n2), caught(|| o1 == o2), "{pa:?} == {pb:?}");
                     }
                 }
