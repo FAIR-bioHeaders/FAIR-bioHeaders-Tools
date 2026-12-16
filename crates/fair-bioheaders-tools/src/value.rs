@@ -54,17 +54,29 @@ pub struct Number {
 /// Where a mantissa's absolute value is kept.
 #[derive(Clone)]
 enum Digits {
-    /// Decimal digits: `lexeme[head.0..head.1]` followed by
-    /// `lexeme[tail.0..tail.1]` (a decimal's digits can straddle its point).
+    /// Decimal digits: `lexeme[head.0..head.1]` followed, when `tail_end`
+    /// is past `head.1`, by `lexeme[head.1 + 1..tail_end]` (a decimal's
+    /// digits can straddle its point, which is at `head.1`). Three words,
+    /// so a `Value` is no larger than before Tools#307 (40 bytes in Wasm,
+    /// where memory is reserved by the node; asserted below).
     Lexeme {
         head: (usize, usize),
-        tail: (usize, usize),
+        tail_end: usize,
     },
     /// A nonzero value read from binary digits (a `0x`/`0o` literal,
     /// [`Number::from_bigint`]), kept binary as before Tools#307 (its
     /// decimal digits would take 2.4 times the memory) and written in
     /// decimal by `num-bigint` where a text needs it.
     Binary(BigUint),
+}
+
+/// The range of a [`Digits::Lexeme`]'s second part (empty at `head.1`).
+fn tail_range(head: (usize, usize), tail_end: usize) -> (usize, usize) {
+    if tail_end > head.1 {
+        (head.1 + 1, tail_end)
+    } else {
+        (head.1, head.1)
+    }
 }
 
 /// A mantissa's digits as (at most) two pieces of text.
@@ -219,13 +231,13 @@ impl Number {
             // Zero: no digits.
             Some(_) => Digits::Lexeme {
                 head: (0, 0),
-                tail: (0, 0),
+                tail_end: 0,
             },
             None => {
                 let head = range_in(lexeme, body.trim_start_matches('0'));
                 Digits::Lexeme {
                     head,
-                    tail: (head.1, head.1),
+                    tail_end: head.1,
                 }
             }
         };
@@ -291,13 +303,17 @@ impl Number {
             head = &head[..head.len() - zeros];
             trailing += zeros;
         }
+        let head_range = range_in(lexeme, head);
         let digits = Digits::Lexeme {
-            head: range_in(lexeme, head),
-            tail: if tail.is_empty() {
-                let end = range_in(lexeme, head).1;
-                (end, end)
+            head: head_range,
+            tail_end: if tail.is_empty() {
+                head_range.1
             } else {
-                range_in(lexeme, tail)
+                // A nonempty tail is the fraction after a whole part that
+                // keeps its last digit: it starts just past the point.
+                let tail_range = range_in(lexeme, tail);
+                debug_assert_eq!(tail_range.0, head_range.1 + 1);
+                tail_range.1
             },
         };
         let zero = head.is_empty() && tail.is_empty();
@@ -335,7 +351,7 @@ impl Number {
             digits: if magnitude.is_zero() {
                 Digits::Lexeme {
                     head: (0, 0),
-                    tail: (0, 0),
+                    tail_end: 0,
                 }
             } else {
                 Digits::Binary(magnitude)
@@ -348,10 +364,13 @@ impl Number {
     /// binary value its decimal text (written by `num-bigint`, as before).
     fn with_digits<R>(&self, f: impl FnOnce(DigitText<'_>) -> R) -> R {
         match &self.digits {
-            Digits::Lexeme { head, tail } => f(DigitText {
-                head: &self.lexeme[head.0..head.1],
-                tail: &self.lexeme[tail.0..tail.1],
-            }),
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                f(DigitText {
+                    head: &self.lexeme[head.0..head.1],
+                    tail: &self.lexeme[tail.0..tail.1],
+                })
+            }
             Digits::Binary(value) => f(DigitText {
                 head: &value.to_string(),
                 tail: "",
@@ -361,7 +380,7 @@ impl Number {
 
     fn is_zero(&self) -> bool {
         match &self.digits {
-            Digits::Lexeme { head, tail } => head.0 == head.1 && tail.0 == tail.1,
+            &Digits::Lexeme { head, tail_end } => head.0 == head.1 && tail_end <= head.1,
             Digits::Binary(_) => false,
         }
     }
@@ -439,7 +458,10 @@ impl Number {
         // An integer of 20 or more digits is beyond i64 (|i64::MIN| has 19);
         // decided without building it.
         let decimal_digits = match &self.digits {
-            Digits::Lexeme { head, tail } => (head.1 - head.0) + (tail.1 - tail.0),
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                (head.1 - head.0) + (tail.1 - tail.0)
+            }
             Digits::Binary(_) => 0,
         };
         if (0..=4096).contains(&self.exponent) && decimal_digits as i64 + self.exponent > 19 {
@@ -518,7 +540,8 @@ impl Number {
             return false;
         }
         match &self.digits {
-            Digits::Lexeme { head, tail } => {
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
                 (head.1 - head.0) + (tail.1 - tail.0) > PY_INT_MAX_STR_DIGITS
             }
             // 14,000 bits is at most 4,215 decimal digits.
@@ -630,9 +653,10 @@ impl Number {
         if self.exponent == 0 {
             return 0;
         }
-        let Digits::Lexeme { head, tail } = &self.digits else {
+        let &Digits::Lexeme { head, tail_end } = &self.digits else {
             return 0;
         };
+        let tail = tail_range(head, tail_end);
         let digits = DigitText {
             head: &self.lexeme[head.0..head.1],
             tail: &self.lexeme[tail.0..tail.1],
@@ -705,6 +729,14 @@ pub enum Value {
     /// A mapping with string keys in source order.
     Object(Vec<(String, Value)>),
 }
+
+// A `Value` per metadata node is what the Wasm memory sweeps (and the
+// `room` reservations in combine.rs) are measured against: Tools#307 must
+// not make it larger than it was before (40 bytes in Wasm, 72 natively).
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(std::mem::size_of::<Value>() == 40 && std::mem::size_of::<Number>() == 40);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Value>() == 72 && std::mem::size_of::<Number>() == 72);
 
 impl Value {
     /// The value under `key` when this is an object.
