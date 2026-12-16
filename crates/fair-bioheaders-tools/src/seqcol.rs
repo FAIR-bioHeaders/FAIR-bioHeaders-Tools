@@ -497,8 +497,18 @@ impl SeqColDigester {
         }
     }
 
+    /// The input is not UTF-8. The collection is dropped first (nothing
+    /// reads it after a data error): building the error allocates, and the
+    /// collection may have taken the last free memory (review of #327).
     fn fail(&mut self) -> Result<(), SeqColError> {
+        self.drop_collection();
         self.stop(SeqColError::Data(NOT_UTF8.to_owned()))
+    }
+
+    /// Release what the collection holds.
+    fn drop_collection(&mut self) {
+        self.collection = SeqCol::default();
+        self.name = Vec::new();
     }
 
     fn stop(&mut self, error: SeqColError) -> Result<(), SeqColError> {
@@ -525,8 +535,7 @@ impl SeqColDigester {
     /// building the error's message needs memory too.
     fn stop_holding(&mut self, make: fn(u64, usize) -> SeqColError) -> Result<(), SeqColError> {
         let records = self.records();
-        self.collection = SeqCol::default();
-        self.name = Vec::new();
+        self.drop_collection();
         self.stop(make(self.max_held, records))
     }
 
@@ -549,8 +558,7 @@ impl SeqColDigester {
     /// cannot be taken back (Tools#320).
     pub fn fail_out_of_memory(&mut self) -> SeqColError {
         if self.failed.is_some() {
-            self.collection = SeqCol::default();
-            self.name = Vec::new();
+            self.drop_collection();
             return self.failed.clone().expect("checked above");
         }
         match self.out_of_memory() {
@@ -778,11 +786,21 @@ impl SeqColDigester {
             return Err(error);
         }
         if self.partial_need > 0 {
+            self.drop_collection();
             return Err(SeqColError::Data(NOT_UTF8.to_owned()));
         }
         self.end_record()?;
         if self.lone_cr || self.after_cr {
-            self.collection.warnings.push(LONE_CR.to_owned());
+            // Fallible too: the last record may have taken the last free
+            // memory (review of #327).
+            let mut warning = String::new();
+            if self.collection.warnings.try_reserve(1).is_err()
+                || warning.try_reserve_exact(LONE_CR.len()).is_err()
+            {
+                self.out_of_memory()?;
+            }
+            warning.push_str(LONE_CR);
+            self.collection.warnings.push(warning);
         }
         Ok(self.collection)
     }
