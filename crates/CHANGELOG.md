@@ -8,17 +8,22 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Fixed:
-- **Wasm: a SeqCol stream no longer traps on a long name with almost no
-  memory free** (Tools#320). A 64 KiB chunk of one sequence name, fed with
-  almost nothing free beside it, grew the name's buffer into the last free
-  bytes (or the emergency block), and the feed's small result allocation
-  then trapped and poisoned the instance. In Wasm each growth of the
-  collection's arrays, and of a name's buffer past 4 KiB, now reserves and
-  releases 256 KiB of working room, so running out is `FH_E_RANGE` from
-  `finish` and the instance stays usable. Results are unchanged whenever
-  memory suffices; a long name can need up to 256 KiB more free memory.
-  Native builds, the C ABI (0.7) and the Wasm interface (0.10) are
-  unchanged.
+- **Wasm: a SeqCol stream no longer traps with almost no memory free**
+  (Tools#320, review of #327). A small allocation that met full memory
+  released the allocator's 64 KiB emergency block, the collection (a long
+  name's buffer, or the names and identifiers of later records) then grew
+  fallibly into it, and the feed's small result allocation trapped and
+  poisoned the instance. Now the SeqCol stream checks after each step, and
+  a SeqCol call before writing its document, that the block is held,
+  taking it back if it was released; when it was spent and memory is too
+  full to take it back, the reading stops as out of memory, the collection
+  dropped: `FH_E_RANGE` from `finish` (or the whole-input call), and the
+  instance stays usable. Results are unchanged whenever memory suffices.
+  A collection can no longer grow into the emergency block, so a call that
+  only fitted by spending it now needs up to 64 KiB more free memory, or
+  is `FH_E_RANGE`. Native builds, the C ABI (0.7) and the Wasm interface
+  (0.10) are unchanged. New Rust API (additive):
+  `SeqColDigester::fail_out_of_memory`.
 
 ## 0.9.0 — 2026-12-13
 

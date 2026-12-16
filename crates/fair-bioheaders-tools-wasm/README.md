@@ -61,9 +61,9 @@ moved the SeqCol collection onto its own engine limit,
   the message suggests more memory, or reading the input in chunks if it
   was passed whole) and the instance stays
   usable: the collection's allocations are fallible and the collection is
-  dropped before the error is built; each growth of the arrays, or of a
-  name past 4 KiB, leaves 256 KiB of working room free or stops the same
-  way (Tools#320). Only a small allocation elsewhere
+  dropped before the error is built; a collection that spends the
+  allocator's emergency block, with memory too full to take it back, stops
+  the same way (Tools#320). Only a small allocation elsewhere
   meeting full memory can still trap. wasm32 memory is at most 4 GiB
   (Node) and under 2 GiB on Chicory, so a collection near the 2 GiB
   default can run out of memory first, which is the clean `FH_E_RANGE`

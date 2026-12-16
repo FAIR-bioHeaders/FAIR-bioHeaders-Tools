@@ -307,15 +307,19 @@ and the collection is dropped before the error is built: the call fails
 with `FH_E_RANGE` (from the whole-input call or `finish`; at
 `fh_seqcol_stream_new` for the feed buffer), with a message suggesting a
 host with more memory, or reading the input in chunks if it was passed
-whole, and the instance stays usable. In Wasm each growth of the arrays,
-and each growth of a name's buffer past 4 KiB, also reserves and releases
-256 KiB of working room (`seqcol::ROOM`; Tools#320): before, a long name's
-buffer could grow into the last free bytes, or into the emergency block a
-small allocation had released, and the feed's result then trapped (a
-64 KiB chunk of one name with almost no memory free). When the room
-does not fit, the reading stops as when the growth does not, and `finish`
-is `FH_E_RANGE`. Whenever memory suffices the results are unchanged; a
-long name needs up to 256 KiB more free memory than before. Running out of memory
+whole, and the instance stays usable. A collection may not grow into the
+emergency block (Tools#320, review of #327): the SeqCol stream checks after
+each step, and a SeqCol call before writing its document, that the block
+is held, taking it back if it was released; when it was spent and memory
+is too full to take it back, the reading stops as out of memory (the
+collection dropped, `SeqColDigester::fail_out_of_memory`) and `finish`, or
+the whole-input call, is `FH_E_RANGE`. Before, a small allocation that met
+full memory released the block, the collection grew fallibly into it (a
+long name's buffer, or the records after it), and the feed's result then
+trapped (a 64 KiB chunk of one name with almost no memory free; names of
+3,000 and 7 bytes with about 1.2 KB free). Whenever memory suffices the
+results are unchanged; a call that only fitted by spending the block needs
+up to 64 KiB more free memory, or is `FH_E_RANGE`. Running out of memory
 is the host's condition, not a verdict about the file, so it is never a
 `rejected` result. Only a small allocation outside these that meets full
 memory can still trap. The default holds about 8.3 million
