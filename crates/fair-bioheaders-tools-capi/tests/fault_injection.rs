@@ -135,6 +135,113 @@ fn combine_out_of_memory_is_range_and_engine_survives() {
     ));
     unsafe { fh_written_free(r) };
     unsafe { fh_engine_free(e) };
+    // Here, not in a test of its own: the hook is process-wide.
+    combine_rejection_comes_before_the_output_is_reserved();
+}
+
+/// Spec 017 T087 (Tools#314): with the output buffer's allocation failing,
+/// a sequence rejected at its first bytes (a BOM, a late header line, a
+/// GFF3 header before its version line, a header over `header_bytes`) is
+/// still that rejection, plain, gzip and BGZF, not FH_E_RANGE: a gzip/BGZF
+/// sequence is measured by a dry run of the strip first, and a plain one
+/// whose buffer does not fit is measured before the error. Before, the
+/// buffer was reserved first (for gzip after inflating the whole input).
+fn combine_rejection_comes_before_the_output_is_reserved() {
+    use std::io::Write;
+    let gzip = |data: &[u8]| {
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(data).unwrap();
+        z.finish().unwrap()
+    };
+    let bgzf = |data: &[u8]| {
+        let mut out = Vec::new();
+        for piece in data.chunks(65_280).chain(std::iter::once(&[][..])) {
+            out.extend_from_slice(&gzip(piece));
+        }
+        out
+    };
+    let example = |name: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let fasta = example("example.fhr.fasta");
+    let gff3 = example("r4-current/fhgff3/annotation.fhgff3.gff3");
+    let body = b"ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n".repeat(20_000);
+    let limit = format!(";~a: {}\n>s\n", "x".repeat(1_100_000));
+    // (metadata, container, the sequence's first bytes, the code).
+    type Case<'a> = (&'a [u8], i32, &'a [u8], &'a [u8]);
+    let cases: [Case; 5] = [
+        (
+            &fasta,
+            FH_C_FASTA,
+            b"\xef\xbb\xbf>s\n",
+            b"R7.byte-order-mark",
+        ),
+        (
+            &fasta,
+            FH_C_FASTA,
+            b">s\nACGT\n;~late: 1\n",
+            b"R10.late-header",
+        ),
+        (
+            &gff3,
+            FH_C_GFF3,
+            b"#~a: 1\n",
+            b"G1.header-before-version-line",
+        ),
+        (&fasta, FH_C_FASTA, limit.as_bytes(), b"LIMIT.header-bytes"),
+        (&gff3, FH_C_GFF3, b"chr1\t.\tgene\n", b"G1.bad-version-line"),
+    ];
+    let mut e = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+        FH_OK
+    );
+    for (meta, container, head, code) in cases {
+        let plain = [head, &body[..]].concat();
+        for (variant, seq) in [
+            ("plain", plain.clone()),
+            ("gzip", gzip(&plain)),
+            ("bgzf", bgzf(&plain)),
+        ] {
+            let what = format!("{} {variant}", String::from_utf8_lossy(code));
+            fair_bioheaders_tools::combine::fault::fail_output_allocation(true);
+            let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+            let rc = unsafe {
+                fh_engine_combine_bytes(
+                    e,
+                    container,
+                    meta.as_ptr(),
+                    meta.len(),
+                    container,
+                    seq.as_ptr(),
+                    seq.len(),
+                    &mut r,
+                    &mut err,
+                )
+            };
+            fair_bioheaders_tools::combine::fault::fail_output_allocation(false);
+            assert_eq!(rc, FH_OK, "{what}");
+            assert!(err.is_null(), "{what}");
+            assert_eq!(
+                unsafe { fh_written_status(r) },
+                FH_WRITTEN_REJECTED,
+                "{what}"
+            );
+            let (mut p, mut n) = (ptr::null(), 0);
+            assert_eq!(
+                unsafe { fh_written_diag_text(r, 0, FH_DIAG_CODE, &mut p, &mut n) },
+                FH_OK
+            );
+            assert_eq!(unsafe { std::slice::from_raw_parts(p, n) }, code, "{what}");
+            unsafe { fh_written_free(r) };
+        }
+    }
+    unsafe { fh_engine_free(e) };
 }
 
 // The whole-input strip's payload hook (`strip::fault::fail_output_allocation`)

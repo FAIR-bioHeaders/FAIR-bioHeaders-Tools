@@ -330,6 +330,91 @@ def test_combine_out_of_memory_is_memory_error(tmp_path, headroom, engine_ran_ou
         ), outcome
 
 
+#: A child that combines sequences of 512 MiB (decompressed) that are
+#: rejected at their first bytes, each under an address-space limit of its
+#: current size plus 200 MiB (none off Linux), and prints each outcome.
+REJECTION_FIRST_CHILD = r"""
+import gzip, json, sys, zlib
+import fair_bioheaders_tools as fht
+fasta, gff3, limited = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), sys.argv[3] == "1"
+line = b"A" * 80 + b"\n"
+body = line * ((512 << 20) // len(line))
+def gz(data):
+    z = zlib.compressobj(1, zlib.DEFLATED, 31)
+    out = [z.compress(data[i:i + (8 << 20)]) for i in range(0, len(data), 8 << 20)]
+    return b"".join(out) + z.flush()
+def bgzf(data):
+    return b"".join(gzip.compress(data[i:i + 65280], 1) for i in range(0, len(data), 65280)) + gzip.compress(b"")
+cases = [
+    ("plain BOM", fasta, "fasta", lambda: b"\xef\xbb\xbf>s\n" + body),
+    ("plain late header", fasta, "fasta", lambda: b">s\nACGT\n;~late: 1\n" + body),
+    ("gzip BOM", fasta, "fasta", lambda: gz(b"\xef\xbb\xbf>s\n" + body)),
+    ("bgzf BOM", fasta, "fasta", lambda: bgzf(b"\xef\xbb\xbf>s\n" + body)),
+    ("gzip late header", fasta, "fasta", lambda: gz(b">s\nACGT\n;~late: 1\n" + body)),
+    ("gzip GFF3 header before its version line", gff3, "gff3", lambda: gz(b"#~a: 1\n" + body)),
+    ("gzip header over its limit", fasta, "fasta", lambda: gz(b";~a: " + b"x" * 1100000 + b"\n>s\n" + body)),
+    ("gzip GFF3 without a version line", gff3, "gff3", lambda: gz(b"chr1\t.\tgene\n" + body)),
+]
+engine = fht.Engine()
+outcomes = {}
+for what, meta, container, make in cases:
+    seq = make()
+    args = dict(metadata_container=container, container=container)
+    if limited:
+        import resource
+        size = next(int(l.split()[1]) * 1024 for l in open("/proc/self/status") if l.startswith("VmSize"))
+        resource.setrlimit(resource.RLIMIT_AS, (size + (200 << 20), resource.RLIM_INFINITY))
+    try:
+        r = engine.combine(meta, seq, **args)
+        outcomes[what] = r.status if r.written else f"{r.status}:{r.diagnostic.code}"
+    except MemoryError as e:
+        outcomes[what] = f"MemoryError: {e}"
+    if limited:
+        resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    del seq
+print(json.dumps(outcomes))
+"""
+
+
+def test_combine_rejection_comes_before_its_output_is_reserved(tmp_path):
+    """Spec 017 T087 (Tools#314): a sequence rejected at its first bytes is
+    that rejection, not MemoryError, when its 512 MiB output would not fit
+    under the address-space limit: a gzip/BGZF sequence is measured by a dry
+    run of the strip first, and a plain one whose buffer does not fit is
+    measured before the error. Before, the buffer was reserved first (for
+    gzip after inflating the whole sequence) and the call raised
+    MemoryError."""
+    import subprocess
+
+    gff3 = REPO / "examples/r4-current/fhgff3/annotation.fhgff3.gff3"
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            REJECTION_FIRST_CHILD,
+            str(EXAMPLE),
+            str(gff3),
+            "1" if ADDRESS_SPACE_LIMIT else "0",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+    outcomes = json.loads(child.stdout.strip().splitlines()[-1])
+    assert outcomes == {
+        "plain BOM": "rejected:R7.byte-order-mark",
+        "plain late header": "rejected:R10.late-header",
+        "gzip BOM": "rejected:R7.byte-order-mark",
+        "bgzf BOM": "rejected:R7.byte-order-mark",
+        "gzip late header": "rejected:R10.late-header",
+        "gzip GFF3 header before its version line": "rejected:G1.header-before-version-line",
+        "gzip header over its limit": "rejected:LIMIT.header-bytes",
+        "gzip GFF3 without a version line": "rejected:G1.bad-version-line",
+    }, outcomes
+
+
 def test_combine_rejection_and_call_errors(engine, tmp_path):
     meta = EXAMPLE.read_bytes()
     rejected = engine.combine(meta, SEQ, metadata_container="fasta", container="gff3")
