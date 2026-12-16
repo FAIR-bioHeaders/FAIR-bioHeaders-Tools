@@ -1085,7 +1085,10 @@ pub enum VerifyError {
 
 impl From<EngineError> for VerifyError {
     fn from(error: EngineError) -> VerifyError {
-        VerifyError::Engine(error)
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => VerifyError::OutOfMemory(message),
+            None => VerifyError::Engine(error),
+        }
     }
 }
 
@@ -1303,7 +1306,7 @@ impl Verifier {
             // heap other calls' reserved rooms meet in Wasm, are unchanged.
             if let Some(c) = chunk.filter(|c| self.bounded && buffer.is_empty() && c.len() >= 2) {
                 self.transport = if c.starts_with(&gzip::MAGIC) {
-                    Transport::Gzip(Box::default())
+                    Transport::Gzip(self.gzip_decoder()?)
                 } else {
                     Transport::Plain
                 };
@@ -1321,7 +1324,7 @@ impl Verifier {
             }
             let buffer = std::mem::take(buffer);
             self.transport = if buffer.starts_with(&gzip::MAGIC) {
-                Transport::Gzip(Box::default())
+                Transport::Gzip(self.gzip_decoder()?)
             } else {
                 Transport::Plain
             };
@@ -1376,6 +1379,21 @@ impl Verifier {
         };
         self.transport = transport;
         result
+    }
+
+    /// A gzip decoder, its memory allocated fallibly (Tools#310). When it
+    /// does not fit the read fails with the decoder's message, which
+    /// [`VerifyError`] (and every binding) reports as running out of memory,
+    /// never a verdict; the stream cannot be used after it (its first bytes
+    /// were taken).
+    fn gzip_decoder(&mut self) -> Result<Box<gzip::Decoder>, EngineError> {
+        gzip::Decoder::try_new().map(Box::new).map_err(|e| {
+            self.out_of_memory = self.bounded;
+            self.state = StreamState::Poisoned;
+            EngineError::Internal {
+                message: e.to_string(),
+            }
+        })
     }
 
     fn fail(&mut self, diagnostic: Diagnostic) {

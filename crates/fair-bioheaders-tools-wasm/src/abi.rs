@@ -73,6 +73,7 @@ fn release(size: usize) -> bool {
 
 /// Take the emergency block back if it was released and memory allows.
 fn rearm() {
+    unpark();
     if EMERGENCY_BLOCK.load(Ordering::Relaxed) == 0 {
         let block = unsafe { System.alloc(EMERGENCY) };
         if !block.is_null() {
@@ -81,8 +82,62 @@ fn rearm() {
     }
 }
 
+// ------------------------------------------------------ inflater block
+
+/// The layout of the gzip inflater's state (zlib-rs `inflate::init`: one
+/// block of state and window). zlib-rs asserts that this allocation
+/// succeeds (it has no fallible constructor), so it must not fail
+/// (Tools#310). The engine reserves a block of exactly this layout and
+/// frees it just before it makes an inflater, with no allocation in
+/// between (`gzip::Decoder::try_new`), and the allocator hands that block
+/// over: a freed block of this layout is kept ([`HANDOFF`]) until the next
+/// allocator call, which gets it if it asks for this layout and otherwise
+/// first returns it to the system. So the inflater's request cannot fail
+/// once the reservation succeeded, and every other call meets the heap it
+/// would have met had the block been freed at once (the system allocator
+/// sees the requests it saw before, in the same order, but for a block
+/// freed and asked for again at once).
+const INFLATER: Layout = match Layout::from_size_align(
+    fair_bioheaders_tools::gzip::INFLATER_BYTES,
+    fair_bioheaders_tools::gzip::INFLATER_ALIGN,
+) {
+    Ok(layout) => layout,
+    Err(_) => panic!("inflater layout"),
+};
+/// The kept inflater block's address, 0 when none is kept.
+static HANDOFF: AtomicUsize = AtomicUsize::new(0);
+/// How many requests a kept block has served (for `fh_test_inflater`).
+static HANDED_OVER: AtomicUsize = AtomicUsize::new(0);
+
+/// Return a kept inflater block to the system (before any allocator call
+/// that does not take it).
+fn unpark() {
+    let block = HANDOFF.swap(0, Ordering::Relaxed);
+    if block != 0 {
+        unsafe { System.dealloc(block as *mut u8, INFLATER) };
+    }
+}
+
+/// A kept inflater block for a request of `layout`, or null (any kept
+/// block is then returned to the system).
+fn handed_over(layout: Layout) -> *mut u8 {
+    if layout == INFLATER {
+        let block = HANDOFF.swap(0, Ordering::Relaxed);
+        if block != 0 {
+            HANDED_OVER.fetch_add(1, Ordering::Relaxed);
+            return block as *mut u8;
+        }
+    }
+    unpark();
+    std::ptr::null_mut()
+}
+
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let block = handed_over(layout);
+        if !block.is_null() {
+            return block;
+        }
         let p = unsafe { System.alloc(layout) };
         if p.is_null() && release(layout.size()) {
             unsafe { System.alloc(layout) }
@@ -92,6 +147,11 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let block = handed_over(layout);
+        if !block.is_null() {
+            unsafe { std::ptr::write_bytes(block, 0, layout.size()) };
+            return block;
+        }
         let p = unsafe { System.alloc_zeroed(layout) };
         if p.is_null() && release(layout.size()) {
             unsafe { System.alloc_zeroed(layout) }
@@ -101,10 +161,16 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(p, layout) }
+        unpark();
+        if layout == INFLATER {
+            HANDOFF.store(p as usize, Ordering::Relaxed);
+        } else {
+            unsafe { System.dealloc(p, layout) }
+        }
     }
 
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        unpark();
         let q = unsafe { System.realloc(p, layout, new_size) };
         if q.is_null() && release(new_size) {
             unsafe { System.realloc(p, layout, new_size) }
@@ -230,8 +296,12 @@ pub extern "C" fn fh_alloc(n: usize) -> *mut u8 {
         // A null return (memory.grow failed) is passed through, not
         // `handle_alloc_error`, which would abort and trap. The host's
         // buffers never take the emergency block (they come from the
-        // system allocator directly; `fh_free` returns them there).
-        Ok(layout) => unsafe { System.alloc(layout) },
+        // system allocator directly; `fh_free` returns them there), after a
+        // kept inflater block is returned to it.
+        Ok(layout) => {
+            unpark();
+            unsafe { System.alloc(layout) }
+        }
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -247,6 +317,7 @@ pub unsafe extern "C" fn fh_free(p: *mut u8, n: usize) {
         return;
     }
     let layout = std::alloc::Layout::from_size_align(n, 1).expect("allocation size");
+    unpark();
     unsafe { System.dealloc(p, layout) };
 }
 
@@ -446,6 +517,8 @@ pub extern "C" fn fh_stream_free(s: u32) {
             t.remove(&s);
         }
     });
+    // A decoder freed with the stream leaves no inflater block kept.
+    unpark();
 }
 
 // -------------------------------------------------------- header report
@@ -1172,4 +1245,22 @@ pub extern "C" fn fh_test_panic(e: u32) -> u32 {
         engine.test_panic()?;
         Ok("{}".to_owned())
     }))
+}
+
+/// Test only (`fault-injection`): make a gzip decoder as the engine does
+/// and report whether the inflater's allocation was the block the engine
+/// reserved and freed just before (1), as `gzip::Decoder::try_new` and the
+/// allocator's kept block intend (Tools#310), or not (0: the layout zlib-rs
+/// asks for is no longer `gzip::INFLATER_BYTES`/`INFLATER_ALIGN`).
+#[cfg(feature = "fault-injection")]
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_test_inflater() -> u32 {
+    unpark();
+    let before = HANDED_OVER.load(Ordering::Relaxed);
+    let decoder = fair_bioheaders_tools::gzip::Decoder::try_new();
+    let served = HANDED_OVER.load(Ordering::Relaxed) - before;
+    let made = decoder.is_ok();
+    drop(decoder);
+    unpark();
+    u32::from(made && served == 1)
 }

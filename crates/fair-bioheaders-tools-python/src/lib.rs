@@ -56,6 +56,10 @@ create_exception!(
 );
 
 fn to_py_err(e: EngineError) -> PyErr {
+    // The gzip decoder's memory ran out (Tools#310): the host's condition.
+    if let Some(m) = fair_bioheaders_tools::gzip::decoder_memory(&e) {
+        return pyo3::exceptions::PyMemoryError::new_err(m);
+    }
     match e {
         // OSError(errno, strerror[, filename]) is the errno's subclass
         // (FileNotFoundError, IsADirectoryError, ...), as Python's open()

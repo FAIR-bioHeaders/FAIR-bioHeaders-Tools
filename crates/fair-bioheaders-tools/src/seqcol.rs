@@ -298,14 +298,17 @@ impl From<StripError> for SeqColError {
     fn from(error: StripError) -> SeqColError {
         match error {
             StripError::Framing { diagnostic, .. } => SeqColError::Framing(diagnostic),
-            StripError::Engine(e) => SeqColError::Engine(e),
+            StripError::Engine(e) => e.into(),
         }
     }
 }
 
 impl From<crate::EngineError> for SeqColError {
     fn from(error: crate::EngineError) -> SeqColError {
-        SeqColError::Engine(error)
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => SeqColError::OutOfMemory(message),
+            None => SeqColError::Engine(error),
+        }
     }
 }
 

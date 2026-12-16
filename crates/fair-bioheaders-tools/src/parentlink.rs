@@ -135,7 +135,10 @@ pub enum ParentLinkError {
 
 impl From<EngineError> for ParentLinkError {
     fn from(error: EngineError) -> ParentLinkError {
-        ParentLinkError::Engine(error)
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => ParentLinkError::OutOfMemory(message),
+            None => ParentLinkError::Engine(error),
+        }
     }
 }
 
@@ -558,7 +561,7 @@ fn sniffed(input: &[u8]) -> Option<Container> {
     let limit = crate::engine::SNIFF_LIMIT;
     let mut start: Vec<u8> = Vec::new();
     start.try_reserve_exact(limit).ok()?;
-    let mut decoder = crate::gzip::Decoder::new();
+    let mut decoder = crate::gzip::Decoder::try_new().ok()?;
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         let take = piece.len().min(limit - start.len());
         start.extend_from_slice(&piece[..take]);
@@ -726,7 +729,9 @@ impl Engine {
             })?,
             other => other,
         };
-        let read = self.metadata_room(container, input);
+        let read = self
+            .metadata_room(container, input)
+            .map_err(|e| ParentLinkError::OutOfMemory(e.out_of_memory_message()))?;
         reserve(
             crate::combine::room::FIXED.saturating_add(read.saturating_mul(views)),
             what,

@@ -285,6 +285,10 @@ pub struct fh_error {
 }
 
 fn engine_error_code(e: &EngineError) -> fh_rc {
+    // The gzip decoder's memory ran out (Tools#310): the host's condition.
+    if fair_bioheaders_tools::gzip::decoder_memory(e).is_some() {
+        return FH_E_RANGE;
+    }
     match e {
         EngineError::Io { .. } => FH_E_IO,
         EngineError::Cancelled => FH_E_CANCELLED,
