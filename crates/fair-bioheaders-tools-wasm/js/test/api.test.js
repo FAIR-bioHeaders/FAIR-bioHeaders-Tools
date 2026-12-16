@@ -2110,7 +2110,8 @@ const piecesOf = (input, chunk) => Array.from({ length: Math.ceil(input.length /
 
 // One SeqCol stream fed `parts` (whose concatenation is `input`) on a fresh
 // instance, with all but `free` bytes beside the host's copy of part `at`
-// taken while that feed runs (and given back after it). Every feed must
+// taken while that feed runs (and given back after it); `at` equal to the
+// number of parts takes all but `free` bytes through finish. Every feed must
 // answer "need-more" (a stream reports running out of memory from finish,
 // never from a feed) and never trap. The outcome is "same" (finish gives the
 // reference) or "range" (finish is FH_E_RANGE); afterwards the same instance
@@ -2129,6 +2130,7 @@ function seqcolAtEdge(module_, parts, input, reference, at, free, label) {
       if (!core.poisoned) for (const [p, n] of held) core.rawVoid("fh_free", p, n);
     }
   });
+  const held = at === parts.length ? leaveOnly(core, free) : [];
   let outcome;
   try {
     assert.equal(s.finish().json, reference, label);
@@ -2136,9 +2138,10 @@ function seqcolAtEdge(module_, parts, input, reference, at, free, label) {
   } catch (e) {
     assert.equal(core.poisoned, false, `${label}: ${e.message}`);
     assert.ok(e instanceof FhError && e.code === 4, `${label}: ${e.code} ${e.message}`);
-    assert.match(e.message, /memory ran out computing the sequence collection at record \d+/, label);
+    assert.match(e.message, /memory ran out computing the sequence collection at record \d+|the SeqCol document of \d+ bytes does not fit/, label);
     outcome = "range";
   }
+  if (!core.poisoned) for (const [p, n] of held) core.rawVoid("fh_free", p, n);
   s.free();
   assert.equal(engine.seqcol(input).json, reference, label);
   const again = engine.seqcolStream();
@@ -2220,21 +2223,24 @@ sweep("memory-3")("a SeqCol stream of names of at most 4 KiB with little memory 
 });
 
 sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E_RANGE or the whole input's result, never a trap (review of #327)", { skip }, () => {
-  // Tiny records first (the arrays at some capacity), then a feed of names
-  // of 7 bytes to 4 KiB (each growth at most 4 KiB) with memory taken
-  // beside it: 0 to 4,096 bytes free in 64-byte steps, then up to 1 MiB.
+  // After 130 tiny records, a feed of names of 4,000, 2,000, 1,000 and 500
+  // bytes (each growth at most 4 KiB, about 64 KB in all) and 40 of 7 bytes,
+  // with memory taken beside it: 0 to 4,096 bytes free, in 8-byte steps from
+  // 1,500 to 3,500 (main trapped from 1,992 to 2,112 for 4,000-byte names
+  // and from 2,968 to 3,104 for 2,000-byte names), in 64-byte steps
+  // elsewhere, then up to 1 MiB.
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const frees = [];
-  for (let free = 0; free <= 4096; free += 64) frees.push(free);
+  for (let free = 0; free <= 4096; free += free >= 1500 && free < 3500 ? 8 : 64) frees.push(free);
   for (let free = 8192; free <= 2 ** 20; free *= 2) frees.push(free);
   const tally = { same: 0, range: 0 };
-  for (const [tiny, length, count] of [[130, 4096, 16], [100, 1000, 64], [500, 100, 600], [60, 7, 3000]]) {
-    const first = utf8(">a\nA\n".repeat(tiny));
-    const second = utf8((">" + "n".repeat(length) + "\nAC\n").repeat(count));
+  const first = utf8(">a\nA\n".repeat(130));
+  for (const [length, count] of [[4000, 16], [2000, 32], [1000, 63], [500, 126]]) {
+    const second = utf8((">" + "n".repeat(length) + "\nA\n").repeat(count) + ">abcdefg\nA\n".repeat(40));
     const input = new Uint8Array([...first, ...second]);
     const reference = load().engine().seqcol(input).json;
     for (const free of frees) {
-      const label = `${tiny} tiny, ${count} names of ${length} bytes, ${free} bytes free`;
+      const label = `${count} names of ${length} bytes, ${free} bytes free`;
       const outcome = seqcolAtEdge(module_, [first, second], input, reference, 1, free, label);
       tally[outcome] += 1;
       if (free === 2 ** 20) assert.equal(outcome, "same", label);
@@ -2242,6 +2248,80 @@ sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E
   }
   assert.ok(tally.range > 0 && tally.same > 0, JSON.stringify(tally));
   console.log(`SeqCol short names at the free-memory edges: ${JSON.stringify(tally)}`);
+});
+
+sweep("memory-3")("a SeqCol stream whose last records spend the emergency block before a byte that is not UTF-8: never a trap (review of #327)", { skip }, () => {
+  // 3,000 tiny records with memory free, then one feed of 1,040 more and a
+  // record with a byte that is not UTF-8, with little memory beside it: the
+  // records spent the released emergency block within one step and the
+  // not-UTF-8 error then met full memory (main trapped from 1,064 to 1,456
+  // bytes free, the first fix from 1,064 to 1,184). Now the digester drops
+  // the collection before building any error: finish gives the whole
+  // input's not-UTF-8 document or FH_E_RANGE.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const latin1 = (text) => Uint8Array.from(Buffer.from(text, "latin1"));
+  const first = latin1(">abcdefg\nA\n".repeat(3000));
+  const second = latin1(">abcdefg\nA\n".repeat(1040) + ">x\nAC\xffGT\n");
+  const input = new Uint8Array([...first, ...second]);
+  const reference = load().engine().seqcol(input).json;
+  assert.equal(JSON.parse(reference).status, "not-utf8");
+  const tally = { same: 0, range: 0 };
+  for (let free = 0; free <= 2048; free += free >= 960 && free < 1600 ? 8 : 64) {
+    tally[seqcolAtEdge(module_, [first, second], input, reference, 1, free, `${free} bytes free`)] += 1;
+  }
+  assert.equal(seqcolAtEdge(module_, [first, second], input, reference, 1, 2 ** 16, "64 KiB free"), "same");
+  assert.ok(tally.same > 0, JSON.stringify(tally));
+  console.log(`SeqCol not-UTF-8 after many records, little memory free: ${JSON.stringify(tally)}`);
+});
+
+sweep("memory-3")("SeqCol's finish and whole-input call across the point where memory runs out: FH_E_RANGE or the result, never a trap (review of #327)", { skip }, () => {
+  // Memory taken through a stream's finish (where the document is written
+  // after the emergency-block check), or beside a whole-input call. The
+  // point where the result starts to fit is found by bisection to 4 KiB,
+  // then swept in 64-byte steps from 4 KiB below it to 512 bytes past it,
+  // and in 8-byte steps over its last 512 bytes below. Shapes: records of
+  // 7-byte names (100,000 through finish, so that the document is larger
+  // than the stream's buffers it reuses; 40,000 whole), and the same ending
+  // in a CR alone (the warning is allocated fallibly at finish). No trap
+  // was found here on main either: this pins the paths.
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  for (const [mode, count] of [["finish", 100_000], ["whole", 40_000]]) {
+    const records = ">abcdefg\nAC\n".repeat(count);
+    for (const [what, input] of [[`${count} names of 7 bytes`, utf8(records)], [`${count} names of 7 bytes and a CR alone`, utf8(records + ">x\rA\n")]]) {
+      const reference = load().engine().seqcol(input).json;
+      const parts = piecesOf(input, 65536);
+      const attempt = (free) => {
+        const label = `${what}, ${mode}, ${free} bytes free`;
+        if (mode === "finish") return seqcolAtEdge(module_, parts, input, reference, parts.length, free, label);
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        const held = leaveOnly(core, input.length + free);
+        let outcome;
+        try {
+          assert.equal(engine.seqcol(input).json, reference, label);
+          outcome = "same";
+        } catch (e) {
+          assert.equal(core.poisoned, false, `${label}: ${e.message}`);
+          assert.ok(e instanceof FhError && e.code === 4, `${label}: ${e.code} ${e.message}`);
+          outcome = "range";
+        }
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        assert.equal(engine.seqcol(input).json, reference, label);
+        assert.equal(core.poisoned, false, label);
+        return outcome;
+      };
+      let [lo, hi] = [0, 2 ** 26];
+      assert.equal(attempt(hi), "same", `${what}, ${mode}`);
+      while (hi - lo > 4096) {
+        const mid = (lo + hi) >>> 1;
+        if (attempt(mid) === "same") hi = mid;
+        else lo = mid;
+      }
+      const tally = { same: 0, range: 0 };
+      for (let free = Math.max(0, hi - 4096); free <= hi + 512; free += free >= hi - 512 && free < hi ? 8 : 64) tally[attempt(free)] += 1;
+      console.log(`SeqCol ${what}, ${mode}: its result from about ${hi} bytes free; edge ${JSON.stringify(tally)}`);
+    }
+  }
 });
 
 sweep("memory-4")("a chunked vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {

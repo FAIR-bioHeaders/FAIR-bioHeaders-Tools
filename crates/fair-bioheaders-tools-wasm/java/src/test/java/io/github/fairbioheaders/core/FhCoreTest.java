@@ -2222,6 +2222,29 @@ class FhCoreTest {
     }
 
     @Test
+    void aSeqColStreamWhoseRecordsSpendTheBlockBeforeABadByteIsNeverATrap() throws Exception {
+        // Review of #327: 3,000 tiny records, then one feed of 1,040 more and a byte that is not
+        // UTF-8 with about 1 KB free beside it: the records spent the released emergency block
+        // within one step and the not-UTF-8 error trapped. Now the collection is dropped first.
+        byte[] first = ">abcdefg\nA\n".repeat(3000).getBytes(StandardCharsets.ISO_8859_1);
+        byte[] second = (">abcdefg\nA\n".repeat(1040) + ">x\nAC\u00ffGT\n").getBytes(StandardCharsets.ISO_8859_1);
+        byte[] input = new byte[first.length + second.length];
+        System.arraycopy(first, 0, input, 0, first.length);
+        System.arraycopy(second, 0, input, first.length, second.length);
+        String reference = FhCore.load().engine().seqcol(input);
+        assertEquals("not-utf8", readJson(reference).get("status").asText());
+        List<byte[]> parts = List.of(first, second);
+        int same = 0;
+        for (long free = 1024; free <= 1480; free += 8) {
+            if (seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free").equals("same")) {
+                same++;
+            }
+        }
+        assertTrue(same > 0);
+        assertEquals("same", seqcolAtEdge(parts, input, reference, 1, 1 << 16, "64 KiB free"));
+    }
+
+    @Test
     void aSeqColStreamOfLongNamesAtEveryFreeMemoryEdgeIsRangeOrItsResultNeverATrap() throws Exception {
         // Tools#320: a 64 KiB chunk of one long name with almost no memory free trapped (the name's
         // buffer grew fallibly into the released emergency block, then the feed's result did not
