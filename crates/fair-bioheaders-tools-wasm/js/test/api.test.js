@@ -3264,3 +3264,118 @@ test("a chunked convert of a sequence past the 4 GiB address space, in bounded m
     console.log(`4.5 GiB chunked convert and verify${gz ? " (gzip)" : ""}: ${seconds} s, linear memory ${core.memoryBytes} bytes`);
   }
 });
+
+// ------------------------------------------------- the gzip decoder's memory (Tools#310)
+
+// Every call and stream that decodes gzip, on a small gzip FASTA (`fht`
+// target and parent for the parent links). `inputs`: what the host holds in
+// the module for the call (its copies of the inputs); `make` runs before
+// memory is taken (a stream's creation); `call` returns what to compare.
+function gzipDecoderCalls() {
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const gz = new Uint8Array(gzipSync(file));
+  const parent = new Uint8Array(gzipSync(devParent("parent-genome.fhr.fasta")));
+  const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+  const fed = (feed, finish) => (s) => [feed(s), finish(s)];
+  const stream = fed((s) => s.feed(gz), (s) => s.finish());
+  return [
+    ["strip", gz.length, null, (e) => e.strip(gz)],
+    ["verify", gz.length, null, (e) => e.verify(gz)],
+    ["validate", gz.length, null, (e) => e.validate(gz)],
+    ["seqcol", gz.length, null, (e) => e.seqcol(gz)],
+    ["vitalStats", gz.length, null, (e) => e.vitalStats(gz)],
+    ["combine", file.length + gz.length, null, (e) => e.combine(file, gz, COMBINE)],
+    ["convert", gz.length, null, (e) => e.convert(gz, { from: "fasta", to: "metadata-yaml" })],
+    ["parent links", target.length + parent.length + 16, null, (e) => e.verifyParentLinks(target, [{ label: "g", data: parent }])],
+    ["verify stream", gz.length, (e) => e.stream(), stream],
+    ["validate stream", gz.length, (e) => e.stream({ op: "validate" }), stream],
+    ["strip stream", gz.length, (e) => e.stripStream(), stream],
+    ["seqcol stream", gz.length, (e) => e.seqcolStream(), stream],
+    ["vitalStats stream", gz.length, (e) => e.vitalStatsStream(), stream],
+    ["convert stream", gz.length, (e) => e.convertStream({ from: "fasta", to: "metadata-yaml" }), stream],
+    ["combine stream", gz.length, (e) => e.combineStream(file, COMBINE), fed((s) => [s.hash(gz), s.endHash(), s.write(gz)], (s) => s.finish())],
+  ].map(([what, inputs, make, call]) => ({ what, inputs, make: make ?? (() => null), call: (e, s) => call(s ?? e, e) }));
+}
+
+// A result as text, its binary parts by digest.
+function canon(value) {
+  return JSON.stringify(value, (_, v) => (v instanceof Uint8Array ? createHash("sha256").update(v).digest("hex") : v));
+}
+
+// One run of `c` with all of the module's memory taken but its inputs and
+// `free` bytes: "result" (asserted equal to `want`) or "range"; never a
+// trap, and the instance stays usable.
+function gzipDecoderRun(module_, c, free, want) {
+  const core = FhCore.fromModule(module_);
+  const engine = core.engine();
+  const state = c.make(engine);
+  const held = leaveOnly(core, c.inputs + free);
+  let kind;
+  try {
+    const got = canon(c.call(engine, state));
+    assert.equal(got, want, `${c.what}, ${free} bytes free: the result differs`);
+    kind = "result";
+  } catch (e) {
+    assert.equal(core.poisoned, false, `${c.what}, ${free} bytes free: trapped (${e.message})`);
+    assert.ok(e instanceof FhError && e.code === 4, `${c.what}, ${free} bytes free: ${e.code} ${e.message}`);
+    kind = "range";
+  }
+  for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+  assert.equal(canon(c.call(engine, c.make(engine))), want, `${c.what}, ${free} bytes free: unusable after`);
+  return kind;
+}
+
+// Tools#310: zlib-rs's inflater constructor asserts that its allocation
+// succeeds, so making a gzip decoder with memory nearly full trapped
+// (`FH_E_INTERNAL`, the instance poisoned): measured, the chunked SeqCol's
+// first gzip feed trapped with 0 to 110 KiB free. The decoder's buffer is
+// now fallible and the inflater's block is reserved, then handed to it by
+// the module's allocator. Every call and stream that decodes gzip, with all
+// but its inputs and `free` bytes of memory taken: 0 to 256 KiB in 1 KiB
+// steps, 256-byte steps across the call's own edge (the least free memory
+// that gives its result), and for the chunked SeqCol (no working room
+// before the decoder) 64-byte steps from 40 to 120 KiB: FH_E_RANGE or the
+// result, never a trap, and the instance usable after.
+function gzipDecoderSweep(which) {
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const calls = gzipDecoderCalls().filter((_, i) => i % 2 === which);
+  for (const c of calls) {
+    const want = (() => {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      return canon(c.call(engine, c.make(engine)));
+    })();
+    const seen = { result: 0, range: 0 };
+    const run = (free) => {
+      seen[gzipDecoderRun(module_, c, free, want)] += 1;
+    };
+    for (let free = 0; free <= 256 << 10; free += 1024) run(free);
+    // The edge: the least free memory (to 1 KiB) that gives the result.
+    let lo = 0;
+    let hi = 16 << 20;
+    assert.equal(gzipDecoderRun(module_, c, hi, want), "result", `${c.what}: 16 MiB free`);
+    while (hi - lo > 1024) {
+      const mid = Math.floor((lo + hi) / 2048) * 1024;
+      if (gzipDecoderRun(module_, c, mid, want) === "result") hi = mid;
+      else lo = mid;
+    }
+    for (let free = Math.max(0, hi - (8 << 10)); free <= hi + (4 << 10); free += 256) run(free);
+    if (c.what === "seqcol stream") {
+      for (let free = 40 << 10; free <= 120 << 10; free += 64) run(free);
+    }
+    assert.ok(seen.range > 0 && seen.result > 0, `${c.what}: ${JSON.stringify(seen)}`);
+    console.log(`gzip decoder sweep, ${c.what}: edge ${hi} bytes free, ${JSON.stringify(seen)}`);
+  }
+}
+
+sweep("memory-7")("a gzip decoder made with memory nearly full is FH_E_RANGE, never a trap (Tools#310), part 1", { skip }, () => gzipDecoderSweep(0));
+sweep("memory-8")("a gzip decoder made with memory nearly full is FH_E_RANGE, never a trap (Tools#310), part 2", { skip }, () => gzipDecoderSweep(1));
+
+test("the inflater's allocation is the block the engine reserved (Tools#310)", { skip: !FAULT }, () => {
+  // The fault-injection build's `fh_test_inflater`: 1 when the layout
+  // zlib-rs asks for is `gzip::INFLATER_BYTES`/`INFLATER_ALIGN`, so the
+  // allocator hands the reserved block over and the request cannot fail.
+  const core = FhCore.fromModule(new WebAssembly.Module(readFileSync(FAULT)));
+  assert.equal(core.rawNumber("fh_test_inflater"), 1);
+  assert.equal(core.poisoned, false);
+});

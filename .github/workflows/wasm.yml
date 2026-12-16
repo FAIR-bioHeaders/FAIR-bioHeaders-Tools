@@ -107,6 +107,7 @@ jobs:
           done
           ! grep -v '"wasi_snapshot_preview1"' "$RUNNER_TEMP/imports.txt" | grep -q import
           ! wasm-tools print "$w" | grep -q '(export "fh_test_panic"'
+          ! wasm-tools print "$w" | grep -q '(export "fh_test_inflater"'
           leaks=$(grep -acE "$GITHUB_WORKSPACE|${CARGO_HOME:-$HOME/.cargo}|/home/runner" "$w" || true)
           if [ "$leaks" != 0 ]; then echo "absolute build paths in the module ($leaks lines)"; exit 1; fi
       - name: Size

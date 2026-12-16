@@ -2647,4 +2647,154 @@ class FhCoreTest {
             System.out.println(what + ": first result with " + swept[0] + " bytes free (" + swept[1] + " range steps)");
         }
     }
+
+    // ------------------------------------------------- the gzip decoder's memory (Tools#310)
+
+    /** A call or stream that decodes gzip: what the host holds for it, its stream, its call. */
+    private record GzipCall(String what, long inputs, java.util.function.Function<FhEngine, Object> make,
+            java.util.function.BiFunction<FhEngine, Object, Object> call) {}
+
+    private static List<GzipCall> gzipDecoderCalls() throws Exception {
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] gz = gzip(file, 6);
+        byte[] parent = gzip(devParent("parent-genome.fhr.fasta"), 6);
+        byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
+        java.util.function.Function<FhEngine, Object> none = e -> null;
+        return List.of(
+                new GzipCall("strip", gz.length, none, (e, s) -> e.strip(gz, FhCore.C_AUTO)),
+                new GzipCall("verify", gz.length, none, (e, s) -> e.verify(gz)),
+                new GzipCall("validate", gz.length, none, (e, s) -> e.validate(gz, FhCore.C_AUTO)),
+                new GzipCall("seqcol", gz.length, none, (e, s) -> e.seqcol(gz)),
+                new GzipCall("vitalStats", gz.length, none, (e, s) -> e.vitalStats(gz)),
+                new GzipCall("combine", file.length + gz.length, none,
+                        (e, s) -> e.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, gz)),
+                new GzipCall("convert", gz.length, none, (e, s) -> e.convert(FhCore.C_FASTA, gz, FhCore.C_METADATA_YAML)),
+                new GzipCall("parent links", target.length + parent.length + 16, none,
+                        (e, s) -> e.verifyParentLinks(target, List.of(FhParent.of("g", parent)))),
+                new GzipCall("verify stream", gz.length, e -> e.stream(FhCore.OP_VERIFY, FhCore.C_AUTO),
+                        (e, s) -> List.of(((FhStream) s).feed(gz), ((FhStream) s).finish())),
+                new GzipCall("validate stream", gz.length, e -> e.stream(FhCore.OP_VALIDATE, FhCore.C_AUTO),
+                        (e, s) -> List.of(((FhStream) s).feed(gz), ((FhStream) s).finish())),
+                new GzipCall("strip stream", gz.length, e -> e.stripStream(FhCore.C_AUTO),
+                        (e, s) -> List.of(((FhStripStream) s).feed(gz), ((FhStripStream) s).finish())),
+                new GzipCall("seqcol stream", gz.length, e -> e.seqcolStream(),
+                        (e, s) -> List.of(((FhSeqColStream) s).feed(gz), ((FhSeqColStream) s).finish())),
+                new GzipCall("vitalStats stream", gz.length, e -> e.vitalStatsStream(),
+                        (e, s) -> List.of(((FhVitalStatsStream) s).feed(gz), ((FhVitalStatsStream) s).finish())),
+                new GzipCall("convert stream", gz.length, e -> e.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_YAML),
+                        (e, s) -> List.of(((FhConvertStream) s).feed(gz), ((FhConvertStream) s).finish())),
+                new GzipCall("combine stream", gz.length, e -> e.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA),
+                        (e, s) -> {
+                            FhCombineStream c = (FhCombineStream) s;
+                            return List.of(c.hash(gz), c.endHash(), c.write(gz), c.finish());
+                        }));
+    }
+
+    /** A result as text, its binary parts by digest. */
+    private static String canon(Object value) {
+        if (value instanceof byte[] b) {
+            try {
+                return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        if (value instanceof FhCore.Result r) {
+            return "Result(" + r.rc() + ", " + r.json() + ", " + canon(r.data()) + ")";
+        }
+        if (value instanceof List<?> l) {
+            StringBuilder out = new StringBuilder("[");
+            for (Object o : l) {
+                out.append(canon(o)).append(", ");
+            }
+            return out.append(']').toString();
+        }
+        return String.valueOf(value);
+    }
+
+    /**
+     * One run of {@code c} with all of the module's memory taken but its inputs and {@code free}
+     * bytes: true for its result (equal to {@code want}), false for FH_E_RANGE; never a trap, and
+     * the instance stays usable.
+     */
+    private static boolean gzipDecoderRun(GzipCall c, long free, String want) {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        Object state = c.make().apply(engine);
+        List<long[]> held = leaveOnly(core, c.inputs() + free);
+        boolean result;
+        try {
+            assertEquals(want, canon(c.call().apply(engine, state)), c.what() + ", " + free + " bytes free");
+            result = true;
+        } catch (FhException e) {
+            assertFalse(core.poisoned(), c.what() + ", " + free + " bytes free: trapped (" + e.getMessage() + ")");
+            assertEquals(4, e.code(), c.what() + ", " + free + " bytes free: " + e.getMessage());
+            result = false;
+        }
+        for (long[] h : held) {
+            core.call("fh_free", h[0], h[1]);
+        }
+        assertEquals(want, canon(c.call().apply(engine, c.make().apply(engine))), c.what() + ": usable after");
+        return result;
+    }
+
+    /**
+     * Tools#310: zlib-rs's inflater constructor asserts that its allocation succeeds, so making a
+     * gzip decoder with memory nearly full trapped (FH_E_INTERNAL, the instance poisoned). Every
+     * call and stream that decodes gzip, with all but its inputs and {@code free} bytes taken: 0
+     * to 256 KiB in 4 KiB steps, 1 KiB steps across the call's own edge, and for the chunked
+     * SeqCol (no working room before the decoder) 512-byte steps from 40 to 120 KiB: FH_E_RANGE or
+     * the result, never a trap, and the instance usable after.
+     */
+    @Test
+    void aGzipDecoderMadeWithMemoryNearlyFullIsRangeNeverATrap() throws Exception {
+        for (GzipCall c : gzipDecoderCalls()) {
+            String want;
+            {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                want = canon(c.call().apply(engine, c.make().apply(engine)));
+            }
+            int[] seen = {0, 0};
+            java.util.function.LongConsumer run = free -> seen[gzipDecoderRun(c, free, want) ? 1 : 0]++;
+            for (long free = 0; free <= 256 << 10; free += 4096) {
+                run.accept(free);
+            }
+            long lo = 0;
+            long hi = 16 << 20;
+            assertTrue(gzipDecoderRun(c, hi, want), c.what() + ": 16 MiB free");
+            while (hi - lo > 1024) {
+                long mid = (lo + hi) / 2048 * 1024;
+                if (gzipDecoderRun(c, mid, want)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            for (long free = Math.max(0, hi - (8 << 10)); free <= hi + (4 << 10); free += 1024) {
+                run.accept(free);
+            }
+            if (c.what().equals("seqcol stream")) {
+                for (long free = 40 << 10; free <= 120 << 10; free += 512) {
+                    run.accept(free);
+                }
+            }
+            assertTrue(seen[0] > 0 && seen[1] > 0, c.what() + ": " + seen[0] + " range, " + seen[1] + " result");
+            System.out.println("gzip decoder sweep, " + c.what() + ": edge " + hi + " bytes free, " + seen[0]
+                    + " range, " + seen[1] + " result");
+        }
+    }
+
+    @Test
+    void theInflatersAllocationIsTheBlockTheEngineReserved() throws Exception {
+        // Tools#310: the fault-injection build's fh_test_inflater is 1 when the layout zlib-rs asks
+        // for is gzip::INFLATER_BYTES / INFLATER_ALIGN, so the allocator hands the reserved block
+        // over and the request cannot fail. Interpreted: the compiled-factory cache is keyed by an
+        // equal module, so a second parse of the fault module must not leave a factory in it.
+        String fault = System.getProperty("fhcore.faultModule", "");
+        need(!fault.isEmpty(), "set -Dfhcore.faultModule");
+        FhCore core = new FhCore(Parser.parse(Path.of(fault)), false);
+        assertEquals(1L, core.call("fh_test_inflater")[0]);
+        assertFalse(core.poisoned());
+    }
 }
