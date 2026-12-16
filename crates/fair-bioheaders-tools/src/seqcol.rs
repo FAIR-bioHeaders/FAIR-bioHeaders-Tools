@@ -63,9 +63,7 @@
 //! module, with its result document, grows to about the limit, plus up to
 //! about 20% for its allocator's fragmentation, plus the input when the
 //! input is passed whole. A name's buffer and the arrays grow with fallible
-//! allocations (in Wasm with 256 KiB of working room left free after each
-//! growth of the arrays or of a name past 4 KiB, Tools#320; and a sequence
-//! run is upper-cased on the stack), so memory
+//! allocations (and a sequence run is upper-cased on the stack), so memory
 //! that runs out below the limit stops the reading with
 //! [`SeqColError::OutOfMemory`], a call failure in the bindings rather than
 //! a verdict about the file, not an abort. The default 2 GiB holds about
@@ -368,29 +366,6 @@ fn allocation_error(max: u64, records: usize) -> SeqColError {
     ))
 }
 
-/// Working room reserved and released (in Wasm only, where memory only
-/// grows) after each growth of the collection's arrays and each growth of
-/// a name's buffer past [`ROOM_AFTER_NAME`] bytes (Tools#320): a growth is
-/// fallible, but what the call allocates infallibly after it (the
-/// binding's result, the strip stage's few bytes) is then there. Without
-/// it a growth could take the last free bytes, or the allocator's
-/// emergency block (released by a small allocation before it), and the
-/// next small allocation would abort. When the room does not fit the
-/// reading stops with [`SeqColError::OutOfMemory`], as when the growth
-/// itself does not.
-pub(crate) const ROOM: usize = 256 << 10;
-
-/// The name buffer's capacity past which a growth reserves [`ROOM`]: the
-/// Wasm module's emergency block serves allocations of at most 4 KiB, so a
-/// growth up to it cannot spend the block and leave the call's result
-/// nothing (and a room per short name would slow millions of records).
-const ROOM_AFTER_NAME: usize = 4 << 10;
-
-/// Whether the working room fits (always, natively).
-fn room() -> bool {
-    !crate::combine::room::RESERVED || crate::strip::reserve_and_release(ROOM)
-}
-
 /// Test-only fault injection: make the collection's allocation fail at a
 /// given record, as when memory runs out, so the bindings' mapping of
 /// [`SeqColError::OutOfMemory`] can be tested without exhausting memory.
@@ -565,6 +540,25 @@ impl SeqColDigester {
         self.stop_holding(allocation_error)
     }
 
+    /// Stop the reading as out of memory, as when one of the collection's
+    /// allocations fails: the collection is dropped, and this call and every
+    /// later one return [`SeqColError::OutOfMemory`] (or, with the collection
+    /// dropped too, the error that stopped the reading before). For a binding
+    /// that finds too little memory left beside the collection to finish its
+    /// call safely: the Wasm module, when its emergency block was spent and
+    /// cannot be taken back (Tools#320).
+    pub fn fail_out_of_memory(&mut self) -> SeqColError {
+        if self.failed.is_some() {
+            self.collection = SeqCol::default();
+            self.name = Vec::new();
+            return self.failed.clone().expect("checked above");
+        }
+        match self.out_of_memory() {
+            Err(error) => error,
+            Ok(()) => unreachable!("out_of_memory always stops"),
+        }
+    }
+
     /// Feed the next bytes. After an error every call returns it again.
     pub fn feed(&mut self, mut data: &[u8]) -> Result<(), SeqColError> {
         if let Some(error) = &self.failed {
@@ -712,8 +706,7 @@ impl SeqColDigester {
     /// them) and its old and new buffers as well, so one name can be at most
     /// about 0.4 of the limit when its length is a power of 2, and only
     /// about 0.2 of it just past a power of 2 (the step to the next power
-    /// needs 5 times the old capacity). In Wasm a growth past
-    /// `ROOM_AFTER_NAME` also needs `ROOM` free beside it (Tools#320).
+    /// needs 5 times the old capacity).
     fn push_name(&mut self, bytes: &[u8]) -> Result<(), SeqColError> {
         let needed = self.name.len() + bytes.len();
         let capacity = self.name.capacity();
@@ -730,7 +723,6 @@ impl SeqColDigester {
                 .name
                 .try_reserve_exact(target - self.name.len())
                 .is_err()
-                || (target > ROOM_AFTER_NAME && !room())
             {
                 return self.out_of_memory();
             }
@@ -757,15 +749,11 @@ impl SeqColDigester {
         }
         let c = &mut self.collection;
         let mut sequence = String::new();
-        let grows = c.names.len() == c.names.capacity()
-            || c.lengths.len() == c.lengths.capacity()
-            || c.sequences.len() == c.sequences.capacity();
         if fault::fails_at(c.names.len() + 1)
             || c.names.try_reserve(1).is_err()
             || c.lengths.try_reserve(1).is_err()
             || c.sequences.try_reserve(1).is_err()
             || sequence.try_reserve_exact(35).is_err()
-            || (grows && !room())
         {
             return self.out_of_memory();
         }
@@ -1026,6 +1014,34 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(engine.seqcol_digester().max_held, 3 << 30);
+    }
+
+    #[test]
+    fn a_binding_can_stop_the_reading_as_out_of_memory() {
+        // Tools#320: the Wasm module stops a stream whose memory ran too low.
+        let mut d = SeqColDigester::new();
+        d.feed(b">a\nAC\n>bb\nG").unwrap();
+        let e = d.fail_out_of_memory();
+        let SeqColError::OutOfMemory(m) = &e else {
+            panic!("{e:?}");
+        };
+        assert!(
+            m.starts_with("memory ran out computing the sequence collection at record 2,"),
+            "{m}"
+        );
+        assert!(d.collection.names.is_empty() && d.name.capacity() == 0);
+        assert!(matches!(d.feed(b"T\n"), Err(SeqColError::OutOfMemory(n)) if &n == m));
+        assert!(matches!(d.fail_out_of_memory(), SeqColError::OutOfMemory(n) if &n == m));
+        assert!(matches!(d.finish(), Err(SeqColError::OutOfMemory(n)) if &n == m));
+        // An earlier error stays, and the collection is dropped all the same.
+        let mut d = SeqColDigester::new();
+        assert!(matches!(
+            d.feed(b">a\nA\n>b\n\xff"),
+            Err(SeqColError::Data(_))
+        ));
+        assert!(matches!(d.fail_out_of_memory(), SeqColError::Data(_)));
+        assert!(d.collection.names.is_empty());
+        assert!(matches!(d.finish(), Err(SeqColError::Data(_))));
     }
 
     #[test]
