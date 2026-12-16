@@ -426,13 +426,19 @@ nothing), which gives the payload's exact size. The dry run returns what
 the single pass returns first, in its order, before anything the
 sequence's size is reserved: the strip's rejection or call failure, then
 a GFF3 line 1 that is not a version line, then a header that cannot be
-written. It stops at the first rejected byte, so a gzip sequence rejected
+written, then, for a GFF3 sequence that is one version line with no line
+end, the rejection its stamped header gets (the header follows on that
+line; `G1.bad-version-line`, computed as the single pass computes it;
+review of #328). It stops at the first rejected byte, so a gzip sequence rejected
 at its start (a BOM, a GFF3 header before its version line, a header
 over `header_bytes`) is not inflated whole first. A plain sequence's
 buffer is sized by the input; when it, or the room beside it, does not
 fit, the same dry run runs before the `FH_E_RANGE`, so that a rejection
-is the answer whenever the sequence has one. Whenever memory suffices,
-results are unchanged. Measured on a fresh instance: a plain FASTA grows
+the strip, the version line or the header writer gives is the answer.
+The rejections that come only once the header is stamped stay behind the
+output buffer, as before T087: a stamped record that fails validation,
+and a generated header past `header_bytes` or `header_lines`. Whenever
+memory suffices, results are unchanged. Measured on a fresh instance: a plain FASTA grows
 linear memory by the input plus 1.002 to 1.004 times the output, its gzip
 by 1.017 to 1.025 times the output before T087 and 1.005 times since
 (Node, 256 MiB; Chicory, 160 MiB; the excess is the working room below,

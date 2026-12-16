@@ -20,7 +20,12 @@ are released together from `core-vX.Y.Z` tags; see
     rejection or call failure (R7, R10, G1, `LIMIT.*`, R1 for a truncated
     or trailing-garbage stream), then a GFF3 line 1 that is not a version
     line (G1, judged as the payload passes), then a header that cannot be
-    written. It stops at the first rejected byte. Otherwise it gives the
+    written, then for a GFF3 sequence that is one version line with no
+    line end the G1 its stamped header gets. It stops at the first
+    rejected byte. Rejections that come only once the header is stamped
+    (a stamped record failing validation, a generated header past
+    `header_bytes`/`header_lines`) still come after the output buffer, as
+    before. Otherwise it gives the
     payload's exact size, which the output buffer is reserved at.
   - A plain sequence whose output buffer (or, in Wasm, the room beside it)
     does not fit gets the same dry run before the error.

@@ -1400,8 +1400,11 @@ impl Engine {
     /// so it returns what the single pass returns first, in its order: the
     /// strip's rejection or call failure, then for GFF3 a line 1 that is
     /// not a version line ([`split_lead`]'s verdict, followed as the
-    /// payload passes), then the placeholder header's error. Otherwise it
-    /// measures the sequence ([`Measured`]). The framer's buffers grow
+    /// payload passes), then the placeholder header's error, then for a
+    /// GFF3 payload that is one version line with no line end the
+    /// rejection the checksum step gives once the header is stamped onto
+    /// it (review of #328). Otherwise it measures the sequence
+    /// ([`Measured`]). The framer's buffers grow
     /// fallibly here: memory that runs out is [`CombineError::OutOfMemory`].
     /// A gzip/BGZF sequence first reserves room for the inflater (in Wasm,
     /// as [`reserve_room`]).
@@ -1416,12 +1419,14 @@ impl Engine {
         }
         let sink = LeadSink {
             lead: (stamp.kind == Kind::Gff3).then(LeadCheck::default),
+            unended: Vec::new(),
+            out_of_memory: false,
         };
         let mut dry = StripPump::new(self, stamp.container, sink)?.fallible();
         let pushed = dry
             .push_input(Some(sequence))
             .and_then(|()| dry.push_input(None));
-        if dry.out_of_memory() {
+        if dry.out_of_memory() || dry.writer_mut().out_of_memory {
             drop(dry);
             return Err(CombineError::OutOfMemory(
                 "memory ran out holding the sequence's header block while combining in memory; \
@@ -1439,15 +1444,33 @@ impl Engine {
         {
             return Err(bad_version_line());
         }
-        if let Err(e) = placeholder {
-            return Err(e.clone());
-        }
+        let placeholder = match placeholder {
+            Ok(placeholder) => placeholder,
+            Err(e) => return Err(e.clone()),
+        };
         let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-        Ok(Measured {
+        let measured = Measured {
             payload: size(summary.payload_bytes),
             header: size(summary.header_bytes),
-            first_line: sink.lead.map_or(0, |lead| lead.length),
-        })
+            first_line: sink.lead.as_ref().map_or(0, |lead| lead.length),
+        };
+        if sink.lead.as_ref().is_some_and(|lead| !lead.ended) {
+            // A GFF3 payload that is one version line with no line end
+            // (review of #328): the header is stamped onto that line, and
+            // the single pass rejects it when it computes the checksum. The
+            // payload is that line, kept by the sink; the same computation
+            // on it gives the same rejection here, before the buffer.
+            debug_assert_eq!(sink.unended.len(), measured.payload);
+            let lines = memchr::memchr_iter(b'\n', placeholder).count();
+            reserve_room(
+                self.working_room(stamp, placeholder.len(), lines, sequence, Some(measured)),
+                "stamp the header",
+            )?;
+            let mut hasher = stamp.hasher_with(&sink.unended, placeholder)?;
+            hasher.feed(&[])?;
+            stamp.checksum(hasher)?;
+        }
+        Ok(measured)
     }
 
     /// Reserve and release at once room for reading `metadata` and writing
@@ -1913,16 +1936,32 @@ struct Measured {
     first_line: usize,
 }
 
-/// The dry run's sink: it keeps nothing, and for GFF3 follows the
-/// payload's line 1 ([`LeadCheck`]).
+/// The dry run's sink: for GFF3 it follows the payload's line 1
+/// ([`LeadCheck`]), and keeps it only while it is a version line that has
+/// not ended (at most what the framer lets through: `header_bytes` + 2
+/// bytes and one decoder piece), for the rejection of a payload that is
+/// that one line ([`Engine::measure_sequence`]). It keeps nothing else.
 struct LeadSink {
     lead: Option<LeadCheck>,
+    unended: Vec<u8>,
+    /// Whether `unended` could not grow.
+    out_of_memory: bool,
 }
 
 impl Write for LeadSink {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         if let Some(lead) = &mut self.lead {
             lead.feed(data);
+            if lead.ended || lead.state == LeadState::No {
+                self.unended = Vec::new();
+            } else {
+                // Still open: all of `data` is line 1.
+                if self.unended.try_reserve(data.len()).is_err() {
+                    self.out_of_memory = true;
+                    return Err(std::io::ErrorKind::OutOfMemory.into());
+                }
+                self.unended.extend_from_slice(data);
+            }
         }
         Ok(data.len())
     }
@@ -3148,6 +3187,40 @@ mod tests {
                         "{failing}"
                     );
                 }
+            }
+        }
+        // Review of #328: a GFF3 payload that is one version line with no
+        // line end passes the strip and the lead check, and the single pass
+        // rejects it when the header is stamped onto that line: the dry run
+        // gives that rejection before the buffer, the same one.
+        for line in [
+            &b"##gff-version 3"[..],
+            b"##gff-version 3.1.26",
+            b"##gff-version 3 \t",
+        ] {
+            let mut variants = transports(line);
+            variants.push(("members of 4 bytes", bgzf(line, 4)));
+            for (variant, sequence) in variants {
+                let single = outcome(engine.combine_value(&fhgff3, &sequence, Container::Gff3));
+                let failing = outcome(engine.combine_value_failing(
+                    &fhgff3,
+                    &sequence,
+                    Container::Gff3,
+                    true,
+                ));
+                assert_eq!(single, "rejected G1.bad-version-line", "{line:?} {variant}");
+                assert_eq!(failing, single, "{line:?} {variant}");
+                // The diagnostic itself (message, line) is the single pass's.
+                let full = |fail| match engine.combine_value_failing(
+                    &fhgff3,
+                    &sequence,
+                    Container::Gff3,
+                    fail,
+                ) {
+                    Err(CombineError::Rejected(d)) => format!("{d:?}"),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(full(true), full(false), "{line:?} {variant}");
             }
         }
         // Compressed transport checks keep their verdicts: a truncated
