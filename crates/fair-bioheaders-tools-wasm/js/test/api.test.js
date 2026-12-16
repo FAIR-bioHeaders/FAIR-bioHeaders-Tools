@@ -683,6 +683,18 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     // verifier and the check.
     ["gff3, a version line padded to 600 KB", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(600_000) + "\r\n" + GFF3_ROW.repeat(1000)), "gff3"],
     ["gff3, a version line of 3 MB, header_bytes raised", gff3Meta, "gff3", utf8(GFF3_V + " ".repeat(3_000_000) + "\n" + GFF3_ROW.repeat(10)), "gff3", { raise_limits: { header_bytes: 8 << 20 } }],
+    // Spec 017 T087 (Tools#314): a gzip/BGZF sequence is measured by a dry
+    // run of the strip, which returns its rejection before anything its
+    // size is reserved and sizes the framer's room by what it holds (before,
+    // a gzip sequence was charged the header limit: under a raised limit it
+    // never fitted). A plain sequence whose buffer does not fit is measured
+    // before the error.
+    ["a BOM, gzip (rejected)", file, "fasta", gzipSync(Buffer.concat([utf8("\xef\xbb\xbf"), body])), "fasta"],
+    ["a late header line, BGZF (rejected)", file, "fasta", gzipMembers(Buffer.concat([utf8(">s\nACGT\n;~late: 1\n"), body]), 65280), "fasta"],
+    ["a BOM, plain (rejected)", file, "fasta", Buffer.concat([utf8("\xef\xbb\xbf"), body]), "fasta"],
+    ["gff3 without a version line, gzip (rejected)", gff3Meta, "gff3", gzipSync(utf8(GFF3_ROW.repeat(60000))), "gff3"],
+    ["gff3 line 1 split across gzip members, header_bytes raised", gff3Meta, "gff3", Buffer.concat([gzipSync(utf8("##gff")), gzipSync(utf8("-version 3\n#~schema: x\n" + GFF3_ROW.repeat(60000)))]), "gff3", { raise_limits: { header_bytes: 2 ** 30 } }],
+    ["gzip, header_bytes raised", file, "fasta", gzipSync(body, { level: 9 }), "fasta", { raise_limits: { header_bytes: 2 ** 30 } }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -722,7 +734,9 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     // Combine checks the record on a fresh engine: BAND.
     const { fits, range } = sweepFree(what, metadata === seq ? seq.length : seq.length + metadata.length, attempt, { ...steps, band: BAND });
     console.log(`combine ${what}: first result with ${fits} bytes free (${range} range steps)`);
-    assert.ok(range > 0, `${what}: no FH_E_RANGE step`);
+    // A rejection found early needs no output-sized memory, so it may be
+    // the result from the first step.
+    assert.ok(range > 0 || reference.status === "rejected", `${what}: no FH_E_RANGE step`);
   }
 });
 
@@ -854,6 +868,52 @@ test("a strip's rejection comes before its payload is reserved (review of #313)"
     }
     assert.equal(got, expected, what);
     assert.equal(core.poisoned, false, what);
+  }
+});
+
+test("a combine's rejection comes before its output is reserved (Tools#314)", { skip }, () => {
+  // Spec 017 T087: a 64 MiB payload with 8 MiB free beside the inputs gives
+  // the rejection memory enough gives, plain, gzip and BGZF, not FH_E_RANGE:
+  // a gzip/BGZF sequence is measured by a dry run of the strip before
+  // anything its size is reserved (and the dry run stops at the rejected
+  // byte), and a plain one whose buffer does not fit is measured before the
+  // error. A clean sequence is FH_E_RANGE. Before, the buffer was reserved
+  // first (for gzip after inflating the whole sequence).
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+  const big = fastaBody(64 * 2 ** 20).subarray(3);
+  const cases = [
+    ["a BOM", file, "fasta", "\xef\xbb\xbf>s\n", "rejected:R7.byte-order-mark"],
+    ["a late header line", file, "fasta", ">s\nACGT\n;~late: 1\n", "rejected:R10.late-header"],
+    ["a GFF3 header before its version line", gff3Meta, "gff3", "#~a: 1\n", "rejected:G1.header-before-version-line"],
+    ["a header over its limit", file, "fasta", ";~a: " + "x".repeat(1100000) + "\n>s\n", "rejected:LIMIT.header-bytes"],
+    ["a GFF3 line 1 that is no version line", gff3Meta, "gff3", "chr1\t.\tgene\n", "rejected:G1.bad-version-line"],
+    ["a clean sequence", file, "fasta", ">s\n", "error:4"],
+  ];
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  for (const [what, metadata, container, head, expected] of cases) {
+    const plain = Buffer.concat([Buffer.from(head, "latin1"), big]);
+    for (const [variant, seq] of [["plain", plain], ["gzip", gzipSync(plain)], ["bgzf", gzipMembers(plain, 65280)]]) {
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      let toHold = 2 ** 32 - core.memoryBytes - 8 * 2 ** 20 - seq.length - metadata.length;
+      while (toHold > 2 ** 16) {
+        const before = core.memoryBytes;
+        const n = Math.min(2 ** 31 - 2 ** 17, toHold - 32);
+        assert.ok(core.rawNumber("fh_alloc", n) > 0, what);
+        toHold -= core.memoryBytes - before;
+      }
+      let got;
+      try {
+        const r = engine.combine(metadata, seq, { metadataContainer: container, container });
+        got = r.status === "written" ? "written" : `${r.status}:${r.diagnostic.code}`;
+      } catch (e) {
+        got = `error:${e.code}`;
+        assert.match(e.message, /memory ran out holding the combined output in memory/, `${what} ${variant}`);
+      }
+      assert.equal(got, expected, `${what} ${variant}`);
+      assert.equal(core.poisoned, false, `${what} ${variant}`);
+    }
   }
 });
 
