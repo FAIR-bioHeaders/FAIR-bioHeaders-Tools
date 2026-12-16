@@ -696,9 +696,10 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     ["gff3 without a version line, gzip (rejected)", gff3Meta, "gff3", gzipSync(utf8(GFF3_ROW.repeat(60000))), "gff3"],
     ["gff3 line 1 split across gzip members, header_bytes raised", gff3Meta, "gff3", Buffer.concat([gzipSync(utf8("##gff")), gzipSync(utf8("-version 3\n#~schema: x\n" + GFF3_ROW.repeat(60000)))]), "gff3", { raise_limits: { header_bytes: 2 ** 30 } }],
     ["gzip, header_bytes raised", file, "fasta", gzipSync(body, { level: 9 }), "fasta", { raise_limits: { header_bytes: 2 ** 30 } }],
-    // Spec 017 T089 (Tools#307): a long number is kept as its literal's
-    // digits (a hex literal converted to decimal once) and written from
-    // them; valid records, so the header is written.
+    // Spec 017 T089 (Tools#307): a long decimal-literal number is kept as
+    // its literal's digits and written from them; a hex literal stays
+    // binary and num-bigint prints it in decimal each time a text needs it.
+    // Valid records, so the header is written.
     ["a 900,000-digit integer", longNumber("7" + "3".repeat(899_999)), "metadata-yaml", tiny, "fasta"],
     ["a 250,000-digit hex integer", longNumber("0x" + "f".repeat(250_000)), "metadata-yaml", tiny, "fasta"],
     ["a 500,000-digit decimal", longNumber("-1." + "3".repeat(500_000)), "metadata-yaml", tiny, "fasta"],
