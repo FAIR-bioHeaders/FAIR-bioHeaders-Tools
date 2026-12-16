@@ -104,10 +104,14 @@ moved the SeqCol collection onto its own engine limit,
   sequence's framing fails, the record is invalid) is `status: rejected`
   with no output. The module holds both inputs and one output buffer (the
   stripped sequence with room for the header; for a gzip sequence, sized by
-  counting its decompressed bytes first), allocated fallibly with working
+  a dry run of the strip first), allocated fallibly with working
   room for the rest of the call: memory that runs out is `FH_E_RANGE` (the
   host's condition, not a verdict) and the instance stays usable (see
-  *Memory* for what can still trap). The same buffer passed as both inputs
+  *Memory* for what can still trap). A sequence the strip rejects is that
+  rejection, not `FH_E_RANGE`, when what does not fit is its output
+  (T087): a gzip/BGZF sequence's dry run finds it before anything its
+  size is reserved, and stops there, and a plain sequence whose buffer
+  does not fit is dry-run before the error. The same buffer passed as both inputs
   (a restamp) is copied in once. JS `engine.combine(metadata, sequence, { metadataContainer,
   container })` and `engine.convert(data, { from, to })`, each result with
   `output` (null when rejected); Java `FhEngine.combine(metadataContainer,
@@ -302,9 +306,10 @@ on the 0.1 module (a synthetic FASTA, `verify_bytes` and `strip_bytes`):
 Combine (0.4) holds what strip does, the input and its output, plus the
 metadata: measured on a fresh instance, a 256 MiB plain FASTA grows linear
 memory by the input plus 1.002 times the output under Node (160 MiB under
-Chicory, 1.004), and its gzip (about 290:1) by 1.017 times the output
-(Chicory 1.025; most of the excess is the working room's charge for a gzip
-sequence's header).
+Chicory, 1.004), and its gzip (about 290:1) by 1.005 times the output
+under Node since T087 (1.017 before, Chicory 1.025: most of that excess
+was the working room's charge for a gzip sequence's header, now measured
+by the dry run).
 A whole-input strip (`fh_strip_bytes`) holds the input and one payload
 buffer, sized exactly. A dry run of the strip into a counting sink comes
 first. It gives a rejection or a call failure exactly as before, before
@@ -346,14 +351,17 @@ header, 512 KiB plus 6 times its size (counted first, without keeping
 it); with the output buffer, 512 KiB plus 16 times the header (at most
 `header_bytes`) plus 128 bytes per header line plus 512 bytes per node plus the framer's room (three
 times the sequence's header block, and twice a GFF3's line 1, up to
-`header_bytes`; a gzip sequence is charged `header_bytes`). The header is
+`header_bytes`; a gzip sequence is measured by a dry run of its strip,
+three times its line 1, since T087; before, it was charged
+`header_bytes`). The header is
 written only as far as the header limits (past them the call is rejected
 with the limit's diagnostic), so its memory is bounded by them. So near
 the point where its result fits, every combine swept was `FH_E_RANGE`,
 not a trap (the contract lists the swept shapes, at the default header
 limits and at raised ones; the room is measured, not a bound). The room raises the least memory a
-combine needs: about 0.5 MiB more for small metadata, about 3.4 MiB more
-for a gzip sequence (5 MiB charged for a gzip GFF3), and for large
+combine needs: about 0.5 MiB more for small metadata (a gzip sequence
+the same as a plain one since T087; before, about 3.4 MiB more, and 5 MiB
+charged for a gzip GFF3), and for large
 metadata up to 12 times its text, decompressed (comments included), plus up to 10 MiB for
 20,000 nodes. A plain restamp is charged for its header block, not the
 file. Natively no room is

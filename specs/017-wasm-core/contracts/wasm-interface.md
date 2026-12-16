@@ -440,11 +440,29 @@ passes, the combine stream below.
 Combine's memory: the module holds both inputs and one output buffer,
 the stripped sequence with room for the header (the placeholder checksum
 fixes the header's length), into which the header is inserted in place;
-for a gzip/BGZF sequence the buffer is sized by a first pass that counts
-the decompressed bytes. Measured on a fresh instance: a plain FASTA grows
+for a gzip/BGZF sequence the buffer is sized by a dry run of the strip
+(T087, Tools#314: the strip's own pipeline into a sink that keeps
+nothing), which gives the payload's exact size. The dry run returns what
+the single pass returns first, in its order, before anything the
+sequence's size is reserved: the strip's rejection or call failure, then
+a GFF3 line 1 that is not a version line, then a header that cannot be
+written, then, for a GFF3 sequence that is one version line with no line
+end, the rejection its stamped header gets (the header follows on that
+line; `G1.bad-version-line`, computed as the single pass computes it;
+review of #328). It stops at the first rejected byte, so a gzip sequence rejected
+at its start (a BOM, a GFF3 header before its version line, a header
+over `header_bytes`) is not inflated whole first. A plain sequence's
+buffer is sized by the input; when it, or the room beside it, does not
+fit, the same dry run runs before the `FH_E_RANGE`, so that a rejection
+the strip, the version line or the header writer gives is the answer.
+The rejections that come only once the header is stamped stay behind the
+output buffer, as before T087: a stamped record that fails validation,
+and a generated header past `header_bytes` or `header_lines`. Whenever
+memory suffices, results are unchanged. Measured on a fresh instance: a plain FASTA grows
 linear memory by the input plus 1.002 to 1.004 times the output, its gzip
-by 1.017 to 1.025 times the output (Node, 256 MiB; Chicory, 160 MiB; the
-excess is the working room below, for gzip mostly the framer's charge). The buffer is
+by 1.017 to 1.025 times the output before T087 and 1.005 times since
+(Node, 256 MiB; Chicory, 160 MiB; the excess is the working room below,
+for gzip before T087 mostly the framer's charge). The buffer is
 allocated fallibly: when memory runs out the call fails with `FH_E_RANGE`
 ("memory ran out holding the combined output in memory (n bytes or more);
 use a host with more memory, or combine file to file where the binding
@@ -517,7 +535,20 @@ had:
   still be a version line; in a gzip sequence it can span decoder pieces and
   grows by doubling to that cap, which never holds more than twice the cap;
   review of #313); a plain sequence is
-  scanned for both, a gzip one is charged `header_bytes`.
+  scanned for both. A gzip/BGZF sequence is measured by its dry run: three
+  times the header block it held and, for GFF3, three times its line 1
+  (at most twice `header_bytes` + 2 bytes, as the doubling peaks), and
+  its lead (below) by its line 1 (before T087 both were charged
+  `header_bytes`, whatever the sequence held, so under a raised
+  `header_bytes` a gzip combine needed several times that much memory).
+  Before the dry run a gzip/BGZF sequence reserves and releases 512 KiB
+  for its inflater ("memory ran out reserving room to inflate the
+  sequence"); a header block its dry run cannot hold is `FH_E_RANGE`
+  ("memory ran out holding the sequence's header block while combining in
+  memory"; the same message when the dry run cannot hold a GFF3 line 1
+  that is an unended version line, which it keeps to give its G1). Before
+  that G1 check the combine's working room is reserved and released
+  ("memory ran out reserving room to stamp the header (n bytes)").
 
 The header is written only as far as the header limits: once what is
 written, framed, is past `header_bytes` or holds more than `header_lines`
@@ -546,8 +577,11 @@ not a guarantee: the allowances are measured, not
 bounds, and metadata of a shape they did not cover can need more and then
 traps. They raise the least memory a combine needs (measured, Node):
 about 0.5 MiB more for small metadata and for a plain restamp (charged for
-its header block, not the file); about 3.4 MiB more for a gzip sequence
-(the framer's charge, 5 MiB for a gzip GFF3); for large metadata, up to 12 times its text,
+its header block, not the file), a gzip sequence as a plain one since T087
+(measured by its dry run; before, about 3.4 MiB more, the framer's charge,
+5 MiB for a gzip GFF3: a 2 MiB gzip FASTA needed 5.5 MiB free beside the
+inputs and now 2.5 MiB, a gzip GFF3 10.1 MiB and now 2.1 MiB, and under a
+1 GiB `header_bytes` a gzip combine, never possible before, 2.5 MiB); for large metadata, up to 12 times its text,
 decompressed (a comment-heavy file is charged for its comments: 8 MB of
 comments need about 105 MiB where 24 MiB once sufficed) plus up to 10 MiB
 for 20,000 nodes (dense metadata of 52 KB: 16 MiB, against 7.4 MiB); for
@@ -1234,3 +1268,15 @@ call without poisoning the instance.
   0.10 already refuses; no export, signature, document key or code is
   added or removed, so the minor is not bumped again. The C ABI stays 0.7
   (its symbols are unchanged; the same codes, reported by the rule).
+- Still 0.10 (T087, Tools#314): `fh_combine_bytes` measures a gzip/BGZF
+  sequence by a dry run of its strip, and a plain one whose output does not
+  fit, before the `FH_E_RANGE`, so a sequence rejected at its first bytes
+  is that rejection where it was `FH_E_RANGE`, and a gzip combine's working
+  room is measured rather than charged at the header limit. Whenever
+  memory suffices it is 0.10's call: the same exports, documents,
+  outputs, diagnostics and codes, in the same order, and the parity cases
+  are byte-identical. Only some `FH_E_RANGE` became the result: that code
+  is a condition of the host, not a verdict (the same inputs give their
+  result with more memory), and every host already handles it on every
+  call. The C ABI stays 0.7 for the same reason (there `FH_E_RANGE`, in
+  Python `MemoryError`, became the rejection).

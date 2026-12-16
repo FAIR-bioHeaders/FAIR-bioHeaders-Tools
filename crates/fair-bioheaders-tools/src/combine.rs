@@ -1059,21 +1059,39 @@ impl Engine {
     /// stripped sequence with room for the header (whose length the
     /// placeholder checksum fixes), and the header is inserted in place; so
     /// beside the input the call holds about the output (for a gzip/BGZF
-    /// sequence, its decompressed size plus the header, counted by a first
-    /// inflating pass). That allocation is fallible, together with working
-    /// room for what follows it (released at once, so it stays free): when
-    /// memory runs out there the call returns [`CombineError::OutOfMemory`]
-    /// instead of aborting. What comes before it is not fallible: reading
-    /// the record and writing its header (several times the metadata's
-    /// size, bounded by the engine's metadata limits).
+    /// sequence, its payload's exact size plus the header, measured by a
+    /// dry run of the strip into a sink that keeps nothing). That
+    /// allocation is fallible, together with working room for what follows
+    /// it (released at once, so it stays free): when memory runs out there
+    /// the call returns [`CombineError::OutOfMemory`] instead of aborting.
+    /// What comes before it is not fallible: reading the record and writing
+    /// its header (several times the metadata's size, bounded by the
+    /// engine's metadata limits).
     ///
     /// Errors keep the reference's order: the sequence's (its framing and,
-    /// for GFF3, its version line) before the header's.
+    /// for GFF3, its version line) before the header's. They also come
+    /// before the output buffer's [`CombineError::OutOfMemory`] (spec 017
+    /// T087, Tools#314): a gzip/BGZF sequence's dry run returns them before
+    /// anything its size is reserved (and stops at the first rejected byte,
+    /// rather than inflating the whole input first), and a plain sequence
+    /// whose buffer does not fit gets the same dry run before the error.
     pub fn combine_value(
         &self,
         record: &Value,
         sequence: &[u8],
         container: Container,
+    ) -> Result<Combined, CombineError> {
+        self.combine_value_failing(record, sequence, container, fault::fails())
+    }
+
+    /// [`Engine::combine_value`]; `fail` makes the output buffer's
+    /// allocation fail, as when memory runs out (fault injection).
+    fn combine_value_failing(
+        &self,
+        record: &Value,
+        sequence: &[u8],
+        container: Container,
+        fail: bool,
     ) -> Result<Combined, CombineError> {
         crate::engine::guard(|| {
             let stamp = Stamp::new(self, record, container)?;
@@ -1086,20 +1104,39 @@ impl Engine {
             let header_lines = placeholder
                 .as_ref()
                 .map_or(0, |h| memchr::memchr_iter(b'\n', h).count());
-            let (mut output, _) = self
-                .strip_bytes_reserving(
-                    container,
-                    sequence,
-                    header_len,
-                    self.working_room(&stamp, header_len, header_lines, sequence),
-                    fault::fails(),
-                )
-                .map_err(|e| match e {
-                    ReservingStripError::Strip(e) => CombineError::from(e),
-                    ReservingStripError::OutOfMemory { output, room } => {
-                        out_of_memory(output, room)
+            // A gzip/BGZF sequence is measured first, by a dry run of the
+            // strip: its rejections come before anything its size is
+            // reserved, and it gives the payload's exact size (spec 017
+            // T087, Tools#314). A plain sequence's payload is at most the
+            // input, so it needs no measuring.
+            let measured = if sequence.starts_with(&crate::gzip::MAGIC) {
+                Some(self.measure_sequence(&stamp, sequence, &placeholder)?)
+            } else {
+                None
+            };
+            let (mut output, _) = match self.strip_bytes_reserving(
+                container,
+                sequence,
+                measured.map_or(sequence.len(), |m| m.payload),
+                header_len,
+                self.working_room(&stamp, header_len, header_lines, sequence, measured),
+                fail,
+            ) {
+                Ok(stripped) => stripped,
+                Err(ReservingStripError::Strip(e)) => return Err(CombineError::from(e)),
+                Err(ReservingStripError::OutOfMemory { output, room }) => {
+                    // A plain sequence that does not fit is measured now,
+                    // so that its rejection, not the memory, is the answer
+                    // when it has one; its OOM otherwise.
+                    if measured.is_none() {
+                        match self.measure_sequence(&stamp, sequence, &placeholder) {
+                            Ok(_) | Err(CombineError::OutOfMemory(_)) => {}
+                            Err(e) => return Err(e),
+                        }
                     }
-                })?;
+                    return Err(out_of_memory(output, room));
+                }
+            };
             let split = if stamp.kind == Kind::Gff3 {
                 split_lead(&output)?
             } else {
@@ -1301,6 +1338,7 @@ impl Engine {
         header_len: usize,
         header_lines: usize,
         sequence: &[u8],
+        measured: Option<Measured>,
     ) -> usize {
         if !room::RESERVED {
             return 0;
@@ -1314,24 +1352,125 @@ impl Engine {
             .saturating_add(lines.saturating_mul(room::PER_HEADER_LINE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
-            .saturating_add(self.framer_room(stamp.kind, sequence))
-            .saturating_add(self.lead_room(stamp.kind, sequence))
+            .saturating_add(match measured {
+                Some(m) => self.measured_framer_room(stamp.kind, m),
+                None => self.framer_room(stamp.kind, sequence),
+            })
+            .saturating_add(self.lead_room(stamp.kind, sequence, measured))
+    }
+
+    /// [`Engine::framer_room`] of a sequence its dry run measured
+    /// ([`Measured`]; a gzip/BGZF one, spec 017 T087): three times its
+    /// header block, as for a plain input, and for GFF3 its line 1, which
+    /// can span decoder pieces and grow by doubling: under three times what
+    /// is kept, and never past twice the cap (review of #313). Before, a
+    /// gzip sequence was charged the header limit for both, whatever it
+    /// held.
+    fn measured_framer_room(&self, kind: Kind, measured: Measured) -> usize {
+        let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(2);
+        let first = if kind == Kind::Gff3 {
+            measured
+                .first_line
+                .min(cap)
+                .saturating_mul(3)
+                .min(cap.saturating_mul(2))
+        } else {
+            0
+        };
+        measured.header.saturating_mul(3).saturating_add(first)
     }
 
     /// The room for the stamp's copies of a GFF3 sequence's line 1
-    /// ([`room::PER_LEAD_BYTE`]): line 1 of a plain input, up to the header
-    /// limit, or the limit for a gzip one.
-    fn lead_room(&self, kind: Kind, sequence: &[u8]) -> usize {
+    /// ([`room::PER_LEAD_BYTE`]): line 1 of a plain input, or as a gzip
+    /// one's dry run measured it ([`Measured`]), up to the header limit.
+    fn lead_room(&self, kind: Kind, sequence: &[u8], measured: Option<Measured>) -> usize {
         if kind != Kind::Gff3 {
             return 0;
         }
         let cap = self.size_limit(LimitKind::HeaderBytes).saturating_add(16);
-        let first = if sequence.starts_with(&crate::gzip::MAGIC) {
-            cap
-        } else {
-            memchr::memchr2(b'\n', b'\r', sequence).map_or(sequence.len(), |i| i + 1)
+        let first = match measured {
+            Some(m) => m.first_line,
+            None => memchr::memchr2(b'\n', b'\r', sequence).map_or(sequence.len(), |i| i + 1),
         };
         first.min(cap).saturating_mul(room::PER_LEAD_BYTE)
+    }
+
+    /// The dry run of a combine's strip of `sequence` (spec 017 T087,
+    /// Tools#314): the strip's own pipeline into a sink that keeps nothing,
+    /// so it returns what the single pass returns first, in its order: the
+    /// strip's rejection or call failure, then for GFF3 a line 1 that is
+    /// not a version line ([`split_lead`]'s verdict, followed as the
+    /// payload passes), then the placeholder header's error, then for a
+    /// GFF3 payload that is one version line with no line end the
+    /// rejection the checksum step gives once the header is stamped onto
+    /// it (review of #328). Otherwise it measures the sequence
+    /// ([`Measured`]). The framer's buffers grow
+    /// fallibly here: memory that runs out is [`CombineError::OutOfMemory`].
+    /// A gzip/BGZF sequence first reserves room for the inflater (in Wasm,
+    /// as [`reserve_room`]).
+    fn measure_sequence(
+        &self,
+        stamp: &Stamp,
+        sequence: &[u8],
+        placeholder: &Result<Vec<u8>, CombineError>,
+    ) -> Result<Measured, CombineError> {
+        if sequence.starts_with(&crate::gzip::MAGIC) {
+            reserve_room(room::FIXED, "inflate the sequence")?;
+        }
+        let sink = LeadSink {
+            lead: (stamp.kind == Kind::Gff3).then(LeadCheck::default),
+            unended: Vec::new(),
+            out_of_memory: false,
+        };
+        let mut dry = StripPump::new(self, stamp.container, sink)?.fallible();
+        let pushed = dry
+            .push_input(Some(sequence))
+            .and_then(|()| dry.push_input(None));
+        if dry.out_of_memory() || dry.writer_mut().out_of_memory {
+            drop(dry);
+            return Err(CombineError::OutOfMemory(
+                "memory ran out holding the sequence's header block while combining in memory; \
+                 use a host with more memory, or combine file to file where the binding can"
+                    .to_owned(),
+            ));
+        }
+        pushed?;
+        let summary = dry.summary();
+        let sink = dry.into_writer();
+        if sink
+            .lead
+            .as_ref()
+            .is_some_and(|lead| !lead.is_version_line())
+        {
+            return Err(bad_version_line());
+        }
+        let placeholder = match placeholder {
+            Ok(placeholder) => placeholder,
+            Err(e) => return Err(e.clone()),
+        };
+        let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let measured = Measured {
+            payload: size(summary.payload_bytes),
+            header: size(summary.header_bytes),
+            first_line: sink.lead.as_ref().map_or(0, |lead| lead.length),
+        };
+        if sink.lead.as_ref().is_some_and(|lead| !lead.ended) {
+            // A GFF3 payload that is one version line with no line end
+            // (review of #328): the header is stamped onto that line, and
+            // the single pass rejects it when it computes the checksum. The
+            // payload is that line, kept by the sink; the same computation
+            // on it gives the same rejection here, before the buffer.
+            debug_assert_eq!(sink.unended.len(), measured.payload);
+            let lines = memchr::memchr_iter(b'\n', placeholder).count();
+            reserve_room(
+                self.working_room(stamp, placeholder.len(), lines, sequence, Some(measured)),
+                "stamp the header",
+            )?;
+            let mut hasher = stamp.hasher_with(&sink.unended, placeholder)?;
+            hasher.feed(&[])?;
+            stamp.checksum(hasher)?;
+        }
+        Ok(measured)
     }
 
     /// Reserve and release at once room for reading `metadata` and writing
@@ -1782,6 +1921,143 @@ fn bad_version_line() -> CombineError {
         "GFF3 must begin with ##gff-version 3, optionally with a .x.y version \
          (FAIR-bioHeaders-Specification docs/FHGFF3.md G1)",
     ))
+}
+
+/// What the dry run of an in-memory combine's strip measured
+/// ([`Engine::measure_sequence`]; spec 017 T087).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Measured {
+    /// The stripped payload's exact size.
+    payload: usize,
+    /// The removed header lines' bytes.
+    header: usize,
+    /// GFF3 only: the payload's line 1 (its lead), up to and including its
+    /// first CR or LF, as [`Engine::lead_room`] counts a plain input's.
+    first_line: usize,
+}
+
+/// The dry run's sink: for GFF3 it follows the payload's line 1
+/// ([`LeadCheck`]), and keeps it only while it is a version line that has
+/// not ended (at most what the framer lets through: `header_bytes` + 2
+/// bytes and one decoder piece), for the rejection of a payload that is
+/// that one line ([`Engine::measure_sequence`]). It keeps nothing else.
+struct LeadSink {
+    lead: Option<LeadCheck>,
+    unended: Vec<u8>,
+    /// Whether `unended` could not grow.
+    out_of_memory: bool,
+}
+
+impl Write for LeadSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if let Some(lead) = &mut self.lead {
+            lead.feed(data);
+            if lead.ended || lead.state == LeadState::No {
+                self.unended = Vec::new();
+            } else {
+                // Still open: all of `data` is line 1.
+                if self.unended.try_reserve(data.len()).is_err() {
+                    self.out_of_memory = true;
+                    return Err(std::io::ErrorKind::OutOfMemory.into());
+                }
+                self.unended.extend_from_slice(data);
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`is_gff3_version_line`] of the payload's line 1 (what [`split_lead`]
+/// judges), decided as the bytes pass, holding none of them: the literal
+/// `##gff-version 3`, then either nothing, spaces and tabs, or `.x.y` with
+/// ASCII digits followed by spaces and tabs.
+#[derive(Default)]
+struct LeadCheck {
+    state: LeadState,
+    /// Line 1's length so far, its CR or LF included once seen.
+    length: usize,
+    ended: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeadState {
+    /// This many bytes of the literal matched.
+    Literal(usize),
+    /// In `.x.y`: part 1 or 2, and the digits of that part so far.
+    Version { part: u8, digits: usize },
+    /// Spaces and tabs after the version.
+    Blanks,
+    /// Not a version line.
+    No,
+}
+
+impl Default for LeadState {
+    fn default() -> LeadState {
+        LeadState::Literal(0)
+    }
+}
+
+/// The literal a GFF3 version line starts with ([`is_gff3_version_line`]).
+const VERSION_LITERAL: &[u8] = b"##gff-version 3";
+
+impl LeadCheck {
+    fn feed(&mut self, data: &[u8]) {
+        if self.ended {
+            return;
+        }
+        let (text, end) = match memchr::memchr2(b'\n', b'\r', data) {
+            Some(i) => (&data[..i], true),
+            None => (data, false),
+        };
+        self.length = self.length.saturating_add(text.len() + usize::from(end));
+        self.ended = end;
+        for &b in text {
+            if self.state == LeadState::No {
+                break;
+            }
+            self.state = match self.state {
+                LeadState::Literal(n) if n < VERSION_LITERAL.len() => {
+                    if b == VERSION_LITERAL[n] {
+                        LeadState::Literal(n + 1)
+                    } else {
+                        LeadState::No
+                    }
+                }
+                LeadState::Literal(_) => match b {
+                    b'.' => LeadState::Version { part: 1, digits: 0 },
+                    b' ' | b'\t' => LeadState::Blanks,
+                    _ => LeadState::No,
+                },
+                LeadState::Version { part, digits } => match b {
+                    b'0'..=b'9' => LeadState::Version {
+                        part,
+                        digits: digits + 1,
+                    },
+                    b'.' if part == 1 && digits > 0 => LeadState::Version { part: 2, digits: 0 },
+                    b' ' | b'\t' if part == 2 && digits > 0 => LeadState::Blanks,
+                    _ => LeadState::No,
+                },
+                LeadState::Blanks => match b {
+                    b' ' | b'\t' => LeadState::Blanks,
+                    _ => LeadState::No,
+                },
+                LeadState::No => LeadState::No,
+            };
+        }
+    }
+
+    fn is_version_line(&self) -> bool {
+        match self.state {
+            LeadState::Literal(n) => n == VERSION_LITERAL.len(),
+            LeadState::Version { part, digits } => part == 2 && digits > 0,
+            LeadState::Blanks => true,
+            LeadState::No => false,
+        }
+    }
 }
 
 /// A strip sink for one pass: it holds back the GFF3 lead line, then
@@ -2661,6 +2937,318 @@ mod tests {
         let mut items = items.clone();
         items.push((key.to_owned(), value));
         Value::Object(items)
+    }
+
+    fn bgzf(data: &[u8], block: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for piece in data.chunks(block).chain(std::iter::once(&[][..])) {
+            out.extend_from_slice(&gzip(piece));
+        }
+        out
+    }
+
+    fn fhgff3_record(engine: &Engine) -> Value {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/r4-current/fhgff3/annotation.fhgff3.gff3");
+        engine
+            .read_metadata(Container::Gff3, &std::fs::read(example).unwrap())
+            .unwrap()
+    }
+
+    /// `input` plain, gzip and BGZF (blocks of 65,280 and of 1,000 bytes).
+    fn transports(input: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("plain", input.to_vec()),
+            ("gzip", gzip(input)),
+            ("bgzf", bgzf(input, 65_280)),
+            ("small blocks", bgzf(input, 1_000)),
+        ]
+    }
+
+    fn outcome(result: Result<Combined, CombineError>) -> String {
+        match result {
+            Ok(c) => format!("written {} {}", c.checksum, c.output.len()),
+            Err(CombineError::Rejected(d)) => format!("rejected {}", d.code),
+            Err(CombineError::OutOfMemory(m)) => format!("out of memory: {m}"),
+            Err(CombineError::Engine(e)) => format!("failed {e}"),
+        }
+    }
+
+    /// The payload's line 1 judged as it passes ([`LeadCheck`]) is
+    /// [`split_lead`]'s verdict, and its length the plain input's count
+    /// ([`Engine::lead_room`]), however the bytes are split.
+    #[test]
+    fn the_lead_check_is_split_lead_s_verdict_however_split() {
+        let lines: &[&[u8]] = &[
+            b"##gff-version 3",
+            b"##gff-version 3.1.26",
+            b"##gff-version 3.1.26 \t ",
+            b"##gff-version 3 \t",
+            b"##gff-version 3.1",
+            b"##gff-version 3.1.",
+            b"##gff-version 3.",
+            b"##gff-version 3..1",
+            b"##gff-version 3.a.1",
+            b"##gff-version 3.1.2.3",
+            b"##gff-version 3.1.2x",
+            b"##gff-version 3 x",
+            b"##gff-version 31",
+            b"##gff-version 3\x0b",
+            b" ##gff-version 3",
+            b"##gff-version",
+            b"##gff-version 2",
+            b"#gff-version 3",
+            b"chr1\t.\tgene",
+            b"",
+        ];
+        let ends: &[&[u8]] = &[
+            b"",
+            b"\n",
+            b"\r",
+            b"\r\n",
+            b"\nchr1\n",
+            b"\r\nchr1\r\n",
+            b"\rx",
+        ];
+        let mut checked = 0;
+        for line in lines {
+            for end in ends {
+                let body = [*line, *end].concat();
+                let expected = split_lead(&body).is_ok();
+                let length = memchr::memchr2(b'\n', b'\r', &body).map_or(body.len(), |i| i + 1);
+                for size in 1..=body.len().max(1) {
+                    let mut lead = LeadCheck::default();
+                    for piece in body.chunks(size) {
+                        lead.feed(piece);
+                    }
+                    lead.feed(&[]);
+                    assert_eq!(lead.is_version_line(), expected, "{body:?} in {size}s");
+                    assert_eq!(lead.length, length, "{body:?} in {size}s");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1_000, "{checked}");
+    }
+
+    /// Spec 017 T087 (Tools#314): the dry run measures what the strip
+    /// gives (the payload's size, the header block's, the lead's), plain,
+    /// gzip and BGZF.
+    #[test]
+    fn the_dry_run_measures_what_the_strip_gives() {
+        let engine = Engine::new().unwrap();
+        let fhr = record(&engine);
+        let fhgff3 = fhgff3_record(&engine);
+        let annotation = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/r4-current/fhgff3/annotation.fhgff3.gff3"),
+        )
+        .unwrap();
+        let mut long_lead = b"##gff-version 3".to_vec();
+        long_lead.resize(200_000, b' ');
+        long_lead.extend_from_slice(b"\r\nchr1\t.\tgene\n");
+        let example = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/example.fhr.fasta"),
+        )
+        .unwrap();
+        for (what, record, container, input) in [
+            ("fasta with a header", &fhr, Container::Fasta, example),
+            ("fasta", &fhr, Container::Fasta, b">s\nACGT\n".to_vec()),
+            ("gff3 with a header", &fhgff3, Container::Gff3, annotation),
+            ("gff3, a long lead", &fhgff3, Container::Gff3, long_lead),
+        ] {
+            let (payload, summary) = engine.strip_bytes(container, &input).unwrap();
+            let lead = if container == Container::Gff3 {
+                memchr::memchr2(b'\n', b'\r', &payload).map_or(payload.len(), |i| i + 1)
+            } else {
+                0
+            };
+            let stamp = Stamp::new(&engine, record, container).unwrap();
+            for (variant, sequence) in transports(&input) {
+                let measured = engine
+                    .measure_sequence(&stamp, &sequence, &Ok(Vec::new()))
+                    .unwrap();
+                assert_eq!(
+                    measured,
+                    Measured {
+                        payload: payload.len(),
+                        header: summary.header_bytes as usize,
+                        first_line: lead,
+                    },
+                    "{what} {variant}"
+                );
+            }
+        }
+    }
+
+    /// Spec 017 T087 (Tools#314): a sequence's rejection, a GFF3 line 1
+    /// that is no version line and a header that cannot be written come
+    /// before the output buffer is reserved, plain, gzip and BGZF: with
+    /// the buffer's allocation failing, the answer is the one memory
+    /// enough gives, not `OutOfMemory`. Before, a gzip sequence was
+    /// inflated whole and the buffer reserved before anything was framed.
+    #[test]
+    fn a_rejection_comes_before_the_output_is_reserved() {
+        // The record nested past the writer's depth needs a big stack in a
+        // debug build.
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(a_rejection_comes_before_the_output_is_reserved_on_a_big_stack)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn a_rejection_comes_before_the_output_is_reserved_on_a_big_stack() {
+        let engine = Engine::new().unwrap();
+        let fhr = record(&engine);
+        let fhgff3 = fhgff3_record(&engine);
+        let mut deep = Value::Null;
+        for _ in 0..serialize::MAX_DEPTH + 5 {
+            deep = Value::Array(vec![deep]);
+        }
+        let deep = with(&fhr, "deep", deep);
+        let mut body = Vec::new();
+        while body.len() < 1 << 20 {
+            body.extend_from_slice(
+                b"ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n",
+            );
+        }
+        let limit = format!(";~a: {}\n>s\n", "x".repeat(1_100_000));
+        // (what, record, container, the sequence's first bytes, outcome).
+        type Case<'a> = (&'a str, &'a Value, Container, &'a [u8], &'a str);
+        let cases: [Case; 7] = [
+            (
+                "a BOM",
+                &fhr,
+                Container::Fasta,
+                b"\xef\xbb\xbf>s\n",
+                "rejected R7.byte-order-mark",
+            ),
+            (
+                "a late header line",
+                &fhr,
+                Container::Fasta,
+                b">s\nACGT\n;~late: 1\n",
+                "rejected R10.late-header",
+            ),
+            (
+                "a GFF3 header before its version line",
+                &fhgff3,
+                Container::Gff3,
+                b"#~a: 1\n",
+                "rejected G1.header-before-version-line",
+            ),
+            (
+                "a header over its limit",
+                &fhr,
+                Container::Fasta,
+                limit.as_bytes(),
+                "rejected LIMIT.header-bytes",
+            ),
+            (
+                "a GFF3 line 1 that is no version line",
+                &fhgff3,
+                Container::Gff3,
+                b"chr1\t.\tgene\n",
+                "rejected G1.bad-version-line",
+            ),
+            (
+                "a header the writer refuses",
+                &deep,
+                Container::Fasta,
+                b">s\n",
+                "rejected LIMIT.yaml-depth",
+            ),
+            (
+                "a clean sequence",
+                &fhr,
+                Container::Fasta,
+                b">s\n",
+                "out of memory",
+            ),
+        ];
+        for (what, record, container, head, expected) in cases {
+            let input = [head, &body[..]].concat();
+            let mut late = input.clone();
+            late.extend_from_slice(b";~late: 1\n");
+            for (variant, sequence) in transports(&input) {
+                let single = outcome(engine.combine_value(record, &sequence, container));
+                let failing =
+                    outcome(engine.combine_value_failing(record, &sequence, container, true));
+                assert!(failing.starts_with(expected), "{what} {variant}: {failing}");
+                if expected.starts_with("rejected") {
+                    assert_eq!(failing, single, "{what} {variant}");
+                } else {
+                    assert!(single.starts_with("written"), "{what} {variant}: {single}");
+                    assert!(
+                        failing.contains("memory ran out holding the combined output in memory"),
+                        "{failing}"
+                    );
+                }
+            }
+        }
+        // Review of #328: a GFF3 payload that is one version line with no
+        // line end passes the strip and the lead check, and the single pass
+        // rejects it when the header is stamped onto that line: the dry run
+        // gives that rejection before the buffer, the same one.
+        for line in [
+            &b"##gff-version 3"[..],
+            b"##gff-version 3.1.26",
+            b"##gff-version 3 \t",
+        ] {
+            let mut variants = transports(line);
+            variants.push(("members of 4 bytes", bgzf(line, 4)));
+            for (variant, sequence) in variants {
+                let single = outcome(engine.combine_value(&fhgff3, &sequence, Container::Gff3));
+                let failing = outcome(engine.combine_value_failing(
+                    &fhgff3,
+                    &sequence,
+                    Container::Gff3,
+                    true,
+                ));
+                assert_eq!(single, "rejected G1.bad-version-line", "{line:?} {variant}");
+                assert_eq!(failing, single, "{line:?} {variant}");
+                // The diagnostic itself (message, line) is the single pass's.
+                let full = |fail| match engine.combine_value_failing(
+                    &fhgff3,
+                    &sequence,
+                    Container::Gff3,
+                    fail,
+                ) {
+                    Err(CombineError::Rejected(d)) => format!("{d:?}"),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(full(true), full(false), "{line:?} {variant}");
+            }
+        }
+        // Compressed transport checks keep their verdicts: a truncated
+        // stream and trailing garbage, with the buffer failing or not.
+        let gz = gzip(&[&b">s\n"[..], &body].concat());
+        for (what, sequence, code) in [
+            (
+                "truncated",
+                gz[..gz.len() - 3].to_vec(),
+                "rejected R1.gzip-truncated",
+            ),
+            (
+                "cut in its data",
+                gz[..gz.len() / 2].to_vec(),
+                "rejected R1.gzip-truncated",
+            ),
+            (
+                "trailing garbage",
+                [&gz[..], b"junk"].concat(),
+                "rejected R1.gzip-trailing-data",
+            ),
+        ] {
+            let single = outcome(engine.combine_value(&fhr, &sequence, Container::Fasta));
+            let failing =
+                outcome(engine.combine_value_failing(&fhr, &sequence, Container::Fasta, true));
+            assert_eq!(single, code, "{what}");
+            assert_eq!(failing, code, "{what}");
+        }
     }
 
     /// Review of #313 (m1): GFF3's line 1 grows by doubling capped at what

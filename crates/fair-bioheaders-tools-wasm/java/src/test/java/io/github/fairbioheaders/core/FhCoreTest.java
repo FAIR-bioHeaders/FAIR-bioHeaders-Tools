@@ -669,6 +669,16 @@ class FhCoreTest {
             // all built at once).
             {"metadata failing its schema item by item", failingList(false, 3000), FhCore.C_METADATA_YAML, tiny,
                 FhCore.C_FASTA, 1L << 20},
+            // Spec 017 T087 (Tools#314): a gzip/BGZF sequence is measured by a dry run of the strip,
+            // which returns its rejection before anything its size is reserved and sizes the
+            // framer's room by what it holds (before, a gzip sequence was charged the header limit:
+            // under a raised limit it never fitted).
+            {"a BOM, gzip (rejected)", file, FhCore.C_FASTA, gzip(concat(new byte[] {(byte) 0xef, (byte) 0xbb, (byte) 0xbf}, body), 6),
+                FhCore.C_FASTA},
+            {"a late header line, BGZF (rejected)", file, FhCore.C_FASTA,
+                gzipMembers(concat(">s\nACGT\n;~late: 1\n".getBytes(StandardCharsets.US_ASCII), body), 65280), FhCore.C_FASTA},
+            {"gzip, header_bytes raised", file, FhCore.C_FASTA, gzip(body, 9), FhCore.C_FASTA, 1L << 16,
+                "{\"raise_limits\":{\"header_bytes\":1073741824}}"},
         };
         for (Object[] c : cases) {
             long step = c.length > 5 ? (long) c[5] : 1 << 16;
@@ -879,6 +889,50 @@ class FhCoreTest {
         FhCore.Result r = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
         assertEquals("written", outcome(r));
         assertTrue(java.util.Arrays.equals(reference.data(), r.data()));
+    }
+
+    @Test
+    void aCombineRejectionComesBeforeItsOutputIsReserved() throws Exception {
+        // Spec 017 T087 (Tools#314): a 32 MiB payload with 4 MiB free beside the inputs gives the
+        // rejection memory enough gives, plain, gzip and BGZF, not FH_E_RANGE: a gzip/BGZF sequence
+        // is measured by a dry run of the strip before anything its size is reserved, and a plain
+        // one whose buffer does not fit is measured before the error. A clean sequence is
+        // FH_E_RANGE. Before, the buffer was reserved first (for gzip after inflating the whole
+        // sequence).
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] gff3 = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        byte[] big = java.util.Arrays.copyOfRange(fastaBody(32 << 20), 3, 32 << 20);
+        Object[][] cases = {
+            {file, FhCore.C_FASTA, "\u00ef\u00bb\u00bf>s\n", "rejected:R7.byte-order-mark"},
+            {file, FhCore.C_FASTA, ">s\nACGT\n;~late: 1\n", "rejected:R10.late-header"},
+            {gff3, FhCore.C_GFF3, "#~a: 1\n", "rejected:G1.header-before-version-line"},
+            {file, FhCore.C_FASTA, ";~a: " + "x".repeat(1100000) + "\n>s\n", "rejected:LIMIT.header-bytes"},
+            {gff3, FhCore.C_GFF3, "chr1\t.\tgene\n", "rejected:G1.bad-version-line"},
+            {file, FhCore.C_FASTA, ">s\n", "error:4"},
+        };
+        for (Object[] c : cases) {
+            byte[] metadata = (byte[]) c[0];
+            int container = (int) c[1];
+            byte[] plain = concat(((String) c[2]).getBytes(StandardCharsets.ISO_8859_1), big);
+            Object[][] variants = {{"plain", plain}, {"gzip", gzip(plain, 6)}, {"bgzf", gzipMembers(plain, 65280)}};
+            for (Object[] v : variants) {
+                byte[] seq = (byte[]) v[1];
+                String where = c[3] + " " + v[0];
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                holdAllBut(core, (4L << 20) + seq.length + metadata.length, where);
+                String got;
+                try {
+                    got = outcome(engine.combine(container, metadata, container, seq));
+                } catch (FhException e) {
+                    got = "error:" + e.code();
+                    assertTrue(e.getMessage().contains("memory ran out holding the combined output in memory"),
+                            where + ": " + e.getMessage());
+                }
+                assertEquals(c[3], got, where);
+                assertTrue(!core.poisoned(), where);
+            }
+        }
     }
 
     // "written", or "rejected:" and the diagnostic's code.
