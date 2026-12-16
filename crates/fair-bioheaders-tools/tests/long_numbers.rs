@@ -39,31 +39,34 @@ fn number(record: &Value) -> &Number {
     }
 }
 
-/// The least time, of three, that reading `lexeme` and writing its texts
-/// takes: the steps every read, validation and combine of a number goes
-/// through (its value, its canonical text, the JSON text the schema check
-/// parses, the JSON value).
+/// How long reading `lexeme` and writing its texts takes: the steps every
+/// read, validation and combine of a number goes through (its value, its
+/// canonical text, the JSON text the schema check parses, the JSON value).
 fn cost(lexeme: &str) -> Duration {
-    (0..3)
-        .map(|_| {
-            let start = Instant::now();
-            let n = Number::parse_json(lexeme).unwrap();
-            let canonical = n.canonical();
-            let json = Value::Number(n).to_json();
-            assert!(!canonical.is_empty() && json.is_number());
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
+    let start = Instant::now();
+    let n = Number::parse_json(lexeme).unwrap();
+    let canonical = n.canonical();
+    let json = Value::Number(n).to_json();
+    assert!(!canonical.is_empty() && json.is_number());
+    start.elapsed()
 }
 
-/// Nine times the digits take about nine times as long (linear). Before
-/// Tools#307 the value was built with `num-bigint`'s quadratic decimal
-/// parse, and a decimal's trailing zeros were removed one division at a
-/// time: about 50 and 80 times as long. The bound, 25, leaves room for
-/// noise (a debug build of this crate, optimized dependencies).
+/// The span the scaling test compares: 27 times the digits.
+const SPAN: usize = 27;
+
+/// 27 times the digits take about 27 times as long (linear); quadratic
+/// code takes up to 729 times as long. Before Tools#307 the value was built
+/// with `num-bigint`'s quadratic decimal parse, and a decimal's trailing
+/// zeros were removed one division at a time: in this debug build (where
+/// the unoptimized linear steps dilute the optimized quadratic parse) about
+/// 160 times as long or more. The bound, 100, leaves almost 4 times the
+/// linear ratio for noise on a loaded machine: each size's time is the
+/// least of seven, the two sizes timed in turn so that a burst of load
+/// slows both.
 #[test]
 fn numbers_are_read_and_written_in_linear_time() {
+    const BOUND_RATIO: f64 = 100.0;
+    const RUNS: usize = 7;
     type Shape = (&'static str, usize, fn(usize) -> String);
     let shapes: [Shape; 4] = [
         ("an integer", DIGITS, |n| format!("7{}", "3".repeat(n - 1))),
@@ -78,17 +81,21 @@ fn numbers_are_read_and_written_in_linear_time() {
         }),
     ];
     for (what, digits, lexeme) in shapes {
-        let small = cost(&lexeme(digits / 9));
-        let large = cost(&lexeme(digits));
+        let (small_text, large_text) = (lexeme(digits / SPAN), lexeme(digits));
+        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..RUNS {
+            small = small.min(cost(&small_text));
+            large = large.min(cost(&large_text));
+        }
         let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
         eprintln!(
             "{what}: {} digits {small:?}, {digits} digits {large:?}: {ratio:.1} times",
-            digits / 9
+            digits / SPAN
         );
         assert!(
-            ratio < 25.0,
+            ratio < BOUND_RATIO,
             "{what}: {digits} digits took {large:?}, {} digits {small:?}: {ratio:.1} times",
-            digits / 9
+            digits / SPAN
         );
     }
 }
