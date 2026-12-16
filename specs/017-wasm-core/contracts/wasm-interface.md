@@ -1271,13 +1271,13 @@ call without poisoning the instance.
   added or removed, so the minor is not bumped again. The C ABI stays 0.7
   (its symbols are unchanged; the same codes, reported by the rule).
 - Still 0.10 (T088, Tools#310): a gzip decoder that does not fit is
-  `FH_E_RANGE` where the chunked SeqCol and the FHGFF3 header report of
-  a gzip target or genome trapped; whenever memory suffices every call is unchanged
-  (the parity cases are byte-identical, and each call's least memory is
-  the same). The fault-injection build (never a
-  release artifact) adds the test export `fh_test_inflater`. The C ABI
-  stays 0.7 (natively the decoder's output buffer is now fallible:
-  `FH_E_RANGE`, `MemoryError`).
+  `FH_E_RANGE` where the chunked SeqCol and the FHGFF3 header report of a
+  gzip target or genome trapped; whenever memory suffices every call is
+  unchanged (the parity cases are byte-identical, and each call's least
+  memory is unchanged within build-to-build variation, about 10 KiB). The
+  fault-injection build (never a release artifact) adds the test export
+  `fh_test_inflater`. The C ABI stays 0.7 (natively the decoder's output
+  buffer is now fallible: `FH_E_RANGE`, `MemoryError`).
 - Still 0.10 (T087, Tools#314): `fh_combine_bytes` measures a gzip/BGZF
   sequence by a dry run of its strip, and a plain one whose output does not
   fit, before the `FH_E_RANGE`, so a sequence rejected at its first bytes
