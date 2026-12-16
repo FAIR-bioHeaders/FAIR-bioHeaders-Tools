@@ -87,6 +87,12 @@ transition .github/workflows/pin-audit.yml
 exempt bioheaders/assess/data/*.schema.json
 # Decision 29: Galaxy stays in Tools, with its test.
 exempt tests/galaxy_metadata_tool_test.py
+# Decision 29 follow-through (#197): the transitional release preflight no
+# longer holds Galaxy @TOOL_VERSION@ as a package-version holder (the
+# Tools-Python copy already retired it); the Galaxy clause and its test here
+# track the wrapper, not the package, and are edited only in Tools.
+exempt scripts/check_release_versions.py
+exempt tests/release_versions_test.py
 # BOTH: the federation declared-references checker is audited per repository.
 exempt scripts/audit_declared_references.py
 exempt scripts/check_reference_controls.py

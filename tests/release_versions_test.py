@@ -53,7 +53,6 @@ def test_coherent_release_passes(release):
     [
         "compat/fhr/pyproject.toml",
         "bioheaders/__init__.py",
-        "galaxy/tools/fair_bioheaders/macros.xml",
         "plugins/fair-bioheaders/.claude-plugin/plugin.json",
         "CITATION.cff",
         "CHANGELOG.md",
@@ -96,6 +95,17 @@ def test_citation_date_must_be_a_calendar_date(release):
 def test_independent_galaxy_revision_is_allowed(release):
     target = release / "galaxy/tools/fair_bioheaders/macros.xml"
     target.write_text(target.read_text().replace('SUFFIX@">0', 'SUFFIX@">1'))
+    assert invoke(release).returncode == 0
+
+
+def test_galaxy_tool_version_is_not_a_package_holder(release):
+    # Decision 29 (Tools#206): the wrappers stay in Tools and pin the PUBLISHED
+    # toolkit, so a wrapper @TOOL_VERSION@ ahead of this transitional package
+    # must not block the preflight; galaxy-tools.yml owns that equality.
+    target = release / "galaxy/tools/fair_bioheaders/macros.xml"
+    target.write_text(
+        target.read_text().replace('TOOL_VERSION@">1.2.3', 'TOOL_VERSION@">1.3.0')
+    )
     assert invoke(release).returncode == 0
 
 
