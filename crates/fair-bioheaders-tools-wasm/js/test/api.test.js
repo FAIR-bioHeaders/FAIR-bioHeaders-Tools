@@ -3535,8 +3535,9 @@ function canon(value) {
 
 // One run of `c` with all of the module's memory taken but its inputs and
 // `free` bytes: "result" (asserted equal to `want`) or "range"; never a
-// trap, and the instance stays usable.
-function gzipDecoderRun(module_, c, free, want) {
+// trap, and the instance stays usable. A range failure's message is counted
+// in `messages` when given.
+function gzipDecoderRun(module_, c, free, want, messages) {
   const core = FhCore.fromModule(module_);
   const engine = core.engine();
   const state = c.make(engine);
@@ -3549,6 +3550,7 @@ function gzipDecoderRun(module_, c, free, want) {
   } catch (e) {
     assert.equal(core.poisoned, false, `${c.what}, ${free} bytes free: trapped (${e.message})`);
     assert.ok(e instanceof FhError && e.code === 4, `${c.what}, ${free} bytes free: ${e.code} ${e.message}`);
+    if (messages) messages.set(e.message, (messages.get(e.message) ?? 0) + 1);
     kind = "range";
   }
   for (const [p, n] of held) core.rawVoid("fh_free", p, n);
@@ -3577,8 +3579,9 @@ function gzipDecoderSweep(which) {
       return canon(c.call(engine, c.make(engine)));
     })();
     const seen = { result: 0, range: 0 };
+    const messages = new Map();
     const run = (free) => {
-      seen[gzipDecoderRun(module_, c, free, want)] += 1;
+      seen[gzipDecoderRun(module_, c, free, want, messages)] += 1;
     };
     for (let free = 0; free <= 256 << 10; free += 1024) run(free);
     // The edge: the least free memory (to 1 KiB) that gives the result.
@@ -3593,6 +3596,13 @@ function gzipDecoderSweep(which) {
     for (let free = Math.max(0, hi - (8 << 10)); free <= hi + (4 << 10); free += 256) run(free);
     if (c.what === "seqcol stream") {
       for (let free = 40 << 10; free <= 120 << 10; free += 64) run(free);
+      // Review of #329: the chunked SeqCol names what ran out; below its
+      // edge that is the gzip decoder. (Its other message, "(the strip
+      // stage's buffers)", needs a strip-stage buffer to fail after the
+      // decoder is made, which this input does not reach.)
+      const decoder = "memory ran out reading the input in chunks (the gzip decoder); use a host with more memory";
+      assert.ok(messages.get(decoder) > 0, `seqcol stream: ${JSON.stringify([...messages])}`);
+      assert.ok(![...messages.keys()].some((m) => m.includes("strip stage's buffers")), `seqcol stream: ${JSON.stringify([...messages])}`);
     }
     assert.ok(seen.range > 0 && seen.result > 0, `${c.what}: ${JSON.stringify(seen)}`);
     console.log(`gzip decoder sweep, ${c.what}: edge ${hi} bytes free, ${JSON.stringify(seen)}`);
