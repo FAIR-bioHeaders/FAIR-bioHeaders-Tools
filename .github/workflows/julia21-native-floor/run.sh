@@ -50,6 +50,13 @@ export JULIA_DEPOT_PATH="$DEPOT"
 } | tee "$EVID/runtime-identity.txt"
 test "$(uname -m)" = "x86_64"
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+# Mounted checkouts are owned by the runner user, not container root.
+if command -v git >/dev/null 2>&1; then
+  git config --global --add safe.directory /work/tools-core
+  git config --global --add safe.directory /work/julia-pkg
+  git config --global --add safe.directory /work/spec-gfa
+  git config --global --add safe.directory /work
+fi
 
 # Tools the harness needs; the manylinux image carries most of them.
 missing=""
