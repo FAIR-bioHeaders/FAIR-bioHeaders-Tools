@@ -1,6 +1,36 @@
 # Changelog
 
 ## Unreleased
+### Galaxy metadata wrapper migrated to the published `--json` interface (2026-12-16, #197)
+
+- `galaxy/tools/fair_bioheaders/fair_bioheaders_metadata.xml` now carries the
+  canonical implementation merged upstream (tools-iuc #9129 at `0ce53ddc`,
+  deployed as `0.14.1+galaxy0`, 60/60 on release_26.1 in run 49680315845):
+  every parameter value is serialized by a Cheetah `json.dumps` options
+  configfile and passed to `bioheaders metadata --json`; the
+  `fair_bioheaders_metadata.py` helper is retired. Raw values, control-character
+  refusal, the ORCID check digit and calendar-date checks are enforced by the
+  published CLI itself; user text still reaches only the configfile (tool test
+  12 asserts the `bioheaders metadata --json` command with hostile-text
+  negatives).
+- `macros.xml`: `@TOOL_VERSION@` 0.13.1→0.14.1 and `@VERSION_SUFFIX@` 1→0,
+  matching the byte-verified bioconda `noarch` 0.14.1 package (SHA-256
+  `340fee1f…`), the PyPI wheel (`bc16d5d7…`) and the deployed Tool Shed
+  wrappers. The local-only `pearson_fasta` datatype entry and the four native
+  Pearson tests are preserved; the Galaxy 26.1 filter is unchanged.
+- `.github/workflows/galaxy-tools.yml` no longer installs this checkout's
+  transitional Python: it downloads the hash-verified published wheel, fails
+  closed when `bioheaders --version` differs from `@TOOL_VERSION@` or the CLI
+  lacks `metadata --json`, then runs lint and both planemo suites
+  (60-test Galaxy 26.1 baseline, 64-test Galaxy 27) against that toolkit.
+  `tests/galaxy_metadata_tool_test.py` was re-targeted to the JSON transport
+  (command allowlist `{options, output_format, output}`, configfile-only user
+  text, and published-CLI integration: raw hostile round trip, byte identity of
+  repeated runs, control-character/unknown-key/malformed-JSON/ORCID/date
+  refusals, `--stats-from` YAML).
+- No upstream, Tool Shed or deployment change; the transitional
+  `pyproject.toml` is untouched.
+
 ### Galaxy author FH\* round trip on native `pearson_fasta` (2026-12-04, Specification #305 / G15-2B)
 
 - `galaxy/roundtrip/`: executable end-to-end author journey on the merged
