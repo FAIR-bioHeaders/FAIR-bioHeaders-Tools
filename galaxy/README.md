@@ -18,16 +18,17 @@ The first four accept plain and gzip-compressed FASTA (nucleotide or protein), G
 metadata tool takes its values as text, integer and select parameters, which
 workflows can connect as inputs, and reads only an optional FASTA for statistics.
 User text never passes through the shell: the command holds only
-Galaxy-controlled paths, Galaxy writes the parameters to an inputs configfile
-(JSON), and `fair_bioheaders_metadata.py`, shipped with the tool, builds the
-`bioheaders metadata` argument list from it and runs it without a shell,
-printing the command to the job's standard error. The text parameters are not
-sanitized, since Galaxy would sanitize them in the configfile too, so they must
+Galaxy-controlled names, and every parameter is serialized by a Cheetah
+`json.dumps` options configfile that the published `bioheaders metadata --json`
+interface reads directly (the former `fair_bioheaders_metadata.py` helper was
+retired by tools-iuc #9129). The text parameters are not sanitized, since
+Galaxy would sanitize them in the configfile too, so they must
 never be used in the command (`tests/galaxy_metadata_tool_test.py` checks
 this). Values reach `bioheaders` unchanged; line breaks and other control
 characters are refused.
 All five tools require the Bioconda package `fair-bioheaders` at the version in `macros.xml`
-(`@TOOL_VERSION@`, which CI keeps equal to the version in `pyproject.toml`). From
+(`@TOOL_VERSION@`, which CI keeps equal to the published, hash-verified toolkit
+the planemo suite runs against). From
 0.8.2 the Bioconda package also brings `pyld` (the `jsonld` extra, needed for
 JSON-LD that is not in the canonical form), so the tools use the single
 BioContainers image `quay.io/biocontainers/fair-bioheaders`.
@@ -45,8 +46,8 @@ planemo lint --fail_level warn .
 planemo shed_lint --tools --fail_level warn .
 # against the Bioconda package:
 planemo test .
-# against this checkout (as CI does), with bioheaders on PATH:
-pip install "../../..[jsonld]" && planemo test --no_dependency_resolution .
+# against the published toolkit CI verifies (bioheaders on PATH):
+pip install "fair-bioheaders==<@TOOL_VERSION@>[jsonld]" && planemo test --no_dependency_resolution .
 ```
 
 The test data are small copies of `examples/`, or derived from them. The
@@ -65,13 +66,17 @@ installs all four, or install
 [`fair_bioheaders_verify`](https://toolshed.g2.bx.psu.edu/view/iuc/fair_bioheaders_verify),
 [`fair_bioheaders_strip`](https://toolshed.g2.bx.psu.edu/view/iuc/fair_bioheaders_strip) and
 [`fair_bioheaders_convert`](https://toolshed.g2.bx.psu.edu/view/iuc/fair_bioheaders_convert)
-individually. The metadata tool (FAIR-bioHeaders-Tools#171) needs
-fair-bioheaders 0.12.0 and goes to tools-iuc, unchanged, in the update to that
-version; until it is merged there, this directory is one tool ahead.
+individually. The metadata tool was merged there in
+[galaxyproject/tools-iuc#8980](https://github.com/galaxyproject/tools-iuc/pull/8980),
+and the JSON options-configfile transport (FAIR-bioHeaders-Tools#197) was merged
+in [tools-iuc#9129](https://github.com/galaxyproject/tools-iuc/pull/9129) and
+deployed as `0.14.1+galaxy0` for all five wrappers.
 
 **The canonical copy is now
 [tools-iuc `tools/fair_bioheaders`](https://github.com/galaxyproject/tools-iuc/tree/main/tools/fair_bioheaders).**
-This directory is kept in step with it for testing against this checkout.
+This directory is kept in step with it; the intentional local differences are
+the native `pearson_fasta` datatype entries and their tests (Galaxy #24967),
+pending upstream registration, tested here against the published toolkit.
 
 Galaxy servers install the tools-iuc copy, so make changes there
 (and copy them back here): bump `@TOOL_VERSION@`

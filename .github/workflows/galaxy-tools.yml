@@ -1,34 +1,43 @@
-name: Galaxy tools
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Lints the Galaxy wrappers in galaxy/tools/ and runs their tests against this
-# checkout's bioheaders (not the Bioconda package the wrappers require, which
-# may be an older release than main). The wrappers' @TOOL_VERSION@ must equal
-# the package version, so a release bumps both. README.md is a path because the
-# package build includes it.
+# Lints the Galaxy wrappers in galaxy/tools/ and runs their tests against the
+# PUBLISHED fair-bioheaders toolkit at @TOOL_VERSION@ — the artifact an actual
+# install resolves to — not this checkout's transitional Python copy (AGENTS.md:
+# shared conformance and CI pin released toolkit bytes, never main). The
+# wrappers' @TOOL_VERSION@ must equal that published, hash-verified version;
+# the suite then fails closed if the installed CLI is not exactly that version
+# or lacks the `metadata --json` interface the wrapper transports through.
+# README paths under galaxy/ are covered by the galaxy/** trigger.
+
+name: Galaxy tools
 
 on:
   push:
     branches: [main]
     paths:
       - 'galaxy/**'
-      - 'bioheaders/**'
-      - 'fhr.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'README.md'
+      - 'tests/galaxy_metadata_tool_test.py'
       - '.github/workflows/galaxy-tools.yml'
   pull_request:
     paths:
       - 'galaxy/**'
-      - 'bioheaders/**'
-      - 'fhr.py'
-      - 'pyproject.toml'
-      - 'poetry.lock'
-      - 'README.md'
+      - 'tests/galaxy_metadata_tool_test.py'
       - '.github/workflows/galaxy-tools.yml'
 
 permissions:
   contents: read
+
+env:
+  # The released toolkit the wrappers pin (macros.xml @TOOL_VERSION@), verified
+  # against the registries: bioconda noarch/fair-bioheaders-0.14.1-pyhdfd78af_0.conda
+  # (SHA-256 340fee1fe7501306123cf7eae16a583f0ac99fa8da42489c2650ee61aeadcf77)
+  # and the Tool Shed-deployed 0.14.1+galaxy0 wrappers (tools-iuc #9129, run
+  # 49743400162). The wheel hash below is PyPI's recorded sha256.
+  TOOLKIT_VERSION: 0.14.1
+  TOOLKIT_WHEEL_SHA256: bc16d5d7dc23b0def0d6d045e880931eaa6f64e3c05b0ba55821127b645a093c
 
 jobs:
   planemo:
@@ -41,21 +50,40 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
-      - name: Check that the wrappers require this package version
+      - name: Check that the wrappers pin the released toolkit version
         run: |
           tool="$(sed -n 's|.*<token name="@TOOL_VERSION@">\(.*\)</token>.*|\1|p' galaxy/tools/fair_bioheaders/macros.xml)"
-          package="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
-          echo "@TOOL_VERSION@ $tool, pyproject.toml $package"
-          test -n "$tool" && test "$tool" = "$package"
-      - name: Install planemo and this checkout
+          echo "@TOOL_VERSION@ $tool, published toolkit $TOOLKIT_VERSION"
+          test -n "$tool" && test "$tool" = "$TOOLKIT_VERSION"
+      - name: Install planemo and the hash-verified published toolkit
         run: |
           python -m venv "$RUNNER_TEMP/planemo"
           "$RUNNER_TEMP/planemo/bin/pip" install --quiet planemo==0.75.47
-          python -m pip install --quiet ".[jsonld]"
-          test "$(bioheaders --version)" = "$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
-          python -c "import pyld"
+          # Download exactly the wheel the hash records, verify its bytes, then
+          # install the verified file (no-deps download keeps the hash check
+          # scoped to the toolkit itself, like the release receipts do).
+          mkdir -p "$RUNNER_TEMP/toolkit"
+          "$RUNNER_TEMP/planemo/bin/pip" download --no-deps --quiet \
+            "fair-bioheaders==$TOOLKIT_VERSION" -d "$RUNNER_TEMP/toolkit"
+          wheel="$RUNNER_TEMP/toolkit/fair_bioheaders-$TOOLKIT_VERSION-py3-none-any.whl"
+          echo "$TOOLKIT_WHEEL_SHA256  $wheel" | sha256sum --check
+          "$RUNNER_TEMP/planemo/bin/pip" install --quiet "$wheel" pyld
+          test "$("$RUNNER_TEMP/planemo/bin/bioheaders" --version)" = "$TOOLKIT_VERSION"
+          # The migrated metadata wrapper transports every value through the
+          # JSON options file; refuse to test against a CLI that lacks it.
+          "$RUNNER_TEMP/planemo/bin/bioheaders" metadata --help | grep -q -- --json
+          "$RUNNER_TEMP/planemo/bin/python" -c "import pyld"
+          # planemo test --no_dependency_resolution runs the tools through the
+          # job PATH, so expose exactly the verified toolkit to the suite.
+          echo "$RUNNER_TEMP/planemo/bin" >> "$GITHUB_PATH"
       - name: Compatibility filter regression controls
         run: python3 -m unittest discover -s galaxy/ci -p 'prepare_galaxy26_tests_test.py' -v
+      - name: Wrapper invariants and published-CLI integration
+        run: |
+          # Structural command/configfile checks plus raw round trips against
+          # the same verified 0.14.1 CLI the wrappers call (issue #197).
+          "$RUNNER_TEMP/planemo/bin/pip" install --quiet pytest
+          "$RUNNER_TEMP/planemo/bin/python" -m pytest -q -p no:cacheprovider tests/galaxy_metadata_tool_test.py
       - name: Lint
         working-directory: galaxy/tools/fair_bioheaders
         env:
