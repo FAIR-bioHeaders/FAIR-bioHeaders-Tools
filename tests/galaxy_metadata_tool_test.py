@@ -31,12 +31,31 @@ ALLOWED = {"options", "output_format", "output"}
 # The documented JSON option keys the configfile must serialize (the shape
 # accepted by `bioheaders metadata --json`, issue #197).
 OPTION_KEYS = [
-    "genome", "genome-synonym", "taxon-name", "taxon-id", "version",
-    "metadata-author", "assembly-author", "date-created", "masking",
-    "stats-from", "instrument", "assembly-software", "assembly-protocol",
-    "documentation", "accession", "accession-url", "identifier",
-    "reuse-conditions", "related-link", "voucher-specimen",
-    "scholarly-article", "funding", "seqcol-id", "stat", "extra",
+    "genome",
+    "genome-synonym",
+    "taxon-name",
+    "taxon-id",
+    "version",
+    "metadata-author",
+    "assembly-author",
+    "date-created",
+    "masking",
+    "stats-from",
+    "instrument",
+    "assembly-software",
+    "assembly-protocol",
+    "documentation",
+    "accession",
+    "accession-url",
+    "identifier",
+    "reuse-conditions",
+    "related-link",
+    "voucher-specimen",
+    "scholarly-article",
+    "funding",
+    "seqcol-id",
+    "stat",
+    "extra",
 ]
 
 
@@ -94,8 +113,7 @@ def test_user_text_reaches_only_the_json_configfile():
     leaked = {
         name
         for name in names
-        if name and name not in ALLOWED
-        and re.search(rf"\${{?{name}\b", command_text())
+        if name and name not in ALLOWED and re.search(rf"\${{?{name}\b", command_text())
     }
     assert not leaked, f"parameters in the command: {sorted(leaked)}"
 
@@ -163,9 +181,19 @@ def run_metadata(tmp_path, opts, fmt="json", out_name="out.dat"):
     opts_file.write_text(json.dumps(opts), encoding="utf-8")
     output = tmp_path / out_name
     result = subprocess.run(
-        ["bioheaders", "metadata", "--json", str(opts_file),
-         "--format", fmt, "--output", str(output)],
-        capture_output=True, text=True, cwd=tmp_path,
+        [
+            "bioheaders",
+            "metadata",
+            "--json",
+            str(opts_file),
+            "--format",
+            fmt,
+            "--output",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
     )
     return result, output
 
@@ -194,9 +222,9 @@ def test_byte_identity_of_repeated_runs(tmp_path):
     result_a, out_a = run_metadata(tmp_path, options(), out_name="a.dat")
     result_b, out_b = run_metadata(tmp_path, options(), out_name="b.dat")
     assert result_a.returncode == 0 and result_b.returncode == 0
-    assert out_a.read_bytes() == out_b.read_bytes(), (
-        "the same options must give byte-identical metadata"
-    )
+    assert (
+        out_a.read_bytes() == out_b.read_bytes()
+    ), "the same options must give byte-identical metadata"
 
 
 @needs_cli
@@ -215,9 +243,19 @@ def test_malformed_and_unknown_inputs_are_refused(tmp_path):
     bad_json = tmp_path / "broken.json"
     bad_json.write_text("{not json", encoding="utf-8")
     result = subprocess.run(
-        ["bioheaders", "metadata", "--json", str(bad_json),
-         "--format", "json", "--output", str(tmp_path / "o")],
-        capture_output=True, text=True, cwd=tmp_path,
+        [
+            "bioheaders",
+            "metadata",
+            "--json",
+            str(bad_json),
+            "--format",
+            "json",
+            "--output",
+            str(tmp_path / "o"),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
     )
     assert result.returncode != 0
     result, output = run_metadata(tmp_path, options(**{"no-such-option": "x"}))
@@ -233,11 +271,13 @@ def test_malformed_and_unknown_inputs_are_refused(tmp_path):
 def test_orcid_and_date_negatives(tmp_path):
     result, _ = run_metadata(
         tmp_path,
-        options(**{
-            "metadata-author": [
-                {"name": "X", "orcid": "https://orcid.org/0000-0002-1825-0096"}
-            ]
-        }),
+        options(
+            **{
+                "metadata-author": [
+                    {"name": "X", "orcid": "https://orcid.org/0000-0002-1825-0096"}
+                ]
+            }
+        ),
     )
     assert result.returncode != 0, "ORCID check digit must be enforced"
     result, _ = run_metadata(tmp_path, options(**{"date-created": "2026-02-30"}))
