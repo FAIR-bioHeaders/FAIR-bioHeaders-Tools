@@ -1,0 +1,114 @@
+name: Julia #21 native glibc 2.28 floor qualification
+
+# One-off evidence lane for FAIR-bioHeaders-Tools-Julia #21/#20: repeats the
+# emulated glibc-2.28 floor receipt on a native x86_64 runner. The container
+# platform (linux/amd64) matches the host CPU, so no QEMU/emulation is used.
+# This workflow only measures already-pinned bytes; it changes no package,
+# registry, JLL or release state.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/julia21-native-floor-20261215]
+    paths:
+      - .github/workflows/julia21-native-floor.yml
+      - .github/workflows/julia21-native-floor/**
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  JULIA_PACKAGE_REV: a736840382dfa32b29242f7a72ce7dbc12ac40d6
+  TOOLS_CORE_REV: b1f1468eee8a6594a2d699137780fcca90faa74a
+  SPEC_REV: 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b
+  FLOOR_ARTIFACT_ID: '15996563463'
+  FLOOR_ARCHIVE_SHA: a40106a79335b5dd42598dd898c407320e497acce32932a09b61796a6cc5ccd6
+  FLOOR_LIBRARY_SHA: ed795139ef23ba900d61ec42755f8753907ba05c170675460b2952cc471a07de
+  FLOOR_HEADER_SHA: 04e2bdc667251ffcd7c492ed3af922aed4b0f68709d6592c216ade2b8b8803b3
+  JULIA_TARBALL_SHA: 4e7e9e776634d24835250de67cde39b0d4af15bc432eb20697e6be6c28ea69e8
+  FLOOR_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05
+
+jobs:
+  native-floor:
+    name: Native x86_64 glibc 2.28 Julia floor qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out this qualification harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned Julia package revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools-Julia
+          ref: ${{ env.JULIA_PACKAGE_REV }}
+          path: julia-pkg
+
+      - name: Check out the pinned Tools core source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+          ref: ${{ env.TOOLS_CORE_REV }}
+          path: tools-core
+
+      - name: Check out the pinned FHR v0.6.0 GFA example
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: FAIR-bioHeaders/FAIR-bioHeaders-Specification
+          ref: ${{ env.SPEC_REV }}
+          path: spec-gfa
+          sparse-checkout: examples/example.fhr.gfa
+          sparse-checkout-cone-mode: false
+
+      - name: Record host identity and pull the glibc 2.28 floor image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-native-floor stage
+          {
+            echo "host_uname: $(uname -srm)"
+            echo "host_machine: $(uname -m)"
+            echo "host_libc: $(getconf GNU_LIBC_VERSION)"
+            echo "docker_server_arch: $(docker info --format '{{.Architecture}}' 2>/dev/null || echo unavailable)"
+            echo "floor_image: $FLOOR_IMAGE"
+          } | tee evidence-native-floor/host-identity.txt
+          test "$(uname -m)" = x86_64
+          docker pull --platform linux/amd64 "$FLOOR_IMAGE"
+
+      - name: Stage the exact floor library, header and Julia 1.12.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FLOOR_ARTIFACT_ID/zip" > stage/floor.zip
+          printf '%s  %s\n' "$FLOOR_ARCHIVE_SHA" stage/floor.zip | sha256sum -c -
+          unzip -q -o stage/floor.zip libfhcore.so fhcore.h -d stage
+          printf '%s  %s\n' "$FLOOR_LIBRARY_SHA" stage/libfhcore.so | sha256sum -c -
+          printf '%s  %s\n' "$FLOOR_HEADER_SHA" stage/fhcore.h | sha256sum -c -
+          curl -fsSL -o stage/julia-1.12.7-linux-x86_64.tar.gz \
+            https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz
+          printf '%s  %s\n' "$JULIA_TARBALL_SHA" stage/julia-1.12.7-linux-x86_64.tar.gz | sha256sum -c -
+          mkdir -p julia1127
+          tar xf stage/julia-1.12.7-linux-x86_64.tar.gz -C julia1127
+          julia1127/julia-1.12.7/bin/julia --version || true
+
+      - name: Run the native floor qualification in the glibc 2.28 container
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 --entrypoint /bin/bash \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            "$FLOOR_IMAGE" /work/.github/workflows/julia21-native-floor/run.sh \
+            2>&1 | tee evidence-native-floor/container.log
+
+      - name: Upload the native floor receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: julia21-native-floor-receipt
+          path: evidence-native-floor/
+          if-no-files-found: warn
