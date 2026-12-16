@@ -39,10 +39,11 @@ def check(root: Path, tag: str | None = None) -> list[str]:
     ]
     if code_versions != [version]:
         problems.append("bioheaders.__version__ must match package")
+    # Decision 29 (Tools#206): the Galaxy wrappers' @TOOL_VERSION@ is not a
+    # release-version holder of this package — the wrappers stay in Tools and
+    # pin the PUBLISHED toolkit; galaxy-tools.yml fails closed unless
+    # @TOOL_VERSION@ equals that verified pin. Mirrors the Tools-Python copy.
     macros = ElementTree.parse(root / "galaxy/tools/fair_bioheaders/macros.xml")
-    values = [node.text for node in macros.findall("./token[@name='@TOOL_VERSION@']")]
-    if values != [version]:
-        problems.append("Galaxy @TOOL_VERSION@ must match package")
     suffixes = [
         node.text for node in macros.findall("./token[@name='@VERSION_SUFFIX@']")
     ]
