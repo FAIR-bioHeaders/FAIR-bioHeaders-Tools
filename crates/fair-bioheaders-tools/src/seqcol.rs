@@ -500,8 +500,18 @@ impl SeqColDigester {
         }
     }
 
+    /// The input is not UTF-8. The collection is dropped first (nothing
+    /// reads it after a data error): building the error allocates, and the
+    /// collection may have taken the last free memory (review of #327).
     fn fail(&mut self) -> Result<(), SeqColError> {
+        self.drop_collection();
         self.stop(SeqColError::Data(NOT_UTF8.to_owned()))
+    }
+
+    /// Release what the collection holds.
+    fn drop_collection(&mut self) {
+        self.collection = SeqCol::default();
+        self.name = Vec::new();
     }
 
     fn stop(&mut self, error: SeqColError) -> Result<(), SeqColError> {
@@ -528,8 +538,7 @@ impl SeqColDigester {
     /// building the error's message needs memory too.
     fn stop_holding(&mut self, make: fn(u64, usize) -> SeqColError) -> Result<(), SeqColError> {
         let records = self.records();
-        self.collection = SeqCol::default();
-        self.name = Vec::new();
+        self.drop_collection();
         self.stop(make(self.max_held, records))
     }
 
@@ -541,6 +550,24 @@ impl SeqColDigester {
     /// Memory ran out before the limit was reached.
     fn out_of_memory(&mut self) -> Result<(), SeqColError> {
         self.stop_holding(allocation_error)
+    }
+
+    /// Stop the reading as out of memory, as when one of the collection's
+    /// allocations fails: the collection is dropped, and this call and every
+    /// later one return [`SeqColError::OutOfMemory`] (or, with the collection
+    /// dropped too, the error that stopped the reading before). For a binding
+    /// that finds too little memory left beside the collection to finish its
+    /// call safely: the Wasm module, when its emergency block was spent and
+    /// cannot be taken back (Tools#320).
+    pub fn fail_out_of_memory(&mut self) -> SeqColError {
+        if self.failed.is_some() {
+            self.drop_collection();
+            return self.failed.clone().expect("checked above");
+        }
+        match self.out_of_memory() {
+            Err(error) => error,
+            Ok(()) => unreachable!("out_of_memory always stops"),
+        }
     }
 
     /// Feed the next bytes. After an error every call returns it again.
@@ -762,11 +789,21 @@ impl SeqColDigester {
             return Err(error);
         }
         if self.partial_need > 0 {
+            self.drop_collection();
             return Err(SeqColError::Data(NOT_UTF8.to_owned()));
         }
         self.end_record()?;
         if self.lone_cr || self.after_cr {
-            self.collection.warnings.push(LONE_CR.to_owned());
+            // Fallible too: the last record may have taken the last free
+            // memory (review of #327).
+            let mut warning = String::new();
+            if self.collection.warnings.try_reserve(1).is_err()
+                || warning.try_reserve_exact(LONE_CR.len()).is_err()
+            {
+                self.out_of_memory()?;
+            }
+            warning.push_str(LONE_CR);
+            self.collection.warnings.push(warning);
         }
         Ok(self.collection)
     }
@@ -998,6 +1035,34 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(engine.seqcol_digester().max_held, 3 << 30);
+    }
+
+    #[test]
+    fn a_binding_can_stop_the_reading_as_out_of_memory() {
+        // Tools#320: the Wasm module stops a stream whose memory ran too low.
+        let mut d = SeqColDigester::new();
+        d.feed(b">a\nAC\n>bb\nG").unwrap();
+        let e = d.fail_out_of_memory();
+        let SeqColError::OutOfMemory(m) = &e else {
+            panic!("{e:?}");
+        };
+        assert!(
+            m.starts_with("memory ran out computing the sequence collection at record 2,"),
+            "{m}"
+        );
+        assert!(d.collection.names.is_empty() && d.name.capacity() == 0);
+        assert!(matches!(d.feed(b"T\n"), Err(SeqColError::OutOfMemory(n)) if &n == m));
+        assert!(matches!(d.fail_out_of_memory(), SeqColError::OutOfMemory(n) if &n == m));
+        assert!(matches!(d.finish(), Err(SeqColError::OutOfMemory(n)) if &n == m));
+        // An earlier error stays, and the collection is dropped all the same.
+        let mut d = SeqColDigester::new();
+        assert!(matches!(
+            d.feed(b">a\nA\n>b\n\xff"),
+            Err(SeqColError::Data(_))
+        ));
+        assert!(matches!(d.fail_out_of_memory(), SeqColError::Data(_)));
+        assert!(d.collection.names.is_empty());
+        assert!(matches!(d.finish(), Err(SeqColError::Data(_))));
     }
 
     #[test]

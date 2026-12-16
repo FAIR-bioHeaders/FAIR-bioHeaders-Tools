@@ -7,6 +7,7 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+Fixed:
 - **Wasm: a gzip decoder made with memory nearly full is `FH_E_RANGE`, not
   a trap (spec 017 T088, Tools#310).** zlib-rs (under flate2) asserts that
   its inflater's allocation succeeds, so making a gzip decoder with memory
@@ -26,7 +27,24 @@ are released together from `core-vX.Y.Z` tags; see
   fallible constructor in zlib-rs and flate2 would make the hand-off
   unnecessary (the residual is in `specs/017-wasm-core/tasks.md`, T088).
   C ABI 0.7, Wasm interface 0.10.
-
+- **Wasm: a SeqCol stream no longer traps with almost no memory free**
+  (Tools#320, review of #327). A small allocation that met full memory
+  released the allocator's 64 KiB emergency block, the collection (a long
+  name's buffer, or the names and identifiers of later records) then grew
+  fallibly into it, and the feed's small result allocation trapped and
+  poisoned the instance (or, before a byte that is not UTF-8, the error's
+  message did). Now the digester drops the collection before it builds any
+  error, and the SeqCol stream checks after each step, and a SeqCol call
+  before writing its document, that the block is held, taking it back if
+  it was released; when it cannot be taken back (that needs 64 KiB free in
+  one piece, so also when the block was only released and partly used),
+  the reading stops as out of memory, the collection dropped: `FH_E_RANGE`
+  from `finish` (or the whole-input call), and the instance stays usable.
+  Results are unchanged whenever memory suffices. A call in which the
+  block was released needs up to 64 KiB more free memory than before, or
+  is `FH_E_RANGE`. Native builds, the C ABI (0.7) and the Wasm interface
+  (0.10) are unchanged. New Rust API (additive):
+  `SeqColDigester::fail_out_of_memory`.
 - **The in-memory combine returns a sequence's rejection before reserving
   its output, and no longer inflates a gzip sequence whole before framing
   it (spec 017 T087, Tools#314).** `Engine::combine_value`, so

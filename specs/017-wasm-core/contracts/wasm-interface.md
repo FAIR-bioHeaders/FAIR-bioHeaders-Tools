@@ -329,7 +329,27 @@ and the collection is dropped before the error is built: the call fails
 with `FH_E_RANGE` (from the whole-input call or `finish`; at
 `fh_seqcol_stream_new` for the feed buffer), with a message suggesting a
 host with more memory, or reading the input in chunks if it was passed
-whole, and the instance stays usable. Running out of memory
+whole, and the instance stays usable. A SeqCol call never ends holding a
+collection that grew into the emergency block (Tools#320, review of #327).
+Within one strip step the collection may still grow into it, once a small
+allocation that met full memory released it; so the digester drops the
+collection before it builds any error (the not-UTF-8 error too, and the
+lone-CR warning is allocated fallibly), and the SeqCol stream checks after
+each step, and a SeqCol call before writing its document, that the block
+is held, taking it back if it was released. Taking it back needs 64 KiB
+free in one piece, so this check fails whenever the block was released in
+the call and memory is then too full or too fragmented to take it back,
+even if the collection used only part of it. The reading then stops as
+out of memory (the collection dropped,
+`SeqColDigester::fail_out_of_memory`; an earlier not-UTF-8 error stays),
+and `finish`, or the whole-input call, is `FH_E_RANGE`. Before, the
+collection grew into the released block, and the feed's result or the
+not-UTF-8 error then trapped (a 64 KiB chunk of one name with almost no
+memory free; names of 3,000 and 7 bytes with about 1.2 KB free; 1,040 tiny
+records then a byte that is not UTF-8 with about 1.1 KB free). Whenever
+memory suffices the results are unchanged; a call in which the block was
+released needs up to 64 KiB more free memory than before, or is
+`FH_E_RANGE`. Running out of memory
 is the host's condition, not a verdict about the file, so it is never a
 `rejected` result. Only a small allocation outside these that meets full
 memory can still trap. The default holds about 8.3 million

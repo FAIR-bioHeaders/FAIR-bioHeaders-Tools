@@ -2202,6 +2202,139 @@ class FhCoreTest {
         }
     }
 
+    /** The {@code chunk}-byte pieces of {@code input}. */
+    private static List<byte[]> piecesOf(byte[] input, int chunk) {
+        List<byte[]> parts = new ArrayList<>();
+        for (int i = 0; i < input.length; i += chunk) {
+            parts.add(java.util.Arrays.copyOfRange(input, i, Math.min(input.length, i + chunk)));
+        }
+        return parts;
+    }
+
+    /**
+     * One SeqCol stream fed {@code parts} (whose concatenation is {@code input}) on a fresh instance,
+     * all but {@code free} bytes beside the host's copy of part {@code at} taken while it runs. Every
+     * feed must answer need-more (a stream reports running out of memory from finish, never from a
+     * feed) and never trap; the outcome is "same" (finish gives the reference) or "range" (finish is
+     * FH_E_RANGE). The instance then gives the reference again, whole and chunked.
+     */
+    private static String seqcolAtEdge(List<byte[]> parts, byte[] input, String reference, int at, long free, String label)
+            throws Exception {
+        FhCore core = FhCore.load();
+        FhEngine engine = core.engine();
+        String outcome;
+        try (FhSeqColStream s = engine.seqcolStream()) {
+            for (int i = 0; i < parts.size(); i++) {
+                byte[] part = parts.get(i);
+                List<long[]> held = i == at ? leaveOnly(core, part.length + free) : List.of();
+                try {
+                    assertFalse(s.feed(part), label);
+                } catch (FhException e) {
+                    throw new AssertionError(label + ": feed " + i + ": " + e.code() + " " + e.getMessage()
+                            + " (poisoned: " + core.poisoned() + ")", e);
+                } finally {
+                    if (!core.poisoned()) {
+                        for (long[] h : held) {
+                            core.call("fh_free", h[0], h[1]);
+                        }
+                    }
+                }
+            }
+            try {
+                assertEquals(reference, s.finish(), label);
+                outcome = "same";
+            } catch (FhException e) {
+                assertFalse(core.poisoned(), label + ": " + e.getMessage());
+                assertEquals(4, e.code(), label + ": " + e.getMessage());
+                assertTrue(e.getMessage().contains("memory ran out computing the sequence collection"), label + ": " + e.getMessage());
+                outcome = "range";
+            }
+        }
+        assertEquals(reference, engine.seqcol(input), label);
+        assertEquals(reference, engine.seqcol(new ByteArrayInputStream(input), 65536), label);
+        assertFalse(core.poisoned(), label);
+        return outcome;
+    }
+
+    @Test
+    void aSeqColStreamOfShortNamesWithLittleMemoryLeftIsRangeNeverATrap() throws Exception {
+        // Review of #327: 130 tiny records, then one feed of 21 records with 3,000-byte names and 40
+        // with 7-byte names with about 1.2 KB free beside it: a small failed allocation released the
+        // emergency block, the later records spent it, and the feed's result trapped.
+        byte[] first = utf8(">a\nA\n".repeat(130));
+        byte[] second = utf8((">" + "n".repeat(3000) + "\nA\n").repeat(21) + ">abcdefg\nA\n".repeat(40));
+        byte[] input = new byte[first.length + second.length];
+        System.arraycopy(first, 0, input, 0, first.length);
+        System.arraycopy(second, 0, input, first.length, second.length);
+        String reference = FhCore.load().engine().seqcol(input);
+        List<byte[]> parts = List.of(first, second);
+        for (long free = 1104; free <= 1320; free += 8) {
+            assertEquals("range", seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free"));
+        }
+        assertEquals("range", seqcolAtEdge(parts, input, reference, 1, 0, "0 bytes free"));
+        assertEquals("same", seqcolAtEdge(parts, input, reference, 1, 1 << 18, "256 KiB free"));
+    }
+
+    @Test
+    void aSeqColStreamWhoseRecordsSpendTheBlockBeforeABadByteIsNeverATrap() throws Exception {
+        // Review of #327: 3,000 tiny records, then one feed of 1,040 more and a byte that is not
+        // UTF-8 with about 1 KB free beside it: the records spent the released emergency block
+        // within one step and the not-UTF-8 error trapped. Now the collection is dropped first.
+        byte[] first = ">abcdefg\nA\n".repeat(3000).getBytes(StandardCharsets.ISO_8859_1);
+        byte[] second = (">abcdefg\nA\n".repeat(1040) + ">x\nAC\u00ffGT\n").getBytes(StandardCharsets.ISO_8859_1);
+        byte[] input = new byte[first.length + second.length];
+        System.arraycopy(first, 0, input, 0, first.length);
+        System.arraycopy(second, 0, input, first.length, second.length);
+        String reference = FhCore.load().engine().seqcol(input);
+        assertEquals("not-utf8", readJson(reference).get("status").asText());
+        List<byte[]> parts = List.of(first, second);
+        int same = 0;
+        for (long free = 1024; free <= 1480; free += 8) {
+            if (seqcolAtEdge(parts, input, reference, 1, free, free + " bytes free").equals("same")) {
+                same++;
+            }
+        }
+        assertTrue(same > 0);
+        assertEquals("same", seqcolAtEdge(parts, input, reference, 1, 1 << 16, "64 KiB free"));
+    }
+
+    @Test
+    void aSeqColStreamOfLongNamesAtEveryFreeMemoryEdgeIsRangeOrItsResultNeverATrap() throws Exception {
+        // Tools#320: a 64 KiB chunk of one long name with almost no memory free trapped (the name's
+        // buffer grew fallibly into the released emergency block, then the feed's result did not
+        // fit). Now a collection that spends the block stops as out of memory: FH_E_RANGE from finish.
+        int issue = 0;
+        int same = 0;
+        int range = 0;
+        for (int nameLength : new int[] {65535, (1 << 18) + 1}) {
+            byte[] input = utf8(">" + "n".repeat(nameLength) + " description\nACGT\n>b\nAC\n");
+            String reference = FhCore.load().engine().seqcol(input);
+            for (int chunk : new int[] {65536, 65400}) {
+                int feeds = (input.length + chunk - 1) / chunk;
+                for (int at : java.util.stream.IntStream.of(0, 1, feeds - 1).distinct().filter(a -> a < feeds).toArray()) {
+                    for (long free : new long[] {0, 16, 32, 48, 64, 128, 192, 256, 4096, 1 << 16, (1 << 18) - 64, 1 << 18, 1 << 22}) {
+                        String label = "name " + nameLength + ", chunk " + chunk + ", feed " + at + ", " + free + " bytes free";
+                        String outcome = seqcolAtEdge(piecesOf(input, chunk), input, reference, at, free, label);
+                        if (outcome.equals("same")) {
+                            same++;
+                        } else {
+                            range++;
+                        }
+                        if (at == 0 && free <= 64 && nameLength == 65535) {
+                            assertEquals("range", outcome, label); // the issue's shape
+                            issue++;
+                        }
+                        if (free == 1 << 22) {
+                            assertEquals("same", outcome, label);
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(10, issue);
+        assertTrue(same > 0 && range > 0, same + " same, " + range + " range");
+    }
+
     @Test
     void aChunkedCombinesArgumentOrderAndHandleChecksNeverPoison() throws Exception {
         FhCore core = FhCore.load();

@@ -82,6 +82,16 @@ fn rearm() {
     }
 }
 
+/// Whether the emergency block is held, taking it back first if it was
+/// released and memory allows: a call that finds it spent and memory too
+/// full to take it back stops as out of memory before its result, which
+/// would otherwise meet full memory with no block to fall back on
+/// (Tools#320).
+pub(crate) fn emergency_block_held() -> bool {
+    rearm();
+    EMERGENCY_BLOCK.load(Ordering::Relaxed) != 0
+}
+
 // ------------------------------------------------------ inflater block
 
 /// The layout of the gzip inflater's state (zlib-rs `inflate::init`: one

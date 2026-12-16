@@ -26,7 +26,7 @@ independent correctness.
 | R wrapper | FAIR-bioHeaders-Tools-R | L2/L3 native R acceptance; CRAN candidate checks |
 | Julia wrapper | FAIR-bioHeaders-Tools-Julia | L2/L3 native Julia acceptance; General candidate checks |
 | Perl wrapper | FAIR-bioHeaders-Tools-Perl | L2/L3 native Perl acceptance; CPAN candidate checks |
-| JavaScript | FAIR-bioHeaders-Tools-JavaScript | Independent implementation; supplemental differential only, never an engine consumer |
+| JavaScript | FAIR-bioHeaders-Tools-JavaScript | WebAssembly consumer of the shared engine for async read/validate/verify/strip (`@fair-bioheaders/core`, spec 001 at `e5b52cb6`); optional draft lane, FHGM model checks and C3 parent-link check staged in JavaScript; the retained JavaScript reference is a supplemental differential only |
 
 ## 2. Criterion-to-evidence matrix
 
@@ -86,8 +86,13 @@ blanket consumer repin.
 | **L3 installed package/platform** | Does the installed artifact work on each promised platform? | L2 suites run from the installed package in a clean environment; installed engine/ABI/bundle/profile identity asserted. The December 1 registry amendment requires **distinct clean installed Cargo crate/CLI evidence** for the Rust crate, separate from Python/R/Julia/Perl binding evidence | Each wrapper's package issue; Rust crate release (#210); platforms owned by #210 |
 
 Wrappers agreeing with each other through one engine is L2 evidence, never L1.
-The independent JavaScript implementation runs a supplemental core-vs-JS
-differential. Cross-compiling, building or importing a package is not L3.
+Tools-JavaScript consumes the shared engine through the published
+`@fair-bioheaders/core` WebAssembly package (spec 001, Tools-JavaScript PR #36 at
+`e5b52cb6`) for asynchronous reading, validation, checksum verification and
+stripping; its rule-V7 draft lane, FHGM model checks and C3 parent-link check
+remain staged in JavaScript. The retained JavaScript reference (`src/js-reader.js`)
+runs a supplemental core-vs-JS differential; it is not a fallback.
+Cross-compiling, building or importing a package is not L3.
 
 ## 5. Goldens, retired predicates and differentials
 
