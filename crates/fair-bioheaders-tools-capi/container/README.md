@@ -119,7 +119,10 @@ FROM <registry>/fairbioheaders/core-alpine@sha256:<candidate-digest> AS base
   Never mix a glibc-compiled binding into this musl base.
 * **Nextflow (#43):** launcher-only use; task containers keep their own
   dependencies.
-* **JavaScript:** independent; does not consume this base.
+* **Tools-JavaScript:** consumes the shared engine through the published
+  `@fair-bioheaders/core` WebAssembly package, not this container base or its
+  static archive/C ABI. Check the JavaScript repository for its Node.js setup,
+  async API and separately staged JavaScript rules.
 
 Until crates.io/registry publication and an official registry destination
 exist (#210), the tag `fh-core-alpine:candidate-<revision>` is a local

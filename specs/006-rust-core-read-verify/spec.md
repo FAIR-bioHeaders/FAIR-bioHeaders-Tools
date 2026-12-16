@@ -663,6 +663,11 @@ release once published, which is byte-for-byte the same code.
   JavaScript implementation MUST run only in jobs named `supplemental-*` that
   are never required and never a prerequisite of a primary job; divergences
   MUST be documented (#212 criterion 6).
+  - Note (2026-12-16): Tools-JavaScript now consumes the shared engine through
+    the published `@fair-bioheaders/core` WebAssembly package (spec 001, PR #36 at
+    `e5b52cb6`). Its former JavaScript implementation is retained only as the
+    V7 draft lane and supplemental differential reference (`src/js-reader.js`),
+    not as a standalone implementation or fallback.
 - **FR-077**: The Python binding's primary acceptance MUST be Python-native
   (pytest) against the installed wheel outside the checkout, with Python-native
   digest, count, receipt and missing/zero/skipped guards, and MUST include a

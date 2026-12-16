@@ -508,4 +508,6 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
 - [ ] T014b Publish to npm and Maven Central from the attested release files (maintainers; the Central namespace verification first; release/ENGINE-RELEASE.md).
 - [ ] T017 Byte-reproducible builds across checkout paths once cargo `trim-paths` is stable (the engine path dependency's absolute path reaches symbol hashes today).
 - [ ] T015 Tools-Java and Tools-JavaScript: route their rules through the packages.
+  - Tools-JavaScript: landed in FAIR-bioHeaders-Tools-JavaScript PR #36 at `e5b52cb6`; async read, validate, verify and strip run in the published `@fair-bioheaders/core` 0.9.0 package (Wasm interface 0.10), while the rule-V7 draft lane, FHGM model checks and C3 parent-link check remain staged in JavaScript.
+  - Tools-Java: acceptance remains outstanding; T015 stays open until both consumers are complete.
 - [ ] T016 Drop `vendor/bytecount` once upstream gates its wasm SIMD.
