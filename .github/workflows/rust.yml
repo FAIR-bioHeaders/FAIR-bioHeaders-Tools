@@ -68,8 +68,10 @@ jobs:
         run: |
           cargo build -p fair-bioheaders-tools-capi --release --locked
           readelf -d target/release/libfhcore.so | grep -q 'SONAME.*libfhcore.so.0'
-          # Not `! nm | grep -q`: under pipefail `grep -q` closing the pipe
-          # early fails nm (SIGPIPE), and the negation passes.
+          # An explicit check rather than `! nm | grep -q`: a negated command
+          # is exempt from errexit (it only worked as the step's last
+          # command), and a file keeps the check right under pipefail too
+          # (`grep -q` closing a pipe early fails nm with SIGPIPE).
           nm -D target/release/libfhcore.so > "$RUNNER_TEMP/symbols.txt"
           if grep -q fh_test_panic "$RUNNER_TEMP/symbols.txt"; then echo "fault-injection export fh_test_panic in the release library"; exit 1; fi
       - name: Receipts

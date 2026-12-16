@@ -105,10 +105,11 @@ jobs:
               *) echo "unexpected import $name"; exit 1 ;;
             esac
           done
-          # Each check exits on its own: a negated pipeline never trips
-          # errexit mid-script, and under pipefail `grep -q` closing a pipe
-          # early fails its writer (SIGPIPE), so the module is printed once
-          # to a file and grepped there.
+          # Each check exits on its own: a negated command (`! cmd`) is
+          # exempt from errexit, so mid-script it never failed the step. The
+          # module is printed once to a file and grepped there, which also
+          # holds if the step ever runs with pipefail (where `grep -q`
+          # closing a pipe early would fail its writer with SIGPIPE).
           if grep -v '"wasi_snapshot_preview1"' "$RUNNER_TEMP/imports.txt" | grep import; then echo "import from a module other than wasi_snapshot_preview1"; exit 1; fi
           wasm-tools print "$w" > "$RUNNER_TEMP/module.wat"
           if grep -q '(export "fh_test_panic"' "$RUNNER_TEMP/module.wat"; then echo "fault-injection export fh_test_panic in the release module"; exit 1; fi
