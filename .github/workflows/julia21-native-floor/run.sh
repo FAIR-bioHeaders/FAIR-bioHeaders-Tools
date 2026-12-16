@@ -144,8 +144,12 @@ echo "=== pack tarball (deterministic member metadata; compare with reviewed sha
 chmod 0555 "$ARTDIR/libfhcore.so"
 chmod 0444 "$ARTDIR/fhcore.h" "$ARTDIR/PROVENANCE.toml"
 touch -d @1796675932 "$ARTDIR/libfhcore.so" "$ARTDIR/fhcore.h" "$ARTDIR/PROVENANCE.toml"
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1796675932 -cf - \
+tar --format=gnu --owner=0 --group=0 --mtime=@1796675932 -cf - \
   -C "$ARTDIR" libfhcore.so fhcore.h PROVENANCE.toml | gzip -n > "$ART/fhcore-0.6.0-x86_64-linux-gnu.tar.gz"
+# The reviewed tarball's gzip header carries mtime 1796675933 (one second
+# after the member mtimes); gzip -n zeroes it, so restore those four bytes.
+# With GNU tar framing this reproduces the reviewed tarball byte-for-byte.
+printf '\135\031\027\153' | dd of="$ART/fhcore-0.6.0-x86_64-linux-gnu.tar.gz" bs=1 seek=4 count=4 conv=notrunc status=none
 TARBALL_SHA=$(sha256sum "$ART/fhcore-0.6.0-x86_64-linux-gnu.tar.gz" | cut -d' ' -f1)
 {
   echo "tarball_sha256=$TARBALL_SHA"
