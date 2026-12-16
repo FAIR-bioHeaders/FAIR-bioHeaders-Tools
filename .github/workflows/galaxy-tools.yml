@@ -62,8 +62,10 @@ jobs:
           # Download exactly the wheel the hash records, verify its bytes, then
           # install the verified file (no-deps download keeps the hash check
           # scoped to the toolkit itself, like the release receipts do).
+          # --only-binary forbids a source fallback: pip must never build an
+          # artifact whose bytes the hash check below did not see.
           mkdir -p "$RUNNER_TEMP/toolkit"
-          "$RUNNER_TEMP/planemo/bin/pip" download --no-deps --quiet \
+          "$RUNNER_TEMP/planemo/bin/pip" download --only-binary=:all: --no-deps --quiet \
             "fair-bioheaders==$TOOLKIT_VERSION" -d "$RUNNER_TEMP/toolkit"
           wheel="$RUNNER_TEMP/toolkit/fair_bioheaders-$TOOLKIT_VERSION-py3-none-any.whl"
           echo "$TOOLKIT_WHEEL_SHA256  $wheel" | sha256sum --check
