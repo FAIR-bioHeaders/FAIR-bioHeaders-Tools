@@ -975,13 +975,82 @@ mod tests {
 
     type Old = before_307::Number;
 
+    /// Keeps the panics these tests cause on purpose (and catch) from
+    /// printing hundreds of messages. While a [`QuietPanics`] lives, the
+    /// process's panic hook is one that stays silent for a panic on a
+    /// thread inside [`caught`] and otherwise calls the hook it replaced,
+    /// so other tests running in parallel, and a failing assertion here,
+    /// report as usual; the last guard dropped puts the replaced hook back.
+    mod quiet_panics {
+        use std::cell::Cell;
+        use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
+        use std::sync::{Arc, Mutex};
+
+        type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+        thread_local! {
+            static QUIET: Cell<bool> = const { Cell::new(false) };
+        }
+
+        /// The live guards and the hook they replaced.
+        static STATE: Mutex<(usize, Option<Arc<Hook>>)> = Mutex::new((0, None));
+
+        pub(super) struct QuietPanics;
+
+        impl QuietPanics {
+            pub(super) fn new() -> Self {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if state.0 == 0 {
+                    let previous = Arc::new(panic::take_hook());
+                    let fallback = Arc::clone(&previous);
+                    panic::set_hook(Box::new(move |info| {
+                        if !QUIET.with(Cell::get) {
+                            fallback(info);
+                        }
+                    }));
+                    state.1 = Some(previous);
+                }
+                state.0 += 1;
+                QuietPanics
+            }
+        }
+
+        impl Drop for QuietPanics {
+            fn drop(&mut self) {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                state.0 -= 1;
+                // `set_hook` cannot be called while this thread panics (a
+                // failed assertion); the silent-or-forward hook then stays,
+                // which forwards every panic outside `caught`.
+                if state.0 == 0 && !std::thread::panicking() {
+                    drop(panic::take_hook());
+                    if let Some(previous) = state.1.take() {
+                        match Arc::try_unwrap(previous) {
+                            Ok(hook) => panic::set_hook(hook),
+                            Err(shared) => panic::set_hook(Box::new(move |info| shared(info))),
+                        }
+                    }
+                }
+            }
+        }
+
+        /// `f`'s result, or `None` when it panicked (silently).
+        pub(super) fn caught<T>(f: impl FnOnce() -> T) -> Option<T> {
+            QUIET.with(|q| q.set(true));
+            let result = panic::catch_unwind(AssertUnwindSafe(f)).ok();
+            QUIET.with(|q| q.set(false));
+            result
+        }
+    }
+    use quiet_panics::{QuietPanics, caught};
+
     /// Every observable of `new` equals the pre-Tools#307 implementation's
     /// for the same lexeme. Operations that panicked there (an `i64`
     /// overflow in `canonical` and `expanded_digits` for exponents near the
     /// limits, in debug builds) must panic here too.
     fn same_as_before(lexeme: &str) {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-        let quiet = |f: &dyn Fn() -> String| catch_unwind(AssertUnwindSafe(f)).ok();
+        let _quiet = QuietPanics::new();
+        let quiet = |f: &dyn Fn() -> String| caught(f);
         for parse in 0..3 {
             let (new, old) = match parse {
                 0 => (Number::parse_int(lexeme), Old::parse_int(lexeme)),
@@ -1173,6 +1242,7 @@ mod tests {
 
     #[test]
     fn numbers_match_the_implementation_before_tools_307() {
+        let _quiet = QuietPanics::new();
         let rounds: usize = std::env::var("FH_NUMBER_ROUNDS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1191,12 +1261,8 @@ mod tests {
                     if let ((Ok(n1), Ok(n2)), (Ok(o1), Ok(o2))) = (new, old) {
                         // `==` compares canonical texts, which panic alike
                         // for exponents near the `i64` limits.
-                        use std::panic::{AssertUnwindSafe, catch_unwind};
-                        assert_eq!(
-                            catch_unwind(AssertUnwindSafe(|| n1 == n2)).ok(),
-                            catch_unwind(AssertUnwindSafe(|| o1 == o2)).ok(),
-                            "{pa:?} == {pb:?}"
-                        );
+                        let _quiet = QuietPanics::new();
+                        assert_eq!(caught(|| n1 == n2), caught(|| o1 == o2), "{pa:?} == {pb:?}");
                     }
                 }
             }
@@ -1208,6 +1274,7 @@ mod tests {
 
     #[test]
     fn long_integers_match_the_implementation_before_tools_307() {
+        let _quiet = QuietPanics::new();
         // Past the conversion's leaf size, in every form: decimal (with
         // signs and leading zeros), hex and octal, and decimals whose
         // digits straddle the point.
