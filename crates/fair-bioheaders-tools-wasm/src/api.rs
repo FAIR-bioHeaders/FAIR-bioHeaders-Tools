@@ -787,6 +787,23 @@ fn seqcol_json(result: Result<SeqCol, SeqColError>) -> Result<String, Failure> {
             return Ok(out.to_string());
         }
     };
+    if !emergency_block_held() {
+        // The collection's last growths spent the emergency block and
+        // memory is too full to take it back (Tools#320): drop it and fail
+        // before the document, whose failure would have nothing to be built
+        // from.
+        let records = collection.names.len();
+        drop(collection);
+        emergency_block_held();
+        return Err(Failure::new(
+            rc::RANGE,
+            format!(
+                "memory ran out computing the sequence collection at record {records}, with no \
+                 room left to write its document; use a host with more memory, or read the \
+                 input in chunks if it was passed whole"
+            ),
+        ));
+    }
     computed_json(collection)
 }
 
@@ -922,6 +939,39 @@ impl SeqColStream {
                 self.data_error = Some(e);
             }
         }
+        self.check_memory();
+    }
+
+    /// After each step (Tools#320): if the allocator's emergency block was
+    /// spent in this call and memory is too full to take it back, the
+    /// collection's fallible allocations took what reporting needs (a small
+    /// allocation that failed released the block, and a later growth of the
+    /// collection took it), so the reading stops as out of memory, the
+    /// collection dropped (`finish` is `FH_E_RANGE`), rather than the call's
+    /// result meeting full memory and trapping. An earlier data error stays.
+    fn check_memory(&mut self) {
+        if emergency_block_held() {
+            return;
+        }
+        let error = self.digester.fail_out_of_memory();
+        if self.data_error.is_none() {
+            self.data_error = Some(error);
+        }
+        // The collection's memory is free again: take the block back.
+        emergency_block_held();
+    }
+}
+
+/// Whether the module's emergency block is held, taken back first if memory
+/// allows (always, natively).
+fn emergency_block_held() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::abi::emergency_block_held()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
     }
 }
 
