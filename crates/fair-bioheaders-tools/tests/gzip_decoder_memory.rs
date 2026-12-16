@@ -6,7 +6,8 @@
 //! asserts that its one allocation succeeds, so `gzip::Decoder::try_new`
 //! reserves a block of exactly that allocation's layout first (in Wasm),
 //! and the Wasm module's allocator keeps that block for it. The layout is
-//! pinned here (the 64-bit value; the Wasm hosts' tests check wasm32's with
+//! pinned here for x86_64 and aarch64 (it differs by target; the Wasm
+//! hosts' tests check wasm32's, the one the reservation uses, with
 //! `fh_test_inflater`). An allocator that refuses the decoder's 64 KiB
 //! output buffer on the test's thread then checks that every whole-input
 //! and stream entry point reports running out of memory as its
@@ -105,16 +106,23 @@ fn is_decoder_memory(message: &str) {
 
 #[test]
 fn the_inflater_asks_for_the_layout_the_engine_reserves() {
-    // One allocation of exactly INFLATER_BYTES at INFLATER_ALIGN, and no
-    // other 64-byte-aligned one: what `try_new` reserves first in Wasm and
-    // the module's allocator keeps for it. A zlib-rs update that changes it
-    // fails here (and `fh_test_inflater` in the Wasm hosts).
+    // One allocation at INFLATER_ALIGN, and no other 64-byte-aligned one:
+    // what `try_new` reserves first in Wasm and the module's allocator
+    // keeps for it. Its size depends on the target (zlib-rs's `State`; see
+    // `gzip::INFLATER_BYTES`), so it is pinned where it was measured,
+    // x86_64 and aarch64 (Linux and macOS): a zlib-rs update that changes
+    // it fails here, and on wasm32 `fh_test_inflater` in the Wasm hosts.
     ALIGNED.with(|a| a.set((0, 0)));
     RECORD.with(|r| r.set(true));
     let inflate = flate2::Decompress::new(false);
     RECORD.with(|r| r.set(false));
-    assert_eq!(ALIGNED.with(Cell::get), (1, gzip::INFLATER_BYTES));
+    let (count, bytes) = ALIGNED.with(Cell::get);
     drop(inflate);
+    assert_eq!(count, 1, "64-byte-aligned allocations: {count}");
+    assert_eq!(bytes % gzip::INFLATER_ALIGN, 0, "{bytes}");
+    if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        assert_eq!(bytes, gzip::INFLATER_BYTES);
+    }
     assert_eq!(gzip::INFLATER_BYTES % gzip::INFLATER_ALIGN, 0);
 }
 

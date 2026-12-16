@@ -67,16 +67,29 @@ impl Default for Decoder {
 
 /// The inflater's state as zlib-rs 0.6.9 allocates it (`inflate::init`,
 /// through flate2's `Decompress::new`): one block holding its state and its
-/// 32 KiB window, of exactly this size and [`INFLATER_ALIGN`] (47,360 bytes
-/// on wasm32, 47,552 on 64-bit targets; pinned by the tests, which fail if
-/// a zlib-rs update changes it). zlib-rs's constructor asserts that this
-/// allocation succeeds (it has no fallible constructor), so where memory
-/// only grows (Wasm) [`Decoder::try_new`] first reserves a block of this
-/// exact layout and frees it, then constructs (Tools#310).
-pub const INFLATER_BYTES: usize = if cfg!(target_pointer_width = "32") {
+/// 32 KiB window, of exactly this size and [`INFLATER_ALIGN`]. zlib-rs's
+/// constructor asserts that this allocation succeeds (it has no fallible
+/// constructor), so where memory only grows (Wasm) [`Decoder::try_new`]
+/// first reserves a block of this exact layout and frees it, then
+/// constructs (Tools#310).
+///
+/// The size is zlib-rs's `InflateAllocOffsets::new`: its `State` rounded up
+/// to 64 bytes, then the window and its 64-byte pad, plus 63 bytes of
+/// alignment slack, rounded up to 64. `State` depends on the target: its
+/// pointer-sized fields, and its `Crc32Fold`, which only on x86_64 holds a
+/// PCLMULQDQ accumulator (four 128-bit registers). So it is 47,360 bytes on
+/// wasm32 (the value the module's allocator hands over, proved by the
+/// fault-injection build's `fh_test_inflater` in Node and Chicory), 47,552
+/// on x86_64 and 47,488 on aarch64 (pinned natively by
+/// `tests/gzip_decoder_memory.rs`, which fails if a zlib-rs update changes
+/// them). Elsewhere natively the value is unmeasured and unused: the
+/// reservation is made only in Wasm.
+pub const INFLATER_BYTES: usize = if cfg!(target_arch = "wasm32") {
     47_360
-} else {
+} else if cfg!(target_arch = "x86_64") {
     47_552
+} else {
+    47_488
 };
 
 /// The alignment of the inflater's block ([`INFLATER_BYTES`]).
