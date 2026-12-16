@@ -13,14 +13,16 @@ Fixed:
   released the allocator's 64 KiB emergency block, the collection (a long
   name's buffer, or the names and identifiers of later records) then grew
   fallibly into it, and the feed's small result allocation trapped and
-  poisoned the instance. Now the SeqCol stream checks after each step, and
-  a SeqCol call before writing its document, that the block is held,
-  taking it back if it was released; when it was spent and memory is too
-  full to take it back, the reading stops as out of memory, the collection
-  dropped: `FH_E_RANGE` from `finish` (or the whole-input call), and the
-  instance stays usable. Results are unchanged whenever memory suffices.
-  A collection can no longer grow into the emergency block, so a call that
-  only fitted by spending it now needs up to 64 KiB more free memory, or
+  poisoned the instance (or, before a byte that is not UTF-8, the error's
+  message did). Now the digester drops the collection before it builds any
+  error, and the SeqCol stream checks after each step, and a SeqCol call
+  before writing its document, that the block is held, taking it back if
+  it was released; when it cannot be taken back (that needs 64 KiB free in
+  one piece, so also when the block was only released and partly used),
+  the reading stops as out of memory, the collection dropped: `FH_E_RANGE`
+  from `finish` (or the whole-input call), and the instance stays usable.
+  Results are unchanged whenever memory suffices. A call in which the
+  block was released needs up to 64 KiB more free memory than before, or
   is `FH_E_RANGE`. Native builds, the C ABI (0.7) and the Wasm interface
   (0.10) are unchanged. New Rust API (additive):
   `SeqColDigester::fail_out_of_memory`.
