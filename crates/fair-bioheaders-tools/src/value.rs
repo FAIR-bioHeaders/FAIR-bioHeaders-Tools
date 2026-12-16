@@ -169,12 +169,18 @@ impl DigitText<'_> {
 
 impl fmt::Debug for Number {
     /// As `#[derive(Debug)]` wrote it when the mantissa was a `BigInt`:
-    /// `Number { kind, lexeme, mantissa, exponent }`.
+    /// `Number { kind, lexeme, mantissa, exponent }`, formatter flags
+    /// included (`{:+?}`, `{:08?}`, `{:#?}`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Mantissa<'a>(&'a Number);
         impl fmt::Debug for Mantissa<'_> {
+            /// As `BigInt`'s `Debug` (its `Display`): `pad_integral`.
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0.mantissa_text())
+                let text = self.0.mantissa_text();
+                match text.strip_prefix('-') {
+                    Some(digits) => f.pad_integral(false, "", digits),
+                    None => f.pad_integral(true, "", &text),
+                }
             }
         }
         f.debug_struct("Number")
@@ -1001,6 +1007,13 @@ mod tests {
                 quiet(&|| format!("{old:?}")),
                 "{}",
                 at("Debug")
+            );
+            // With formatter flags, which reach every field.
+            assert_eq!(
+                quiet(&|| format!("{new:+?} {new:08?} {new:<6?} {new:#?}")),
+                quiet(&|| format!("{old:+?} {old:08?} {old:<6?} {old:#?}")),
+                "{}",
+                at("Debug with flags")
             );
             assert_eq!(
                 quiet(&|| new.canonical()),
