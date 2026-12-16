@@ -285,10 +285,6 @@ pub struct fh_error {
 }
 
 fn engine_error_code(e: &EngineError) -> fh_rc {
-    // The gzip decoder's memory ran out (Tools#310): the host's condition.
-    if fair_bioheaders_tools::gzip::decoder_memory(e).is_some() {
-        return FH_E_RANGE;
-    }
     match e {
         EngineError::Io { .. } => FH_E_IO,
         EngineError::Cancelled => FH_E_CANCELLED,
@@ -296,6 +292,8 @@ fn engine_error_code(e: &EngineError) -> fh_rc {
         EngineError::IncompatibleProfile { .. } => FH_E_INCOMPATIBLE,
         EngineError::State { .. } => FH_E_STATE,
         EngineError::Internal { .. } => FH_E_INTERNAL,
+        // The gzip decoder's memory ran out (Tools#310): the host's condition.
+        EngineError::DecoderMemory(_) => FH_E_RANGE,
     }
 }
 
@@ -1475,7 +1473,10 @@ pub unsafe extern "C" fn fh_stream_feed(
                     Ok(())
                 }
                 Err(e) => {
-                    if matches!(e, EngineError::Internal { .. }) {
+                    if matches!(
+                        e,
+                        EngineError::Internal { .. } | EngineError::DecoderMemory(_)
+                    ) {
                         stream.poisoned.store(true, Ordering::SeqCst);
                     }
                     Err((engine_error_code(&e), e.to_string()))

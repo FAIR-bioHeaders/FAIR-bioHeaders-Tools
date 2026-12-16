@@ -120,16 +120,14 @@ impl DecoderMemory {
 /// The start of [`DecoderMemory`]'s message.
 const DECODER_MEMORY: &str = "memory ran out making the gzip decoder";
 
-/// When `error` is [`DecoderMemory`] (a pump or a read reports it as
-/// [`crate::EngineError::Internal`] with its message), the message for the
-/// caller's `OutOfMemory` error: running out of memory is the host's
-/// condition, never a verdict (Tools#310). The C ABI and the Wasm module
-/// report it as `FH_E_RANGE`, Python as `MemoryError`.
+/// When `error` is [`crate::EngineError::DecoderMemory`] (how a pump or a
+/// read reports [`DecoderMemory`]), the message for the caller's
+/// `OutOfMemory` error: running out of memory is the host's condition,
+/// never a verdict (Tools#310). The C ABI and the Wasm module report it as
+/// `FH_E_RANGE`, Python as `MemoryError`.
 pub fn decoder_memory(error: &crate::EngineError) -> Option<String> {
     match error {
-        crate::EngineError::Internal { message } if message.starts_with(DECODER_MEMORY) => {
-            Some(format!("{message}; use a host with more memory"))
-        }
+        crate::EngineError::DecoderMemory(m) => Some(m.out_of_memory_message()),
         _ => None,
     }
 }

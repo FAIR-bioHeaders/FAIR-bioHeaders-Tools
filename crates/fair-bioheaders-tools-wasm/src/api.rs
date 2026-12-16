@@ -103,8 +103,8 @@ impl From<EngineError> for Failure {
     fn from(e: EngineError) -> Failure {
         // The gzip decoder's memory ran out (Tools#310): the host's
         // condition, as every other allocation that fails fallibly.
-        if let Some(message) = fair_bioheaders_tools::gzip::decoder_memory(&e) {
-            return Failure::new(rc::RANGE, message);
+        if let EngineError::DecoderMemory(m) = &e {
+            return Failure::new(rc::RANGE, m.out_of_memory_message());
         }
         let code = match &e {
             EngineError::Io { .. } => rc::IO,
@@ -112,7 +112,7 @@ impl From<EngineError> for Failure {
             EngineError::InvalidArgument { .. } => rc::INVALID_ARGUMENT,
             EngineError::IncompatibleProfile { .. } => rc::INCOMPATIBLE,
             EngineError::State { .. } => rc::STATE,
-            EngineError::Internal { .. } => rc::INTERNAL,
+            EngineError::Internal { .. } | EngineError::DecoderMemory(_) => rc::INTERNAL,
         };
         Failure::new(code, e.to_string())
     }

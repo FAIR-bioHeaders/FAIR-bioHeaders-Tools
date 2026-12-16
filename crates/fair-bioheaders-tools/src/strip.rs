@@ -249,9 +249,7 @@ impl<W: Write> StripPump<W> {
                         Ok(decoder) => decoder,
                         Err(e) => {
                             self.out_of_memory = true;
-                            return Err(StripError::Engine(EngineError::Internal {
-                                message: e.to_string(),
-                            }));
+                            return Err(StripError::Engine(EngineError::DecoderMemory(e)));
                         }
                     };
                     let outcome = {

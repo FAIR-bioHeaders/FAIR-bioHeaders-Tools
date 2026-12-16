@@ -367,6 +367,13 @@ pub enum EngineError {
         /// Description.
         message: String,
     },
+    /// The gzip decoder's memory could not be had (Tools#310): the host's
+    /// condition, never a verdict. Every caller with an out-of-memory error
+    /// reports it as that error ([`crate::gzip::decoder_memory`]); the C
+    /// ABI and the Wasm module as `FH_E_RANGE`, Python as `MemoryError`.
+    /// Displayed as the internal error it was carried as before this
+    /// variant, so every message is unchanged.
+    DecoderMemory(crate::gzip::DecoderMemory),
 }
 
 impl EngineError {
@@ -400,6 +407,7 @@ impl std::fmt::Display for EngineError {
             }
             EngineError::State { message } => write!(f, "invalid state: {message}"),
             EngineError::Internal { message } => write!(f, "internal error: {message}"),
+            EngineError::DecoderMemory(m) => write!(f, "internal error: {m}"),
         }
     }
 }
@@ -1390,9 +1398,7 @@ impl Verifier {
         gzip::Decoder::try_new().map(Box::new).map_err(|e| {
             self.out_of_memory = self.bounded;
             self.state = StreamState::Poisoned;
-            EngineError::Internal {
-                message: e.to_string(),
-            }
+            EngineError::DecoderMemory(e)
         })
     }
 

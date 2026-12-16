@@ -237,9 +237,7 @@ fn gzip_fault(input: &[u8]) -> Result<bool, EngineError> {
     if !input.starts_with(&crate::gzip::MAGIC) {
         return Ok(false);
     }
-    let mut decoder = crate::gzip::Decoder::try_new().map_err(|e| EngineError::Internal {
-        message: e.to_string(),
-    })?;
+    let mut decoder = crate::gzip::Decoder::try_new().map_err(EngineError::DecoderMemory)?;
     let mut sink = |_: &[u8]| -> Result<(), ()> { Ok(()) };
     Ok(decoder.push(input, &mut sink).is_err() || decoder.finish().is_err())
 }
@@ -264,11 +262,7 @@ pub(crate) fn source_gzip_fault(
             }
             // Fallible (Tools#310): a parent-link check reports running out
             // of memory here as `OutOfMemory`.
-            decoder = Some(
-                crate::gzip::Decoder::try_new().map_err(|e| EngineError::Internal {
-                    message: e.to_string(),
-                })?,
-            );
+            decoder = Some(crate::gzip::Decoder::try_new().map_err(EngineError::DecoderMemory)?);
             std::mem::take(&mut head)
         } else {
             chunk.to_vec()

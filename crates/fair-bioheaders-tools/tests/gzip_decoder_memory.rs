@@ -16,8 +16,8 @@
 
 use fair_bioheaders_tools::gzip::{self, Decoder};
 use fair_bioheaders_tools::{
-    CombineError, Container, Engine, Operation, ParentInput, ParentLinkError, ParentLinkOptions,
-    StripBytesError, VerifyError, VitalStatsError, seqcol::SeqColError,
+    CombineError, Container, Engine, EngineError, Operation, ParentInput, ParentLinkError,
+    ParentLinkOptions, StripBytesError, VerifyError, VitalStatsError, seqcol::SeqColError,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -172,6 +172,14 @@ fn every_entry_point_reports_running_out_as_out_of_memory() {
         let error = refusing(|| engine.verify_bytes(op, Container::Auto, &gz)).unwrap_err();
         let message = gzip::decoder_memory(&error).expect("the decoder's memory");
         is_decoder_memory(&message);
+        // Typed (review of #329), its message the internal error's it was
+        // carried as before.
+        assert!(matches!(error, EngineError::DecoderMemory(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "internal error: memory ran out making the gzip decoder (its output buffer, 65536 \
+             bytes)"
+        );
     }
     // A convert (a bounded read).
     match refusing(|| engine.try_convert_bytes(&gz, Container::Fasta, Container::MetadataYaml)) {
