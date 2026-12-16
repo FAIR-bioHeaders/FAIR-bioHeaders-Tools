@@ -13,8 +13,9 @@ Fixed:
   decimal digits of its literal (ranges of the lexeme, no copy) instead of
   a `num-bigint` `BigInt` built with its quadratic decimal parse; the
   canonical text, the JSON text the schema check reads, the header
-  writer's `str(int)`, Python's digit-limit checks and `as_i64` come from
-  those digits, and a decimal's trailing zeros are dropped by counting
+  writer's `str(int)` and Python's digit-limit checks come from those
+  digits (and `as_i64` past 19 digits, where their count decides; for 19
+  digits or fewer it still builds the value), and a decimal's trailing zeros are dropped by counting
   them (they were divided out one at a time, also quadratic). A binary
   integer is built only where arithmetic needs one (`Number::to_bigint`:
   Python dict keys, the GFF3 header report's comparisons, FHT C1, the
@@ -41,10 +42,11 @@ Fixed:
   smaller) and the same for `0x` literals. Every result is
   byte-identical:
   the value, its texts, diagnostics and outputs (a differential test
-  against the previous implementation over 150,000 generated literals:
-  signs, leading and trailing zeros, `0x`/`0X`/`0o`, points, exponents to
-  the `i64` limits, malformed text, up to 41,000 digits; the parity cases
-  unchanged). No digit limit is added: integers stay exact at any length
+  against the previous implementation over generated literals, 4,000 by
+  default and more through `FH_NUMBER_ROUNDS` (150,000 were run in
+  development): signs, leading and trailing zeros, `0x`/`0X`/`0o`,
+  points, exponents to the `i64` limits, malformed text, up to 41,000
+  digits; the parity cases unchanged). No digit limit is added: integers stay exact at any length
   (W0). The Rust API, C ABI (0.7) and Wasm interface (0.10) are
   unchanged.
 - **Wasm: a SeqCol stream no longer traps with almost no memory free**
