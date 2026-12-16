@@ -497,7 +497,7 @@ impl<W: Write> StripPump<W> {
         self.framing(None)
     }
 
-    fn summary(&self) -> StripSummary {
+    pub(crate) fn summary(&self) -> StripSummary {
         self.summary
     }
 
@@ -566,12 +566,12 @@ pub(crate) enum ReservingStripError {
 impl Engine {
     /// [`Engine::strip_bytes`] into one buffer allocated fallibly, with
     /// `spare` bytes of room beyond the payload (so a caller can insert
-    /// that much without reallocating). The buffer is reserved once, at a
-    /// bound of the payload plus `spare`: the input's size for a plain
-    /// input, and for a gzip/BGZF input its decompressed size, counted by
-    /// a first inflating pass that holds nothing (so the buffer never grows
-    /// by doubling, which would hold up to three times the payload while
-    /// it is copied). Running out of memory is
+    /// that much without reallocating). The buffer is reserved once, at
+    /// `payload_bound` (the payload's size or more: the input's size for a
+    /// plain input; for a gzip/BGZF input the caller measures it, combine
+    /// by a dry run of this strip, spec 017 T087) plus `spare`, so it never
+    /// grows by doubling, which would hold up to three times the payload
+    /// while it is copied. Running out of memory is
     /// [`ReservingStripError::OutOfMemory`], never an abort. `fail`
     /// simulates it (fault injection).
     ///
@@ -585,20 +585,11 @@ impl Engine {
         &self,
         container: Container,
         input: &[u8],
+        payload_bound: usize,
         spare: usize,
         headroom: usize,
         fail: bool,
     ) -> Result<(Vec<u8>, StripSummary), ReservingStripError> {
-        let payload_bound = if input.starts_with(&gzip::MAGIC) {
-            // What the main pass will decompress, at most: an invalid
-            // stream stops both passes at the same byte, and the main pass
-            // reports its error.
-            let mut decoder = gzip::Decoder::new();
-            let _ = decoder.push(input, &mut |_: &[u8]| Ok::<(), ()>(()));
-            usize::try_from(decoder.decompressed()).unwrap_or(usize::MAX)
-        } else {
-            input.len()
-        };
         let wanted = payload_bound.saturating_add(spare);
         let mut bytes = Vec::new();
         if fail || bytes.try_reserve_exact(wanted).is_err() {

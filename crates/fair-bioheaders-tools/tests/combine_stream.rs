@@ -21,7 +21,8 @@
 //! output budgets from 1 byte to the default; under the default limits and
 //! under narrow header limits. And the change check: a second pass that
 //! differs from the first is refused, as `combine_path` refuses a file
-//! that changed.
+//! that changed. The whole-input combine (`Engine::combine_value`) is
+//! compared on every input too.
 
 mod corpus;
 
@@ -374,6 +375,24 @@ fn differential(
         }
         compared += 1;
     };
+    // The whole-input combine gives the same (spec 017 T087: its dry run
+    // of a gzip/BGZF sequence changes nothing whenever memory suffices).
+    check(
+        "combine_value",
+        match engine.combine_value(record, sequence, kind) {
+            Ok(c) => Outcome::Written(
+                format!(
+                    "{} {} {} {:?}",
+                    c.checksum,
+                    c.header_type,
+                    c.output.len(),
+                    c.warnings
+                ),
+                c.output,
+            ),
+            Err(e) => Outcome::Failed(shown(&e)),
+        },
+    );
     let budgets = [CombineStream::DEFAULT_OUTPUT_BUDGET, 1, 4096];
     check(
         "whole",
