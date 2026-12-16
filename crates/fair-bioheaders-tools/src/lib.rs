@@ -44,6 +44,7 @@ pub mod jsonld;
 pub mod microdata;
 pub mod parentlink;
 mod pyrepr_table;
+mod radix;
 pub mod report;
 pub mod schema;
 pub mod selection;

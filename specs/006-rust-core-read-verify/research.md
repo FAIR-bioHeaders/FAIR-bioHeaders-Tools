@@ -79,6 +79,11 @@ overflow, but the over-309-digit vector is `NOT_RUN(spec-undecided)` (decision
 lexeme is required by the C ABI and by `exact_decimals`. `num-bigint` 0.4 is
 already in the JSON Schema validator's dependency tree.
 
+Since Tools#307 (spec 017 T089) the mantissa is kept as the decimal digits
+of the lexeme rather than a `BigInt`, so reading a long literal and writing
+its texts is linear in its digits; a `BigInt` is built (by halves) only where
+arithmetic needs one. Values and texts are unchanged.
+
 **Alternatives**: `bigdecimal` (licence field `MIT/Apache-2.0`, no declared
 MSRV) adds a second decimal type for no gain; `rust_decimal` caps at 28
 digits, which is silent loss.

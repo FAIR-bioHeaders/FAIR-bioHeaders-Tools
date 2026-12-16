@@ -720,10 +720,7 @@ pub(crate) fn py_value_repr(value: &Value) -> String {
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
         Value::Number(n) => match n.kind() {
-            crate::value::NumberKind::Int => n
-                .to_bigint()
-                .map(|b| b.to_string())
-                .unwrap_or_else(|| n.lexeme().to_owned()),
+            crate::value::NumberKind::Int => n.int_text(),
             _ => crate::serialize::py_float_repr(py_float(n)),
         },
         Value::String(s) => crate::yaml::py_repr(s),

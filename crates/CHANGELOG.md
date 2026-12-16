@@ -8,6 +8,45 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Fixed:
+- **Reading a very long number no longer takes time quadratic in its
+  digits (spec 017 T089, Tools#307).** A number keeps its mantissa as the
+  decimal digits of its literal (ranges of the lexeme, no copy) instead of
+  a `num-bigint` `BigInt` built with its quadratic decimal parse; the
+  canonical text, the JSON text the schema check reads, the header
+  writer's `str(int)`, Python's digit-limit checks and `as_i64` come from
+  those digits, and a decimal's trailing zeros are dropped by counting
+  them (they were divided out one at a time, also quadratic). A binary
+  integer is built only where arithmetic needs one (`Number::to_bigint`:
+  Python dict keys, the GFF3 header report's comparisons, FHT C1, the
+  PyO3 conversion), by halves (O(M(n) log n), new internal `radix`
+  module). A `0x`/`0o` literal's value stays binary, as before, and is
+  written in decimal by `num-bigint` (which already works by halves)
+  where a text needs it.
+  Measured on one machine (release builds; `x-n: 1000...0` in an
+  otherwise valid FHR record, 900,000 digits): natively, validating then
+  reading the metadata 2.88 s → 0.14 s (YAML) and 2.82 s → 0.010 s (JSON),
+  `combine_bytes` 4.80 s → 0.18 s; in Wasm under Node, verify 20.7 s →
+  0.08 s and combine 32.2 s → 0.27 s; under Chicory (JDK 21, the jar's
+  translated module, first call in a fresh JVM, on a loaded machine)
+  verify 48 s → 1.5 s and combine 178 s → 3.9 s. Time is now linear in
+  the digits (3,000,000 digits under raised limits: natively validate and
+  read 54 s → 0.39 s, combine 66 s → 0.61 s; Node 0.28 s and 0.91 s); a
+  decimal of 270,000 digits ending in zeros took about 44 s to read and
+  now takes milliseconds. A long `0x` literal still costs `num-bigint`'s
+  decimal printing at each step that writes it, as before (natively
+  0.32 s per read of 900,000 hex digits, before and after). Memory is
+  lower for decimal literals (natively 28.9 → 24.9 MB to read 900,000
+  digits, 32.3 → 27.7 MB to combine them; in Wasm the least free memory
+  a combine needs and the linear memory after it are the same or
+  smaller) and the same for `0x` literals. Every result is
+  byte-identical:
+  the value, its texts, diagnostics and outputs (a differential test
+  against the previous implementation over 150,000 generated literals:
+  signs, leading and trailing zeros, `0x`/`0X`/`0o`, points, exponents to
+  the `i64` limits, malformed text, up to 41,000 digits; the parity cases
+  unchanged). No digit limit is added: integers stay exact at any length
+  (W0). The Rust API, C ABI (0.7) and Wasm interface (0.10) are
+  unchanged.
 - **Wasm: a SeqCol stream no longer traps with almost no memory free**
   (Tools#320, review of #327). A small allocation that met full memory
   released the allocator's 64 KiB emergency block, the collection (a long

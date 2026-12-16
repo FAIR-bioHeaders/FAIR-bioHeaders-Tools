@@ -652,6 +652,7 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
   const floats = utf8(`{${J},"x":[${"1.5e300,".repeat(19000)}1]}`);
   const dotExp = utf8(B + "x: [" + "1.e+300,".repeat(19000) + "1]\n");
   const gfaVt = utf8("\x0b\n#~" + B.replace(/\n/g, "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n");
+  const longNumber = (value) => utf8(Buffer.from(extensionMetadata(0, 0)).toString("latin1") + `x-n: ${value}\n`);
   const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
@@ -695,6 +696,12 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     ["gff3 without a version line, gzip (rejected)", gff3Meta, "gff3", gzipSync(utf8(GFF3_ROW.repeat(60000))), "gff3"],
     ["gff3 line 1 split across gzip members, header_bytes raised", gff3Meta, "gff3", Buffer.concat([gzipSync(utf8("##gff")), gzipSync(utf8("-version 3\n#~schema: x\n" + GFF3_ROW.repeat(60000)))]), "gff3", { raise_limits: { header_bytes: 2 ** 30 } }],
     ["gzip, header_bytes raised", file, "fasta", gzipSync(body, { level: 9 }), "fasta", { raise_limits: { header_bytes: 2 ** 30 } }],
+    // Spec 017 T089 (Tools#307): a long number is kept as its literal's
+    // digits (a hex literal converted to decimal once) and written from
+    // them; valid records, so the header is written.
+    ["a 900,000-digit integer", longNumber("7" + "3".repeat(899_999)), "metadata-yaml", tiny, "fasta"],
+    ["a 250,000-digit hex integer", longNumber("0x" + "f".repeat(250_000)), "metadata-yaml", tiny, "fasta"],
+    ["a 500,000-digit decimal", longNumber("-1." + "3".repeat(500_000)), "metadata-yaml", tiny, "fasta"],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
