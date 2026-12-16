@@ -68,7 +68,10 @@ jobs:
         run: |
           cargo build -p fair-bioheaders-tools-capi --release --locked
           readelf -d target/release/libfhcore.so | grep -q 'SONAME.*libfhcore.so.0'
-          ! nm -D target/release/libfhcore.so | grep -q fh_test_panic
+          # Not `! nm | grep -q`: under pipefail `grep -q` closing the pipe
+          # early fails nm (SIGPIPE), and the negation passes.
+          nm -D target/release/libfhcore.so > "$RUNNER_TEMP/symbols.txt"
+          if grep -q fh_test_panic "$RUNNER_TEMP/symbols.txt"; then echo "fault-injection export fh_test_panic in the release library"; exit 1; fi
       - name: Receipts
         if: always()
         run: cat target/receipts/*.json
