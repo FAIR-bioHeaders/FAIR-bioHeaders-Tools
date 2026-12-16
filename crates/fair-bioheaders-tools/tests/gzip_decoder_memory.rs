@@ -16,8 +16,9 @@
 
 use fair_bioheaders_tools::gzip::{self, Decoder};
 use fair_bioheaders_tools::{
-    CombineError, Container, Engine, EngineError, Operation, ParentInput, ParentLinkError,
-    ParentLinkOptions, StripBytesError, VerifyError, VitalStatsError, seqcol::SeqColError,
+    CombineError, Container, Engine, EngineError, GenomeInput, HeaderReport, HeaderReportError,
+    Operation, ParentInput, ParentLinkError, ParentLinkOptions, StripBytesError, VerifyError,
+    VitalStatsError, seqcol::SeqColError,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -235,4 +236,74 @@ fn every_entry_point_reports_running_out_as_out_of_memory() {
             .try_verify_parent_links(&plain, &parents, &opts)
             .is_ok()
     );
+}
+
+fn fhgff3_example(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/fhgff3")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// How many of `call`'s gzip decoders are refused before it succeeds: each
+/// refusal of the n-th decoder's buffer is a `DecoderMemory` call failure
+/// (`FH_E_RANGE`, `MemoryError` in the bindings), never a verdict.
+fn decoders_refused(call: impl Fn() -> Result<HeaderReport, HeaderReportError>) -> usize {
+    let mut nth = 1;
+    loop {
+        match refusing_nth(nth, &call) {
+            Err(HeaderReportError::Engine(error)) => {
+                is_decoder_memory(&gzip::decoder_memory(&error).expect("the decoder's memory"));
+                nth += 1;
+            }
+            // The report, or what the reference raises, as with memory.
+            done => {
+                assert_eq!(format!("{done:?}"), format!("{:?}", call()));
+                return nth - 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_header_report_reports_each_gzip_decoder_running_out() {
+    // Review of #329: the FHGFF3 header report of a gzip target trapped on
+    // main in Wasm (it reserves no working room). Its gzip decoders: the
+    // target's read, then, when the target's header is not well placed, the
+    // check for a later gzip fault (`gzip_fault`); and a genome's read,
+    // then for a genome whose framing fails the same check over it
+    // (`source_gzip_fault`).
+    let engine = Engine::new().unwrap();
+    let annotation = fhgff3_example("annotation.fhgff3.gff3");
+    let genome = fhgff3_example("genome.fhr.fasta");
+
+    // A gzip target that reads: one decoder.
+    let target = gzip(&annotation);
+    let report = || engine.gff3_header_report("a.gff3.gz", &target, None);
+    assert_eq!(decoders_refused(report), 1);
+
+    // A gzip target whose header is not well placed: its read, then
+    // `gzip_fault`.
+    let misplaced = gzip(&[&annotation[..], b"#~funding: added after the features\n"].concat());
+    let report = || engine.gff3_header_report("a.gff3.gz", &misplaced, None);
+    assert_eq!(decoders_refused(report), 2);
+    assert_eq!(report().unwrap().placement.ok, Some(false));
+
+    // A plain target and a gzip genome whose framing fails: the genome's
+    // read, then `source_gzip_fault`.
+    let bad_genome = gzip(&[&genome[..], b";~funding: added after the sequence data\n"].concat());
+    let report = || {
+        engine.gff3_header_report(
+            "a.gff3",
+            &annotation,
+            Some(GenomeInput {
+                label: "genome.fhr.fasta.gz",
+                container: Some(Container::Fasta),
+                bytes: &bad_genome,
+            }),
+        )
+    };
+    assert_eq!(decoders_refused(report), 2);
 }

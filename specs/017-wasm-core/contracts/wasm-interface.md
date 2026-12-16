@@ -67,7 +67,10 @@ After instantiation the host calls `_initialize()` once.
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
   output, the whole-input strip's payload, the strip stream (0.9), the
   parent-link call, the FHGM call, vitalStats whole and chunked, the
-  combine stream, and from 0.10 verify and convert, whole and chunked).
+  combine stream, and from 0.10 verify and convert, whole and chunked),
+  and, in every call, making a gzip/BGZF decoder (0.10, T088): for
+  `fh_gff3_header_report`, which reserves no working room, only that
+  construction is `FH_E_RANGE`, and the rest of the call can still trap.
 - The module holds back an emergency block of 64 KiB (review of #315). An
   allocation of at most 4 KiB that fails releases it and is tried again,
   so a call that reports running out of memory builds its failure (the
@@ -79,9 +82,11 @@ After instantiation the host calls `_initialize()` once.
   call that returns a result, when memory allows (until then a call has
   none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
   reserves 256 KiB before it starts, for the same reason.
-- A gzip/BGZF decoder (made at the first bytes of a gzip input, in every
+- Making a gzip/BGZF decoder (at the first bytes of a gzip input, in every
   call and stream that reads one) is `FH_E_RANGE` when it does not fit,
-  never a trap (T088, Tools#310). zlib-rs, under flate2, asserts that its
+  never a trap (T088, Tools#310); this is the decoder's construction, not
+  the whole call, whose later allocations are covered only as the call
+  says above. zlib-rs, under flate2, asserts that its
   inflater's one allocation (the state and the 32 KiB window, 47,360
   bytes at alignment 64) succeeds, so the engine reserves a block of
   exactly that layout fallibly and frees it just before making the
@@ -91,9 +96,11 @@ After instantiation the host calls `_initialize()` once.
   system (so every other call meets the heap it met before). The
   decoder's 64 KiB output buffer is reserved fallibly. Its two small
   allocations (under 4 KiB each) are the emergency block's, as above.
-  Before, the chunked SeqCol (which reserves no working room before a
-  feed) trapped at its first gzip feed with under about 110 KiB free; the
-  other calls reserved room first and were `FH_E_RANGE`.
+  Before, the calls that reserve no working room before the decoder
+  trapped there: the chunked SeqCol at its first gzip feed with under
+  about 110 KiB free, and `fh_gff3_header_report` with a gzip target (or
+  a gzip genome); the other calls reserved room first and were
+  `FH_E_RANGE`.
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -1264,9 +1271,10 @@ call without poisoning the instance.
   added or removed, so the minor is not bumped again. The C ABI stays 0.7
   (its symbols are unchanged; the same codes, reported by the rule).
 - Still 0.10 (T088, Tools#310): a gzip decoder that does not fit is
-  `FH_E_RANGE` where the chunked SeqCol trapped; whenever memory suffices
-  every call is unchanged (the parity cases are byte-identical, and each
-  call's least memory is the same). The fault-injection build (never a
+  `FH_E_RANGE` where the chunked SeqCol and the FHGFF3 header report of
+  a gzip target or genome trapped; whenever memory suffices every call is unchanged
+  (the parity cases are byte-identical, and each call's least memory is
+  the same). The fault-injection build (never a
   release artifact) adds the test export `fh_test_inflater`. The C ABI
   stays 0.7 (natively the decoder's output buffer is now fallible:
   `FH_E_RANGE`, `MemoryError`).

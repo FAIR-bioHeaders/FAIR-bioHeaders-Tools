@@ -379,9 +379,12 @@ the metadata, so about 0.5 GiB at the default limit.
   when memory allows, and until then a failing call with almost nothing
   free (under about 1 KiB, say after the host's own `fh_alloc` buffers
   took the rest) can still trap. The host's buffers never use it.
-- A gzip/BGZF decoder that does not fit is `FH_E_RANGE`, in every call and
-  stream (T088, Tools#310; before, the chunked SeqCol's first gzip feed
-  trapped with under about 110 KiB free). zlib-rs asserts that its
+- Making a gzip/BGZF decoder that does not fit is `FH_E_RANGE`, in every
+  call and stream (T088, Tools#310; before, the calls that reserve no
+  working room trapped there: the chunked SeqCol's first gzip feed with
+  under about 110 KiB free, and the FHGFF3 header report of a gzip target
+  or genome). That is the decoder's construction: the header report still
+  reserves no room for the rest of the call. zlib-rs asserts that its
   inflater's allocation succeeds (it has no fallible constructor), so the
   engine reserves a block of that allocation's exact layout and frees it
   just before, and the module's allocator hands that block to the

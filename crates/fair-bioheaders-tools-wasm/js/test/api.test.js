@@ -1243,6 +1243,7 @@ sweep("memory-2")("a 3 GB gzip of N lines (about 290:1) strips in bounded memory
 
 const fht = (rel) => corpus(`fht-v0.7.0/${rel}`);
 const devParent = (name) => new Uint8Array(readFileSync(join(SPEC, "drafts/fht/upstream/conformance/parents", name)));
+const example = (rel) => new Uint8Array(readFileSync(new URL(`../../../../examples/${rel}`, import.meta.url)));
 const latin1 = (b) => Buffer.from(b).toString("latin1");
 const fromLatin1 = (t) => new Uint8Array(Buffer.from(t, "latin1"));
 
@@ -3278,6 +3279,15 @@ function gzipDecoderCalls() {
   const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
   const fed = (feed, finish) => (s) => [feed(s), finish(s)];
   const stream = fed((s) => s.feed(gz), (s) => s.finish());
+  // The FHGFF3 header report (review of #329: it reserves no working room,
+  // and a gzip target trapped at its decoder on main): a gzip target whose
+  // header is misplaced (its read, then the check for a later gzip fault),
+  // and a plain target with a gzip genome whose framing fails (the genome's
+  // read, then the same check over it).
+  const annotation = example("fhgff3/annotation.fhgff3.gff3");
+  const misplaced = new Uint8Array(gzipSync(Buffer.concat([annotation, Buffer.from("#~funding: added after the features\n")])));
+  const badGenome = new Uint8Array(gzipSync(Buffer.concat([example("fhgff3/genome.fhr.fasta"), Buffer.from(";~funding: added after the sequence data\n")])));
+  const genome = { label: "genome.fhr.fasta.gz", bytes: badGenome, container: "fasta" };
   return [
     ["strip", gz.length, null, (e) => e.strip(gz)],
     ["verify", gz.length, null, (e) => e.verify(gz)],
@@ -3294,6 +3304,8 @@ function gzipDecoderCalls() {
     ["vitalStats stream", gz.length, (e) => e.vitalStatsStream(), stream],
     ["convert stream", gz.length, (e) => e.convertStream({ from: "fasta", to: "metadata-yaml" }), stream],
     ["combine stream", gz.length, (e) => e.combineStream(file, COMBINE), fed((s) => [s.hash(gz), s.endHash(), s.write(gz)], (s) => s.finish())],
+    ["header report", 16 + misplaced.length, null, (e) => e.headerReport("a.gff3.gz", misplaced)],
+    ["header report genome", 16 + annotation.length + 32 + badGenome.length, null, (e) => e.headerReport("a.gff3", annotation, genome)],
   ].map(([what, inputs, make, call]) => ({ what, inputs, make: make ?? (() => null), call: (e, s) => call(s ?? e, e) }));
 }
 

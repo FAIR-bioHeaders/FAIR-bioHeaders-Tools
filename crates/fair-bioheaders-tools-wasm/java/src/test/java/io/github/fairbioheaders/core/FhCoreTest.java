@@ -2660,6 +2660,14 @@ class FhCoreTest {
         byte[] parent = gzip(devParent("parent-genome.fhr.fasta"), 6);
         byte[] target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
         java.util.function.Function<FhEngine, Object> none = e -> null;
+        // The FHGFF3 header report (review of #329: it reserves no working room, and a gzip target
+        // trapped at its decoder on main): a gzip target whose header is misplaced (its read, then
+        // the check for a later gzip fault), and a plain target with a gzip genome whose framing
+        // fails (the genome's read, then the same check over it).
+        byte[] annotation = example("fhgff3/annotation.fhgff3.gff3");
+        byte[] misplaced = gzip(concat(annotation, "#~funding: added after the features\n".getBytes(StandardCharsets.UTF_8)), 6);
+        byte[] badGenome = gzip(concat(example("fhgff3/genome.fhr.fasta"),
+                ";~funding: added after the sequence data\n".getBytes(StandardCharsets.UTF_8)), 6);
         return List.of(
                 new GzipCall("strip", gz.length, none, (e, s) -> e.strip(gz, FhCore.C_AUTO)),
                 new GzipCall("verify", gz.length, none, (e, s) -> e.verify(gz)),
@@ -2687,7 +2695,16 @@ class FhCoreTest {
                         (e, s) -> {
                             FhCombineStream c = (FhCombineStream) s;
                             return List.of(c.hash(gz), c.endHash(), c.write(gz), c.finish());
-                        }));
+                        }),
+                new GzipCall("header report", 16 + misplaced.length, none,
+                        (e, s) -> e.headerReport("a.gff3.gz", misplaced)),
+                new GzipCall("header report genome", 16 + annotation.length + 32 + badGenome.length, none,
+                        (e, s) -> e.headerReport("a.gff3", annotation, FhCore.C_FASTA, "genome.fhr.fasta.gz", badGenome)));
+    }
+
+    /** A file under the repository's {@code examples/}. */
+    private static byte[] example(String rel) throws java.io.IOException {
+        return Files.readAllBytes(Path.of("../../../examples").resolve(rel));
     }
 
     /** A result as text, its binary parts by digest. */
