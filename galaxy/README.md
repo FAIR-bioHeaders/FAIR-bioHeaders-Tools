@@ -47,7 +47,7 @@ planemo shed_lint --tools --fail_level warn .
 # against the Bioconda package:
 planemo test .
 # against the published toolkit CI verifies (bioheaders on PATH):
-pip install "fair-bioheaders==<@TOOL_VERSION@>[jsonld]" && planemo test --no_dependency_resolution .
+pip install "fair-bioheaders[jsonld]==<@TOOL_VERSION@ from macros.xml>" && planemo test --no_dependency_resolution .
 ```
 
 The test data are small copies of `examples/`, or derived from them. The
