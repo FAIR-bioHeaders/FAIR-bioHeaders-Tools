@@ -7,6 +7,21 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **Wasm: a gzip decoder made with memory nearly full is `FH_E_RANGE`,
+  not a trap (spec 017 T088, Tools#310).** zlib-rs (under flate2) asserts
+  that its inflater's allocation succeeds, so making a gzip decoder with
+  memory nearly full panicked; the chunked SeqCol's first gzip feed
+  trapped (`FH_E_INTERNAL`, the instance poisoned) with under about
+  110 KiB free. `gzip::Decoder::try_new` reserves the decoder's 64 KiB
+  output buffer fallibly and, in Wasm, a block of the inflater's exact
+  layout (`gzip::INFLATER_BYTES`, `INFLATER_ALIGN`), which the module's
+  allocator hands to the inflater; every caller reports the failure as
+  its out-of-memory error (`FH_E_RANGE`, `MemoryError`), never a verdict.
+  Whenever memory suffices results and each call's least memory are
+  unchanged. No dependency change: a fallible constructor in zlib-rs and
+  flate2 would make the hand-off unnecessary (the residual is in
+  `specs/017-wasm-core/tasks.md`, T088). C ABI 0.7, Wasm interface 0.10.
+
 - **The in-memory combine returns a sequence's rejection before reserving
   its output, and no longer inflates a gzip sequence whole before framing
   it (spec 017 T087, Tools#314).** `Engine::combine_value`, so

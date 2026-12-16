@@ -79,6 +79,21 @@ After instantiation the host calls `_initialize()` once.
   call that returns a result, when memory allows (until then a call has
   none). The host's buffers (`fh_alloc`) never use it. A whole-input SeqCol
   reserves 256 KiB before it starts, for the same reason.
+- A gzip/BGZF decoder (made at the first bytes of a gzip input, in every
+  call and stream that reads one) is `FH_E_RANGE` when it does not fit,
+  never a trap (T088, Tools#310). zlib-rs, under flate2, asserts that its
+  inflater's one allocation (the state and the 32 KiB window, 47,360
+  bytes at alignment 64) succeeds, so the engine reserves a block of
+  exactly that layout fallibly and frees it just before making the
+  inflater, and the module's allocator hands that block over: a freed
+  block of that layout is kept until the next allocator call, which gets
+  it if it asks for that layout and otherwise first returns it to the
+  system (so every other call meets the heap it met before). The
+  decoder's 64 KiB output buffer is reserved fallibly. Its two small
+  allocations (under 4 KiB each) are the emergency block's, as above.
+  Before, the chunked SeqCol (which reserves no working room before a
+  feed) trapped at its first gzip feed with under about 110 KiB free; the
+  other calls reserved room first and were `FH_E_RANGE`.
 - Every fallible call returns a result handle `r` (never 0):
   `fh_result_rc(r)` (`FH_OK` = 0 or `FH_E_*`), `fh_result_json_ptr/len(r)`,
   `fh_result_data_ptr/len(r)` (binary output), `fh_result_handle(r)` (a created
@@ -1248,6 +1263,13 @@ call without poisoning the instance.
   0.10 already refuses; no export, signature, document key or code is
   added or removed, so the minor is not bumped again. The C ABI stays 0.7
   (its symbols are unchanged; the same codes, reported by the rule).
+- Still 0.10 (T088, Tools#310): a gzip decoder that does not fit is
+  `FH_E_RANGE` where the chunked SeqCol trapped; whenever memory suffices
+  every call is unchanged (the parity cases are byte-identical, and each
+  call's least memory is the same). The fault-injection build (never a
+  release artifact) adds the test export `fh_test_inflater`. The C ABI
+  stays 0.7 (natively the decoder's output buffer is now fallible:
+  `FH_E_RANGE`, `MemoryError`).
 - Still 0.10 (T087, Tools#314): `fh_combine_bytes` measures a gzip/BGZF
   sequence by a dry run of its strip, and a plain one whose output does not
   fit, before the `FH_E_RANGE`, so a sequence rejected at its first bytes
