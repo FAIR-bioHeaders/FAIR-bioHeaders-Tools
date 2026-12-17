@@ -984,7 +984,7 @@ mod tests {
     /// so other tests running in parallel, and a failing assertion here,
     /// report as usual; the last guard dropped puts the replaced hook back.
     mod quiet_panics {
-        use std::cell::Cell;
+        use std::cell::{Cell, RefCell};
         use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
         use std::sync::{Arc, Mutex};
 
@@ -992,6 +992,8 @@ mod tests {
 
         thread_local! {
             static QUIET: Cell<bool> = const { Cell::new(false) };
+            /// The message and location of the last panic silenced here.
+            static SILENCED: RefCell<Option<String>> = const { RefCell::new(None) };
         }
 
         /// The live guards and the hook they replaced.
@@ -1006,7 +1008,9 @@ mod tests {
                     let previous = Arc::new(panic::take_hook());
                     let fallback = Arc::clone(&previous);
                     panic::set_hook(Box::new(move |info| {
-                        if !QUIET.with(Cell::get) {
+                        if QUIET.with(Cell::get) {
+                            SILENCED.with(|s| *s.borrow_mut() = Some(info.to_string()));
+                        } else {
                             fallback(info);
                         }
                     }));
@@ -1036,15 +1040,38 @@ mod tests {
             }
         }
 
-        /// `f`'s result, or `None` when it panicked (silently).
-        pub(super) fn caught<T>(f: impl FnOnce() -> T) -> Option<T> {
+        /// `f`'s result, or `None` when it panicked (silently), with the
+        /// panic's message and location (for an assertion's message).
+        pub(super) fn caught<T>(f: impl FnOnce() -> T) -> (Option<T>, Option<String>) {
             let was = QUIET.with(|q| q.replace(true));
+            let outer = SILENCED.with(|s| s.borrow_mut().take());
             let result = panic::catch_unwind(AssertUnwindSafe(f)).ok();
             QUIET.with(|q| q.set(was));
-            result
+            let panic = SILENCED.with(|s| std::mem::replace(&mut *s.borrow_mut(), outer));
+            let failed = result.is_none();
+            (result, panic.filter(|_| failed))
+        }
+
+        /// Asserts that `new` and `old` give the same result or both panic;
+        /// when they differ, the message names any panic and its location.
+        pub(super) fn agree<T: PartialEq + std::fmt::Debug>(
+            what: &str,
+            new: impl FnOnce() -> T,
+            old: impl FnOnce() -> T,
+        ) {
+            let ((n, n_panic), (o, o_panic)) = (caught(new), caught(old));
+            let why = |side: &str, panic: Option<String>| {
+                panic.map_or_else(String::new, |p| format!("; {side} panicked: {p}"))
+            };
+            assert!(
+                n == o,
+                "{what}: new {n:?}, old {o:?}{}{}",
+                why("new", n_panic),
+                why("old", o_panic)
+            );
         }
     }
-    use quiet_panics::{QuietPanics, caught};
+    use quiet_panics::{QuietPanics, agree};
 
     /// Whether `canonical`, `expanded_digits` and so `==` must not be
     /// called on `n` in this build. For an exponent within about 1,000 of
@@ -1065,7 +1092,6 @@ mod tests {
     /// limits, in debug builds) must panic here too.
     fn same_as_before(lexeme: &str) {
         let _quiet = QuietPanics::new();
-        let quiet = |f: &dyn Fn() -> String| caught(f);
         for parse in 0..3 {
             let (new, old) = match parse {
                 0 => (Number::parse_int(lexeme), Old::parse_int(lexeme)),
@@ -1087,34 +1113,18 @@ mod tests {
                 "{}",
                 at("is_integral")
             );
-            assert_eq!(
-                quiet(&|| format!("{new:?}")),
-                quiet(&|| format!("{old:?}")),
-                "{}",
-                at("Debug")
-            );
+            agree(&at("Debug"), || format!("{new:?}"), || format!("{old:?}"));
             // With formatter flags, which reach every field.
-            assert_eq!(
-                quiet(&|| format!("{new:+?} {new:08?} {new:<6?} {new:#?}")),
-                quiet(&|| format!("{old:+?} {old:08?} {old:<6?} {old:#?}")),
-                "{}",
-                at("Debug with flags")
+            agree(
+                &at("Debug with flags"),
+                || format!("{new:+?} {new:08?} {new:<6?} {new:#?}"),
+                || format!("{old:+?} {old:08?} {old:<6?} {old:#?}"),
             );
             if !skip {
-                assert_eq!(
-                    quiet(&|| new.canonical()),
-                    quiet(&|| old.canonical()),
-                    "{}",
-                    at("canonical")
-                );
+                agree(&at("canonical"), || new.canonical(), || old.canonical());
             }
             if !skip {
-                assert_eq!(
-                    quiet(&|| new.json_text()),
-                    quiet(&|| old.json_text()),
-                    "{}",
-                    at("json_text")
-                );
+                agree(&at("json_text"), || new.json_text(), || old.json_text());
             }
             assert_eq!(new.scientific(), old.scientific(), "{}", at("scientific"));
             assert_eq!(new.to_bigint(), old.to_bigint(), "{}", at("to_bigint"));
@@ -1158,11 +1168,10 @@ mod tests {
             );
             // Overflows (`-i64::MIN`) like `canonical`'s, alike.
             if !skip {
-                assert_eq!(
-                    quiet(&|| new.expanded_digits().to_string()),
-                    quiet(&|| old.expanded_digits().to_string()),
-                    "{}",
-                    at("expanded_digits")
+                agree(
+                    &at("expanded_digits"),
+                    || new.expanded_digits().to_string(),
+                    || old.expanded_digits().to_string(),
                 );
             }
             if new.kind() == NumberKind::Int {
@@ -1286,7 +1295,7 @@ mod tests {
                         }
                         // `==` compares canonical texts, which panic alike
                         // for exponents near the `i64` limits.
-                        assert_eq!(caught(|| n1 == n2), caught(|| o1 == o2), "{pa:?} == {pb:?}");
+                        agree(&format!("{pa:?} == {pb:?}"), || n1 == n2, || o1 == o2);
                     }
                 }
             }
