@@ -231,14 +231,15 @@ fn is_limit(d: &Diagnostic) -> bool {
     d.code.starts_with("LIMIT.")
 }
 
-/// Whether gzip/BGZF `input` has a decoding fault anywhere.
-fn gzip_fault(input: &[u8]) -> bool {
+/// Whether gzip/BGZF `input` has a decoding fault anywhere; a call failure
+/// when the decoder's memory cannot be had (Tools#310).
+fn gzip_fault(input: &[u8]) -> Result<bool, EngineError> {
     if !input.starts_with(&crate::gzip::MAGIC) {
-        return false;
+        return Ok(false);
     }
-    let mut decoder = crate::gzip::Decoder::new();
+    let mut decoder = crate::gzip::Decoder::try_new().map_err(EngineError::DecoderMemory)?;
     let mut sink = |_: &[u8]| -> Result<(), ()> { Ok(()) };
-    decoder.push(input, &mut sink).is_err() || decoder.finish().is_err()
+    Ok(decoder.push(input, &mut sink).is_err() || decoder.finish().is_err())
 }
 
 /// Whether the gzip/BGZF input in `source` has a decoding fault anywhere,
@@ -259,7 +260,9 @@ pub(crate) fn source_gzip_fault(
             if !head.starts_with(&crate::gzip::MAGIC) {
                 return Ok(false);
             }
-            decoder = Some(crate::gzip::Decoder::new());
+            // Fallible (Tools#310): a parent-link check reports running out
+            // of memory here as `OutOfMemory`.
+            decoder = Some(crate::gzip::Decoder::try_new().map_err(EngineError::DecoderMemory)?);
             std::mem::take(&mut head)
         } else {
             chunk.to_vec()
@@ -1224,7 +1227,7 @@ impl Engine {
             Err(d) => {
                 report.present = true;
                 let (message, mut exact) = framing_message(&d.message, target_label);
-                if exact && !d.message.starts_with("Invalid gzip input") && gzip_fault(target) {
+                if exact && !d.message.starts_with("Invalid gzip input") && gzip_fault(target)? {
                     // The reference decompresses 64 KiB of compressed input
                     // per call and loses that call's output on a gzip error,
                     // so a later gzip fault can be reported before this

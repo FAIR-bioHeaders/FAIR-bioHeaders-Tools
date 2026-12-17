@@ -115,7 +115,7 @@ impl From<StripError> for VitalStatsError {
     fn from(error: StripError) -> VitalStatsError {
         match error {
             StripError::Framing { diagnostic, .. } => VitalStatsError::Framing(diagnostic),
-            StripError::Engine(e) => VitalStatsError::Engine(e),
+            StripError::Engine(e) => e.into(),
         }
     }
 }
@@ -611,7 +611,10 @@ impl VitalStatsStream {
             return VitalStatsError::Data(message);
         }
         if sink.out_of_memory || out_of_memory {
-            return VitalStatsError::OutOfMemory(out_of_memory_message());
+            let error = Err::<(), _>(error);
+            return VitalStatsError::OutOfMemory(
+                crate::strip::decoder_memory_of(&error).unwrap_or_else(out_of_memory_message),
+            );
         }
         VitalStatsError::from(error)
     }
@@ -736,7 +739,10 @@ impl Engine {
 
 impl From<crate::EngineError> for VitalStatsError {
     fn from(error: crate::EngineError) -> VitalStatsError {
-        VitalStatsError::Engine(error)
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => VitalStatsError::OutOfMemory(message),
+            None => VitalStatsError::Engine(error),
+        }
     }
 }
 

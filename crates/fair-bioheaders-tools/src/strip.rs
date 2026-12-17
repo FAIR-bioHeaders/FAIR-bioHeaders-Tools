@@ -243,7 +243,15 @@ impl<W: Write> StripPump<W> {
                     }
                 };
                 if data.starts_with(&gzip::MAGIC[..]) {
-                    let mut decoder = gzip::Decoder::new();
+                    // The decoder's memory is fallible (Tools#310): running
+                    // out is not a verdict, the caller reports it.
+                    let mut decoder = match gzip::Decoder::try_new() {
+                        Ok(decoder) => decoder,
+                        Err(e) => {
+                            self.out_of_memory = true;
+                            return Err(StripError::Engine(EngineError::DecoderMemory(e)));
+                        }
+                    };
                     let outcome = {
                         let this = &mut *self;
                         decoder.push(data, &mut |piece: &[u8]| this.deliver(piece))
@@ -717,7 +725,9 @@ impl Engine {
                 .and_then(|()| dry.push_input(None));
             if dry.out_of_memory {
                 drop(dry);
-                return Err(StripBytesError::OutOfMemory(header_out_of_memory_message()));
+                return Err(StripBytesError::OutOfMemory(
+                    decoder_memory_of(&pushed).unwrap_or_else(header_out_of_memory_message),
+                ));
             }
             pushed.map_err(StripBytesError::Strip)?;
             usize::try_from(dry.summary().payload_bytes).unwrap_or(usize::MAX)
@@ -758,7 +768,9 @@ impl Engine {
         }
         if pump.out_of_memory {
             drop(pump);
-            return Err(StripBytesError::OutOfMemory(header_out_of_memory_message()));
+            return Err(StripBytesError::OutOfMemory(
+                decoder_memory_of(&pushed).unwrap_or_else(header_out_of_memory_message),
+            ));
         }
         pushed.map_err(StripBytesError::Strip)?;
         let summary = pump.summary();
@@ -771,6 +783,15 @@ impl Engine {
 /// state, the result document and its table entry
 /// ([`Engine::strip_bytes_fallible`]).
 const PLAIN_ROOM: usize = 16 << 10;
+
+/// When the strip stage failed because the gzip decoder's memory ran out
+/// (Tools#310), its message.
+pub(crate) fn decoder_memory_of<T>(result: &Result<T, StripError>) -> Option<String> {
+    match result {
+        Err(StripError::Engine(e)) => gzip::decoder_memory(e),
+        _ => None,
+    }
+}
 
 /// Reserve `bytes` and release them at once: whether they could be had.
 pub(crate) fn reserve_and_release(bytes: usize) -> bool {
@@ -793,7 +814,10 @@ pub enum StripBytesError {
 
 impl From<EngineError> for StripBytesError {
     fn from(error: EngineError) -> StripBytesError {
-        StripBytesError::Strip(StripError::Engine(error))
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => StripBytesError::OutOfMemory(message),
+            None => StripBytesError::Strip(StripError::Engine(error)),
+        }
     }
 }
 

@@ -135,7 +135,25 @@ pub enum ParentLinkError {
 
 impl From<EngineError> for ParentLinkError {
     fn from(error: EngineError) -> ParentLinkError {
+        // The gzip decoder's memory (Tools#310) stays typed inside the
+        // call: the non-try entry returns it as `EngineError::DecoderMemory`
+        // (`FH_E_RANGE` in the C ABI, `MemoryError` in Python), and the try
+        // entry as `OutOfMemory` with the decoder's message
+        // ([`decoder_memory_out_of_memory`]).
         ParentLinkError::Engine(error)
+    }
+}
+
+/// [`ParentLinkError`] as [`Engine::try_verify_parent_links`] returns it:
+/// the gzip decoder's memory running out is `OutOfMemory`, with the
+/// message every other caller gives it (Tools#310).
+fn decoder_memory_out_of_memory(error: ParentLinkError) -> ParentLinkError {
+    match error {
+        ParentLinkError::Engine(e) => match crate::gzip::decoder_memory(&e) {
+            Some(message) => ParentLinkError::OutOfMemory(message),
+            None => ParentLinkError::Engine(e),
+        },
+        other => other,
     }
 }
 
@@ -558,7 +576,7 @@ fn sniffed(input: &[u8]) -> Option<Container> {
     let limit = crate::engine::SNIFF_LIMIT;
     let mut start: Vec<u8> = Vec::new();
     start.try_reserve_exact(limit).ok()?;
-    let mut decoder = crate::gzip::Decoder::new();
+    let mut decoder = crate::gzip::Decoder::try_new().ok()?;
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         let take = piece.len().min(limit - start.len());
         start.extend_from_slice(&piece[..take]);
@@ -662,6 +680,7 @@ impl Engine {
             sources.extend((0..count).map(|i| ParentSource::from(parent(i))));
             self.verify_parent_links_inner(InputSource::Bytes(target), &sources, opts, Reserve::Yes)
         })
+        .map_err(decoder_memory_out_of_memory)
     }
 
     /// The parent-link call's own argument limits: more than
@@ -726,7 +745,9 @@ impl Engine {
             })?,
             other => other,
         };
-        let read = self.metadata_room(container, input);
+        let read = self
+            .metadata_room(container, input)
+            .map_err(|e| ParentLinkError::OutOfMemory(e.out_of_memory_message()))?;
         reserve(
             crate::combine::room::FIXED.saturating_add(read.saturating_mul(views)),
             what,

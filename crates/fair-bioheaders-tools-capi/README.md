@@ -239,7 +239,9 @@ the panic message in an owned `fh_error`; a stream that panicked returns
 **Not contained**: `panic = "abort"` builds; a panic while already panicking; a
 panic in `Drop` during unwinding; allocation failure (Rust aborts), except
 the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
-result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload);
+result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload,
+a gzip decoder's 64 KiB output buffer); a gzip decoder's inflater state
+(zlib-rs asserts that it is allocated: a contained panic, `FH_E_INTERNAL`);
 stack
 overflow; `abort` inside a dependency; and memory corruption caused by a host
 that violates the pointer, length or ownership rules. Input-sized allocations
