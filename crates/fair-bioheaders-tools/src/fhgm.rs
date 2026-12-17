@@ -1282,6 +1282,9 @@ enum HeaderFailure {
     },
     /// The document is not a mapping.
     NotObject,
+    /// With the run's room armed, the YAML reader's check of a flow
+    /// collection could not grow its tables (Tools#336): the message.
+    OutOfMemory(String),
 }
 
 /// Frame the carrier's exact bytes (no decompression, as the reference's
@@ -1360,7 +1363,21 @@ fn load_header(engine: &Engine, lines: &[Vec<u8>]) -> Result<Value, HeaderFailur
             class: "ReaderError",
         });
     }
-    let loaded = match yaml::load(&text, engine.yaml_limits()) {
+    // The reader's check of a flow collection holds tables that grow with
+    // every item, past `yaml_nodes` too, which the header's room (charged by
+    // nodes up to that limit) does not cover: with the run's room armed they
+    // grow fallibly, and running out is the run's out-of-memory error
+    // (Tools#336).
+    let flow_room = room::active().then(crate::combine::room::SchemaRoom::arm);
+    let loaded = yaml::load(&text, engine.yaml_limits());
+    if let Some(bytes) = flow_room.as_ref().and_then(|r| r.fault()) {
+        return Err(HeaderFailure::OutOfMemory(format!(
+            "memory ran out reserving room to read a header ({bytes} bytes) in the FHGM model \
+             check; use a host with more memory"
+        )));
+    }
+    drop(flow_room);
+    let loaded = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
             if crate::diagnostics::entry(e.code).code.starts_with("LIMIT.") {
@@ -1409,6 +1426,7 @@ fn parse_snapshot(engine: &Engine, data: &[u8]) -> Result<(Value, crate::checksu
             "B1",
             "the FHGFF3 header metadata must be an object".into(),
         ))),
+        Err(HeaderFailure::OutOfMemory(m)) => Err(Stop::OutOfMemory(m)),
     }
 }
 
@@ -2205,6 +2223,7 @@ fn check_prior(
             }));
         }
         Err(HeaderFailure::NotObject) => return Err(raise(INCOMPLETE_CHECKSUM_LINE.into())),
+        Err(HeaderFailure::OutOfMemory(m)) => return Err(Stop::OutOfMemory(m)),
     };
     mark_divergences(&header, marks);
     room::reserve(

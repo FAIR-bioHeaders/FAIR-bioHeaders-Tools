@@ -401,6 +401,15 @@ the metadata, so about 0.5 GiB at the default limit.
   reserve room for each record's checks, counted from the record, before
   they run (see the contract), so such a record is `FH_E_RANGE` there, not
   a trap; so do verify, validate and convert (since 0.10).
+- Reading YAML, an outermost flow collection (`[...]`, `{...}`) is checked
+  against PyYAML's reading whole before its first node is read, so that
+  check holds a token table that grows with every item, past `yaml_nodes`
+  too (values and events it keeps only for the nodes the limit lets
+  through). In the calls that reserve room for their record checks
+  (combine, verify, validate, convert, whole and chunked, the parent-link
+  call and FHGM) its tables grow fallibly: a growth that does not fit is
+  `FH_E_RANGE`, not a trap (T090, Tools#336). The FHGFF3 header report,
+  which reserves no room for reading a record, grows them as before.
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine

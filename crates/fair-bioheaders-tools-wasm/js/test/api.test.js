@@ -616,6 +616,27 @@ function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16,
 const GFF3_V = "##gff-version 3";
 const GFF3_ROW = "chr1\ts\tgene\t1\t2\t.\t+\t.\tID=g1\n";
 
+// Tools#336: the extension-fields vector's record with `x-m:` a one-line
+// flow collection of 150,001 items (`[1, 1, …]` and the like), as metadata
+// (`yaml`) or a FASTA header (`fasta`). Past `yaml_nodes` (20,000), so the
+// read is rejected at the node limit; but the YAML reader checks an
+// outermost flow collection against PyYAML's reading whole, before its
+// first node is read, so that check's tables grow with every item.
+const FLOW_ITEMS = 150_001;
+const flowShapes = {
+  "a flow list of 150,001 integers": `[${Array(FLOW_ITEMS).fill("1").join(", ")}]`,
+  "a flow list of 150,001 decimals": `[${Array(FLOW_ITEMS).fill("1.5").join(", ")}]`,
+  "a flow list of 150,001 quoted strings": `[${Array(FLOW_ITEMS).fill('"a"').join(", ")}]`,
+  "a flow mapping of 150,001 keys": `{${Array.from({ length: FLOW_ITEMS }, (_, i) => `k${i}: 1`).join(", ")}}`,
+  "a flow list of 150,001 one-item lists": `[${Array(FLOW_ITEMS).fill("[1]").join(", ")}]`,
+  "a flow list of 150,001 single-pair mappings": `[${Array(FLOW_ITEMS).fill("a: 1").join(", ")}]`,
+};
+function flowRecord(what, as = "yaml") {
+  const text = Buffer.from(extensionMetadata(0, 0)).toString("latin1") + `x-m: ${flowShapes[what]}\n`;
+  if (as === "yaml") return utf8(text);
+  return utf8(text.split("\n").filter(Boolean).map((l) => `;~${l}\n`).join("") + ">s\nACGT\n");
+}
+
 function failingList(as, items = 4000, item = "v") {
   const lines = ["schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0", "schemaVersion: '2.1'", "genome: g", `relatedLink: [${`${item}, `.repeat(items)}${item}]`];
   return as === "yaml" ? utf8(lines.join("\n") + "\n") : utf8(lines.map((l) => `;~${l}\n`).join("") + ">s\nACGT\n");
@@ -654,6 +675,7 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
   const gfaVt = utf8("\x0b\n#~" + B.replace(/\n/g, "\n#~") + "x:\n" + "#~- a\n".repeat(9000) + "S\t1\tACGT\n");
   const longNumber = (value) => utf8(Buffer.from(extensionMetadata(0, 0)).toString("latin1") + `x-n: ${value}\n`);
   const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
+  const flowFasta = flowRecord("a flow list of 150,001 integers", "fasta");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
     ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
@@ -703,6 +725,14 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     ["a 900,000-digit integer", longNumber("7" + "3".repeat(899_999)), "metadata-yaml", tiny, "fasta"],
     ["a 250,000-digit hex integer", longNumber("0x" + "f".repeat(250_000)), "metadata-yaml", tiny, "fasta"],
     ["a 500,000-digit decimal", longNumber("-1." + "3".repeat(500_000)), "metadata-yaml", tiny, "fasta"],
+    // Tools#336: a one-line flow collection of 150,001 items (rejected at
+    // the node limit). The YAML reader's check of it against PyYAML's
+    // reading holds tables that grow with every item (tokens, events, the
+    // scalars' text, the text as chars), past what the read's room charges
+    // by nodes; in Wasm they grow fallibly. Main trapped from about 16 MiB
+    // free to the first result (the windows several MiB wide): 256 KiB steps.
+    ...Object.keys(flowShapes).map((what) => [`${what} (rejected)`, flowRecord(what), "metadata-yaml", tiny, "fasta", undefined, { fine: 2 ** 18 }]),
+    ["restamp, a flow list of 150,001 integers in the header (rejected)", flowFasta, "fasta", flowFasta, "fasta", undefined, { fine: 2 ** 18 }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -1774,6 +1804,9 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
     ["a header failing with many control strings", fhgmCarrier(base, { extra: [`x-pad: ${fhgmItems(15000, '"\\x01\\x01\\x01\\x01\\x01\\x01\\x01\\x01"')}`], edit: missingTaxon }), [], undefined, SLOW],
     ["a long schema", fhgmCarrier(base, { schema: "x".repeat(500000) }), []],
     ["an extension at the node limit", fhgmCarrier(base, { extra: [`x-big: ${fhgmItems(19000, "1")}`] }), []],
+    // Tools#336: past the node limit, a one-line flow list of 150,001
+    // items, which the YAML reader's flow check holds whole (it trapped).
+    ["an extension past the node limit: a flow list of 150,001 integers", fhgmCarrier(base, { extra: [`x-m: ${flowShapes["a flow list of 150,001 integers"]}`] }), [], undefined, { fine: 2 ** 18 }],
     ["a feature ID shown escaped", fhgmCarrier(base, { edit: (t) => t.replace('"featureId":"g0"', `"featureId":"${"\\u2028".repeat(60000)}"`) }), []],
     ["long model versions", fhgmCarrier(base, { models: 50, previous: fhgmCarrier(base, { models: 50 }), edit: (t) => t.replaceAll('"modelVersion":"1"', `"modelVersion":"${"v".repeat(20000)}"`) }), []],
     ["a row of 2,000,000 columns", fhgmCarrier(base, { edit: (t) => t + "a\t".repeat(2000000) + "\n" }), []],
@@ -2898,6 +2931,8 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
     // at the end of pass 1; the node-limit shape of 19,988 items took 35 s
     // of CI for the same path, review of #318): fine steps of 256 KiB.
     ["metadata failing its schema item by item (rejected)", failingList("yaml"), "metadata-yaml", body, "fasta", 65536, 65536, { fine: 2 ** 18 }],
+    // Tools#336: making the stream reads the metadata as combine does.
+    ["a flow list of 150,001 integers (rejected)", flowRecord("a flow list of 150,001 integers"), "metadata-yaml", body, "fasta", 65536, 65536, { fine: 2 ** 18 }],
     ["a late header after 3 MB (rejected in pass 1)", file, "fasta", utf8(">s\n" + "ACGT\n".repeat(600_000) + ";~late: x\n"), "fasta", 65536, 65536],
   ];
   const minimums = {};
@@ -3444,6 +3479,32 @@ sweep("memory-6")("GFF3 directives, GFA, auto and validate streams, and whole-in
     ["convert, plain", plain, { call: convert("fasta", "metadata-json") }, 0, { kind: "whole" }],
     ["convert, large metadata", extensionMetadata(2000, 100), { call: convert("metadata-yaml", "gff3") }, 0, { kind: "whole" }],
     ["convert, a record failing its schema item by item, to GFF3", failing, { call: convert("fasta", "gff3") }, 0, { kind: "whole", fine: 2 ** 18, repeat: 3 }],
+  ]);
+});
+
+sweep("memory-9")("a YAML flow collection of 150,001 items read whole and in chunks: FH_E_RANGE or the result, never a trap (Tools#336)", { skip }, () => {
+  // Interface 0.10 (boundedSweep). The YAML reader checks an outermost
+  // flow collection against PyYAML's reading whole before its first node
+  // is read: tokens, events, the scalars' text and the text as chars, all
+  // growing with every item, past `yaml_nodes` (these records are rejected
+  // at the node limit) and past the read's room, which is charged by nodes
+  // up to that limit. In Wasm those tables now grow fallibly (running out
+  // is the call's FH_E_RANGE). Main trapped with "memory allocation of
+  // 4194304 bytes failed" (and 2, 8 and 16 MiB) from about 16 MiB free:
+  // validate, verify, convert and the streams (combine: memory-1).
+  const verify = (op, container) => (e, d) => e.verify(d, { op, container });
+  const convert = (from, to) => (e, d) => e.convert(d, { from, to });
+  const steps = { fine: 2 ** 16 };
+  const integers = flowRecord("a flow list of 150,001 integers");
+  boundedSweep([
+    ["validate, a flow list of 150,001 integers", integers, { call: verify("validate", "metadata-yaml") }, 0, { kind: "whole", ...steps }],
+    ["validate, a flow list of 150,001 decimals", flowRecord("a flow list of 150,001 decimals"), { call: verify("validate", "metadata-yaml") }, 0, { kind: "whole", ...steps }],
+    ["verify, a FASTA header of a flow list of 150,001 integers", flowRecord("a flow list of 150,001 integers", "fasta"), { call: verify("verify", "fasta") }, 0, { kind: "whole", ...steps }],
+    ["convert, a flow list of 150,001 integers, to FASTA", integers, { call: convert("metadata-yaml", "fasta") }, 0, { kind: "whole", ...steps }],
+    ["convert, a flow list of 150,001 one-item lists, to GFF3", flowRecord("a flow list of 150,001 one-item lists"), { call: convert("metadata-yaml", "gff3") }, 0, { kind: "whole", ...steps }],
+    ["validate stream, a flow mapping of 150,001 keys", flowRecord("a flow mapping of 150,001 keys"), { op: "validate", container: "metadata-yaml" }, 65536, { kind: "verify", ...steps }],
+    ["verify stream, a FASTA header of a flow list of 150,001 quoted strings", flowRecord("a flow list of 150,001 quoted strings", "fasta"), { op: "verify", container: "fasta" }, 65536, { kind: "verify", ...steps }],
+    ["convert stream, a flow list of 150,001 single-pair mappings", flowRecord("a flow list of 150,001 single-pair mappings"), { from: "metadata-yaml", to: "metadata-json" }, 65536, { kind: "convert", ...steps }],
   ]);
 });
 

@@ -24,6 +24,20 @@
 //! every one (FORMAT.md R8, R12) when it composes that node. The events
 //! before it are compared, and `saphyr-parser`'s next event must be one the
 //! loader refuses for its anchor, alias or tag.
+//!
+//! The whole collection is scanned and parsed before its first node is
+//! read, so its tokens grow with every item, past `yaml_nodes` too (the
+//! loader's node limit, which fails the load at the first node past it).
+//! Only the events of the nodes within the limit are ever compared, so the
+//! check keeps the scalars' values and the events for those nodes only
+//! (`budget`); past it a scalar token keeps no value and the events stop
+//! ([`FlowRead::truncated`]), while the scan and parse go on to the
+//! collection's end for the refusals. With `fallible` (in Wasm, while the
+//! call's room is armed) the tables that grow (the tokens, the events) grow
+//! fallibly, and running out is [`FlowError::OutOfMemory`], which the call
+//! reports as its out-of-memory error (Tools#336); otherwise they grow as
+//! any table does. Within the budget the allocations are the same as
+//! without it, so a read that fits does not move in memory.
 
 use std::collections::HashMap;
 
@@ -110,6 +124,14 @@ struct Scanner<'a> {
     allow_simple_key: bool,
     possible: HashMap<usize, SimpleKey>,
     tokens: Vec<Token>,
+    /// How many more scalar tokens keep their values (the budget: each
+    /// scalar token gives one node event, in token order, so the k-th one's
+    /// is at least the k-th node event, and every scalar event within the
+    /// budget comes from one of the first `budget` scalar tokens; the
+    /// parser compares no scalar token's value).
+    values_left: usize,
+    /// Whether the tokens grow fallibly.
+    fallible: bool,
     /// The scan stopped past [`MAX_FLOW_DEPTH`].
     deep: bool,
 }
@@ -118,15 +140,83 @@ struct Scanner<'a> {
 /// reads a value this check does not model (a lone surrogate escape).
 pub(crate) struct Refused(pub(crate) usize);
 
-type Scan<T> = Result<T, Refused>;
+/// Why the check gave no reading.
+pub(crate) enum FlowError {
+    /// PyYAML raises ([`Refused`]).
+    Refused(Refused),
+    /// A table could not grow by about this many bytes (only with
+    /// `fallible`).
+    OutOfMemory(usize),
+}
 
-/// Why the parse ended early.
+type Scan<T> = Result<T, Halt>;
+
+/// Why the scan or the parse ended early.
 enum Halt {
     Refused(Refused),
     /// It reached the anchor, alias or tag the scan stopped at.
     Property,
     /// It nested deeper than [`MAX_FLOW_DEPTH`].
     Deep,
+    /// A table could not grow (about this many bytes).
+    OutOfMemory(usize),
+}
+
+/// Test-only: refuse the n-th fallible growth on the test's thread, as when
+/// memory runs out (the crate forbids the unsafe code a refusing allocator
+/// needs; the Wasm hosts' memory sweeps run out for real). Never set
+/// outside tests.
+#[cfg(test)]
+pub(crate) mod refuse {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// (the growth to refuse from now, 0 for none; how many were made).
+        static NTH: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    /// Whether this fallible growth is refused (counted either way).
+    pub(crate) fn growth() -> bool {
+        NTH.with(|n| {
+            let (nth, seen) = n.get();
+            n.set((nth, seen + 1));
+            nth == seen + 1
+        })
+    }
+
+    /// `f` with its `nth` fallible growth refused (0: none), and how many
+    /// it made.
+    pub(crate) fn refusing<T>(nth: usize, f: impl FnOnce() -> T) -> (T, usize) {
+        NTH.with(|n| n.set((nth, 0)));
+        let out = f();
+        let (_, seen) = NTH.with(|n| n.replace((0, 0)));
+        (out, seen)
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) mod refuse {
+    #[inline(always)]
+    pub(crate) fn growth() -> bool {
+        false
+    }
+}
+
+/// Make room in `items` for one more, fallibly with `fallible`: the growth
+/// `push` or `insert` would make (amortized doubling), so the table's
+/// allocations are unchanged; [`Halt::OutOfMemory`] with about the bytes
+/// asked for when it fails.
+fn grow<T>(items: &mut Vec<T>, fallible: bool) -> Result<(), Halt> {
+    if !fallible || items.len() < items.capacity() {
+        return Ok(());
+    }
+    if !refuse::growth() && items.try_reserve(1).is_ok() {
+        return Ok(());
+    }
+    let wanted = items.capacity().saturating_mul(2).max(4);
+    Err(Halt::OutOfMemory(
+        wanted.saturating_mul(std::mem::size_of::<T>()),
+    ))
 }
 
 /// How deep this check follows nested flow collections. The parser recurses;
@@ -147,8 +237,12 @@ pub(crate) struct FlowRead {
     /// Whether the collection was checked: false past [`MAX_FLOW_DEPTH`],
     /// where `events` is empty and `stopped` false.
     pub(crate) checked: bool,
-    /// PyYAML's events, up to an anchor, alias or tag where `stopped`.
+    /// PyYAML's events, up to an anchor, alias or tag where `stopped`, and
+    /// up to the first node past the budget where `truncated`.
     pub(crate) events: Vec<FlowEvent>,
+    /// Whether the events stop at the first node past the budget (the
+    /// loader fails that node at the node limit before comparing it).
+    pub(crate) truncated: bool,
     /// The char index just past the collection's close (or the stop).
     pub(crate) end: usize,
     /// Whether the parse reached an anchor, alias or tag.
@@ -161,7 +255,25 @@ impl Scanner<'_> {
     }
 
     fn refuse<T>(&self) -> Scan<T> {
-        Err(Refused(self.index + 1))
+        Err(Refused(self.index + 1).into())
+    }
+
+    /// Append `token` (fallibly with `fallible`).
+    fn push(&mut self, token: Token) -> Scan<()> {
+        grow(&mut self.tokens, self.fallible)?;
+        self.tokens.push(token);
+        Ok(())
+    }
+
+    /// Append a scalar token of `value`, which it keeps within the budget.
+    fn push_scalar(&mut self, value: String, plain: bool) -> Scan<()> {
+        let value = if self.values_left > 0 {
+            self.values_left -= 1;
+            value
+        } else {
+            String::new()
+        };
+        self.push(Token::Scalar(value, plain))
     }
 
     fn prefix_is(&self, text: &str) -> bool {
@@ -279,29 +391,29 @@ impl Scanner<'_> {
                 self.flow_level += 1;
                 self.allow_simple_key = true;
                 self.forward(1);
-                self.tokens.push(if ch == '[' {
+                self.push(if ch == '[' {
                     Token::SequenceStart
                 } else {
                     Token::MappingStart
-                });
+                })?;
             }
             ']' | '}' => {
                 self.remove_key();
                 self.flow_level -= 1;
                 self.allow_simple_key = false;
                 self.forward(1);
-                self.tokens.push(if ch == ']' {
+                self.push(if ch == ']' {
                     Token::SequenceEnd
                 } else {
                     Token::MappingEnd
-                });
+                })?;
                 return Ok(self.flow_level > 0);
             }
             ',' => {
                 self.allow_simple_key = true;
                 self.remove_key();
                 self.forward(1);
-                self.tokens.push(Token::Entry);
+                self.push(Token::Entry)?;
             }
             // A block entry in the flow context: the parser refuses it.
             '-' if BLANK_OR_END.contains(&self.peek(1)) => return self.refuse(),
@@ -309,32 +421,33 @@ impl Scanner<'_> {
                 self.allow_simple_key = false;
                 self.remove_key();
                 self.forward(1);
-                self.tokens.push(Token::Key);
+                self.push(Token::Key)?;
             }
             ':' => {
                 if let Some(key) = self.possible.remove(&self.flow_level) {
+                    grow(&mut self.tokens, self.fallible)?;
                     self.tokens.insert(key.token_number, Token::Key);
                 }
                 self.allow_simple_key = false;
                 self.remove_key();
                 self.forward(1);
-                self.tokens.push(Token::Value);
+                self.push(Token::Value)?;
             }
             '*' | '&' | '!' => {
-                self.tokens.push(Token::Property);
+                self.push(Token::Property)?;
                 return Ok(false);
             }
             '\'' | '"' => {
                 self.save_key();
                 self.allow_simple_key = false;
                 let value = self.flow_scalar(ch == '"')?;
-                self.tokens.push(Token::Scalar(value, false));
+                self.push_scalar(value, false)?;
             }
             _ if self.check_plain() => {
                 self.save_key();
                 self.allow_simple_key = false;
                 let value = self.plain();
-                self.tokens.push(Token::Scalar(value, true));
+                self.push_scalar(value, true)?;
             }
             _ => return self.refuse(),
         }
@@ -401,7 +514,7 @@ impl Scanner<'_> {
                     let mut code: u32 = 0;
                     for k in 0..length {
                         let Some(digit) = self.peek(k).to_digit(16) else {
-                            return Err(Refused(self.index + k + 1));
+                            return Err(Refused(self.index + k + 1).into());
                         };
                         code = code * 16 + digit;
                     }
@@ -538,6 +651,12 @@ struct Parser<'a> {
     /// Where the scan ended, past the error a parser refusal names.
     end: usize,
     events: Vec<FlowEvent>,
+    /// How many more node events are kept (the budget).
+    nodes_left: usize,
+    /// Whether a node past the budget was reached: no more events are kept.
+    truncated: bool,
+    /// Whether `events` grows fallibly.
+    fallible: bool,
     depth: usize,
 }
 
@@ -552,24 +671,46 @@ impl Parser<'_> {
         Err(Halt::Refused(Refused(self.end)))
     }
 
-    fn empty(&mut self) {
-        self.events.push(FlowEvent::Scalar(String::new(), true));
+    /// Keep the event `event()` (a node's unless an End; fallibly with
+    /// `fallible`) while the budget lasts: the first node past it, and
+    /// everything after, is not kept (nor made).
+    fn event(&mut self, node: bool, event: impl FnOnce() -> FlowEvent) -> Result<(), Halt> {
+        if self.truncated {
+            return Ok(());
+        }
+        if node {
+            if self.nodes_left == 0 {
+                self.truncated = true;
+                return Ok(());
+            }
+            self.nodes_left -= 1;
+        }
+        // Made before the table grows, as `push(event())` makes it, so the
+        // allocations come in the same order (Tools#336).
+        let event = event();
+        grow(&mut self.events, self.fallible)?;
+        self.events.push(event);
+        Ok(())
+    }
+
+    fn empty(&mut self) -> Result<(), Halt> {
+        self.event(true, || FlowEvent::Scalar(String::new(), true))
     }
 
     fn node(&mut self) -> Result<(), Halt> {
         match self.tokens.get(self.at) {
             Some(Token::Scalar(value, plain)) => {
-                self.events.push(FlowEvent::Scalar(value.clone(), *plain));
+                self.event(true, || FlowEvent::Scalar(value.clone(), *plain))?;
                 self.at += 1;
                 Ok(())
             }
             Some(Token::SequenceStart) => {
-                self.events.push(FlowEvent::SequenceStart);
+                self.event(true, || FlowEvent::SequenceStart)?;
                 self.at += 1;
                 self.nested(Token::SequenceEnd)
             }
             Some(Token::MappingStart) => {
-                self.events.push(FlowEvent::MappingStart);
+                self.event(true, || FlowEvent::MappingStart)?;
                 self.at += 1;
                 self.nested(Token::MappingEnd)
             }
@@ -596,7 +737,7 @@ impl Parser<'_> {
         loop {
             if self.is(std::slice::from_ref(&end)) {
                 self.at += 1;
-                self.events.push(FlowEvent::End);
+                self.event(false, || FlowEvent::End)?;
                 return Ok(());
             }
             if !first {
@@ -609,32 +750,32 @@ impl Parser<'_> {
             if self.is(&[Token::Key]) {
                 self.at += 1;
                 if in_sequence {
-                    self.events.push(FlowEvent::MappingStart);
+                    self.event(true, || FlowEvent::MappingStart)?;
                 }
                 if self.is(&[Token::Value, Token::Entry, end.clone()]) {
-                    self.empty();
+                    self.empty()?;
                 } else {
                     self.node()?;
                 }
                 if self.is(&[Token::Value]) {
                     self.at += 1;
                     if self.is(&[Token::Entry, end.clone()]) {
-                        self.empty();
+                        self.empty()?;
                     } else {
                         self.node()?;
                     }
                 } else {
-                    self.empty();
+                    self.empty()?;
                 }
                 if in_sequence {
-                    self.events.push(FlowEvent::End);
+                    self.event(false, || FlowEvent::End)?;
                 }
             } else if !self.is(std::slice::from_ref(&end)) {
                 self.node()?;
                 if !in_sequence {
                     // A flow mapping entry without `?` or a simple key has
                     // an empty value: a `:` after it is refused.
-                    self.empty();
+                    self.empty()?;
                 }
             }
         }
@@ -642,8 +783,15 @@ impl Parser<'_> {
 }
 
 /// PyYAML's reading of the flow collection whose `[` or `{` is at char
-/// index `start` of `chars`, or `Refused` where PyYAML raises.
-pub(crate) fn pyyaml_flow(chars: &[char], start: usize) -> Result<FlowRead, Refused> {
+/// index `start` of `chars`, or `Refused` where PyYAML raises. Events are
+/// kept for its first `budget` nodes (the collection's own included); with
+/// `fallible`, its tables grow fallibly ([`FlowError::OutOfMemory`]).
+pub(crate) fn pyyaml_flow(
+    chars: &[char],
+    start: usize,
+    budget: usize,
+    fallible: bool,
+) -> Result<FlowRead, FlowError> {
     let mut column = 0;
     let mut i = start;
     while i > 0 && !BREAKS.contains(&chars[i - 1]) {
@@ -661,12 +809,24 @@ pub(crate) fn pyyaml_flow(chars: &[char], start: usize) -> Result<FlowRead, Refu
         allow_simple_key: true,
         possible: HashMap::new(),
         tokens: Vec::new(),
+        values_left: budget,
+        fallible,
         deep: false,
     };
-    while scanner.fetch()? {}
+    loop {
+        match scanner.fetch() {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(Halt::Refused(refused)) => return Err(FlowError::Refused(refused)),
+            Err(Halt::OutOfMemory(bytes)) => return Err(FlowError::OutOfMemory(bytes)),
+            // The scan halts only where PyYAML raises or memory runs out.
+            Err(Halt::Property | Halt::Deep) => unreachable!("the scan stops with Ok(false)"),
+        }
+    }
     let unchecked = FlowRead {
         checked: false,
         events: Vec::new(),
+        truncated: false,
         end: scanner.index,
         stopped: false,
     };
@@ -678,19 +838,24 @@ pub(crate) fn pyyaml_flow(chars: &[char], start: usize) -> Result<FlowRead, Refu
         at: 0,
         end: scanner.index,
         events: Vec::new(),
+        nodes_left: budget,
+        truncated: false,
+        fallible,
         depth: 0,
     };
     let stopped = match parser.node() {
         Ok(()) => false,
         Err(Halt::Property) => true,
-        Err(Halt::Refused(refused)) => return Err(refused),
+        Err(Halt::Refused(refused)) => return Err(FlowError::Refused(refused)),
         Err(Halt::Deep) => return Ok(unchecked),
+        Err(Halt::OutOfMemory(bytes)) => return Err(FlowError::OutOfMemory(bytes)),
     };
     if !stopped && parser.at != scanner.tokens.len() {
-        return Err(Refused(scanner.index));
+        return Err(FlowError::Refused(Refused(scanner.index)));
     }
     Ok(FlowRead {
         checked: true,
+        truncated: parser.truncated,
         events: parser.events,
         end: scanner.index,
         stopped,
@@ -699,12 +864,21 @@ pub(crate) fn pyyaml_flow(chars: &[char], start: usize) -> Result<FlowRead, Refu
 
 #[cfg(test)]
 mod tests {
+    use super::refuse::refusing;
     use super::*;
 
-    fn events(text: &str) -> Option<Vec<FlowEvent>> {
+    fn read(text: &str, budget: usize, fallible: bool) -> Result<FlowRead, FlowError> {
         let chars: Vec<char> = text.chars().collect();
         let start = chars.iter().position(|&c| c == '[' || c == '{').unwrap();
-        pyyaml_flow(&chars, start).ok().map(|read| read.events)
+        pyyaml_flow(&chars, start, budget, fallible)
+    }
+
+    fn events(text: &str) -> Option<Vec<FlowEvent>> {
+        let plain = read(text, usize::MAX, false).ok().map(|r| r.events);
+        // Growing fallibly reads the same (memory suffices here).
+        let fallible = read(text, usize::MAX, true).ok().map(|r| r.events);
+        assert_eq!(fallible, plain, "{text:?}");
+        plain
     }
 
     #[test]
@@ -794,5 +968,86 @@ mod tests {
                 End,
             ]
         );
+    }
+
+    /// The events are kept for the first `budget` nodes, up to the first
+    /// node past it (the Ends before it kept); the scan and parse still
+    /// reach the end, so a refusal past the budget is still found.
+    #[test]
+    fn events_stop_at_the_first_node_past_the_budget() {
+        let text = "x: [a, [b, {c: d}], [], e: f, g]";
+        let all = read(text, usize::MAX, false).ok().unwrap();
+        assert!(!all.truncated);
+        let nodes = all.events.iter().filter(|e| **e != FlowEvent::End).count();
+        assert_eq!(nodes, 12);
+        for budget in 1..=nodes + 1 {
+            let r = read(text, budget, false).ok().unwrap();
+            assert_eq!(r.truncated, budget < nodes, "{budget}");
+            assert_eq!(r.end, all.end);
+            // A prefix of the events: up to (not including) the node past
+            // the budget.
+            let kept = all
+                .events
+                .iter()
+                .scan(0, |n, e| {
+                    if *e != FlowEvent::End {
+                        *n += 1;
+                    }
+                    (*n <= budget).then_some(e)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(r.events, kept, "{budget}");
+        }
+        // Past the budget the collection is still read to its end.
+        assert!(read("x: [a, b, c, |d]", 1, false).is_err());
+        assert!(read("x: [a, b, c, d", 1, false).is_err());
+        let stopped = read("x: [a, b, c, &d e]", 1, false).ok().unwrap();
+        assert!(stopped.stopped && stopped.truncated);
+    }
+
+    /// Tools#336: growing fallibly, each table that cannot grow (the
+    /// tokens, the key token inserted, the events) is `OutOfMemory`, never
+    /// an abort, and the reading is unchanged once memory suffices.
+    #[test]
+    fn a_table_that_cannot_grow_is_out_of_memory() {
+        let item = |i: usize| match i % 4 {
+            0 => "1".to_owned(),
+            1 => format!("'{}'", "q".repeat(i % 700)),
+            2 => "{k: v}".to_owned(),
+            _ => "[a, b: c]".to_owned(),
+        };
+        let items: Vec<String> = (0..6000).map(item).collect();
+        let text = format!("x: [{}]", items.join(", "));
+        let chars: Vec<char> = text.chars().collect();
+        let start = text.find('[').unwrap();
+        for budget in [usize::MAX, 100] {
+            let reference = pyyaml_flow(&chars, start, budget, false).ok().unwrap();
+            let (_, tables) =
+                refusing(0, || pyyaml_flow(&chars, start, budget, true).ok().unwrap());
+            // The tokens and (most with the full budget) the events, each by
+            // doubling.
+            assert!(tables >= 2 * 7, "{tables} growths");
+            // Not fallible: nothing is counted.
+            let (_, none) = refusing(0, || {
+                pyyaml_flow(&chars, start, budget, false).ok().unwrap()
+            });
+            assert_eq!(none, 0);
+            for nth in 1..=tables + 1 {
+                let (got, _) = refusing(nth, || pyyaml_flow(&chars, start, budget, true));
+                match got {
+                    Err(FlowError::OutOfMemory(bytes)) => {
+                        assert!(nth <= tables);
+                        assert!(bytes > 0, "{nth}");
+                    }
+                    Ok(read) => {
+                        assert_eq!(nth, tables + 1);
+                        assert_eq!(read.events, reference.events);
+                        assert_eq!(read.truncated, reference.truncated);
+                    }
+                    Err(FlowError::Refused(_)) => panic!("{nth}: refused"),
+                }
+            }
+        }
     }
 }

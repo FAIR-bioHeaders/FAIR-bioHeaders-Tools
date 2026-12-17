@@ -2781,6 +2781,91 @@ class FhCoreTest {
         }
     }
 
+    // ------------------------------------------- a YAML flow collection's check (Tools#336)
+
+    /**
+     * The extension-fields vector's record with {@code x-m:} a one-line flow list of 150,001
+     * copies of {@code item} ({@code [1, 1, ...]}): past {@code yaml_nodes}, so rejected at the node
+     * limit, as metadata or (with {@code fasta}) a FASTA header.
+     */
+    private static byte[] flowRecord(String item, boolean fasta) throws Exception {
+        String text = new String(extensionMetadata(0, 0), StandardCharsets.UTF_8) + "x-m: ["
+                + (item + ", ").repeat(150_000) + item + "]\n";
+        if (!fasta) {
+            return utf8(text);
+        }
+        StringBuilder out = new StringBuilder();
+        for (String line : text.split("\n")) {
+            out.append(";~").append(line).append('\n');
+        }
+        return utf8(out.append(">s\nACGT\n").toString());
+    }
+
+    @Test
+    void aYamlFlowCollectionOf150001ItemsIsRangeOrTheResultNeverATrap() throws Exception {
+        // Spec 017 T090 (Tools#336): the YAML reader checks an outermost flow collection against
+        // PyYAML's reading whole before its first node is read, so the check's tables (tokens,
+        // events, the scalars' text, the text as chars) grow with every item, past yaml_nodes
+        // and past the read's room, which is charged by nodes up to that limit. They now grow
+        // fallibly in the calls that arm room for their record checks. On main these trapped
+        // ("memory allocation of 4194304 bytes failed") from about 16 MiB free: combine,
+        // restamp, validate, verify and convert, swept here in 256 KiB steps (the windows were
+        // several MiB wide). Every step is FH_E_RANGE or the result, and the instance stays usable.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] integers = flowRecord("1", false);
+        byte[] decimals = flowRecord("1.5", false);
+        byte[] header = flowRecord("1", true);
+        byte[] tiny = fastaBody(1024);
+        FhEngine base = FhCore.load().engine();
+        record Shape(String what, long inputs, java.util.function.Function<FhEngine, Object> call) {}
+        Shape[] shapes = {
+            new Shape("combine, a flow list of 150,001 integers", integers.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA, tiny)),
+            new Shape("combine, a flow list of 150,001 decimals", decimals.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, decimals, FhCore.C_FASTA, tiny)),
+            new Shape("restamp, a flow list of 150,001 integers in the header", header.length,
+                    e -> e.combine(FhCore.C_FASTA, header, FhCore.C_FASTA, header)),
+            new Shape("validate, a flow list of 150,001 integers", integers.length,
+                    e -> e.verify(integers, FhCore.OP_VALIDATE, FhCore.C_METADATA_YAML)),
+            new Shape("verify, a FASTA header of a flow list of 150,001 integers", header.length,
+                    e -> e.verify(header, FhCore.OP_VERIFY, FhCore.C_FASTA)),
+            new Shape("convert, a flow list of 150,001 integers, to FASTA", integers.length,
+                    e -> e.convert(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA)),
+        };
+        for (Shape shape : shapes) {
+            Object reference = shape.call().apply(base);
+            String what = shape.what();
+            long[] swept = sweepFree(what, shape.inputs(), 1 << 18, BAND, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                boolean result;
+                try {
+                    Object got = shape.call().apply(engine);
+                    if (reference instanceof FhCore.Result want) {
+                        sameResult(want, (FhCore.Result) got, where);
+                    } else {
+                        assertEquals(reference, got, where);
+                    }
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
+                            e.getMessage());
+                    result = false;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
+                return result;
+            });
+            System.out.println(what + ": first result with " + swept[0] + " bytes free (" + swept[1] + " range steps)");
+        }
+    }
+
     // ------------------------------------------------- the gzip decoder's memory (Tools#310)
 
     /** A call or stream that decodes gzip: what the host holds for it, its stream, its call. */
