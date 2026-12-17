@@ -8,6 +8,25 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Fixed:
+- **Wasm: a gzip decoder made with memory nearly full is `FH_E_RANGE`, not
+  a trap (spec 017 T088, Tools#310).** zlib-rs (under flate2) asserts that
+  its inflater's allocation succeeds, so making a gzip decoder with memory
+  nearly full panicked, and the calls that reserve no working room before
+  the decoder trapped there (`FH_E_INTERNAL`, the instance poisoned): the
+  chunked SeqCol's first gzip feed with under about 110 KiB free, and the
+  FHGFF3 header report (`fh_gff3_header_report`) of a gzip target or
+  genome. `gzip::Decoder::try_new` reserves the decoder's 64 KiB output
+  buffer fallibly and, in Wasm, a block of the inflater's exact layout
+  (`gzip::INFLATER_BYTES`, `INFLATER_ALIGN`), which the module's allocator
+  hands to the inflater; every caller reports the failure as its
+  out-of-memory error (`FH_E_RANGE`, `MemoryError`), never a verdict (for
+  the header report, which still reserves no room, only the decoder's
+  construction is covered). Whenever memory suffices results are
+  unchanged, and each call's least memory is unchanged within
+  build-to-build variation (about 10 KiB). No dependency change: a
+  fallible constructor in zlib-rs and flate2 would make the hand-off
+  unnecessary (the residual is in `specs/017-wasm-core/tasks.md`, T088).
+  C ABI 0.7, Wasm interface 0.10.
 - **Reading a very long number no longer takes time quadratic in its
   digits (spec 017 T089, Tools#307).** A number keeps its mantissa as the
   decimal digits of its literal (ranges of the lexeme, no copy) instead of
@@ -48,8 +67,8 @@ Fixed:
   development): signs, leading and trailing zeros, `0x`/`0X`/`0o`,
   points, exponents to the `i64` limits, malformed text, up to 41,000
   digits; the parity cases unchanged). No digit limit is added: integers
-  stay exact at any length (W0). The Rust API, C ABI (0.7) and Wasm interface (0.10) are
-  unchanged.
+  stay exact at any length (W0). The Rust API, C ABI (0.7) and Wasm
+  interface (0.10) are unchanged.
 - **Wasm: a SeqCol stream no longer traps with almost no memory free**
   (Tools#320, review of #327). A small allocation that met full memory
   released the allocator's 64 KiB emergency block, the collection (a long

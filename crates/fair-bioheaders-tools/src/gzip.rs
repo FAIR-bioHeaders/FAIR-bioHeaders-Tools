@@ -65,18 +65,141 @@ impl Default for Decoder {
     }
 }
 
+/// The inflater's state as zlib-rs 0.6.9 allocates it (`inflate::init`,
+/// through flate2's `Decompress::new`): one block holding its state and its
+/// 32 KiB window, of exactly this size and [`INFLATER_ALIGN`]. zlib-rs's
+/// constructor asserts that this allocation succeeds (it has no fallible
+/// constructor), so where memory only grows (Wasm) [`Decoder::try_new`]
+/// first reserves a block of this exact layout and frees it, then
+/// constructs (Tools#310).
+///
+/// The size is zlib-rs's `InflateAllocOffsets::new`: its `State` rounded up
+/// to 64 bytes, then the window and its 64-byte pad, plus 63 bytes of
+/// alignment slack, rounded up to 64. `State` depends on the target: its
+/// pointer-sized fields, and its `Crc32Fold`, which only on x86_64 holds a
+/// PCLMULQDQ accumulator (four 128-bit registers). So it is 47,360 bytes on
+/// wasm32 (the value the module's allocator hands over, proved by the
+/// fault-injection build's `fh_test_inflater` in Node and Chicory), 47,552
+/// on x86_64 and 47,488 on aarch64 (pinned natively by
+/// `tests/gzip_decoder_memory.rs`, which fails if a zlib-rs update changes
+/// them). Elsewhere natively the value is unmeasured and unused: the
+/// reservation is made only in Wasm.
+pub const INFLATER_BYTES: usize = if cfg!(target_arch = "wasm32") {
+    47_360
+} else if cfg!(target_arch = "x86_64") {
+    47_552
+} else {
+    47_488
+};
+
+/// The alignment of the inflater's block ([`INFLATER_BYTES`]).
+pub const INFLATER_ALIGN: usize = 64;
+
+/// One [`INFLATER_ALIGN`]-aligned unit of the inflater's block, so that a
+/// `Vec` of them has its exact layout without unsafe code.
+#[repr(C, align(64))]
+struct InflaterUnit([u8; INFLATER_ALIGN]);
+
+const _: () = assert!(std::mem::align_of::<InflaterUnit>() == INFLATER_ALIGN);
+const _: () = assert!(INFLATER_BYTES % INFLATER_ALIGN == 0);
+
+/// The decoder's output buffer.
+const OUTPUT_BYTES: usize = 64 * 1024;
+
+/// [`Decoder::try_new`] could not have its memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecoderMemory {
+    /// What could not be allocated.
+    pub what: &'static str,
+    /// Its size in bytes.
+    pub bytes: usize,
+}
+
+impl std::fmt::Display for DecoderMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{DECODER_MEMORY} ({}, {} bytes)", self.what, self.bytes)
+    }
+}
+
+impl std::error::Error for DecoderMemory {}
+
+impl DecoderMemory {
+    /// The message of the caller's `OutOfMemory` error.
+    pub fn out_of_memory_message(&self) -> String {
+        format!("{self}; use a host with more memory")
+    }
+}
+
+/// The start of [`DecoderMemory`]'s message.
+const DECODER_MEMORY: &str = "memory ran out making the gzip decoder";
+
+/// When `error` is [`crate::EngineError::DecoderMemory`] (how a pump or a
+/// read reports [`DecoderMemory`]), the message for the caller's
+/// `OutOfMemory` error: running out of memory is the host's condition,
+/// never a verdict (Tools#310). The C ABI and the Wasm module report it as
+/// `FH_E_RANGE`, Python as `MemoryError`.
+pub fn decoder_memory(error: &crate::EngineError) -> Option<String> {
+    match error {
+        crate::EngineError::DecoderMemory(m) => Some(m.out_of_memory_message()),
+        _ => None,
+    }
+}
+
 impl Decoder {
-    /// A decoder positioned at the first member header.
+    /// A decoder positioned at the first member header. Its memory is
+    /// allocated infallibly; see [`Decoder::try_new`].
     pub fn new() -> Decoder {
-        Decoder {
-            state: State::Header(Box::default()),
-            inflate: Decompress::new(false),
+        match Self::try_new() {
+            Ok(decoder) => decoder,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// [`Decoder::new`], with its large allocations fallible: the 64 KiB
+    /// output buffer is reserved fallibly, and where memory only grows
+    /// (Wasm; `combine::room::RESERVED`) a block of the inflater's exact
+    /// layout ([`INFLATER_BYTES`], [`INFLATER_ALIGN`]) is reserved and freed
+    /// just before the inflater is made, with no allocation in between
+    /// (Tools#310). The inflater's own allocation cannot report failure
+    /// (zlib-rs asserts it), so this reservation decides: in the Wasm module
+    /// the allocator keeps that freed block for the inflater's request,
+    /// which then cannot fail; elsewhere it is a probe. What is left are
+    /// the decoder's small allocations (the boxed member header, under
+    /// 200 bytes).
+    pub fn try_new() -> Result<Decoder, DecoderMemory> {
+        // In `new`'s order (the member header, the inflater, the output
+        // buffer), so the heap the decoder leaves when dropped is the one
+        // it always left.
+        let state = State::Header(Box::default());
+        if crate::combine::room::RESERVED {
+            let mut block = Vec::<InflaterUnit>::new();
+            block
+                .try_reserve_exact(INFLATER_BYTES / INFLATER_ALIGN)
+                .map_err(|_| DecoderMemory {
+                    what: "the inflater's state and window",
+                    bytes: INFLATER_BYTES,
+                })?;
+            drop(block);
+        }
+        // Nothing may be allocated between the block's release and this.
+        let inflate = Decompress::new(false);
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(OUTPUT_BYTES)
+            .map_err(|_| DecoderMemory {
+                what: "its output buffer",
+                bytes: OUTPUT_BYTES,
+            })?;
+        output.resize(OUTPUT_BYTES, 0);
+        Ok(Decoder {
+            state,
+            inflate,
             crc: crc32fast::Hasher::new(),
             size: 0,
             members: 0,
-            output: vec![0; 64 * 1024],
+            output,
             decompressed: 0,
-        }
+        })
     }
 
     /// Decompressed bytes produced so far.

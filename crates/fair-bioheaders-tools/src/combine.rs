@@ -35,6 +35,7 @@ use crate::Container;
 use crate::diagnostics::Code;
 use crate::engine::{Engine, EngineError, LimitKind, Operation};
 use crate::framing::{Kind, is_gff3_version_line};
+use crate::gzip::DecoderMemory;
 use crate::report::{Diagnostic, Layer, Report, Severity};
 use crate::serialize::{self, SerializeError};
 use crate::strip::{
@@ -94,7 +95,10 @@ pub enum CombineError {
 
 impl From<EngineError> for CombineError {
     fn from(error: EngineError) -> CombineError {
-        CombineError::Engine(error)
+        match crate::gzip::decoder_memory(&error) {
+            Some(message) => CombineError::OutOfMemory(message),
+            None => CombineError::Engine(error),
+        }
     }
 }
 
@@ -108,7 +112,7 @@ impl From<StripError> for CombineError {
     fn from(error: StripError) -> CombineError {
         match error {
             StripError::Framing { diagnostic, .. } => CombineError::Rejected(diagnostic),
-            StripError::Engine(e) => CombineError::Engine(e),
+            StripError::Engine(e) => e.into(),
         }
     }
 }
@@ -793,10 +797,15 @@ impl NodeCount {
 /// inflating pass that keeps nothing (review of #305: the compressed bytes
 /// say nothing of either). An invalid stream is counted to where it fails,
 /// where reading it fails too.
-fn inflated_estimate(input: &[u8], limit: usize, node_limit: usize) -> (usize, usize, usize) {
+/// Fails when the decoder's memory cannot be had (Tools#310).
+fn inflated_estimate(
+    input: &[u8],
+    limit: usize,
+    node_limit: usize,
+) -> Result<(usize, usize, usize), DecoderMemory> {
     let mut seen = 0usize;
     let mut count = NodeCount::default();
-    let mut decoder = crate::gzip::Decoder::new();
+    let mut decoder = crate::gzip::Decoder::try_new()?;
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         let within = piece.len().min(limit.saturating_sub(seen));
         count.feed(&piece[..within]);
@@ -807,11 +816,11 @@ fn inflated_estimate(input: &[u8], limit: usize, node_limit: usize) -> (usize, u
         }
         Ok(())
     });
-    (
+    Ok((
         seen,
         count.estimate(node_limit),
         count.expansion(node_limit),
-    )
+    ))
 }
 
 /// An upper estimate of the FHR header block in a plain sequence file,
@@ -831,19 +840,20 @@ fn header_estimate(
 
 /// [`header_estimate`] of a gzip sequence file, by an inflating pass that
 /// keeps nothing and stops where the header phase ends, or past
-/// [`INFLATED_SCAN_BOUND`] bytes of other lines in it.
+/// [`INFLATED_SCAN_BOUND`] bytes of other lines in it. Fails when the
+/// decoder's memory cannot be had (Tools#310).
 fn inflated_header_estimate(
     kind: Kind,
     input: &[u8],
     cap: usize,
     node_limit: usize,
-) -> (usize, usize, usize) {
+) -> Result<(usize, usize, usize), DecoderMemory> {
     let mut scan = HeaderScan::new(kind, cap, node_limit, Some(INFLATED_SCAN_BOUND));
-    let mut decoder = crate::gzip::Decoder::new();
+    let mut decoder = crate::gzip::Decoder::try_new()?;
     let _ = decoder.push(input, &mut |piece: &[u8]| {
         if scan.feed(piece) { Ok(()) } else { Err(()) }
     });
-    scan.finish()
+    Ok(scan.finish())
 }
 
 /// The scan of [`header_estimate`], fed in pieces. The phase ends as the
@@ -1429,9 +1439,12 @@ impl Engine {
         if dry.out_of_memory() || dry.writer_mut().out_of_memory {
             drop(dry);
             return Err(CombineError::OutOfMemory(
-                "memory ran out holding the sequence's header block while combining in memory; \
-                 use a host with more memory, or combine file to file where the binding can"
-                    .to_owned(),
+                crate::strip::decoder_memory_of(&pushed).unwrap_or_else(|| {
+                    "memory ran out holding the sequence's header block while combining in \
+                     memory; use a host with more memory, or combine file to file where the \
+                     binding can"
+                        .to_owned()
+                }),
             ));
         }
         pushed?;
@@ -1496,7 +1509,10 @@ impl Engine {
             // The inflating pass of `metadata_room` holds an inflater.
             reserve_room(room::FIXED, "read the metadata")?;
         }
-        reserve_room(self.metadata_room(container, metadata), "read the metadata")
+        let room = self
+            .metadata_room(container, metadata)
+            .map_err(|e| CombineError::OutOfMemory(e.out_of_memory_message()))?;
+        reserve_room(room, "read the metadata")
     }
 
     /// The working room for reading `input` as `container` (a metadata
@@ -1507,15 +1523,20 @@ impl Engine {
     /// nodes and its exponents' digits, plus the framer's room. Counted
     /// without allocating (a gzip input by an inflating pass that keeps
     /// nothing). Also the parent-link call's room for each input it reads
-    /// (`Engine::try_verify_parent_links`).
-    pub(crate) fn metadata_room(&self, container: Container, metadata: &[u8]) -> usize {
+    /// (`Engine::try_verify_parent_links`). Fails when the gzip decoder of
+    /// that pass cannot be had (Tools#310).
+    pub(crate) fn metadata_room(
+        &self,
+        container: Container,
+        metadata: &[u8],
+    ) -> Result<usize, DecoderMemory> {
         let node_limit = self.size_limit(LimitKind::YamlNodes);
         let gzip = metadata.starts_with(&crate::gzip::MAGIC);
         let (read, nodes, expansion, framer) = match container.kind() {
             Some(kind) => {
                 let cap = self.size_limit(LimitKind::HeaderBytes);
                 let (header, nodes, expansion) = if gzip {
-                    inflated_header_estimate(kind, metadata, cap, node_limit)
+                    inflated_header_estimate(kind, metadata, cap, node_limit)?
                 } else {
                     header_estimate(kind, metadata, cap, node_limit)
                 };
@@ -1524,7 +1545,7 @@ impl Engine {
             None => {
                 let limit = self.size_limit(LimitKind::MetadataBytes);
                 let (size, nodes, expansion) = if gzip {
-                    inflated_estimate(metadata, limit, node_limit)
+                    inflated_estimate(metadata, limit, node_limit)?
                 } else if metadata.len() > limit {
                     (metadata.len(), 0, 0)
                 } else {
@@ -1535,16 +1556,16 @@ impl Engine {
                     // The buffer grows by doubling past the limit: the old
                     // block and the new one, twice its size, at once.
                     let buffer = limit.saturating_add(crate::engine::FEED_CHUNK);
-                    return room::FIXED.saturating_add(buffer.saturating_mul(3));
+                    return Ok(room::FIXED.saturating_add(buffer.saturating_mul(3)));
                 }
                 (size, nodes, expansion, 0)
             }
         };
-        room::FIXED
+        Ok(room::FIXED
             .saturating_add(read.saturating_mul(room::PER_METADATA_BYTE))
             .saturating_add(nodes.saturating_mul(room::PER_NODE))
             .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
-            .saturating_add(framer)
+            .saturating_add(framer))
     }
 
     /// Restamp a file: its own header is the metadata (checksum replaced).
@@ -2302,7 +2323,10 @@ fn classify<W: Write>(pump: &mut StripPump<Pass<W>>, error: StripError) -> Combi
     let out_of_memory = pump.out_of_memory();
     let pass = pump.writer_mut();
     if out_of_memory || pass.out_of_memory {
-        return stream_out_of_memory();
+        return match crate::strip::decoder_memory_of(&Err::<(), _>(error)) {
+            Some(message) => CombineError::OutOfMemory(message),
+            None => stream_out_of_memory(),
+        };
     }
     if let Some(e) = pass.error.take() {
         return e;
@@ -3287,7 +3311,7 @@ mod tests {
         );
         // The same, inflated.
         assert_eq!(
-            inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1 << 20, 1000),
+            inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1 << 20, 1000).unwrap(),
             (bytes, nodes, 0)
         );
         // The framer agrees: the stray line is data, the rest the header.
@@ -3350,7 +3374,7 @@ mod tests {
         let compressed = gzip(text.as_bytes());
         assert!(compressed.len() * 5 < text.len());
         assert_eq!(
-            inflated_estimate(&compressed, limit, usize::MAX),
+            inflated_estimate(&compressed, limit, usize::MAX).unwrap(),
             (text.len(), text_estimate(text.as_bytes(), usize::MAX).0, 0)
         );
         // A `*` among the compressed bytes alone does not charge the limit.
@@ -3364,18 +3388,20 @@ mod tests {
         let (small, z) = found.expect("some stream has a `*` byte");
         assert!(!small.contains('*'));
         assert_eq!(
-            inflated_estimate(&z, limit, 20_000).1,
+            inflated_estimate(&z, limit, 20_000).unwrap().1,
             text_estimate(small.as_bytes(), 20_000).0
         );
-        assert!(inflated_estimate(&z, limit, 20_000).1 < 20_000);
+        assert!(inflated_estimate(&z, limit, 20_000).unwrap().1 < 20_000);
         // An alias in the text does.
         let alias = "a: &x [1]\nb: *x\n";
         assert_eq!(
-            inflated_estimate(&gzip(alias.as_bytes()), limit, 777).1,
+            inflated_estimate(&gzip(alias.as_bytes()), limit, 777)
+                .unwrap()
+                .1,
             777
         );
         // Counting stops past the limit.
-        let (seen, _, _) = inflated_estimate(&compressed, 1000, usize::MAX);
+        let (seen, _, _) = inflated_estimate(&compressed, 1000, usize::MAX).unwrap();
         assert!(seen > 1000 && seen < text.len(), "{seen}");
     }
 
@@ -3493,7 +3519,7 @@ mod tests {
         assert_eq!(found.0, header.len());
         assert!(found.1 < 77 && found.2 == 0, "{found:?}");
         assert_eq!(
-            inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1000, 77),
+            inflated_header_estimate(Kind::Fasta, &gzip(junk.as_bytes()), 1000, 77).unwrap(),
             found
         );
         // Past its bound, an inflating scan stops and charges the limits.

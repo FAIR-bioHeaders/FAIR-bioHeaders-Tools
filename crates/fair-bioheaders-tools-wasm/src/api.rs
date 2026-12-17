@@ -108,8 +108,16 @@ impl From<EngineError> for Failure {
             EngineError::IncompatibleProfile { .. } => rc::INCOMPATIBLE,
             EngineError::State { .. } => rc::STATE,
             EngineError::Internal { .. } => rc::INTERNAL,
+            // The gzip decoder's memory ran out (Tools#310): the host's
+            // condition, as every other allocation that fails fallibly,
+            // reported with the out-of-memory message.
+            EngineError::DecoderMemory(_) => rc::RANGE,
         };
-        Failure::new(code, e.to_string())
+        let message = match &e {
+            EngineError::DecoderMemory(m) => m.out_of_memory_message(),
+            _ => e.to_string(),
+        };
+        Failure::new(code, message)
     }
 }
 
@@ -1040,6 +1048,13 @@ pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<Str
                 rest = &rest[n..];
                 stream.digest(&out);
             }
+            // The strip stage's fallible memory (the gzip decoder's,
+            // Tools#310, or its buffers') ran out: the host's condition,
+            // not a verdict.
+            Err(e) if stripper.out_of_memory() => {
+                stream.buffer = out;
+                return Err(seqcol_stream_out_of_memory(&e));
+            }
             Err(StripError::Framing { diagnostic, .. }) => {
                 // What the strip stage released before the rejection is not
                 // digested: the rejection wins over anything it could find.
@@ -1061,6 +1076,21 @@ pub fn seqcol_stream_feed(stream: &mut SeqColStream, chunk: &[u8]) -> Result<Str
     }))
 }
 
+/// A chunked SeqCol's strip stage ran out of memory, its `error`: the gzip
+/// decoder, made at the first feed of a gzip input (Tools#310), or the
+/// strip stage's buffers (a window of the input, the header block, the
+/// payload).
+fn seqcol_stream_out_of_memory(error: &StripError) -> Failure {
+    let what = match error {
+        StripError::Engine(EngineError::DecoderMemory(_)) => "the gzip decoder",
+        _ => "the strip stage's buffers",
+    };
+    Failure::new(
+        rc::RANGE,
+        format!("memory ran out reading the input in chunks ({what}); use a host with more memory"),
+    )
+}
+
 /// `fh_seqcol_stream_finish`: the SeqCol document, as [`seqcol_bytes`] gives
 /// for the concatenated chunks.
 pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
@@ -1074,9 +1104,14 @@ pub fn seqcol_stream_finish(stream: SeqColStream) -> Result<String, Failure> {
     if let Some(d) = rejected {
         return seqcol_json(Err(SeqColError::Framing(Box::new(d))));
     }
-    let stripper = stripper.expect("a stream without a rejection has its stripper");
+    let mut stripper = stripper.expect("a stream without a rejection has its stripper");
     out.clear();
-    let finished = stripper.finish(&mut out);
+    let finished = stripper.end(&mut out);
+    if let Err(e) = &finished {
+        if stripper.out_of_memory() {
+            return Err(seqcol_stream_out_of_memory(e));
+        }
+    }
     if data_error.is_none() {
         if let Err(e) = digester.feed(&out) {
             data_error = Some(e);
