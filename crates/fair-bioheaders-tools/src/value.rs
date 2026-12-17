@@ -739,10 +739,12 @@ pub enum Value {
 // A `Value` per metadata node is what the Wasm memory sweeps (and the
 // `room` reservations in combine.rs) are measured against: Tools#307 must
 // not make it larger than it was before (40 bytes in Wasm, 72 natively).
+// At most, not exactly: `repr(Rust)` layout is unspecified, and a compiler
+// that packs these smaller must not break the build.
 #[cfg(target_arch = "wasm32")]
-const _: () = assert!(std::mem::size_of::<Value>() == 40 && std::mem::size_of::<Number>() == 40);
+const _: () = assert!(std::mem::size_of::<Value>() <= 40 && std::mem::size_of::<Number>() <= 40);
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Value>() == 72 && std::mem::size_of::<Number>() == 72);
+const _: () = assert!(std::mem::size_of::<Value>() <= 72 && std::mem::size_of::<Number>() <= 72);
 
 impl Value {
     /// The value under `key` when this is an object.
