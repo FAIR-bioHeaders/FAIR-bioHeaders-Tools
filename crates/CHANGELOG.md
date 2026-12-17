@@ -15,8 +15,9 @@ Fixed:
   canonical text, the JSON text the schema check reads, the header
   writer's `str(int)` and Python's digit-limit checks come from those
   digits (and `as_i64` past 19 digits, where their count decides; for 19
-  digits or fewer it still builds the value), and a decimal's trailing zeros are dropped by counting
-  them (they were divided out one at a time, also quadratic). A binary
+  digits or fewer it still builds the value), and a decimal's trailing
+  zeros are dropped by counting them (they were divided out one at a
+  time, also quadratic). A binary
   integer is built only where arithmetic needs one (`Number::to_bigint`:
   Python dict keys, the GFF3 header report's comparisons, FHT C1, the
   PyO3 conversion), by halves (O(M(n) log n), new internal `radix`
@@ -46,8 +47,8 @@ Fixed:
   default and more through `FH_NUMBER_ROUNDS` (150,000 were run in
   development): signs, leading and trailing zeros, `0x`/`0X`/`0o`,
   points, exponents to the `i64` limits, malformed text, up to 41,000
-  digits; the parity cases unchanged). No digit limit is added: integers stay exact at any length
-  (W0). The Rust API, C ABI (0.7) and Wasm interface (0.10) are
+  digits; the parity cases unchanged). No digit limit is added: integers
+  stay exact at any length (W0). The Rust API, C ABI (0.7) and Wasm interface (0.10) are
   unchanged.
 - **Wasm: a SeqCol stream no longer traps with almost no memory free**
   (Tools#320, review of #327). A small allocation that met full memory

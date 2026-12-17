@@ -82,7 +82,9 @@ already in the JSON Schema validator's dependency tree.
 Since Tools#307 (spec 017 T089) the mantissa is kept as the decimal digits
 of the lexeme rather than a `BigInt`, so reading a long literal and writing
 its texts is linear in its digits; a `BigInt` is built (by halves) only where
-arithmetic needs one. Values and texts are unchanged.
+arithmetic needs one. A `0x`/`0o` literal's value, and a value made by
+`Number::from_bigint`, keeps a binary mantissa (a `BigUint`), as before, and
+is printed in decimal where a text needs it. Values and texts are unchanged.
 
 **Alternatives**: `bigdecimal` (licence field `MIT/Apache-2.0`, no declared
 MSRV) adds a second decimal type for no gain; `rust_decimal` caps at 28
