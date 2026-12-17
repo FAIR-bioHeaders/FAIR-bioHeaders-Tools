@@ -52,7 +52,6 @@
 
 use crate::framing::Kind;
 use crate::value::{NumberKind, Value};
-use num_bigint::Sign;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -181,13 +180,11 @@ fn decimal_as_f64(number: &crate::value::Number) -> Option<f64> {
 fn python_number(number: &crate::value::Number, path: &str) -> Result<PyNumber, SerializeError> {
     match number.kind() {
         NumberKind::Int => {
-            let value = number.to_bigint().expect("an Int number is integral");
             // Python's default 4300-digit `int` conversion limit is a reader
             // limit there; the engine reader admits such integers (W0), so the
-            // writer writes them exactly.
-            let digits = value.magnitude().to_string();
-            let sign = if value.sign() == Sign::Minus { "-" } else { "" };
-            Ok(PyNumber::Int(format!("{sign}{digits}")))
+            // writer writes them exactly (from the kept digits: no binary
+            // round trip, Tools#307).
+            Ok(PyNumber::Int(number.int_text()))
         }
         NumberKind::Decimal => match decimal_as_f64(number) {
             Some(value) => Ok(PyNumber::Float(value)),

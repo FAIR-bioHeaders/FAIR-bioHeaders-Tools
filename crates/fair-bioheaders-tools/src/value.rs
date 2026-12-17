@@ -8,10 +8,22 @@
 //! value: integers are arbitrary precision, decimals keep the exact decimal the
 //! source wrote, never a binary64 approximation. Conversions to host types are
 //! explicit and report whether they were exact.
+//!
+//! The exact value is `mantissa * 10^exponent`. A decimal literal's mantissa
+//! is kept as its digits, ranges of the lexeme (Tools#307), so reading a
+//! long literal and writing its canonical, JSON or Python text costs time
+//! linear in its length; a binary integer is built only where arithmetic
+//! needs one ([`Number::to_bigint`], in less than quadratic time, `radix`).
+//! A `0x`/`0o` literal's value is kept binary, as before, and written in
+//! decimal by `num-bigint` where a text needs it.
 
-use num_bigint::{BigInt, Sign};
+use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{ToPrimitive, Zero};
 use std::fmt;
+
+#[cfg(test)]
+#[path = "value_before_307.rs"]
+mod before_307;
 
 /// Python's default `sys.get_int_max_str_digits()`: `int()` refuses a
 /// decimal literal with more digits, and `str()` an integer with more.
@@ -27,12 +39,157 @@ pub enum NumberKind {
 }
 
 /// An exact number: `mantissa * 10^exponent`, plus the source text.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Number {
     kind: NumberKind,
     lexeme: String,
-    mantissa: BigInt,
+    /// Whether the mantissa is negative (never for zero).
+    negative: bool,
+    /// The mantissa's absolute value: in decimal, no leading zeros, empty
+    /// for zero; or binary.
+    digits: Digits,
     exponent: i64,
+}
+
+/// Where a mantissa's absolute value is kept.
+#[derive(Clone)]
+enum Digits {
+    /// Decimal digits: `lexeme[head.0..head.1]` followed, when `tail_end`
+    /// is past `head.1`, by `lexeme[head.1 + 1..tail_end]` (a decimal's
+    /// digits can straddle its point, which is at `head.1`). Three words,
+    /// so a `Value` is no larger than before Tools#307 (40 bytes in Wasm,
+    /// where memory is reserved by the node; asserted below).
+    Lexeme {
+        head: (usize, usize),
+        tail_end: usize,
+    },
+    /// A nonzero value read from binary digits (a `0x`/`0o` literal,
+    /// [`Number::from_bigint`]), kept binary as before Tools#307 (its
+    /// decimal digits would take 2.4 times the memory) and written in
+    /// decimal by `num-bigint` where a text needs it.
+    Binary(BigUint),
+}
+
+/// The range of a [`Digits::Lexeme`]'s second part (empty at `head.1`).
+fn tail_range(head: (usize, usize), tail_end: usize) -> (usize, usize) {
+    if tail_end > head.1 {
+        (head.1 + 1, tail_end)
+    } else {
+        (head.1, head.1)
+    }
+}
+
+/// A mantissa's digits as (at most) two pieces of text.
+#[derive(Clone, Copy)]
+struct DigitText<'a> {
+    head: &'a str,
+    tail: &'a str,
+}
+
+impl DigitText<'_> {
+    fn len(self) -> usize {
+        self.head.len() + self.tail.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Append digits `start..end` of the whole.
+    fn push_range(self, out: &mut String, start: usize, end: usize) {
+        let split = self.head.len();
+        if start < split {
+            out.push_str(&self.head[start..end.min(split)]);
+        }
+        if end > split {
+            out.push_str(&self.tail[start.max(split) - split..end - split]);
+        }
+    }
+
+    fn push_all(self, out: &mut String) {
+        out.push_str(self.head);
+        out.push_str(self.tail);
+    }
+
+    fn same(self, other: DigitText<'_>) -> bool {
+        self.len() == other.len()
+            && self
+                .head
+                .bytes()
+                .chain(self.tail.bytes())
+                .eq(other.head.bytes().chain(other.tail.bytes()))
+    }
+
+    /// The bit length of the digits' value, for at most 1,000 digits,
+    /// computed without allocating (a value below 10^1000 has at most
+    /// 3,322 bits: 52 words).
+    fn short_bits(self) -> u64 {
+        const WORDS: usize = 53;
+        debug_assert!(self.len() <= 1000);
+        let mut words = [0u64; WORDS];
+        let mut used = 0;
+        let mut bytes = self.head.bytes().chain(self.tail.bytes()).peekable();
+        while bytes.peek().is_some() {
+            // Up to 19 digits at a time: words = words * 10^count + chunk.
+            let (mut chunk, mut scale) = (0u64, 1u64);
+            for b in bytes.by_ref().take(19) {
+                chunk = chunk * 10 + u64::from(b - b'0');
+                scale *= 10;
+            }
+            let mut carry = u128::from(chunk);
+            for word in &mut words[..used] {
+                let t = u128::from(*word) * u128::from(scale) + carry;
+                *word = t as u64;
+                carry = t >> 64;
+            }
+            if carry != 0 && used < WORDS {
+                words[used] = carry as u64;
+                used += 1;
+            }
+        }
+        match used {
+            0 => 0,
+            n => 64 * (n as u64 - 1) + u64::from(64 - words[n - 1].leading_zeros()),
+        }
+    }
+
+    /// The digits' value.
+    fn to_biguint(self) -> BigUint {
+        if self.tail.is_empty() {
+            crate::radix::parse_decimal(self.head.as_bytes())
+        } else if self.head.is_empty() {
+            crate::radix::parse_decimal(self.tail.as_bytes())
+        } else {
+            let mut joined = String::with_capacity(self.len());
+            self.push_all(&mut joined);
+            crate::radix::parse_decimal(joined.as_bytes())
+        }
+    }
+}
+
+impl fmt::Debug for Number {
+    /// As `#[derive(Debug)]` wrote it when the mantissa was a `BigInt`:
+    /// `Number { kind, lexeme, mantissa, exponent }`, formatter flags
+    /// included (`{:+?}`, `{:08?}`, `{:#?}`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Mantissa<'a>(&'a Number);
+        impl fmt::Debug for Mantissa<'_> {
+            /// As `BigInt`'s `Debug` (its `Display`): `pad_integral`.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let text = self.0.mantissa_text();
+                match text.strip_prefix('-') {
+                    Some(digits) => f.pad_integral(false, "", digits),
+                    None => f.pad_integral(true, "", &text),
+                }
+            }
+        }
+        f.debug_struct("Number")
+            .field("kind", &self.kind)
+            .field("lexeme", &self.lexeme)
+            .field("mantissa", &Mantissa(self))
+            .field("exponent", &self.exponent)
+            .finish()
+    }
 }
 
 impl PartialEq for Number {
@@ -47,34 +204,58 @@ impl PartialEq for Number {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberError;
 
+/// The range of `part` (a subslice of `lexeme`) within `lexeme`.
+fn range_in(lexeme: &str, part: &str) -> (usize, usize) {
+    let start = part.as_ptr() as usize - lexeme.as_ptr() as usize;
+    (start, start + part.len())
+}
+
 impl Number {
     /// An integer from decimal digits with an optional sign, or `0x` hex digits
     /// (no sign), as YAML 1.2 core and JSON write them.
     pub fn parse_int(lexeme: &str) -> Result<Number, NumberError> {
         let (negative, body) = split_sign(lexeme);
-        let mantissa =
+        let converted =
             if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
                 if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(NumberError);
                 }
-                BigInt::parse_bytes(hex.as_bytes(), 16).ok_or(NumberError)?
+                Some(BigUint::parse_bytes(hex.as_bytes(), 16).ok_or(NumberError)?)
             } else if let Some(oct) = body.strip_prefix("0o") {
                 if oct.is_empty() || !oct.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
                     return Err(NumberError);
                 }
-                BigInt::parse_bytes(oct.as_bytes(), 8).ok_or(NumberError)?
+                Some(BigUint::parse_bytes(oct.as_bytes(), 8).ok_or(NumberError)?)
             } else {
                 if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(NumberError);
                 }
-                BigInt::parse_bytes(body.as_bytes(), 10).ok_or(NumberError)?
+                None
             };
-        Ok(Number {
+        let digits = match converted {
+            Some(value) if !value.is_zero() => Digits::Binary(value),
+            // Zero: no digits.
+            Some(_) => Digits::Lexeme {
+                head: (0, 0),
+                tail_end: 0,
+            },
+            None => {
+                let head = range_in(lexeme, body.trim_start_matches('0'));
+                Digits::Lexeme {
+                    head,
+                    tail_end: head.1,
+                }
+            }
+        };
+        let mut number = Number {
             kind: NumberKind::Int,
             lexeme: lexeme.to_owned(),
-            mantissa: if negative { -mantissa } else { mantissa },
+            negative: false,
+            digits,
             exponent: 0,
-        })
+        };
+        number.negative = negative && !number.is_zero();
+        Ok(number)
     }
 
     /// A decimal: `[-+]?(digits[.digits*] | .digits)([eE][-+]?digits)?`.
@@ -86,7 +267,8 @@ impl Number {
         };
         let (whole, fraction) = match significand.find('.') {
             Some(index) => (&significand[..index], &significand[index + 1..]),
-            None => (significand, ""),
+            // Empty, but within the lexeme (the digits are kept as ranges).
+            None => (significand, &significand[significand.len()..]),
         };
         if whole.is_empty() && fraction.is_empty() {
             return Err(NumberError);
@@ -106,27 +288,53 @@ impl Number {
             let value: i64 = digits.parse().map_err(|_| NumberError)?;
             exponent = if exp_negative { -value } else { value };
         }
-        let digits = format!("{whole}{fraction}");
-        let digits = if digits.is_empty() {
-            "0".to_owned()
-        } else {
-            digits
-        };
-        let mut mantissa = BigInt::parse_bytes(digits.as_bytes(), 10).ok_or(NumberError)?;
-        if negative {
-            mantissa = -mantissa;
-        }
         exponent = exponent
             .checked_sub(fraction.len() as i64)
             .ok_or(NumberError)?;
-        let mut number = Number {
+        // The mantissa is the digits of `whole` then `fraction`, without
+        // leading zeros; normalized, without trailing zeros either, each
+        // moved into the exponent.
+        let (mut head, mut tail) = {
+            let whole_significant = whole.trim_start_matches('0');
+            if whole_significant.is_empty() {
+                (fraction.trim_start_matches('0'), "")
+            } else {
+                (whole_significant, fraction)
+            }
+        };
+        let mut trailing = tail.len() - tail.trim_end_matches('0').len();
+        tail = &tail[..tail.len() - trailing];
+        if tail.is_empty() {
+            let zeros = head.len() - head.trim_end_matches('0').len();
+            head = &head[..head.len() - zeros];
+            trailing += zeros;
+        }
+        let head_range = range_in(lexeme, head);
+        let digits = Digits::Lexeme {
+            head: head_range,
+            tail_end: if tail.is_empty() {
+                head_range.1
+            } else {
+                // A nonempty tail is the fraction after a whole part that
+                // keeps its last digit: it starts just past the point.
+                let tail_range = range_in(lexeme, tail);
+                debug_assert_eq!(tail_range.0, head_range.1 + 1);
+                tail_range.1
+            },
+        };
+        let zero = head.is_empty() && tail.is_empty();
+        exponent = if zero {
+            0
+        } else {
+            exponent.checked_add(trailing as i64).ok_or(NumberError)?
+        };
+        Ok(Number {
             kind: NumberKind::Decimal,
             lexeme: lexeme.to_owned(),
-            mantissa,
+            negative: negative && !zero,
+            digits,
             exponent,
-        };
-        number.normalize()?;
-        Ok(number)
+        })
     }
 
     /// A JSON number lexeme (RFC 8259 grammar; kind from the presence of `.`/`e`).
@@ -140,25 +348,87 @@ impl Number {
 
     /// An exact integer value with the given lexeme.
     pub fn from_bigint(value: BigInt, lexeme: String) -> Number {
+        let negative = value.sign() == Sign::Minus;
+        let (_, magnitude) = value.into_parts();
         Number {
             kind: NumberKind::Int,
             lexeme,
-            mantissa: value,
+            negative,
+            digits: if magnitude.is_zero() {
+                Digits::Lexeme {
+                    head: (0, 0),
+                    tail_end: 0,
+                }
+            } else {
+                Digits::Binary(magnitude)
+            },
             exponent: 0,
         }
     }
 
-    fn normalize(&mut self) -> Result<(), NumberError> {
-        if self.mantissa.is_zero() {
-            self.exponent = 0;
-            return Ok(());
+    /// `f` of the mantissa's decimal digits: the kept ones, or for a
+    /// binary value its decimal text (written by `num-bigint`, as before).
+    fn with_digits<R>(&self, f: impl FnOnce(DigitText<'_>) -> R) -> R {
+        match &self.digits {
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                f(DigitText {
+                    head: &self.lexeme[head.0..head.1],
+                    tail: &self.lexeme[tail.0..tail.1],
+                })
+            }
+            Digits::Binary(value) => f(DigitText {
+                head: &value.to_string(),
+                tail: "",
+            }),
         }
-        let ten = BigInt::from(10);
-        while (&self.mantissa % &ten).is_zero() {
-            self.mantissa /= &ten;
-            self.exponent = self.exponent.checked_add(1).ok_or(NumberError)?;
+    }
+
+    fn is_zero(&self) -> bool {
+        match &self.digits {
+            &Digits::Lexeme { head, tail_end } => head.0 == head.1 && tail_end <= head.1,
+            Digits::Binary(_) => false,
         }
-        Ok(())
+    }
+
+    /// The mantissa as `BigInt`'s `Display` writes it: `-?[0-9]+`, `0` for
+    /// zero.
+    fn mantissa_text(&self) -> String {
+        self.with_digits(|digits| {
+            if digits.is_empty() {
+                return "0".to_owned();
+            }
+            let mut text = String::with_capacity(digits.len() + 1);
+            if self.negative {
+                text.push('-');
+            }
+            digits.push_all(&mut text);
+            text
+        })
+    }
+
+    /// The exact decimal text of an integer number's value (`Int` numbers
+    /// have no exponent): `-?[0-9]+` with no leading zeros, as Python's
+    /// `str(int)` writes it (whatever the length, unlike
+    /// [`Number::canonical`]).
+    pub(crate) fn int_text(&self) -> String {
+        debug_assert!(self.kind == NumberKind::Int && self.exponent == 0);
+        self.mantissa_text()
+    }
+
+    fn mantissa(&self) -> BigInt {
+        let magnitude = match &self.digits {
+            Digits::Binary(value) => value.clone(),
+            Digits::Lexeme { .. } => self.with_digits(|digits| digits.to_biguint()),
+        };
+        BigInt::from_biguint(
+            if self.negative {
+                Sign::Minus
+            } else {
+                Sign::Plus
+            },
+            magnitude,
+        )
     }
 
     /// The number's kind.
@@ -180,17 +450,29 @@ impl Number {
     /// small enough to expand (|exponent| up to 4096 digits).
     pub fn to_bigint(&self) -> Option<BigInt> {
         if self.exponent < 0 || self.exponent > 4096 {
-            return if self.mantissa.is_zero() {
+            return if self.is_zero() {
                 Some(BigInt::zero())
             } else {
                 None
             };
         }
-        Some(&self.mantissa * BigInt::from(10).pow(self.exponent as u32))
+        Some(self.mantissa() * BigInt::from(10).pow(self.exponent as u32))
     }
 
     /// The value as `i64`, or `None` when it is not an integer in range.
     pub fn as_i64(&self) -> Option<i64> {
+        // An integer of 20 or more digits is beyond i64 (|i64::MIN| has 19);
+        // decided without building it.
+        let decimal_digits = match &self.digits {
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                (head.1 - head.0) + (tail.1 - tail.0)
+            }
+            Digits::Binary(_) => 0,
+        };
+        if (0..=4096).contains(&self.exponent) && decimal_digits as i64 + self.exponent > 19 {
+            return None;
+        }
         self.to_bigint().and_then(|v| v.to_i64())
     }
 
@@ -243,7 +525,7 @@ impl Number {
                     Ok(v) if f64::is_finite(v) => v,
                     _ => return true,
                 };
-                if self.mantissa.is_zero() {
+                if self.is_zero() {
                     // `-0.0` is a float Python prints with its sign.
                     return self.lexeme.starts_with('-');
                 }
@@ -260,11 +542,19 @@ impl Number {
     /// Whether the integer value has more decimal digits than Python's
     /// default limit on integer string conversion.
     pub(crate) fn py_int_over_limit(&self) -> bool {
-        // 14,000 bits is at most 4,215 decimal digits.
-        if self.kind != NumberKind::Int || self.mantissa.bits() < 14_000 {
+        if self.kind != NumberKind::Int {
             return false;
         }
-        self.mantissa.magnitude().to_string().len() > PY_INT_MAX_STR_DIGITS
+        match &self.digits {
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                (head.1 - head.0) + (tail.1 - tail.0) > PY_INT_MAX_STR_DIGITS
+            }
+            // 14,000 bits is at most 4,215 decimal digits.
+            Digits::Binary(value) => {
+                value.bits() >= 14_000 && value.to_string().len() > PY_INT_MAX_STR_DIGITS
+            }
+        }
     }
 
     /// The digit count Python's `int()` reports for an over-limit decimal
@@ -286,21 +576,24 @@ impl Number {
     }
 
     fn same_value(&self, other: &Number) -> bool {
-        self.mantissa == other.mantissa && self.exponent == other.exponent
+        self.negative == other.negative
+            && self.exponent == other.exponent
+            && self.with_digits(|mine| other.with_digits(|theirs| mine.same(theirs)))
     }
 
     fn from_f64_exact(value: f64) -> Option<Number> {
         // Rust's `{}` prints the shortest text that round-trips, which is not the
         // exact binary value; exactness is decided by printing with enough digits.
         let text = format!("{value:.1100e}");
-        let mut number = Number::parse_decimal(&text).ok()?;
-        number.normalize().ok()?;
-        Some(number)
+        Number::parse_decimal(&text).ok()
     }
 
     /// `mantissa e exponent`, parseable by `str::parse::<f64>`.
     fn scientific(&self) -> String {
-        format!("{}e{}", self.mantissa, self.exponent)
+        let mut text = self.mantissa_text();
+        text.push('e');
+        text.push_str(&self.exponent.to_string());
+        text
     }
 
     /// The canonical exact text (Tools#207 section 4): integers as
@@ -309,48 +602,83 @@ impl Number {
     /// decimal has no fractional part). Values whose positional form would
     /// exceed 1,000 digits use `<digits>e<exponent>`.
     pub fn canonical(&self) -> String {
-        if self.mantissa.is_zero() {
+        self.with_digits(|digits| self.canonical_of(digits))
+    }
+
+    fn canonical_of(&self, digits: DigitText<'_>) -> String {
+        if digits.is_empty() {
             return "0".to_owned();
         }
-        let negative = self.mantissa.sign() == Sign::Minus;
-        let digits = self.mantissa.magnitude().to_string();
-        let sign = if negative { "-" } else { "" };
+        let sign = if self.negative { "-" } else { "" };
         let length = digits.len() as i64;
+        let mut out = String::new();
+        let with_exponent = |mut out: String| {
+            out.push_str(sign);
+            digits.push_all(&mut out);
+            out.push('e');
+            out.push_str(&self.exponent.to_string());
+            out
+        };
         if self.exponent >= 0 {
             if length + self.exponent > 1000 {
-                return format!("{sign}{digits}e{}", self.exponent);
+                return with_exponent(out);
             }
-            return format!("{sign}{digits}{}", "0".repeat(self.exponent as usize));
+            out.reserve(digits.len() + 1 + self.exponent as usize);
+            out.push_str(sign);
+            digits.push_all(&mut out);
+            out.extend(std::iter::repeat_n('0', self.exponent as usize));
+            return out;
         }
         let fraction = -self.exponent;
         if fraction > 1000 {
-            return format!("{sign}{digits}e{}", self.exponent);
+            return with_exponent(out);
         }
+        out.reserve(digits.len() + fraction as usize + 3);
+        out.push_str(sign);
         if fraction >= length {
-            format!(
-                "{sign}0.{}{digits}",
-                "0".repeat((fraction - length) as usize)
-            )
+            out.push_str("0.");
+            out.extend(std::iter::repeat_n('0', (fraction - length) as usize));
+            digits.push_all(&mut out);
         } else {
             let split = (length - fraction) as usize;
-            format!("{sign}{}.{}", &digits[..split], &digits[split..])
+            digits.push_range(&mut out, 0, split);
+            out.push('.');
+            digits.push_range(&mut out, split, digits.len());
         }
+        out
     }
 
     /// About how many digits [`Number::canonical`] adds to the mantissa's
     /// (the zeros an exponent expands to): the exponent's size, or 0 when
     /// the canonical text keeps the exponent (past 1,000 digits). No
     /// allocation: the mantissa's digits are counted from its bits, at most
-    /// one too many.
+    /// one too many (so a mantissa of more than 1,000 digits is never
+    /// expanded, and a shorter one's bits are counted on the stack).
     pub(crate) fn expanded_digits(&self) -> usize {
-        if self.mantissa.is_zero() {
+        // Nothing to expand (and every binary value is an integer).
+        if self.exponent == 0 {
             return 0;
         }
-        let length = (self.mantissa.magnitude().bits() as f64 * std::f64::consts::LOG10_2).floor()
-            as i64
-            + 1;
+        let &Digits::Lexeme { head, tail_end } = &self.digits else {
+            return 0;
+        };
+        let tail = tail_range(head, tail_end);
+        let digits = DigitText {
+            head: &self.lexeme[head.0..head.1],
+            tail: &self.lexeme[tail.0..tail.1],
+        };
+        if digits.is_empty() {
+            return 0;
+        }
         let expanded = if self.exponent >= 0 {
-            length.saturating_add(self.exponent) <= 1000
+            // The count from the bits is the digits' or one more.
+            if digits.len() > 1000 {
+                false
+            } else {
+                let length =
+                    (digits.short_bits() as f64 * std::f64::consts::LOG10_2).floor() as i64 + 1;
+                length.saturating_add(self.exponent) <= 1000
+            }
         } else {
             -self.exponent <= 1000
         };
@@ -407,6 +735,16 @@ pub enum Value {
     /// A mapping with string keys in source order.
     Object(Vec<(String, Value)>),
 }
+
+// A `Value` per metadata node is what the Wasm memory sweeps (and the
+// `room` reservations in combine.rs) are measured against: Tools#307 must
+// not make it larger than it was before (40 bytes in Wasm, 72 natively).
+// At most, not exactly: `repr(Rust)` layout is unspecified, and a compiler
+// that packs these smaller must not break the build.
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(std::mem::size_of::<Value>() <= 40 && std::mem::size_of::<Number>() <= 40);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Value>() <= 72 && std::mem::size_of::<Number>() <= 72);
 
 impl Value {
     /// The value under `key` when this is an object.
@@ -467,6 +805,541 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deterministic pseudo-random generator (xorshift64*).
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+            items[self.below(items.len())]
+        }
+        /// `n` digits, biased towards zeros (leading and trailing zeros
+        /// matter) and nines.
+        fn digits(&mut self, n: usize) -> String {
+            let style = self.below(6);
+            (0..n)
+                .map(|i| match style {
+                    0 => '0',
+                    1 if i > 0 => '0',
+                    2 => '9',
+                    3 if i * 2 < n => '0',
+                    4 if i * 2 >= n => '0',
+                    _ => (b'0' + (self.next() % 10) as u8) as char,
+                })
+                .collect()
+        }
+        fn length(&mut self) -> usize {
+            const EDGES: &[usize] = &[
+                0, 1, 2, 3, 15, 16, 17, 18, 19, 20, 21, 308, 309, 310, 999, 1000, 1001, 1002, 1023,
+                1024, 1025, 2048, 4096, 4215, 4299, 4300, 4301, 5000,
+            ];
+            match self.below(4) {
+                0 => EDGES[self.below(EDGES.len())],
+                1 => self.below(40),
+                2 => self.below(1100),
+                _ => self.below(6000),
+            }
+        }
+    }
+
+    /// A lexeme the readers may hand `parse_int`, `parse_decimal` or
+    /// `parse_json`: the grammars' forms (signs, leading zeros, `0x`/`0X`,
+    /// `0o`, points, exponents), their edges, and malformed text.
+    fn lexeme(rng: &mut Rng) -> String {
+        let sign = rng.pick(&["", "", "-", "+"]);
+        let n = rng.length();
+        match rng.below(12) {
+            0..=2 => {
+                let digits = rng.digits(n.max(1));
+                format!("{sign}{digits}")
+            }
+            3 => {
+                let hex: String = (0..n.max(1))
+                    .map(|_| b"0123456789abcdefABCDEF"[rng.below(22)] as char)
+                    .collect();
+                format!("{sign}{}{hex}", rng.pick(&["0x", "0X"]))
+            }
+            4 => {
+                let oct: String = (0..n.max(1))
+                    .map(|_| (b'0' + rng.below(8) as u8) as char)
+                    .collect();
+                format!("{sign}0o{oct}")
+            }
+            5..=10 => {
+                let n = if rng.below(3) == 0 { 0 } else { rng.length() };
+                let whole = rng.digits(n);
+                let n = if rng.below(3) == 0 { 0 } else { rng.length() };
+                let fraction = rng.digits(n);
+                let point = if fraction.is_empty() && rng.below(2) == 0 {
+                    ""
+                } else {
+                    "."
+                };
+                let exponent = match rng.below(5) {
+                    0 | 1 => String::new(),
+                    2 => format!(
+                        "{}{}{}",
+                        rng.pick(&["e", "E"]),
+                        rng.pick(&["", "+", "-"]),
+                        rng.below(400)
+                    ),
+                    3 => format!(
+                        "e{}{}",
+                        rng.pick(&["", "+", "-"]),
+                        rng.pick(&[
+                            "0",
+                            "00007",
+                            "1000",
+                            "1001",
+                            "4096",
+                            "4097",
+                            "9223372036854775807",
+                            "9223372036854775808",
+                            "9223372036854775000",
+                        ])
+                    ),
+                    _ => {
+                        let sign = rng.pick(&["", "-"]);
+                        let n = rng.below(25);
+                        format!("e{sign}{}", rng.digits(n))
+                    }
+                };
+                format!("{sign}{whole}{point}{fraction}{exponent}")
+            }
+            _ => rng
+                .pick(&[
+                    "",
+                    "-",
+                    "+",
+                    ".",
+                    "e5",
+                    ".e5",
+                    "0x",
+                    "0o",
+                    "0b1",
+                    "1_000",
+                    "--1",
+                    "+-1",
+                    " 1",
+                    "1 ",
+                    "1e",
+                    "1e+",
+                    "1.2.3",
+                    "1e5.5",
+                    "0x1g",
+                    "0o8",
+                    "١",
+                    "1ee5",
+                    "-0",
+                    "+0",
+                    "0",
+                    "-0.0",
+                    "0.0",
+                    "-.0e-0",
+                    "0e9223372036854775807",
+                    "1e9223372036854775807",
+                    "1e-9223372036854775808",
+                    "-0x0",
+                    "0X00",
+                    "0o0",
+                    "00",
+                    "007",
+                    "1.",
+                    ".5",
+                    "1.e+300",
+                    "1.5e300",
+                    "1e308",
+                    "1e309",
+                    "2.2250738585072014e-308",
+                    "4.9e-324",
+                    "2e-324",
+                    "9007199254740993",
+                    "9223372036854775807",
+                    "9223372036854775808",
+                    "-9223372036854775808",
+                    "-9223372036854775809",
+                    "18446744073709551616",
+                    "0.1",
+                    "1.10",
+                    "100e-2",
+                ])
+                .to_owned(),
+        }
+    }
+
+    type Old = before_307::Number;
+
+    /// Keeps the panics these tests cause on purpose (and catch) from
+    /// printing hundreds of messages. While a [`QuietPanics`] lives, the
+    /// process's panic hook is one that stays silent for a panic on a
+    /// thread inside [`caught`] and otherwise calls the hook it replaced,
+    /// so other tests running in parallel, and a failing assertion here,
+    /// report as usual; the last guard dropped puts the replaced hook back.
+    mod quiet_panics {
+        use std::cell::{Cell, RefCell};
+        use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
+        use std::sync::{Arc, Mutex};
+
+        type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+        thread_local! {
+            static QUIET: Cell<bool> = const { Cell::new(false) };
+            /// The message and location of the last panic silenced here.
+            static SILENCED: RefCell<Option<String>> = const { RefCell::new(None) };
+        }
+
+        /// The live guards and the hook they replaced.
+        static STATE: Mutex<(usize, Option<Arc<Hook>>)> = Mutex::new((0, None));
+
+        pub(super) struct QuietPanics;
+
+        impl QuietPanics {
+            pub(super) fn new() -> Self {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if state.0 == 0 {
+                    let previous = Arc::new(panic::take_hook());
+                    let fallback = Arc::clone(&previous);
+                    panic::set_hook(Box::new(move |info| {
+                        if QUIET.with(Cell::get) {
+                            SILENCED.with(|s| *s.borrow_mut() = Some(info.to_string()));
+                        } else {
+                            fallback(info);
+                        }
+                    }));
+                    state.1 = Some(previous);
+                }
+                state.0 += 1;
+                QuietPanics
+            }
+        }
+
+        impl Drop for QuietPanics {
+            fn drop(&mut self) {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                state.0 -= 1;
+                // `set_hook` cannot be called while this thread panics (a
+                // failed assertion); the silent-or-forward hook then stays,
+                // which forwards every panic outside `caught`.
+                if state.0 == 0 && !std::thread::panicking() {
+                    drop(panic::take_hook());
+                    if let Some(previous) = state.1.take() {
+                        match Arc::try_unwrap(previous) {
+                            Ok(hook) => panic::set_hook(hook),
+                            Err(shared) => panic::set_hook(Box::new(move |info| shared(info))),
+                        }
+                    }
+                }
+            }
+        }
+
+        /// `f`'s result, or `None` when it panicked (silently), with the
+        /// panic's message and location (for an assertion's message).
+        pub(super) fn caught<T>(f: impl FnOnce() -> T) -> (Option<T>, Option<String>) {
+            let was = QUIET.with(|q| q.replace(true));
+            let outer = SILENCED.with(|s| s.borrow_mut().take());
+            let result = panic::catch_unwind(AssertUnwindSafe(f)).ok();
+            QUIET.with(|q| q.set(was));
+            let panic = SILENCED.with(|s| std::mem::replace(&mut *s.borrow_mut(), outer));
+            let failed = result.is_none();
+            (result, panic.filter(|_| failed))
+        }
+
+        /// Asserts that `new` and `old` give the same result or both panic;
+        /// when they differ, the message names any panic and its location.
+        pub(super) fn agree<T: PartialEq + std::fmt::Debug>(
+            what: &str,
+            new: impl FnOnce() -> T,
+            old: impl FnOnce() -> T,
+        ) {
+            let ((n, n_panic), (o, o_panic)) = (caught(new), caught(old));
+            let why = |side: &str, panic: Option<String>| {
+                panic.map_or_else(String::new, |p| format!("; {side} panicked: {p}"))
+            };
+            assert!(
+                n == o,
+                "{what}: new {n:?}, old {o:?}{}{}",
+                why("new", n_panic),
+                why("old", o_panic)
+            );
+        }
+    }
+    use quiet_panics::{QuietPanics, agree};
+
+    /// Whether `canonical` (so `json_text` and `==`) must not be called on
+    /// `n` in this build. It overflows `i64`, in the old code and the new
+    /// alike, exactly when `n` is nonzero and its exponent is `i64::MIN`
+    /// (`-exponent`) or more than `i64::MAX` less its digit count
+    /// (`length + exponent`): `1e9223372036854775807`. A debug build
+    /// panics, which the tests compare (both must panic), but a release
+    /// build wraps and asks for an absurd allocation (about 2^63 bytes),
+    /// which aborts the whole test process instead of unwinding; so release
+    /// builds skip exactly those calls (the engine never makes them: R13
+    /// rejects such a number first). `expanded_digits` only wraps in a
+    /// release build (`-i64::MIN`), alike in both, and is still compared.
+    fn wraps_in_release(n: &Number) -> bool {
+        if cfg!(debug_assertions) || n.exponent == 0 || n.is_zero() {
+            return false;
+        }
+        let length = n.with_digits(|digits| digits.len()) as i64;
+        n.exponent == i64::MIN || n.exponent > i64::MAX - length
+    }
+
+    /// Every observable of `new` equals the pre-Tools#307 implementation's
+    /// for the same lexeme. Operations that panicked there (an `i64`
+    /// overflow in `canonical` and `expanded_digits` for exponents near the
+    /// limits, in debug builds) must panic here too.
+    fn same_as_before(lexeme: &str) {
+        let _quiet = QuietPanics::new();
+        for parse in 0..3 {
+            let (new, old) = match parse {
+                0 => (Number::parse_int(lexeme), Old::parse_int(lexeme)),
+                1 => (Number::parse_decimal(lexeme), Old::parse_decimal(lexeme)),
+                _ => (Number::parse_json(lexeme), Old::parse_json(lexeme)),
+            };
+            let (new, old) = match (new, old) {
+                (Err(_), Err(_)) => continue,
+                (Ok(new), Ok(old)) => (new, old),
+                (new, old) => panic!("{lexeme:?} (parse {parse}): {new:?} vs {old:?}"),
+            };
+            let at = |what: &str| format!("{what} of {lexeme:?} (parse {parse})");
+            let skip = wraps_in_release(&new);
+            assert_eq!(new.kind(), old.kind(), "{}", at("kind"));
+            assert_eq!(new.lexeme(), old.lexeme(), "{}", at("lexeme"));
+            assert_eq!(
+                new.is_integral(),
+                old.is_integral(),
+                "{}",
+                at("is_integral")
+            );
+            agree(&at("Debug"), || format!("{new:?}"), || format!("{old:?}"));
+            // With formatter flags, which reach every field.
+            agree(
+                &at("Debug with flags"),
+                || format!("{new:+?} {new:08?} {new:<6?} {new:#?}"),
+                || format!("{old:+?} {old:08?} {old:<6?} {old:#?}"),
+            );
+            if !skip {
+                agree(&at("canonical"), || new.canonical(), || old.canonical());
+            }
+            if !skip {
+                agree(&at("json_text"), || new.json_text(), || old.json_text());
+            }
+            assert_eq!(new.scientific(), old.scientific(), "{}", at("scientific"));
+            assert_eq!(new.to_bigint(), old.to_bigint(), "{}", at("to_bigint"));
+            assert_eq!(new.as_i64(), old.as_i64(), "{}", at("as_i64"));
+            let (nf, of) = (new.to_f64(), old.to_f64());
+            assert!(
+                nf.to_bits() == of.to_bits() || (nf.is_nan() && of.is_nan()),
+                "{}",
+                at("to_f64")
+            );
+            let (nf, ne) = new.as_f64();
+            let (of, oe) = old.as_f64();
+            assert!(
+                (nf.to_bits() == of.to_bits() || (nf.is_nan() && of.is_nan())) && ne == oe,
+                "{}",
+                at("as_f64")
+            );
+            assert_eq!(
+                new.differs_in_python(),
+                old.differs_in_python(),
+                "{}",
+                at("differs_in_python")
+            );
+            assert_eq!(
+                new.py_int_over_limit(),
+                old.py_int_over_limit(),
+                "{}",
+                at("py_int_over_limit")
+            );
+            assert_eq!(
+                new.py_int_literal_over_limit(),
+                old.py_int_literal_over_limit(),
+                "{}",
+                at("py_int_literal_over_limit")
+            );
+            assert_eq!(
+                new.overflows_binary64(),
+                old.overflows_binary64(),
+                "{}",
+                at("overflows_binary64")
+            );
+            // Overflows (`-i64::MIN`) like `canonical`'s, alike (in a
+            // debug build; a release build wraps, alike).
+            agree(
+                &at("expanded_digits"),
+                || new.expanded_digits().to_string(),
+                || old.expanded_digits().to_string(),
+            );
+            if new.kind() == NumberKind::Int {
+                assert_eq!(new.int_text(), old.int_text(), "{}", at("int_text"));
+            }
+            // The value, through its integer (exact for integral values) and
+            // through a number built from it.
+            if let Some(value) = old.to_bigint() {
+                let rebuilt = Number::from_bigint(value.clone(), lexeme.to_owned());
+                let reference = Old::from_bigint(value, lexeme.to_owned());
+                assert_eq!(
+                    format!("{rebuilt:?}"),
+                    format!("{reference:?}"),
+                    "{}",
+                    at("from_bigint")
+                );
+                assert_eq!(
+                    rebuilt.canonical(),
+                    reference.canonical(),
+                    "{}",
+                    at("from_bigint canonical")
+                );
+            }
+        }
+    }
+
+    /// Reading, validating and combining a record with a long decimal
+    /// literal (integer or decimal) builds no binary integer: its texts come
+    /// from the kept digits (Tools#307).
+    #[test]
+    fn the_common_calls_convert_no_digits() {
+        use crate::{Container, Engine, Operation};
+        let record = "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschemaVersion: '2.1'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 0.0.1\nmetadataAuthor:\n- name: A\n  uri: https://orcid.org/0000-0002-5719-4024\nassemblyAuthor:\n- name: D\n  uri: https://orcid.org/0000-0003-3192-6538\ndateCreated: '2022-03-21'\nmasking: soft-masked\n";
+        let digits = "7".repeat(50_000);
+        let engine = Engine::new().unwrap();
+        for value in [
+            digits.clone(),
+            format!("-{digits}"),
+            format!("0.{digits}"),
+            format!("-1.{digits}e-7"),
+            format!("{digits}.0e-49990"),
+        ] {
+            let metadata = format!("{record}x-n: {value}\nx-m: [{value}, {{a: {value}}}]\n");
+            crate::radix::CONVERSIONS.with(|c| c.set(0));
+            // The record as YAML, then as JSON with the same literals.
+            let as_json = serde_json::to_string(
+                &engine
+                    .read_metadata(Container::MetadataYaml, record.as_bytes())
+                    .unwrap()
+                    .to_json(),
+            )
+            .unwrap();
+            let as_json = format!(
+                "{},\"x-n\":{value},\"x-m\":[{value},{{\"a\":{value}}}]}}",
+                as_json.strip_suffix('}').unwrap()
+            );
+            for (container, text) in [
+                (Container::MetadataYaml, &metadata),
+                (Container::MetadataJson, &as_json),
+            ] {
+                engine
+                    .verify_bytes(Operation::Validate, container, text.as_bytes())
+                    .unwrap();
+                let read = engine.read_metadata(container, text.as_bytes()).unwrap();
+                assert!(read.to_json().get("x-n").is_some_and(|n| n.is_number()));
+                engine
+                    .combine_bytes(text.as_bytes(), container, b">s\nACGT\n", Container::Fasta)
+                    .unwrap();
+            }
+            assert_eq!(
+                crate::radix::CONVERSIONS.with(|c| c.get()),
+                0,
+                "{}",
+                &value[..60]
+            );
+        }
+    }
+
+    #[test]
+    fn short_bit_lengths_are_exact() {
+        let mut rng = Rng(1000);
+        for n in (0..=1000).step_by(7).chain([999, 1000]) {
+            for _ in 0..4 {
+                let digits = rng.digits(n);
+                let text = DigitText {
+                    head: &digits[..n / 3],
+                    tail: &digits[n / 3..],
+                };
+                assert_eq!(text.short_bits(), text.to_biguint().bits(), "{digits}");
+            }
+        }
+        let nines = "9".repeat(1000);
+        let all = DigitText {
+            head: &nines,
+            tail: "",
+        };
+        assert_eq!(all.short_bits(), all.to_biguint().bits());
+    }
+
+    #[test]
+    fn numbers_match_the_implementation_before_tools_307() {
+        let _quiet = QuietPanics::new();
+        let rounds: usize = std::env::var("FH_NUMBER_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4000);
+        let mut rng = Rng(0x0307_0307_0307_0307);
+        let mut lexemes: Vec<String> = Vec::new();
+        for _ in 0..rounds {
+            lexemes.push(lexeme(&mut rng));
+        }
+        // Equality between numbers, old and new alike, over pairs.
+        for pair in lexemes.chunks(2).take(rounds / 4) {
+            if let [a, b] = pair {
+                for (pa, pb) in [(a, b), (a, a)] {
+                    let new = (Number::parse_json(pa), Number::parse_json(pb));
+                    let old = (Old::parse_json(pa), Old::parse_json(pb));
+                    if let ((Ok(n1), Ok(n2)), (Ok(o1), Ok(o2))) = (new, old) {
+                        if wraps_in_release(&n1) || wraps_in_release(&n2) {
+                            continue;
+                        }
+                        // `==` compares canonical texts, which panic alike
+                        // for exponents near the `i64` limits.
+                        agree(&format!("{pa:?} == {pb:?}"), || n1 == n2, || o1 == o2);
+                    }
+                }
+            }
+        }
+        for lexeme in &lexemes {
+            same_as_before(lexeme);
+        }
+    }
+
+    #[test]
+    fn long_integers_match_the_implementation_before_tools_307() {
+        let _quiet = QuietPanics::new();
+        // Past the conversion's leaf size, in every form: decimal (with
+        // signs and leading zeros), hex and octal, and decimals whose
+        // digits straddle the point.
+        let mut rng = Rng(307);
+        for n in [1024, 1025, 2049, 4301, 9000, 20_000, 41_000] {
+            let digits = rng.digits(n);
+            let nonzero = format!("7{}", &digits[1..]);
+            let hex: String = (0..n)
+                .map(|_| b"0123456789abcdef"[rng.below(16)] as char)
+                .collect();
+            for lexeme in [
+                nonzero.clone(),
+                format!("-{nonzero}"),
+                format!("+000{nonzero}"),
+                format!("1{}", "0".repeat(n)),
+                format!("0x{hex}"),
+                format!("-0X{hex}"),
+                format!("0o{}", "7".repeat(n)),
+                format!("{}.{}", &nonzero[..n / 2], &nonzero[n / 2..]),
+                format!("-0.{}e{}", nonzero, n / 3),
+                format!("1.{}1", "0".repeat(n)),
+                format!("{nonzero}000.000e-5"),
+            ] {
+                same_as_before(&lexeme);
+            }
+        }
+    }
 
     fn canon(text: &str) -> String {
         Number::parse_json(text).unwrap().canonical()
