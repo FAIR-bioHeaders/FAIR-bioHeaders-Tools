@@ -1073,17 +1073,23 @@ mod tests {
     }
     use quiet_panics::{QuietPanics, agree};
 
-    /// Whether `canonical`, `expanded_digits` and so `==` must not be
-    /// called on `n` in this build. For an exponent within about 1,000 of
-    /// the `i64` limits (`1e9223372036854775807`) they overflow `i64`, in
-    /// the old code and the new alike: a debug build panics, which the
-    /// tests compare (both must panic), but a release build wraps and asks
-    /// for an absurd allocation (about 2^63 bytes), which aborts the whole
-    /// test process instead of unwinding. So release builds skip those
-    /// calls for exponents near the limits (the engine never makes them:
-    /// R13 rejects such a number first).
+    /// Whether `canonical` (so `json_text` and `==`) must not be called on
+    /// `n` in this build. It overflows `i64`, in the old code and the new
+    /// alike, exactly when `n` is nonzero and its exponent is `i64::MIN`
+    /// (`-exponent`) or more than `i64::MAX` less its digit count
+    /// (`length + exponent`): `1e9223372036854775807`. A debug build
+    /// panics, which the tests compare (both must panic), but a release
+    /// build wraps and asks for an absurd allocation (about 2^63 bytes),
+    /// which aborts the whole test process instead of unwinding; so release
+    /// builds skip exactly those calls (the engine never makes them: R13
+    /// rejects such a number first). `expanded_digits` only wraps in a
+    /// release build (`-i64::MIN`), alike in both, and is still compared.
     fn wraps_in_release(n: &Number) -> bool {
-        !cfg!(debug_assertions) && n.exponent.unsigned_abs() > i64::MAX.unsigned_abs() - (1 << 20)
+        if cfg!(debug_assertions) || n.exponent == 0 || n.is_zero() {
+            return false;
+        }
+        let length = n.with_digits(|digits| digits.len()) as i64;
+        n.exponent == i64::MIN || n.exponent > i64::MAX - length
     }
 
     /// Every observable of `new` equals the pre-Tools#307 implementation's
@@ -1166,14 +1172,13 @@ mod tests {
                 "{}",
                 at("overflows_binary64")
             );
-            // Overflows (`-i64::MIN`) like `canonical`'s, alike.
-            if !skip {
-                agree(
-                    &at("expanded_digits"),
-                    || new.expanded_digits().to_string(),
-                    || old.expanded_digits().to_string(),
-                );
-            }
+            // Overflows (`-i64::MIN`) like `canonical`'s, alike (in a
+            // debug build; a release build wraps, alike).
+            agree(
+                &at("expanded_digits"),
+                || new.expanded_digits().to_string(),
+                || old.expanded_digits().to_string(),
+            );
             if new.kind() == NumberKind::Int {
                 assert_eq!(new.int_text(), old.int_text(), "{}", at("int_text"));
             }
