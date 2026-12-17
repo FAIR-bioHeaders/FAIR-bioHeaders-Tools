@@ -1038,9 +1038,9 @@ mod tests {
 
         /// `f`'s result, or `None` when it panicked (silently).
         pub(super) fn caught<T>(f: impl FnOnce() -> T) -> Option<T> {
-            QUIET.with(|q| q.set(true));
+            let was = QUIET.with(|q| q.replace(true));
             let result = panic::catch_unwind(AssertUnwindSafe(f)).ok();
-            QUIET.with(|q| q.set(false));
+            QUIET.with(|q| q.set(was));
             result
         }
     }
