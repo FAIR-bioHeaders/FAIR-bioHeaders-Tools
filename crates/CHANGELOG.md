@@ -19,21 +19,23 @@ Fixed:
   to 20.9 MiB free ("memory allocation of 4194304 bytes failed"), and so
   did validate, verify, convert (whole and chunked), restamp, the chunked
   combine, the parent-link call and FHGM for that shape, flow mappings,
-  nested flow lists and strings over 4 KiB after or before many items.
-  The check now keeps values and events only for the nodes the node limit
-  lets through, and builds no text for a scalar past it (the loader never
-  compares those; the scan still reads the whole collection, so every
-  refusal is found as before). In Wasm, in every call that reserves room
-  for its record checks, everything the check allocates grows fallibly:
-  running out is that call's `FH_E_RANGE` (in combine, "memory ran out
-  reserving room to check the metadata"). Such collections also need less
-  memory (the first combine result for the list of integers at 15.8 MiB
-  free, was 20.9; a flow mapping of 150,001 keys at 31.2 MiB, was none by
-  48). A read within the node limit allocates exactly
-  as before, so its least memory is unchanged; natively nothing changes
-  but that saving. Results are unchanged whenever memory suffices (parity
-  cases identical). The FHGFF3 header report, which reserves no room for
-  reading records, is as before. C ABI 0.7, Wasm interface 0.10.
+  nested flow lists and strings over 4 KiB after or before many items. The
+  check now keeps events only for the nodes the node limit lets through,
+  and scalar text only for as many scalar tokens (every scalar event
+  within the limit comes from one of them), building none for a scalar
+  token past them (the loader never compares those; the scan still reads
+  the whole collection, so every refusal is found as before). In Wasm, in
+  every call that reserves room for its record checks, everything the
+  check allocates grows fallibly: running out is that call's `FH_E_RANGE`
+  (in combine, "memory ran out reserving room to check the metadata").
+  Such collections also need less memory (the first combine result for the
+  list of integers at 15.8 MiB free, was 20.9; a flow mapping of 150,001
+  keys at 31.2 MiB, was none by 48). A read within the node limit
+  allocates exactly as before, so its least memory is unchanged; natively
+  nothing changes but that saving. Results are unchanged whenever memory
+  suffices (parity cases identical). The FHGFF3 header report, which
+  reserves no room for reading records, is as before. C ABI 0.7, Wasm
+  interface 0.10.
 - **Wasm: a gzip decoder made with memory nearly full is `FH_E_RANGE`, not
   a trap (spec 017 T088, Tools#310).** zlib-rs (under flate2) asserts that
   its inflater's allocation succeeds, so making a gzip decoder with memory

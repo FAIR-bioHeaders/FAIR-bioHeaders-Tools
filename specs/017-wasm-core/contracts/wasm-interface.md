@@ -548,23 +548,23 @@ had:
   its first node is read, so the check's token table (and the text as
   chars, 4 bytes a char) grows with every item, past `yaml_nodes` too,
   which the room above, charged by nodes up to that limit, does not
-  cover; it keeps scalar values and events only for the nodes the limit
-  lets through, and builds no text for a scalar past it (T090). While a
-  call's record-check room is armed (combine, whole and chunked, and
-  every call that reads a record and checks it: verify, validate and
-  convert, whole and chunked, and the parent-link call; FHGM for its
-  headers, "memory ran out reserving room to read a header (n bytes) in
-  the FHGM model check") everything the check allocates grows fallibly
-  (its tables, each scalar's text and the events' copies of the kept
-  values), and a growth that does not fit is that call's `FH_E_RANGE`,
-  with its message for a check whose room does not fit ("memory ran out
-  reserving room to check the metadata (n bytes)" in combine, "the
-  record" in verify and convert; n about the growth asked for), never a
-  trap (T090, Tools#336; before, a one-line flow list of 150,001 items,
-  past the node limit, trapped from about 16 MiB free to about 21 MiB,
-  as did strings of 100,000 characters after 177,000 empty lists); what
-  the reader builds from the kept events afterwards is covered by the
-  room above, as before;
+  cover; it keeps events only for the nodes the limit lets through, and
+  scalar values only for as many scalar tokens, building no text for a
+  scalar token past them (T090). While a call's record-check room is
+  armed (combine, whole and chunked, and every call that reads a record
+  and checks it: verify, validate and convert, whole and chunked, and
+  the parent-link call; FHGM for its headers, "memory ran out reserving
+  room to read a header (n bytes) in the FHGM model check") everything
+  the check allocates grows fallibly (its tables, each scalar's text and
+  the events' copies of the kept values), and a growth that does not fit
+  is that call's `FH_E_RANGE`, with its message for a check whose room
+  does not fit ("memory ran out reserving room to check the metadata (n
+  bytes)" in combine, "the record" in verify and convert; n about the
+  growth asked for), never a trap (T090, Tools#336; before, a one-line
+  flow list of 150,001 items, past the node limit, trapped from about 16
+  MiB free to about 21 MiB, as did strings of 100,000 characters after
+  177,000 empty lists); what the reader builds from the kept events
+  afterwards is covered by the room above, as before;
 - before writing the header ("memory ran out reserving room to write the
   header"): 512 KiB plus 6 times the header's size, counted by emitting it
   without keeping it (up to the header limits);
