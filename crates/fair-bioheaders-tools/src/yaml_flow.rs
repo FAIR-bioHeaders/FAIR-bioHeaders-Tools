@@ -441,8 +441,20 @@ impl Scanner<'_> {
             .retain(|_, key| key.line == line && index - key.index <= 1024);
     }
 
-    fn save_key(&mut self) {
+    /// Note a possible simple key at this flow level (fallibly with
+    /// `fallible`: the table grows as `insert` grows it, by `reserve(1)`
+    /// when it is full, so its allocations are unchanged).
+    fn save_key(&mut self) -> Scan<()> {
         if self.allow_simple_key {
+            if self.fallible
+                && self.possible.len() == self.possible.capacity()
+                && (refuse::growth() || self.possible.try_reserve(1).is_err())
+            {
+                let wanted = self.possible.capacity().saturating_mul(2).max(4);
+                return Err(Halt::OutOfMemory(
+                    wanted.saturating_mul(std::mem::size_of::<(usize, SimpleKey)>() + 1),
+                ));
+            }
             self.possible.insert(
                 self.flow_level,
                 SimpleKey {
@@ -452,6 +464,7 @@ impl Scanner<'_> {
                 },
             );
         }
+        Ok(())
     }
 
     fn remove_key(&mut self) {
@@ -473,7 +486,7 @@ impl Scanner<'_> {
                     self.deep = true;
                     return Ok(false);
                 }
-                self.save_key();
+                self.save_key()?;
                 self.flow_level += 1;
                 self.allow_simple_key = true;
                 self.forward(1);
@@ -524,14 +537,14 @@ impl Scanner<'_> {
                 return Ok(false);
             }
             '\'' | '"' => {
-                self.save_key();
+                self.save_key()?;
                 self.allow_simple_key = false;
                 self.keep = self.values_left > 0;
                 let value = self.flow_scalar(ch == '"')?;
                 self.push_scalar(value, false)?;
             }
             _ if self.check_plain() => {
-                self.save_key();
+                self.save_key()?;
                 self.allow_simple_key = false;
                 self.keep = self.values_left > 0;
                 let value = self.plain()?;
