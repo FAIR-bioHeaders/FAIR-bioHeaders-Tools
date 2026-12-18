@@ -535,8 +535,18 @@ class FhCoreTest {
      */
     private static long[] sweepFree(String what, long start, long fine, long band, Attempt attempt)
             throws Exception {
+        return sweepFree(what, start, 1 << 20, fine, band, attempt);
+    }
+
+    /**
+     * {@link #sweepFree(String, long, long, long, Attempt)} with coarse steps of {@code up}
+     * bytes (CI time, Tools#336: a call whose every step reads a large input); the fine pass
+     * then starts at least that far below the coarse fit, so it still spans the first result.
+     */
+    private static long[] sweepFree(String what, long start, long up, long fine, long band, Attempt attempt)
+            throws Exception {
         long coarse = Long.MAX_VALUE;
-        for (long free = start; coarse == Long.MAX_VALUE; free += 1 << 20) {
+        for (long free = start; coarse == Long.MAX_VALUE; free += up) {
             if (attempt.test(free)) {
                 coarse = free;
             }
@@ -545,7 +555,7 @@ class FhCoreTest {
         long range = 0;
         // On the fine grid through the coarse fit: whole fine steps below it, at least 2 MiB and
         // the band, but not below the start.
-        long below = ((2L << 20) + band + fine - 1) / fine * fine;
+        long below = (Math.max(2L << 20, up) + band + fine - 1) / fine * fine;
         long lowest = coarse - below;
         while (lowest < start) {
             lowest += fine;
@@ -2813,20 +2823,20 @@ class FhCoreTest {
         // events, the scalars' text, the text as chars) grow with every item, past yaml_nodes
         // and past the read's room, which is charged by nodes up to that limit. They now grow
         // fallibly in the calls that arm room for their record checks. On main these trapped
-        // ("memory allocation of 4194304 bytes failed") from about 16 MiB free: combine,
-        // restamp, validate, verify and convert, swept here in 256 KiB steps (the windows were
-        // several MiB wide). Every step is FH_E_RANGE or the result, and the instance stays usable.
+        // ("memory allocation of 4194304 bytes failed") from about 16 MiB free (the windows were
+        // several MiB wide). Every step is FH_E_RANGE or the result, and the instance stays
+        // usable. Each step reads about 1 MB of YAML, so (CI time) the sweep takes 4 MiB steps
+        // to the first result and 512 KiB steps around it, over a few shapes: the issue's list of
+        // integers (combine), and shapes that outgrow the read's room, so that their steps reach
+        // a failed fallible growth: one-item lists (combine) and (review of #339) scalars over
+        // the emergency block's 4 KiB after (combine) and before (validate) items enough to take
+        // most of memory in the check's tokens. The Node sweeps (api-memory-1, -9) cover every
+        // shape and call at finer steps.
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] integers = flowRecord("1", false);
-        byte[] decimals = flowRecord("1.5", false);
-        byte[] header = flowRecord("1", true);
-        // These outgrow the read's room, so their steps reach a failed fallible growth: one-item
-        // lists, and (review of #339) scalars over the emergency block's 4 KiB beside items
-        // enough to take most of memory in the check's tokens, after them and before them.
         byte[] lists = flowRecord("[1]", false);
         String strings = String.join(",", java.util.Collections.nCopies(4, "\"" + "a".repeat(100_000) + "\""));
         byte[] after = flowRecordOf("[" + "[],".repeat(177_000) + strings + "]", false);
-        byte[] afterHeader = flowRecordOf("[" + "[],".repeat(177_000) + strings + "]", true);
         byte[] before = flowRecordOf("[" + strings + "," + "[],".repeat(177_000) + "[]]", false);
         byte[] tiny = fastaBody(1024);
         FhEngine base = FhCore.load().engine();
@@ -2834,29 +2844,17 @@ class FhCoreTest {
         Shape[] shapes = {
             new Shape("combine, a flow list of 150,001 integers", integers.length + tiny.length,
                     e -> e.combine(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA, tiny)),
-            new Shape("combine, a flow list of 150,001 decimals", decimals.length + tiny.length,
-                    e -> e.combine(FhCore.C_METADATA_YAML, decimals, FhCore.C_FASTA, tiny)),
-            new Shape("restamp, a flow list of 150,001 integers in the header", header.length,
-                    e -> e.combine(FhCore.C_FASTA, header, FhCore.C_FASTA, header)),
-            new Shape("validate, a flow list of 150,001 integers", integers.length,
-                    e -> e.verify(integers, FhCore.OP_VALIDATE, FhCore.C_METADATA_YAML)),
-            new Shape("verify, a FASTA header of a flow list of 150,001 integers", header.length,
-                    e -> e.verify(header, FhCore.OP_VERIFY, FhCore.C_FASTA)),
-            new Shape("convert, a flow list of 150,001 integers, to FASTA", integers.length,
-                    e -> e.convert(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA)),
             new Shape("combine, a flow list of 150,001 one-item lists", lists.length + tiny.length,
                     e -> e.combine(FhCore.C_METADATA_YAML, lists, FhCore.C_FASTA, tiny)),
             new Shape("combine, long strings after 177,000 empty lists", after.length + tiny.length,
                     e -> e.combine(FhCore.C_METADATA_YAML, after, FhCore.C_FASTA, tiny)),
-            new Shape("restamp, long strings after 177,000 empty lists in the header", afterHeader.length,
-                    e -> e.combine(FhCore.C_FASTA, afterHeader, FhCore.C_FASTA, afterHeader)),
             new Shape("validate, long strings before 177,000 empty lists", before.length,
                     e -> e.verify(before, FhCore.OP_VALIDATE, FhCore.C_METADATA_YAML)),
         };
         for (Shape shape : shapes) {
             Object reference = shape.call().apply(base);
             String what = shape.what();
-            long[] swept = sweepFree(what, shape.inputs(), 1 << 18, BAND, free -> {
+            long[] swept = sweepFree(what, shape.inputs(), 4L << 20, 1 << 19, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
