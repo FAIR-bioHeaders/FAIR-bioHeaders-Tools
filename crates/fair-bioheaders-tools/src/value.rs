@@ -470,7 +470,9 @@ impl Number {
             }
             Digits::Binary(_) => 0,
         };
-        if (0..=4096).contains(&self.exponent) && decimal_digits as i64 + self.exponent > 19 {
+        if (0..=4096).contains(&self.exponent)
+            && (decimal_digits as i64).saturating_add(self.exponent) > 19
+        {
             return None;
         }
         self.to_bigint().and_then(|v| v.to_i64())
@@ -600,7 +602,9 @@ impl Number {
     /// `-?[0-9]+` with no leading zeros; decimals as the exact value in plain
     /// positional notation with trailing fractional zeros removed (an integral
     /// decimal has no fractional part). Values whose positional form would
-    /// exceed 1,000 digits use `<digits>e<exponent>`.
+    /// exceed 1,000 digits use `<digits>e<exponent>`. Total: every exponent
+    /// (to the `i64` limits) gives its exact text, and no allocation grows
+    /// with the exponent.
     pub fn canonical(&self) -> String {
         self.with_digits(|digits| self.canonical_of(digits))
     }
@@ -610,7 +614,12 @@ impl Number {
             return "0".to_owned();
         }
         let sign = if self.negative { "-" } else { "" };
-        let length = digits.len() as i64;
+        // In `i128`, so the sizes below cannot overflow for any `i64`
+        // exponent (Tools#334: `1e9223372036854775807` overflowed `i64`;
+        // such a value takes the exponent form, never an allocation the
+        // size of its exponent).
+        let length = digits.len() as i128;
+        let exponent = i128::from(self.exponent);
         let mut out = String::new();
         let with_exponent = |mut out: String| {
             out.push_str(sign);
@@ -619,17 +628,19 @@ impl Number {
             out.push_str(&self.exponent.to_string());
             out
         };
-        if self.exponent >= 0 {
-            if length + self.exponent > 1000 {
+        if exponent >= 0 {
+            if length + exponent > 1000 {
                 return with_exponent(out);
             }
-            out.reserve(digits.len() + 1 + self.exponent as usize);
+            // At most 1,000 zeros.
+            let zeros = exponent as usize;
+            out.reserve(digits.len() + 1 + zeros);
             out.push_str(sign);
             digits.push_all(&mut out);
-            out.extend(std::iter::repeat_n('0', self.exponent as usize));
+            out.extend(std::iter::repeat_n('0', zeros));
             return out;
         }
-        let fraction = -self.exponent;
+        let fraction = -exponent;
         if fraction > 1000 {
             return with_exponent(out);
         }
@@ -680,7 +691,8 @@ impl Number {
                 length.saturating_add(self.exponent) <= 1000
             }
         } else {
-            -self.exponent <= 1000
+            // Not `-exponent`, which overflows for `i64::MIN` (Tools#334).
+            self.exponent >= -1000
         };
         if expanded {
             usize::try_from(self.exponent.unsigned_abs()).unwrap_or(0)
@@ -1073,29 +1085,43 @@ mod tests {
     }
     use quiet_panics::{QuietPanics, agree};
 
-    /// Whether `canonical` (so `json_text` and `==`) must not be called on
-    /// `n` in this build. It overflows `i64`, in the old code and the new
-    /// alike, exactly when `n` is nonzero and its exponent is `i64::MIN`
-    /// (`-exponent`) or more than `i64::MAX` less its digit count
-    /// (`length + exponent`): `1e9223372036854775807`. A debug build
-    /// panics, which the tests compare (both must panic), but a release
-    /// build wraps and asks for an absurd allocation (about 2^63 bytes),
-    /// which aborts the whole test process instead of unwinding; so release
-    /// builds skip exactly those calls (the engine never makes them: R13
-    /// rejects such a number first). `expanded_digits` only wraps in a
-    /// release build (`-i64::MIN`), alike in both, and is still compared.
-    fn wraps_in_release(n: &Number) -> bool {
-        if cfg!(debug_assertions) || n.exponent == 0 || n.is_zero() {
+    /// Whether the implementation before Tools#307 overflowed `i64` in
+    /// `canonical` (so `json_text` and `==`) for `n` (Tools#334): exactly
+    /// when `n` is nonzero and its exponent is `i64::MIN` (`-exponent`) or
+    /// more than `i64::MAX` less its digit count (`length + exponent`):
+    /// `1e9223372036854775807`. A debug build panicked there; a release
+    /// build wrapped and asked for about 2^63 bytes, aborting the process.
+    /// Its `expanded_digits` overflowed for `i64::MIN` only. These calls
+    /// are now total; for such `n` they are compared with the exact
+    /// expected results instead of the old implementation's.
+    fn overflowed_before_334(n: &Number) -> bool {
+        if n.exponent == 0 || n.is_zero() {
             return false;
         }
         let length = n.with_digits(|digits| digits.len()) as i64;
         n.exponent == i64::MIN || n.exponent > i64::MAX - length
     }
 
+    /// The canonical text of a nonzero number past 1,000 positional
+    /// digits, written independently of `canonical`.
+    fn exponent_form(n: &Number) -> String {
+        format!(
+            "{}{}e{}",
+            if n.negative { "-" } else { "" },
+            n.with_digits(|digits| {
+                let mut text = String::new();
+                digits.push_all(&mut text);
+                text
+            }),
+            n.exponent
+        )
+    }
+
     /// Every observable of `new` equals the pre-Tools#307 implementation's
-    /// for the same lexeme. Operations that panicked there (an `i64`
-    /// overflow in `canonical` and `expanded_digits` for exponents near the
-    /// limits, in debug builds) must panic here too.
+    /// for the same lexeme, in debug and release builds alike, except
+    /// where the old one overflowed `i64` (exponents near the limits,
+    /// [`overflowed_before_334`]): there the results are the exact
+    /// expected ones.
     fn same_as_before(lexeme: &str) {
         let _quiet = QuietPanics::new();
         for parse in 0..3 {
@@ -1110,7 +1136,7 @@ mod tests {
                 (new, old) => panic!("{lexeme:?} (parse {parse}): {new:?} vs {old:?}"),
             };
             let at = |what: &str| format!("{what} of {lexeme:?} (parse {parse})");
-            let skip = wraps_in_release(&new);
+            let overflowed = overflowed_before_334(&new);
             assert_eq!(new.kind(), old.kind(), "{}", at("kind"));
             assert_eq!(new.lexeme(), old.lexeme(), "{}", at("lexeme"));
             assert_eq!(
@@ -1126,11 +1152,17 @@ mod tests {
                 || format!("{new:+?} {new:08?} {new:<6?} {new:#?}"),
                 || format!("{old:+?} {old:08?} {old:<6?} {old:#?}"),
             );
-            if !skip {
+            if overflowed {
+                // A decimal (an integer's exponent is 0): its JSON text is
+                // its canonical text, which keeps the exponent.
+                assert_eq!(new.kind(), NumberKind::Decimal, "{}", at("kind"));
+                assert_eq!(new.canonical(), exponent_form(&new), "{}", at("canonical"));
+                assert_eq!(new.json_text(), exponent_form(&new), "{}", at("json_text"));
+                assert_eq!(new.to_string(), exponent_form(&new), "{}", at("Display"));
+            } else {
                 agree(&at("canonical"), || new.canonical(), || old.canonical());
-            }
-            if !skip {
                 agree(&at("json_text"), || new.json_text(), || old.json_text());
+                agree(&at("Display"), || new.to_string(), || old.to_string());
             }
             assert_eq!(new.scientific(), old.scientific(), "{}", at("scientific"));
             assert_eq!(new.to_bigint(), old.to_bigint(), "{}", at("to_bigint"));
@@ -1172,13 +1204,17 @@ mod tests {
                 "{}",
                 at("overflows_binary64")
             );
-            // Overflows (`-i64::MIN`) like `canonical`'s, alike (in a
-            // debug build; a release build wraps, alike).
-            agree(
-                &at("expanded_digits"),
-                || new.expanded_digits().to_string(),
-                || old.expanded_digits().to_string(),
-            );
+            if new.exponent == i64::MIN && !new.is_zero() {
+                // The old one overflowed (`-i64::MIN`): a panic in a debug
+                // build, 2^63 in a release build. Never expanded.
+                assert_eq!(new.expanded_digits(), 0, "{}", at("expanded_digits"));
+            } else {
+                agree(
+                    &at("expanded_digits"),
+                    || new.expanded_digits().to_string(),
+                    || old.expanded_digits().to_string(),
+                );
+            }
             if new.kind() == NumberKind::Int {
                 assert_eq!(new.int_text(), old.int_text(), "{}", at("int_text"));
             }
@@ -1295,12 +1331,14 @@ mod tests {
                     let new = (Number::parse_json(pa), Number::parse_json(pb));
                     let old = (Old::parse_json(pa), Old::parse_json(pb));
                     if let ((Ok(n1), Ok(n2)), (Ok(o1), Ok(o2))) = (new, old) {
-                        if wraps_in_release(&n1) || wraps_in_release(&n2) {
-                            continue;
+                        let what = format!("{pa:?} == {pb:?}");
+                        if overflowed_before_334(&n1) || overflowed_before_334(&n2) {
+                            // The old `==` overflowed (Tools#334).
+                            let same = n1.kind == n2.kind && n1.same_value(&n2);
+                            assert_eq!(n1 == n2, same, "{what}");
+                        } else {
+                            agree(&what, || n1 == n2, || o1 == o2);
                         }
-                        // `==` compares canonical texts, which panic alike
-                        // for exponents near the `i64` limits.
-                        agree(&format!("{pa:?} == {pb:?}"), || n1 == n2, || o1 == o2);
                     }
                 }
             }
@@ -1450,6 +1488,185 @@ mod tests {
         assert!(exact);
         assert!(!Number::parse_int("9007199254740993").unwrap().as_f64().1);
         assert!(Number::parse_int("9007199254740992").unwrap().as_f64().1);
+    }
+
+    /// Tools#334: numbers whose exponent is at or near the `i64` limits,
+    /// for 1 to 50 digits, every sign, integer and decimal mantissas (the
+    /// digits on both sides of the point), as `(lexeme, negative, digits,
+    /// exponent)`. Their positional form is far past 1,000 digits.
+    fn at_the_i64_limits() -> Vec<(String, bool, String, i64)> {
+        let mut numbers = Vec::new();
+        for length in 1..=50usize {
+            // No trailing zero, so the mantissa keeps every digit.
+            let digits: String = (0..length)
+                .map(|i| (b'1' + (i * 7 % 9) as u8) as char)
+                .collect();
+            let length = length as i64;
+            for split in [length, 1, length / 2] {
+                if split == 0 {
+                    continue;
+                }
+                let fraction = length - split;
+                let mantissa = if fraction == 0 {
+                    digits.clone()
+                } else {
+                    let split = split as usize;
+                    format!("{}.{}", &digits[..split], &digits[split..])
+                };
+                for exponent in [
+                    i64::MAX,
+                    i64::MAX - 1,
+                    // The last exponent the old `canonical` did not
+                    // overflow, and the first it did.
+                    i64::MAX - length,
+                    i64::MAX - length + 1,
+                    i64::MIN,
+                    i64::MIN + 1,
+                    -i64::MAX + 50,
+                ] {
+                    // The exponent written: the value's plus the digits
+                    // after the point (`-i64::MAX` at least).
+                    let Some(written) = exponent.checked_add(fraction) else {
+                        continue;
+                    };
+                    if written < -i64::MAX {
+                        continue;
+                    }
+                    for sign in ["", "-", "+"] {
+                        for zeros in ["", "000"] {
+                            numbers.push((
+                                format!("{sign}{zeros}{mantissa}e{written}"),
+                                sign == "-",
+                                digits.clone(),
+                                exponent,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        numbers
+    }
+
+    #[test]
+    fn exponents_at_the_i64_limits_are_exact() {
+        let numbers = at_the_i64_limits();
+        let mut min = 0;
+        for (lexeme, negative, digits, exponent) in &numbers {
+            let n = Number::parse_json(lexeme).unwrap();
+            assert_eq!(
+                (n.kind(), n.negative, n.exponent),
+                (NumberKind::Decimal, *negative, *exponent),
+                "{lexeme}"
+            );
+            min += usize::from(*exponent == i64::MIN);
+            let sign = if *negative { "-" } else { "" };
+            let text = format!("{sign}{digits}e{exponent}");
+            assert_eq!(n.canonical(), text, "{lexeme}");
+            assert_eq!(n.json_text(), text, "{lexeme}");
+            assert_eq!(n.to_string(), text, "{lexeme}");
+            assert_eq!(n.scientific(), text, "{lexeme}");
+            assert_eq!(n.expanded_digits(), 0, "{lexeme}");
+            assert_eq!(n.is_integral(), *exponent >= 0, "{lexeme}");
+            assert_eq!(n.to_bigint(), None, "{lexeme}");
+            assert_eq!(n.as_i64(), None, "{lexeme}");
+            assert!(n.differs_in_python(), "{lexeme}");
+            // R13: a positive exponent overflows binary64, a negative one
+            // underflows to a zero of the lexeme's sign.
+            let value = n.to_f64();
+            assert_eq!(n.overflows_binary64(), *exponent > 0, "{lexeme}");
+            if *exponent > 0 {
+                assert!(value.is_infinite(), "{lexeme}");
+            } else {
+                assert_eq!(value, 0.0, "{lexeme}");
+            }
+            assert_eq!(value.is_sign_negative(), *negative, "{lexeme}");
+            assert_eq!(n.as_f64(), (value, false), "{lexeme}");
+            // `==`: the same value however written; not the other sign, a
+            // digit more or less, or the next exponent.
+            for (other, _, other_digits, other_exponent) in numbers.iter().take(400) {
+                let m = Number::parse_json(other).unwrap();
+                let same =
+                    m.negative == *negative && other_digits == digits && other_exponent == exponent;
+                assert_eq!(n == m, same, "{lexeme} == {other}");
+            }
+            let mut negated = n.clone();
+            negated.negative = !n.negative;
+            assert!(n == n.clone() && n != negated, "{lexeme}");
+        }
+        assert!(numbers.len() > 2000 && min > 100, "{} {min}", numbers.len());
+        // Zero has no exponent, however written.
+        for zero in [
+            "0e9223372036854775807",
+            "-0.0e-9223372036854775807",
+            "0.0e9223372036854775807",
+        ] {
+            let n = Number::parse_json(zero).unwrap();
+            assert_eq!((n.canonical(), n.expanded_digits()), ("0".to_owned(), 0));
+        }
+    }
+
+    /// Tools#334 through the engine: a record with such a number is
+    /// read, validated and combined without a panic. R13 refuses an
+    /// exponent past binary64; one below it reads as any other number
+    /// (before, an exponent of `i64::MIN`, `0.1e-9223372036854775807`,
+    /// was an internal error: `canonical` overflowed in the schema check).
+    /// JSON, and YAML for the lexemes with a point (R12 refuses a plain
+    /// `1e+5` and `1.5e5`, which YAML 1.1 reads as strings).
+    #[test]
+    fn exponents_at_the_i64_limits_through_the_engine() {
+        use crate::{Container, Engine, Operation};
+        let json_record = "{\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.6.0\",\"schemaVersion\":\"2.1\",\"genome\":\"G\",\"taxon\":{\"name\":\"Homo sapiens\",\"uri\":\"https://identifiers.org/taxonomy:9606\"},\"version\":\"0.0.1\",\"metadataAuthor\":[{\"name\":\"A\",\"uri\":\"https://orcid.org/0000-0002-5719-4024\"}],\"assemblyAuthor\":[{\"name\":\"D\",\"uri\":\"https://orcid.org/0000-0003-3192-6538\"}],\"dateCreated\":\"2022-03-21\",\"masking\":\"soft-masked\"";
+        let yaml_record = "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschemaVersion: '2.1'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 0.0.1\nmetadataAuthor:\n- name: A\n  uri: https://orcid.org/0000-0002-5719-4024\nassemblyAuthor:\n- name: D\n  uri: https://orcid.org/0000-0003-3192-6538\ndateCreated: '2022-03-21'\nmasking: soft-masked\n";
+        let engine = Engine::new().unwrap();
+        // Refused, read, and read with an exponent of `i64::MIN`.
+        let mut results = [0usize; 3];
+        for (lexeme, _, _, exponent) in at_the_i64_limits().iter().step_by(3) {
+            // As JSON and YAML write it: no `+` sign or leading zeros.
+            if lexeme.starts_with('+') || lexeme.trim_start_matches('-').starts_with("00") {
+                continue;
+            }
+            let json = format!("{json_record},\"x-n\":{lexeme},\"x-m\":[{lexeme}]}}");
+            // YAML 1.1 floats sign their exponent (R12 refuses `1.5e5`).
+            let signed = if lexeme.contains("e-") {
+                lexeme.clone()
+            } else {
+                lexeme.replace('e', "e+")
+            };
+            let yaml = format!("{yaml_record}x-n: {signed}\nx-m: [{signed}]\n");
+            let mut inputs = vec![(Container::MetadataJson, json)];
+            if lexeme.contains('.') {
+                inputs.push((Container::MetadataYaml, yaml));
+            }
+            for (container, text) in inputs {
+                let text = text.as_bytes();
+                let what = format!("{lexeme} ({container:?})");
+                let valid = engine.verify_bytes(Operation::Validate, container, text);
+                let read = engine.read_metadata(container, text);
+                let combined =
+                    engine.combine_bytes(text, container, b">s\nACGT\n", Container::Fasta);
+                if *exponent > 0 {
+                    assert!(read.is_err() && combined.is_err(), "{what}");
+                    assert!(format!("{valid:?}").contains("R13"), "{what}: {valid:?}");
+                    results[0] += 1;
+                } else {
+                    let read = read.unwrap();
+                    let expected = Number::parse_json(lexeme).unwrap();
+                    assert!(
+                        matches!(read.get("x-n"), Some(Value::Number(n)) if *n == expected
+                            && n.canonical() == expected.canonical()),
+                        "{what}"
+                    );
+                    combined.unwrap();
+                    results[1] += 1;
+                    results[2] += usize::from(*exponent == i64::MIN);
+                }
+            }
+        }
+        assert!(
+            results[0] > 50 && results[1] > 50 && results[2] > 10,
+            "{results:?}"
+        );
     }
 
     #[test]

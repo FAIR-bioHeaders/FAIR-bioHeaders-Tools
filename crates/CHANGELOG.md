@@ -8,6 +8,19 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Fixed:
+- **Numbers whose exponent is at the `i64` limits are written exactly,
+  not a panic (spec 017 T092, Tools#334).** `Number::canonical()` (so
+  `json_text()`, `Display` and `==`) and `expanded_digits()` overflowed
+  `i64` for a nonzero number whose exponent is `i64::MIN` or within its
+  digit count of `i64::MAX`: a panic in a debug build; in a release build
+  a request for about 2^63 bytes. R13 refuses the large ones before any
+  of these calls, but not the tiny ones: a record with
+  `x-n: 0.1e-9223372036854775807` (JSON or YAML) was an internal error
+  ("capacity overflow") when read, validated, combined or converted, and
+  in Wasm a trap that poisoned the instance. Such numbers are now read as
+  any other; their canonical text is the exponent form
+  (`1e-9223372036854775808`), exact, and no allocation grows with the
+  exponent. Every other number's output is unchanged.
 - **Wasm: a YAML flow collection with very many items is `FH_E_RANGE`, not
   a trap (spec 017 T090, Tools#336).** The YAML reader checks an outermost
   flow collection (`[...]`, `{...}`) against PyYAML's reading whole before
