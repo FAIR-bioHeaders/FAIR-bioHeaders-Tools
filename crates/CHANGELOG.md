@@ -9,18 +9,25 @@ are released together from `core-vX.Y.Z` tags; see
 
 Fixed:
 - **Numbers whose exponent is at the `i64` limits are written exactly,
-  not a panic (spec 017 T092, Tools#334).** `Number::canonical()` (so
-  `json_text()`, `Display` and `==`) and `expanded_digits()` overflowed
-  `i64` for a nonzero number whose exponent is `i64::MIN` or within its
-  digit count of `i64::MAX`: a panic in a debug build; in a release build
-  a request for about 2^63 bytes. R13 refuses the large ones before any
-  of these calls, but not the tiny ones: a record with
-  `x-n: 0.1e-9223372036854775807` (JSON or YAML) was an internal error
-  ("capacity overflow") when read, validated, combined or converted, and
-  in Wasm a trap that poisoned the instance. Such numbers are now read as
-  any other; their canonical text is the exponent form
+  not a panic, and their texts read back (spec 017 T092, Tools#334).**
+  `Number::canonical()` (so `json_text()`, `Display` and `==`) and
+  `expanded_digits()` overflowed `i64` for a nonzero number whose
+  exponent is `i64::MIN` or within its digit count of `i64::MAX`. R13
+  refuses the large ones before any of these calls, but not the tiny
+  ones: a record with `x-n: 0.1e-9223372036854775807` (JSON or YAML)
+  failed when read, validated, combined or converted: natively an
+  internal error ("attempt to negate with overflow" in a debug build,
+  "capacity overflow" in a release build), and in Wasm a trap that
+  poisoned the instance (FH_E_INTERNAL, "canonical number text is valid
+  JSON: EOF while parsing a value", from `Value::to_json`). Such numbers
+  are now read as any other; their canonical text is the exponent form
   (`1e-9223372036854775808`), exact, and no allocation grows with the
-  exponent. Every other number's output is unchanged.
+  exponent. So that this text reads back, the written exponent of a
+  decimal may now be any `i64`, `-9223372036854775808` included (before,
+  `-9223372036854775807` to `9223372036854775807`); a number is still
+  refused when its written exponent is past `i64` or, less the digits
+  after its point, goes below `i64::MIN` (`0.1e-9223372036854775808`).
+  Every number read before reads and is written as before.
 - **Wasm: a YAML flow collection with very many items is `FH_E_RANGE`, not
   a trap (spec 017 T090, Tools#336).** The YAML reader checks an outermost
   flow collection (`[...]`, `{...}`) against PyYAML's reading whole before

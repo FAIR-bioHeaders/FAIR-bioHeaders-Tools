@@ -284,9 +284,16 @@ impl Number {
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(NumberError);
             }
-            // Exponents beyond i64 are absurd; refuse rather than wrap.
-            let value: i64 = digits.parse().map_err(|_| NumberError)?;
-            exponent = if exp_negative { -value } else { value };
+            // The written exponent's range is `i64`'s, both ends (so every
+            // canonical text reads back, `1e-9223372036854775808` too,
+            // Tools#334); beyond it is absurd: refused rather than wrapped.
+            let value: u64 = digits.parse().map_err(|_| NumberError)?;
+            let signed = if exp_negative {
+                -i128::from(value)
+            } else {
+                i128::from(value)
+            };
+            exponent = i64::try_from(signed).map_err(|_| NumberError)?;
         }
         exponent = exponent
             .checked_sub(fraction.len() as i64)
@@ -1102,6 +1109,104 @@ mod tests {
         n.exponent == i64::MIN || n.exponent > i64::MAX - length
     }
 
+    /// The exact value of `n`, comparable across kinds: its sign, its
+    /// digits without trailing zeros and its exponent with them.
+    fn exact_value(n: &Number) -> (bool, String, i128) {
+        let digits = n.with_digits(|d| {
+            let mut text = String::new();
+            d.push_all(&mut text);
+            text
+        });
+        let significant = digits.trim_end_matches('0');
+        let zeros = (digits.len() - significant.len()) as i128;
+        if significant.is_empty() {
+            return (false, String::new(), 0);
+        }
+        (
+            n.negative,
+            significant.to_owned(),
+            i128::from(n.exponent) + zeros,
+        )
+    }
+
+    /// Every text of `n` reads back as `n`'s exact value (Tools#334): its
+    /// JSON text through `parse_json` and its canonical text through
+    /// `parse_decimal`; with `n`'s kind too, except for an integer past
+    /// 1,000 digits, whose texts are `<digits>e0` (a decimal's form).
+    fn reads_back(n: &Number) {
+        let (json, canonical) = (n.json_text(), n.canonical());
+        for (text, back) in [
+            (&json, Number::parse_json(&json)),
+            (&canonical, Number::parse_decimal(&canonical)),
+        ] {
+            let back = back.unwrap_or_else(|_| panic!("{:?}: {text} refused", n.lexeme()));
+            assert_eq!(
+                exact_value(&back),
+                exact_value(n),
+                "{:?}: {text}",
+                n.lexeme()
+            );
+            if n.kind() == NumberKind::Decimal {
+                assert!(back == *n, "{:?}: {text}", n.lexeme());
+            }
+        }
+        if n.kind() == NumberKind::Int && !json.contains('e') {
+            assert!(
+                Number::parse_json(&json).is_ok_and(|back| back == *n),
+                "{json}"
+            );
+        }
+    }
+
+    thread_local! {
+        /// How many lexemes [`same_as_written_at_i64_min`] checked.
+        static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// For a decimal lexeme whose written exponent is `-9223372036854775808`
+    /// (`i64::MIN`, refused before Tools#334, read since), the lexeme with
+    /// `-9223372036854775807` instead.
+    fn widened(lexeme: &str) -> Option<String> {
+        let at = lexeme.rfind(['e', 'E'])?;
+        let (body, exponent) = lexeme.split_at(at + 1);
+        let digits = exponent.strip_prefix('-')?;
+        (!digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u64>() == Ok(1 << 63))
+        .then(|| format!("{body}-9223372036854775807"))
+    }
+
+    /// `new` is the reading of a lexeme written with the exponent
+    /// `i64::MIN` ([`widened`]), which the old code refused: the value of
+    /// the same lexeme with `-9223372036854775807` (read by the old code)
+    /// divided by ten, or refused when a digit after the point takes the
+    /// exponent below `i64::MIN`.
+    fn same_as_written_at_i64_min(lexeme: &str, new: Result<Number, NumberError>) {
+        let near = widened(lexeme).unwrap();
+        let fraction = {
+            let body = &lexeme[..lexeme.rfind(['e', 'E']).unwrap()];
+            body.find('.').map_or(0, |point| body.len() - point - 1)
+        };
+        let reference = Old::parse_decimal(&near);
+        match (new, reference) {
+            (Err(_), _) if fraction > 0 => {}
+            (Ok(new), Ok(old)) if fraction == 0 => {
+                reads_back(&new);
+                // `mantissa e exponent`, the mantissa as `BigInt` writes it.
+                let text = old.scientific();
+                let (mantissa, exponent) = text.split_once('e').unwrap();
+                let exponent: i64 = exponent.parse().unwrap();
+                let expected = if mantissa == "0" {
+                    "0e0".to_owned()
+                } else {
+                    format!("{mantissa}e{}", exponent - 1)
+                };
+                assert_eq!(new.scientific(), expected, "{lexeme}");
+            }
+            (new, old) => panic!("{lexeme:?}: {new:?} vs {near:?} {old:?}"),
+        }
+    }
+
     /// The canonical text of a nonzero number past 1,000 positional
     /// digits, written independently of `canonical`.
     fn exponent_form(n: &Number) -> String {
@@ -1133,9 +1238,15 @@ mod tests {
             let (new, old) = match (new, old) {
                 (Err(_), Err(_)) => continue,
                 (Ok(new), Ok(old)) => (new, old),
+                (new, Err(_)) if parse > 0 && widened(lexeme).is_some() => {
+                    WIDENED.with(|w| w.set(w.get() + 1));
+                    same_as_written_at_i64_min(lexeme, new);
+                    continue;
+                }
                 (new, old) => panic!("{lexeme:?} (parse {parse}): {new:?} vs {old:?}"),
             };
             let at = |what: &str| format!("{what} of {lexeme:?} (parse {parse})");
+            reads_back(&new);
             let overflowed = overflowed_before_334(&new);
             assert_eq!(new.kind(), old.kind(), "{}", at("kind"));
             assert_eq!(new.lexeme(), old.lexeme(), "{}", at("lexeme"));
@@ -1343,9 +1454,22 @@ mod tests {
                 }
             }
         }
+        // Written with the exponent `i64::MIN` (read since Tools#334).
+        for lexeme in [
+            "1e-9223372036854775808",
+            "-120E-9223372036854775808",
+            "+0e-9223372036854775808",
+            "000.e-9223372036854775808",
+            "5.e-0009223372036854775808",
+            "0.5e-9223372036854775808",
+        ] {
+            lexemes.push(lexeme.to_owned());
+        }
+        WIDENED.with(|w| w.set(0));
         for lexeme in &lexemes {
             same_as_before(lexeme);
         }
+        assert!(WIDENED.with(|w| w.get()) >= 12);
     }
 
     #[test]
@@ -1525,13 +1649,10 @@ mod tests {
                     -i64::MAX + 50,
                 ] {
                     // The exponent written: the value's plus the digits
-                    // after the point (`-i64::MAX` at least).
+                    // after the point.
                     let Some(written) = exponent.checked_add(fraction) else {
                         continue;
                     };
-                    if written < -i64::MAX {
-                        continue;
-                    }
                     for sign in ["", "-", "+"] {
                         for zeros in ["", "000"] {
                             numbers.push((
@@ -1560,6 +1681,7 @@ mod tests {
                 "{lexeme}"
             );
             min += usize::from(*exponent == i64::MIN);
+            reads_back(&n);
             let sign = if *negative { "-" } else { "" };
             let text = format!("{sign}{digits}e{exponent}");
             assert_eq!(n.canonical(), text, "{lexeme}");
@@ -1595,6 +1717,29 @@ mod tests {
             assert!(n == n.clone() && n != negated, "{lexeme}");
         }
         assert!(numbers.len() > 2000 && min > 100, "{} {min}", numbers.len());
+        // The written exponent's range is `i64`'s; the value's exponent
+        // (less the digits after the point, before trailing zeros are
+        // moved into it) must stay within it too.
+        for refused in [
+            "1e9223372036854775808",
+            "1e-9223372036854775809",
+            "-1e18446744073709551616",
+            "0.1e-9223372036854775808",
+            "1.0e-9223372036854775808",
+            "-.5e-9223372036854775808",
+        ] {
+            assert_eq!(Number::parse_json(refused), Err(NumberError), "{refused}");
+        }
+        for (read, exponent) in [
+            ("1e-9223372036854775808", i64::MIN),
+            ("-10e-9223372036854775808", i64::MIN + 1),
+            ("0e-9223372036854775808", 0),
+            ("7e-09223372036854775808", i64::MIN),
+        ] {
+            let n = Number::parse_json(read).unwrap();
+            assert_eq!(n.exponent, exponent, "{read}");
+            reads_back(&n);
+        }
         // Zero has no exponent, however written.
         for zero in [
             "0e9223372036854775807",

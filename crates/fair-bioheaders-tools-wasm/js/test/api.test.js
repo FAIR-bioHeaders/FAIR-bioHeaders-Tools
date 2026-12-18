@@ -565,11 +565,17 @@ test("numbers with exponents at the i64 limits are results, not a trap (Tools#33
     ["0.1e-9223372036854775807", "1e-9223372036854775808"],
     ["-12.34e-9223372036854775806", "-1234e-9223372036854775808"],
     ["5e-9223372036854775807", "5e-9223372036854775807"],
+    ["1e-9223372036854775808", "1e-9223372036854775808"],
   ]) {
     const r = engine.validate(record(n), { container: "metadata-json" });
     assert.equal(r.outcome, control.outcome, n);
     assert.deepEqual(r.diagnostics, control.diagnostics, n);
     assert.ok(r.json.includes(`"x-n":${exact},"x-m":[${exact}]`), n);
+    // The report's metadata, as written, reads back as the same record.
+    const metadata = (report) => report.json.slice(report.json.indexOf('"metadata":') + 11, report.json.indexOf(',"provenance":'));
+    const again = engine.validate(utf8(metadata(r)), { container: "metadata-json" });
+    assert.deepEqual(again.diagnostics, control.diagnostics, n);
+    assert.equal(metadata(again), metadata(r), n);
     const c = engine.combine(record(n), sequence, opts);
     assert.equal(c.status, "written", n);
     assert.equal(engine.verify(c.output).outcome, "valid", n);
@@ -577,6 +583,13 @@ test("numbers with exponents at the i64 limits are results, not a trap (Tools#33
     const sign = n.startsWith("-") ? "-" : "";
     assert.deepEqual(c.output, engine.combine(record(`${sign}0.1e-400`), sequence, opts).output, n);
     assert.ok(new TextDecoder().decode(c.output).includes(`;~x-n: ${sign}0.0\n`), n);
+  }
+  // An exponent past i64 (written, or less the digits after the point)
+  // is not a number the reader reads.
+  for (const n of ["0.1e-9223372036854775808", "1e-9223372036854775809"]) {
+    const r = engine.validate(record(n), { container: "metadata-json" });
+    assert.equal(r.outcome, "invalid", n);
+    assert.deepEqual(r.diagnostics.map((d) => d.code), ["JSON.syntax"], n);
   }
   // Past binary64: R13.
   for (const n of ["1e9223372036854775807", "-1.5e9223372036854775807"]) {
