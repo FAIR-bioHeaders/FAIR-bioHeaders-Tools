@@ -7,6 +7,17 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+Upgrading:
+- **Rust source break for exhaustive matches (Tools#329).** The public
+  `EngineError` enum in `core-v0.9.0` allowed callers to match all six
+  variants without a wildcard. Those matches now fail to compile with
+  E0004. Add an `EngineError::DecoderMemory(err)` arm and report
+  `err.out_of_memory_message()` as a resource failure. Input validity
+  remains unknown when the gzip decoder runs out of memory.
+  Ship this variant in the next minor release. Any 0.9.x backport must
+  preserve the six-variant enum. The C ABI stays at 0.7 and the Wasm
+  interface at 0.10.
+
 Fixed:
 - **Wasm: a YAML flow collection with very many items is `FH_E_RANGE`, not
   a trap (spec 017 T090, Tools#336).** The YAML reader checks an outermost
