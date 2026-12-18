@@ -404,12 +404,14 @@ the metadata, so about 0.5 GiB at the default limit.
 - Reading YAML, an outermost flow collection (`[...]`, `{...}`) is checked
   against PyYAML's reading whole before its first node is read, so that
   check holds a token table that grows with every item, past `yaml_nodes`
-  too (values and events it keeps only for the nodes the limit lets
-  through). In the calls that reserve room for their record checks
-  (combine, verify, validate, convert, whole and chunked, the parent-link
-  call and FHGM) its tables grow fallibly: a growth that does not fit is
-  `FH_E_RANGE`, not a trap (T090, Tools#336). The FHGFF3 header report,
-  which reserves no room for reading a record, grows them as before.
+  too (values, events and scalar text it keeps only for the nodes the
+  limit lets through). In the calls that reserve room for their record
+  checks (combine, verify, validate, convert, whole and chunked, the
+  parent-link call and FHGM) everything the check allocates (its tables,
+  each scalar's text, the events' copies) grows fallibly: a growth that
+  does not fit is `FH_E_RANGE`, not a trap (T090, Tools#336). The FHGFF3
+  header report, which reserves no room for reading a record, grows them
+  as before.
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine
