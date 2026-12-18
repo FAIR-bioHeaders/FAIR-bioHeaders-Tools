@@ -67,6 +67,20 @@ fn fail(code: Code, message: impl Into<String>, line: Option<u64>) -> LoadError 
     }
 }
 
+/// A table of about `bytes` could not grow while the call's room was armed
+/// (Tools#336): the call's room records the failure
+/// ([`crate::combine::room::growth_failed`]) and reports its out-of-memory
+/// error instead of the report this read is part of. The load stops with a
+/// refusal, never a pass, should a caller not check.
+fn out_of_memory(bytes: usize, line: Option<u64>) -> LoadError {
+    crate::combine::room::growth_failed(bytes);
+    fail(
+        Code::YamlSyntax,
+        format!("memory ran out reading a flow collection ({bytes} bytes)"),
+        line,
+    )
+}
+
 /// A successfully loaded document.
 #[derive(Debug, Clone)]
 pub struct Loaded {
@@ -594,6 +608,9 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
             event,
             span,
         ) {
+            if scan.out_of_memory {
+                return Err(error);
+            }
             // PyYAML scans one token ahead of the event it composes.
             let limit = scan.next_token(end);
             return Err(scan.tab_error(limit).unwrap_or(error));
@@ -804,14 +821,24 @@ fn step(
             let at = span.start.index();
             // A block collection's span is empty; a flow collection's is its
             // `[` or `{`.
-            if scan.flow_events.is_none()
-                && at >= scan.flow_until
-                && span.end.index() > at
-                && matches!(scan.chars().get(at), Some('[' | '{'))
-            {
+            let flow = scan.flow_events.is_none() && at >= scan.flow_until && span.end.index() > at;
+            if flow {
+                // The check below scans the whole collection (Tools#336).
+                scan.try_chars(line)?;
+            }
+            if flow && matches!(scan.chars().get(at), Some('[' | '{')) {
                 // An outermost flow collection: YAML 1.2 accepts forms in it
-                // that PyYAML refuses or reads as other values.
-                match crate::yaml_flow::pyyaml_flow(scan.chars(), at) {
+                // that PyYAML refuses or reads as other values. Its events
+                // are kept for the nodes the limit lets through (this one
+                // and those left); its tokens grow with its items, past
+                // `yaml_nodes` too: fallibly while the call's room is armed
+                // (Wasm), where running out is the call's out-of-memory
+                // error, not a trap (Tools#336).
+                let budget = usize::try_from(limits.nodes.saturating_sub(*nodes))
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1);
+                let fallible = crate::combine::room::fallible_growth();
+                match crate::yaml_flow::pyyaml_flow(scan.chars(), at, budget, fallible) {
                     Ok(read) if !read.checked => {
                         // Too deep to follow (past the YAML 1.2 scanner's
                         // own 255 levels): refused inexactly, so no reader
@@ -824,11 +851,15 @@ fn step(
                         scan.flow_until = if read.stopped { usize::MAX } else { read.end };
                         scan.flow_events = Some((read, 0));
                     }
-                    Err(crate::yaml_flow::Refused(limit)) => {
+                    Err(crate::yaml_flow::FlowError::Refused(crate::yaml_flow::Refused(limit))) => {
                         // A tab PyYAML refuses before that point is its error.
                         return Err(scan
                             .tab_error(limit)
                             .unwrap_or_else(|| fail(Code::YamlSyntax, FLOW_MESSAGE, line)));
+                    }
+                    Err(crate::yaml_flow::FlowError::OutOfMemory(bytes)) => {
+                        scan.out_of_memory = true;
+                        return Err(out_of_memory(bytes, line));
                     }
                 }
             }
@@ -1002,6 +1033,11 @@ struct PyScan<'a> {
     flow_events: Option<(crate::yaml_flow::FlowRead, usize)>,
     chars: Option<Vec<char>>,
     regions: Vec<Region>,
+    /// A table could not grow while the call's room was armed
+    /// ([`out_of_memory`]): the load stops with that error, building
+    /// nothing more (not even the char table its tab check would need, the
+    /// table that may be what could not grow; Tools#336).
+    out_of_memory: bool,
 }
 
 impl<'a> PyScan<'a> {
@@ -1045,6 +1081,7 @@ impl<'a> PyScan<'a> {
             flow_events: None,
             chars: None,
             regions: Vec::new(),
+            out_of_memory: false,
         }
     }
 
@@ -1065,17 +1102,63 @@ impl<'a> PyScan<'a> {
             return Err(fail(Code::YamlSyntax, FLOW_VALUE_MESSAGE, line));
         }
         *matched += 1;
-        if *matched == read.events.len() && !read.stopped {
+        // Events cut at the first node past the limit (`truncated`) stay:
+        // a later event reaching this point is not a node (the loader fails
+        // a node past the limit before comparing it), so it is refused, as
+        // it was against PyYAML's next event, that node.
+        if *matched == read.events.len() && !read.stopped && !read.truncated {
             self.flow_events = None;
         }
         Ok(())
     }
 
     fn chars(&mut self) -> &[char] {
+        debug_assert!(
+            !self.out_of_memory,
+            "no char table is built after a table could not grow"
+        );
         if self.chars.is_none() {
             self.chars = Some(self.text.chars().collect());
         }
         self.chars.as_deref().expect("just built")
+    }
+
+    /// Build [`PyScan::chars`] (4 bytes a char of the whole text) if it is
+    /// not built yet, before a flow collection is checked: while the call's
+    /// room is armed ([`crate::combine::room::fallible_growth`]) fallibly,
+    /// with the allocations `collect` makes (an initial capacity from the
+    /// iterator's lower bound, then the growth `extend` makes), so a read
+    /// that fits is laid out as before (Tools#336); otherwise as
+    /// [`PyScan::chars`] builds it.
+    fn try_chars(&mut self, line: Option<u64>) -> Result<(), LoadError> {
+        if self.chars.is_some() || !crate::combine::room::fallible_growth() {
+            return Ok(());
+        }
+        let refused = |scan: &mut Self, bytes: usize| {
+            scan.out_of_memory = true;
+            out_of_memory(bytes.saturating_mul(4), line)
+        };
+        let text = self.text;
+        let mut iter = text.chars();
+        let mut chars = Vec::new();
+        if let Some(first) = iter.next() {
+            let initial = iter.size_hint().0.saturating_add(1).max(4);
+            if crate::yaml_flow::refuse::growth() || chars.try_reserve_exact(initial).is_err() {
+                return Err(refused(self, initial));
+            }
+            chars.push(first);
+            while let Some(c) = iter.next() {
+                if chars.len() == chars.capacity() {
+                    let more = iter.size_hint().0.saturating_add(1);
+                    if crate::yaml_flow::refuse::growth() || chars.try_reserve(more).is_err() {
+                        return Err(refused(self, chars.len().saturating_add(more)));
+                    }
+                }
+                chars.push(c);
+            }
+        }
+        self.chars = Some(chars);
+        Ok(())
     }
 
     /// Record a scalar; for a block scalar that PyYAML reads differently,
@@ -1919,5 +2002,66 @@ mod tests {
             load("~: a", LIMITS).unwrap_err().message,
             "FHR metadata must be an object with string keys"
         );
+    }
+
+    /// Tools#336: while the call's room is armed (Wasm), the check of a
+    /// flow collection builds its char table and grows its own tables
+    /// fallibly; each that cannot grow stops the load with a refusal and
+    /// records the failure in the room (the call then reports its
+    /// out-of-memory error), never an abort. With memory enough the load
+    /// is unchanged, armed or not.
+    /// After a failed growth nothing more is built (`PyScan::chars`
+    /// asserts it in debug builds).
+    #[test]
+    fn a_flow_check_that_runs_out_of_memory_faults_the_armed_room() {
+        use crate::combine::room;
+        use crate::yaml_flow::refuse::refusing;
+        // A small node limit keeps each refused growth's load short (every
+        // scalar's text and copies grow fallibly too).
+        const LIMITS: YamlLimits = YamlLimits {
+            nodes: 300,
+            ..self::LIMITS
+        };
+        for text in [
+            format!("a: 1\nx: [{}1]\n", "1, ".repeat(600)),
+            format!(
+                "a: 1\nx: {{{}k: v}}\n",
+                (0..400).map(|i| format!("k{i}: v, ")).collect::<String>()
+            ),
+            format!("a: [1, 2]\nx: [{}a]\n", "a: b, ".repeat(400)),
+            // A tab: the load's error path checks tabs against the char
+            // table, which it must not build after a growth failed (the
+            // table may be what could not grow; review of #339).
+            format!("a: 1 #\tc\nx: [{}1]\n", "1, ".repeat(600)),
+        ] {
+            let reference = format!("{:?}", load(&text, LIMITS));
+            assert!(reference.contains("LimitYamlNodes"), "{reference}");
+            let growths = {
+                let armed = room::arm_for_test();
+                let (got, growths) = refusing(0, || load(&text, LIMITS));
+                assert_eq!(format!("{got:?}"), reference);
+                assert_eq!(armed.fault(), None);
+                // The char table, then each collection's tokens and events
+                // (`[1, 2]` first in one), each by doubling.
+                assert!(growths > 2 * 10, "{growths}");
+                growths
+            };
+            for nth in 1..=growths {
+                let armed = room::arm_for_test();
+                let (got, _) = refusing(nth, || load(&text, LIMITS));
+                let error = got.unwrap_err();
+                assert_eq!(error.code, Code::YamlSyntax, "{nth}");
+                assert!(
+                    error.message.starts_with("memory ran out"),
+                    "{nth}: {}",
+                    error.message
+                );
+                assert!(armed.fault().is_some_and(|bytes| bytes > 0), "{nth}");
+            }
+            // Not armed (natively), nothing grows fallibly.
+            let (got, growths) = refusing(0, || load(&text, LIMITS));
+            assert_eq!(format!("{got:?}"), reference);
+            assert_eq!(growths, 0);
+        }
     }
 }

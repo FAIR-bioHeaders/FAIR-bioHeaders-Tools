@@ -942,6 +942,10 @@ impl Engine {
                     )
                 }
             });
+            // The reference view re-reads the parent's header under the
+            // armed room: a table that could not grow there is this call's
+            // out-of-memory error, not a `raised` view (Tools#336).
+            schema_fault(&format!("the header of parent {i}"))?;
             drop(kept);
             let digest = report.checksum.as_ref().and_then(|c| c.computed.clone());
             // The reference types a parent exactly when its `schema` parses as
@@ -1177,6 +1181,8 @@ impl Engine {
             None => vec![IDENTITY_NOTICE],
         };
         debug_assert_eq!(diagnostics.len(), diagnostic_parents.len());
+        // Nothing after the last read may hide a fault (Tools#336).
+        schema_fault("the parent links")?;
         Ok(ParentLinkReport {
             status,
             require_all: opts.require_all,
@@ -1235,6 +1241,47 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
         )
+    }
+
+    /// Tools#336 (review of #339): with the call's room armed (as in Wasm),
+    /// every fallible growth of a parent's flow collection refused in turn
+    /// is the call's out-of-memory error, never a report: in the parent's
+    /// verify read ("check parent 0") and in its reference view, which
+    /// re-reads the header after that check ("check the header of parent
+    /// 0"; a report with a `raised` view before that check was added).
+    #[test]
+    fn a_parent_header_that_cannot_grow_is_out_of_memory() {
+        use crate::combine::room;
+        use crate::yaml_flow::refuse::refusing;
+        let engine = Engine::new().unwrap();
+        let parent = format!(
+            ";~schema: https://w3id.org/fair-bioheaders/fhr/v0.5.0\n;~schemaVersion: '2.1'\n\
+             ;~genome: g\n;~x-m: [{}1]\n>s\nACGT\n",
+            "1, ".repeat(300)
+        );
+        let parents = [ParentInput {
+            label: "p",
+            container: Container::Fasta,
+            bytes: parent.as_bytes(),
+        }];
+        let call =
+            || engine.try_verify_parent_links(b">s\nA\n", &parents, &ParentLinkOptions::default());
+        let reference = format!("{:?}", call().expect("a report"));
+        let (got, made) = room::armed_everywhere(|| refusing(0, call));
+        assert_eq!(format!("{:?}", got.expect("a report")), reference);
+        let (mut read, mut view) = (0, 0);
+        for nth in 1..=made {
+            match room::armed_everywhere(|| refusing(nth, call)).0 {
+                Err(ParentLinkError::OutOfMemory(m)) if m.contains("check parent 0") => read += 1,
+                Err(ParentLinkError::OutOfMemory(m))
+                    if m.contains("check the header of parent 0") =>
+                {
+                    view += 1;
+                }
+                other => panic!("growth {nth} of {made}: {other:?}"),
+            }
+        }
+        assert!(read > 0 && view > 0, "{read} {view}");
     }
 
     #[test]

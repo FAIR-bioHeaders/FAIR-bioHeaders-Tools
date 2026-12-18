@@ -535,8 +535,18 @@ class FhCoreTest {
      */
     private static long[] sweepFree(String what, long start, long fine, long band, Attempt attempt)
             throws Exception {
+        return sweepFree(what, start, 1 << 20, fine, band, attempt);
+    }
+
+    /**
+     * {@link #sweepFree(String, long, long, long, Attempt)} with coarse steps of {@code up}
+     * bytes (CI time, Tools#336: a call whose every step reads a large input); the fine pass
+     * then starts at least that far below the coarse fit, so it still spans the first result.
+     */
+    private static long[] sweepFree(String what, long start, long up, long fine, long band, Attempt attempt)
+            throws Exception {
         long coarse = Long.MAX_VALUE;
-        for (long free = start; coarse == Long.MAX_VALUE; free += 1 << 20) {
+        for (long free = start; coarse == Long.MAX_VALUE; free += up) {
             if (attempt.test(free)) {
                 coarse = free;
             }
@@ -545,7 +555,7 @@ class FhCoreTest {
         long range = 0;
         // On the fine grid through the coarse fit: whole fine steps below it, at least 2 MiB and
         // the band, but not below the start.
-        long below = ((2L << 20) + band + fine - 1) / fine * fine;
+        long below = (Math.max(2L << 20, up) + band + fine - 1) / fine * fine;
         long lowest = coarse - below;
         while (lowest < start) {
             lowest += fine;
@@ -2768,6 +2778,100 @@ class FhCoreTest {
                     result = true;
                 } catch (FhException e) {
                     assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    result = false;
+                }
+                assertTrue(!core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", JSON.readTree(engine.verify(file)).get("outcome").asText(), where);
+                return result;
+            });
+            System.out.println(what + ": first result with " + swept[0] + " bytes free (" + swept[1] + " range steps)");
+        }
+    }
+
+    // ------------------------------------------- a YAML flow collection's check (Tools#336)
+
+    /**
+     * The extension-fields vector's record with {@code x-m:} a one-line flow list of 150,001
+     * copies of {@code item} ({@code [1, 1, ...]}): past {@code yaml_nodes}, so rejected at the node
+     * limit, as metadata or (with {@code fasta}) a FASTA header.
+     */
+    private static byte[] flowRecord(String item, boolean fasta) throws Exception {
+        return flowRecordOf("[" + (item + ", ").repeat(150_000) + item + "]", fasta);
+    }
+
+    /** As {@link #flowRecord}, with {@code x-m:} the flow collection {@code collection}. */
+    private static byte[] flowRecordOf(String collection, boolean fasta) throws Exception {
+        String text = new String(extensionMetadata(0, 0), StandardCharsets.UTF_8) + "x-m: "
+                + collection + "\n";
+        if (!fasta) {
+            return utf8(text);
+        }
+        StringBuilder out = new StringBuilder();
+        for (String line : text.split("\n")) {
+            out.append(";~").append(line).append('\n');
+        }
+        return utf8(out.append(">s\nACGT\n").toString());
+    }
+
+    @Test
+    void aYamlFlowCollectionOf150001ItemsIsRangeOrTheResultNeverATrap() throws Exception {
+        // Spec 017 T090 (Tools#336): the YAML reader checks an outermost flow collection against
+        // PyYAML's reading whole before its first node is read, so the check's tables (tokens,
+        // events, the scalars' text, the text as chars) grow with every item, past yaml_nodes
+        // and past the read's room, which is charged by nodes up to that limit. They now grow
+        // fallibly in the calls that arm room for their record checks. On main these trapped
+        // ("memory allocation of 4194304 bytes failed") from about 16 MiB free (the windows were
+        // several MiB wide). Every step is FH_E_RANGE or the result, and the instance stays
+        // usable. Each step reads about 1 MB of YAML, so (CI time) the sweep takes 4 MiB steps
+        // to the first result and 512 KiB steps around it, over a few shapes: the issue's list of
+        // integers (combine), and shapes that outgrow the read's room, so that their steps reach
+        // a failed fallible growth: one-item lists (combine) and (review of #339) scalars over
+        // the emergency block's 4 KiB after (combine) and before (validate) items enough to take
+        // most of memory in the check's tokens. The Node sweeps (api-memory-1, -9) cover every
+        // shape and call at finer steps.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] integers = flowRecord("1", false);
+        byte[] lists = flowRecord("[1]", false);
+        String strings = String.join(",", java.util.Collections.nCopies(4, "\"" + "a".repeat(100_000) + "\""));
+        byte[] after = flowRecordOf("[" + "[],".repeat(177_000) + strings + "]", false);
+        byte[] before = flowRecordOf("[" + strings + "," + "[],".repeat(177_000) + "[]]", false);
+        byte[] tiny = fastaBody(1024);
+        FhEngine base = FhCore.load().engine();
+        record Shape(String what, long inputs, java.util.function.Function<FhEngine, Object> call) {}
+        Shape[] shapes = {
+            new Shape("combine, a flow list of 150,001 integers", integers.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA, tiny)),
+            new Shape("combine, a flow list of 150,001 one-item lists", lists.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, lists, FhCore.C_FASTA, tiny)),
+            new Shape("combine, long strings after 177,000 empty lists", after.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, after, FhCore.C_FASTA, tiny)),
+            new Shape("validate, long strings before 177,000 empty lists", before.length,
+                    e -> e.verify(before, FhCore.OP_VALIDATE, FhCore.C_METADATA_YAML)),
+        };
+        for (Shape shape : shapes) {
+            Object reference = shape.call().apply(base);
+            String what = shape.what();
+            long[] swept = sweepFree(what, shape.inputs(), 4L << 20, 1 << 19, BAND, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                boolean result;
+                try {
+                    Object got = shape.call().apply(engine);
+                    if (reference instanceof FhCore.Result want) {
+                        sameResult(want, (FhCore.Result) got, where);
+                    } else {
+                        assertEquals(reference, got, where);
+                    }
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate"),
+                            e.getMessage());
                     result = false;
                 }
                 assertTrue(!core.poisoned(), where);

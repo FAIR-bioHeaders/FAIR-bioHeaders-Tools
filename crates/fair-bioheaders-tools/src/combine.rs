@@ -467,7 +467,11 @@ pub(crate) mod room {
 
     impl SchemaRoom {
         pub(crate) fn arm() -> SchemaRoom {
-            let state = if RESERVED { Schema::Armed } else { Schema::Off };
+            let state = if RESERVED || armed_everywhere_now() {
+                Schema::Armed
+            } else {
+                Schema::Off
+            };
             SchemaRoom {
                 previous: SCHEMA.with(|s| s.replace(state)),
             }
@@ -492,6 +496,68 @@ pub(crate) mod room {
     /// [`SchemaRoom`]); later checks are skipped too.
     pub(crate) fn schema_skipped() -> bool {
         matches!(SCHEMA.with(Cell::get), Schema::Faulted(_))
+    }
+
+    /// Whether the tables a read builds that grow with its text, not its
+    /// nodes, grow fallibly: while room is armed ([`SchemaRoom`], so in
+    /// Wasm only). The YAML reader's check of an outermost flow collection
+    /// against PyYAML's reading (`yaml_flow`) scans the whole collection
+    /// before its first node is read, so its tables grow with every item,
+    /// past `yaml_nodes` too, which the read's room (charged by nodes up to
+    /// `yaml_nodes`) does not cover (Tools#336). Natively they grow as any
+    /// table does.
+    pub(crate) fn fallible_growth() -> bool {
+        !matches!(SCHEMA.with(Cell::get), Schema::Off)
+    }
+
+    /// A fallible growth of about `bytes` failed while room is armed
+    /// ([`fallible_growth`]): the read stops, its report is incomplete, and
+    /// [`SchemaRoom::fault`] gives the call its out-of-memory error, as for
+    /// a check whose room did not fit (an earlier fault is kept).
+    pub(crate) fn growth_failed(bytes: usize) {
+        SCHEMA.with(|s| {
+            if matches!(s.get(), Schema::Armed) {
+                s.set(Schema::Faulted(bytes));
+            }
+        });
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Test-only: whether [`SchemaRoom::arm`] arms natively too.
+        static ARM_EVERYWHERE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    fn armed_everywhere_now() -> bool {
+        ARM_EVERYWHERE.with(Cell::get)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    const fn armed_everywhere_now() -> bool {
+        false
+    }
+
+    /// Test-only: `f` with every [`SchemaRoom::arm`] on this thread arming
+    /// room natively too (as in Wasm), so a whole call's fallible paths can
+    /// be refused in turn ([`arm_for_test`] alone is overwritten by the
+    /// call's own `arm`). Native builds outside tests are unchanged.
+    #[cfg(test)]
+    pub(crate) fn armed_everywhere<T>(f: impl FnOnce() -> T) -> T {
+        let before = ARM_EVERYWHERE.with(|a| a.replace(true));
+        let out = f();
+        ARM_EVERYWHERE.with(|a| a.set(before));
+        out
+    }
+
+    /// Room armed whatever the target, for tests of the fallible paths
+    /// natively (where [`SchemaRoom::arm`] arms nothing).
+    #[cfg(test)]
+    pub(crate) fn arm_for_test() -> SchemaRoom {
+        SchemaRoom {
+            previous: SCHEMA.with(|s| s.replace(Schema::Armed)),
+        }
     }
 
     /// Before a record is checked against its schema: with room armed,

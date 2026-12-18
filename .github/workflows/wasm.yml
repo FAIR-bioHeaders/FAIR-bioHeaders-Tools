@@ -313,7 +313,9 @@ jobs:
     name: chicory (java ${{ matrix.java }})
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The job takes about 43 minutes on main (its memory sweeps), too close
+    # to 45 for shared runners that vary (Tools#336).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
