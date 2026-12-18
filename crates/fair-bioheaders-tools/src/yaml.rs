@@ -608,6 +608,9 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
             event,
             span,
         ) {
+            if scan.out_of_memory {
+                return Err(error);
+            }
             // PyYAML scans one token ahead of the event it composes.
             let limit = scan.next_token(end);
             return Err(scan.tab_error(limit).unwrap_or(error));
@@ -855,6 +858,7 @@ fn step(
                             .unwrap_or_else(|| fail(Code::YamlSyntax, FLOW_MESSAGE, line)));
                     }
                     Err(crate::yaml_flow::FlowError::OutOfMemory(bytes)) => {
+                        scan.out_of_memory = true;
                         return Err(out_of_memory(bytes, line));
                     }
                 }
@@ -1029,6 +1033,11 @@ struct PyScan<'a> {
     flow_events: Option<(crate::yaml_flow::FlowRead, usize)>,
     chars: Option<Vec<char>>,
     regions: Vec<Region>,
+    /// A table could not grow while the call's room was armed
+    /// ([`out_of_memory`]): the load stops with that error, building
+    /// nothing more (not even the char table its tab check would need, the
+    /// table that may be what could not grow; Tools#336).
+    out_of_memory: bool,
 }
 
 impl<'a> PyScan<'a> {
@@ -1072,6 +1081,7 @@ impl<'a> PyScan<'a> {
             flow_events: None,
             chars: None,
             regions: Vec::new(),
+            out_of_memory: false,
         }
     }
 
@@ -1103,6 +1113,10 @@ impl<'a> PyScan<'a> {
     }
 
     fn chars(&mut self) -> &[char] {
+        debug_assert!(
+            !self.out_of_memory,
+            "no char table is built after a table could not grow"
+        );
         if self.chars.is_none() {
             self.chars = Some(self.text.chars().collect());
         }
@@ -1120,20 +1134,24 @@ impl<'a> PyScan<'a> {
         if self.chars.is_some() || !crate::combine::room::fallible_growth() {
             return Ok(());
         }
-        let refused = |bytes: usize| out_of_memory(bytes.saturating_mul(4), line);
-        let mut iter = self.text.chars();
+        let refused = |scan: &mut Self, bytes: usize| {
+            scan.out_of_memory = true;
+            out_of_memory(bytes.saturating_mul(4), line)
+        };
+        let text = self.text;
+        let mut iter = text.chars();
         let mut chars = Vec::new();
         if let Some(first) = iter.next() {
             let initial = iter.size_hint().0.saturating_add(1).max(4);
             if crate::yaml_flow::refuse::growth() || chars.try_reserve_exact(initial).is_err() {
-                return Err(refused(initial));
+                return Err(refused(self, initial));
             }
             chars.push(first);
             while let Some(c) = iter.next() {
                 if chars.len() == chars.capacity() {
                     let more = iter.size_hint().0.saturating_add(1);
                     if crate::yaml_flow::refuse::growth() || chars.try_reserve(more).is_err() {
-                        return Err(refused(chars.len().saturating_add(more)));
+                        return Err(refused(self, chars.len().saturating_add(more)));
                     }
                 }
                 chars.push(c);
@@ -1992,19 +2010,29 @@ mod tests {
     /// records the failure in the room (the call then reports its
     /// out-of-memory error), never an abort. With memory enough the load
     /// is unchanged, armed or not.
+    /// After a failed growth nothing more is built (`PyScan::chars`
+    /// asserts it in debug builds).
     #[test]
     fn a_flow_check_that_runs_out_of_memory_faults_the_armed_room() {
         use crate::combine::room;
         use crate::yaml_flow::refuse::refusing;
+        // A small node limit keeps each refused growth's load short (every
+        // scalar's text and copies grow fallibly too).
+        const LIMITS: YamlLimits = YamlLimits {
+            nodes: 300,
+            ..self::LIMITS
+        };
         for text in [
-            format!("a: 1\nx: [{}1]\n", "1, ".repeat(40_000)),
+            format!("a: 1\nx: [{}1]\n", "1, ".repeat(600)),
             format!(
                 "a: 1\nx: {{{}k: v}}\n",
-                (0..15_000)
-                    .map(|i| format!("k{i}: v, "))
-                    .collect::<String>()
+                (0..400).map(|i| format!("k{i}: v, ")).collect::<String>()
             ),
-            format!("a: [1, 2]\nx: [{}a]\n", "a: b, ".repeat(15_000)),
+            format!("a: [1, 2]\nx: [{}a]\n", "a: b, ".repeat(400)),
+            // A tab: the load's error path checks tabs against the char
+            // table, which it must not build after a growth failed (the
+            // table may be what could not grow; review of #339).
+            format!("a: 1 #\tc\nx: [{}1]\n", "1, ".repeat(600)),
         ] {
             let reference = format!("{:?}", load(&text, LIMITS));
             assert!(reference.contains("LimitYamlNodes"), "{reference}");
