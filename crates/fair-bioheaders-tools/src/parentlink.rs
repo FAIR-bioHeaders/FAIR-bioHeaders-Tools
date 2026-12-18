@@ -942,6 +942,10 @@ impl Engine {
                     )
                 }
             });
+            // The reference view re-reads the parent's header under the
+            // armed room: a table that could not grow there is this call's
+            // out-of-memory error, not a `raised` view (Tools#336).
+            schema_fault(&format!("the header of parent {i}"))?;
             drop(kept);
             let digest = report.checksum.as_ref().and_then(|c| c.computed.clone());
             // The reference types a parent exactly when its `schema` parses as
@@ -1177,6 +1181,8 @@ impl Engine {
             None => vec![IDENTITY_NOTICE],
         };
         debug_assert_eq!(diagnostics.len(), diagnostic_parents.len());
+        // Nothing after the last read may hide a fault (Tools#336).
+        schema_fault("the parent links")?;
         Ok(ParentLinkReport {
             status,
             require_all: opts.require_all,
