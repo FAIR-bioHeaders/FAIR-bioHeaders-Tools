@@ -1249,7 +1249,7 @@ class FhCoreTest {
 
     // A module with one memory and two functions, () -> i32 returning 0 and () -> i32 returning
     // the minor; the major and every other export the host looks up are the first.
-    private static byte[] versionModule(int major, int minor) {
+    static byte[] versionModule(int major, int minor) {
         java.io.ByteArrayOutputStream exports = new java.io.ByteArrayOutputStream();
         String[] zero = {
             "_initialize", "fh_alloc", "fh_free", "fh_result_rc", "fh_result_json_ptr", "fh_result_json_len",
@@ -1290,7 +1290,7 @@ class FhCoreTest {
         out.write(index);
     }
 
-    private static void section(java.io.ByteArrayOutputStream out, int id, byte[] body) {
+    static void section(java.io.ByteArrayOutputStream out, int id, byte[] body) {
         out.write(id);
         int n = body.length;
         do {

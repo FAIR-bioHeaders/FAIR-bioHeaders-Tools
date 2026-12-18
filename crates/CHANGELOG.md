@@ -8,6 +8,20 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Fixed:
+- **Java (Chicory): a second parse of the same module runs compiled (spec
+  017 T091, Tools#338).** `new FhCore(module, true)` reused a compiled
+  machine factory for any module *equal* to one already compiled, and
+  Chicory's modules compare by structure, so a second `Parser.parse` of the
+  same bytes, or a module differing only in custom sections, failed with
+  `IllegalArgumentException("Instance module does not match factory
+  module")`. Its cache also never released a module, its classes or their
+  class loader. Translated class bytes are now cached by the module's digest
+  (SHA-256 of its bytes; softly held, about 2 MB for the bundled module), and
+  each module object gets its own classes from them (a fraction of a second
+  rather than seconds of translation), shared by its instances and collected
+  with the last of them. A module without a digest is translated for every
+  instance. `FhCore.load()`, `FhCore.loadInterpreted()` and
+  `new FhCore(FhCore.bundledModule(), true)` were not affected.
 - **Wasm: a YAML flow collection with very many items is `FH_E_RANGE`, not
   a trap (spec 017 T090, Tools#336).** The YAML reader checks an outermost
   flow collection (`[...]`, `{...}`) against PyYAML's reading whole before
