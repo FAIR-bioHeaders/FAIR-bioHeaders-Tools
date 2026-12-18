@@ -7,6 +7,17 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+Upgrading:
+- **Rust source break for exhaustive matches (Tools#329).** The public
+  `EngineError` enum in `core-v0.9.0` allowed callers to match all six
+  variants without a wildcard. Those matches now fail to compile with
+  E0004. Add an `EngineError::DecoderMemory(err)` arm and report
+  `err.out_of_memory_message()` as a resource failure. Input validity
+  remains unknown when the gzip decoder runs out of memory.
+  Ship this variant in the next minor release. Any 0.9.x backport must
+  preserve the six-variant enum. The C ABI stays at 0.7 and the Wasm
+  interface at 0.10.
+
 Fixed:
 - **Java (Chicory): a second parse of the same module runs compiled (spec
   017 T091, Tools#338).** `new FhCore(module, true)` reused a compiled

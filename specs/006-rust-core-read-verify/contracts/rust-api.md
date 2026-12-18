@@ -3,6 +3,12 @@
 Source of truth for the shape: Tools#207 §2. Semver 0.x: minor bumps may break
 until 1.0. Everything below is `pub`; anything not listed is private.
 
+**Implementation note (Tools#329).** The original sketch below proposed
+`#[non_exhaustive]` for `EngineError`. The enum shipped in `core-v0.9.0`
+without that attribute, so adding `DecoderMemory` breaks exhaustive
+matches. See the [core changelog](../../../crates/CHANGELOG.md) for
+migration guidance.
+
 ```rust
 pub struct EngineBuilder { /* private */ }
 pub struct Engine { /* private; Send + Sync */ }
