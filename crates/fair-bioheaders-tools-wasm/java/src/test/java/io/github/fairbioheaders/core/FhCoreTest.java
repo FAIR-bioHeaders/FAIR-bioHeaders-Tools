@@ -2789,8 +2789,13 @@ class FhCoreTest {
      * limit, as metadata or (with {@code fasta}) a FASTA header.
      */
     private static byte[] flowRecord(String item, boolean fasta) throws Exception {
-        String text = new String(extensionMetadata(0, 0), StandardCharsets.UTF_8) + "x-m: ["
-                + (item + ", ").repeat(150_000) + item + "]\n";
+        return flowRecordOf("[" + (item + ", ").repeat(150_000) + item + "]", fasta);
+    }
+
+    /** As {@link #flowRecord}, with {@code x-m:} the flow collection {@code collection}. */
+    private static byte[] flowRecordOf(String collection, boolean fasta) throws Exception {
+        String text = new String(extensionMetadata(0, 0), StandardCharsets.UTF_8) + "x-m: "
+                + collection + "\n";
         if (!fasta) {
             return utf8(text);
         }
@@ -2815,6 +2820,14 @@ class FhCoreTest {
         byte[] integers = flowRecord("1", false);
         byte[] decimals = flowRecord("1.5", false);
         byte[] header = flowRecord("1", true);
+        // These outgrow the read's room, so their steps reach a failed fallible growth: one-item
+        // lists, and (review of #339) scalars over the emergency block's 4 KiB beside items
+        // enough to take most of memory in the check's tokens, after them and before them.
+        byte[] lists = flowRecord("[1]", false);
+        String strings = String.join(",", java.util.Collections.nCopies(4, "\"" + "a".repeat(100_000) + "\""));
+        byte[] after = flowRecordOf("[" + "[],".repeat(177_000) + strings + "]", false);
+        byte[] afterHeader = flowRecordOf("[" + "[],".repeat(177_000) + strings + "]", true);
+        byte[] before = flowRecordOf("[" + strings + "," + "[],".repeat(177_000) + "[]]", false);
         byte[] tiny = fastaBody(1024);
         FhEngine base = FhCore.load().engine();
         record Shape(String what, long inputs, java.util.function.Function<FhEngine, Object> call) {}
@@ -2831,6 +2844,14 @@ class FhCoreTest {
                     e -> e.verify(header, FhCore.OP_VERIFY, FhCore.C_FASTA)),
             new Shape("convert, a flow list of 150,001 integers, to FASTA", integers.length,
                     e -> e.convert(FhCore.C_METADATA_YAML, integers, FhCore.C_FASTA)),
+            new Shape("combine, a flow list of 150,001 one-item lists", lists.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, lists, FhCore.C_FASTA, tiny)),
+            new Shape("combine, long strings after 177,000 empty lists", after.length + tiny.length,
+                    e -> e.combine(FhCore.C_METADATA_YAML, after, FhCore.C_FASTA, tiny)),
+            new Shape("restamp, long strings after 177,000 empty lists in the header", afterHeader.length,
+                    e -> e.combine(FhCore.C_FASTA, afterHeader, FhCore.C_FASTA, afterHeader)),
+            new Shape("validate, long strings before 177,000 empty lists", before.length,
+                    e -> e.verify(before, FhCore.OP_VALIDATE, FhCore.C_METADATA_YAML)),
         };
         for (Shape shape : shapes) {
             Object reference = shape.call().apply(base);

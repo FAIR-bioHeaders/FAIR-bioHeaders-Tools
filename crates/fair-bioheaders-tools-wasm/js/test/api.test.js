@@ -630,6 +630,11 @@ const flowShapes = {
   "a flow mapping of 150,001 keys": `{${Array.from({ length: FLOW_ITEMS }, (_, i) => `k${i}: 1`).join(", ")}}`,
   "a flow list of 150,001 one-item lists": `[${Array(FLOW_ITEMS).fill("[1]").join(", ")}]`,
   "a flow list of 150,001 single-pair mappings": `[${Array(FLOW_ITEMS).fill("a: 1").join(", ")}]`,
+  // Review of #339: scalars over the emergency block's 4 KiB after (and
+  // before) items enough to take most of memory in the check's tokens. Past
+  // the budget, a scalar's text is not built; within it, built fallibly.
+  "long strings after 177,000 empty lists": `[${"[],".repeat(177_000)}${Array(4).fill(`"${"a".repeat(100_000)}"`).join(",")}]`,
+  "long strings before 177,000 empty lists": `[${Array(4).fill(`"${"a".repeat(100_000)}"`).join(",")},${"[],".repeat(177_000)}[]]`,
 };
 function flowRecord(what, as = "yaml") {
   const text = Buffer.from(extensionMetadata(0, 0)).toString("latin1") + `x-m: ${flowShapes[what]}\n`;
@@ -676,6 +681,7 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
   const longNumber = (value) => utf8(Buffer.from(extensionMetadata(0, 0)).toString("latin1") + `x-n: ${value}\n`);
   const strayLine = utf8("ACGT junk first line\n;~" + B.replace(/\n/g, "\n;~") + "x:\n" + ";~- a\n".repeat(9000) + ">s\nACGT\n");
   const flowFasta = flowRecord("a flow list of 150,001 integers", "fasta");
+  const longFasta = flowRecord("long strings after 177,000 empty lists", "fasta");
   const cases = [
     ["plain", file, "fasta", body, "fasta"],
     ["gzip", file, "fasta", gzipSync(body, { level: 9 }), "fasta"],
@@ -731,8 +737,11 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     // scalars' text, the text as chars), past what the read's room charges
     // by nodes; in Wasm they grow fallibly. Main trapped from about 16 MiB
     // free to the first result (the windows several MiB wide): 256 KiB steps.
+    // With them, long strings beside 177,000 empty lists (review of #339:
+    // a scalar's text past the emergency block's 4 KiB).
     ...Object.keys(flowShapes).map((what) => [`${what} (rejected)`, flowRecord(what), "metadata-yaml", tiny, "fasta", undefined, { fine: 2 ** 18 }]),
     ["restamp, a flow list of 150,001 integers in the header (rejected)", flowFasta, "fasta", flowFasta, "fasta", undefined, { fine: 2 ** 18 }],
+    ["restamp, long strings after 177,000 empty lists in the header (rejected)", longFasta, "fasta", longFasta, "fasta", undefined, { fine: 2 ** 18 }],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -1515,6 +1524,10 @@ sweep("memory-3")("parent links across the point where memory runs out: FH_E_RAN
     ["a star in a parent's text", target, [{ label: "s", data: fromLatin1(";~x-note: grown in *E. coli* & *B. subtilis*\n" + latin1(parent)) }]],
     // The largest: a list at the node limit (about 20,000 nodes).
     ["a target failing its schema at the node limit", failingList("fasta", 19900), [], undefined, { coarse: 2 ** 23, fine: 2 ** 18 }],
+    // Tools#336 (review of #339): a parent's flow collection past the node
+    // limit, read for its verdict and again for its reference view, both
+    // under the call's room: running out in either is FH_E_RANGE.
+    ["a parent with a flow list of 150,001 one-item lists", tiny, [{ label: "p", data: flowRecord("a flow list of 150,001 one-item lists", "fasta") }]],
   ];
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
@@ -3505,6 +3518,11 @@ sweep("memory-9")("a YAML flow collection of 150,001 items read whole and in chu
     ["validate stream, a flow mapping of 150,001 keys", flowRecord("a flow mapping of 150,001 keys"), { op: "validate", container: "metadata-yaml" }, 65536, { kind: "verify", ...steps }],
     ["verify stream, a FASTA header of a flow list of 150,001 quoted strings", flowRecord("a flow list of 150,001 quoted strings", "fasta"), { op: "verify", container: "fasta" }, 65536, { kind: "verify", ...steps }],
     ["convert stream, a flow list of 150,001 single-pair mappings", flowRecord("a flow list of 150,001 single-pair mappings"), { from: "metadata-yaml", to: "metadata-json" }, 65536, { kind: "convert", ...steps }],
+    // Review of #339: scalars over 4 KiB beside items enough to take most
+    // of memory (their text built fallibly within the budget, not at all
+    // past it).
+    ["validate, long strings before 177,000 empty lists", flowRecord("long strings before 177,000 empty lists"), { call: verify("validate", "metadata-yaml") }, 0, { kind: "whole", ...steps }],
+    ["verify stream, a FASTA header of long strings after 177,000 empty lists", flowRecord("long strings after 177,000 empty lists", "fasta"), { op: "verify", container: "fasta" }, 65536, { kind: "verify", ...steps }],
   ]);
 });
 

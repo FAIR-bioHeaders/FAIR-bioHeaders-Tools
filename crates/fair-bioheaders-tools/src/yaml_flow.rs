@@ -32,12 +32,15 @@
 //! check keeps the scalars' values and the events for those nodes only
 //! (`budget`); past it a scalar token keeps no value and the events stop
 //! ([`FlowRead::truncated`]), while the scan and parse go on to the
-//! collection's end for the refusals. With `fallible` (in Wasm, while the
-//! call's room is armed) the tables that grow (the tokens, the events) grow
-//! fallibly, and running out is [`FlowError::OutOfMemory`], which the call
-//! reports as its out-of-memory error (Tools#336); otherwise they grow as
-//! any table does. Within the budget the allocations are the same as
-//! without it, so a read that fits does not move in memory.
+//! collection's end for the refusals; a scalar past it is scanned without
+//! building its text. With `fallible` (in Wasm, while the call's room is
+//! armed) everything the check allocates grows fallibly (the tokens, the
+//! events, each scalar's text and the pieces it is built from, the copies
+//! the events keep), and running out is [`FlowError::OutOfMemory`], which
+//! the call reports as its out-of-memory error (Tools#336); otherwise they
+//! grow as any table does. Within the budget the allocations are the same
+//! as without it (the same sizes, in the same order), so a read that fits
+//! does not move in memory.
 
 use std::collections::HashMap;
 
@@ -130,8 +133,11 @@ struct Scanner<'a> {
     /// budget comes from one of the first `budget` scalar tokens; the
     /// parser compares no scalar token's value).
     values_left: usize,
-    /// Whether the tokens grow fallibly.
+    /// Whether the tokens and the scalars' text grow fallibly.
     fallible: bool,
+    /// Whether the scalar being scanned keeps its text (it is within the
+    /// budget: `values_left` is not 0); otherwise its text is not built.
+    keep: bool,
     /// The scan stopped past [`MAX_FLOW_DEPTH`].
     deep: bool,
 }
@@ -219,6 +225,47 @@ fn grow<T>(items: &mut Vec<T>, fallible: bool) -> Result<(), Halt> {
     ))
 }
 
+/// Make room in `out` for `more` bytes, fallibly with `fallible`: the
+/// growth `push_str`, `push` or `extend` makes there (amortized doubling),
+/// so the string's allocations are unchanged.
+fn room_for(out: &mut String, more: usize, fallible: bool) -> Result<(), Halt> {
+    if !fallible || out.capacity() - out.len() >= more {
+        return Ok(());
+    }
+    if !refuse::growth() && out.try_reserve(more).is_ok() {
+        return Ok(());
+    }
+    Err(Halt::OutOfMemory(out.len().saturating_add(more)))
+}
+
+/// Append `text` to `out` (fallibly with `fallible`).
+fn put(out: &mut String, text: &str, fallible: bool) -> Result<(), Halt> {
+    room_for(out, text.len(), fallible)?;
+    out.push_str(text);
+    Ok(())
+}
+
+/// Append `c` to `out` (fallibly with `fallible`).
+fn put_char(out: &mut String, c: char, fallible: bool) -> Result<(), Halt> {
+    room_for(out, c.len_utf8(), fallible)?;
+    out.push(c);
+    Ok(())
+}
+
+/// A copy of `value` (fallibly with `fallible`), as `clone` makes it: one
+/// allocation of exactly its length.
+fn copy(value: &str, fallible: bool) -> Result<String, Halt> {
+    if !fallible {
+        return Ok(value.to_owned());
+    }
+    let mut out = String::new();
+    if !value.is_empty() && (refuse::growth() || out.try_reserve_exact(value.len()).is_err()) {
+        return Err(Halt::OutOfMemory(value.len()));
+    }
+    out.push_str(value);
+    Ok(out)
+}
+
 /// How deep this check follows nested flow collections. The parser recurses;
 /// past this depth the collection is left unchecked (`FlowRead::checked`),
 /// which the reader refuses (inexactly). The YAML 1.2 scanner refuses more
@@ -280,10 +327,49 @@ impl Scanner<'_> {
         text.chars().enumerate().all(|(k, c)| self.peek(k) == c)
     }
 
-    fn take(&mut self, n: usize) -> String {
-        let text = self.chars[self.index..self.index + n].iter().collect();
+    /// The next `n` chars, read past (fallibly with `fallible`, with the
+    /// allocations `collect` makes: room for `n` bytes, then each char's).
+    fn take(&mut self, n: usize) -> Scan<String> {
+        let chars = &self.chars[self.index..self.index + n];
+        let text = if self.fallible {
+            let mut text = String::new();
+            room_for(&mut text, n, true)?;
+            for &c in chars {
+                put_char(&mut text, c, true)?;
+            }
+            text
+        } else {
+            chars.iter().collect()
+        };
         self.forward(n);
-        text
+        Ok(text)
+    }
+
+    /// The next `n` chars of the scalar being scanned, read past: built
+    /// only if it keeps its text ([`Scanner::keep`]).
+    fn take_text(&mut self, n: usize) -> Scan<String> {
+        if self.keep {
+            self.take(n)
+        } else {
+            self.forward(n);
+            Ok(String::new())
+        }
+    }
+
+    /// Append `text` to the scalar being scanned, if it keeps its text.
+    fn put_text(&self, out: &mut String, text: &str) -> Scan<()> {
+        if self.keep {
+            put(out, text, self.fallible)?;
+        }
+        Ok(())
+    }
+
+    /// Append `c` to the scalar being scanned, if it keeps its text.
+    fn put_text_char(&self, out: &mut String, c: char) -> Scan<()> {
+        if self.keep {
+            put_char(out, c, self.fallible)?;
+        }
+        Ok(())
     }
 
     fn forward(&mut self, n: usize) {
@@ -440,13 +526,15 @@ impl Scanner<'_> {
             '\'' | '"' => {
                 self.save_key();
                 self.allow_simple_key = false;
+                self.keep = self.values_left > 0;
                 let value = self.flow_scalar(ch == '"')?;
                 self.push_scalar(value, false)?;
             }
             _ if self.check_plain() => {
                 self.save_key();
                 self.allow_simple_key = false;
-                let value = self.plain();
+                self.keep = self.values_left > 0;
+                let value = self.plain()?;
                 self.push_scalar(value, true)?;
             }
             _ => return self.refuse(),
@@ -460,14 +548,19 @@ impl Scanner<'_> {
             || (!BLANK_OR_END.contains(&self.peek(1)) && ch == '-')
     }
 
-    /// The line breaks after a first one, folded as PyYAML folds them.
-    fn fold(out: &mut String, first: char, breaks: &str) {
-        if first != '\n' {
-            out.push(first);
-        } else if breaks.is_empty() {
-            out.push(' ');
+    /// The line breaks after a first one, folded as PyYAML folds them,
+    /// appended to `out` (the scalar's text if `keep`, else a piece whose
+    /// emptiness counts, always built).
+    fn fold(&self, out: &mut String, first: char, breaks: &str, keep: bool) -> Scan<()> {
+        if !keep {
+            return Ok(());
         }
-        out.push_str(breaks);
+        if first != '\n' {
+            put_char(out, first, self.fallible)?;
+        } else if breaks.is_empty() {
+            put_char(out, ' ', self.fallible)?;
+        }
+        put(out, breaks, self.fallible)
     }
 
     fn flow_scalar(&mut self, double: bool) -> Scan<String> {
@@ -489,20 +582,20 @@ impl Scanner<'_> {
             while !"'\"\\\0 \t\r\n\u{85}\u{2028}\u{2029}".contains(self.peek(length)) {
                 length += 1;
             }
-            let text = self.take(length);
-            out.push_str(&text);
+            let text = self.take_text(length)?;
+            self.put_text(out, &text)?;
             let ch = self.peek(0);
             if !double && ch == '\'' && self.peek(1) == '\'' {
-                out.push('\'');
+                self.put_text_char(out, '\'')?;
                 self.forward(2);
             } else if (double && ch == '\'') || (!double && (ch == '"' || ch == '\\')) {
-                out.push(ch);
+                self.put_text_char(out, ch)?;
                 self.forward(1);
             } else if double && ch == '\\' {
                 self.forward(1);
                 let ch = self.peek(0);
                 if let Some(replacement) = escape_replacement(ch) {
-                    out.push(replacement);
+                    self.put_text_char(out, replacement)?;
                     self.forward(1);
                 } else if let Some(length) = match ch {
                     'x' => Some(2),
@@ -523,12 +616,12 @@ impl Scanner<'_> {
                     let Some(c) = char::from_u32(code) else {
                         return self.refuse();
                     };
-                    out.push(c);
+                    self.put_text_char(out, c)?;
                     self.forward(length);
                 } else if BREAKS.contains(&ch) {
                     self.line_break();
                     let breaks = self.flow_scalar_breaks()?;
-                    out.push_str(&breaks);
+                    self.put_text(out, &breaks)?;
                 } else {
                     return self.refuse();
                 }
@@ -543,7 +636,7 @@ impl Scanner<'_> {
         while matches!(self.peek(length), ' ' | '\t') {
             length += 1;
         }
-        let whitespace = self.take(length);
+        let whitespace = self.take_text(length)?;
         let ch = self.peek(0);
         if ch == '\0' {
             return self.refuse();
@@ -551,9 +644,9 @@ impl Scanner<'_> {
         if BREAKS.contains(&ch) {
             let first = self.line_break();
             let breaks = self.flow_scalar_breaks()?;
-            Self::fold(out, first, &breaks);
+            self.fold(out, first, &breaks, self.keep)?;
         } else {
-            out.push_str(&whitespace);
+            self.put_text(out, &whitespace)?;
         }
         Ok(())
     }
@@ -568,7 +661,8 @@ impl Scanner<'_> {
                 self.forward(1);
             }
             if BREAKS.contains(&self.peek(0)) {
-                breaks.push(self.line_break());
+                let c = self.line_break();
+                self.put_text_char(&mut breaks, c)?;
             } else {
                 return Ok(breaks);
             }
@@ -576,7 +670,7 @@ impl Scanner<'_> {
     }
 
     /// `scan_plain` in the flow context, where indentation does not apply.
-    fn plain(&mut self) -> String {
+    fn plain(&mut self) -> Scan<String> {
         let mut out = String::new();
         let mut spaces = String::new();
         loop {
@@ -601,47 +695,51 @@ impl Scanner<'_> {
                 break;
             }
             self.allow_simple_key = false;
-            out.push_str(&spaces);
-            let text = self.take(length);
-            out.push_str(&text);
-            match self.plain_spaces() {
+            self.put_text(&mut out, &spaces)?;
+            let text = self.take_text(length)?;
+            self.put_text(&mut out, &text)?;
+            match self.plain_spaces()? {
                 Some(next) if !next.is_empty() && self.peek(0) != '#' => spaces = next,
                 _ => break,
             }
         }
-        out
+        Ok(out)
     }
 
     /// `scan_plain_spaces`: the folded white space, or None where a document
     /// separator follows a line break.
-    fn plain_spaces(&mut self) -> Option<String> {
+    ///
+    /// Its emptiness decides whether the scalar goes on, so it is built
+    /// whether or not the scalar keeps its text.
+    fn plain_spaces(&mut self) -> Scan<Option<String>> {
         let mut length = 0;
         while self.peek(length) == ' ' {
             length += 1;
         }
-        let whitespace = self.take(length);
+        let whitespace = self.take(length)?;
         if !BREAKS.contains(&self.peek(0)) {
-            return Some(whitespace);
+            return Ok(Some(whitespace));
         }
         let first = self.line_break();
         self.allow_simple_key = true;
         if self.document_separator() {
-            return None;
+            return Ok(None);
         }
         let mut breaks = String::new();
         while self.peek(0) == ' ' || BREAKS.contains(&self.peek(0)) {
             if self.peek(0) == ' ' {
                 self.forward(1);
             } else {
-                breaks.push(self.line_break());
+                let c = self.line_break();
+                put_char(&mut breaks, c, self.fallible)?;
                 if self.document_separator() {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
         let mut out = String::new();
-        Self::fold(&mut out, first, &breaks);
-        Some(out)
+        self.fold(&mut out, first, &breaks, true)?;
+        Ok(Some(out))
     }
 }
 
@@ -674,7 +772,11 @@ impl Parser<'_> {
     /// Keep the event `event()` (a node's unless an End; fallibly with
     /// `fallible`) while the budget lasts: the first node past it, and
     /// everything after, is not kept (nor made).
-    fn event(&mut self, node: bool, event: impl FnOnce() -> FlowEvent) -> Result<(), Halt> {
+    fn event(
+        &mut self,
+        node: bool,
+        event: impl FnOnce() -> Result<FlowEvent, Halt>,
+    ) -> Result<(), Halt> {
         if self.truncated {
             return Ok(());
         }
@@ -687,30 +789,33 @@ impl Parser<'_> {
         }
         // Made before the table grows, as `push(event())` makes it, so the
         // allocations come in the same order (Tools#336).
-        let event = event();
+        let event = event()?;
         grow(&mut self.events, self.fallible)?;
         self.events.push(event);
         Ok(())
     }
 
     fn empty(&mut self) -> Result<(), Halt> {
-        self.event(true, || FlowEvent::Scalar(String::new(), true))
+        self.event(true, || Ok(FlowEvent::Scalar(String::new(), true)))
     }
 
     fn node(&mut self) -> Result<(), Halt> {
         match self.tokens.get(self.at) {
             Some(Token::Scalar(value, plain)) => {
-                self.event(true, || FlowEvent::Scalar(value.clone(), *plain))?;
+                let fallible = self.fallible;
+                self.event(true, || {
+                    Ok(FlowEvent::Scalar(copy(value, fallible)?, *plain))
+                })?;
                 self.at += 1;
                 Ok(())
             }
             Some(Token::SequenceStart) => {
-                self.event(true, || FlowEvent::SequenceStart)?;
+                self.event(true, || Ok(FlowEvent::SequenceStart))?;
                 self.at += 1;
                 self.nested(Token::SequenceEnd)
             }
             Some(Token::MappingStart) => {
-                self.event(true, || FlowEvent::MappingStart)?;
+                self.event(true, || Ok(FlowEvent::MappingStart))?;
                 self.at += 1;
                 self.nested(Token::MappingEnd)
             }
@@ -737,7 +842,7 @@ impl Parser<'_> {
         loop {
             if self.is(std::slice::from_ref(&end)) {
                 self.at += 1;
-                self.event(false, || FlowEvent::End)?;
+                self.event(false, || Ok(FlowEvent::End))?;
                 return Ok(());
             }
             if !first {
@@ -750,7 +855,7 @@ impl Parser<'_> {
             if self.is(&[Token::Key]) {
                 self.at += 1;
                 if in_sequence {
-                    self.event(true, || FlowEvent::MappingStart)?;
+                    self.event(true, || Ok(FlowEvent::MappingStart))?;
                 }
                 if self.is(&[Token::Value, Token::Entry, end.clone()]) {
                     self.empty()?;
@@ -768,7 +873,7 @@ impl Parser<'_> {
                     self.empty()?;
                 }
                 if in_sequence {
-                    self.event(false, || FlowEvent::End)?;
+                    self.event(false, || Ok(FlowEvent::End))?;
                 }
             } else if !self.is(std::slice::from_ref(&end)) {
                 self.node()?;
@@ -811,6 +916,7 @@ pub(crate) fn pyyaml_flow(
         tokens: Vec::new(),
         values_left: budget,
         fallible,
+        keep: true,
         deep: false,
     };
     loop {
@@ -1017,8 +1123,15 @@ mod tests {
             2 => "{k: v}".to_owned(),
             _ => "[a, b: c]".to_owned(),
         };
-        let items: Vec<String> = (0..6000).map(item).collect();
-        let text = format!("x: [{}]", items.join(", "));
+        // Every scalar's text, its pieces and its event's copy grow
+        // fallibly too, so each is refused in turn: few items, but every
+        // form of scalar (quoted with escapes and folded breaks, plain over
+        // lines).
+        let items: Vec<String> = (0..600).map(item).collect();
+        let text = format!(
+            "x: [{}, \"e\\x41\\u00e9 \\\n  f\n\n g\", 'it''s', p q\n  r]",
+            items.join(", ")
+        );
         let chars: Vec<char> = text.chars().collect();
         let start = text.find('[').unwrap();
         for budget in [usize::MAX, 100] {
@@ -1026,7 +1139,7 @@ mod tests {
             let (_, tables) =
                 refusing(0, || pyyaml_flow(&chars, start, budget, true).ok().unwrap());
             // The tokens and (most with the full budget) the events, each by
-            // doubling.
+            // doubling, and the scalars' text.
             assert!(tables >= 2 * 7, "{tables} growths");
             // Not fallible: nothing is counted.
             let (_, none) = refusing(0, || {
@@ -1046,6 +1159,75 @@ mod tests {
                         assert_eq!(read.truncated, reference.truncated);
                     }
                     Err(FlowError::Refused(_)) => panic!("{nth}: refused"),
+                }
+            }
+        }
+    }
+    /// Tools#336 (review of #339): a scalar past the budget is scanned
+    /// without building its text, however long; one within it is built
+    /// (fallibly, with the growths it makes without `fallible`).
+    #[test]
+    fn a_scalar_past_the_budget_builds_no_text() {
+        // The most any one growth asks for, each refused in turn.
+        let largest = |budget: usize| {
+            let long = "b".repeat(100_000);
+            let text = format!("x: [a, {long}, \"{long}\", '{long}']");
+            let chars: Vec<char> = text.chars().collect();
+            let start = text.find('[').unwrap();
+            let reference = pyyaml_flow(&chars, start, budget, false).ok().unwrap();
+            let (read, made) =
+                refusing(0, || pyyaml_flow(&chars, start, budget, true).ok().unwrap());
+            assert_eq!(read.events, reference.events);
+            (1..=made)
+                .map(
+                    |nth| match refusing(nth, || pyyaml_flow(&chars, start, budget, true)).0 {
+                        Err(FlowError::OutOfMemory(bytes)) => bytes,
+                        _ => panic!("{nth}: not out of memory"),
+                    },
+                )
+                .max()
+                .unwrap()
+        };
+        // Budget 1: the collection's event, and one scalar token's value
+        // (`a`'s): the long scalars' text is never built.
+        assert!(largest(1) < 100_000, "{}", largest(1));
+        // Within it, it is built, fallibly.
+        assert!(largest(usize::MAX) >= 100_000);
+    }
+
+    /// Tools#336 (review of #339): long scalars after many items and
+    /// before them, each growth refused in turn: out of memory, never an
+    /// abort, and with every growth made, the reading unchanged.
+    #[test]
+    fn long_scalars_that_cannot_grow_are_out_of_memory() {
+        let long = format!("\"{}\"", "a".repeat(5_000));
+        for text in [
+            format!(
+                "x: [{}{}]",
+                "[],".repeat(2_000),
+                [long.as_str(); 4].join(",")
+            ),
+            format!(
+                "x: [{},{}[]]",
+                [long.as_str(); 4].join(","),
+                "[],".repeat(2_000)
+            ),
+        ] {
+            let chars: Vec<char> = text.chars().collect();
+            let start = text.find('[').unwrap();
+            for budget in [usize::MAX, 1_000] {
+                let reference = pyyaml_flow(&chars, start, budget, false).ok().unwrap();
+                let (_, made) =
+                    refusing(0, || pyyaml_flow(&chars, start, budget, true).ok().unwrap());
+                for nth in 1..=made + 1 {
+                    match refusing(nth, || pyyaml_flow(&chars, start, budget, true)).0 {
+                        Err(FlowError::OutOfMemory(bytes)) => assert!(nth <= made && bytes > 0),
+                        Ok(read) => {
+                            assert_eq!(nth, made + 1);
+                            assert_eq!(read.events, reference.events);
+                        }
+                        Err(FlowError::Refused(_)) => panic!("{nth}: refused"),
+                    }
                 }
             }
         }
