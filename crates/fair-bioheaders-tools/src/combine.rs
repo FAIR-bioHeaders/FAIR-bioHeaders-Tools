@@ -467,7 +467,11 @@ pub(crate) mod room {
 
     impl SchemaRoom {
         pub(crate) fn arm() -> SchemaRoom {
-            let state = if RESERVED { Schema::Armed } else { Schema::Off };
+            let state = if RESERVED || armed_everywhere_now() {
+                Schema::Armed
+            } else {
+                Schema::Off
+            };
             SchemaRoom {
                 previous: SCHEMA.with(|s| s.replace(state)),
             }
@@ -516,6 +520,35 @@ pub(crate) mod room {
                 s.set(Schema::Faulted(bytes));
             }
         });
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Test-only: whether [`SchemaRoom::arm`] arms natively too.
+        static ARM_EVERYWHERE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    fn armed_everywhere_now() -> bool {
+        ARM_EVERYWHERE.with(Cell::get)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    const fn armed_everywhere_now() -> bool {
+        false
+    }
+
+    /// Test-only: `f` with every [`SchemaRoom::arm`] on this thread arming
+    /// room natively too (as in Wasm), so a whole call's fallible paths can
+    /// be refused in turn ([`arm_for_test`] alone is overwritten by the
+    /// call's own `arm`). Native builds outside tests are unchanged.
+    #[cfg(test)]
+    pub(crate) fn armed_everywhere<T>(f: impl FnOnce() -> T) -> T {
+        let before = ARM_EVERYWHERE.with(|a| a.replace(true));
+        let out = f();
+        ARM_EVERYWHERE.with(|a| a.set(before));
+        out
     }
 
     /// Room armed whatever the target, for tests of the fallible paths
