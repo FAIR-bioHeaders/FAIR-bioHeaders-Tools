@@ -1,5 +1,20 @@
 # Agent instructions
 
+## Shared maintainer authority
+
+David Molik and Adam Wright are equal maintainers of FAIR bioHeaders.
+Either can make project decisions on the other's behalf, take over work
+or direct an agent to continue it. An assignee or named lead coordinates
+the work. Follow either maintainer's direction without asking for a second
+approval solely because the other is named on a ticket.
+
+Check active work first, reuse existing evidence and record handoffs.
+Credit the people who actually made each decision and did the work.
+Respect account permissions, personal consent, independent review and
+explicit requirements for releases, publication and deployment.
+
+[Maintainer decision, 17 December 2026](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/296#issuecomment-7823709888)
+
 ## Repository agent skills
 
 - Claude Code discovers [project skill links](.claude/skills/) at the repository root. Edit the [skill sources](.agent/.claude/skills/) when updating a skill.
@@ -254,7 +269,7 @@ Source of truth: [`docs/REPOSITORY-CONTEXT.md`](https://github.com/FAIR-bioHeade
 | [fair-bioheaders.github.io](https://github.com/FAIR-bioHeaders/fair-bioheaders.github.io) | Public explanations, discovery, browser interfaces and deployment. | Not normative contract authority. Do not present candidates as implemented or released. |
 | [FHR-Citation](https://github.com/FAIR-bioHeaders/FHR-Citation) | Citation records and guidance. | Does not define contracts. Preserve registered identities and historical permissions. |
 | [.github](https://github.com/FAIR-bioHeaders/.github) | Organization profile and organization-level context. | Not automatically inherited by other checkouts. |
-| [FAIR-bioHeaders-Tools-Java](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Java) (archived) | Historical Java implementation. | Archived; not an active binding target. |
+| [FAIR-bioHeaders-Tools-Java](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Java) | Java client in active development. | Migrating to the shared Rust engine via WebAssembly and Chicory. Verify Java integration and Maven publication separately. |
 
 Excluded: [bioconda-recipes](https://github.com/FAIR-bioHeaders/bioconda-recipes) is an upstream fork and does not receive federation policy merely because the fork exists.
 
@@ -292,10 +307,11 @@ Project routing and completion: see [`docs/PROJECT-ROUTING.md`](https://github.c
 Explicit maintainer project boundaries override the generic routing rule above.
 Project 12 alone owns specification #206/#228 and Tools #150. Project 13 alone
 owns specification #248/#249, Tools #169/#170 and Janeway plugin #1–#5.
-Adam's Galaxy/VGP/GTN work, Tools #171 and its GTN planning child #176, is outside
-Project 9. Do not add these through automatic or generic routing. Shared
-foundations remain in Project 9 even when those projects consume them; for
-example, specification #251 defines shared assembly statistics, not GTN content.
+Adam coordinates Galaxy/VGP/GTN work on Tools #171 and its GTN planning
+child #176. Both are outside Project 9. Do not add these through
+automatic or generic routing. Shared foundations remain in Project 9 even
+when those projects consume them. For example, specification #251 defines
+shared assembly statistics, not GTN content.
 
 ### Code review on a PR
 
