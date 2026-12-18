@@ -35,6 +35,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 /**
@@ -234,13 +235,55 @@ public final class FhCore {
     };
 
     /**
-     * The latest translation by module digest, weakly held: the instances using a translation
-     * hold it (and through it its module and classes), so it lives exactly as long as they do.
-     * Later instances of the same module object reuse it while it lives; another module object
-     * with the same bytes gets its own classes, loaded from {@link #CLASS_BYTES}.
+     * The live translations of each digest's module objects, weakly held: the instances using a
+     * translation hold it (and through it its module and classes), so it lives exactly as long
+     * as they do. Each live module object keeps its own (Chicory's factory accepts only that
+     * object); a module object with no live translation gets classes loaded from {@link
+     * #CLASS_BYTES}, or translates the module if they are not cached.
      */
-    private static final ConcurrentHashMap<String, WeakReference<Translation>> TRANSLATIONS =
-            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Translations> TRANSLATIONS = new ConcurrentHashMap<>();
+
+    /** One digest's live translations; its lock serializes translating that digest. */
+    private static final class Translations {
+        private final ReentrantLock lock = new ReentrantLock();
+        private final List<WeakReference<Translation>> live = new ArrayList<>();
+
+        Translation of(WasmModule module) {
+            lock.lock();
+            try {
+                live.removeIf(r -> r.get() == null);
+                for (WeakReference<Translation> r : live) {
+                    Translation t = r.get();
+                    if (t != null && t.module() == module) {
+                        return t;
+                    }
+                }
+                Translation t = new Translation(module,
+                        MachineFactoryCompiler.builder(module).withCache(CLASS_BYTES_CACHE).compile());
+                live.add(new WeakReference<>(t));
+                return t;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /** Whether no translation is live; false, without waiting, while one is being made. */
+        boolean unused() {
+            if (!lock.tryLock()) {
+                return false;
+            }
+            try {
+                live.removeIf(r -> r.get() == null);
+                return live.isEmpty();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    // bundledModule()'s translation, held for the life of the JVM (as the jar's module is), so
+    // new FhCore(bundledModule(), true) translates once and then costs nothing more.
+    private static volatile Translation bundledTranslation;
 
     private static Translation translation(WasmModule module) {
         String digest = module.digest();
@@ -249,26 +292,25 @@ public final class FhCore {
             // built with WasmModule.builder()): nothing to key a cache on; translate every time.
             return new Translation(module, MachineFactoryCompiler.compile(module));
         }
-        WeakReference<Translation> held = TRANSLATIONS.get(digest);
-        Translation t = held == null ? null : held.get();
-        if (t != null && t.module() == module) {
-            return t;
+        Translation held = bundledTranslation;
+        if (held != null && held.module() == module) {
+            return held;
         }
-        TRANSLATIONS.values().removeIf(r -> r.get() == null);
-        // compute() serializes instances of one digest, so concurrent first instances of a
-        // module translate it once; the others then load its classes from the bytes.
-        Translation[] out = new Translation[1];
-        TRANSLATIONS.compute(digest, (k, r) -> {
-            Translation current = r == null ? null : r.get();
-            if (current != null && current.module() == module) {
-                out[0] = current;
-                return r;
+        // Digests with no live translation are dropped, so the map tracks live modules only.
+        // (A caller still holding a dropped entry translates into it; its translation is then
+        // not shared, which costs time, not correctness.)
+        TRANSLATIONS.forEach((k, v) -> {
+            if (!k.equals(digest) && v.unused()) {
+                TRANSLATIONS.remove(k, v);
             }
-            out[0] = new Translation(module,
-                    MachineFactoryCompiler.builder(module).withCache(CLASS_BYTES_CACHE).compile());
-            return new WeakReference<>(out[0]);
         });
-        return out[0];
+        // The translation runs under this digest's lock only: callers of the same digest
+        // translate once, and the others load the cached classes; other digests never wait.
+        Translation t = TRANSLATIONS.computeIfAbsent(digest, k -> new Translations()).of(module);
+        if (module == bundled) {
+            bundledTranslation = t;
+        }
+        return t;
     }
 
     /** The module bundled in this jar, parsed once. */
@@ -320,12 +362,15 @@ public final class FhCore {
      * translate them. The translated class bytes are then cached by the module's digest (the
      * SHA-256 of its bytes, custom sections included; about 2 MB for the bundled module, softly
      * held, so the JVM may drop them under memory pressure), so another parse of the same bytes
-     * loads its classes in a fraction of a second. Instances of the same module object share
-     * one set of classes while any of them is alive; the classes are collected with the last
-     * instance. A module without a digest (parsed with {@code
+     * loads its classes in a fraction of a second. Each module object gets its own classes
+     * (their own metaspace), shared by its instances while any of them is alive and collected
+     * with the last one; those of {@link #bundledModule()} are kept for the life of the JVM, so
+     * {@code new FhCore(bundledModule(), true)} translates once. A module without a digest (parsed with {@code
      * -Dcom.dylibso.chicory.wasm.Parser.DIGEST_ALGORITHM=none} or built with {@code
      * WasmModule.builder()}) is translated for every instance. Safe to call from several
-     * threads.
+     * threads: concurrent first instances of the same bytes translate them once, and
+     * translating one module never makes instances of another wait. A failure to translate or
+     * instantiate the module is Chicory's runtime exception, not an {@link FhException}.
      */
     public FhCore(WasmModule module, boolean compiled) {
         this(module, compiled, DEFAULT_STACK_BYTES);

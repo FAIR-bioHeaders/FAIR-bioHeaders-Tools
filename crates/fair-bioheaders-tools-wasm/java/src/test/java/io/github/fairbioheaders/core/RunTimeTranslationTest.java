@@ -105,6 +105,14 @@ class RunTimeTranslationTest {
         for (WasmModule m : List.of(ma, mb, parse(base), ma, parse(b))) {
             assertFalse(new FhCore(m, true).poisoned());
         }
+        // Two live module objects of the same bytes, alternating: each keeps its own classes.
+        WasmModule p1 = parse(base);
+        WasmModule p2 = parse(base);
+        List<FhCore> live = new ArrayList<>();
+        for (WasmModule m : List.of(p1, p2, p1, p2)) {
+            live.add(new FhCore(m, true));
+        }
+        live.forEach(core -> assertFalse(core.poisoned()));
     }
 
     @Test
