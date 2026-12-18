@@ -67,8 +67,13 @@ class FhCoreTest {
     @Test
     void theThreeMachinesGiveTheSameResults() throws Exception {
         // load(): the jar's build-time translation; the run-time compiler; the interpreter.
-        byte[] fasta = corpus("valid/fasta-lf.fhr.fasta");
-        byte[] gff = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        // The corpus files when FH_SPEC_34BBE21A is set (required in CI); otherwise small inputs
+        // of the same kinds, so the comparison runs without the corpus.
+        boolean haveCorpus = System.getenv("FH_SPEC_34BBE21A") != null || REQUIRE;
+        byte[] fasta = haveCorpus ? corpus("valid/fasta-lf.fhr.fasta")
+                : ">s1 a sequence\nACGTACGTAC\nGT\n".getBytes(StandardCharsets.US_ASCII);
+        byte[] gff = haveCorpus ? corpus("valid/fhgff3-crlf.fhgff3.gff3")
+                : "##gff-version 3\r\nchr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\r\n".getBytes(StandardCharsets.US_ASCII);
         List<String> results = new ArrayList<>();
         for (FhCore core : List.of(
                 FhCore.load(), new FhCore(FhCore.bundledModule(), true), FhCore.loadInterpreted())) {

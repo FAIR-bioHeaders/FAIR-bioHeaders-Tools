@@ -35,7 +35,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -243,14 +245,25 @@ public final class FhCore {
      */
     private static final ConcurrentHashMap<String, Translations> TRANSLATIONS = new ConcurrentHashMap<>();
 
-    /** One digest's live translations; its lock serializes translating that digest. */
+    /**
+     * One digest's live translations; its lock serializes translating that digest. A sweep
+     * retires an entry with no live translation (under its lock, without waiting for it), so a
+     * caller that fetched the entry before it was retired starts again with the current one,
+     * and a digest is translated once however the sweep interleaves. An entry whose
+     * translations have all been collected stays in the map until a later sweep retires it.
+     */
     private static final class Translations {
         private final ReentrantLock lock = new ReentrantLock();
         private final List<WeakReference<Translation>> live = new ArrayList<>();
+        private boolean retired;
 
+        /** The module's translation, made if it has none; null if this entry was retired. */
         Translation of(WasmModule module) {
             lock.lock();
             try {
+                if (retired) {
+                    return null;
+                }
                 live.removeIf(r -> r.get() == null);
                 for (WeakReference<Translation> r : live) {
                     Translation t = r.get();
@@ -260,6 +273,7 @@ public final class FhCore {
                 }
                 Translation t = new Translation(module,
                         MachineFactoryCompiler.builder(module).withCache(CLASS_BYTES_CACHE).compile());
+                TRANSLATIONS_MADE.incrementAndGet();
                 live.add(new WeakReference<>(t));
                 return t;
             } finally {
@@ -267,22 +281,40 @@ public final class FhCore {
             }
         }
 
-        /** Whether no translation is live; false, without waiting, while one is being made. */
-        boolean unused() {
+        /** Retire this entry of {@code digest} if no translation is live; never waits. */
+        void retireIfUnused(String digest) {
             if (!lock.tryLock()) {
-                return false;
+                return; // a translation is being made or looked up: in use
             }
             try {
                 live.removeIf(r -> r.get() == null);
-                return live.isEmpty();
+                if (live.isEmpty()) {
+                    retired = true;
+                    TRANSLATIONS.remove(digest, this);
+                }
             } finally {
                 lock.unlock();
             }
         }
     }
 
+    // Test seams (package-private; RunTimeTranslationTest). The number of Translations made
+    // (a translation or a load from the cached class bytes), and a hook run between fetching a
+    // digest's entry and locking it. Null in production.
+    static final AtomicInteger TRANSLATIONS_MADE = new AtomicInteger();
+    static volatile Consumer<String> beforeTranslationLock;
+
+    /** Retire every digest's entry with no live translation but {@code keep}'s (null: none). */
+    static void sweepTranslations(String keep) {
+        TRANSLATIONS.forEach((k, v) -> {
+            if (!k.equals(keep)) {
+                v.retireIfUnused(k);
+            }
+        });
+    }
+
     // bundledModule()'s translation, held for the life of the JVM (as the jar's module is), so
-    // new FhCore(bundledModule(), true) translates once and then costs nothing more.
+    // new FhCore(bundledModule(), true) translates once and then costs nothing more. Set once.
     private static volatile Translation bundledTranslation;
 
     private static Translation translation(WasmModule module) {
@@ -297,18 +329,26 @@ public final class FhCore {
             return held;
         }
         // Digests with no live translation are dropped, so the map tracks live modules only.
-        // (A caller still holding a dropped entry translates into it; its translation is then
-        // not shared, which costs time, not correctness.)
-        TRANSLATIONS.forEach((k, v) -> {
-            if (!k.equals(digest) && v.unused()) {
-                TRANSLATIONS.remove(k, v);
-            }
-        });
+        sweepTranslations(digest);
         // The translation runs under this digest's lock only: callers of the same digest
         // translate once, and the others load the cached classes; other digests never wait.
-        Translation t = TRANSLATIONS.computeIfAbsent(digest, k -> new Translations()).of(module);
+        Translation t;
+        do {
+            Translations entry = TRANSLATIONS.computeIfAbsent(digest, k -> new Translations());
+            Consumer<String> hook = beforeTranslationLock;
+            if (hook != null) {
+                hook.accept(digest);
+            }
+            t = entry.of(module);
+        } while (t == null);
         if (module == bundled) {
-            bundledTranslation = t;
+            synchronized (FhCore.class) {
+                if (bundledTranslation == null) {
+                    bundledTranslation = t;
+                }
+                // Racing first instances got the same translation (one per module object).
+                t = bundledTranslation.module() == module ? bundledTranslation : t;
+            }
         }
         return t;
     }

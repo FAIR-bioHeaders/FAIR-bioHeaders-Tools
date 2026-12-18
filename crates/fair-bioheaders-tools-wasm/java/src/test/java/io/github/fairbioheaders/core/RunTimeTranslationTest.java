@@ -94,6 +94,59 @@ class RunTimeTranslationTest {
     }
 
     @Test
+    void theBundledModuleIsTranslatedOnceAndKept() throws Exception {
+        FhCore first = new FhCore(FhCore.bundledModule(), true);
+        assertFalse(first.poisoned());
+        first = null;
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+        }
+        int made = FhCore.TRANSLATIONS_MADE.get();
+        FhCore second = new FhCore(FhCore.bundledModule(), true);
+        assertFalse(second.poisoned());
+        assertEquals(made, FhCore.TRANSLATIONS_MADE.get(), "bundledModule()'s classes were made again");
+    }
+
+    @Test
+    void twoLiveParsesOfTheSameBytesEachKeepTheirClasses() {
+        byte[] bytes = withCustomSection(tiny(), "fh-test", "alternate");
+        WasmModule p1 = parse(bytes);
+        WasmModule p2 = parse(bytes);
+        int made = FhCore.TRANSLATIONS_MADE.get();
+        List<FhCore> live = new ArrayList<>();
+        for (WasmModule m : List.of(p1, p2, p1, p2, p1, p2)) {
+            live.add(new FhCore(m, true));
+        }
+        live.forEach(core -> assertFalse(core.poisoned()));
+        assertEquals(made + 2, FhCore.TRANSLATIONS_MADE.get(), "one set of classes per live module object");
+    }
+
+    @Test
+    void aSweepBetweenFetchAndLockStillTranslatesOnce() {
+        // The race: this caller fetches the digest's (new, empty) entry; before it locks it, a
+        // sweep retires the entry and another caller makes a new one and translates into it.
+        WasmModule m = parse(withCustomSection(tiny(), "fh-test", "sweep-race"));
+        List<FhCore> live = new ArrayList<>();
+        boolean[] fired = {false};
+        int made = FhCore.TRANSLATIONS_MADE.get();
+        FhCore.beforeTranslationLock = digest -> {
+            if (!fired[0] && digest.equals(m.digest())) {
+                fired[0] = true;
+                FhCore.sweepTranslations(null);
+                live.add(new FhCore(m, true));
+            }
+        };
+        try {
+            live.add(new FhCore(m, true));
+        } finally {
+            FhCore.beforeTranslationLock = null;
+        }
+        assertTrue(fired[0]);
+        live.forEach(core -> assertFalse(core.poisoned()));
+        assertEquals(made + 1, FhCore.TRANSLATIONS_MADE.get(), "the module was translated twice");
+    }
+
+    @Test
     void modulesDifferingOnlyInCustomSectionsEachRunCompiled() {
         byte[] base = tiny();
         byte[] a = withCustomSection(base, "fh-test", "a");
