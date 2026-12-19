@@ -105,9 +105,9 @@ def fhr_json(extra):
     return ("{" + FHR_JSON_FIELDS + ", " + extra + "}").encode()
 
 
-# Review 6088963147 finding 1: canonical text switches to exponent form past
-# 1,000 digits; the binding must still return the exact int, for both the
-# JSON and YAML loaders and with exact_decimals on or off.
+# Review 6088963147 finding 1: before Tools#335 an integer's canonical text
+# was `<digits>e0` past 1,000 digits; the binding must return the exact int,
+# for both the JSON and YAML loaders and with exact_decimals on or off.
 @pytest.mark.parametrize("exact_decimals", [False, True])
 @pytest.mark.parametrize(
     "text,value",

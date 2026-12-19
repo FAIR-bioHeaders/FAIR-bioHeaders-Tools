@@ -30,7 +30,10 @@ Fixed:
   exponent form past 1,000 digits. The same integers' schema messages
   and YAML duplicate-key messages show the digits, as Python does.
   Emitted headers, checksums and every validation outcome are
-  unchanged (header lines already wrote the digits).
+  unchanged (header lines already wrote the digits). A Python host that
+  reads such metadata JSON with `json.loads` now gets Python's
+  4,300-digit `ValueError` for a longer integer, where `<digits>e+0`
+  loaded silently as `inf`.
 - **Numbers whose exponent is at the `i64` limits are written exactly,
   not a panic, and their texts read back (spec 017 T092, Tools#334).**
   `Number::canonical()` (so `json_text()`, `Display` and `==`) and
