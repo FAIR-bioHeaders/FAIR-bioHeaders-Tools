@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import io
 import os
+import sys
 import threading
 from decimal import Decimal
 
@@ -134,9 +135,62 @@ def test_integers_past_1000_digits_are_exact_ints(text, value, exact_decimals):
         assert got == value
 
 
+@pytest.fixture(params=["default", "_pydecimal"])
+def decimal_module(request, monkeypatch):
+    """The `decimal` module the binding imports for exact decimals: the
+    interpreter's own, and the pure-Python `_pydecimal` (what `decimal` is
+    where `_decimal` is not built, as on CPython 3.15 test runners), whose
+    `Decimal(str)` converts the digits to an int and so refuses more than
+    Python's 4,300-digit limit."""
+    if request.param == "_pydecimal":
+        import _pydecimal
+
+        monkeypatch.setitem(sys.modules, "decimal", _pydecimal)
+        return _pydecimal
+    import decimal
+
+    return decimal
+
+
+def decimal_parts(text):
+    """`Decimal(text).as_tuple()`, computed without converting the digits to
+    an int (so for any length, under either implementation)."""
+    sign = 1 if text.startswith("-") else 0
+    body = text.lstrip("+-")
+    significand, _, exponent = body.lower().partition("e")
+    whole, _, fraction = significand.partition(".")
+    digits = tuple(int(d) for d in (whole + fraction).lstrip("0")) or (0,)
+    return (sign, digits, int(exponent or 0) - len(fraction))
+
+
+# Exact decimals are the canonical text's `Decimal`, under either `decimal`
+# implementation (the binding builds it from its sign, digits and exponent).
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("1.10", "1.1"),
+        ("-0.00120", "-0.0012"),
+        ("1.5e+3", "1500"),
+        ("1.0", "1"),
+        ("-0.0", "0"),
+        ("0.1e-1100", "1E-1101"),
+        ("7" * 1001 + ".0", "7" * 1001),
+    ],
+)
+def test_exact_decimals_are_the_canonical_text(text, expected, decimal_module):
+    report = fht.Engine(exact_decimals=True).validate(
+        fhr_json(f'"x-value": {text}'), container="metadata-json"
+    )
+    got = report.metadata["x-value"]
+    assert type(got) is decimal_module.Decimal
+    assert got.as_tuple() == decimal_module.Decimal(expected).as_tuple()
+    assert str(got) == str(decimal_module.Decimal(expected))
+
+
 # Tools#333: a finite decimal with 655,360 or more digits after its point is
 # valid under R13 and reads as Python's float() of the same literal (it was
 # read as infinite and refused); one past the binary64 range still is not.
+# Exact, it is the same Decimal, under either `decimal` implementation.
 @pytest.mark.parametrize("exact_decimals", [False, True])
 @pytest.mark.parametrize(
     "text,finite",
@@ -148,7 +202,7 @@ def test_integers_past_1000_digits_are_exact_ints(text, value, exact_decimals):
     ],
     ids=["one", "negative-exponent", "below-overflow", "overflow"],
 )
-def test_long_fractions_are_finite(text, finite, exact_decimals):
+def test_long_fractions_are_finite(text, finite, exact_decimals, decimal_module):
     engine = fht.Engine(exact_decimals=exact_decimals)
     for data, container in (
         (fhr_json(f'"x-value": {text}'), "metadata-json"),
@@ -159,7 +213,8 @@ def test_long_fractions_are_finite(text, finite, exact_decimals):
         if finite:
             got = report.metadata["x-value"]
             if exact_decimals:
-                assert got == Decimal(text)
+                assert type(got) is decimal_module.Decimal
+                assert got.as_tuple() == decimal_parts(text)
             else:
                 assert isinstance(got, float) and got == float(text)
 

@@ -72,10 +72,12 @@ enum Digits {
 
 /// Significant digits kept when a long mantissa with a large exponent is
 /// rounded to binary64 (Tools#333, [`Number::nearest_f64`]): more than the
-/// 767 significant digits of any binary64 rounding boundary (a point
-/// halfway between two adjacent values, or between the largest and
-/// 2^1024), so these digits, with a `1` after them standing for any nonzero
-/// digits dropped, round as the whole value does.
+/// significant digits of any binary64 rounding boundary. A binary64 value
+/// has at most 767; a boundary (a point halfway between two adjacent
+/// values, or between the largest and 2^1024) has at most 768, for example
+/// `(2^53 + 1) * 2^-1075` = `(2^53 + 1) * 5^1075 / 10^1075`. So these
+/// digits, with a `1` after them standing for the nonzero digits dropped,
+/// round as the whole value does.
 const F64_DIGITS: usize = 800;
 
 /// The range of a [`Digits::Lexeme`]'s second part (empty at `head.1`).
@@ -542,11 +544,13 @@ impl Number {
             digits.push_range(&mut text, 0, F64_DIGITS);
             // In `i128`: the exponent is any `i64` and the digits dropped
             // can number up to `isize::MAX`.
-            let mut exponent = i128::from(self.exponent) + (digits.len() - F64_DIGITS) as i128;
-            if digits.any_nonzero_from(F64_DIGITS) {
-                text.push('1');
-                exponent -= 1;
-            }
+            let exponent = i128::from(self.exponent) + (digits.len() - F64_DIGITS) as i128;
+            // A decimal's mantissa ends in a nonzero digit (its trailing
+            // zeros are in its exponent; only an integer keeps them, and its
+            // exponent is 0), so some digit dropped is nonzero: the `1`.
+            debug_assert!(digits.any_nonzero_from(F64_DIGITS));
+            text.push('1');
+            let exponent = exponent - 1;
             text.push('e');
             text.push_str(&exponent.to_string());
             Some(text)
@@ -661,14 +665,14 @@ impl Number {
             // 309 digits, so the bits decide all but that range.
             Digits::Binary(value) => match value.bits() {
                 ..=1023 => return false,
-                1025.. => return true,
-                _ => 309,
+                1024 => 309,
+                _ => return true,
             },
         };
         match order {
             ..=308 => false,
-            310.. => true,
-            _ => self.nearest_f64().is_infinite(),
+            309 => self.nearest_f64().is_infinite(),
+            _ => true,
         }
     }
 
@@ -1939,6 +1943,14 @@ mod tests {
             (format!("{below}.{}", "9".repeat(F)), f64::MAX),
             (format!("-{threshold}.{tiny}"), f64::NEG_INFINITY),
             (format!("0.{}{}", "0".repeat(400), "1".repeat(F)), 0.0),
+            // Orders 308 and 310 (digits before the point), either side of
+            // the one whose digits decide.
+            (format!("{}.{}", "9".repeat(308), "9".repeat(F)), 1e308),
+            (format!("1{}.{tiny}", "0".repeat(309)), f64::INFINITY),
+            // Not only infinity: the old parse read this exponent as
+            // -65,536, so this value, which underflows to 0, as about
+            // 1.11e-237.
+            (format!("{}e-655360", "1".repeat(65_300)), 0.0),
             (format!("4.9406564584124654{tiny}e-324"), 5e-324),
             (half_min.clone(), 0.0),
             (format!("{half_min}{tiny}"), 5e-324),
@@ -1961,23 +1973,49 @@ mod tests {
             assert_eq!(n.as_f64(), (*expected, false), "{what}");
             assert!(n.differs_in_python(), "{what}");
             // The implementation before: the same wherever its parse could
-            // read the exponent, infinite for the long fractions past it.
+            // read the exponent; past it (-655,360 or below, read as -65,536
+            // to -655,359), a larger magnitude than the value's: infinity,
+            // or a finite nonzero value where the value underflows to 0.
             let old = Old::parse_decimal(lexeme).unwrap();
             if old.to_f64().to_bits() != value.to_bits() {
                 misread += 1;
-                assert!(n.exponent.unsigned_abs() >= 0x10000, "{what}");
-                assert!(
-                    old.overflows_binary64() && !n.overflows_binary64(),
-                    "{what}"
-                );
+                assert!(n.exponent <= -655_360, "{what}");
+                assert!(old.to_f64().abs() > value.abs(), "{what}");
+                assert!(!n.overflows_binary64(), "{what}");
             } else {
                 assert_eq!(old.overflows_binary64(), n.overflows_binary64(), "{what}");
             }
         }
         // 655,360 and 655,361 digits after the point, 1,000,000 and the
         // negative (not `e+5`, whose exponent, -655,355, the old parse
-        // read), and the eight 700,000-digit fractions of finite values.
-        assert_eq!(misread, 12);
+        // read), the nine 700,000-digit fractions of finite values, and the
+        // 65,300 ones read as a finite nonzero value.
+        assert_eq!(misread, 14);
+        // An integer read from binary digits: its bits decide, but for
+        // 1,024 bits, where the value does (2^1024 - 2^970 overflows).
+        for (value, overflows) in [
+            (threshold.clone() - 1, false),
+            (threshold.clone(), true),
+            (threshold.clone() + 1, true),
+            (BigInt::from(1) << 1023, false),
+            ((BigInt::from(1) << 1024) - 1, true),
+            (BigInt::from(1) << 1024, true),
+        ] {
+            for lexeme in [
+                format!("0x{value:x}"),
+                format!("-0x{value:x}"),
+                format!("0o{value:o}"),
+            ] {
+                // `-0x` is not a YAML/JSON integer: built from the value.
+                let n = match lexeme.strip_prefix('-') {
+                    Some(_) => Number::from_bigint(-value.clone(), lexeme.clone()),
+                    None => Number::parse_int(&lexeme).unwrap(),
+                };
+                assert!(matches!(n.digits, Digits::Binary(_)), "{lexeme}");
+                assert_eq!(n.overflows_binary64(), overflows, "{lexeme}");
+                assert_eq!(n.to_f64().is_infinite(), overflows, "{lexeme}");
+            }
+        }
     }
 
     /// Tools#333 through the engine: a record with a finite decimal of

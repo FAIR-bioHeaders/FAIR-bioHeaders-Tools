@@ -23,13 +23,19 @@ Fixed:
   infinite (spec 017 T094, Tools#333).** A decimal with 655,360 or more
   digits after its point, such as `1.000…01`, was read as infinity on its
   way to `f64` (Rust's float parser stops reading an exponent at 65,536),
-  so R13 refused it, and long fractions of values near `f64::MAX` or of
-  tiny values were misread the same way. R13 now decides overflow from
+  so R13 refused it. More generally, a decimal with an exponent of
+  -655,360 or below and a mantissa of about 65,213 digits or more was
+  read as a larger value: infinity (long fractions of values near
+  `f64::MAX` or of tiny values too), or a finite nonzero value where the
+  value underflows to 0. R13 now decides overflow from
   the digit count and the exponent (a value overflows binary64 only when
   its magnitude rounds above `f64::MAX`), and such a value's nearest
   binary64 is rounded correctly, as Python's `float()` reads it: the
   record is valid and its header writes `1.0`. Every other number's
-  `to_f64` and R13 result is unchanged.
+  `to_f64` and R13 result is unchanged. The Python binding's
+  `exact_decimals` now builds each `Decimal` from its sign, digits and
+  exponent (the same value), so a decimal of more than 4,300 digits also
+  loads where `decimal` is the pure-Python `_pydecimal`, which refused it.
 - **Numbers whose exponent is at the `i64` limits are written exactly,
   not a panic, and their texts read back (spec 017 T092, Tools#334).**
   `Number::canonical()` (so `json_text()`, `Display` and `==`) and
