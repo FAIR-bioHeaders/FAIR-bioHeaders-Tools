@@ -212,10 +212,10 @@ fn value_to_py<'py>(
         Value::Number(n) => match n.kind() {
             NumberKind::Int => match n.as_i64() {
                 Some(i) => i.into_pyobject(py)?.into_any(),
-                // Beyond i64, build the int from the exact BigInt's bytes: the
-                // canonical text switches to exponent form past 1,000 digits,
-                // which int() rejects, and int(str) is also bound by Python's
-                // integer string-conversion digit limit.
+                // Beyond i64, build the int from the exact BigInt's bytes:
+                // int(str) is bound by Python's integer string-conversion
+                // digit limit (and the canonical text was `<digits>e0` past
+                // 1,000 digits before Tools#335, which int() rejects).
                 None => {
                     let exact = n.to_bigint().ok_or_else(|| {
                         PyValueError::new_err("integer value cannot be expanded exactly")
