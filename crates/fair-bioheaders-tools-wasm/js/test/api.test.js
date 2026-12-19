@@ -1701,7 +1701,14 @@ test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit,
   assert.deepEqual([r.report.model, r.report.header, r.report.checksum, r.report.feature], ["pass", "pass", "verify", "not-run"]);
   assert.deepEqual(r.report.pointers, [{ modelId: "m0", verdict: "resolvable", detail: r.report.pointers[0].detail }]);
   assert.equal(r.report.history, 1);
-  assert.deepEqual(Object.keys(r.report.rules), ["K1", "K2", "K3", "K4", "K5", "K6"]);
+  assert.equal(r.report.rules.B1.status, "pass");
+  assert.equal(r.report.snapshots[0].rules.B1.status, "pass");
+  assert.equal(r.report.rules.K6.reason, "all predecessor claims resolved");
+  assert.equal(engine.fhgmCheckModels(c1, [], on).report.rules.K6.reason, "no predecessor claims");
+  for (const key of ["features", "geneIds", "enabld", Symbol("unknown")]) {
+    assert.throws(() => engine.fhgmCheckModels(null, [], { [key]: [] }), /unknown option/);
+  }
+  assert.deepEqual(Object.keys(r.report.rules), ["B1", "K1", "K2", "K3", "K4", "K5", "K6"]);
   assert.deepEqual(Object.keys(r.report.rules.K1), ["status", "reason"]);
   assert.deepEqual(Object.keys(r.report.snapshots[0]), ["subject", "rules"]);
   assert.equal(r.report.snapshots[0].rules.K6.status, "not-run");
@@ -1729,6 +1736,7 @@ test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit,
 
   // B1, and a reason that is not PyYAML's own text (inexact).
   const b1 = engine.fhgmCheckModels(utf8("##gff-version 3\n#~a: b: c\n"), [], on);
+  assert.deepEqual([b1.report.model, b1.report.rules.B1.status], ["not-run", "reject"]);
   assert.deepEqual([b1.report.rule, b1.report.records, b1.inexact], ["B1", null, ["reason"]]);
   // A raise reading the carrier: `raised` is `{ type, message, exact }`.
   const raising = new Uint8Array([...utf8("##gff-version 3\n#~y: "), 0xff, 10]);
@@ -1744,7 +1752,7 @@ test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit,
   // gzip carriers are not decompressed (the reference reads bytes); a
   // buffer given as the carrier and as predecessors, several times, is
   // copied in once and gives what separate copies give.
-  assert.equal(engine.fhgmCheckModels(gzipSync(c2), [c1], on).report.model, "reject");
+  assert.equal(engine.fhgmCheckModels(gzipSync(c2), [c1], on).report.model, "not-run");
   const separate = engine.fhgmCheckModels(c2, [c1.slice(), c2.slice(), c1.slice()], on);
   assert.equal(engine.fhgmCheckModels(c2, [c1, c2, c1], on).json, separate.json);
   assert.equal(engine.fhgmCheckModels(c1, [c1, c1], on).json, engine.fhgmCheckModels(c1, [c1.slice(), c1.slice()], on).json);
@@ -1752,6 +1760,27 @@ test("FHGM: verdicts, shapes, the closed lane, the draft lane, a raise, a limit,
   assert.equal(engine.fhgmCheckModels(latin1(c2), [latin1(c1)], on).json, r.json);
   assert.equal(engine.fhgmCheckModels(new Uint8Array(0), [], on).report.rule, "B1");
   assert.equal(core.poisoned, false);
+});
+
+test("FHGM: D4 separates the base, independent rules and blocked history", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const check = (data, history = []) => engine.fhgmCheckModels(data, history, { enabled: true }).report;
+  const carrier = fhgmCarrier(engine);
+  const unknown = fhgmCarrier(engine, { schema: "https://w3id.org/fair-bioheaders/fhgff3/v0.4.0" });
+  const stale = new Uint8Array([...carrier, 10]);
+  for (const input of [unknown, stale]) {
+    const r = check(input);
+    assert.deepEqual([r.model, r.rule, r.rules.B1.status, r.rules.K1.status], ["not-run", "B1", "reject", "not-run"]);
+    const blocked = check(carrier, [input]);
+    assert.deepEqual([blocked.model, blocked.rules.B1.status, blocked.snapshots[0].rules.B1.status, blocked.rules.K6.status],
+      ["not-run", "pass", "reject", "not-run"]);
+  }
+  const missing = fhgmCarrier(engine, { edit: (text) => text.replace(`,"reference":{"genomeReference":${FHGM_GENOME}}`, "") });
+  const r = check(missing);
+  assert.deepEqual([r.rule, r.rules.K3.status, r.rules.K4.status, r.rules.K5.status, r.rules.K6.status],
+    ["K2", "pass", "pass", "reject", "not-run"]);
+  engine.free();
 });
 
 test("FHGM: argument checks come first, in the documented order", { skip }, () => {

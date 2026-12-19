@@ -159,6 +159,16 @@ pub struct RuleEvidence {
     pub reason: String,
 }
 
+fn initial_rules(evidence: bool) -> BTreeMap<String, RuleEvidence> {
+    let mut rules: BTreeMap<_, _> = (1..=6)
+        .map(|n| (format!("K{n}"), RuleEvidence::not_run()))
+        .collect();
+    if evidence {
+        rules.insert("B1".into(), RuleEvidence::not_run());
+    }
+    rules
+}
+
 impl RuleEvidence {
     fn not_run() -> RuleEvidence {
         RuleEvidence {
@@ -421,7 +431,11 @@ impl FhgmReport {
     }
 
     fn refused(&mut self, rule: &str, reason: String) {
-        self.model = Verdict::Reject;
+        self.model = if rule == "B1" && self.rules.contains_key("B1") {
+            Verdict::NotRun
+        } else {
+            Verdict::Reject
+        };
         self.rule = Some(rule.to_owned());
         if let Some(evidence) = self.rules.get_mut(rule) {
             *evidence = RuleEvidence {
@@ -1637,7 +1651,13 @@ fn check_snapshot(
         "select the base",
     )
     .map_err(Stop::OutOfMemory)?;
-    let row = base_for(entry, header.get("schema"))?;
+    let evidence = rules.contains_key("B1");
+    let row = base_for(entry, header.get("schema")).map_err(|mut stop| {
+        if let (true, Stop::Refused(refusal)) = (evidence, &mut stop) {
+            refusal.rule = "B1";
+        }
+        stop
+    })?;
     let (validator, root) = base_validator(engine, row)?;
     if let Some((path, message, exact)) = checked_first_error(validator, root, header, &|| {
         "check the header against its base".to_owned()
@@ -1651,6 +1671,27 @@ fn check_snapshot(
             exact,
             inventory: false,
         }));
+    }
+    let check_checksum = || {
+        // The B1 boundary: no model verdict over bytes whose digest is stale.
+        if header.get("checksum").and_then(Value::as_str) != Some(checksum) {
+            return Err(Stop::Refused(Refusal::new(
+                "B1",
+                format!(
+                    "File checksum mismatch: the header states {} and these bytes produce {}",
+                    shown(header.get("checksum")),
+                    yaml::py_repr(checksum)
+                ),
+            )));
+        }
+        Ok(())
+    };
+    if evidence {
+        check_checksum()?;
+        rules.insert(
+            "B1".into(),
+            RuleEvidence::pass("cited base and checksum verified"),
+        );
     }
     if let Some((path, message, exact)) = checked_first_error(
         contracts.transport.0,
@@ -1668,16 +1709,8 @@ fn check_snapshot(
         }));
     }
     rules.insert("K1".into(), RuleEvidence::pass("transport evaluated"));
-    // The B1 boundary: no model verdict over bytes whose digest is stale.
-    if header.get("checksum").and_then(Value::as_str) != Some(checksum) {
-        return Err(Stop::Refused(Refusal::new(
-            "B1",
-            format!(
-                "File checksum mismatch: the header states {} and these bytes produce {}",
-                shown(header.get("checksum")),
-                yaml::py_repr(checksum)
-            ),
-        )));
+    if !evidence {
+        check_checksum()?;
     }
     let models = match header.get(MODELS) {
         None => {
@@ -1694,26 +1727,63 @@ fn check_snapshot(
             )));
         }
     };
-    for (position, model) in models.iter().enumerate() {
-        if let Some((path, message, exact)) =
-            checked_first_error(contracts.record.0, contracts.record.1, model, &|| {
-                format!("check model record {position}")
-            })?
-        {
-            return Err(Stop::Refused(Refusal {
-                rule: "K2",
-                message: format!(
-                    "model record {position} is invalid under draft contract v0.1: {path}: {message}"
-                ),
-                exact,
-                inventory: false,
-            }));
-        }
-    }
-    rules.insert(
-        "K2".into(),
-        RuleEvidence::pass("all record shapes evaluated"),
-    );
+    // Preserve the first failing rule while collecting independent evidence.
+    // Engine errors always propagate, even after a predicate rejected.
+    let mut first = None;
+    let mut record = |key: &str, reason: &str, result: Result<(), Stop>| -> Result<(), Stop> {
+        let outcome = match result {
+            Ok(()) => RuleEvidence::pass(reason),
+            Err(Stop::Refused(r)) if evidence => {
+                let status = if r.inventory {
+                    Verdict::NotRun
+                } else {
+                    Verdict::Reject
+                };
+                room::reserve(
+                    || room::FIXED.saturating_add(r.message.len()),
+                    "retain rule evidence",
+                )
+                .map_err(Stop::OutOfMemory)?;
+                let outcome = RuleEvidence {
+                    status,
+                    reason: r.message.clone(),
+                };
+                if first
+                    .as_ref()
+                    .is_none_or(|old: &Refusal| old.inventory && !r.inventory)
+                {
+                    first = Some(r);
+                }
+                outcome
+            }
+            Err(stop) => return Err(stop),
+        };
+        rules.insert(key.into(), outcome);
+        Ok(())
+    };
+    record(
+        "K2",
+        "all record shapes evaluated",
+        (|| {
+            for (position, model) in models.iter().enumerate() {
+                if let Some((path, message, exact)) =
+                    checked_first_error(contracts.record.0, contracts.record.1, model, &|| {
+                        format!("check model record {position}")
+                    })?
+                {
+                    return Err(Stop::Refused(Refusal {
+                        rule: "K2",
+                        message: format!(
+                            "model record {position} is invalid under draft contract v0.1: {path}: {message}"
+                        ),
+                        exact,
+                        inventory: false,
+                    }));
+                }
+            }
+            Ok(())
+        })(),
+    )?;
     // K3: each identity, its NFC key and its spellings.
     room::reserve(
         || {
@@ -1725,11 +1795,18 @@ fn check_snapshot(
         "check the model identities",
     )
     .map_err(Stop::OutOfMemory)?;
-    check_unique_ids(models)?;
-    rules.insert(
-        "K3".into(),
-        RuleEvidence::pass("all model identities evaluated"),
-    );
+    // A missing ID cannot hide duplicates among the other records or
+    // produce a spurious duplicate "None". Only complete inputs earn a pass.
+    let usable = |model: &Value, key: &str| {
+        model
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+    };
+    let identities = check_unique_ids(models.iter().filter(|m| usable(m, "modelId")));
+    if identities.is_err() || models.iter().all(|m| usable(m, "modelId")) {
+        record("K3", "all model identities evaluated", identities)?;
+    }
     // K4 and K5: the inventory, the messages that show a record's
     // identity and target, and the genome links compared.
     room::reserve(
@@ -1750,20 +1827,29 @@ fn check_snapshot(
         "index the feature rows",
     )
     .map_err(Stop::OutOfMemory)?;
-    let inventory = RowIndex::new(data)?;
+    if models.iter().any(|m| usable(m, "featureId")) {
+        let targets = RowIndex::new(data).and_then(|inventory| {
+            models
+                .iter()
+                .filter(|m| usable(m, "featureId"))
+                .try_for_each(|m| check_target(m, &inventory))
+        });
+        if targets.is_err() || models.iter().all(|m| usable(m, "featureId")) {
+            record("K4", "complete inventory evaluated", targets)?;
+        }
+    }
     let file_keys = assembly_keys(header);
-    for model in models {
-        check_target(model, &inventory)?;
+    record(
+        "K5",
+        "all references compared",
+        models
+            .iter()
+            .try_for_each(|m| check_reference(m, &file_keys)),
+    )?;
+    match first {
+        Some(r) => Err(Stop::Refused(r)),
+        None => Ok(()),
     }
-    rules.insert(
-        "K4".into(),
-        RuleEvidence::pass("complete inventory evaluated"),
-    );
-    for model in models {
-        check_reference(model, &file_keys)?;
-    }
-    rules.insert("K5".into(), RuleEvidence::pass("all references compared"));
-    Ok(())
 }
 
 /// `str(value)` of a decoded record or header value.
@@ -1776,7 +1862,7 @@ fn py_str(value: Option<&Value>) -> String {
 /// follows current Unicode data (`unicode-normalization`), deliberately: a
 /// reference on older `unicodedata` may keep apart a pair that newer
 /// decompositions or combining classes make one ID.
-fn check_unique_ids(models: &[Value]) -> Result<(), Stop> {
+fn check_unique_ids<'a>(models: impl Iterator<Item = &'a Value>) -> Result<(), Stop> {
     use unicode_normalization::UnicodeNormalization;
     let mut seen: Vec<(String, Vec<String>)> = Vec::new();
     for model in models {
@@ -2411,7 +2497,7 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, FhgmError> {
-        self.fhgm_run(data, predecessors, options, false)
+        self.fhgm_run(data, predecessors, options, false, false)
             .map_err(|e| match e {
                 Halt::Error(e) => e,
                 Halt::OutOfMemory(m) => FhgmError::Engine(EngineError::Internal {
@@ -2433,7 +2519,18 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
     ) -> Result<FhgmReport, FhgmTryError> {
-        self.fhgm_run(data, predecessors, options, true)
+        self.try_fhgm_report(data, predecessors, options, false)
+    }
+
+    /// Select D4 rule evidence or the historical Python-compatible report.
+    pub fn try_fhgm_report(
+        &self,
+        data: &[u8],
+        predecessors: &[&[u8]],
+        options: FhgmOptions,
+        evidence: bool,
+    ) -> Result<FhgmReport, FhgmTryError> {
+        self.fhgm_run(data, predecessors, options, true, evidence)
             .map_err(|e| match e {
                 Halt::Error(e) => FhgmTryError::Fhgm(e),
                 Halt::OutOfMemory(m) => FhgmTryError::OutOfMemory(m),
@@ -2447,12 +2544,13 @@ impl Engine {
         predecessors: &[&[u8]],
         options: FhgmOptions,
         reserve: bool,
+        evidence: bool,
     ) -> Result<FhgmReport, Halt> {
         guard(|| {
             let _room = room::Armed::arm(reserve);
             crate::yaml::take_unicode_printability_use();
             PYTHON_NUMBER_READ.with(|read| read.set(false));
-            let mut result = self.fhgm_check_models_inner(data, predecessors, options);
+            let mut result = self.fhgm_check_models_inner(data, predecessors, options, evidence);
             let late = [
                 (
                     PYTHON_NUMBER_READ.with(|read| read.replace(false)),
@@ -2494,6 +2592,7 @@ impl Engine {
         data: &[u8],
         predecessors: &[&[u8]],
         options: FhgmOptions,
+        evidence: bool,
     ) -> Result<FhgmReport, Halt> {
         // The registry is parsed once per instance (a closed lane reads it
         // too); the contracts are compiled on the first open run; a closed
@@ -2548,9 +2647,7 @@ impl Engine {
             pointers: Vec::new(),
             history: 0,
             disclosure: disclosure(entry),
-            rules: (1..=6)
-                .map(|n| (format!("K{n}"), RuleEvidence::not_run()))
-                .collect(),
+            rules: initial_rules(evidence),
             snapshots: Vec::new(),
             warnings: draft_warning(entry).into_iter().collect(),
             inexact: Vec::new(),
@@ -2626,9 +2723,7 @@ impl Engine {
             for prior in predecessors {
                 report.snapshots.push(SnapshotEvidence {
                     subject: "supplied predecessor".into(),
-                    rules: (1..=6)
-                        .map(|n| (format!("K{n}"), RuleEvidence::not_run()))
-                        .collect(),
+                    rules: initial_rules(evidence),
                 });
                 let rules = &mut report.snapshots.last_mut().expect("pushed").rules;
                 let snapshot = check_prior(
@@ -2729,7 +2824,13 @@ impl Engine {
         report.model = Verdict::Pass;
         report.rules.insert(
             "K6".into(),
-            RuleEvidence::pass("selected-file revision claims evaluated"),
+            RuleEvidence::pass(if !evidence {
+                "selected-file revision claims evaluated"
+            } else if models.iter().any(|(_, m)| m.get("predecessor").is_some()) {
+                "all predecessor claims resolved"
+            } else {
+                "no predecessor claims"
+            }),
         );
         let carrier = Snapshot {
             checksum: py_str(header.get("checksum")),

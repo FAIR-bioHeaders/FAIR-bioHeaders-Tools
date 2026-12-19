@@ -16,8 +16,8 @@ export declare const CONTAINER: Readonly<{
 export declare const ERROR_NAMES: readonly string[];
 /** `FH_PL_*` flags of a parent-link call. */
 export declare const PARENT_LINKS: Readonly<{ REQUIRE_ALL: 1 }>;
-/** `FH_FHGM_*`: the `ENABLED` flag and the contracts `NATIVE` (0.1) and `DRAFT` (the V7 replay). */
-export declare const FHGM: Readonly<{ ENABLED: 1; NATIVE: 0; DRAFT: 1 }>;
+/** `FH_FHGM_*`: the `ENABLED` and `EVIDENCE` flags and the contracts `NATIVE` (0.1) and `DRAFT` (the V7 replay). */
+export declare const FHGM: Readonly<{ ENABLED: 1; EVIDENCE: 4; NATIVE: 0; DRAFT: 1 }>;
 export declare const WASM_INTERFACE: Readonly<{ major: number; minor: number }>;
 /** The largest input one call takes (2^31 - 1 bytes); see the crate README for the practical limits per host. */
 export declare const MAX_INPUT_BYTES: number;
@@ -348,7 +348,7 @@ export interface FhgmReport {
   pointers: { modelId: string; verdict: "resolvable" | "unresolvable"; detail: string }[];
   history: number;
   disclosure: string | null;
-  /** K1..K6. */
+  /** B1 is the base/checksum precondition. K1 through K6 are model rules. */
   rules: Record<string, FhgmRule>;
   snapshots: { subject: string; rules: Record<string, FhgmRule> }[];
   /** The reference's `FHGMDraftWarning` texts. */

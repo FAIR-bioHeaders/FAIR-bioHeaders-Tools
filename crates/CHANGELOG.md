@@ -8,6 +8,10 @@ are released together from `core-vX.Y.Z` tags; see
 ## Unreleased
 
 Upgrading:
+- **FHGM evidence (Tools#326).** Pair the 0.11 Wasm module with its matching
+  hosts. The JavaScript method rejects unknown options, reports B1 separately,
+  distinguishes missing prerequisites from model rejections and retains
+  independent K2 to K5 diagnostics. Raw callers opt in with flag 4.
 - **Rust source break for exhaustive matches (Tools#329).** The public
   `EngineError` enum in `core-v0.9.0` allowed callers to match all six
   variants without a wildcard. Those matches now fail to compile with
@@ -15,8 +19,8 @@ Upgrading:
   `err.out_of_memory_message()` as a resource failure. Input validity
   remains unknown when the gzip decoder runs out of memory.
   Ship this variant in the next minor release. Any 0.9.x backport must
-  preserve the six-variant enum. The C ABI stays at 0.7 and the Wasm
-  interface at 0.10.
+  preserve the six-variant enum. This enum change alone leaves C ABI 0.7 and Wasm
+  interface 0.10 compatible.
 
 Fixed:
 - **Numbers whose exponent is at the `i64` limits are written exactly,
