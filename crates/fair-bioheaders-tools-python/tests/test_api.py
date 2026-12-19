@@ -134,6 +134,36 @@ def test_integers_past_1000_digits_are_exact_ints(text, value, exact_decimals):
         assert got == value
 
 
+# Tools#333: a finite decimal with 655,360 or more digits after its point is
+# valid under R13 and reads as Python's float() of the same literal (it was
+# read as infinite and refused); one past the binary64 range still is not.
+@pytest.mark.parametrize("exact_decimals", [False, True])
+@pytest.mark.parametrize(
+    "text,finite",
+    [
+        ("1." + "0" * 655_359 + "1", True),
+        ("-2.5" + "0" * 655_360 + "1e+3", True),
+        (str(2**1024 - 2**970 - 1) + "." + "9" * 655_360, True),
+        (str(2**1024 - 2**970) + "." + "0" * 655_360 + "1", False),
+    ],
+    ids=["one", "negative-exponent", "below-overflow", "overflow"],
+)
+def test_long_fractions_are_finite(text, finite, exact_decimals):
+    engine = fht.Engine(exact_decimals=exact_decimals)
+    for data, container in (
+        (fhr_json(f'"x-value": {text}'), "metadata-json"),
+        ((FHR + PLACEHOLDER + f"x-value: {text}\n").encode(), "metadata-yaml"),
+    ):
+        report = engine.validate(data, container=container)
+        assert report.valid == finite, report.first_error()
+        if finite:
+            got = report.metadata["x-value"]
+            if exact_decimals:
+                assert got == Decimal(text)
+            else:
+                assert isinstance(got, float) and got == float(text)
+
+
 # Review 6088963147 finding 2: a JSON number token obeys scalar_bytes exactly
 # as the equivalent YAML scalar does.
 @pytest.mark.parametrize("digits,within", [(100, True), (101, False), (200, False)])
