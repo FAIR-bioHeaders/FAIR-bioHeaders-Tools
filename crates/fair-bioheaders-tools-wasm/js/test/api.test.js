@@ -543,6 +543,64 @@ test("combine and convert", { skip }, () => {
   assert.equal(core.poisoned, false);
 });
 
+test("numbers with exponents at the i64 limits are results, not a trap (Tools#334)", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const record = (n) =>
+    utf8(
+      '{"schema":"https://w3id.org/fair-bioheaders/fhr/v0.6.0","schemaVersion":"2.1","genome":"G",' +
+        '"taxon":{"name":"Homo sapiens","uri":"https://identifiers.org/taxonomy:9606"},"version":"0.0.1",' +
+        '"metadataAuthor":[{"name":"A","uri":"https://orcid.org/0000-0002-5719-4024"}],' +
+        '"assemblyAuthor":[{"name":"D","uri":"https://orcid.org/0000-0003-3192-6538"}],' +
+        `"dateCreated":"2022-03-21","masking":"soft-masked","x-n":${n},"x-m":[${n}]}`,
+    );
+  const opts = { metadataContainer: "metadata-json", container: "fasta" };
+  const sequence = utf8(">s\nACGT\n");
+  // Below binary64: read as any number that underflows, `0.1e-400` (before,
+  // an exponent of i64::MIN overflowed the canonical text: a trap,
+  // FH_E_INTERNAL). The record has no checksum, so validate finds only that;
+  // the report's metadata has the exact value (the canonical text).
+  const control = engine.validate(record("0.1e-400"), { container: "metadata-json" });
+  for (const [n, exact] of [
+    ["0.1e-9223372036854775807", "1e-9223372036854775808"],
+    ["-12.34e-9223372036854775806", "-1234e-9223372036854775808"],
+    ["5e-9223372036854775807", "5e-9223372036854775807"],
+    ["1e-9223372036854775808", "1e-9223372036854775808"],
+  ]) {
+    const r = engine.validate(record(n), { container: "metadata-json" });
+    assert.equal(r.outcome, control.outcome, n);
+    assert.deepEqual(r.diagnostics, control.diagnostics, n);
+    assert.ok(r.json.includes(`"x-n":${exact},"x-m":[${exact}]`), n);
+    // The report's metadata, as written, reads back as the same record.
+    const metadata = (report) => report.json.slice(report.json.indexOf('"metadata":') + 11, report.json.indexOf(',"provenance":'));
+    const again = engine.validate(utf8(metadata(r)), { container: "metadata-json" });
+    assert.deepEqual(again.diagnostics, control.diagnostics, n);
+    assert.equal(metadata(again), metadata(r), n);
+    const c = engine.combine(record(n), sequence, opts);
+    assert.equal(c.status, "written", n);
+    assert.equal(engine.verify(c.output).outcome, "valid", n);
+    // Written as Python's float writes it (a zero), as `0.1e-400` is.
+    const sign = n.startsWith("-") ? "-" : "";
+    assert.deepEqual(c.output, engine.combine(record(`${sign}0.1e-400`), sequence, opts).output, n);
+    assert.ok(new TextDecoder().decode(c.output).includes(`;~x-n: ${sign}0.0\n`), n);
+  }
+  // An exponent past i64 (written, or less the digits after the point)
+  // is not a number the reader reads.
+  for (const n of ["0.1e-9223372036854775808", "1e-9223372036854775809"]) {
+    const r = engine.validate(record(n), { container: "metadata-json" });
+    assert.equal(r.outcome, "invalid", n);
+    assert.deepEqual(r.diagnostics.map((d) => d.code), ["JSON.syntax"], n);
+  }
+  // Past binary64: R13.
+  for (const n of ["1e9223372036854775807", "-1.5e9223372036854775807"]) {
+    const r = engine.validate(record(n), { container: "metadata-json" });
+    assert.equal(r.outcome, "invalid", n);
+    assert.ok(r.diagnostics.some((d) => d.rule === "R13"), n);
+    assert.equal(engine.combine(record(n), utf8(">s\nACGT\n"), opts).status, "rejected", n);
+  }
+  assert.equal(core.poisoned, false);
+});
+
 test("combine holds about its inputs and its output, measured", { skip }, () => {
   // A 256 MiB FASTA, plain and gzip (about 290:1): the module holds the
   // input and one output buffer (the stripped sequence with room for the
