@@ -19,6 +19,22 @@ Upgrading:
   interface at 0.10.
 
 Fixed:
+- **Java (Chicory): a second parse of the same module runs compiled (spec
+  017 T091, Tools#338).** `new FhCore(module, true)` reused a compiled
+  machine factory for any module *equal* to one already compiled, and
+  Chicory's modules compare by structure, so a second `Parser.parse` of the
+  same bytes, or a module differing only in custom sections, failed with
+  `IllegalArgumentException("Instance module does not match factory
+  module")`. Its cache also never released a module, its classes or their
+  class loader. Translated class bytes are now cached by the module's digest
+  (SHA-256 of its bytes; softly held, about 2 MB for the bundled module), and
+  each module object gets its own copy of the classes from them (a fraction
+  of a second rather than seconds of translation; each live module object
+  costs its own class metadata), shared by its instances and collected with
+  the last of them. A module without a digest is translated for every
+  instance. `FhCore.load()` and `FhCore.loadInterpreted()` are unchanged, and
+  `new FhCore(FhCore.bundledModule(), true)` (which was not affected) still
+  translates once and keeps its classes for the life of the JVM.
 - **Numbers whose exponent is at the `i64` limits are written exactly,
   not a panic, and their texts read back (spec 017 T092, Tools#334).**
   `Number::canonical()` (so `json_text()`, `Display` and `==`) and
