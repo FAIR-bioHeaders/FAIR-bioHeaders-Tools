@@ -70,6 +70,16 @@ enum Digits {
     Binary(BigUint),
 }
 
+/// Significant digits kept when a long mantissa with a large exponent is
+/// rounded to binary64 (Tools#333, [`Number::nearest_f64`]): more than the
+/// significant digits of any binary64 rounding boundary. A binary64 value
+/// has at most 767; a boundary (a point halfway between two adjacent
+/// values, or between the largest and 2^1024) has at most 768, for example
+/// `(2^53 + 1) * 2^-1075` = `(2^53 + 1) * 5^1075 / 10^1075`. So these
+/// digits, with a `1` after them standing for the nonzero digits dropped,
+/// round as the whole value does.
+const F64_DIGITS: usize = 800;
+
 /// The range of a [`Digits::Lexeme`]'s second part (empty at `head.1`).
 fn tail_range(head: (usize, usize), tail_end: usize) -> (usize, usize) {
     if tail_end > head.1 {
@@ -104,6 +114,14 @@ impl DigitText<'_> {
         if end > split {
             out.push_str(&self.tail[start.max(split) - split..end - split]);
         }
+    }
+
+    /// Whether any of digits `start..` is not zero.
+    fn any_nonzero_from(self, start: usize) -> bool {
+        let split = self.head.len();
+        let head = self.head.get(start.min(split)..).unwrap_or("");
+        let tail = &self.tail[start.saturating_sub(split).min(self.tail.len())..];
+        head.bytes().chain(tail.bytes()).any(|b| b != b'0')
     }
 
     fn push_all(self, out: &mut String) {
@@ -489,7 +507,7 @@ impl Number {
     /// `-0.0` keeps its sign. Cheap (one parse); [`Number::as_f64`] also
     /// says whether it is exact, which costs far more.
     pub fn to_f64(&self) -> f64 {
-        let value: f64 = self.scientific().parse().unwrap_or(f64::NAN);
+        let value = self.nearest_f64();
         if value == 0.0
             && self.kind == NumberKind::Decimal
             && self.lexeme.trim_start().starts_with('-')
@@ -497,6 +515,53 @@ impl Number {
             return -0.0;
         }
         value
+    }
+
+    /// The nearest binary64 to the value (a zero is unsigned), correctly
+    /// rounded, as Python's `float` reads it.
+    ///
+    /// `str::parse::<f64>` of [`Number::scientific`] rounds correctly
+    /// except where it cannot read the exponent: it stops reading one at
+    /// 65,536 or more (so `e-655360` reads as `e-65536`), which misreads a
+    /// mantissa of more digits than that (Tools#333: `1.000…01` with
+    /// 655,360 or more digits after the point read as infinity). Such a
+    /// mantissa is rounded from its first [`F64_DIGITS`] digits, then a
+    /// `1` when any digit dropped is nonzero, with the exponent moved by
+    /// the digits dropped: the same binary64, from a short text. Every
+    /// other value is parsed as before, so its result is unchanged.
+    fn nearest_f64(&self) -> f64 {
+        if self.exponent.unsigned_abs() < 0x10000 {
+            return self.scientific().parse().unwrap_or(f64::NAN);
+        }
+        let short = self.with_digits(|digits| {
+            if digits.len() <= F64_DIGITS {
+                return None;
+            }
+            let mut text = String::with_capacity(F64_DIGITS + 32);
+            if self.negative {
+                text.push('-');
+            }
+            digits.push_range(&mut text, 0, F64_DIGITS);
+            // In `i128`: the exponent is any `i64` and the digits dropped
+            // can number up to `isize::MAX`.
+            let exponent = i128::from(self.exponent) + (digits.len() - F64_DIGITS) as i128;
+            // A decimal's mantissa ends in a nonzero digit (its trailing
+            // zeros are in its exponent; only an integer keeps them, and its
+            // exponent is 0), so some digit dropped is nonzero: the `1`.
+            debug_assert!(digits.any_nonzero_from(F64_DIGITS));
+            text.push('1');
+            let exponent = exponent - 1;
+            text.push('e');
+            text.push_str(&exponent.to_string());
+            Some(text)
+        });
+        // A short mantissa past such an exponent is infinite or zero
+        // however far the exponent is read; a long one, rewritten, has an
+        // exponent past 65,536 only where its value is too.
+        short
+            .unwrap_or_else(|| self.scientific())
+            .parse()
+            .unwrap_or(f64::NAN)
     }
 
     /// The nearest binary64 ([`Number::to_f64`]) and whether it is exactly
@@ -530,10 +595,10 @@ impl Number {
                 self.py_int_literal_over_limit().is_some() || self.py_int_over_limit()
             }
             NumberKind::Decimal => {
-                let value: f64 = match self.scientific().parse() {
-                    Ok(v) if f64::is_finite(v) => v,
-                    _ => return true,
-                };
+                let value = self.nearest_f64();
+                if !value.is_finite() {
+                    return true;
+                }
                 if self.is_zero() {
                     // `-0.0` is a float Python prints with its sign.
                     return self.lexeme.starts_with('-');
@@ -578,10 +643,37 @@ impl Number {
         (decimal_literal && body.len() > PY_INT_MAX_STR_DIGITS).then_some(body.len())
     }
 
-    /// Whether binary64 rounding of the value overflows to infinity (R13).
+    /// Whether binary64 rounding of the value overflows to infinity (R13):
+    /// whether its magnitude rounds above `f64::MAX`, that is, is at least
+    /// 2^1024 - 2^970 (halfway to 2^1024, which rounds to even, up).
+    /// Decided from the digit count and the exponent: a value of `order`
+    /// digits before its point (`10^(order-1)` up to `10^order`) is finite
+    /// up to 308 and overflows from 310; only at 309 do its digits decide
+    /// ([`Number::nearest_f64`], Tools#333: a long fraction never makes a
+    /// finite value infinite).
     pub fn overflows_binary64(&self) -> bool {
-        let text = self.scientific();
-        text.parse::<f64>().map(|v| v.is_infinite()).unwrap_or(true)
+        let order = match &self.digits {
+            &Digits::Lexeme { head, tail_end } => {
+                let tail = tail_range(head, tail_end);
+                let length = (head.1 - head.0) + (tail.1 - tail.0);
+                if length == 0 {
+                    return false;
+                }
+                length as i128 + i128::from(self.exponent)
+            }
+            // An integer (exponent 0): 2^1023 <= value < 2^1024 has 308 or
+            // 309 digits, so the bits decide all but that range.
+            Digits::Binary(value) => match value.bits() {
+                ..=1023 => return false,
+                1024 => 309,
+                _ => return true,
+            },
+        };
+        match order {
+            ..=308 => false,
+            309 => self.nearest_f64().is_infinite(),
+            _ => true,
+        }
     }
 
     fn same_value(&self, other: &Number) -> bool {
@@ -1812,6 +1904,177 @@ mod tests {
             results[0] > 50 && results[1] > 50 && results[2] > 10,
             "{results:?}"
         );
+    }
+
+    /// Tools#333: a finite decimal with 655,360 or more digits after its
+    /// point was read as infinite (`str::parse::<f64>` stops reading an
+    /// exponent at 65,536) and refused by R13. Expected values are Python's
+    /// `float()` of the same literals (the reference's reader), checked
+    /// when this test was written: `1.0`, `-1.0`, `100000.0`, `f64::MAX`,
+    /// `inf`, `-inf`, `0.0`, `5e-324`, `1.0000000000000002`. Around the
+    /// boundary, near `f64::MAX` (2^1024 - 2^970, halfway to 2^1024, rounds
+    /// up), tiny values, and the halfway points next to the least
+    /// subnormal and to 1, each followed by a long fraction (a nonzero
+    /// digit 700,000 places on decides the rounding).
+    #[test]
+    fn long_fractions_round_as_python_reads_them() {
+        const F: usize = 700_000;
+        let threshold: BigInt = (BigInt::from(1) << 1024) - (BigInt::from(1) << 970);
+        let below = &threshold - 1;
+        // 2^-1075 = 5^1075 / 10^1075: 752 digits after 323 zeros.
+        let five = BigUint::from(5u32).pow(1075).to_string();
+        let half_min = format!("0.{}{five}", "0".repeat(1075 - five.len()));
+        let half_min_less = format!("{}4{}", &half_min[..half_min.len() - 1], "9".repeat(F));
+        let half_one = "1.00000000000000011102230246251565404236316680908203125";
+        let half_one_less = format!("{}4{}", &half_one[..half_one.len() - 1], "9".repeat(F));
+        let one = |f: usize| format!("1.{}1", "0".repeat(f - 1));
+        let tiny = format!("{}1", "0".repeat(F));
+        let mut cases: Vec<(String, f64)> = [65_535, 65_536, 65_537, 655_359, 655_360, 655_361]
+            .into_iter()
+            .chain([1_000_000])
+            .map(|f| (one(f), 1.0))
+            .collect();
+        cases.extend([
+            (format!("-{}", one(655_360)), -1.0),
+            (format!("{}e+5", one(655_360)), 100_000.0),
+            (format!("1.7976931348623157{tiny}e308"), f64::MAX),
+            (format!("{threshold}.{tiny}"), f64::INFINITY),
+            (format!("{threshold}.0"), f64::INFINITY),
+            (format!("{below}.{}", "9".repeat(F)), f64::MAX),
+            (format!("-{threshold}.{tiny}"), f64::NEG_INFINITY),
+            (format!("0.{}{}", "0".repeat(400), "1".repeat(F)), 0.0),
+            // Orders 308 and 310 (digits before the point), either side of
+            // the one whose digits decide.
+            (format!("{}.{}", "9".repeat(308), "9".repeat(F)), 1e308),
+            (format!("1{}.{tiny}", "0".repeat(309)), f64::INFINITY),
+            // Not only infinity: the old parse read this exponent as
+            // -65,536, so this value, which underflows to 0, as about
+            // 1.11e-237.
+            (format!("{}e-655360", "1".repeat(65_300)), 0.0),
+            (format!("4.9406564584124654{tiny}e-324"), 5e-324),
+            (half_min.clone(), 0.0),
+            (format!("{half_min}{tiny}"), 5e-324),
+            (half_min_less, 0.0),
+            (half_one.to_owned(), 1.0),
+            (format!("{half_one}{tiny}"), 1.000_000_000_000_000_2),
+            (half_one_less, 1.0),
+        ]);
+        let mut misread = 0;
+        for (lexeme, expected) in &cases {
+            let what = format!(
+                "{}… ({} bytes)",
+                &lexeme[..lexeme.len().min(40)],
+                lexeme.len()
+            );
+            let n = Number::parse_decimal(lexeme).unwrap();
+            let value = n.to_f64();
+            assert_eq!(value.to_bits(), expected.to_bits(), "{what}: {value:e}");
+            assert_eq!(n.overflows_binary64(), expected.is_infinite(), "{what}");
+            assert_eq!(n.as_f64(), (*expected, false), "{what}");
+            assert!(n.differs_in_python(), "{what}");
+            // The implementation before: the same wherever its parse could
+            // read the exponent; past it (-655,360 or below, read as -65,536
+            // to -655,359), a larger magnitude than the value's: infinity,
+            // or a finite nonzero value where the value underflows to 0.
+            let old = Old::parse_decimal(lexeme).unwrap();
+            if old.to_f64().to_bits() != value.to_bits() {
+                misread += 1;
+                assert!(n.exponent <= -655_360, "{what}");
+                assert!(old.to_f64().abs() > value.abs(), "{what}");
+                assert!(!n.overflows_binary64(), "{what}");
+            } else {
+                assert_eq!(old.overflows_binary64(), n.overflows_binary64(), "{what}");
+            }
+        }
+        // 655,360 and 655,361 digits after the point, 1,000,000 and the
+        // negative (not `e+5`, whose exponent, -655,355, the old parse
+        // read), the nine 700,000-digit fractions of finite values, and the
+        // 65,300 ones read as a finite nonzero value.
+        assert_eq!(misread, 14);
+        // An integer read from binary digits: its bits decide, but for
+        // 1,024 bits, where the value does (2^1024 - 2^970 overflows).
+        for (value, overflows) in [
+            (threshold.clone() - 1, false),
+            (threshold.clone(), true),
+            (threshold.clone() + 1, true),
+            (BigInt::from(1) << 1023, false),
+            ((BigInt::from(1) << 1024) - 1, true),
+            (BigInt::from(1) << 1024, true),
+        ] {
+            for lexeme in [
+                format!("0x{value:x}"),
+                format!("-0x{value:x}"),
+                format!("0o{value:o}"),
+            ] {
+                // `-0x` is not a YAML/JSON integer: built from the value.
+                let n = match lexeme.strip_prefix('-') {
+                    Some(_) => Number::from_bigint(-value.clone(), lexeme.clone()),
+                    None => Number::parse_int(&lexeme).unwrap(),
+                };
+                assert!(matches!(n.digits, Digits::Binary(_)), "{lexeme}");
+                assert_eq!(n.overflows_binary64(), overflows, "{lexeme}");
+                assert_eq!(n.to_f64().is_infinite(), overflows, "{lexeme}");
+            }
+        }
+    }
+
+    /// Tools#333 through the engine: a record with a finite decimal of
+    /// 655,360 or more fraction digits is valid (R13) and written as
+    /// Python's float; one just past `f64::MAX` is refused (R13), JSON and
+    /// YAML alike.
+    #[test]
+    fn long_fractions_through_the_engine() {
+        use crate::{Container, Engine, Operation};
+        let yaml_record = "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschemaVersion: '2.1'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 0.0.1\nmetadataAuthor:\n- name: A\n  uri: https://orcid.org/0000-0002-5719-4024\nassemblyAuthor:\n- name: D\n  uri: https://orcid.org/0000-0003-3192-6538\ndateCreated: '2022-03-21'\nmasking: soft-masked\n";
+        let json_record = "{\"schema\":\"https://w3id.org/fair-bioheaders/fhr/v0.6.0\",\"schemaVersion\":\"2.1\",\"genome\":\"G\",\"taxon\":{\"name\":\"Homo sapiens\",\"uri\":\"https://identifiers.org/taxonomy:9606\"},\"version\":\"0.0.1\",\"metadataAuthor\":[{\"name\":\"A\",\"uri\":\"https://orcid.org/0000-0002-5719-4024\"}],\"assemblyAuthor\":[{\"name\":\"D\",\"uri\":\"https://orcid.org/0000-0003-3192-6538\"}],\"dateCreated\":\"2022-03-21\",\"masking\":\"soft-masked\"";
+        let engine = Engine::new().unwrap();
+        let threshold = (BigInt::from(1) << 1024) - (BigInt::from(1) << 970);
+        let tiny = format!("{}1", "0".repeat(655_360));
+        for (lexeme, written) in [
+            (format!("1.{tiny}"), Some("1.0")),
+            (format!("-2.5{tiny}e+3"), Some("-2500.0")),
+            (
+                format!("{}.{}", &threshold - 1, "9".repeat(655_360)),
+                Some("1.7976931348623157e+308"),
+            ),
+            (format!("{threshold}.{tiny}"), None),
+        ] {
+            for (container, text) in [
+                (
+                    Container::MetadataYaml,
+                    format!("{yaml_record}x-n: {lexeme}\n"),
+                ),
+                (
+                    Container::MetadataJson,
+                    format!("{json_record},\"x-n\":{lexeme}}}"),
+                ),
+            ] {
+                let what = format!("{}… ({container:?})", &lexeme[..12]);
+                let report = engine
+                    .verify_bytes(Operation::Validate, container, text.as_bytes())
+                    .unwrap();
+                let r13 = report.diagnostics.iter().any(|d| d.rule == Some("R13"));
+                assert_eq!(r13, written.is_none(), "{what}: {:?}", report.diagnostics);
+                let combined = engine.combine_bytes(
+                    text.as_bytes(),
+                    container,
+                    b">s\nACGT\n",
+                    Container::Fasta,
+                );
+                match written {
+                    Some(float) => {
+                        let read = engine.read_metadata(container, text.as_bytes()).unwrap();
+                        assert!(
+                            matches!(read.get("x-n"), Some(Value::Number(n)) if n.lexeme() == lexeme),
+                            "{what}"
+                        );
+                        let header = String::from_utf8(combined.unwrap().output).unwrap();
+                        assert!(header.contains(&format!("\n;~x-n: {float}\n")), "{what}");
+                    }
+                    None => assert!(combined.is_err(), "{what}"),
+                }
+            }
+        }
     }
 
     #[test]
