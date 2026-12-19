@@ -67,8 +67,13 @@ class FhCoreTest {
     @Test
     void theThreeMachinesGiveTheSameResults() throws Exception {
         // load(): the jar's build-time translation; the run-time compiler; the interpreter.
-        byte[] fasta = corpus("valid/fasta-lf.fhr.fasta");
-        byte[] gff = corpus("valid/fhgff3-crlf.fhgff3.gff3");
+        // The corpus files when FH_SPEC_34BBE21A is set (required in CI); otherwise small inputs
+        // of the same kinds, so the comparison runs without the corpus.
+        boolean haveCorpus = System.getenv("FH_SPEC_34BBE21A") != null || REQUIRE;
+        byte[] fasta = haveCorpus ? corpus("valid/fasta-lf.fhr.fasta")
+                : ">s1 a sequence\nACGTACGTAC\nGT\n".getBytes(StandardCharsets.US_ASCII);
+        byte[] gff = haveCorpus ? corpus("valid/fhgff3-crlf.fhgff3.gff3")
+                : "##gff-version 3\r\nchr1\t.\tgene\t1\t10\t.\t+\t.\tID=g1\r\n".getBytes(StandardCharsets.US_ASCII);
         List<String> results = new ArrayList<>();
         for (FhCore core : List.of(
                 FhCore.load(), new FhCore(FhCore.bundledModule(), true), FhCore.loadInterpreted())) {
@@ -1249,7 +1254,7 @@ class FhCoreTest {
 
     // A module with one memory and two functions, () -> i32 returning 0 and () -> i32 returning
     // the minor; the major and every other export the host looks up are the first.
-    private static byte[] versionModule(int major, int minor) {
+    static byte[] versionModule(int major, int minor) {
         java.io.ByteArrayOutputStream exports = new java.io.ByteArrayOutputStream();
         String[] zero = {
             "_initialize", "fh_alloc", "fh_free", "fh_result_rc", "fh_result_json_ptr", "fh_result_json_len",
@@ -1290,7 +1295,7 @@ class FhCoreTest {
         out.write(index);
     }
 
-    private static void section(java.io.ByteArrayOutputStream out, int id, byte[] body) {
+    static void section(java.io.ByteArrayOutputStream out, int id, byte[] body) {
         out.write(id);
         int n = body.length;
         do {
