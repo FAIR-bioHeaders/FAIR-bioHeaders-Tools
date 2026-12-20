@@ -45,9 +45,14 @@ Upgrading:
 - **Behaviour changes (native and Wasm).** The canonical text of an
   integer of more than 1,000 digits is its digits, not `<digits>e0`, and
   metadata JSON writes it as digits (Tools#335); a decimal with a very long
-  fraction is valid where it was refused as infinite (Tools#333); numbers
-  with exponents at the `i64` limits are read where they were an internal
-  error (Tools#334). Details under "Changes".
+  fraction is valid where it was refused as infinite, and a decimal with
+  an exponent of -655,360 or below and a mantissa of about 65,213 digits
+  or more is no longer read as a larger value (infinity, or a wrong
+  nonzero value) (Tools#333); numbers with exponents at the `i64` limits
+  are read where they were an internal error (a debug-build panic, or a
+  Wasm trap that poisoned the instance), and a written exponent of
+  `-9223372036854775808` is now accepted, so their canonical text reads
+  back (Tools#334). Details under "Changes".
 
 Known issues: none open at the time of the release.
 
