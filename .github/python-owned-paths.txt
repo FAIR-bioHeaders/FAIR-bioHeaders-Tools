@@ -76,7 +76,7 @@ owned plugins/
 
 ## Python workflows: retire from Tools at D6 step 5, still run here until then
 transition .github/workflows/pytest.yaml
-transition .github/workflows/release.yml
+# release.yml belongs to the Rust engine/Wasm release (Tools #266, G-10).
 transition .github/workflows/container.yml
 transition .github/workflows/dockerfile.yml
 transition .github/workflows/capability-matrix.yml
