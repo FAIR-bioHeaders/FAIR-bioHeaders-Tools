@@ -38,10 +38,10 @@ for pin in "$FH_SPEC_V060 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" \
     # Exact bytes: never convert line endings (Windows runners default to autocrlf).
     git -c core.autocrlf=false init -q "$1"
     git -C "$1" config core.autocrlf false
-    # Retry: a stalled fetch (under 1 KB/s for 60 s) or a network error
+    # Retry: a stalled fetch (under 1 KB/s for 120 s) or a network error
     # fails the attempt instead of hanging until the job times out.
     for attempt in 1 2 3; do
-      git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -C "$1" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2" && break
+      git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 -C "$1" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2" && break
       if [ "$attempt" = 3 ]; then echo "fetching Specification $2 failed 3 times" >&2; exit 1; fi
       sleep $((attempt * 15))
     done
