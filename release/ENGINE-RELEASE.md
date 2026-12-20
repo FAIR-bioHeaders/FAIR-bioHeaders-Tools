@@ -220,7 +220,9 @@ the pom is the consumer pom (no build section or test dependencies).
   public access). `wasm.yml` runs `npm publish --dry-run` on every build.
 - **Maven Central**: the `io.github.fair-bioheaders` namespace must be
   verified on the Central Portal for the GitHub organisation first. Sign the
-  jar, sources jar, javadoc jar and pom with the release key (`gpg -ab`), add
+  jar, sources jar, javadoc jar and pom with the release key
+  ([SIGNING.md](SIGNING.md);
+  `gpg -ab -u BF09EC8A35333B6D34B506AE4C31313EAB549FE7`), add
   their `.md5`/`.sha1` files, and upload them under
   `io/github/fair-bioheaders/fair-bioheaders-core-wasm/X.Y.Z/` as one Central
   Portal bundle. The pom is the flattened consumer pom that `build.sh` writes

@@ -573,8 +573,21 @@ FASTA, Java 17 and 21 alike):
 | | Start (first instance in a JVM) | Warm verify |
 | --- | --- | --- |
 | `FhCore.load()`: translated at build time (the default) | about 1.3-1.8 s | 50-74 MiB/s |
-| `new FhCore(module, true)`: translated at run time | about 3-7 s (later instances reuse it) | the same |
+| `new FhCore(module, true)`: translated at run time | about 3-7 s (later parses of the same bytes: well under 1 s) | the same |
 | `FhCore.loadInterpreted()`: Chicory's interpreter | about 4.5 s | about 1 MiB/s |
+
+`new FhCore(module, true)` caches the translated classes' bytes by the
+module's digest (the SHA-256 of its bytes, custom sections included), softly
+held: about 2 MB for the bundled module, released under memory pressure. Each
+module object loads its own copy of the classes from them (Chicory's machine
+factory accepts only the module object it was made for), so each live module
+object costs its own class metadata; the classes are shared by its instances
+and collected with the last one. `FhCore.bundledModule()`'s are kept for the
+life of the JVM, so `new FhCore(FhCore.bundledModule(), true)` translates
+once, as before. A module without a digest is translated for every instance.
+Concurrent first instances of the same bytes translate them once; other
+modules do not wait. A module that fails to translate or instantiate raises
+Chicory's runtime exception (as before), not `FhException`.
 
 Use `load()` for production-sized files. The interpreter is there for small
 checks and compatibility testing; it is no faster to start. Java 17 and 21

@@ -285,14 +285,21 @@ jobs:
       - name: Specification for the comparison tests
         if: steps.abi.outputs.transition != 'true' || matrix.mode == 'python'
         run: |
+          retry() {  # a stalled (under 1 KB/s for 120 s) or failed git transfer is retried, 3 attempts
+            for attempt in 1 2 3; do
+              git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 "$@" && return 0
+              if [ "$attempt" = 3 ]; then echo "git $* failed 3 times" >&2; return 1; fi
+              sleep $((attempt * 15))
+            done
+          }
           release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
-          git clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
-          git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
+          retry clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
+          retry -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
           # Assessment contracts pinned between Specification releases
           # (bioheaders/pins.json); filter copied from Tools-Python's pytest.yaml.
           jq -r '.references[] | select(.class == "draft-contract" and ((.local // "") | startswith("bioheaders/assess/data/"))) | .revision' bioheaders/pins.json |
             sort -u | while read -r rev; do
-              git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin "$rev"
+              retry -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin "$rev"
             done
       - name: Toolkit suite (${{ matrix.mode }})
         if: steps.abi.outputs.transition != 'true' || matrix.mode == 'python'

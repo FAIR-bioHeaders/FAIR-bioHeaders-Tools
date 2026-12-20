@@ -7,22 +7,111 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-Upgrading:
 - **FHGM evidence (Tools#326).** Pair the 0.11 Wasm module with its matching
   hosts. The JavaScript method rejects unknown options, reports B1 separately,
   distinguishes missing prerequisites from model rejections and retains
   independent K2 to K5 diagnostics. Raw callers opt in with flag 4.
+
+## 0.10.0 — 2026-12-19
+
+Engine fixes since 0.9.0, mostly for the Wasm module's behaviour at the
+edges of its memory and for very long numbers: a very long number is read
+and written in time linear in its digits (Tools#307), the gzip decoder's
+memory is a typed error and a Wasm gzip decoder made with memory nearly
+full is `FH_E_RANGE` instead of a trap (Tools#310, Tools#329), the
+whole-input combine returns a sequence's rejection before reserving its
+output (Tools#314), the Wasm SeqCol stream no longer traps with almost no
+memory free (Tools#320), a YAML flow collection with very many items is
+`FH_E_RANGE` in Wasm (Tools#336), and several number edge cases (exponents
+at the `i64` limits, integers past 1,000 digits, very long fractions) are
+exact (Tools#334, Tools#335, Tools#333). The Java host's compiled-module
+cache is corrected (Tools#338). Rust code that matches `EngineError`
+exhaustively needs a new arm (Upgrading, below). The C ABI stays 0.7 and
+the Wasm interface 0.10, so the toolkit's pin is unchanged and 0.10 Wasm
+hosts keep working. As in 0.9.0, the Wasm module, npm package and Maven
+jars are attached to the GitHub Release and are not published by CI. No
+dependency changed: the notices change only in the workspace crates'
+versions.
+
+Upgrading:
 - **Rust source break for exhaustive matches (Tools#329).** The public
   `EngineError` enum in `core-v0.9.0` allowed callers to match all six
   variants without a wildcard. Those matches now fail to compile with
   E0004. Add an `EngineError::DecoderMemory(err)` arm and report
   `err.out_of_memory_message()` as a resource failure. Input validity
   remains unknown when the gzip decoder runs out of memory.
-  Ship this variant in the next minor release. Any 0.9.x backport must
-  preserve the six-variant enum. This enum change alone leaves C ABI 0.7 and Wasm
-  interface 0.10 compatible.
+  This is the next minor release the variant was held for; any 0.9.x
+  backport must preserve the six-variant enum. The C ABI stays at 0.7
+  and the Wasm interface at 0.10.
+- **The C ABI is unchanged at 0.7**: no symbol or signature changed. The C
+  library maps the new `EngineError::DecoderMemory` to `FH_E_RANGE` (a
+  stream fed into it is poisoned, as for an internal error); the toolkit
+  keeps working with this engine under its ABI 0.7 pin.
+- **Behaviour changes (native and Wasm).** The canonical text of an
+  integer of more than 1,000 digits is its digits, not `<digits>e0`, and
+  metadata JSON writes it as digits (Tools#335); a decimal with a very long
+  fraction is valid where it was refused as infinite, and a decimal with
+  an exponent of -655,360 or below and a mantissa of about 65,213 digits
+  or more is no longer read as a larger value (infinity, or a wrong
+  nonzero value) (Tools#333); numbers with exponents at the `i64` limits
+  are read where they were an internal error (a debug-build panic, or a
+  Wasm trap that poisoned the instance), and a written exponent of
+  `-9223372036854775808` is now accepted, so their canonical text reads
+  back (Tools#334). Details under "Changes".
+
+Known issues: none open at the time of the release.
+
+Changes:
 
 Fixed:
+- **An integer of more than 1,000 digits is written as its digits, so
+  its JSON reads back as an integer (spec 017 T093, Tools#335).** Its
+  canonical text (`Number::canonical()`, so `json_text()`, `Display` and
+  the C ABI's `fh_value_number_text`) was `<digits>e0`, a decimal's
+  form, and metadata JSON (`Value::to_json`: Wasm `metadata`, the C
+  ABI's parent-link reference metadata) wrote `<digits>e+0`, which reads
+  back as a decimal: a 50,000-digit integer written this way then failed
+  R13. Integers are now plain digits at any length; decimals keep the
+  exponent form past 1,000 digits. The same integers' schema messages
+  and YAML duplicate-key messages show the digits, as Python does.
+  Emitted headers, checksums and every validation outcome are
+  unchanged (header lines already wrote the digits). A Python host that
+  reads such metadata JSON with `json.loads` now gets Python's
+  4,300-digit `ValueError` for a longer integer, where `<digits>e+0`
+  loaded silently as `inf`.
+- **A finite decimal with a very long fraction is no longer refused as
+  infinite (spec 017 T094, Tools#333).** A decimal with 655,360 or more
+  digits after its point, such as `1.000…01`, was read as infinity on its
+  way to `f64` (Rust's float parser stops reading an exponent at 65,536),
+  so R13 refused it. More generally, a decimal with an exponent of
+  -655,360 or below and a mantissa of about 65,213 digits or more was
+  read as a larger value: infinity (long fractions of values near
+  `f64::MAX` or of tiny values too), or a finite nonzero value where the
+  value underflows to 0. R13 now decides overflow from
+  the digit count and the exponent (a value overflows binary64 only when
+  its magnitude rounds above `f64::MAX`), and such a value's nearest
+  binary64 is rounded correctly, as Python's `float()` reads it: the
+  record is valid and its header writes `1.0`. Every other number's
+  `to_f64` and R13 result is unchanged. The Python binding's
+  `exact_decimals` now builds each `Decimal` from its sign, digits and
+  exponent (the same value), so a decimal of more than 4,300 digits also
+  loads where `decimal` is the pure-Python `_pydecimal`, which refused it.
+- **Java (Chicory): a second parse of the same module runs compiled (spec
+  017 T091, Tools#338).** `new FhCore(module, true)` reused a compiled
+  machine factory for any module *equal* to one already compiled, and
+  Chicory's modules compare by structure, so a second `Parser.parse` of the
+  same bytes, or a module differing only in custom sections, failed with
+  `IllegalArgumentException("Instance module does not match factory
+  module")`. Its cache also never released a module, its classes or their
+  class loader. Translated class bytes are now cached by the module's digest
+  (SHA-256 of its bytes; softly held, about 2 MB for the bundled module), and
+  each module object gets its own copy of the classes from them (a fraction
+  of a second rather than seconds of translation; each live module object
+  costs its own class metadata), shared by its instances and collected with
+  the last of them. A module without a digest is translated for every
+  instance. `FhCore.load()` and `FhCore.loadInterpreted()` are unchanged, and
+  `new FhCore(FhCore.bundledModule(), true)` (which was not affected) still
+  translates once and keeps its classes for the life of the JVM.
 - **Numbers whose exponent is at the `i64` limits are written exactly,
   not a panic, and their texts read back (spec 017 T092, Tools#334).**
   `Number::canonical()` (so `json_text()`, `Display` and `==`) and
@@ -259,13 +348,13 @@ Upgrading:
 
 Known issues:
 - Reading a very long integer takes time quadratic in its digits (about 35 s
-  for 900,000 digits in Wasm; Tools#307).
+  for 900,000 digits in Wasm; Tools#307; fixed in 0.10.0).
 - Constructing a gzip decoder can trap when the Wasm module's memory is
-  nearly full (Tools#310).
+  nearly full (Tools#310; fixed in 0.10.0).
 - The whole-input combine's count-then-reserve can turn a cheap sequence
-  rejection into `FH_E_RANGE` and a full inflate (Tools#314).
+  rejection into `FH_E_RANGE` and a full inflate (Tools#314; fixed in 0.10.0).
 - The Wasm SeqCol stream can trap instead of returning `FH_E_RANGE` on a
-  64 KiB chunk of one long name with no memory free (Tools#320).
+  64 KiB chunk of one long name with no memory free (Tools#320; fixed in 0.10.0).
 
 Changes:
 

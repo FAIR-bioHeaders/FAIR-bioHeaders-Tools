@@ -144,8 +144,10 @@ fn a_long_integer_reads_validates_and_combines_exactly() {
         let n = number(&record);
         assert_eq!(n.kind(), NumberKind::Int);
         assert_eq!(n.lexeme(), format!("{sign}{digits}"));
-        // Past 1,000 digits the canonical text keeps its exponent.
-        assert_eq!(n.canonical(), format!("{sign}{digits}e0"));
+        // An integer's canonical and JSON texts are its digits at any
+        // length (Tools#335: past 1,000 digits they were `<digits>e0`).
+        assert_eq!(n.canonical(), format!("{sign}{digits}"));
+        assert_eq!(n.json_text(), format!("{sign}{digits}"));
         assert_eq!(n.as_i64(), None);
         assert!(n.differs_in_python());
         let combined = timed("combine_bytes", || {
@@ -172,11 +174,11 @@ fn a_long_integer_reads_validates_and_combines_exactly() {
 #[test]
 fn a_long_decimal_reads_validates_and_combines_exactly() {
     let engine = Engine::new().unwrap();
-    // Digits on both sides of the point: 1.000...0001. 500,000 digits: from
-    // 655,360 on, Rust's `f64` parsing (`to_f64`, R13) of the exact text
-    // `1000...0001e-N` gives infinity (it stops reading an exponent at
-    // 65,536, so N >= 655,360 is read as 65,536), before and after
-    // Tools#307 alike.
+    // Digits on both sides of the point: 1.000...0001. 500,000 digits here;
+    // from 655,360 on, Rust's `f64` parsing of the exact text
+    // `1000...0001e-N` gave infinity (it stops reading an exponent at
+    // 65,536), so R13 refused the record until Tools#333 (engine `value`
+    // tests `long_fractions_*` cover that boundary).
     const DECIMAL_DIGITS: usize = 500_000;
     let fraction = format!("{}1", "0".repeat(DECIMAL_DIGITS - 2));
     for (container, metadata) in [
