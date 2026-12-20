@@ -195,7 +195,9 @@ first with the CPython licence.
 
 ## The Wasm packages (npm and Maven Central)
 
-Nothing in CI publishes them. The names are decided (Tools#249,
+Neither release.yml nor wasm.yml publishes them; npm is published by a
+maintainer and Maven Central by the manually triggered `maven-central.yml`
+(below). The names are decided (Tools#249,
 2026-12-07): npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm`. A maintainer publishes
 the attested files of the GitHub Release, never a local rebuild:
@@ -219,14 +221,44 @@ the pom is the consumer pom (no build section or test dependencies).
   account in the `fair-bioheaders` npm organisation (the package declares
   public access). `wasm.yml` runs `npm publish --dry-run` on every build.
 - **Maven Central**: the `io.github.fair-bioheaders` namespace must be
-  verified on the Central Portal for the GitHub organisation first. Sign the
-  jar, sources jar, javadoc jar and pom with the release key
-  ([SIGNING.md](SIGNING.md);
-  `gpg -ab -u BF09EC8A35333B6D34B506AE4C31313EAB549FE7`), add
-  their `.md5`/`.sha1` files, and upload them under
+  verified on the Central Portal for the GitHub organisation first. Preferred
+  route: **Actions → Maven Central → Run workflow** from `main` with
+  `tag = core-vX.Y.Z` ([`maven-central.yml`](../.github/workflows/maven-central.yml)).
+  It runs the download, checksum, attestation and `check-wasm` steps above
+  (attestations must come from `release.yml` at that tag), refuses a
+  version already on Central, signs the jar, sources jar, javadoc jar and
+  pom with the release key ([SIGNING.md](SIGNING.md)), builds the Portal
+  bundle with `engine_release.py maven-bundle` and uploads it as a
+  `USER_MANAGED` deployment. When Central reports `VALIDATED`, a maintainer
+  clicks **Publish** on <https://central.sonatype.com/publishing/deployments>;
+  the workflow never publishes by itself (`AUTOMATIC` publishing is a
+  possible later change, not used).
+
+  Maintainer setup, once: create the **`maven-central`** environment
+  (Settings → Environments) with required reviewers (both maintainers; do not
+  allow self-approval if a second reviewer is available) and a deployment
+  branch rule for `main`, and add these environment secrets:
+
+  | Secret | Value |
+  |---|---|
+  | `MAVEN_GPG_PRIVATE_KEY` | the armored secret key `BF09EC8A35333B6D34B506AE4C31313EAB549FE7` (`gpg --armor --export-secret-keys`) |
+  | `MAVEN_GPG_PASSPHRASE` | its passphrase |
+  | `CENTRAL_TOKEN_USERNAME` | the Portal user token's username |
+  | `CENTRAL_TOKEN_PASSWORD` | the Portal user token's password |
+
+  Generate the user token at <https://central.sonatype.com/account> (View
+  Account → Generate User Token); it belongs to a namespace member and
+  can be revoked there.
+
+  Manual route (the fallback, and how 0.10.0 was published): sign the jar,
+  sources jar, javadoc jar and pom with
+  `gpg -ab -u BF09EC8A35333B6D34B506AE4C31313EAB549FE7`, add their
+  `.md5`/`.sha1` files, and upload them under
   `io/github/fair-bioheaders/fair-bioheaders-core-wasm/X.Y.Z/` as one Central
-  Portal bundle. The pom is the flattened consumer pom that `build.sh` writes
-  (flatten-maven-plugin), not `java/pom.xml`.
+  Portal bundle (`python3 release/engine_release.py maven-bundle DIR
+  --version X.Y.Z --out bundle.zip` lays it out from the four files and their
+  `.asc` signatures). The pom is the flattened consumer pom that `build.sh`
+  writes (flatten-maven-plugin), not `java/pom.xml`.
 
 Record what was published, with the hashes, on Tools#249.
 

@@ -282,6 +282,80 @@ def wasm_files(version, maven_version=None):
     )
 
 
+MAVEN_BUNDLE_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+ARMOR_SIGNATURE = b"-----BEGIN PGP SIGNATURE-----"
+
+
+def maven_files(version):
+    """The four Maven files of VERSION that Central requires signed."""
+    jar = f"{MAVEN_ARTIFACT}-{version}"
+    return sorted(
+        [f"{jar}.jar", f"{jar}-sources.jar", f"{jar}-javadoc.jar", f"{jar}.pom"]
+    )
+
+
+def maven_bundle(directory, version, out):
+    """Write the Central Portal bundle of the released Maven files to OUT.
+
+    DIRECTORY holds exactly the jar, sources jar, javadoc jar and pom of
+    VERSION and an armored detached .asc signature of each (signing is the
+    workflow's step, with a key this script never sees). The bundle lays
+    them out as io/github/fair-bioheaders/fair-bioheaders-core-wasm/VERSION/
+    with .md5 and .sha1 files of the four (16 files). The zip is
+    deterministic. Returns the member names.
+    """
+    directory = Path(directory)
+    out = Path(out)
+    if not MAVEN_BUNDLE_VERSION_RE.fullmatch(version):
+        raise CheckError(f"version {version!r} is not X.Y.Z")
+    if out.exists():
+        raise CheckError(f"{out} already exists")
+    if out.resolve().parent == directory.resolve():
+        raise CheckError("the bundle must not be written into the input directory")
+    mains = maven_files(version)
+    expected = sorted(mains + [f"{n}.asc" for n in mains])
+    present = sorted(p.name for p in directory.iterdir())
+    problems = []
+    missing = sorted(set(expected) - set(present))
+    extra = sorted(set(present) - set(expected))
+    if missing:
+        problems.append("missing files: " + ", ".join(missing))
+    if extra:
+        problems.append("unexpected files: " + ", ".join(extra))
+    if not missing:
+        for name in expected:
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
+                problems.append(f"{name} is not a regular file")
+            elif path.stat().st_size == 0:
+                problems.append(f"{name} is empty")
+            elif name.endswith(".asc") and not path.read_bytes().startswith(
+                ARMOR_SIGNATURE
+            ):
+                problems.append(f"{name} is not an armored detached signature")
+    if problems:
+        raise CheckError("; ".join(problems))
+    prefix = f"{MAVEN_GROUP.replace('.', '/')}/{MAVEN_ARTIFACT}/{version}/"
+    members = {}
+    for name in expected:
+        data = (directory / name).read_bytes()
+        members[prefix + name] = data
+        if not name.endswith(".asc"):
+            members[f"{prefix}{name}.md5"] = (
+                hashlib.md5(data, usedforsecurity=False).hexdigest() + "\n"
+            ).encode()
+            members[f"{prefix}{name}.sha1"] = (
+                hashlib.sha1(data, usedforsecurity=False).hexdigest() + "\n"
+            ).encode()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(members):
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, members[name])
+    return sorted(members)
+
+
 def notices_problems(where, notices):
     """Problems of a Wasm package's THIRD-PARTY-LICENSES.yaml text."""
     problems = []
@@ -733,6 +807,10 @@ def main(argv=None):
     p.add_argument("directory", type=Path)
     p.add_argument("--version", required=True)
     p.add_argument("--maven-version")
+    p = sub.add_parser("maven-bundle")
+    p.add_argument("directory", type=Path)
+    p.add_argument("--version", required=True)
+    p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("sums")
     p.add_argument("directory", type=Path)
     p.add_argument("--verify", action="store_true")
@@ -757,6 +835,9 @@ def main(argv=None):
                 print(name)
         elif args.command == "check-wasm":
             for name in check_wasm(args.directory, args.version, args.maven_version):
+                print(name)
+        elif args.command == "maven-bundle":
+            for name in maven_bundle(args.directory, args.version, args.out):
                 print(name)
         elif args.command == "sums":
             names = (

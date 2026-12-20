@@ -1,0 +1,185 @@
+name: Maven Central
+
+# Publishes io.github.fair-bioheaders:fair-bioheaders-core-wasm to Maven
+# Central from an existing, attested core-vX.Y.Z GitHub Release (spec 017,
+# T014c; release/ENGINE-RELEASE.md, "The Wasm packages"). It never rebuilds:
+# it downloads the release's files, checks them against SHA256SUMS and their
+# GitHub build-provenance attestations (signed by release.yml at that tag),
+# runs check-wasm, signs the four Maven files with the project release key
+# (release/SIGNING.md), builds the Central Portal bundle and uploads it as a
+# USER_MANAGED deployment. Central validates it; a maintainer then clicks
+# Publish in the Portal (AUTOMATIC publishing is a later option, not used).
+#
+# Manual trigger only. The job runs in the protected `maven-central`
+# environment, which holds the four secrets and requires a maintainer's
+# approval before the job starts (release/ENGINE-RELEASE.md, "Maintainer
+# setup"). The manual route in ENGINE-RELEASE.md stays the fallback.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The engine release to publish, core-vX.Y.Z (an existing GitHub Release)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maven-central
+  cancel-in-progress: false
+
+env:
+  REPO: FAIR-bioHeaders/FAIR-bioHeaders-Tools
+  # release/SIGNING.md; a key with another fingerprint is refused.
+  SIGNING_FINGERPRINT: BF09EC8A35333B6D34B506AE4C31313EAB549FE7
+  CENTRAL: https://central.sonatype.com/api/v1/publisher
+  MAVEN_PATH: io/github/fair-bioheaders/fair-bioheaders-core-wasm
+
+jobs:
+  publish:
+    name: sign and upload to the Central Portal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: maven-central
+      url: https://central.sonatype.com/publishing/deployments
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Check the input and that this is main
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^core-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "refusing tag '$TAG': not core-vX.Y.Z" >&2; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || {
+            echo "refusing to run from $GITHUB_REF: run this workflow from main" >&2; exit 1; }
+          echo "VERSION=${TAG#core-v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Refuse a version that is already on Maven Central
+        run: |
+          url="https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION/fair-bioheaders-core-wasm-$VERSION.pom"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --head "$url")
+          case "$code" in
+            200) echo "refusing: $VERSION is already on Maven Central ($url)" >&2; exit 1 ;;
+            404) echo "$VERSION is not on Maven Central yet" ;;
+            *) echo "unexpected HTTP $code from $url" >&2; exit 1 ;;
+          esac
+
+      - name: Download the release's files and check them against SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # SHA256SUMS in $d, the six Wasm artifacts (and nothing else) in $d/wasm.
+          d="$RUNNER_TEMP/release"
+          mkdir -p "$d/wasm"
+          gh release download "$TAG" -R "$REPO" -D "$d" -p SHA256SUMS
+          gh release download "$TAG" -R "$REPO" -D "$d/wasm" \
+            -p 'fhcore-*.wasm' -p 'fair-bioheaders-core-*'
+          (cd "$d/wasm" && sha256sum --ignore-missing -c ../SHA256SUMS)
+
+      - name: Verify the attestations (built by release.yml at this tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          for f in "$RUNNER_TEMP"/release/wasm/*; do
+            gh attestation verify "$f" -R "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --cert-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$TAG" \
+              --cert-oidc-issuer https://token.actions.githubusercontent.com
+          done
+
+      - name: Check the Wasm set
+        run: python3 release/engine_release.py check-wasm "$RUNNER_TEMP/release/wasm" --version "$VERSION"
+
+      - name: Import the release key (throwaway GNUPGHOME) and check its fingerprint
+        env:
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          [ -n "$MAVEN_GPG_PRIVATE_KEY" ] && [ -n "$MAVEN_GPG_PASSPHRASE" ] || {
+            echo "MAVEN_GPG_PRIVATE_KEY or MAVEN_GPG_PASSPHRASE is not set in the maven-central environment" >&2; exit 1; }
+          umask 077
+          home="$RUNNER_TEMP/gnupg"
+          mkdir -p "$home"
+          echo "GNUPGHOME=$home" >> "$GITHUB_ENV"
+          export GNUPGHOME="$home"
+          printf '%s' "$MAVEN_GPG_PASSPHRASE" > "$home/passphrase"
+          printf '%s' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --quiet --pinentry-mode loopback \
+            --passphrase-file "$home/passphrase" --import
+          found=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1=="sec"{s=1;next} s&&$1=="fpr"{print $10; s=0}')
+          [ "$found" = "$SIGNING_FINGERPRINT" ] || {
+            echo "refusing: the imported secret key is not $SIGNING_FINGERPRINT" >&2; exit 1; }
+          echo "Imported the release key $SIGNING_FINGERPRINT"
+
+      - name: Sign the four Maven files and build the bundle
+        run: |
+          export GNUPGHOME
+          m="$RUNNER_TEMP/maven"
+          mkdir -p "$m"
+          for f in "fair-bioheaders-core-wasm-$VERSION.jar" "fair-bioheaders-core-wasm-$VERSION-sources.jar" \
+                   "fair-bioheaders-core-wasm-$VERSION-javadoc.jar" "fair-bioheaders-core-wasm-$VERSION.pom"; do
+            cp "$RUNNER_TEMP/release/wasm/$f" "$m/$f"
+            gpg --batch --pinentry-mode loopback --passphrase-file "$GNUPGHOME/passphrase" \
+              --armor --detach-sign --local-user "$SIGNING_FINGERPRINT!" "$m/$f"
+            # Good signature from exactly the release key.
+            gpg --batch --status-fd 1 --verify "$m/$f.asc" "$m/$f" | grep -q "^\[GNUPG:\] VALIDSIG $SIGNING_FINGERPRINT " || {
+              echo "signature of $f is not valid from $SIGNING_FINGERPRINT" >&2; exit 1; }
+          done
+          python3 release/engine_release.py maven-bundle "$m" --version "$VERSION" --out "$RUNNER_TEMP/bundle.zip"
+
+      - name: Upload to the Central Portal and wait for validation
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+        run: |
+          [ -n "$CENTRAL_TOKEN_USERNAME" ] && [ -n "$CENTRAL_TOKEN_PASSWORD" ] || {
+            echo "CENTRAL_TOKEN_USERNAME or CENTRAL_TOKEN_PASSWORD is not set in the maven-central environment" >&2; exit 1; }
+          umask 077
+          bearer=$(printf '%s:%s' "$CENTRAL_TOKEN_USERNAME" "$CENTRAL_TOKEN_PASSWORD" | base64 -w0)
+          echo "::add-mask::$bearer"
+          printf 'Authorization: Bearer %s\n' "$bearer" > "$RUNNER_TEMP/central-auth"
+          name="fair-bioheaders-core-wasm-$VERSION"
+          id=$(curl -sS --fail-with-body -H @"$RUNNER_TEMP/central-auth" \
+            -F "bundle=@$RUNNER_TEMP/bundle.zip;type=application/octet-stream" \
+            "$CENTRAL/upload?publishingType=USER_MANAGED&name=$name")
+          [[ "$id" =~ ^[0-9a-fA-F-]{8,}$ ]] || { echo "unexpected upload response (no deployment id)" >&2; exit 1; }
+          echo "Uploaded $name as deployment $id"
+          for attempt in $(seq 1 120); do
+            body=$(curl -sS --fail-with-body -X POST -H @"$RUNNER_TEMP/central-auth" "$CENTRAL/status?id=$id")
+            state=$(printf '%s' "$body" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState",""))')
+            echo "state: $state"
+            case "$state" in
+              VALIDATED)
+                echo "Deployment $id passed validation. Open https://central.sonatype.com/publishing/deployments and click Publish to release $VERSION."
+                exit 0 ;;
+              PUBLISHING|PUBLISHED)
+                echo "Deployment $id is already $state"; exit 0 ;;
+              FAILED)
+                echo "Deployment $id FAILED validation:" >&2
+                printf '%s\n' "$body" >&2
+                echo "Drop it in the Portal (keep it if you contact support), fix the cause and run this workflow again." >&2
+                exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "Deployment $id was still $state after 30 minutes; check the Portal" >&2
+          exit 1
+
+      - name: Remove the key and credentials
+        if: always()
+        run: |
+          if [ -n "${GNUPGHOME:-}" ] && [ -d "$GNUPGHOME" ]; then
+            gpgconf --kill gpg-agent || true
+            rm -rf "$GNUPGHOME"
+          fi
+          rm -f "$RUNNER_TEMP/central-auth"

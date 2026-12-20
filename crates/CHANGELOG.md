@@ -7,6 +7,12 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+Release tooling only, no engine change: a manually triggered `Maven Central`
+workflow signs and uploads the attested Wasm Maven files of a `core-v*`
+release to the Central Portal for a maintainer to publish, and
+`engine_release.py maven-bundle` builds the bundle. CI still does not
+publish to npm.
+
 ## 0.10.0 — 2026-12-19
 
 Engine fixes since 0.9.0, mostly for the Wasm module's behaviour at the
