@@ -434,8 +434,8 @@ impl Number {
 
     /// The exact decimal text of an integer number's value (`Int` numbers
     /// have no exponent): `-?[0-9]+` with no leading zeros, as Python's
-    /// `str(int)` writes it (whatever the length, unlike
-    /// [`Number::canonical`]).
+    /// `str(int)` writes it, whatever the length (the same as
+    /// [`Number::canonical`], Tools#335).
     pub(crate) fn int_text(&self) -> String {
         debug_assert!(self.kind == NumberKind::Int && self.exponent == 0);
         self.mantissa_text()
@@ -698,12 +698,14 @@ impl Number {
     }
 
     /// The canonical exact text (Tools#207 section 4): integers as
-    /// `-?[0-9]+` with no leading zeros; decimals as the exact value in plain
-    /// positional notation with trailing fractional zeros removed (an integral
-    /// decimal has no fractional part). Values whose positional form would
-    /// exceed 1,000 digits use `<digits>e<exponent>`. Total: every exponent
-    /// (to the `i64` limits) gives its exact text, and no allocation grows
-    /// with the exponent.
+    /// `-?[0-9]+` with no leading zeros, whatever their length (Tools#335:
+    /// past 1,000 digits they were `<digits>e0`, which reads back as a
+    /// decimal); decimals as the exact value in plain positional notation
+    /// with trailing fractional zeros removed (an integral decimal has no
+    /// fractional part). Decimals whose positional form would exceed 1,000
+    /// digits use `<digits>e<exponent>`. Total: every exponent (to the `i64`
+    /// limits) gives its exact text, and no allocation grows with the
+    /// exponent (an integer's is 0).
     pub fn canonical(&self) -> String {
         self.with_digits(|digits| self.canonical_of(digits))
     }
@@ -728,7 +730,8 @@ impl Number {
             out
         };
         if exponent >= 0 {
-            if length + exponent > 1000 {
+            // An integer (exponent 0) is its digits at any length.
+            if self.kind == NumberKind::Decimal && length + exponent > 1000 {
                 return with_exponent(out);
             }
             // At most 1,000 zeros.
@@ -801,7 +804,9 @@ impl Number {
     }
 
     /// JSON text of the exact value, valid for `serde_json` with
-    /// `arbitrary_precision`: integers as digits, decimals as the canonical
+    /// `arbitrary_precision`, which [`Number::parse_json`] reads back as the
+    /// same kind and value: integers as digits (at any length, Tools#335),
+    /// decimals as the canonical
     /// text, keeping a `.0` on integral decimals so JSON Schema sees the
     /// same number (it treats `1.0` as an integer either way).
     pub fn json_text(&self) -> String {
@@ -1221,33 +1226,42 @@ mod tests {
         )
     }
 
-    /// Every text of `n` reads back as `n`'s exact value (Tools#334): its
-    /// JSON text through `parse_json` and its canonical text through
-    /// `parse_decimal`; with `n`'s kind too, except for an integer past
-    /// 1,000 digits, whose texts are `<digits>e0` (a decimal's form).
+    /// Every text of `n` reads back as `n` (Tools#334, Tools#335): its
+    /// JSON text through `parse_json` as the same kind and exact value, at
+    /// any length; its canonical text through `parse_decimal` as the same
+    /// exact value (the canonical text of an integral decimal, `1.0`, is
+    /// `1`, so it does not keep the kind); and an integer's canonical text
+    /// is its JSON text, plain digits.
     fn reads_back(n: &Number) {
         let (json, canonical) = (n.json_text(), n.canonical());
-        for (text, back) in [
-            (&json, Number::parse_json(&json)),
-            (&canonical, Number::parse_decimal(&canonical)),
-        ] {
-            let back = back.unwrap_or_else(|_| panic!("{:?}: {text} refused", n.lexeme()));
-            assert_eq!(
-                exact_value(&back),
-                exact_value(n),
-                "{:?}: {text}",
-                n.lexeme()
-            );
-            if n.kind() == NumberKind::Decimal {
-                assert!(back == *n, "{:?}: {text}", n.lexeme());
-            }
-        }
-        if n.kind() == NumberKind::Int && !json.contains('e') {
+        let what = |text: &str| format!("{:?}: {}", n.lexeme(), &text[..text.len().min(80)]);
+        let back = Number::parse_json(&json).unwrap_or_else(|_| panic!("{} refused", what(&json)));
+        assert_eq!(
+            (back.kind(), exact_value(&back)),
+            (n.kind(), exact_value(n)),
+            "{}",
+            what(&json)
+        );
+        assert!(back == *n, "{}", what(&json));
+        let back = Number::parse_decimal(&canonical)
+            .unwrap_or_else(|_| panic!("{} refused", what(&canonical)));
+        assert_eq!(exact_value(&back), exact_value(n), "{}", what(&canonical));
+        if n.kind() == NumberKind::Decimal {
+            assert!(back == *n, "{}", what(&canonical));
+        } else {
             assert!(
-                Number::parse_json(&json).is_ok_and(|back| back == *n),
-                "{json}"
+                canonical == json && !canonical.contains(['e', '.']),
+                "{}",
+                what(&canonical)
             );
         }
+    }
+
+    /// Whether `n` is an integer of more than 1,000 digits, whose canonical
+    /// and JSON texts were `<digits>e0` before Tools#335 and are its digits
+    /// now ([`Number::int_text`], unchanged).
+    fn long_integer_before_335(n: &Number) -> bool {
+        n.kind() == NumberKind::Int && n.with_digits(|digits| digits.len()) > 1000
     }
 
     thread_local! {
@@ -1362,6 +1376,17 @@ mod tests {
                 assert_eq!(new.canonical(), exponent_form(&new), "{}", at("canonical"));
                 assert_eq!(new.json_text(), exponent_form(&new), "{}", at("json_text"));
                 assert_eq!(new.to_string(), exponent_form(&new), "{}", at("Display"));
+            } else if long_integer_before_335(&new) {
+                let digits = old.int_text();
+                assert_eq!(
+                    old.canonical(),
+                    format!("{digits}e0"),
+                    "{}",
+                    at("old canonical")
+                );
+                assert_eq!(new.canonical(), digits, "{}", at("canonical"));
+                assert_eq!(new.json_text(), digits, "{}", at("json_text"));
+                assert_eq!(new.to_string(), digits, "{}", at("Display"));
             } else {
                 agree(&at("canonical"), || new.canonical(), || old.canonical());
                 agree(&at("json_text"), || new.json_text(), || old.json_text());
@@ -1432,12 +1457,21 @@ mod tests {
                     "{}",
                     at("from_bigint")
                 );
-                assert_eq!(
-                    rebuilt.canonical(),
-                    reference.canonical(),
-                    "{}",
-                    at("from_bigint canonical")
-                );
+                if long_integer_before_335(&rebuilt) {
+                    assert_eq!(
+                        rebuilt.canonical(),
+                        reference.int_text(),
+                        "{}",
+                        at("from_bigint canonical")
+                    );
+                } else {
+                    assert_eq!(
+                        rebuilt.canonical(),
+                        reference.canonical(),
+                        "{}",
+                        at("from_bigint canonical")
+                    );
+                }
             }
         }
     }
@@ -1492,6 +1526,87 @@ mod tests {
                 &value[..60]
             );
         }
+    }
+
+    /// Tools#335: an integer's canonical and JSON texts are its digits at
+    /// any length (past 1,000 digits they were `<digits>e0`), so JSON from
+    /// [`Value::to_json`] reads back as the same integer: valid, where a
+    /// 50,000-digit integer read back as a decimal failed R13. A decimal
+    /// past 1,000 digits keeps its exponent form.
+    #[test]
+    fn long_integers_round_trip_through_json_as_integers() {
+        use crate::{Container, Engine, Operation};
+        let hex = format!("0x{}", "f".repeat(4000));
+        for lexeme in [
+            "7".repeat(1000),
+            "7".repeat(1001),
+            format!("-{}", "7".repeat(1001)),
+            format!("+000{}", "7".repeat(1001)),
+            format!("1{}", "0".repeat(1000)),
+            format!("-1{}", "0".repeat(49_999)),
+            "7".repeat(50_000),
+            hex.clone(),
+        ] {
+            let n = Number::parse_int(&lexeme).unwrap();
+            let digits = n.int_text();
+            assert!(!digits.contains('e'));
+            assert_eq!(n.canonical(), digits);
+            assert_eq!(n.json_text(), digits);
+            assert_eq!(n.to_string(), digits);
+            reads_back(&n);
+            let json = serde_json::to_string(&Value::Number(n.clone()).to_json()).unwrap();
+            assert_eq!(json, digits);
+            assert!(
+                Number::parse_json(&json)
+                    .is_ok_and(|back| back == n && back.kind() == NumberKind::Int)
+            );
+        }
+        for decimal in [format!("{}.0", "7".repeat(1001)), "1.0e+1000".to_owned()] {
+            let n = Number::parse_decimal(&decimal).unwrap();
+            assert!(n.canonical().contains('e'), "{decimal}");
+            reads_back(&n);
+        }
+        // Through the engine: a record with a 50,000-digit integer, read,
+        // written by `to_json` and read back, is valid with the same value.
+        let digits = "7".repeat(50_000);
+        let record = format!(
+            "schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschemaVersion: '2.1'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 0.0.1\nmetadataAuthor:\n- name: A\n  uri: https://orcid.org/0000-0002-5719-4024\nassemblyAuthor:\n- name: D\n  uri: https://orcid.org/0000-0003-3192-6538\ndateCreated: '2022-03-21'\nmasking: soft-masked\nx-n: {digits}\nx-m: [-{digits}, {{a: {digits}}}]\n"
+        );
+        let engine = Engine::new().unwrap();
+        let read = engine
+            .read_metadata(Container::MetadataYaml, record.as_bytes())
+            .unwrap();
+        let json = serde_json::to_string(&read.to_json()).unwrap();
+        assert!(json.contains(&format!("\"x-n\":{digits},")));
+        assert!(!json.contains(&format!("{digits}e0")));
+        let report = engine
+            .verify_bytes(
+                Operation::Validate,
+                Container::MetadataJson,
+                json.as_bytes(),
+            )
+            .unwrap();
+        let yaml_report = engine
+            .verify_bytes(
+                Operation::Validate,
+                Container::MetadataYaml,
+                record.as_bytes(),
+            )
+            .unwrap();
+        // The same findings (the record has no checksum) and no R13.
+        let found = |r: &crate::Report| {
+            r.diagnostics
+                .iter()
+                .map(|d| (d.code, d.rule, d.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&report), found(&yaml_report));
+        assert!(!report.diagnostics.iter().any(|d| d.rule == Some("R13")));
+        let back = engine
+            .read_metadata(Container::MetadataJson, json.as_bytes())
+            .unwrap();
+        assert_eq!(back, read);
+        assert!(matches!(back.get("x-n"), Some(Value::Number(n)) if n.kind() == NumberKind::Int));
     }
 
     #[test]

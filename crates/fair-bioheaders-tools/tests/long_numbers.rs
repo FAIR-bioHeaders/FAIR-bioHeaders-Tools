@@ -144,8 +144,10 @@ fn a_long_integer_reads_validates_and_combines_exactly() {
         let n = number(&record);
         assert_eq!(n.kind(), NumberKind::Int);
         assert_eq!(n.lexeme(), format!("{sign}{digits}"));
-        // Past 1,000 digits the canonical text keeps its exponent.
-        assert_eq!(n.canonical(), format!("{sign}{digits}e0"));
+        // An integer's canonical and JSON texts are its digits at any
+        // length (Tools#335: past 1,000 digits they were `<digits>e0`).
+        assert_eq!(n.canonical(), format!("{sign}{digits}"));
+        assert_eq!(n.json_text(), format!("{sign}{digits}"));
         assert_eq!(n.as_i64(), None);
         assert!(n.differs_in_python());
         let combined = timed("combine_bytes", || {

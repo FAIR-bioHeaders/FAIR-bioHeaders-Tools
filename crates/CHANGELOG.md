@@ -19,6 +19,21 @@ Upgrading:
   interface at 0.10.
 
 Fixed:
+- **An integer of more than 1,000 digits is written as its digits, so
+  its JSON reads back as an integer (spec 017 T093, Tools#335).** Its
+  canonical text (`Number::canonical()`, so `json_text()`, `Display` and
+  the C ABI's `fh_value_number_text`) was `<digits>e0`, a decimal's
+  form, and metadata JSON (`Value::to_json`: Wasm `metadata`, the C
+  ABI's parent-link reference metadata) wrote `<digits>e+0`, which reads
+  back as a decimal: a 50,000-digit integer written this way then failed
+  R13. Integers are now plain digits at any length; decimals keep the
+  exponent form past 1,000 digits. The same integers' schema messages
+  and YAML duplicate-key messages show the digits, as Python does.
+  Emitted headers, checksums and every validation outcome are
+  unchanged (header lines already wrote the digits). A Python host that
+  reads such metadata JSON with `json.loads` now gets Python's
+  4,300-digit `ValueError` for a longer integer, where `<digits>e+0`
+  loaded silently as `inf`.
 - **A finite decimal with a very long fraction is no longer refused as
   infinite (spec 017 T094, Tools#333).** A decimal with 655,360 or more
   digits after its point, such as `1.000…01`, was read as infinity on its
