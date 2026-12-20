@@ -20,7 +20,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -201,6 +201,51 @@ fn export_format(name: &str) -> PyResult<fair_bioheaders_tools::ExportFormat> {
     })
 }
 
+/// `decimal.Decimal(text)` for a number's canonical text, built as
+/// `Decimal((sign, digits, exponent))` from the sign, digits and exponent
+/// `Decimal(text)` parses from it: the same value and representation, without
+/// `Decimal(str)`'s conversion of the digits to an `int`, which the
+/// pure-Python `_pydecimal` (used where `_decimal` is not built, for example
+/// CPython 3.15 test runners) refuses past Python's 4,300-digit limit.
+fn py_decimal<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let malformed = || PyValueError::new_err(format!("not a canonical number: {text:.40}"));
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(body) => (true, body),
+        None => (false, text),
+    };
+    let (significand, exponent) = match body.split_once('e') {
+        Some((significand, exponent)) => (
+            significand,
+            exponent.parse::<i64>().map_err(|_| malformed())?,
+        ),
+        None => (body, 0),
+    };
+    let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
+    // Positional text has no exponent, so this cannot overflow.
+    let exponent = i64::try_from(fraction.len())
+        .ok()
+        .and_then(|length| exponent.checked_sub(length))
+        .ok_or_else(malformed)?;
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return Err(malformed());
+    }
+    let mut digits: Vec<u8> = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .skip_while(|&b| b == b'0')
+        .map(|b| b - b'0')
+        .collect();
+    if digits.is_empty() {
+        digits.push(0);
+    }
+    let parts = (u8::from(negative), PyTuple::new(py, digits)?, exponent);
+    py.import("decimal")?.getattr("Decimal")?.call1((parts,))
+}
+
 fn value_to_py<'py>(
     py: Python<'py>,
     value: &Value,
@@ -229,10 +274,7 @@ fn value_to_py<'py>(
                         .call((bytes, "big"), Some(&kwargs))?
                 }
             },
-            NumberKind::Decimal if exact_decimals => py
-                .import("decimal")?
-                .getattr("Decimal")?
-                .call1((n.canonical(),))?,
+            NumberKind::Decimal if exact_decimals => py_decimal(py, &n.canonical())?,
             NumberKind::Decimal => {
                 // The correctly rounded nearest double of the exact value,
                 // which is what PyYAML and json produce from the same text.
