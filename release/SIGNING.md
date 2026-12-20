@@ -8,12 +8,12 @@ on every file it accepts.
 | | |
 |---|---|
 | User ID | `FAIR bioHeaders Release Signing <info@fhref.org>` |
-| Fingerprint | `8EA6 9A00 6801 A045 6299  6E9E 107C 2065 B1E1 F762` |
+| Fingerprint | `BF09 EC8A 3533 3B6D 34B5  06AE 4C31 313E AB54 9FE7` |
 | Algorithm | RSA 4096, signing and certification (`[SC]`) |
 | Created | 2026-12-20 (UTC) |
 | Expires | 2028-12-19 |
 | Public key | [`release-signing-key.asc`](release-signing-key.asc) |
-| Key servers | [keys.openpgp.org](https://keys.openpgp.org/search?q=8EA69A006801A04562996E9E107C2065B1E1F762), [keyserver.ubuntu.com](https://keyserver.ubuntu.com/pks/lookup?op=index&search=0x8EA69A006801A04562996E9E107C2065B1E1F762) |
+| Key servers | [keys.openpgp.org](https://keys.openpgp.org/search?q=BF09EC8A35333B6D34B506AE4C31313EAB549FE7), [keyserver.ubuntu.com](https://keyserver.ubuntu.com/pks/lookup?op=index&search=0xBF09EC8A35333B6D34B506AE4C31313EAB549FE7) |
 
 keys.openpgp.org shows the user ID only after the address has confirmed
 it by email; it serves the key by fingerprint either way, which is all
@@ -23,10 +23,18 @@ The npm package and the PyPI distribution are not signed with this key:
 they carry GitHub build-provenance attestations (npm, GitHub Release
 files) and PEP 740 trusted-publishing attestations (PyPI) instead.
 
+## Retired keys
+
+| Fingerprint | Status |
+|---|---|
+| `8EA6 9A00 6801 A045 6299  6E9E 107C 2065 B1E1 F762` | Revoked 2026-12-20 (key no longer usable: its passphrase was not retained). Created the same day; never used to sign a release. The revocation is published on both key servers. |
+
+Never accept a signature from a retired key.
+
 ## Verifying a download
 
 ```bash
-gpg --import release/release-signing-key.asc      # or: gpg --recv-keys 8EA69A006801A04562996E9E107C2065B1E1F762
+gpg --import release/release-signing-key.asc      # or: gpg --recv-keys BF09EC8A35333B6D34B506AE4C31313EAB549FE7
 gpg --verify fair-bioheaders-core-wasm-X.Y.Z.jar.asc fair-bioheaders-core-wasm-X.Y.Z.jar
 ```
 
@@ -55,9 +63,9 @@ Compare the full fingerprint, not the short key ID.
 - **Before expiry** (by 2028-11), extend it rather than make a new key, so
   verifiers keep the same fingerprint:
   ```bash
-  gpg --quick-set-expire 8EA69A006801A04562996E9E107C2065B1E1F762 2y
-  gpg --armor --export 8EA69A006801A04562996E9E107C2065B1E1F762 > release/release-signing-key.asc
-  gpg --keyserver hkps://keyserver.ubuntu.com --send-keys 8EA69A006801A04562996E9E107C2065B1E1F762
+  gpg --quick-set-expire BF09EC8A35333B6D34B506AE4C31313EAB549FE7 2y
+  gpg --armor --export BF09EC8A35333B6D34B506AE4C31313EAB549FE7 > release/release-signing-key.asc
+  gpg --keyserver hkps://keyserver.ubuntu.com --send-keys BF09EC8A35333B6D34B506AE4C31313EAB549FE7
   ```
   Then upload the public key again at <https://keys.openpgp.org/upload>,
   refresh the encrypted backup, and commit the refreshed
@@ -76,7 +84,7 @@ Compare the full fingerprint, not the short key ID.
    key or passphrase):
    ```bash
    gpg --import fhr-release-key-REVOCATION.rev
-   gpg --keyserver hkps://keyserver.ubuntu.com --send-keys 8EA69A006801A04562996E9E107C2065B1E1F762
+   gpg --keyserver hkps://keyserver.ubuntu.com --send-keys BF09EC8A35333B6D34B506AE4C31313EAB549FE7
    ```
    and upload the revoked public key (`gpg --armor --export ...`) at
    <https://keys.openpgp.org/upload>.
