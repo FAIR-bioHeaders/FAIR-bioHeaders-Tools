@@ -47,11 +47,18 @@ jobs:
         # The older release tags are fetched too (each at depth 1), so the
         # bundled snapshots of every release are compared, not skipped.
         run: |
+          retry() {  # a stalled (under 1 KB/s for 120 s) or failed git transfer is retried, 3 attempts
+            for attempt in 1 2 3; do
+              git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 "$@" && return 0
+              if [ "$attempt" = 3 ]; then echo "git $* failed 3 times" >&2; return 1; fi
+              sleep $((attempt * 15))
+            done
+          }
           release=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['current']['release'])")
           expected=$(python -c "import json; r=json.load(open('bioheaders/schemas/bundled.json')); print(r['publication'][r['current']['release']]['commit'])")
-          git clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
+          retry clone --quiet --depth 1 --branch "$release" https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$RUNNER_TEMP/FAIR-bioHeaders-Specification"
           test "$(git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" rev-parse HEAD)" = "$expected"
-          git -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
+          retry -C "$RUNNER_TEMP/FAIR-bioHeaders-Specification" fetch --quiet --depth 1 origin '+refs/tags/*:refs/tags/*'
       - name: Test installed commands and library
         env:
           FHR_REQUIRE_FAIDX_TOOLS: '1'
@@ -91,9 +98,16 @@ jobs:
           poetry install
       - name: Check out FHT-Specification at the pinned suite revision
         run: |
+          retry() {  # a stalled (under 1 KB/s for 120 s) or failed git transfer is retried, 3 attempts
+            for attempt in 1 2 3; do
+              git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 "$@" && return 0
+              if [ "$attempt" = 3 ]; then echo "git $* failed 3 times" >&2; return 1; fi
+              sleep $((attempt * 15))
+            done
+          }
           revision=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['drafts']['FHT']['suite']['revision'])")
           git init --quiet "$RUNNER_TEMP/FHT-Specification"
-          git -C "$RUNNER_TEMP/FHT-Specification" fetch --quiet --depth 1 https://github.com/FAIR-bioHeaders/FHT-Specification.git "$revision"
+          retry -C "$RUNNER_TEMP/FHT-Specification" fetch --quiet --depth 1 https://github.com/FAIR-bioHeaders/FHT-Specification.git "$revision"
           git -C "$RUNNER_TEMP/FHT-Specification" checkout --quiet FETCH_HEAD
       - name: Run the FHT conformance vectors
         env:
@@ -123,9 +137,16 @@ jobs:
           poetry install
       - name: Check out FHGM-Specification at the pinned suite revision
         run: |
+          retry() {  # a stalled (under 1 KB/s for 120 s) or failed git transfer is retried, 3 attempts
+            for attempt in 1 2 3; do
+              git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 "$@" && return 0
+              if [ "$attempt" = 3 ]; then echo "git $* failed 3 times" >&2; return 1; fi
+              sleep $((attempt * 15))
+            done
+          }
           revision=$(python -c "import json; print(json.load(open('bioheaders/schemas/bundled.json'))['drafts']['FHGM']['suite']['revision'])")
           git init --quiet "$RUNNER_TEMP/FHGM-Specification"
-          git -C "$RUNNER_TEMP/FHGM-Specification" fetch --quiet --depth 1 https://github.com/FAIR-bioHeaders/FHGM-Specification.git "$revision"
+          retry -C "$RUNNER_TEMP/FHGM-Specification" fetch --quiet --depth 1 https://github.com/FAIR-bioHeaders/FHGM-Specification.git "$revision"
           git -C "$RUNNER_TEMP/FHGM-Specification" checkout --quiet FETCH_HEAD
       - name: Run the FHGM conformance vectors
         env:
