@@ -61,7 +61,10 @@ Compare the full fingerprint, not the short key ID.
   above, verifies each signature and deletes the key at the end. A
   maintainer can still sign locally (the manual route in
   [ENGINE-RELEASE.md](ENGINE-RELEASE.md), "The Wasm packages"). Rotating
-  or revoking the key means updating that environment secret too.
+  or revoking the key means updating that environment secret too. A later
+  hardening option: export only a signing subkey for CI
+  (`gpg --export-secret-subkeys`), keeping the primary key offline; the
+  workflow's fingerprint checks would then name the subkey.
 
 ## Expiry and rotation
 

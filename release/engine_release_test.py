@@ -916,6 +916,28 @@ def test_maven_bundle_refuses_bad_version_and_output(tmp_path):
         er.maven_bundle(src, "0.1.0", existing)
 
 
+def test_maven_bundle_refuses_symlinks_directories_and_dangling_out(tmp_path):
+    src = make_maven_signed(tmp_path / "m")
+    jar = src / "fair-bioheaders-core-wasm-0.1.0.jar"
+    real = tmp_path / "real.jar"
+    jar.rename(real)
+    jar.symlink_to(real)
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.unlink()
+    jar.mkdir()
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.rmdir()
+    real.rename(jar)
+    target = tmp_path / "victim"
+    dangling = tmp_path / "out.zip"
+    dangling.symlink_to(target)
+    with pytest.raises(er.CheckError, match="already exists"):
+        er.maven_bundle(src, "0.1.0", dangling)
+    assert not target.exists()
+
+
 def test_check_dist_with_wasm(tmp_path, capsys):
     dist = make_dist(tmp_path / "dist")
     with pytest.raises(er.CheckError, match="missing files: fair-bioheaders-core"):

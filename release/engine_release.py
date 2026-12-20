@@ -308,7 +308,7 @@ def maven_bundle(directory, version, out):
     out = Path(out)
     if not MAVEN_BUNDLE_VERSION_RE.fullmatch(version):
         raise CheckError(f"version {version!r} is not X.Y.Z")
-    if out.exists():
+    if out.exists() or out.is_symlink():
         raise CheckError(f"{out} already exists")
     if out.resolve().parent == directory.resolve():
         raise CheckError("the bundle must not be written into the input directory")
@@ -347,7 +347,13 @@ def maven_bundle(directory, version, out):
             members[f"{prefix}{name}.sha1"] = (
                 hashlib.sha1(data, usedforsecurity=False).hexdigest() + "\n"
             ).encode()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+    # "xb": never follow or overwrite anything already at OUT (a dangling
+    # symlink passes exists()).
+    try:
+        handle = open(out, "xb")
+    except FileExistsError as error:
+        raise CheckError(f"{out} already exists") from error
+    with handle, zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(members):
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED

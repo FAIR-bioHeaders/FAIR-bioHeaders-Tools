@@ -234,17 +234,35 @@ the pom is the consumer pom (no build section or test dependencies).
   the workflow never publishes by itself (`AUTOMATIC` publishing is a
   possible later change, not used).
 
-  Maintainer setup, once: create the **`maven-central`** environment
-  (Settings → Environments) with required reviewers (both maintainers; do not
-  allow self-approval if a second reviewer is available) and a deployment
-  branch rule for `main`, and add these environment secrets:
+  Maintainer setup, once, **before merging the workflow** (GitHub creates a
+  missing environment, unprotected, on its first run): create the
+  **`maven-central`** environment (Settings → Environments) with
+  - Deployment branches and tags = Selected branches and tags, one branch
+    rule `main`, no tag rules (this, not the workflow's own `main` check, is
+    the protection);
+  - Required reviewers = both maintainers;
+  - "Allow administrators to bypass" unticked;
+
+  and only then add these environment secrets:
 
   | Secret | Value |
   |---|---|
-  | `MAVEN_GPG_PRIVATE_KEY` | the armored secret key `BF09EC8A35333B6D34B506AE4C31313EAB549FE7` (`gpg --armor --export-secret-keys`) |
+  | `MAVEN_GPG_PRIVATE_KEY` | the armored secret key `BF09EC8A35333B6D34B506AE4C31313EAB549FE7` (`gpg --armor --export-secret-keys`); the revocation certificate stays offline and is never a secret |
   | `MAVEN_GPG_PASSPHRASE` | its passphrase |
   | `CENTRAL_TOKEN_USERNAME` | the Portal user token's username |
   | `CENTRAL_TOKEN_PASSWORD` | the Portal user token's password |
+
+  The workflow has two jobs. `verify` (no environment, no secrets) runs
+  `release/verify-wasm-release.sh core-vX.Y.Z DIR`: download, `SHA256SUMS`,
+  `gh attestation verify` (provenance, from `release.yml` at that tag) and
+  `check-wasm`. `publish` (environment `maven-central`) re-runs the same
+  script, refuses a version already on Central, signs, uploads and polls.
+  Run with `verify_only = true` to check a release without publishing; after
+  merging, dispatch `tag = core-v0.10.0`, `verify_only = true` once to prove
+  the verification steps (0.10.0 is already on Central, so it cannot be
+  published). If a run fails after "Uploaded ... as deployment", check or
+  drop that deployment in the Portal before re-running, or Central gets a
+  duplicate.
 
   Generate the user token at <https://central.sonatype.com/account> (View
   Account → Generate User Token); it belongs to a namespace member and

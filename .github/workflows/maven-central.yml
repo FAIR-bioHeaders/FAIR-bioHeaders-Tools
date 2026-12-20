@@ -1,5 +1,7 @@
 name: Maven Central
 
+run-name: Maven Central ${{ inputs.tag }} (${{ github.ref_name }})
+
 # Publishes io.github.fair-bioheaders:fair-bioheaders-core-wasm to Maven
 # Central from an existing, attested core-vX.Y.Z GitHub Release (spec 017,
 # T014c; release/ENGINE-RELEASE.md, "The Wasm packages"). It never rebuilds:
@@ -10,7 +12,9 @@ name: Maven Central
 # USER_MANAGED deployment. Central validates it; a maintainer then clicks
 # Publish in the Portal (AUTOMATIC publishing is a later option, not used).
 #
-# Manual trigger only. The job runs in the protected `maven-central`
+# Manual trigger only (never pull_request). Job `verify` (no environment, no
+# secrets) downloads and checks the release; with verify_only it is all that
+# runs. Job `publish` re-runs the same script itself, then runs in the protected `maven-central`
 # environment, which holds the four secrets and requires a maintainer's
 # approval before the job starts (release/ENGINE-RELEASE.md, "Maintainer
 # setup"). The manual route in ENGINE-RELEASE.md stays the fallback.
@@ -22,6 +26,10 @@ on:
         description: 'The engine release to publish, core-vX.Y.Z (an existing GitHub Release)'
         required: true
         type: string
+      verify_only:
+        description: 'Only download and verify the release (no signing, no upload; works for a version already on Central)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,8 +46,27 @@ env:
   MAVEN_PATH: io/github/fair-bioheaders/fair-bioheaders-core-wasm
 
 jobs:
+  verify:
+    name: download and verify the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download and verify (SHA256SUMS, attestations from release.yml at the tag, check-wasm)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: release/verify-wasm-release.sh "$TAG" "$RUNNER_TEMP/release"
+
   publish:
     name: sign and upload to the Central Portal
+    needs: verify
+    if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
@@ -55,6 +82,7 @@ jobs:
         run: |
           [[ "$TAG" =~ ^core-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
             echo "refusing tag '$TAG': not core-vX.Y.Z" >&2; exit 1; }
+          # Defence in depth: the environment's branch rule is the protection.
           [ "$GITHUB_REF" = refs/heads/main ] || {
             echo "refusing to run from $GITHUB_REF: run this workflow from main" >&2; exit 1; }
           echo "VERSION=${TAG#core-v}" >> "$GITHUB_ENV"
@@ -66,40 +94,18 @@ jobs:
       - name: Refuse a version that is already on Maven Central
         run: |
           url="https://repo1.maven.org/maven2/$MAVEN_PATH/$VERSION/fair-bioheaders-core-wasm-$VERSION.pom"
-          code=$(curl -sS -o /dev/null -w '%{http_code}' --head "$url")
+          code=$(curl -sS --max-time 30 --retry 3 -o /dev/null -w '%{http_code}' --head "$url")
           case "$code" in
             200) echo "refusing: $VERSION is already on Maven Central ($url)" >&2; exit 1 ;;
             404) echo "$VERSION is not on Maven Central yet" ;;
             *) echo "unexpected HTTP $code from $url" >&2; exit 1 ;;
           esac
 
-      - name: Download the release's files and check them against SHA256SUMS
+      - name: Download and verify again (no hand-off from the verify job)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: |
-          # SHA256SUMS in $d, the six Wasm artifacts (and nothing else) in $d/wasm.
-          d="$RUNNER_TEMP/release"
-          mkdir -p "$d/wasm"
-          gh release download "$TAG" -R "$REPO" -D "$d" -p SHA256SUMS
-          gh release download "$TAG" -R "$REPO" -D "$d/wasm" \
-            -p 'fhcore-*.wasm' -p 'fair-bioheaders-core-*'
-          (cd "$d/wasm" && sha256sum --ignore-missing -c ../SHA256SUMS)
-
-      - name: Verify the attestations (built by release.yml at this tag)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          for f in "$RUNNER_TEMP"/release/wasm/*; do
-            gh attestation verify "$f" -R "$REPO" \
-              --signer-workflow "$REPO/.github/workflows/release.yml" \
-              --cert-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$TAG" \
-              --cert-oidc-issuer https://token.actions.githubusercontent.com
-          done
-
-      - name: Check the Wasm set
-        run: python3 release/engine_release.py check-wasm "$RUNNER_TEMP/release/wasm" --version "$VERSION"
+        run: release/verify-wasm-release.sh "$TAG" "$RUNNER_TEMP/release"
 
       - name: Import the release key (throwaway GNUPGHOME) and check its fingerprint
         env:
@@ -149,14 +155,18 @@ jobs:
           echo "::add-mask::$bearer"
           printf 'Authorization: Bearer %s\n' "$bearer" > "$RUNNER_TEMP/central-auth"
           name="fair-bioheaders-core-wasm-$VERSION"
-          id=$(curl -sS --fail-with-body -H @"$RUNNER_TEMP/central-auth" \
+          id=$(curl -sS --max-time 600 --fail-with-body -H @"$RUNNER_TEMP/central-auth" \
             -F "bundle=@$RUNNER_TEMP/bundle.zip;type=application/octet-stream" \
-            "$CENTRAL/upload?publishingType=USER_MANAGED&name=$name")
+            "$CENTRAL/upload?publishingType=USER_MANAGED&name=$name") || {
+            printf 'upload failed: %s\n' "$id" >&2; exit 1; }
           [[ "$id" =~ ^[0-9a-fA-F-]{8,}$ ]] || { echo "unexpected upload response (no deployment id)" >&2; exit 1; }
           echo "Uploaded $name as deployment $id"
           for attempt in $(seq 1 120); do
-            body=$(curl -sS --fail-with-body -X POST -H @"$RUNNER_TEMP/central-auth" "$CENTRAL/status?id=$id")
-            state=$(printf '%s' "$body" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState",""))')
+            # The upload succeeded: a transient failure here must not end the step
+            # (a re-run would upload a duplicate deployment).
+            body=$(curl -sS --max-time 30 --fail-with-body -X POST -H @"$RUNNER_TEMP/central-auth" "$CENTRAL/status?id=$id") || {
+              echo "status request failed; retrying"; sleep 15; continue; }
+            state=$(printf '%s' "$body" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState",""))') || state=""
             echo "state: $state"
             case "$state" in
               VALIDATED)
@@ -172,7 +182,7 @@ jobs:
             esac
             sleep 15
           done
-          echo "Deployment $id was still $state after 30 minutes; check the Portal" >&2
+          echo "Deployment $id was still '${state:-unknown}' after 30 minutes; check or drop it in the Portal before re-running" >&2
           exit 1
 
       - name: Remove the key and credentials
