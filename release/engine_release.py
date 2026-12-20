@@ -282,7 +282,9 @@ def wasm_files(version, maven_version=None):
     )
 
 
-MAVEN_BUNDLE_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+MAVEN_BUNDLE_VERSION_RE = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+)
 ARMOR_SIGNATURE = b"-----BEGIN PGP SIGNATURE-----"
 
 

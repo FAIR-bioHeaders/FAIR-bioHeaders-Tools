@@ -846,7 +846,9 @@ def test_check_wasm_refuses_extra_files_and_wrong_pom(tmp_path):
         er.check_wasm(w, "0.1.0")
 
 
-def make_maven_signed(directory, version="0.1.0", asc=b"-----BEGIN PGP SIGNATURE-----\nx\n"):
+def make_maven_signed(
+    directory, version="0.1.0", asc=b"-----BEGIN PGP SIGNATURE-----\nx\n"
+):
     """The four Maven files, each with a (fake armored) .asc."""
     make_wasm(directory, version)
     for name in er.maven_files(version):
@@ -878,20 +880,45 @@ def test_maven_bundle_layout_and_checksums(tmp_path, capsys):
     again = tmp_path / "again.zip"
     er.maven_bundle(src, "0.1.0", again)
     assert again.read_bytes() == out.read_bytes()
-    assert er.main(["maven-bundle", str(src), "--version", "0.1.0",
-                    "--out", str(tmp_path / "cli.zip")]) == 0
+    assert (
+        er.main(
+            [
+                "maven-bundle",
+                str(src),
+                "--version",
+                "0.1.0",
+                "--out",
+                str(tmp_path / "cli.zip"),
+            ]
+        )
+        == 0
+    )
     assert len(capsys.readouterr().out.split()) == 16
 
 
 @pytest.mark.parametrize(
     "change, message",
     [
-        (lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.jar.asc").unlink(), "missing files"),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.jar.asc").unlink(),
+            "missing files",
+        ),
         (lambda d: (d / "stray.txt").write_text("x"), "unexpected files"),
         (lambda d: (d / "fhcore-0.1.0.wasm").write_bytes(b"\0asm"), "unexpected files"),
-        (lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(b"junk"), "armored"),
-        (lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(b""), "empty"),
-        (lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.md5").write_text("x"), "unexpected files"),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(
+                b"junk"
+            ),
+            "armored",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(b""),
+            "empty",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.md5").write_text("x"),
+            "unexpected files",
+        ),
     ],
 )
 def test_maven_bundle_refuses(tmp_path, change, message):
