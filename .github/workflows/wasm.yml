@@ -54,7 +54,13 @@ jobs:
             set -- $pin
             dir="$GITHUB_WORKSPACE/../spec-$1"
             git init -q "$dir"
-            git -C "$dir" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2"
+            # Retry: a stalled fetch (under 1 KB/s for 60 s) or a network error
+            # fails the attempt instead of hanging until the job times out.
+            for attempt in 1 2 3; do
+              git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -C "$dir" fetch -q --depth 1 https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git "$2" && break
+              if [ "$attempt" = 3 ]; then echo "fetching Specification $2 failed 3 times" >&2; exit 1; fi
+              sleep $((attempt * 15))
+            done
             git -C "$dir" checkout -q FETCH_HEAD
             test "$(git -C "$dir" rev-parse HEAD)" = "$2"
           done
