@@ -1,6 +1,6 @@
 {
   "name": "@fair-bioheaders/core",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "description": "The FAIR-bioHeaders Rust engine as one WebAssembly module, for Node and browsers",
   "license": "MPL-2.0",
