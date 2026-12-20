@@ -27,6 +27,8 @@ on:
       - 'tests/galaxy_metadata_tool_test.py'
       - '.github/workflows/galaxy-tools.yml'
 
+  workflow_dispatch:
+
 permissions:
   contents: read
 

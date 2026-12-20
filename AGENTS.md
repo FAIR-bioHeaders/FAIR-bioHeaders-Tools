@@ -23,6 +23,17 @@ explicit requirements for releases, publication and deployment.
 - Research workflows for this repository: [`replication-package`](.agent/.claude/skills/replication-package/SKILL.md).
 - Shared review and fixture workflows: [`fair-bioheaders`](.agent/.claude/skills/fair-bioheaders/SKILL.md), [`requirements-review`](.agent/.claude/skills/requirements-review/SKILL.md), [`fixture-provenance`](.agent/.claude/skills/fixture-provenance/SKILL.md).
 
+## CI ownership during the Python transition
+
+Tools-Python owns ordinary toolkit development and testing. In Tools, the
+retained `pytest.yaml` tests the transitional snapshot on affected paths and
+remains manually dispatchable until the D6 retirement gates are met. Galaxy
+wrapper and metadata-tool validation belong to `galaxy-tools.yml`, using the
+hash-verified released toolkit; `galaxy-roundtrip.yml` remains separate.
+`python-infrastructure-lint.yml` covers Python changes and lint configuration,
+including Tools-owned release scripts and CI guards. Engine binding/release
+qualification remains separate from the legacy toolkit workflow.
+
 ## Current repository context
 
 This is the active family toolkit, including installed commands and the Claude
