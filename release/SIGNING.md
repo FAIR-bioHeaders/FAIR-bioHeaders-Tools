@@ -15,6 +15,10 @@ on every file it accepts.
 | Public key | [`release-signing-key.asc`](release-signing-key.asc) |
 | Key servers | [keys.openpgp.org](https://keys.openpgp.org/search?q=8EA69A006801A04562996E9E107C2065B1E1F762), [keyserver.ubuntu.com](https://keyserver.ubuntu.com/pks/lookup?op=index&search=0x8EA69A006801A04562996E9E107C2065B1E1F762) |
 
+keys.openpgp.org shows the user ID only after the address has confirmed
+it by email; it serves the key by fingerprint either way, which is all
+Maven Central needs.
+
 The npm package and the PyPI distribution are not signed with this key:
 they carry GitHub build-provenance attestations (npm, GitHub Release
 files) and PEP 740 trusted-publishing attestations (PyPI) instead.
@@ -56,7 +60,8 @@ Compare the full fingerprint, not the short key ID.
   gpg --keyserver hkps://keyserver.ubuntu.com --send-keys 8EA69A006801A04562996E9E107C2065B1E1F762
   ```
   Then upload the public key again at <https://keys.openpgp.org/upload>,
-  refresh the encrypted backup, and update the Expires row above.
+  refresh the encrypted backup, and commit the refreshed
+  `release-signing-key.asc` with the new Expires row above in one PR.
 - **Rotation to a new key** (planned change, or loss without compromise):
   create the new key the same way, publish it, sign the new public key
   with the old one if the old one is still available, add the new key here
