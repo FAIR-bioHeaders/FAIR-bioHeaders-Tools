@@ -364,14 +364,9 @@ jobs:
         working-directory: ${{ env.CRATE }}/java
         run: |
           # A 64 MiB FASTA: a corpus file's header and 80-column sequence lines.
-          python3 - "$FH_SPEC_34BBE21A/conformance/valid/fasta-lf.fhr.fasta" "$RUNNER_TEMP/bench.fa" <<'PY'
-          import sys
-          head = open(sys.argv[1], "rb").read()
-          line = b"ACGTTGCAAC" * 8 + b"\n"
-          with open(sys.argv[2], "wb") as out:
-              out.write(head)
-              out.write(line * (64 * 1024 * 1024 // len(line)))
-          PY
+          rustup show active-toolchain || rustup toolchain install
+          rustc --edition 2021 -D warnings "$GITHUB_WORKSPACE/$CRATE/ci/bench-fixture.rs" -o "$RUNNER_TEMP/wasm-bench-fixture"
+          "$RUNNER_TEMP/wasm-bench-fixture" "$FH_SPEC_34BBE21A/conformance/valid/fasta-lf.fhr.fasta" "$RUNNER_TEMP/bench.fa"
           mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/cp.txt"
           for mode in precompiled compiled; do
             java -cp "target/classes:target/test-classes:$(cat "$RUNNER_TEMP/cp.txt")" \
