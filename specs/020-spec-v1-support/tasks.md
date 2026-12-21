@@ -1,0 +1,188 @@
+# Tasks: Engine and host support for specification v1.0.0
+
+`[P]` marks tasks that can run in parallel with the other `[P]` tasks of the same phase.
+The Specification is pinned at the revised #331 head `6c89838`. Each PR row in [plan.md](plan.md#pr-breakdown-tools) ends with: open the PR with the
+`p14-receipt v1` block, independent Fable review, fix every finding, current-head CI green, hand
+the merge command to a maintainer.
+
+## Phase 0: Planning (P0)
+
+- [x] T001 Read #330, #331 (`69c31ea`), SCHEMA-CHANGES-v1.0, SCHEMA-VERSIONS V8, FORMAT R11/R14,
+  the new vectors and `toolkit-pin.json`; inventory engine selection, checks and bindings.
+- [x] T002 Check open PRs and branches in Tools, Tools-Python, Tools-JavaScript, Tools-Java and
+  gff3-validator for overlap (research R-14).
+- [x] T003 spec.md, research.md, plan.md, tasks.md; draft PR referencing Specification#330.
+- [x] T004 Maintainers answer the open questions in plan.md (Adam, 2026-12-21; plan.md
+  Decisions). Decision 1 is pending David's confirmation on Specification#331.
+- [x] T005 Re-read #331 at its revised head `6c89838` (470 vectors); pin that commit; update
+  spec, research and plan (R11 raw-line rule, taxon forms, ASCII links, non-blank list items,
+  `unsupportedReleases`).
+
+## Phase 1: Contracts in the bundle (P1)
+
+- [x] T010 `refresh_bundle.py --spec <checkout> --release vX.Y.Z`: from the release tag (present
+  in the canonical repository, `preRelease` cleared there) or else from the checked-out commit
+  that prepares it; every byte via `git show <commit>:<path>`; write `fhr-3.0.json`,
+  `fhp-2.0.json`, `fhgff3-2.0.json`, the `v1.0.0` row, the `prepared` table (release → commit) and
+  the `contracts` table; `specCommit` (the current release's) untouched; verify every bundled
+  released file against its tag; relabel reused prepared bytes on the tag refresh; write nothing
+  unless every check passes (`refresh_bundle_test.py`).
+- [x] T011 `bundles/src/lib.rs`: include the new files; `Bundle` parses `prepared` and
+  `contracts`; engines compile only their profile's files (`selection::profile_files`, review M5).
+- [x] T011a P2 `current_fhr_version` reads `Bundle.contracts` instead of parsing the
+  `schemaVersion` enum (no non-test reader of `contracts` until V8 uses it).
+- [x] T012 `rust.yml` and `tests/corpus/mod.rs`: corpus `FH_SPEC_V100` at the #331 commit
+  (manifest digest and vector count pinned); conformance test with an expected-gap list (vector →
+  owning PR) that fails when a listed vector passes.
+- [x] T013 `engine_release.py preflight`: refuse a release whose bundle has a prepared row or a
+  file labelled `prepared`, or whose bundle is missing or unreadable; tests.
+- [x] T014 Tests: released digests unchanged; v1.0.0 selectable by its w3id and raw tag URLs
+  (V2/V3) while raw-main still selects v0.8.0.
+
+- [x] T015 P1 opened as Tools#358 (draft): bundle at #331 `6c89838`, test-only profile
+  `test-v1-prepared` (v1.0.0 by versioned URLs; replaced by `family-1` in P2), `bundle_integrity.rs`,
+  C-V100 393/401 run vectors pass with 8 listed gaps (1 for P2, 7 for P7), each pinned to its
+  observed wrong outcome. Review fixes (Fable, 2026-12-21): tag-refresh relabelling, upstream tag
+  and `preRelease` checks, bytes from commits, the Specification branch `prep/v1.0.0-6c89838`
+  keeping the pinned commit reachable (re-pin procedure in `release/ENGINE-RELEASE.md`), profile
+  scoped schema compilation.
+
+## Phase 2: Selection and schema rule families (P2–P6)
+
+- [x] T020 [P] P2 `selection.rs`: V8 after V6, before V1/V5 (research R-05); `warnings()` adds
+  V8; `Choice::Selected.rule = "V8"`.
+- [x] T021 [P] P2 `data/profiles/family-1.json` (current v1.0.0) as the default profile;
+  `python.json`, `test-narrow.json` unchanged; `diagnostics.rs` `V8.earlier-major`; snapshot.
+- [x] T021a [P] P2 Notes from P1: the #331 V8 vectors list no `warnings`, so P2 tests the
+  `V8.earlier-major` warning itself; `fasta-schema-raw-main-version-3-0-raw-record-markers` passes
+  today only because v0.8.0 rejects `'3.0'` and becomes a P7 gap once raw-main selects v1.0.0;
+  remove `test-v1-prepared` when `family-1` lands. `fasta-fhr3-schema-other-value` and
+  `fasta-fhr3-schema-trailing-newline` pass today against v0.8.0 (V5 rejects `'3.0'`); P2 must
+  confirm that the FHR 3.0 schema pattern rejects them once V5 selects v1.0.0.
+- [x] T022 [P] P2 Tests: the V8 vectors (`fasta-schema-raw-main-version-2-1`,
+  `-2-1-invalid`, `-2-5`, `-3-0`, FHP/FHGFF3 raw-main 1.2 and 1.5, `fasta-schema-other-value-*`);
+  `test-narrow` never takes V8; V6 precedence; prepared rows skipped.
+- [x] T022a P2 opened as Tools#360 (draft). `family-1` is the Rust, C ABI and Wasm default; the
+  PyO3 binding keeps `python` because Tools-Python's `_engine.py` builds engines without a
+  profile and reads v0.8.0 (open point). C-V100 under `family-1`: 394/401 run vectors pass,
+  7 R11 gaps (P7, including `fasta-schema-raw-main-version-3-0-raw-record-markers`); C-FROZEN
+  and C-SOURCE pass unchanged under `family-1`; parity tests against the toolkit 0.13 reference
+  run `python` explicitly. Default engine start-up 5.2 ms / 3.11 MB live heap (`python` 3.9 ms
+  / 2.38 MB).
+- [ ] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
+  default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
+- [ ] T022c P11 precondition for T022b (P4 review, Tools#362): before PyO3 flips to `family-1`,
+  Python `cross_check` / `_TAXON_ID` (`bioheaders/__init__.py`) reads the OBO PURL
+  (`http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, anchored) and skips an exact ITIS
+  `taxon.uri` silently, both only under an FHGFF3 2.0 contract, as the engine does; and the
+  header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
+  `##species` entries.
+- [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
+  over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
+- [x] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
+  software/source names, empty author arrays, nameless authors, blank list items and the
+  legacy `assemblySoftware` string: one diagnostic each, pointer, message form.
+- [x] T024a P3 opened as Tools#361 (draft). No engine check needed: the v1.0.0 schemas enforce
+  every rule under `family-1`; `text::is_schema_space` tested on all code points (differs from
+  `char::is_whitespace` exactly on U+001C-1F, U+FEFF); no native blank shortcut exists to
+  replace. `v100_non_blank_by_vector` pins each C-V100 non-blank, `minItems` and author-name
+  vector (code, pointer, message; one error each except `''`, which reports `minLength` and the
+  class, as `jsonschema` does); combine/convert refuse blank values under 3.0 and keep them under
+  FHR 2.1. Review round 1: a failed `anyOf`/`oneOf` now follows Python `best_match` (branch
+  error at its pointer, e.g. `/assemblySoftware/0/name`; ties keep the `anyOf` in Python's
+  words) for every contract and profile; messages use the record value's Python repr.
+- [x] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
+  rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
+  `schema.rs` error selection picks the `then` pattern error.
+- [x] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
+  Datasets; ITIS skip without warning for FHGFF3 2.0; vectors `fhgff3-fhgff3v2-*` expect no
+  spurious warning.
+- [ ] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
+  beside `format: uri`; tests for 2.x (warning kept) and 3.0 (schema error only),
+  non-ASCII and `/?#:@` authority cases.
+- [ ] T028 [P] P5 Portability test: every `pattern` in the v1.0.0 bytes compiles in `regress`
+  (`u`) and, rewritten (`\uXXXX` → `\x{XXXX}`), in `regex` as a dev-dependency; no lookaround.
+- [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
+  checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
+  `schema` pattern tests (V5 value with `'3.0'` invalid).
+- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360).
+
+## Phase 3: R11 keyed (P7)
+
+- [ ] T040 `diagnostics.rs`: `R11.raw-record-marker` (Error, Family); snapshot.
+- [ ] T041 `engine.rs`/`family.rs`: R11 after selection, FH header lines only, header type from
+  selection, numeric `(major, minor)` comparison; warning for unreadable versions and unloaded
+  records (research R-06).
+- [ ] T042 Tests: `fasta-fhr3-raw-record-markers`, `fhp-fasta-fhp2-raw-record-markers` (error),
+  the escaped vectors (valid), GFA/GFF3 raw-marker vectors (valid), `"10.0"`, `"3.10"`, `"3"`,
+  number `3`, v1.0.0 URL with `"2.1"` (warning), ordinary `;` comment line with `>` (no R11).
+
+## Phase 4: Migrate (P8, P9)
+
+- [ ] T050 P8 `migrate.rs` (contracts/migrate.md M13.1): `MigrateOptions` (operations, edits,
+  ledger, `check_only`, label; no in-place option), `Migration` (status, output, changes, needs,
+  warnings, checksums, diagnostics, ledger entry), `MigrateError`, `Ledger`, `MigratePaths`,
+  `check_paths`, `AtomicOutput`; precondition via the normal validate path; `unchanged` for
+  already-current records and FHT, but a ledger match relinks them (`migrated`, M3.3);
+  `refused` for FHR 1, V7 drafts and FHGFF3 FHGM carriers.
+- [ ] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
+  errors as usage errors; tests from RFC 6902 appendix A where applicable.
+- [ ] T052 P8 Automatic changes and normalizations (research R-09); ledger replacement of
+  `derivedFrom[].checksum` and `MIGRATE.parent-unmapped` warning (R-10).
+- [ ] T053 P8 `needs` report: run v1.0.0 validation on the transformed record and turn each
+  remaining error into a pointer plus suggested operation; never change those fields.
+- [ ] T054 P8 `diagnostics.rs`: the ten `MIGRATE.*` codes of contracts/migrate.md M11.1
+  (`source-invalid`, `checksum-mismatch`, `unsupported-source`, `fhgm-carrier`, `needs-input`,
+  `input-changed`, `parent-unmapped`, `parent-checksum-recoded`, `comment-removed`,
+  `checksum-not-recomputed`) and the M11.2 vocabularies in the snapshot; `MIGRATE` prefix
+  allowed in the registry test.
+- [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
+  the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
+- [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;
+  tampered header and payload refused; ledger round trip FHR → FHP → FHGFF3; a fuzz target.
+
+## Phase 5: Bindings (P10–P12)
+
+- [ ] T060 [P] P10 C ABI 0.8 (contracts/migrate.md M13.2): `fh_engine_migrate_bytes`,
+  `fh_engine_migrate_file` (paths as pointer plus length; no in-place field),
+  `fh_migrated_status/output/report_json/ledger_json/diag_*`, `fh_migrated_commit`,
+  `fh_migrated_free`, `fh_migrate_check_paths`, `fh_atomic_output_*`; `fh_abi_minor` 8;
+  cbindgen header; README (behaviour changes: V8, R11, default profile); fault injection; smoke.
+- [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
+  ledger=None, ...)`, `Engine.migrate_path(...)` with `.commit()`, `Engine.ledger_merge`,
+  `migrate_check_paths`, `AtomicOutput`; tests.
+- [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
+  `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
+  `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
+  JS and Java hosts' own atomic-write and same-file tests (M10.6); contract doc
+  `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
+- [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
+  style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md
+  M14.4).
+
+## Phase 6: Hosts (other repositories; one PR each)
+
+- [ ] T070 [P] Tools-Python H1 (with David's agreement): engine required and default;
+  `EngineRequiredError`; replay skipped for v1.0.0/V8; `bioheaders migrate` (exit codes
+  0/1/2/3); `assess` via the engine; engine pin; plugin and Galaxy version bumps.
+- [ ] T071 [P] Tools-JavaScript H2 (after JS#40): engine pin, routing, `migrate`, types,
+  conformance on the v1.0.0 vectors.
+- [ ] T072 [P] Tools-Java H3 (after Java#26): `core-wasm` version, routing, CLI `migrate`,
+  acceptance.
+- [ ] T073 [P] gff3-validator H4: extra range, FHGFF3 2.0 fixtures.
+- [ ] T074 Release candidate check: Tools-Python candidate with the engine `main` build passes the
+  Specification's `check_conformance.py --converter` on the #331 branch with the `v1.0.0` known
+  gaps removed (local run, results posted on #330).
+
+## Phase 7: Release (maintainer actions; P13, H5, P14)
+
+- [ ] T080 #331 merges, v1.0.0 tagged (Specification maintainers).
+- [ ] T081 P13 Bundle refreshed from the tag (digests equal to the pinned commit's; prepared flag
+  cleared; expected-gap list empty); CHANGELOG; version 0.11.0; release `core-v0.11.0`.
+- [ ] T082 Tools-Python 0.15.0 released.
+- [ ] T083 H5 Specification pin bump and known-gap removal; reader-policy observation.
+- [ ] T084 JavaScript, Java, gff3-validator releases; downstream (examples, website, Nextflow,
+  Galaxy, Bioconda, `authoringRelease`).
+- [ ] T085 P14 `docs/STABILITY.md` (research R-12) approved by both maintainers;
+  `#[non_exhaustive]`; ABI 1.0 and SONAME `libfhcore.so.1`; Wasm interface 1.0; engine and
+  toolkit 1.0.0.

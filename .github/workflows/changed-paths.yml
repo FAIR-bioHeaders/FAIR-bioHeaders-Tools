@@ -1,0 +1,89 @@
+name: Changed paths (reusable)
+
+# Path filtering for checks that gate merges through the merge queue. A
+# workflow-level `paths:` filter does not work for a required check: a pull
+# request that touches none of the paths never gets the check (so it waits
+# forever), and merge_group events ignore `paths:` filters. A caller therefore
+# runs on every pull request and merge group, calls this workflow, skips its
+# real jobs when `changed` is 'false', and reports through an always-run
+# summary job that is the required check.
+#
+# The paths are git pathspecs in glob form (`*` stays within a directory, `**`
+# crosses directories, a leading `!` excludes), which match the same files as
+# the GitHub `paths:` filters they replace. The comparison is:
+# - pull_request: the test merge commit against its first parent (the base
+#   branch), that is, what the pull request changes;
+# - merge_group: the group's head against merge_group.base_sha, that is, what
+#   every pull request in the group together changes;
+# - any other event (push, workflow_dispatch, schedule): always 'true'.
+# When the base cannot be found the answer is 'true': in doubt, the checks run.
+
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Paths, one per line (git glob pathspecs; a leading ! excludes)
+        required: true
+        type: string
+    outputs:
+      changed:
+        description: "'true' when the change touches any of the paths, or the event is not pull_request or merge_group"
+        value: ${{ jobs.detect.outputs.changed }}
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # The pull_request merge commit and its parents.
+          fetch-depth: 2
+      - id: diff
+        name: Compare with the base
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          specs=()
+          while IFS= read -r line; do
+            line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+            case "$line" in
+              '') ;;
+              '!'*) specs+=(":(glob,exclude)${line#!}") ;;
+              *) specs+=(":(glob)$line") ;;
+            esac
+          done <<< "$PATHS"
+          if [ "${#specs[@]}" -eq 0 ]; then echo "no paths given" >&2; exit 1; fi
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            if git rev-parse -q --verify 'HEAD^2' > /dev/null; then base="$(git rev-parse 'HEAD^1')"; fi
+          elif [ "$EVENT" = merge_group ]; then
+            if [ -n "$QUEUE_BASE" ] && git fetch -q --no-tags --depth=1 origin "$QUEUE_BASE"; then base="$QUEUE_BASE"; fi
+          fi
+          if [ -z "$base" ]; then
+            echo "$EVENT: no base to compare with, so the checks run"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only "$base" HEAD -- "${specs[@]}" > "$RUNNER_TEMP/changed.txt"
+          {
+            echo "### Changed paths ($EVENT, base $base)"
+            echo
+            if [ -s "$RUNNER_TEMP/changed.txt" ]; then
+              echo "The checks run; matching changes:"
+              echo
+              sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/changed.txt"
+            else
+              echo "No matching change; the checks are skipped."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -s "$RUNNER_TEMP/changed.txt" ]; then changed=true; else changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
