@@ -1,4 +1,6 @@
-# Contract: Wasm interface 0.10
+# Contract: Wasm interface 0.11
+
+0.11 adds FHGM evidence flag 4. Earlier modules refuse it.
 
 0.10 (T013h) adds the chunked convert
 (`fh_convert_stream_new/feed/finish`): the verify stream's read of a
@@ -983,7 +985,10 @@ bytes per predecessor, two little-endian u32s: the data's pointer and
 length; `(0, 0)` is none. The predecessors are the only history a revision
 pointer resolves against (K6). `contract` is 0 (`FH_FHGM_NATIVE`, the
 published native contract 0.1) or 1 (`FH_FHGM_DRAFT`, the historical V7
-replay); `flags` is 0 or 1 (`FH_FHGM_ENABLED`). The engine reads no
+replay); `flags` combines bit 0 (FH_FHGM_ENABLED) and bit 2 (FH_FHGM_EVIDENCE).
+With bit 2, [D4 report semantics](../../014-w6-fhgm-k-rules/report-evidence.md)
+apply to the selected and predecessor rules. Without it the original report
+remains byte-compatible. The engine reads no
 environment: `FH_FHGM_ENABLED` is the reference's
 `BIOHEADERS_EXPERIMENTAL_FHGM` and `contract` its
 `BIOHEADERS_FHGM_CONTRACT`. Without the flag the result is the `lane`

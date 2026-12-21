@@ -149,6 +149,13 @@ Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
   same eleven files as before, so its `Engine::new` time and memory are
   unchanged.
 
+Breaking change for JavaScript (Tools#326):
+- Pair Wasm interface 0.11 with the matching hosts. The enabled
+  `fhgmCheckModels` result now includes B1, separates blocked prerequisites
+  from model rejections and preserves independent K2 through K5 evidence.
+  Unknown options are rejected. Raw callers add flag 4 to request this
+  report. Flag 1 alone retains the historical report.
+
 ## 0.10.0 — 2026-12-19
 
 Engine fixes since 0.9.0, mostly for the Wasm module's behaviour at the
