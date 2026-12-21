@@ -129,7 +129,7 @@ Applied to the record after the caller's operations (M6), in this order, each li
 | --- | --- | --- | --- |
 | A1 | `schema` | the `schema` value is a FAIR-bioHeaders citation of the source's header type (raw-main of either repository name, a raw tag URL, a w3id URL; with or without the w3id trailing slash) | set to `https://w3id.org/fair-bioheaders/<fhr\|fhp\|fhgff3>/v1.0.0`. Any other FHR value (V5) is not changed: `needs` reason `schema-not-fair-bioheaders` (M7). |
 | A2 | `schemaVersion` | always (migratable source) | set to the string `"3.0"` (FHR) or `"2.0"` (FHP, FHGFF3); written quoted (`'3.0'`) |
-| A3 | `taxon-uri` | `/taxon/uri` is `http://identifiers.org/taxonomy:<digits>` or `https://identifiers.org/taxonomy:<digits>` with leading zeros, and the number is not all zeros | `https://identifiers.org/taxonomy:<digits without leading zeros>`. An all-zero number is not changed (`needs`, `taxon-uri-form`). The `http` case cannot occur in a valid 2.x/1.x source (every earlier contract requires `https`); it applies to a value the caller supplied. |
+| A3 | `taxon-uri` | `/taxon/uri` is `https://identifiers.org/taxonomy:<digits>` with leading zeros, and the number is not all zeros | `https://identifiers.org/taxonomy:<digits without leading zeros>`. Reachable from valid sources: every FHR 2.x, FHP 1.x and FHGFF3 1.x contract has `^https://identifiers\.org/taxonomy:[0-9]+$`, which admits leading zeros; 3.0 requires `[1-9][0-9]*`. An all-zero number is not changed (`needs`, `taxon-uri-form`). No other taxon form is rewritten; in particular there is no `http` → `https` rule (no valid source can hold `http`, and a caller-supplied value is the caller's to fix: `taxon-uri-form`). |
 | A4 | `parent-checksum` | a `/derivedFrom/N/checksum` whose decoded 32-byte digest equals a ledger entry's `old` digest (M8) | set to that entry's `new`. Matching is on the decoded digest, so a non-canonical spelling of the old checksum is matched too (the change records `"non_canonical": true`). |
 | A5 | `header-rewritten` | file input | the header is written by `serialize::header` for the container (M5.1) |
 | A6 | `checksum` | file input | the root `checksum` is recomputed over the migrated file (the `combine` stamp path) |
@@ -636,7 +636,7 @@ bioheaders migrate INPUT [-o OUT | --in-place] [--check] [--type fasta|gfa|gff3|
 | `--set` mapping | resolves ⇒ `replace`; absent member ⇒ `add`; array index never inserts |
 | A1 | raw-main FHR and FAIR-bioHeaders repository names, raw tag URL, w3id with and without trailing slash, FHP/FHGFF3 citations; V5 value untouched + `schema-not-fair-bioheaders` with both alternatives; caller `replace /schema` then migrates |
 | A2 | always the quoted string; `"2.1"` → `'3.0'` written |
-| A3 | `taxonomy:09606` → `9606`; `taxonomy:0`/`000` → need `taxon-uri-form`; caller-supplied `http://identifiers.org/...` → `https`; other forms untouched |
+| A3 | `taxonomy:09606` → `9606`; `taxonomy:0`/`000` → need `taxon-uri-form`; caller-supplied `http://identifiers.org/...` not rewritten → need `taxon-uri-form`; other forms untouched |
 | A4 / ledger | exact match; non-canonical spelling of `old` matched (`non_canonical: true`); value equal to `new` untouched, no warning; unmatched ⇒ `MIGRATE.parent-unmapped`; unmatched non-canonical ⇒ need; conflict ⇒ usage error; identical duplicate entries accepted; `bad-ledger` on non-canonical `old` |
 | Needs mapping | one fixture per M7 row; exact pointer, reason, `code`, suggestion ops; ordering |
 | Numbers | M5.2: a 20-digit decimal ⇒ need with the written value; integers of 5,000 digits pass exactly |
@@ -816,7 +816,28 @@ warning). Need `schema-not-fair-bioheaders` at `/schema`, two alternatives:
 writer with A1 to A3; `checksum` is kept with `MIGRATE.checksum-not-recomputed`; no ledger
 entry. `bioheaders combine genome.v3.fhr.yaml genome.fa` then stamps the 3.0 checksum.
 
-## M16 Out of scope for P8/P9
+## M16 Decisions (2026-12-21)
+
+Taken under the maintainer's standing mandate on the first review of this contract (Adam may
+still override):
+
+1. Header YAML comments are dropped and each is reported (M5.1).
+2. Every block scalar, literal `|` included, is rewritten as a quoted scalar: one writer (M5.1).
+3. An FHGFF3 record carrying `x-fhgm-models` is refused (`MIGRATE.fhgm-carrier`) until FHGM C1
+   is decided on #330; the message says so and says to keep the carrier on FHGFF3 1.2 (M4).
+4. A source citing v1.0.0 but stating an earlier version is refused (`MIGRATE.source-invalid`, M4).
+5. Operations on an already-current record act as tests: no change ⇒ `unchanged`, any change ⇒
+   usage error `already-current`, exit 2 (M10.3).
+6. On `unchanged` the CLI copies the input to `-o` (M3.2).
+7. Metadata-only migration keeps `checksum` and warns `MIGRATE.checksum-not-recomputed` (M5 A6').
+8. A decimal the writer would round is needs-input, `number-not-representable` (M5.2).
+9. The result document uses `snake_case` keys and `report_version` (M9).
+10. Migrate uses exit codes 0/1/2/3 only (M3).
+11. No `http` → `https` taxon normalisation (unreachable from valid sources). The leading-zero
+    fix stays: the FHR 2.x, FHP 1.x and FHGFF3 1.x taxon pattern `[0-9]+` admits leading zeros,
+    so a valid source can hold one (M5 A3).
+
+## M17 Out of scope for P8/P9
 
 - Reading parents (`--parent OLD=NEW` sugar that builds a ledger) and directory migration in
   dependency order: host conveniences, later.
