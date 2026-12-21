@@ -20,22 +20,32 @@ the merge command to a maintainer.
 
 ## Phase 1: Contracts in the bundle (P1)
 
-- [x] T010 `refresh_bundle.py --spec <checkout> [--commit SHA | --tag v1.0.0]`: read
-  `schemas/versions.json`, released files from tags, the prepared release from the commit; write
-  `fhr-3.0.json`, `fhp-2.0.json`, `fhgff3-2.0.json`, the `v1.0.0` row, `preRelease`, `contracts`
-  table, `specCommit`; fail if any already-bundled file changes bytes.
-- [x] T011 `bundles/src/lib.rs`: include the new files; `Bundle` parses `contracts` and
-  `preRelease`; `current_fhr_version` reads the table.
+- [x] T010 `refresh_bundle.py --spec <checkout> --release vX.Y.Z`: from the release tag (present
+  in the canonical repository, `preRelease` cleared there) or else from the checked-out commit
+  that prepares it; every byte via `git show <commit>:<path>`; write `fhr-3.0.json`,
+  `fhp-2.0.json`, `fhgff3-2.0.json`, the `v1.0.0` row, the `prepared` table (release → commit) and
+  the `contracts` table; `specCommit` (the current release's) untouched; verify every bundled
+  released file against its tag; relabel reused prepared bytes on the tag refresh; write nothing
+  unless every check passes (`refresh_bundle_test.py`).
+- [x] T011 `bundles/src/lib.rs`: include the new files; `Bundle` parses `prepared` and
+  `contracts`; engines compile only their profile's files (`selection::profile_files`, review M5).
+- [ ] T011a P2 `current_fhr_version` reads `Bundle.contracts` instead of parsing the
+  `schemaVersion` enum (no non-test reader of `contracts` until V8 uses it).
 - [x] T012 `rust.yml` and `tests/corpus/mod.rs`: corpus `FH_SPEC_V100` at the #331 commit
   (manifest digest and vector count pinned); conformance test with an expected-gap list (vector →
   owning PR) that fails when a listed vector passes.
-- [x] T013 `engine_release.py check`: refuse a release whose bundle has a prepared row; test.
+- [x] T013 `engine_release.py preflight`: refuse a release whose bundle has a prepared row or a
+  file labelled `prepared`, or whose bundle is missing or unreadable; tests.
 - [x] T014 Tests: released digests unchanged; v1.0.0 selectable by its w3id and raw tag URLs
   (V2/V3) while raw-main still selects v0.8.0.
 
 - [x] T015 P1 opened as Tools#358 (draft): bundle at #331 `6c89838`, test-only profile
   `test-v1-prepared` (v1.0.0 by versioned URLs; replaced by `family-1` in P2), `bundle_integrity.rs`,
-  C-V100 393/401 run vectors pass with 8 listed gaps (1 for P2, 7 for P7).
+  C-V100 393/401 run vectors pass with 8 listed gaps (1 for P2, 7 for P7), each pinned to its
+  observed wrong outcome. Review fixes (Fable, 2026-12-21): tag-refresh relabelling, upstream tag
+  and `preRelease` checks, bytes from commits, the Specification branch `prep/v1.0.0-6c89838`
+  keeping the pinned commit reachable (re-pin procedure in `release/ENGINE-RELEASE.md`), profile
+  scoped schema compilation.
 
 ## Phase 2: Selection and schema rule families (P2–P6)
 
@@ -46,7 +56,9 @@ the merge command to a maintainer.
 - [ ] T021a [P] P2 Notes from P1: the #331 V8 vectors list no `warnings`, so P2 tests the
   `V8.earlier-major` warning itself; `fasta-schema-raw-main-version-3-0-raw-record-markers` passes
   today only because v0.8.0 rejects `'3.0'` and becomes a P7 gap once raw-main selects v1.0.0;
-  remove `test-v1-prepared` when `family-1` lands.
+  remove `test-v1-prepared` when `family-1` lands. `fasta-fhr3-schema-other-value` and
+  `fasta-fhr3-schema-trailing-newline` pass today against v0.8.0 (V5 rejects `'3.0'`); P2 must
+  confirm that the FHR 3.0 schema pattern rejects them once V5 selects v1.0.0.
 - [ ] T022 [P] P2 Tests: the V8 vectors (`fasta-schema-raw-main-version-2-1`,
   `-2-1-invalid`, `-2-5`, `-3-0`, FHP/FHGFF3 raw-main 1.2 and 1.5, `fasta-schema-other-value-*`);
   `test-narrow` never takes V8; V6 precedence; prepared rows skipped.
