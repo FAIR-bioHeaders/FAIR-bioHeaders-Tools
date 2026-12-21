@@ -153,7 +153,7 @@ pub fn py_float_repr(value: f64) -> String {
 /// (random bit patterns, 15-30-digit lexemes, exact ties next to binade
 /// boundaries, powers of two and their neighbours); the serializer manifest
 /// carries about 2,400 such lexemes.
-fn shortest_nearest(value: f64) -> String {
+pub(crate) fn shortest_nearest(value: f64) -> String {
     let shortest = format!("{value:e}");
     let digits = shortest.split_once('e').map_or(0, |(mantissa, _)| {
         mantissa.chars().filter(char::is_ascii_digit).count()

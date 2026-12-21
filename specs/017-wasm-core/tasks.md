@@ -537,6 +537,10 @@ whole-input verify and convert run it over the input. Wasm interface 0.10
   - Python binding (review of #344): `exact_decimals` built `Decimal(canonical text)`, which the pure-Python `_pydecimal` (the `decimal` of interpreters built without `_decimal`, such as the CPython 3.15 wheel-test runners) refuses past 4,300 digits (`Decimal(str)` converts the digits to an `int`): such a decimal raised `ValueError` on load, the same on main. It is now `Decimal((sign, digits, exponent))`, the sign, digits and exponent `Decimal(text)` parses from the same text, so the same value and representation under either implementation.
   - Not changed (found in review, the same on main, to be filed): `differs_in_python` compares the value with Rust's shortest `{:e}`, which can differ from Python's `repr` on ties (`2171989563243622.3`: Rust `…622.3`, Python `…622.2`); `serialize`'s `shortest_nearest` already writes Python's.
   - Docs: CHANGELOG. C ABI 0.7, Wasm interface 0.10, Rust 1.85, dependencies unchanged.
+- [x] T095 Tools#348: `Number::differs_in_python` compared a decimal with Rust's shortest round-trip text `{:e}`, but Python's `repr` picks the nearest of equally short texts, so a decimal that is Rust's choice and not Python's (`2171989563243622.3`, which Python reads and prints as `2171989563243622.2`) was not marked: no FHGM `python-number` divergence and no header-report `python-number` mark for it (`Value::has_python_number_difference`).
+  - Fix: compare with `serialize::shortest_nearest`, the serializer's Python `repr` text. Only such tie decimals change, from unmarked to marked.
+  - Tests: engine `value` `python_number_differences` (eight tie lexemes from the serializer manifest, signed and unsigned, each checked as an equally short round-trip text that is not Python's; the nearer texts stay unmarked); `fhgm_parity` `python_nearest_tie_is_marked`.
+  - Docs: CHANGELOG. C ABI 0.7, Wasm interface 0.10, Rust 1.85, dependencies unchanged.
 
 ## Later (not in this PR)
 

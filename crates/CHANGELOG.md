@@ -7,11 +7,19 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-Release tooling only, no engine change: a manually triggered `Maven Central`
+Release tooling and one engine fix: a manually triggered `Maven Central`
 workflow signs and uploads the attested Wasm Maven files of a `core-v*`
 release to the Central Portal for a maintainer to publish, and
 `engine_release.py maven-bundle` builds the bundle. CI still does not
 publish to npm.
+
+Fixed:
+- **A decimal Python prints as an equally short, nearer text is marked
+  `python-number` (Tools#348).** `Number::differs_in_python` compared with
+  Rust's shortest text, which for a tie such as `2171989563243622.3` is the
+  lexeme itself, while Python's `repr` is `2171989563243622.2`. It now uses
+  Python's choice, so such a header number gets the FHGM and header-report
+  `python-number` mark. Nothing else changes.
 
 ## 0.10.0 — 2026-12-19
 

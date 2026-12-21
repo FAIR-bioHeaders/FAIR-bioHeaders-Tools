@@ -603,9 +603,10 @@ impl Number {
                     // `-0.0` is a float Python prints with its sign.
                     return self.lexeme.starts_with('-');
                 }
-                // Rust's `{:e}` is the shortest round-trip text, as Python's
-                // `repr` is.
-                match Number::parse_decimal(&format!("{value:e}")) {
+                // Python's `repr`: the shortest round-trip text and, among
+                // equally short ones, the nearest. Rust's `{:e}` can pick
+                // the other one (Tools#348).
+                match Number::parse_decimal(&crate::serialize::shortest_nearest(value)) {
                     Ok(shortest) => !shortest.same_value(self),
                     Err(_) => true,
                 }
@@ -1784,6 +1785,33 @@ mod tests {
             "0.10000000000000001",
         ] {
             assert!(d(differs), "{differs}");
+        }
+        // Ties (Tools#348): each lexeme is a shortest round-trip text, and
+        // Rust's `{:e}` gives it, but Python's `repr` is the equally short
+        // text nearer the binary64 (`2171989563243622.3` reads back as
+        // `2171989563243622.2`). Drawn from the serializer manifest.
+        for tie in [
+            "2171989563243622.3",
+            "2005422031217405.3",
+            "863349599694349.3",
+            "91360131761621.13",
+            "95591888807833.13",
+            "905595688918708.3",
+            "-1140626226217675.3",
+            "-111708738123459.13",
+        ] {
+            let n = Number::parse_decimal(tie).unwrap();
+            let python = crate::serialize::shortest_nearest(n.to_f64());
+            assert_eq!(python.parse::<f64>(), Ok(n.to_f64()), "{tie}");
+            assert!(
+                !Number::parse_decimal(&python).unwrap().same_value(&n),
+                "{tie}: {python}"
+            );
+            assert!(d(tie), "{tie}");
+        }
+        // The nearest text of each stays unmarked.
+        for nearest in ["2171989563243622.2", "863349599694349.2"] {
+            assert!(!d(nearest), "{nearest}");
         }
         assert!(!i(&"9".repeat(4300)));
         assert!(i(&"9".repeat(4301)));
