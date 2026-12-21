@@ -10,14 +10,19 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.10**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.11**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.10)
+## Exports (0.11)
+
+0.11 adds flag 4 for D4 FHGM evidence. The JS fhgmCheckModels method requests
+it with enabled checks and accepts only enabled and contract. Inspect rules.B1
+before model. A blocked model is not-run. K6 pass reasons distinguish no claims
+from all claims resolved. The raw call without flag 4 retains Python parity.
 
 0.10 adds a chunked convert (`fh_convert_stream_new/feed/finish`) to 0.9's
 exports, and bounds the verify stream's memory; 0.9 added a chunked combine

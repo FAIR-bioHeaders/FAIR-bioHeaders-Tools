@@ -47,11 +47,11 @@ export const PARENT_LINKS = Object.freeze({ REQUIRE_ALL: 1 });
 const PARENT_DESCRIPTOR = 20;
 
 /**
- * `FH_FHGM_*` codes of an FHGM call: the `ENABLED` flag (the reference's
+ * `FH_FHGM_*` codes of an FHGM call: the `ENABLED` and `EVIDENCE` flags (the reference's
  * `BIOHEADERS_EXPERIMENTAL_FHGM`) and the contracts `NATIVE` (the published
  * 0.1) and `DRAFT` (the historical V7 replay).
  */
-export const FHGM = Object.freeze({ ENABLED: 1, NATIVE: 0, DRAFT: 1 });
+export const FHGM = Object.freeze({ ENABLED: 1, EVIDENCE: 4, NATIVE: 0, DRAFT: 1 });
 
 // Bytes per predecessor in `fh_fhgm_check_models`'s descriptor table.
 const PREDECESSOR_DESCRIPTOR = 8;
@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 10 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 11 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -633,7 +633,7 @@ export class FhCore {
    * The raw FHGM call (`fh_fhgm_check_models`), for parity tests and
    * low-level use: `data` the carrier's bytes, `predecessors` an array of
    * the prior snapshots' bytes, `contract` an `FHGM` contract code and
-   * `flags` 0 or `FHGM.ENABLED` (both passed through, so the module judges
+   * `flags` combines `FHGM.ENABLED` and `FHGM.EVIDENCE` (both passed through, so the module judges
    * them; each must be a 32-bit integer). Each buffer is copied in once (the
    * same object given more than once, or as the carrier too, is copied
    * once) and the descriptor table is built and copied in; all are freed
@@ -1183,7 +1183,7 @@ export class Engine {
    * Returns `{ status, report, inexact, divergences, message, raised,
    * diagnostic }`: `status` is `report` (a layered report: `model`,
    * `header`, `feature` `pass`/`reject`/`not-run`, `checksum`
-   * `verify`/`stale`/`not-run`, `rule`, `reason`, `rules` K1..K6,
+   * `verify`/`stale`/`not-run`, `rule`, `reason`, `rules` B1 and K1..K6,
    * `pointers`, `snapshots`, `lines` and the rest of Tools-Python
    * `FHGMReport`; a model-rule rejection is inside it), `lane` (`message`),
    * `raised` (the reference raises reading the carrier or a predecessor:
@@ -1198,13 +1198,19 @@ export class Engine {
    * instance stays usable.
    */
   fhgmCheckModels(data, predecessors = [], opts) {
-    const { enabled = false, contract = "native" } = options(opts, "fhgmCheckModels");
+    const settings = options(opts, "fhgmCheckModels");
+    for (const key of Reflect.ownKeys(settings)) {
+      if (key !== "enabled" && key !== "contract") {
+        throw new FhError(3, `fhgmCheckModels: unknown option ${String(key)}`);
+      }
+    }
+    const { enabled = false, contract = "native" } = settings;
     if (typeof enabled !== "boolean") throw new FhError(3, `fhgmCheckModels: enabled must be a boolean, not ${typeof enabled}`);
     const codes = { native: FHGM.NATIVE, draft: FHGM.DRAFT };
     if (typeof contract !== "string" || !Object.hasOwn(codes, contract)) {
       throw new FhError(3, `fhgmCheckModels: unknown contract ${JSON.stringify(contract)} (use "native" or "draft")`);
     }
-    const out = this.core.rawFhgm(this.handle, data, predecessors, codes[contract], enabled ? FHGM.ENABLED : 0);
+    const out = this.core.rawFhgm(this.handle, data, predecessors, codes[contract], enabled ? FHGM.ENABLED | FHGM.EVIDENCE : 0);
     if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
     return parse(out);
   }

@@ -17,7 +17,9 @@ predicate, one engine fix (`python-number` ties), and release tooling (a
 manually triggered `Maven Central` workflow signs and uploads the attested
 Wasm Maven files of a `core-v*` release for a maintainer to publish;
 `engine_release.py maven-bundle` builds the bundle; CI still does not
-publish to npm).
+publish to npm). The Wasm interface moves to 0.11 for the separate FHGM
+evidence report (Tools#326), which is breaking for JavaScript callers of
+`fhgmCheckModels`; see below.
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -97,8 +99,8 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
   default** (`Engine()`), because its consumer, the `fair-bioheaders`
   toolkit, builds engines without a profile and reads Specification v0.8.0;
   it moves when the toolkit ships the v1.0.0 schemas.
-  The C ABI stays 0.7 and the Wasm interface 0.10: a C or Wasm host detects
-  the default through the result provenance (`FH_PROV_PROFILE_ID`,
+  The profile default changes neither interface version: the C ABI stays
+  0.7, and a C or Wasm host detects the default through the result provenance (`FH_PROV_PROFILE_ID`,
   `provenance.profile_id`) or the profile list (`FH_CAP_PROFILES`,
   `capabilities.profiles`, where `family-1` is now listed first, before
   `python` and `test-narrow`). On C and Wasm hosts that keep the default,
@@ -178,6 +180,13 @@ Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
   FHGFF3 base the FHGM registry names). The `python` profile compiles the
   same eleven files as before, so its `Engine::new` time and memory are
   unchanged.
+
+Breaking change for JavaScript (Tools#326):
+- Pair Wasm interface 0.11 with the matching hosts. The enabled
+  `fhgmCheckModels` result now includes B1, separates blocked prerequisites
+  from model rejections and preserves independent K2 through K5 evidence.
+  Unknown options are rejected. Raw callers add flag 4 to request this
+  report. Flag 1 alone retains the historical report.
 
 ## 0.10.0 — 2026-12-19
 

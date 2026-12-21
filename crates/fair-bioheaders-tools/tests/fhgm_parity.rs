@@ -1825,3 +1825,62 @@ fn python_tie_to_even_is_marked() {
     assert!(marks("2171989563243622.3").contains(&"python-number"));
     assert!(!marks("2171989563243622.2").contains(&"python-number"));
 }
+
+#[test]
+fn d4_separates_carrier_and_history_prerequisites() {
+    use fair_bioheaders_tools::FhgmVerdict::{NotRun, Pass, Reject};
+
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let check = |id: &str| {
+        let entry = manifest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap();
+        let data = blob(&manifest, entry["input"].as_str().unwrap());
+        let history: Vec<_> = entry["predecessors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| blob(&manifest, d.as_str().unwrap()))
+            .collect();
+        let options = FhgmOptions {
+            enabled: true,
+            contract: FhgmContract::Native,
+        };
+        engine
+            .try_fhgm_report(
+                &data,
+                &history.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                options,
+                true,
+            )
+            .unwrap()
+    };
+
+    let stale = check("suite/tampered-record-bytes/sealed@0.1");
+    assert_eq!(stale.model, NotRun);
+    assert_eq!(stale.rules["B1"].status, Reject);
+    assert_eq!(stale.rules["K1"].status, NotRun);
+
+    let missing = check("suite/record-model-id-absent/sealed@0.1");
+    assert_eq!(missing.rules["K2"].status, Reject);
+    assert_eq!(missing.rules["K3"].status, NotRun);
+    assert_eq!(missing.rules["K4"].status, Pass);
+
+    let prior = check("suite/pointer-into-ambiguous-history/sealed@0.1");
+    assert_eq!(prior.model, NotRun);
+    assert_eq!(prior.rules["K3"].status, Pass);
+    assert_eq!(prior.snapshots[0].rules["K3"].status, Reject);
+    assert_eq!(prior.rules["K6"].status, NotRun);
+    assert!(prior.pointers.is_empty());
+
+    // The collision is real, but K4/K5 need no diagnostic for the IDs.
+    let collision = check("mutation/k3-angstrom@0.1");
+    assert_eq!(collision.rules["K3"].status, Reject);
+    assert_eq!(collision.rules["K4"].status, Pass);
+    assert_eq!(collision.rules["K5"].status, Pass);
+    assert!(!collision.divergences.contains(&"unicode-repr"));
+}

@@ -34,7 +34,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 10);
+pub const WASM_INTERFACE: (u32, u32) = (0, 11);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -2142,6 +2142,8 @@ fn write_parentlinks(out: &mut impl std::io::Write, r: &ParentLinkReport) -> std
 /// `FH_FHGM_ENABLED`: open the lane (the reference's
 /// `BIOHEADERS_EXPERIMENTAL_FHGM`).
 pub const FHGM_ENABLED: u32 = 1;
+/// Request D4 evidence without changing existing raw callers.
+pub const FHGM_EVIDENCE: u32 = 4;
 /// `FH_FHGM_NATIVE`: the published native contract 0.1.
 pub const FHGM_NATIVE: i32 = 0;
 /// `FH_FHGM_DRAFT`: the historical owning V7 snapshot.
@@ -2176,7 +2178,7 @@ impl<'a> Predecessors<'a> for [&'a [u8]] {
 /// over one carrier's exact bytes (as the reference's library receives
 /// them: already decompressed), with the prior snapshots `predecessors`,
 /// the only history a revision pointer resolves against. `contract` is
-/// [`FHGM_NATIVE`] or [`FHGM_DRAFT`]; `flags` 0 or [`FHGM_ENABLED`].
+/// [`FHGM_NATIVE`] or [`FHGM_DRAFT`]; `flags` combines [`FHGM_ENABLED`] and [`FHGM_EVIDENCE`].
 ///
 /// The arguments are checked first, in the C ABI's order: the flags, the
 /// contract, then the predecessors (the table, then each in turn), before
@@ -2192,7 +2194,7 @@ pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
     flags: u32,
 ) -> Result<String, Failure> {
     let bad = |m: String| Failure::new(rc::INVALID_ARGUMENT, m);
-    if flags & !FHGM_ENABLED != 0 {
+    if flags & !(FHGM_ENABLED | FHGM_EVIDENCE) != 0 {
         return Err(bad(format!("unknown flags {flags:#x}")));
     }
     let contract = match contract {
@@ -2225,7 +2227,7 @@ pub fn fhgm_check_models<'a, P: Predecessors<'a> + ?Sized>(
         enabled: flags & FHGM_ENABLED != 0,
         contract,
     };
-    match engine.try_fhgm_check_models(data, &views, options) {
+    match engine.try_fhgm_report(data, &views, options, flags & FHGM_EVIDENCE != 0) {
         Ok(report) => fhgm_document(Ok(&report)),
         Err(FhgmTryError::Fhgm(FhgmError::Engine(e))) => Err(e.into()),
         Err(FhgmTryError::Fhgm(e)) => fhgm_document(Err(&e)),
