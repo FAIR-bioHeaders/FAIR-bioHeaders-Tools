@@ -58,6 +58,15 @@ jobs:
             git -C "$dir" checkout -q FETCH_HEAD
             test "$(git -C "$dir" rev-parse HEAD)" = "$2"
           done
+      - name: Check retained assessment contract bytes
+        run: |
+          # Tools-Python audits the distinct draft, not this released row.
+          # Keep the historical raw path unchanged pending Tools #266.
+          local_schema=bioheaders/assess/data/assessment-report.schema.json
+          released_schema="$FH_SPEC_V060/specs/010-fair-header-assessment/contracts/assessment-report.schema.json"
+          test -s "$local_schema"
+          test -s "$released_schema"
+          cmp "$local_schema" "$released_schema"
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: Format and lints
