@@ -37,7 +37,8 @@ test against, and the source for the binding contracts of P10 (C ABI 0.8), P11 (
   An array index is `0` or `[1-9][0-9]*`. An index with a leading zero, or one that does not
   fit in `usize`, does not resolve (`pointer-not-found`).
 - **Named paths**: the paths one call reads or writes: the input, the output, the report, each
-  ledger and the patch file (M13.1). Standard input and standard output are not paths.
+  ledger and the patch file (M13.1). Standard output is not a path. Standard input is spooled
+  by the host to a temporary file, and that file's path is the input.
 
 ## M2 Inputs
 
@@ -61,7 +62,7 @@ The **options** (one JSON document in the bindings, a struct in Rust). Its keys 
 | --- | --- | --- | --- |
 | `operations` | RFC 6902 array (M6.1) | `[]` | the caller's values, applied first, in order |
 | `edits` | array of `set`/`remove` edits (M6.3) | `[]` | the CLI's `--set`/`--set-json`/`--remove`, applied after `operations` |
-| `ledger` | ledger document (M8) | none | old → new checksums of files already migrated |
+| `ledger` | array of `{"source": NAME, "document": TEXT}` (M8) | `[]` | the ledgers to read. `source` names the file in messages; `document` is the file's text, as a JSON string, so the engine can give line numbers. The engine merges them (M8.1). |
 | `check_only` | bool | `false` | dry run: decide the status and report, produce no output |
 | `label` | string | none | written as `file` in the returned ledger entry; never opened or resolved |
 
@@ -91,7 +92,8 @@ Decided in this order; the first that applies is the answer:
    operation; the root pointer or `/schemaVersion`; edits that collide (M6.3); a conflict
    between ledger entries (M8); too many operations (M12); an options document over the limit;
    `check_only` with an output, or no output without `check_only`; two named paths that are the
-   same file (`check_paths`, M13.1). Usage error (2). The input is not opened.
+   same file, or a ledger or report target that is not a regular file or a new path
+   (`check_paths`, M13.1). Usage error (2). The input is not opened.
 2. Usage errors that need the container or the header type: `no-target` (the profile has no
    target for this header type) and `reserved-pointer` for `/checksum` on a file input (under
    `Auto` the container is known only after sniffing). Decided from the header, before the
@@ -165,9 +167,10 @@ profile. Then:
 | An FHGFF3 source or working record carries FHGM models (`x-fhgm-models`) | `MIGRATE.fhgm-carrier` | 1 | no published FHGM contract covers an FHGFF3 2.0 carrier until C1 is decided on #330; the migration note says to keep carriers on FHGFF3 1.2. The working record is checked too, so an operation cannot add a carrier (M3.1 step 6). |
 | Selection is V7 (a draft contract) | `MIGRATE.unsupported-source` | 1 | draft lanes are not migrated |
 
-**One summary code.** A refusal carries one `MIGRATE.*` summary code, chosen in this order:
-`unsupported-source`, then `checksum-mismatch`, then `fhgm-carrier`, then `source-invalid`. A
-`LIMIT.*` refusal has no summary code. The Schema layer failing does not stop the Checksum layer
+**One summary code.** A refusal carries one summary code, chosen in this order: a `LIMIT.*`
+code, then `MIGRATE.unsupported-source`, then `MIGRATE.checksum-mismatch`, then
+`MIGRATE.fhgm-carrier`, then `MIGRATE.source-invalid`. So a limit outcome always wins: its
+`LIMIT.*` code stands alone as the summary, and the exit is 4. The Schema layer failing does not stop the Checksum layer
 (on Tools main only a Framing or YAML failure blocks later layers), so both can fail at once.
 Then the summary is `checksum-mismatch`: changed bytes can explain the other errors. Every
 error diagnostic of the source is returned with the summary in both cases.
@@ -439,7 +442,7 @@ A need:
 - `cli` gives the same alternatives as `bioheaders migrate` options.
 - **Order.** Entries are ordered by pointer, token by token: names by code point, array indices
   by number, **highest index first**. So the needs of one array come from its last item to its
-  first.
+  first. Needs at the same pointer are ordered by `reason` (code point order).
 - **Joint application, over defaults only.** Take the default alternative of every need that has
   one, in the listed order, with each `value_hint` filled by a value. That is one RFC 6902
   document, and it applies without a failure: no removal shifts an index a later default
@@ -533,7 +536,9 @@ Entries are merged by `old`. `file` and `header_type` do not count:
 
 The conflict message names the ledger file, the 1-based line where each entry starts, and each
 entry's `file`. The recipe (in the CLI docs): decide which run is right, usually the later one;
-delete the other entry from the ledger file; rerun. Merging happens on read (M3.1 step 1) and
+delete the other entry from the ledger file; rerun. The engine does the merge on every surface,
+from the `ledger` option's `{source, document}` items, so the line-numbered message is the
+engine's, not a host's. Merging happens on read (M3.1 step 1) and
 for the returned entry at the end of pass 1 (step 9). A `--check` run does both, so it predicts a
 conflict a real run would hit.
 
@@ -557,11 +562,15 @@ each file is migrated after its parents, and its own entry then serves its child
 
 - A `migrated` file input returns `ledger_entry` = `{file: label, header_type, old: verified
   source checksum, new: stamped checksum}`. An `unchanged` file input returns its identity entry
-  (M3.3). A metadata input returns no entry (its checksum was not recomputed). `needs-input`,
-  `refused` and `--check` return none.
-- The CLI writes the entry to `--ledger FILE` (unless `--ledger-read-only`) **after** the output
-  is renamed into place, through `AtomicOutput` (a temporary file beside it, then a rename). An
-  identical entry is not written twice.
+  (M3.3). A metadata input returns no entry (its checksum was not recomputed). `needs-input`
+  and `refused` return none. A `--check` run returns the entry a real run would return, in the
+  document only; nothing is written to any ledger.
+- **Which ledger is written.** Only the first `--ledger` is written. It is rewritten atomically
+  through `AtomicOutput` (a temporary file beside it, then a rename), with its own entries plus
+  the new entry, unless an identical entry is already in that first file. Entries read from the
+  later ledgers are not copied into it. Later ledgers are read-only. `--ledger-read-only` makes
+  the first one read-only too.
+- The write happens **after** the output is renamed into place.
 - So a ledger entry always names an output that exists. If the run stops between the rename and
   the ledger write, the entry is missing, not wrong. The input is never replaced (M10.6), so
   rerunning the same command gives the same entry (M10.7) and writes it.
@@ -569,7 +578,11 @@ each file is migrated after its parents, and its own entry then serves its child
   Migrate does not lock it. For parallel runs, give each job its own ledger, and give the
   children every ledger to read: `--ledger` may be given more than once. All the files are read
   and merged (M8.1); a conflict between them is found on read. Only the first `--ledger` is
-  written.
+  written (above).
+- **A failed write after the commit.** If writing the ledger or the report fails after the
+  output was committed, the exit is 1 (`error`, kind `io`). The message names the committed
+  output and says to rerun: the input is unchanged, so the same command gives the same output
+  and entry, and writes them.
 
 ### M8.4 Order for a set of files
 
@@ -718,9 +731,11 @@ Keys the call did not reach are null or empty; `source` is filled when selection
   the exit status first.
 - **Every other exit:** `--report FILE` is written through `AtomicOutput`, after the output is
   committed and after the ledger is written, so its `status` describes files that exist. If the
-  CLI cannot produce a document at all, it truncates `FILE` to zero bytes.
+  CLI cannot produce a document at all, `FILE` is replaced atomically with an empty file.
 - `--report -` is standard output. With the output also on standard output, that is a usage
   error (`bad-options`).
+- `--report FILE` must be a regular file or a new path (M13.1).
+- For a `--check` run the document carries the `ledger_entry` a real run would return (M8.3).
 
 ## M10 Invariants (tested)
 
@@ -865,7 +880,7 @@ limits above.
 pub struct MigrateOptions {
     pub operations: Vec<PatchOperation>,
     pub edits: Vec<Edit>,
-    pub ledger: Ledger,
+    pub ledger: Vec<LedgerSource>,
     pub check_only: bool,
     pub label: Option<String>,
 }
@@ -899,6 +914,8 @@ pub fn parse_patch(engine: &Engine, json: &[u8]) -> Result<Vec<PatchOperation>, 
 #[non_exhaustive]
 pub struct Ledger { /* entries keyed by the exact `old` string */ }
 impl Ledger {
+    /// Read and merge the `ledger` option's items (M2, M8.1); messages name `source` and line.
+    pub fn from_sources(sources: &[LedgerSource]) -> Result<Ledger, MigrateError>;
     /// Read one ledger file; `source` names it in conflict messages.
     pub fn from_json(json: &[u8], source: &str) -> Result<Ledger, MigrateError>;
     /// Merge another ledger (M8.1); Err(ledger-conflict) names both entries.
@@ -908,6 +925,11 @@ impl Ledger {
     /// The `snake_case` ledger document (M8), on every surface.
     pub fn to_json(&self) -> String;
 }
+
+/// One ledger file: its name for messages, and its text.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct LedgerSource { pub source: String, pub document: String }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -941,19 +963,25 @@ impl Migration {
     pub fn to_json(&self, engine: &Engine) -> String;
 }
 
-/// The named paths of one call (M1). `output` is `None` exactly when `check_only` is set.
-#[derive(Clone, Debug, Default)]
+/// The named paths of one call (M1).
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MigratePaths {
-    pub input: Option<PathBuf>,       // None: standard input (the host spools it)
-    pub output: Option<PathBuf>,      // None: check, or standard output
+    /// Always a path. Standard input is spooled by the host to a temporary file first.
+    pub input: PathBuf,
+    /// `None` only with `check_only`. Standard output is not a path: the host uses
+    /// `migrate_stream` for it (M13.3).
+    pub output: Option<PathBuf>,
+    /// The next three are for the same-file check only. The engine never opens them; the
+    /// host reads and writes them.
     pub report: Option<PathBuf>,
     pub ledgers: Vec<PathBuf>,
     pub patch: Option<PathBuf>,
 }
 
-/// Refuse named paths that are the same file (usage error `same-file`). Hosts call this before
-/// anything else; `migrate_path` calls it too.
+/// Refuse named paths that are the same file (`same-file`), and ledger or report targets that
+/// are not regular files or new paths (`bad-options`). Hosts call this before anything else
+/// and again before each later commit; `migrate_path` calls it too.
 pub fn check_paths(paths: &MigratePaths) -> Result<(), MigrateError>;
 
 /// A file written beside its target and renamed into place (M10.6).
@@ -1011,28 +1039,36 @@ impl MigrateStream {
 }
 ```
 
-**`check_paths`.** It compares every pair of named paths that are given:
+**`check_paths`.** First, each path's final component is resolved when it is a symbolic link,
+even a dangling one: a dangling link names the file that writing would create. Then it compares
+every pair of named paths that are given:
 
 - Two paths that exist are the same file when their file identities are equal: device and inode
   on Unix (`stat`, after symbolic links are followed, so hard links and links are caught), and
   on Windows the volume serial number plus the file index from `GetFileInformationByHandle`.
-  No other heuristic is used.
 - Two paths that do not exist yet are the same when their parent directories resolve to the same
-  directory (by the same identity) and their final names are equal byte for byte.
+  directory (by the same identity) and their final names are equal after Unicode NFC
+  normalisation and case folding. This is refused on every OS, case-sensitive or not: it is
+  conservative and costs little.
+- When a parent directory does not resolve, two paths whose strings are equal are the same.
 - A path that exists and one that does not are different.
 
-Any match is usage error `same-file`, naming both roles (`--report` and the input, say). The
+Any match is usage error `same-file`, naming both roles (`--report` and the input, say).
+
+It also checks kinds. The ledger and report targets must be regular files or new paths. Anything
+else (a directory, a FIFO, a device, a descriptor path) is `bad-options` (M3.1 step 1). The one
+exception is `--report -`, which is standard output and not a path. The
 CLI calls `check_paths` for every route: `migrate_path`, the stream form for compressed output,
 and the `unchanged` copy. PyO3 exposes it as `fair_bioheaders_tools.migrate_check_paths`, the C
 ABI as `fh_migrate_check_paths`.
 
-After opening, the engine checks again with the open handles: it `fstat`s the opened input
-(Windows: `GetFileInformationByHandle`) and compares it with the identity the check saw, and
-compares the output's temporary file's directory with the output's. A mismatch is `same-file`.
-What stays racy: a path replaced by another file between the check and the open of a file that
-did not exist at check time (the output, the report, a new ledger); and, on a case-insensitive
-file system, two new names that differ only in case. These need another process changing the
-directory during the call.
+After opening, the engine checks again with the open handles, for the input and the output's
+temporary file only: it `fstat`s the opened input (Windows: `GetFileInformationByHandle`) and
+compares it with the identity the check saw, and checks that the temporary file is in the
+output's directory. A mismatch is `same-file`. The host runs the pairwise identity check again
+right before each later commit: before the ledger is written, then before the report is
+written. What stays racy: another process replacing a path between a check and the open or
+rename that follows it.
 
 **`AtomicOutput` and `commit`.**
 
@@ -1048,7 +1084,11 @@ directory during the call.
 - `PathMigration::commit` on a result that is not `Migrated` does nothing and returns the
   migration: there is no output, so hosts may call it always. In Rust both `commit`s take
   `self`, so a second commit cannot compile. In PyO3 and the C ABI a second commit is an error
-  (`RuntimeError`, `FH_E_STATE`) and changes nothing.
+  (`RuntimeError`, `FH_E_STATE`) and changes nothing. In the C ABI, `fh_migrated_commit` on a
+  result from `fh_engine_migrate_bytes` is `FH_E_STATE`, and so is `fh_atomic_output_write`
+  after `fh_atomic_output_commit`.
+- The PyO3 `migrate_path` result is a context manager: leaving the `with` block without
+  `commit()` deletes the temporary file.
 - Ownership: the new file belongs to the user running migrate, with the target's permission
   bits. The owner, group, ACLs and extended attributes of an existing target are not copied.
 
@@ -1066,7 +1106,7 @@ Paths are OS bytes as pointer plus length, as in every C ABI path call
 | Binding | Calls |
 | --- | --- |
 | C ABI 0.8 | `fh_engine_migrate_bytes(e, container, input, n, options_json, options_n, fh_migrated **out, fh_error **err)`. `fh_engine_migrate_file(e, container, in_path, in_n, out_path, out_n /* NULL, 0 = check */, report_path, report_n, ledger_paths, ledger_lens, ledger_count, patch_path, patch_n, options_json, options_n, fh_migrated **out, fh_error **err)`. `fh_migrated_status`, `fh_migrated_output(const uint8_t **, size_t *)`, `fh_migrated_report_json` (`camelCase`), `fh_migrated_ledger_json(m, ledger_in, ledger_in_n, const uint8_t **, size_t *)` (the `snake_case` ledger with this entry merged), `fh_migrated_commit`, `fh_migrated_free` (deletes an uncommitted temporary file). `fh_migrate_check_paths(...)` with the same path arguments. `fh_atomic_output_create`, `_write`, `_commit`, `_free`. A failed call returns its `fh_rc` (`FH_E_INVALID_ARGUMENT` for a usage error, `FH_E_IO`, `FH_E_RANGE` for out of memory, `FH_E_STATE` for a second commit, `FH_E_INTERNAL`) and sets `*err`; `fh_error_message` is the M9.2 document. |
-| PyO3 | `Engine.migrate(data, container, operations=None, edits=None, ledger=None, check=False, label=None) -> dict` (the M9 document plus `output: bytes \| None`); `Engine.migrate_path(input, output=None, container="auto", report=None, ledgers=(), patch=None, ...)` returns an object with `.report` and `.commit()`; `Engine.ledger_merge(ledger_json, entry) -> str`; `migrate_check_paths(...)`; `AtomicOutput(target)` as a context manager with `.write()` and `.commit()`. `operations`, `edits` and `ledger` take Python lists/dicts or JSON text. |
+| PyO3 | `Engine.migrate(data, container, operations=None, edits=None, ledger=None, check=False, label=None) -> dict` (the M9 document plus `output: bytes \| None`); `Engine.migrate_path(input, output=None, container="auto", report=None, ledgers=(), patch=None, ...)` returns a context manager with `.report` and `.commit()`; `Engine.ledger_merge(ledger_json, entry) -> str`; `migrate_check_paths(...)`; `AtomicOutput(target)` as a context manager with `.write()` and `.commit()`. `operations`, `edits` and `ledger` take Python lists/dicts or JSON text. |
 | Wasm 0.12 | `fh_migrate_bytes(e, c, p, n, opts_p, opts_n)` (result document; data = output); `fh_migrate_stream_new(e, c, opts_p, opts_n)`, `fh_migrate_stream_hash(s, p, n)`, `fh_migrate_stream_hash_end(s)` (`{"progress": "write" \| "done"}`, with the document when done), `fh_migrate_stream_write(s, p, n)`, `fh_migrate_stream_finish(s)`; `fh_migrate_ledger_merge(e, ledger_p, ledger_n, entry_p, entry_n)` (data = the ledger). The host feeds the input twice: once to `hash`, once to `write`. Wasm has no path variant and no file system: path checks and atomic writes are the JS and Java hosts' (M10.6). JS `engine.migrate(...)`, `engine.migrateStream(...)`; Java `FhEngine.migrate(...)`. |
 
 ### M13.3 CLI (`bioheaders migrate`, Tools-Python H1; JS and Java hosts mirror it)
@@ -1082,10 +1122,10 @@ The help text says: "migrate never replaces INPUT. Write to a new file, check it
 over the original."
 
 - `INPUT` `-` is standard input; the CLI spools it to a private temporary file for the two
-  passes. `--patch -` with `INPUT -` is a usage error (`bad-options`): both would read standard
+  passes, and passes that file's path as `input`. `--patch -` with `INPUT -` is a usage error (`bad-options`): both would read standard
   input.
-- Without `-o` the output goes to standard output, and the report to standard error unless
-  `--report FILE` is given. Standard output is not all-or-nothing (M10.6). `--report -` with
+- Without `-o` the output goes to standard output, through `migrate_stream` (standard output
+  is not a path), and the report to standard error unless `--report FILE` is given. Standard output is not all-or-nothing (M10.6). `--report -` with
   the output on standard output is `bad-options`.
 - **Paths.** The CLI builds `MigratePaths` from `INPUT`, `-o`, `--report`, every `--ledger` and
   `--patch`, and calls `check_paths` first (M13.1).
@@ -1095,10 +1135,12 @@ over the original."
   through `migrate_stream`: the CLI feeds the input twice and encodes the output chunks into an
   `AtomicOutput` for the target, then commits it. The `unchanged` copy also goes through
   `AtomicOutput`.
-- **Order of effects:** output committed, then the ledger written (M8.3), then the report written
-  (M9.3).
-- **Ledger.** `--ledger` may be given more than once; all are read and merged; the first is
-  written unless `--ledger-read-only` (M8.3). Ledgers must not be written by concurrent runs.
+- **Order of effects:** output committed, then `check_paths` again and the ledger written
+  (M8.3), then `check_paths` again and the report written (M9.3). A failure after the output
+  commit exits 1 and names the committed output (M8.3).
+- **Ledger.** `--ledger` may be given more than once. The CLI passes each file's name and text
+  in the `ledger` option, and the engine merges them. Only the first is written, unless
+  `--ledger-read-only` (M8.3). Ledgers must not be written by concurrent runs.
 - **Limits.** `--raise-limits KIND=N` (repeatable) is passed to the engine's `raise_limits`
   option when the engine is created (the Wasm engine options document's `raise_limits`, the C
   ABI's `fh_options_raise_limit`). It lifts, for example, the `header_bytes` limit of M12.
@@ -1126,7 +1168,7 @@ over the original."
 | A2 | always the quoted string; `"2.1"` → `'3.0'` written |
 | A3 | `taxonomy:09606` → `9606`; `taxonomy:0`/`000` → need `taxon-uri-form`; caller-supplied `http://identifiers.org/...` not rewritten → need `taxon-uri-form`; other forms untouched |
 | A4, A4' / ledger | exact match; value equal to `new` untouched, no warning; identity entry ⇒ no change, no warning; `BBBB…BBB=` with an entry for `BBBB…BBA=` ⇒ `parent-checksum-recoded` and the warning; the same with an identity entry ⇒ written canonically; unmatched canonical ⇒ `MIGRATE.parent-unmapped`; `bad-ledger` on non-canonical `old` |
-| Ledger merge | identical entries with different `file` ⇒ one; `X → X` then `X → Y` ⇒ `X → Y`, no conflict, in either order; two non-identity entries with different `new` ⇒ `ledger-conflict` whose message names the file, both lines and both `file` labels; the same across two `--ledger` files; `to_json` is `snake_case` |
+| Ledger merge | identical entries with different `file` ⇒ one; `X → X` then `X → Y` ⇒ `X → Y`, no conflict, in either order; two non-identity entries with different `new` ⇒ `ledger-conflict` whose message names the file, both lines and both `file` labels; the same across two `--ledger` files, with the line numbers from the engine; `to_json` is `snake_case`; the first ledger is rewritten with its own entries plus the new one, not the entries of later ledgers |
 | M4.1 | migratable source whose only errors are non-canonical parent checksums ⇒ `needs-input`, `parent-checksum-non-canonical` with the canonical `value`; applying it ⇒ `migrated`; the same plus another error ⇒ `refused`, every R4 diagnostic listed; an already-current source with a non-canonical parent ⇒ `refused`; URL-safe alphabet, missing padding, 43 characters ⇒ `refused`; non-canonical root, file ⇒ `MIGRATE.checksum-mismatch` with R4 and R3; non-canonical root, metadata ⇒ `MIGRATE.source-invalid` |
 | Summary code | Schema and Checksum both failing ⇒ `MIGRATE.checksum-mismatch`, all diagnostics listed |
 | Already current | no-op `set`, `replace` and `test` ⇒ `unchanged`; an append, an insert or a `remove` ⇒ `already-current`; `1` replaced by `1.0` ⇒ `already-current`; reordered members ⇒ `already-current`; ledger `old` match ⇒ `migrated` with only `parent-checksum`, `header-rewritten`, `checksum`; identity entry returned for `unchanged`; no `parent-unmapped` |
@@ -1148,8 +1190,8 @@ over the original."
 | Unchanged | FHR 3.0, FHP 2.0, FHGFF3 2.0, FHT 1.0 inputs ⇒ `unchanged`, no output, identity ledger entry; with a no-op `--set` ⇒ `unchanged`; with a changing op or an append ⇒ `already-current`; an FHT child with a ledger entry for its parent ⇒ `migrated` (M3.3) |
 | Refused sources | FHR 1 (V6 and v0.3.x citations) ⇒ `unsupported-source`; FHT draft (V7) ⇒ `unsupported-source`; v1.0.0 URL stating `"2.1"` ⇒ `source-invalid` |
 | Path variant | output only after `commit`; dropped without `commit` ⇒ no output and no `.NAME.fhmigrate-*` file; `commit` on `needs-input` ⇒ nothing; second commit (PyO3, C) ⇒ error, nothing changed; a rename failure (test hook) ⇒ temporary file deleted, target unchanged; **read-only directory** (mode 0555) with `-o` over an existing file ⇒ I/O error, exit 1, output bytes unchanged; `-o` a symbolic link ⇒ its target replaced, the link kept; non-regular output ⇒ `bad-options`; input changed between passes ⇒ `MIGRATE.input-changed` (test hook as in `combine_path`) |
-| `check_paths` | output equal to input; a hard link to the input; a symbolic link to the input; `--report in.fa`; `--ledger in.fa`; `--patch` equal to `--ledger`; `-o new.fa --report ./new.fa` (neither exists); `-o dirlink/new.fa --report dir/new.fa` with `dirlink` a link to `dir` ⇒ all `same-file`, naming both roles; the stream and `unchanged` routes call it too; Windows: the same set using the volume serial number and file index |
-| Report file | exit 2 for `same-file`, `bad-options`, `pointer-not-found` and `ledger-conflict` ⇒ an existing `--report FILE` unchanged and the document on standard error; exit 0, 1, 3, 4 ⇒ written, after the output and the ledger |
+| `check_paths` | output equal to input; a hard link to the input; a symbolic link to the input; `--report in.fa`; `--ledger in.fa`; `--patch` equal to `--ledger`; `-o new.fa --report ./new.fa` (neither exists); `-o dirlink/new.fa --report dir/new.fa` with `dirlink` a link to `dir` ⇒ all `same-file`, naming both roles; the stream and `unchanged` routes call it too; Windows: the same set using the volume serial number and file index; `-o New.fa --report new.fa` (neither exists) ⇒ `same-file` on every OS; `--report` a dangling symbolic link to the output ⇒ `same-file`; `--report` or `--ledger` a directory or FIFO ⇒ `bad-options`; `--report -` allowed |
+| Report file | exit 2 for `same-file`, `bad-options`, `pointer-not-found` and `ledger-conflict` ⇒ an existing `--report FILE` unchanged and the document on standard error; exit 0, 1, 3, 4 ⇒ written, after the output and the ledger; a report or ledger write failing after the output commit (test hook) ⇒ exit 1 naming the committed output, and a rerun repairs it; no document at all ⇒ `FILE` replaced by an empty file; `--check` report carries the would-be `ledger_entry` |
 | Stream | chunk sizes 1, 7, 64 KiB, whole; output budget 1 byte and 64 KiB; same bytes and document as `migrate_bytes` |
 | Limits / OOM | header at `header_bytes` after migration growth (escapes add 3 bytes each) ⇒ `LIMIT.header-bytes`, refused, exit 4; comment lines among the header lines over `header_bytes` ⇒ `LIMIT.header-bytes`, exit 4, and `migrated` with `--raise-limits header_bytes=…`; fault injection of the output allocation ⇒ `OutOfMemory` after (not before) a refusal the input already decides; a skipped schema check ⇒ `OutOfMemory`, never `migrated` |
 | Ledger (CLI) | entry written after the output rename; a stop between the rename and the ledger write (test hook) ⇒ no entry, and rerunning writes the same entry; a parent rerun with different `--set` ⇒ `ledger-conflict`, exit 2, nothing written; the same with `--check` ⇒ exit 2; two `--ledger` files read and merged, only the first written; parallel jobs with one ledger each, then a child reading all of them ⇒ relinked |
@@ -1172,14 +1214,19 @@ Over the pinned corpora C-FROZEN (v0.6.0), C-SOURCE (`34bbe21a`) and C-V100 (#33
     file `tests/data/migrate/sweep.json` (vector id → status, sorted `(pointer, reason)` list,
     change kinds), so any change in what migrate decides is a reviewed diff.
   - Then the sweep supplies values. It takes the default of every need that has one, in the
-    listed order, and fills each `value_hint` with a fixed test value per reason: taxon
-    `https://identifiers.org/taxonomy:9606`; author `{"name": "Test author"}`; a blank or
-    malformed string `"Test value"`; an identifier `"test:1"`; a link `https://example.org/`;
-    an author `uri` `https://orcid.org/0000-0002-1825-0097` or `https://ror.org/03yrm5c26` to
-    match `nameType`. A mechanical default is used as given; for `number-not-representable`
-    that is the suggested written value. It applies them as one RFC 6902 patch (M7: jointly
-    applicable over defaults) and reruns. Needs that had no default are then reached in the
-    next round. At most three rounds; the status must end `migrated`, with the invariants
+    listed order, and fills each `value_hint` with a fixed test value. The test values are keyed
+    on the need's schema path (the M7.1 key), in `tests/data/migrate/sweep-values.json`: for
+    example the `taxon.uri` path gets `https://identifiers.org/taxonomy:9606`; an author list
+    `{"name": "Test author"}`; a non-blank string `"Test value"`; an `identifier` item
+    `"test:1"`; a link `https://example.org/`; an author `uri` under the Personal rule
+    `https://orcid.org/0000-0002-1825-0097`, under the Organizational rule
+    `https://ror.org/03yrm5c26`. A mechanical default is used as given; for
+    `number-not-representable` that is the suggested written value. It applies them as one
+    RFC 6902 patch (M7: jointly applicable over defaults) and reruns. A need left without a
+    default only because another default covers its pointer is checked again in the next
+    round; at most three rounds. The sweep **fails, naming the vector id**, when a need has no
+    default and nothing covers it, when a schema path has no test value, or when a test value
+    does not clear its need. Otherwise the status must end `migrated`, with the invariants
     above.
 - **C-FROZEN vectors with a non-canonical parent checksum** (such as `fhp-fasta-lf` and
   `fhp-fasta-crlf`, citing `BBBB…BBB=`): `needs-input`, with `parent-checksum-non-canonical`
@@ -1304,7 +1351,7 @@ there.
 ### M15.3 Parent first, then the derived files (ledger)
 
 ```console
-$ bioheaders migrate genome.fhr.fa -o v3/genome.fhr.fa --ledger ledger.json      # exit 0, entry appended
+$ bioheaders migrate genome.fhr.fa -o v3/genome.fhr.fa --ledger ledger.json      # exit 0; ledger.json rewritten atomically with the entry
 $ bioheaders migrate proteins.fhp.fa -o v3/proteins.fhp.fa --ledger ledger.json  # exit 0
 $ bioheaders migrate tracks.fht.fa -o v3/tracks.fht.fa --ledger ledger.json      # exit 0, relinked (M3.3)
 $ bioheaders verify-links v3/proteins.fhp.fa v3/genome.fhr.fa                      # matched
@@ -1386,7 +1433,7 @@ revisit it.
     (default chosen 2026-12-21, maintainers may revisit)
 14. Needs of one array are listed highest index first. CLI pointers resolve against the record
     as given; `set` never inserts; removals apply high to low (M6.3, M7). Joint application is
-    narrowed to defaults by 34. (default chosen 2026-12-21, maintainers may revisit)
+    narrowed to defaults by 35. (default chosen 2026-12-21, maintainers may revisit)
 15. Needs under an `anyOf` come from the branch chosen by instance type, keyed on schema path,
     consistent with #361 (M7.1). (default chosen 2026-12-21, maintainers may revisit)
 16. Comment and blank lines among the header lines are buffered up to `header_bytes`, then
@@ -1468,6 +1515,43 @@ the maintainers may revisit it.
 41. The ledger is `snake_case` on every surface, written by the engine (`Ledger::to_json`,
     `fh_migrated_ledger_json`); results are equal across surfaces modulo key style (M9,
     M14.4). (default chosen 2026-12-21, maintainers may revisit)
+
+Taken on the third design review. Each is a default chosen 2026-12-21; the maintainers may
+revisit it.
+
+42. `check_paths` compares new names after Unicode NFC normalisation and case folding, and
+    refuses a match on every OS. It resolves a final-component symbolic link first, even a
+    dangling one; unresolvable parents with equal strings are the same file. The host re-runs
+    the pairwise check before the ledger commit and before the report commit (M13.1). Refines
+    32. (default chosen 2026-12-21, maintainers may revisit)
+43. Ledger and report targets must be regular files or new paths; anything else is
+    `bad-options`, found by `check_paths`; `--report -` is standard output (M13.1). (default
+    chosen 2026-12-21, maintainers may revisit)
+44. The `ledger` option is an array of `{source, document}`; the engine merges them on every
+    surface. Only the first `--ledger` is written, with its own entries plus the new one; later
+    ledgers are read-only (M2, M8.3). (default chosen 2026-12-21, maintainers may revisit)
+45. `MigratePaths.input` is always a path (standard input is spooled by the host);
+    `output` is `None` only with `check_only`; standard output goes through `migrate_stream`;
+    the report, ledger and patch paths are for the same-file check only; the `fstat` re-check
+    covers the input and the output's temporary file (M13.1). (default chosen 2026-12-21,
+    maintainers may revisit)
+46. A ledger or report write that fails after the output commit exits 1, names the committed
+    output, and is repaired by a rerun (M8.3). (default chosen 2026-12-21, maintainers may
+    revisit)
+47. A `LIMIT.*` code comes first in the summary order, so a limit outcome wins with exit 4 (M4).
+    Refines 38. (default chosen 2026-12-21, maintainers may revisit)
+48. The sweep keys test values on the schema path and fails, naming the vector id, when a need
+    has no default or a test value does not clear it (M14.3). (default chosen 2026-12-21,
+    maintainers may revisit)
+49. Needs at one pointer are ordered by reason (M7). (default chosen 2026-12-21, maintainers may
+    revisit)
+50. The PyO3 `migrate_path` result is a context manager; `fh_migrated_commit` on a bytes result
+    and a write after commit are `FH_E_STATE` (M13.1). (default chosen 2026-12-21, maintainers
+    may revisit)
+51. A `--check` run returns the would-be ledger entry in its document only (M8.3, M9.3).
+    (default chosen 2026-12-21, maintainers may revisit)
+52. When no report can be produced, `--report FILE` is replaced atomically with an empty file
+    (M9.3). (default chosen 2026-12-21, maintainers may revisit)
 
 ## M17 Out of scope for P8/P9
 
