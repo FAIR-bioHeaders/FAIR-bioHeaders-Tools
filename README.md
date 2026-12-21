@@ -12,8 +12,10 @@ YAML, JSON-LD, FASTA, GFA, GFF3, and HTML microdata. See
 schema and metadata design, and
 [the maintained Tools-Python capability matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) for what is implemented for
 each header type, operation, serialization and contract version — generated from
-the code and from commands run during the build of the document, not typed. This
-is the `fair-bioheaders` package, version
+the code and commands run to build the document. That matrix describes
+Tools-Python; the [retained matrix](docs/CAPABILITY-MATRIX.md) records the
+older Python toolkit in this checkout. This checkout retains the
+`fair-bioheaders` package, version
 **0.13.1**, formerly the FHR File Converter (`fhr`); see
 [Renamed from fhr](#renamed-from-fhr).
 
