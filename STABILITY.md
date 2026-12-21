@@ -133,7 +133,7 @@ Exit codes:
 | 1 | invalid, refused, or an input could not be read; also an uncaught exception |
 | 2 | usage error (argparse, or a command's own usage check) |
 | 3 | the command ran, but a condition the caller asked about is not met: `migrate` needs input; `verify-links` found a recorded parent that did not match (or, with `--require-all`, could not be checked); `assess --fail-on-mismatch` found a link that did not match |
-| 4 | an R13 limit outcome: an integer literal over the toolkit's digit limit, neither valid nor invalid ([FORMAT.md R13](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/main/docs/FORMAT.md)) |
+| 4 | a limit refusal (an R13 limit outcome): the input was stopped by a limit, so it is neither valid nor invalid. An integer literal over the toolkit's digit limit is one example ([FORMAT.md R13](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/blob/main/docs/FORMAT.md)) |
 
 Per command, as of this draft:
 
@@ -141,7 +141,8 @@ Per command, as of this draft:
 - `faidx`, `metadata`, `convert`, `combine`, `strip`, `checksum`, `validate` and `verify` use
   0, 1 and 2. They return 4 when they read an integer literal over the digit limit.
 - `verify-links` uses 0, 1, 2 and 3, and 4 as above. `assess` uses 0, 1, 2 and 3.
-- `migrate` uses 0, 1, 2 and 3.
+- `migrate` uses 0, 1, 2, 3 and 4. For `migrate`, 4 is any refusal decided by a `LIMIT.*`
+  diagnostic (specs/020 contracts/migrate.md M9.1).
 
 A command's help text will name the codes it uses (a 1.0 task, below). A code's meaning for a
 command does not change within 1.x. Adding code 3 or 4 to a command that did not use it is a
