@@ -344,9 +344,12 @@ and Tools-Java keep their own version numbers and state which engine 1.x they ne
 4. **CLI**: the `bioheaders` subcommands, their options and exit codes (0 valid/success, 1
    invalid/refused, 2 usage, 3 needs input, 4 limit outcome) and the `fhr-*` entry points are
    stable; additions in minor versions; removals only after a deprecation notice in one minor and in the next major.
-   Machine output is versioned. Python toolkit documents use `snake_case` keys and a
-   `report_version` field. Engine result documents (C ABI, Wasm, PyO3) use a `reportVersion`
-   field (Tools#364).
+   Machine output is versioned. Each surface keeps its key style, frozen at 1.0. The C ABI
+   result JSON is `camelCase` with `reportVersion`. Wasm results and PyO3 dicts are
+   `snake_case` with `report_version`. Documents written to files that other tools read
+   (`assess`, `export-dcmi`, the `migrate --report` document and the migrate ledger) are
+   `snake_case` with `report_version`, whichever host writes them. Options documents stay as
+   they are (Tools#364).
 5. **C ABI**: 1.x is backward compatible: existing functions, signatures, result layouts and
    constants keep their meaning; new functions and enum values in minors; wrappers check
    `major == 1 && minor >= built`. SONAME `libfhcore.so.1`.
