@@ -198,7 +198,11 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             "fasta-fhr3-taxon-uri-trailing-newline",
             "SCHEMA.fhr",
             "/taxon/uri",
-            vec![taxon(r"'https://identifiers.org/taxonomy:9606\n'")],
+            // `format: uri` rejects the line feed too, and is reported first.
+            vec![
+                r"'https://identifiers.org/taxonomy:9606\n' is not a 'uri'".to_owned(),
+                taxon(r"'https://identifiers.org/taxonomy:9606\n'"),
+            ],
         ),
         // Author identifiers: the `then` pattern names the one that applies.
         (
@@ -244,12 +248,14 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             "/metadataAuthor/0/uri",
             vec![mismatch("'https://example.org/people/synthetic'", AGENT)],
         ),
-        // A `Personal` author's uri with a line feed fails both patterns.
+        // A `Personal` author's uri with a line feed fails `format: uri`
+        // and both patterns.
         (
             "fasta-fhr3-author-uri-trailing-newline",
             "SCHEMA.fhr",
             "/metadataAuthor/0/uri",
             vec![
+                r"'https://orcid.org/0000-0002-1825-0097\n' is not a 'uri'".to_owned(),
                 mismatch(r"'https://orcid.org/0000-0002-1825-0097\n'", AGENT),
                 mismatch(r"'https://orcid.org/0000-0002-1825-0097\n'", ORCID),
             ],
