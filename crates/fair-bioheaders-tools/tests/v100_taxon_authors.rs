@@ -444,7 +444,7 @@ fn species_forms_follow_the_selected_contract() {
             &narrow,
             RAW_MAIN.into(),
             Some("'2.0'"),
-            Some("fhgff3-1.1.json"),
+            Some("fhgff3-1.2.json"),
         ),
         (
             "test-narrow v1.0.0 (OutsideProfile)",
