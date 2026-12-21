@@ -479,7 +479,11 @@ mod tests {
         ] {
             let record =
                 format!(r#"{{"schemaVersion": "2.0", "taxon": {{"name": "x", "uri": "{uri}"}}}}"#);
-            assert_eq!(species_warnings(&record, ncbi), Vec::<String>::new(), "{uri}");
+            assert_eq!(
+                species_warnings(&record, ncbi),
+                Vec::<String>::new(),
+                "{uri}"
+            );
             assert_eq!(
                 species_warnings(&record, "https://identifiers.org/taxonomy:10090"),
                 vec![format!(
@@ -489,9 +493,12 @@ mod tests {
                 "{uri}"
             );
         }
-        let itis = "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=180092";
+        let itis =
+            "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=180092";
         let record = |version: &str| {
-            format!(r#"{{"schemaVersion": "{version}", "taxon": {{"name": "x", "uri": "{itis}"}}}}"#)
+            format!(
+                r#"{{"schemaVersion": "{version}", "taxon": {{"name": "x", "uri": "{itis}"}}}}"#
+            )
         };
         for version in ["2.0", "2.1", "10.0"] {
             assert_eq!(

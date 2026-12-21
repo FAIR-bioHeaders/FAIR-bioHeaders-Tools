@@ -190,7 +190,9 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             "fasta-fhr3-taxon-uri-datasets-without-slash",
             "SCHEMA.fhr",
             "/taxon/uri",
-            vec![taxon("'https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606'")],
+            vec![taxon(
+                "'https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606'",
+            )],
         ),
         (
             "fasta-fhr3-taxon-uri-trailing-newline",
@@ -261,7 +263,9 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             .collect();
         let got = by(&r, Severity::Error);
         if got != expected {
-            wrong.push(format!("{id}:\n  got      {got:?}\n  expected {expected:?}"));
+            wrong.push(format!(
+                "{id}:\n  got      {got:?}\n  expected {expected:?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
