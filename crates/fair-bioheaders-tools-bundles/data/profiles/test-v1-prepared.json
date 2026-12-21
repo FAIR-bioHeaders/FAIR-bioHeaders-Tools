@@ -1,0 +1,9 @@
+{
+  "id": "test-v1-prepared",
+  "description": "Test-only profile for the prepared v1.0.0 contracts (specs/020 P1): the python profile's releases plus v1.0.0, read only through its versioned URLs (V2, V3); raw-main still reads as v0.8.0 because rule V8 is not implemented yet. Replaced by the family-1 profile in P2; never a default.",
+  "currentRelease": "v0.8.0",
+  "releases": ["v0.3.0", "v0.3.1", "v0.4.0", "v0.4.1", "v0.4.2", "v0.5.0", "v0.6.0", "v0.6.1", "v0.7.0", "v0.8.0", "v1.0.0"],
+  "draftLanes": ["fht"],
+  "containers": ["fasta", "fhp-fasta", "gfa", "gff3", "metadata-yaml", "metadata-json"],
+  "consumerExactIntegerBits": null
+}

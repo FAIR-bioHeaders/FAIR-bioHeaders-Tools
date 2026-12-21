@@ -480,7 +480,7 @@ impl Engine {
 /// Build a [`Contract`] for `family` from the compiled-in bundle, so callers
 /// (notably the PyO3/Python binding) do not have to assemble schema roots by
 /// hand. The `current` root is the profile's current release; `releases` holds
-/// every bundle release that ships a schema for `family`.
+/// every release of the profile that ships a schema for `family`.
 pub fn build_microdata_contract(family: Family) -> Contract<'static> {
     use crate::selection::Bundle;
     use std::collections::HashMap;
@@ -488,9 +488,16 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
 
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
     static CACHE: OnceLock<HashMap<String, serde_json::Value>> = OnceLock::new();
+    let bundle = BUNDLE.get_or_init(Bundle::load);
+    let profile = crate::selection::Profile::load("python").expect("python profile");
     let cache = CACHE.get_or_init(|| {
+        // Only the files the profile can name (specs/020 review M5).
+        let needed = crate::selection::profile_files(bundle, &profile);
         let mut m = std::collections::HashMap::new();
         for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            if !needed.contains(*name) {
+                continue;
+            }
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
                 m.insert((*name).to_owned(), v);
             }
@@ -498,8 +505,6 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         m
     });
 
-    let bundle = BUNDLE.get_or_init(Bundle::load);
-    let profile = crate::selection::Profile::load("python").expect("python profile");
     let family_name = family.name();
 
     // Current root = profile's current release.
@@ -510,9 +515,13 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         .expect("current release ships this family");
     let current = cache.get(current_file).expect("current schema cached");
 
-    // Releases: every bundle release that ships this family.
+    // Releases: every release of the profile that ships this family (a
+    // prepared release outside the profile stays unsupported, specs/020).
     let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
     for (release, files) in &bundle.releases {
+        if !profile.releases.contains(release) {
+            continue;
+        }
         if let Some(file) = files.get(family_name) {
             if let Some(json) = cache.get(file) {
                 releases.insert(release.as_str(), json);

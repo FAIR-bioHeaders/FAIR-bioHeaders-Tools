@@ -506,7 +506,9 @@ impl EngineBuilder {
         }
         let fht_lane = self.lanes.iter().any(|l| l == "fht");
         let bundle = Bundle::load();
-        let schemas = Schemas::compile().map_err(|message| EngineError::Internal { message })?;
+        let files = crate::selection::profile_files(&bundle, &profile);
+        let schemas =
+            Schemas::compile_files(&files).map_err(|message| EngineError::Internal { message })?;
         let provenance = Provenance {
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
             abi_version: format!("{}.{}", ABI_VERSION.0, ABI_VERSION.1),

@@ -9,8 +9,10 @@ Commands:
       The tag is core-vMAJOR.MINOR.PATCH, a final release equal to the workspace
       version and the bundles dependency version, with a "## X.Y.Z" entry in
       crates/CHANGELOG.md (written to --notes), and no toolkit ABI transition
-      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml). Prints
-      "version=X.Y.Z".
+      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml), and no
+      prepared (untagged) Specification release in the compiled-in bundle
+      (crates/fair-bioheaders-tools-bundles/data/bundle.json "prepared",
+      specs/020). Prints "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
   check-dist DIR --version V [--recovery] [--wasm]
@@ -214,6 +216,48 @@ def toolkit_transition(root=ROOT):
         )
 
 
+def prepared_bundle(root=ROOT):
+    """Refuse a release whose bundle holds prepared Specification contracts:
+    a ``prepared`` row, or any file labelled ``prepared`` (bytes from an
+    untagged commit, specs/020 FR-002). Refresh the bundle from the release
+    tag first (refresh_bundle.py --spec). A missing or unreadable bundle is
+    refused too."""
+    path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
+    where = path.relative_to(root)
+    try:
+        bundle = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CheckError(f"cannot read the contract bundle {where}: {error}") from None
+    if not isinstance(bundle, dict):
+        raise CheckError(f"{where} is not a JSON object")
+    prepared = bundle.get("prepared", {})
+    if not isinstance(prepared, dict) or not all(
+        isinstance(row, dict) for row in prepared.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'prepared' table: {prepared!r}")
+    if prepared:
+        rows = ", ".join(
+            f"{tag} ({row.get('commit')})" for tag, row in sorted(prepared.items())
+        )
+        raise CheckError(
+            f"{where} bundles prepared Specification releases: {rows}; "
+            "refresh them from their tags (tools/refresh_bundle.py --spec) before tagging"
+        )
+    files = bundle.get("files", {})
+    if not isinstance(files, dict) or not all(
+        isinstance(entry, dict) for entry in files.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'files' table: {files!r}")
+    labelled = sorted(
+        name for name, entry in files.items() if entry.get("label") == "prepared"
+    )
+    if labelled:
+        raise CheckError(
+            f"{where} has files labelled prepared: {', '.join(labelled)}; "
+            "refresh their release from its tag (tools/refresh_bundle.py --spec) before tagging"
+        )
+
+
 def preflight(tag, root=ROOT):
     match = TAG_RE.match(tag)
     if not match:
@@ -229,6 +273,7 @@ def preflight(tag, root=ROOT):
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
     toolkit_transition(root)
+    prepared_bundle(root)
     for where, found in wasm_versions(root).items():
         if found != version:
             raise CheckError(
