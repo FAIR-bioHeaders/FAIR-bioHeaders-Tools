@@ -11,13 +11,17 @@
 //! Pointer in the engine's jsonschema message form, and for an author whose
 //! `uri` contradicts its `nameType` the error is the `then` branch's
 //! pattern, not an `allOf` wrapper. Accepted forms are valid with no error,
-//! and an FHGFF3 2.0 file citing the OBO PURL, NCBI Datasets or ITIS form
-//! carries no spurious `##species` warning.
+//! and an FHGFF3 2.0 file citing the OBO PURL or ITIS form next to an NCBI
+//! `##species` carries no spurious directive warning.
+//!
+//! The `##species` forms apply only when the selected contract is FHGFF3
+//! 2.0; `species_forms_follow_the_selected_contract` pins which contract
+//! each profile and citation selects and the warning that follows.
 
 mod corpus;
 
 use corpus::C_V100;
-use fair_bioheaders_tools::{Engine, Severity};
+use fair_bioheaders_tools::{Container, Engine, EngineBuilder, Operation, Severity};
 use serde_json::Value as Json;
 
 /// `taxon.uri` in FHR 3.0, FHP 2.0 and FHGFF3 2.0.
@@ -105,6 +109,22 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             .collect();
         if !directive.is_empty() {
             wrong.push(format!("{id}: ##species warnings {directive:?}"));
+        }
+    }
+    // Of the FHGFF3 vectors, only OBO and ITIS carry a `##species` line;
+    // the Datasets form is compared in `family.rs`
+    // (`species_cross_check_v100_forms`) and below.
+    for id in [
+        "fhgff3-fhgff3v2-taxon-obo-purl",
+        "fhgff3-fhgff3v2-taxon-itis",
+    ] {
+        let bytes = std::fs::read(
+            root.join("conformance")
+                .join(vector(id)["file"].as_str().unwrap()),
+        )
+        .unwrap();
+        if !bytes.windows(10).any(|w| w == b"##species ") {
+            wrong.push(format!("{id}: no ##species line to compare"));
         }
     }
 
@@ -272,6 +292,199 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             wrong.push(format!(
                 "{id}:\n  got      {got:?}\n  expected {expected:?}"
             ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const OBO: &str = "http://purl.obolibrary.org/obo/NCBITaxon_9606";
+const ITIS: &str =
+    "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=180092";
+const NCBI: &str = "https://identifiers.org/taxonomy:9606";
+const RAW_MAIN: &str = "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhgff3.json";
+
+/// A small FHGFF3 file: `version` is the `schemaVersion` line's YAML value
+/// (`None` leaves it out).
+fn gff3(schema: &str, version: Option<&str>, uri: &str, species: &str) -> Vec<u8> {
+    let version = version
+        .map(|v| format!("#~schemaVersion: {v}\n"))
+        .unwrap_or_default();
+    format!(
+        "##gff-version 3\n\
+         #~schema: {schema}\n\
+         {version}\
+         #~annotation: Synthetic annotation\n\
+         #~taxon:\n\
+         #~  name: Homo sapiens\n\
+         #~  uri: '{uri}'\n\
+         #~version: '1.0.0'\n\
+         #~metadataAuthor:\n\
+         #~- name: Synthetic author\n\
+         #~dateCreated: '2026-12-21'\n\
+         ##species {species}\n\
+         ctg1\tsynthetic\tgene\t1\t20\t.\t+\t.\tID=gene1\n"
+    )
+    .into_bytes()
+}
+
+fn not_compared(species: &str) -> Vec<String> {
+    vec![format!(
+        "taxon not compared with ##species {species} (no NCBI Taxonomy ID found in one of them)"
+    )]
+}
+
+/// specs/020 P4 review (M1, M2, L1, L2): the OBO read and the ITIS skip
+/// follow the SELECTED contract, not the stated `schemaVersion`. Only
+/// `fhgff3-2.0.json` turns them on; every other selection (earlier
+/// releases, V8, a pinned v0.8.0, another profile, Unsupported,
+/// OutsideProfile) keeps main's comparison, which matches the Python
+/// toolkit's `cross_check`. The header report agrees with verify.
+#[test]
+fn species_forms_follow_the_selected_contract() {
+    let w3id = |release: &str| format!("https://w3id.org/fair-bioheaders/fhgff3/{release}");
+    let family = Engine::new().expect("engine");
+    let python = EngineBuilder::new().profile("python").build().unwrap();
+    let narrow = EngineBuilder::new().profile("test-narrow").build().unwrap();
+    // (case, engine, schema, schemaVersion, the selected contract file).
+    let cases: Vec<(&str, &Engine, String, Option<&str>, Option<&str>)> = vec![
+        (
+            "family-1 v1.0.0 '2.0'",
+            &family,
+            w3id("v1.0.0"),
+            Some("'2.0'"),
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 raw-main '2.0'",
+            &family,
+            RAW_MAIN.into(),
+            Some("'2.0'"),
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 raw-main unquoted 2.0",
+            &family,
+            RAW_MAIN.into(),
+            Some("2.0"),
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 raw-main no version",
+            &family,
+            RAW_MAIN.into(),
+            None,
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 raw-main '1.9'",
+            &family,
+            RAW_MAIN.into(),
+            Some("'1.9'"),
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 raw-main '1.2' (V8)",
+            &family,
+            RAW_MAIN.into(),
+            Some("'1.2'"),
+            Some("fhgff3-1.2.json"),
+        ),
+        (
+            "family-1 v0.8.0 '2.0'",
+            &family,
+            w3id("v0.8.0"),
+            Some("'2.0'"),
+            Some("fhgff3-1.2.json"),
+        ),
+        (
+            "family-1 v1.0.0 '1.2'",
+            &family,
+            w3id("v1.0.0"),
+            Some("'1.2'"),
+            Some("fhgff3-2.0.json"),
+        ),
+        (
+            "family-1 v99.0.0 (Unsupported)",
+            &family,
+            w3id("v99.0.0"),
+            Some("'2.0'"),
+            None,
+        ),
+        (
+            "python v1.0.0 (OutsideProfile)",
+            &python,
+            w3id("v1.0.0"),
+            Some("'2.0'"),
+            None,
+        ),
+        (
+            "python raw-main '2.0'",
+            &python,
+            RAW_MAIN.into(),
+            Some("'2.0'"),
+            Some("fhgff3-1.2.json"),
+        ),
+        (
+            "python v0.8.0 '2.0'",
+            &python,
+            w3id("v0.8.0"),
+            Some("'2.0'"),
+            Some("fhgff3-1.2.json"),
+        ),
+        (
+            "test-narrow raw-main '2.0'",
+            &narrow,
+            RAW_MAIN.into(),
+            Some("'2.0'"),
+            Some("fhgff3-1.1.json"),
+        ),
+        (
+            "test-narrow v1.0.0 (OutsideProfile)",
+            &narrow,
+            w3id("v1.0.0"),
+            Some("'2.0'"),
+            None,
+        ),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (case, engine, schema, version, expected_file) in cases {
+        let v1 = expected_file == Some("fhgff3-2.0.json");
+        // (taxon.uri, ##species, the expected directive warnings).
+        for (uri, species, expected) in [
+            (OBO, NCBI, if v1 { vec![] } else { not_compared(NCBI) }),
+            (ITIS, NCBI, if v1 { vec![] } else { not_compared(NCBI) }),
+            (NCBI, OBO, if v1 { vec![] } else { not_compared(OBO) }),
+            (NCBI, NCBI, vec![]),
+        ] {
+            let bytes = gff3(&schema, version, uri, species);
+            let report = engine
+                .verify_bytes(Operation::Validate, Container::Gff3, &bytes)
+                .expect("report");
+            let file = report.selection.as_ref().map(|s| s.schema_file.as_str());
+            if file != expected_file {
+                wrong.push(format!(
+                    "{case}: selected {file:?}, expected {expected_file:?}"
+                ));
+            }
+            let got: Vec<String> = report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "FHGFF3.directive-mismatch")
+                .map(|d| d.message.clone())
+                .collect();
+            if got != expected {
+                wrong.push(format!(
+                    "{case} {uri} / {species}: verify {got:?}, expected {expected:?}"
+                ));
+            }
+            match engine.gff3_header_report("synthetic.gff3", &bytes, None) {
+                Ok(r) if r.warnings == expected => {}
+                Ok(r) => wrong.push(format!(
+                    "{case} {uri} / {species}: header report {:?}, expected {expected:?}",
+                    r.warnings
+                )),
+                Err(e) => wrong.push(format!("{case}: header report error {e:?}")),
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
