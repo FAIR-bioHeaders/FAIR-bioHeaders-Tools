@@ -228,7 +228,13 @@ def prepared_bundle(root=ROOT):
         bundle = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CheckError(f"cannot read the contract bundle {where}: {error}") from None
-    prepared = bundle.get("prepared") or {}
+    if not isinstance(bundle, dict):
+        raise CheckError(f"{where} is not a JSON object")
+    prepared = bundle.get("prepared", {})
+    if not isinstance(prepared, dict) or not all(
+        isinstance(row, dict) for row in prepared.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'prepared' table: {prepared!r}")
     if prepared:
         rows = ", ".join(
             f"{tag} ({row.get('commit')})" for tag, row in sorted(prepared.items())
@@ -237,10 +243,13 @@ def prepared_bundle(root=ROOT):
             f"{where} bundles prepared Specification releases: {rows}; "
             "refresh them from their tags (tools/refresh_bundle.py --spec) before tagging"
         )
+    files = bundle.get("files", {})
+    if not isinstance(files, dict) or not all(
+        isinstance(entry, dict) for entry in files.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'files' table: {files!r}")
     labelled = sorted(
-        name
-        for name, entry in (bundle.get("files") or {}).items()
-        if entry.get("label") == "prepared"
+        name for name, entry in files.items() if entry.get("label") == "prepared"
     )
     if labelled:
         raise CheckError(

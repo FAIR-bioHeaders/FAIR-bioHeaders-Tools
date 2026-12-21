@@ -142,9 +142,15 @@ RELEASE_RE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 def git(checkout, *args, binary=False):
-    """Run git in ``checkout`` and return its standard output."""
+    """Run git in ``checkout`` and return its standard output.
+
+    Replacement refs (``refs/replace``) are ignored, so the bytes read are the
+    ones the commit names.
+    """
     out = subprocess.run(
-        ["git", "-C", str(checkout), *args], check=True, capture_output=True
+        ["git", "--no-replace-objects", "-C", str(checkout), *args],
+        check=True,
+        capture_output=True,
     ).stdout
     return out if binary else out.decode().strip()
 
@@ -230,6 +236,12 @@ def spec(checkout, release, data=DATA, upstream=upstream_tag_commit):
             )
         commit, revision = tagged, release
     else:
+        remote = upstream(release)
+        if remote:
+            raise SystemExit(
+                f"{checkout} has no tag {release} but {CANONICAL} tags it at {remote}; "
+                "fetch tags (git fetch --tags) and refresh from the tag"
+            )
         commit = git(checkout, "rev-parse", "HEAD^{commit}")
         revision = commit
 

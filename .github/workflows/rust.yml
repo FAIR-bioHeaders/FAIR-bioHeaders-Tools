@@ -118,6 +118,7 @@ jobs:
               sleep $((attempt * 15))
             done
             git -C "$dir" checkout -q FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$2"
           done
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
       - name: Tests

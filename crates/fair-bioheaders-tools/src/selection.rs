@@ -151,8 +151,11 @@ impl Profile {
 
 /// The bundled schema files an engine with `profile` can select: those of
 /// the profile's releases and current release, and the draft files of the
-/// draft lanes it may open. Its schemas are compiled at engine build
-/// (`Schemas::compile_files`); a file outside this set is never selected.
+/// draft lanes it may open, plus every FHGFF3 base the FHGM registry names
+/// (the FHGM lane takes its base from the registry, not the selector, so a
+/// profile without those releases still needs them compiled). Its schemas
+/// are compiled at engine build (`Schemas::compile_files`); a file outside
+/// this set is never selected.
 pub fn profile_files(bundle: &Bundle, profile: &Profile) -> std::collections::BTreeSet<String> {
     let mut files = std::collections::BTreeSet::new();
     let releases = profile
@@ -169,7 +172,22 @@ pub fn profile_files(bundle: &Bundle, profile: &Profile) -> std::collections::BT
             files.insert(file.clone());
         }
     }
+    files.extend(fhgm_base_files());
     files
+}
+
+/// The FHGFF3 base files (names without `schemas/`) that the bundled FHGM
+/// registry's native contract and draft name.
+pub fn fhgm_base_files() -> std::collections::BTreeSet<String> {
+    let json: Json = serde_json::from_str(fair_bioheaders_tools_bundles::FHGM_REGISTRY)
+        .expect("the bundled FHGM registry is valid JSON");
+    ["modelContracts", "drafts"]
+        .iter()
+        .filter_map(|table| json[table]["FHGM"]["bases"].as_array())
+        .flatten()
+        .filter_map(|row| row["file"].as_str())
+        .map(|file| file.strip_prefix("schemas/").unwrap_or(file).to_owned())
+        .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -802,6 +820,30 @@ mod tests {
         let narrow = files("test-narrow");
         assert!(!narrow.contains("fht-1.0.json") && !narrow.contains("fht-draft.json"));
         assert!(!narrow.contains("fhr-3.0.json"));
+    }
+
+    #[test]
+    fn every_fhgm_base_is_compiled_for_every_profile() {
+        let bundle = Bundle::load();
+        let bases = fhgm_base_files();
+        assert!(!bases.is_empty());
+        // A profile without the FHGFF3 releases the registry names still
+        // gets their bases (the FHGM lane does not go through the selector).
+        let mut bare = Profile::load("test-narrow").unwrap();
+        bare.releases.clear();
+        bare.current_release = "v0.3.0".into();
+        for profile in fair_bioheaders_tools_bundles::PROFILES
+            .iter()
+            .map(|(id, _)| Profile::load(id).unwrap())
+            .chain(std::iter::once(bare))
+        {
+            let files = profile_files(&bundle, &profile);
+            assert!(files.is_superset(&bases), "{}: {files:?}", profile.id);
+            let schemas = crate::schema::Schemas::compile_files(&files).unwrap();
+            for base in &bases {
+                assert!(schemas.compiled(base).is_some(), "{}: {base}", profile.id);
+            }
+        }
     }
 
     #[test]

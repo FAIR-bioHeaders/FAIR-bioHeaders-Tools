@@ -365,5 +365,7 @@ To re-pin when the Specification PR moves:
 After the tag, step 2 with the tag present turns the prepared row into a
 released one (it refuses a tag that is not in the canonical repository or
 whose `schemas/versions.json` still names the release as `preRelease`); the
-`C_V100` pin then moves to the tag's commit and the `prep/` branch can be
-deleted.
+`C_V100` pin then moves to the tag's commit, in the same change as that
+refresh (the conformance suite checks the corpus against the bundled bytes,
+so a refresh without the re-pin, or the reverse, fails CI); the `prep/`
+branch can then be deleted.

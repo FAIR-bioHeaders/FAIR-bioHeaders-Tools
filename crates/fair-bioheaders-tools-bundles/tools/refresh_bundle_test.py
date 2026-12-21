@@ -157,6 +157,13 @@ def test_a_local_tag_absent_upstream_is_refused(spec_repo, data):
     assert (data / "bundle.json").read_text() == before
 
 
+def test_an_untagged_checkout_of_a_tagged_release_is_refused(spec_repo, data):
+    before = (data / "bundle.json").read_bytes()
+    with pytest.raises(SystemExit, match="fetch tags"):
+        rb.spec(spec_repo, "v1.0.0", data=data, upstream=lambda tag: "0" * 40)
+    assert (data / "bundle.json").read_bytes() == before
+
+
 def test_a_tag_that_still_prepares_the_release_is_refused(spec_repo, data):
     tagged = commit_spec(spec_repo, '{"v": 3}', releases_v2(), "v1.0.0")
     git(spec_repo, "tag", "v1.0.0")

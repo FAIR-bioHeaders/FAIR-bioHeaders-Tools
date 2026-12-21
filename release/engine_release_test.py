@@ -197,6 +197,23 @@ def test_preflight_refuses_a_missing_or_broken_bundle(tmp_path, content):
         er.preflight("core-v0.1.0", root)
 
 
+@pytest.mark.parametrize(
+    "manifest, match",
+    [
+        ([], "is not a JSON object"),
+        ({"files": [1]}, "malformed 'files' table"),
+        ({"files": {"a": "prepared"}}, "malformed 'files' table"),
+        ({"prepared": ["v1.0.0"]}, "malformed 'prepared' table"),
+        ({"prepared": {"v1.0.0": "6c89838"}}, "malformed 'prepared' table"),
+    ],
+)
+def test_preflight_refuses_a_malformed_bundle(tmp_path, manifest, match):
+    root = make_root(tmp_path)
+    write_bundle(root, manifest)
+    with pytest.raises(er.CheckError, match=match):
+        er.preflight("core-v0.1.0", root)
+
+
 def test_preflight_accepts_a_bundle_without_prepared_releases(tmp_path):
     root = make_root(tmp_path)
     write_bundle(root, {"releases": {}})
