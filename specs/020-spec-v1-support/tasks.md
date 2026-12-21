@@ -1,8 +1,7 @@
 # Tasks: Engine and host support for specification v1.0.0
 
 `[P]` marks tasks that can run in parallel with the other `[P]` tasks of the same phase.
-**[rev]** marks tasks that depend on the revised #331 head (spec.md, Pending specification
-revision). Each PR row in [plan.md](plan.md#pr-breakdown-tools) ends with: open the PR with the
+The Specification is pinned at the revised #331 head `6c89838`. Each PR row in [plan.md](plan.md#pr-breakdown-tools) ends with: open the PR with the
 `p14-receipt v1` block, independent Fable review, fix every finding, current-head CI green, hand
 the merge command to a maintainer.
 
@@ -13,10 +12,11 @@ the merge command to a maintainer.
 - [x] T002 Check open PRs and branches in Tools, Tools-Python, Tools-JavaScript, Tools-Java and
   gff3-validator for overlap (research R-14).
 - [x] T003 spec.md, research.md, plan.md, tasks.md; draft PR referencing Specification#330.
-- [ ] T004 Maintainers answer the open questions in plan.md (at least 1, 2, 5 before P2; 4
-  before P14).
-- [ ] T005 **[rev]** Re-read #331 when the revised head lands; update the pinned commit and any
-  research entry it changes.
+- [x] T004 Maintainers answer the open questions in plan.md (Adam, 2026-12-21; plan.md
+  Decisions). Decision 1 is pending David's confirmation on Specification#331.
+- [x] T005 Re-read #331 at its revised head `6c89838` (470 vectors); pin that commit; update
+  spec, research and plan (R11 raw-line rule, taxon forms, ASCII links, non-blank list items,
+  `unsupportedReleases`).
 
 ## Phase 1: Contracts in the bundle (P1)
 
@@ -45,16 +45,16 @@ the merge command to a maintainer.
 - [ ] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
   over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
 - [ ] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
-  software/source names, empty author arrays, nameless authors, **[rev]** blank list items and the
+  software/source names, empty author arrays, nameless authors, blank list items and the
   legacy `assemblySoftware` string: one diagnostic each, pointer, message form.
-- [ ] T025 [P] P4 Tests: every accepted taxon form (**[rev]** `https` OBO, NCBI Datasets),
+- [ ] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
   rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
   `schema.rs` error selection picks the `then` pattern error.
-- [ ] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, **[rev]** NCBI
+- [ ] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
   Datasets; ITIS skip without warning for FHGFF3 2.0; vectors `fhgff3-fhgff3v2-*` expect no
   spurious warning.
 - [ ] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
-  beside `format: uri`; tests for 2.x (warning kept) and 3.0 (schema error only), **[rev]**
+  beside `format: uri`; tests for 2.x (warning kept) and 3.0 (schema error only),
   non-ASCII and `/?#:@` authority cases.
 - [ ] T028 [P] P5 Portability test: every `pattern` in the v1.0.0 bytes compiles in `regress`
   (`u`) and, rewritten (`\uXXXX` → `\x{XXXX}`), in `regex` as a dev-dependency; no lookaround.

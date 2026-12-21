@@ -10,10 +10,10 @@
 [FAIR-bioHeaders-Specification#330](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/issues/330)
 (items 1 to 11, "toolkit 1.0", the release order) and the draft specification PR
 [FAIR-bioHeaders-Specification#331](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/pull/331)
-(read at head `69c31ea`: `specs/016-next-major-contracts/`, `docs/SCHEMA-CHANGES-v1.0.md`,
-`docs/SCHEMA-VERSIONS.md` V8, `docs/FORMAT.md` R11/R14, the new conformance vectors and
-`conformance/toolkit-pin.json` known gaps), plus Adam's rulings of 2026-12-20 that #331 is being
-revised to carry (see [Pending specification revision](#pending-specification-revision)).
+(first read at `69c31ea`, re-pinned to the revised head `6c89838`: `specs/016-next-major-contracts/`,
+`docs/SCHEMA-CHANGES-v1.0.md`, `docs/SCHEMA-VERSIONS.md` V8, `docs/FORMAT.md` R11/R14, 470
+conformance vectors and `conformance/toolkit-pin.json`), including Adam's rulings of 2026-12-20
+(see [Specification revision](#specification-revision-resolved-at-6c89838)).
 
 ## Scope
 
@@ -27,25 +27,30 @@ Out of scope: the schema bytes and rule text (#331), the FHGM carrier decision (
 (stays `"1.0"`), new JSON-LD or microdata forms, and the Python retirement steps (Tools#215,
 Tools#266, Tools-Python#50), which stay David's lanes. This feature neither needs nor blocks them.
 
-## Pending specification revision
+## Specification revision (resolved at `6c89838`)
 
-Rulings (Adam, 2026-12-20) after a review of #331; #331 has not yet been updated (head still
-`69c31ea` on 2026-12-21). Items marked **[rev]** in this feature depend on the revised head:
+Rulings (Adam, 2026-12-20) after a review of #331, carried by its revised head `6c89838`
+(2026-12-21) together with the re-review fixes. This feature is planned against that head:
 
 1. `taxon.uri` also accepts the `https` OBO PURL
    (`https://purl.obolibrary.org/obo/NCBITaxon_<id>`) and NCBI Datasets
-   (`https://www.ncbi.nlm.nih.gov/datasets/taxonomy/<id>/`). The invalid vector
-   `fasta-fhr3-taxon-uri-https-obo` becomes valid (or is replaced; it is unreleased).
+   (`https://www.ncbi.nlm.nih.gov/datasets/taxonomy/<id>/`).
 2. R14 links are ASCII-only in 3.0: the pattern admits printable ASCII only (non-ASCII must be
    percent-encoded), and the first authority character of an `http`/`https`/`ftp` URL must not
    be one of `/?#:@`. The pattern stays lookaround-free, and the family converges on it.
+   At `6c89838` the new majors also avoid a bare `.` and `\S` (the non-blank class instead), so
+   no pattern depends on ECMA-262 versus Python `.`/`\s` differences.
 3. Non-blank also applies to string list items and to the legacy FHR `assemblySoftware` string.
-4. R11 as an error applies only to FH header lines, is keyed on the header type that V1–V8
-   select, compares the stated version numerically (MAJOR, then MINOR), and stays a warning when
-   the stated version cannot be read.
+4. R11 as an error applies only to FH header lines (`;~`), is keyed on the header type that
+   V1–V8 select, compares the stated version numerically (MAJOR, then MINOR), and stays a warning
+   when the stated version cannot be read. It is a rule on the raw line: any `>` or `@` byte
+   counts, including YAML syntax (a folded block scalar `>`) and YAML comments.
 5. The LinkML models carry the constraints where they can express them (no engine impact).
 6. #331 stays on its branch. Toolkit support is developed against a pinned specification
    commit; the specification merge and tag and the engine release then happen close together.
+7. The Specification's toolkit pin now lists v1.0.0 under `unsupportedReleases` (the pinned
+   0.12.0 must report every v1.0.0 citation as unsupported) and keeps one v1.0.0 known gap,
+   `fasta-schema-raw-main-version-3-0`.
 
 ## Clarifications
 
@@ -85,7 +90,29 @@ Rulings (Adam, 2026-12-20) after a review of #331; #331 has not yet been updated
   needed. Parents are migrated before the files derived from them (research R-09, R-10).
 - Q: Versions? → A: Engine 0.11.0 (C ABI 0.8, Wasm interface 0.12) is the first release that
   registers v1.0.0, cut from the v1.0.0 tag right after it; engine and toolkit 1.0.0 follow with
-  the stability promise. Going straight to 1.0.0 is the alternative (research R-11, R-12).
+  the stability promise once the hosts are updated (research R-11, R-12; confirmed 2026-12-21).
+
+### Session 2026-12-21 (maintainer answers, Adam)
+
+Answers to the twelve open questions of the first draft of [plan.md](plan.md#decisions):
+
+- Q: Tools-Python backend for v1.0.0? → A: The engine becomes the required, default backend.
+  **Pending David**: he asked to confirm it on Specification#331.
+- Q: Engine versions? → A: 0.11.0 now for v1.0.0 support; 1.0.0 after the hosts are updated.
+- Q: What is "toolkit 1.0"? → A: The engine and `fair-bioheaders` together. Tools-JavaScript
+  and Tools-Java keep their own version numbers.
+- Q: The stability promise (research R-12)? → A: Accepted as drafted.
+- Q: Default profile? → A: A new `family-1` default profile; existing profiles keep their bytes.
+- Q: Migrate normalizations? → A: Keep the identifiers.org leading-zero and `http` → `https`
+  normalization. Do not move a non-FAIR-bioHeaders FHR `schema` value into `relatedLink`: it is
+  reported as needs-input instead.
+- Q: v1.0.0 schema copies in Tools-Python? → A: Yes, Tools-Python ships them (data for pin
+  audit and release checks; the engine validates).
+- Q: gff3-validator? → A: A direct engine dependency, as a follow-up after the toolkit release.
+- Q: The toolkit pin swap? → A: Its own Specification PR after the release.
+- Q: A standalone Rust CLI? → A: Not now.
+- Q: FHGM carrier C1? → A: With David, on #330.
+- Q: Migrating FHR 1 records? → A: Out of scope.
 
 ## User scenarios and testing
 
@@ -106,7 +133,7 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
    author, a `javascript:` or non-ASCII link, a non-FAIR-bioHeaders FHR `schema` or a
    non-canonical checksum, **then** it is invalid with one error per violation, at the field's
    JSON Pointer.
-3. **[rev]** **Given** `taxon.uri` `https://purl.obolibrary.org/obo/NCBITaxon_9606` or
+3. **Given** `taxon.uri` `https://purl.obolibrary.org/obo/NCBITaxon_9606` or
    `https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606/`, **then** the record is valid.
 
 ### User story 2: existing records keep their outcome (P1)
@@ -127,7 +154,8 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
 **Acceptance scenarios**:
 
 1. **Given** an FHR 3.0 or FHP 2.0 FASTA file with a raw `>` or `@` on an FH header line,
-   **then** it is invalid with `R11.raw-record-marker` (error) at that line.
+   **then** it is invalid with `R11.raw-record-marker` (error) at that line. The same holds for
+   a `>` or `@` in YAML syntax on that line (a folded block scalar `key: >`) or in a YAML comment.
 2. **Given** the same bytes stating FHR `"2.1"`, a version that cannot be read, or a header
    whose YAML does not load, **then** the `R11.record-marker` warning is reported instead.
 3. **Given** a raw `>` on an ordinary `;` comment line, or in GFA or GFF3, **then** R11 does not
@@ -205,7 +233,8 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
   engine's existing message style, one diagnostic per violation at the instance's JSON Pointer,
   including `if`/`then` (ORCID/ROR by `nameType`), `minItems`, `minLength` with the non-blank
   pattern, and `required`.
-- **FR-007**: R11: a raw `>`/`@` on an FH header line of a FASTA file is an error
+- **FR-007**: R11: a raw `>`/`@` byte anywhere on an FH header line (`;~`) of a FASTA file,
+  values, YAML syntax and comments alike, is an error
   (`R11.raw-record-marker`, new code) when the selected header type is FHR and the stated
   version is ≥ 3.0, or FHP and ≥ 2.0, compared numerically; otherwise, including an unreadable
   version or a record that does not load, the existing `R11.record-marker` warning.

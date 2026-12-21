@@ -4,8 +4,9 @@
 
 The decisions on Specification#330, the text of #331 and Adam's rulings of 2026-12-20 are
 authoritative. Each entry records how this feature makes them concrete in the engine and hosts,
-why, and what else was considered. Entries marked *for review* are choices this plan makes; they
-are repeated as open questions in [plan.md](plan.md#open-questions).
+why, and what else was considered. Choices this plan made where #330 did not were answered by
+Adam on 2026-12-21 ([plan.md](plan.md#decisions)); the one still pending (David's confirmation of
+the Tools-Python default backend) is marked **pending David**.
 
 Code references are to Tools `main` at `153868e` (engine 0.10.0, C ABI 0.7, Wasm interface
 0.10).
@@ -40,10 +41,10 @@ under the `python-path-exception` label (couples the engine to the retiring Pyth
 
 | #330 item / ruling | Mechanism | Engine work |
 | --- | --- | --- |
-| 3 non-blank (required strings, author/software/source `name`, `taxon.name`, **[rev]** list items, legacy `assemblySoftware` string) | JSON Schema `minLength` + unanchored class pattern | message parity only |
+| 3 non-blank (required strings, author/software/source `name`, `taxon.name`, list items, legacy `assemblySoftware` string) | JSON Schema `minLength` + unanchored class pattern | message parity only |
 | 3 `minItems: 1` on author arrays, required author `name` | JSON Schema | message parity only |
-| 4 `taxon.uri` required, fixed forms **[rev]** | JSON Schema `required` + `pattern` | none for validation; FHGFF3 `##species` extraction (R-07) |
-| 5 R14 link pattern, **[rev]** ASCII-only and authority first character | JSON Schema `pattern` (+ `format: uri`) | suppress the R14 warning where the pattern applies (R-04) |
+| 4 `taxon.uri` required, fixed forms (six, incl. `https` OBO and NCBI Datasets) | JSON Schema `required` + `pattern` | none for validation; FHGFF3 `##species` extraction (R-07) |
+| 5 R14 link pattern: printable ASCII only, first authority character not `/?#:@` | JSON Schema `pattern` (+ `format: uri`) | suppress the R14 warning where the pattern applies (R-04) |
 | 6 ORCID/ROR by `nameType` | JSON Schema `allOf` of `if`/`then` | error selection for `if`/`then` (R-04) |
 | 7 FHR `schema` pattern | JSON Schema `pattern` | none |
 | 8 canonical checksum | JSON Schema `pattern` on root and `derivedFrom[].checksum` | one diagnostic with `check_checksums` (R-04) |
@@ -125,16 +126,20 @@ V8 never widens a narrow profile (its current major is 2, so a raw-main `"2.1"` 
 **Rationale**: V8 without the switch is dead code; the switch without V8 fails every raw-main 2.x
 record (the reason V8 exists). One PR, one review.
 
-**For review**: the default profile change is visible to every host that does not set a
-profile. Hosts pinning `python` explicitly (to be checked in Tools-Python's `_engine.py`) keep
+**Decided** (Adam, 2026-12-21): the new `family-1` default profile; existing profiles keep
+their bytes. The default profile change is visible to every host that does not set a
+profile; the changelog lists it under behaviour changes. Hosts pinning `python` explicitly (to be checked in Tools-Python's `_engine.py`) keep
 v0.8.0 as raw-main until they move.
 
 ## R-06 R11 keyed to the stated version
 
-**Decision** (ruling 4): in `engine.rs` after the record loads, R11 for FASTA inputs takes:
+**Decision** (ruling 4, FORMAT.md R11 at `6c89838`): in `engine.rs` after the record loads, R11 for FASTA inputs takes:
 
 - the FH header lines only (the `;~` lines the scan collected; ordinary `;` comments are not FH
   header lines and are not checked, as today);
+- the raw line, not parsed values: any `>` or `@` byte after the `;~` prefix counts, including
+  YAML syntax (a folded block scalar `key: >`) and YAML comments, which is what
+  `record_marker_warnings` already scans;
 - the header type that selection (V1–V8) reports, not a type guessed from `schema`;
 - the stated `schemaVersion`, parsed as two non-negative integers; FHR ≥ (3, 0) or FHP ≥ (2, 0)
   compared as integer pairs;
@@ -154,8 +159,8 @@ code → severity mapping fixed (codes are append-only, `diagnostics.rs`).
 
 **Decision**: validation uses the bundled bytes only. `family.rs::taxon_id` (used by
 `directive_warnings`) learns the forms of FHGFF3.md's native-directive table: identifiers.org
-`taxonomy:<id>`, OBO PURL `NCBITaxon_<id>` (`http` and **[rev]** `https`), NCBI browser
-`wwwtax.cgi?id=<id>`, **[rev]** NCBI Datasets `datasets/taxonomy/<id>/`. An ITIS `taxon.uri`
+`taxonomy:<id>`, OBO PURL `NCBITaxon_<id>` (`http` and `https`), NCBI browser
+`wwwtax.cgi?id=<id>`, NCBI Datasets `datasets/taxonomy/<id>/`. An ITIS `taxon.uri`
 skips the comparison without the "not compared" warning, for FHGFF3 2.0 records only (for 1.x
 records the existing warning stays, because those contracts did not allow ITIS).
 
@@ -171,15 +176,17 @@ optional extra and the default backend is the Python reader (`_engine.py`, `REQU
 identical. David's direction of 2026-12-17 on Tools#215 is that native Rust (and Rust via Wasm)
 become the defaults for the next FH* versions; Python retirement stays a separate gate (Tools#266).
 
-**Decision** (*for review*, David's lane): the Tools-Python release that supports v1.0.0 makes
+**Decision** (Adam, 2026-12-21; **pending David**, who asked to confirm it on
+Specification#331, since the cutover is his lane): the Tools-Python release that supports v1.0.0 makes
 `fair-bioheaders-tools` a required dependency and the engine the default backend. The Python
 reader stays selectable (`BIOHEADERS_ENGINE=python`) with v0.8.0 semantics; when the engine's
 selection for a record is v1.0.0 or rule V8, the Python reader raises a dedicated
 `EngineRequiredError` ("FHR 3.0 needs the shared engine"), and the failure replay is skipped for
 such records. `bioheaders migrate` is a thin argparse wrapper over `Engine.migrate`. The Python
-`selection.py`, `schema_validator.py` and `bioheaders/schemas/` gain no v1.0.0 logic; whether the
-package ships v1.0.0 byte copies for `bioheaders-pin-audit` and the Specification's
-`check_release.py --converter` (data, not logic) is an open question. `assess` (Python) routes
+`selection.py`, `schema_validator.py` and `bioheaders/schemas/` gain no v1.0.0 logic. The
+package ships v1.0.0 byte copies (Adam, 2026-12-21) for `bioheaders-pin-audit` and the
+Specification's `check_release.py --converter`; they are data, and nothing in Python validates
+with them. `assess` (Python) routes
 its conformance step through the engine for v1.0.0 records.
 
 **Alternative**: keep the Python default and delegate only v1.0.0/V8 records. Smaller change, but
@@ -201,8 +208,9 @@ Java#26.
 **gff3-validator**: the `headers` extra is `fair-bioheaders >=0.7,<0.15`, and HDR-004 to HDR-010
 come from `bioheaders.gff3.header_report`. **Decision**: widen the range to admit the v1.0.0
 toolkit (`<2` once toolkit 1.0 promises stability), add FHGFF3 2.0 fixtures (taxon ITIS, OBO,
-link pattern) to `tests/test_header.py`. *For review*: depend on `fair-bioheaders-tools` (the
-engine's `header_report`) directly instead of the full Python toolkit.
+link pattern) to `tests/test_header.py`. As a follow-up after the toolkit release (Adam,
+2026-12-21), depend on `fair-bioheaders-tools` (the engine's `header_report`) directly instead of
+the full Python toolkit.
 
 ## R-09 `migrate`: behaviour, inputs and exit codes
 
@@ -222,14 +230,16 @@ would launder a tampered file (constitution II and III).
 | `schemaVersion` → `'3.0'` / `'2.0'` | step 2 |
 | FASTA header values with `>`/`@` written as `\x3E`/`\x40` | already what `serialize.rs` writes for FASTA; R11 |
 | root checksum recomputed (the `combine` path) | step 4 |
-| an FHR V5 `schema` value that is an R14 link appended to `relatedLink` (if absent) | the migration note: "A profile URL goes in `relatedLink`" (*for review*) |
-| `taxon.uri` `https://identifiers.org/taxonomy:0…` leading zeros removed; `http://identifiers.org/taxonomy:` → `https` | the same identifier written in the accepted form (*for review*) |
+| `taxon.uri` `https://identifiers.org/taxonomy:0…` leading zeros removed; `http://identifiers.org/taxonomy:` → `https` | the same identifier written in the accepted form (kept, Adam 2026-12-21) |
 | `derivedFrom[].checksum` found in the supplied ledger → its new value | R-10 |
 
 **Not changed automatically** (status `needs-input`, exit 3, each with a pointer and a suggested
 operation): blank required values and blank list items, `metadataAuthor: []`, authors without
 `name`, a missing or unlisted `taxon.uri`, an author `uri` that contradicts `nameType`, a link
-outside the R14 pattern, a non-canonical `derivedFrom[].checksum` not in the ledger. These need
+outside the R14 pattern, a non-canonical `derivedFrom[].checksum` not in the ledger, and an FHR
+`schema` value that is not a FAIR-bioHeaders URL (V5). For the last one the report suggests
+moving the value to `relatedLink` (the migration note's advice) as an explicit `add` operation;
+migrate does not do it on its own (Adam, 2026-12-21). These need
 facts only the producer has (constitution IV: no invented metadata).
 
 **Trimming**: none. Leading and trailing whitespace is valid in 3.0 (`" a "` is non-blank) and is
@@ -284,9 +294,9 @@ minor while 0.x), Wasm interface 0.10 on `main`, 0.11 in Tools#345 (FHGM evidenc
 `libfhcore.so.0`. Tools-Python 0.14.1 pins engine commit `e58c818`, ABI 0.7. The Specification
 pins `fair-bioheaders` 0.12.0.
 
-**Decision** (*for review*): v1.0.0 support ships as engine 0.11.0 with C ABI 0.8 and Wasm
+**Decision** (Adam, 2026-12-21): v1.0.0 support ships as engine 0.11.0 with C ABI 0.8 and Wasm
 interface 0.12, cut from a bundle refreshed from the v1.0.0 tag; engine and toolkit 1.0.0 follow
-once the migrate API has had use, with the stability promise (R-12), C ABI 1.0
+after the hosts are updated, with the stability promise (R-12), C ABI 1.0
 (`libfhcore.so.1`) and Wasm interface 1.0.
 
 Order (ruling 6: #331 stays on its branch; spec merge, tag and engine release close together):
@@ -304,7 +314,7 @@ Order (ruling 6: #331 stays on its branch; spec merge, tag and engine release cl
    reader-policy receipt re-observed, the FHT draft digest rechecked.
 7. JavaScript, Java, gff3-validator releases; then examples, website, Nextflow, Galaxy,
    Bioconda; `authoringRelease` → v1.0.0 (Specification maintainers).
-8. Engine and toolkit 1.0.0.
+8. Engine and toolkit (`fair-bioheaders`) 1.0.0; JavaScript and Java keep their own versions.
 
 Between steps 4 and 5 raw-main already names the new majors while no released reader has V8; a
 raw-main 2.x record fails in a pre-V8 reader for that window. Keeping the window to hours is the
@@ -313,11 +323,11 @@ reason for ruling 6.
 **Alternative**: release engine 1.0.0 at step 5. It merges two decisions (v1.0.0 support and the
 stability promise) and makes the first migrate API frozen on day one.
 
-## R-12 What toolkit 1.0 promises (draft, for maintainer review)
+## R-12 What toolkit 1.0 promises (accepted as drafted, Adam 2026-12-21)
 
 Toolkit 1.0 is the engine (`fair-bioheaders-tools` / `@fair-bioheaders/core` /
-`fair-bioheaders-core-wasm` 1.x) and the hosts that wrap it (`fair-bioheaders` 1.x, the
-JavaScript and Java packages 1.x). Within 1.x:
+`fair-bioheaders-core-wasm` 1.x) and the Python toolkit `fair-bioheaders` 1.x. Tools-JavaScript
+and Tools-Java keep their own version numbers and state which engine 1.x they need. Within 1.x:
 
 1. **Contracts**: every released Specification contract a 1.0 release bundles stays bundled and
    gives the same outcome for the same bytes. New releases are added in minor versions. A
@@ -349,21 +359,23 @@ JavaScript and Java packages 1.x). Within 1.x:
 
 ## R-13 The Specification's toolkit pin
 
-**Facts**: `conformance/toolkit-pin.json` pins `fair-bioheaders` 0.12.0 with 22 `v1.0.0` known
-gaps (21 vectors citing v1.0.0 plus `fasta-schema-raw-main-version-3-0`) and three older gaps
+**Facts** (at `6c89838`): `conformance/toolkit-pin.json` pins `fair-bioheaders` 0.12.0, lists
+`v1.0.0` under `unsupportedReleases` (the pinned toolkit must report every vector citing v1.0.0
+as an unsupported version; those outcomes are not compared), keeps one v1.0.0 known gap
+(`fasta-schema-raw-main-version-3-0`) and three older gaps
 (`fhp-fasta-pattern-trailing-newline-canonical-parent`, `jsonld-direction-value`,
 `microdata-itemref`). The same version drives the assessment-fixture job, the CEDAR toolkit test
 (`fhtDraftSha256`) and the reader-policy receipt (`observations/toolkit-0.12.0.json`).
 `check_conformance.py --known-gaps` fails when the toolkit gets a listed vector right.
 
-**Decision**: one Specification PR after the toolkit release (step 6 of R-11): bump the version;
-remove the 22 v1.0.0 entries and the **[rev]** entries #331 adds; re-run the three older gaps
+**Decision** (Adam, 2026-12-21): its own Specification PR after the toolkit release (step 6 of
+R-11): bump the version; remove `v1.0.0` from `unsupportedReleases` and the
+`fasta-schema-raw-main-version-3-0` gap; re-run the three older gaps
 against the engine-default toolkit (the trailing-newline gap is expected to disappear because
 the engine evaluates patterns as ECMA-262; the JSON-LD and microdata ones depend on whether those
 paths run in the engine) and remove those it now gets right; record a new reader-policy
-observation; check that the bundled FHT draft digest is unchanged. *For review*: fold this into
-#331 instead, which needs the toolkit released before the merge and conflicts with ruling 6's
-order.
+observation; check that the bundled FHT draft digest is unchanged. Folding it into #331 was
+rejected: it would need the toolkit released before the merge.
 
 ## R-14 Open work by other lanes that overlaps (checked 2026-12-21)
 

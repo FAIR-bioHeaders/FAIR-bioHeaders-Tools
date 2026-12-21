@@ -87,11 +87,11 @@ as the Specification's `--known-gaps` does. P13 requires the list to be empty.
 
 | Repository | PR | Depends on | Content |
 | --- | --- | --- | --- |
-| Tools-Python | H1 | engine `main` build after P9; David's agreement on R-08 | engine required and default; `EngineRequiredError` and no replay for v1.0.0/V8; `bioheaders migrate`; assess via engine; plugin skill and Galaxy `@TOOL_VERSION@` bumps; release 0.15.0 after engine 0.11.0 |
+| Tools-Python | H1 | engine `main` build after P9; David's confirmation of decision 1 | engine required and default; `EngineRequiredError` and no replay for v1.0.0/V8; `bioheaders migrate`; assess via engine; plugin skill and Galaxy `@TOOL_VERSION@` bumps; release 0.15.0 after engine 0.11.0 |
 | Tools-JavaScript | H2 | engine 0.11.0 on npm; JS#40 merged | `@fair-bioheaders/core` pin; route v1.0.0/V8 to the engine; `migrate`; types (`"V8"`, new codes); conformance run on the v1.0.0 vectors |
 | Tools-Java | H3 | engine 0.11.0 on Maven Central; Java#26 merged | `core-wasm` version; `SharedEngine` routing; `migrate` in the CLI; acceptance on the v1.0.0 vectors |
-| gff3-validator | H4 | Tools-Python 0.15.0 | `headers` extra range; FHGFF3 2.0 fixtures (ITIS skip, OBO, link pattern) |
-| Specification | H5 | Tools-Python 0.15.0 on PyPI | `toolkit-pin.json` version; remove the `v1.0.0` known gaps and any older gaps the engine now fixes; new reader-policy observation; FHT draft digest check |
+| gff3-validator | H4 | Tools-Python 0.15.0 | `headers` extra range; FHGFF3 2.0 fixtures (ITIS skip, OBO, link pattern); follow-up: depend on the engine directly (decision 8) |
+| Specification | H5 | Tools-Python 0.15.0 on PyPI | `toolkit-pin.json` version; remove `v1.0.0` from `unsupportedReleases`, the `fasta-schema-raw-main-version-3-0` gap and any older gaps the engine now fixes; new reader-policy observation; FHT draft digest check |
 
 H1–H4 can run in parallel once their engine dependency is released.
 
@@ -101,7 +101,7 @@ See research R-11 for the order and R-12 for the 1.0 promise. In short: #331 rev
 P1–P12 on `main` → release candidate checked against the #331 branch → #331 merges and v1.0.0 is
 tagged → same day: P13, engine 0.11.0 published (PyPI, npm, Maven), Tools-Python 0.15.0 → H5 pin
 bump → H2–H4 → downstream (examples, website, Nextflow, Galaxy, Bioconda, `authoringRelease`) →
-P14 and engine/toolkit 1.0.0. Publishing and tagging are maintainer actions; this plan does not
+P14 and engine/`fair-bioheaders` 1.0.0 once the hosts are updated. Publishing and tagging are maintainer actions; this plan does not
 authorize them.
 
 ## Gates (each engine PR)
@@ -121,14 +121,15 @@ never `/tmp`.
 
 ## Risks
 
-- **#331 still moving.** Every **[rev]** item can shift; P1's pin and expected-gap list make a
-  change visible, and P3–P6 are tests over the bytes, so re-pinning is cheap. P13 must re-check
-  digests against the tag.
+- **#331 can still move** after `6c89838` (review rounds before merge). P1's pin and expected-gap
+  list make a change visible, and P3–P6 are tests over the bytes, so re-pinning is cheap. P13
+  must re-check digests against the tag.
 - **Window without V8.** Between the #331 merge and engine 0.11.0, pre-V8 readers fail raw-main
   2.x records (R-11). Mitigation: candidate ready before the merge; release the same day.
 - **Default profile change** is a behaviour change for every host that does not pin a profile
   (R-05); called out under "Behaviour changes" in the changelog.
-- **Tools-Python default backend** is David's cutover decision (Tools#215). If the Python default
+- **Tools-Python default backend**: Adam decided engine-default; David's confirmation on #331 is
+  pending (his cutover lane, Tools#215). If the Python default
   stays, the alternative in R-08 needs V8 handling in Python, contrary to "3.0 logic only in
   Rust".
 - **ABI 0.8** breaks exact-minor wrappers (Python, R, Julia, Perl) until rebuilt; coordinate with
@@ -142,28 +143,23 @@ never `/tmp`.
 - **FHGM on FHGFF3 2.0 carriers** stays not-run until C1 is decided; FHGM users who move to
   FHGFF3 2.0 lose model checks until then.
 
-## Open questions
+## Decisions
 
-For the maintainers (David and Adam); the plan's defaults are in brackets.
+Adam's answers of 2026-12-21 to the twelve open questions of the first draft:
 
-1. Tools-Python: make the engine the required default backend in the release that supports
-   v1.0.0 [yes, per the 2026-12-17 #215 direction], or delegate only v1.0.0/V8 records?
-2. Engine versions: 0.11.0 for v1.0.0 support and 1.0.0 later [yes], or 1.0.0 straight away?
-3. Does "toolkit 1.0" mean the engine packages, `fair-bioheaders`, or both moving to 1.0
-   together [both, together]? Do the JavaScript and Java packages join the same number?
-4. The R-12 promise: accept, amend, or replace? In particular message text not promised, and
-   the Python backend removed in 2.0.
-5. Default consumer profile: new `family-1` profile, keeping `python` byte-identical [yes], or
-   update `python`?
-6. Migrate normalizations: move an FHR V5 `schema` value into `relatedLink`, and fix
-   identifiers.org leading zeros and `http` [yes for both], or report them as needs-input?
-7. Should Tools-Python ship v1.0.0 schema byte copies (for `bioheaders-pin-audit` and
-   `check_release.py --converter`) though only the engine validates with them?
-8. gff3-validator: keep depending on `fair-bioheaders`, or depend on the engine package directly?
-9. The toolkit pin swap: a separate Specification PR after the toolkit release [yes], or folded
-   into #331 (then the toolkit must be released before the merge)?
-10. A standalone Rust CLI binary (no Python, no Node) for `bioheaders validate/migrate`, useful for
-    Bioconda and containers: in scope for 1.0, or later?
-11. FHGM carrier C1 (on #330): if FHGFF3 2.0 becomes an accepted carrier, the FHGM contract
-    changes and the engine bundles it; that would be a separate PR after P1.
-12. `migrate` from FHR 1 (V6 records): out of scope [yes], or worth a 1 → 3 path?
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Tools-Python backend for v1.0.0 | The engine is the required, default backend. **Pending David**: he asked to confirm it on Specification#331 (the cutover is his lane, Tools#215). |
+| 2 | Engine versions | 0.11.0 now for v1.0.0 support; 1.0.0 after the hosts are updated. |
+| 3 | What "toolkit 1.0" covers | The engine and `fair-bioheaders`. Tools-JavaScript and Tools-Java keep their own versions. |
+| 4 | Stability promise (research R-12) | Accepted as drafted. |
+| 5 | Default consumer profile | New `family-1` default; `python` and `test-narrow` keep their bytes. |
+| 6 | Migrate normalizations | Keep the identifiers.org leading-zero and `http` → `https` normalization. Moving a non-FAIR-bioHeaders FHR `schema` value into `relatedLink` is dropped: it is reported as needs-input, with the `add` operation suggested. |
+| 7 | v1.0.0 schema copies in Tools-Python | Shipped (data for pin audit and `check_release.py --converter`; only the engine validates). |
+| 8 | gff3-validator | Direct engine dependency, as a follow-up after the toolkit release. |
+| 9 | Toolkit pin swap | Its own Specification PR after the release (H5). |
+| 10 | Standalone Rust CLI | Not now. |
+| 11 | FHGM carrier C1 | With David, on #330. |
+| 12 | Migrating FHR 1 records | Out of scope. |
+
+Still open: David's confirmation of decision 1; C1.
