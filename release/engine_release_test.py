@@ -58,6 +58,9 @@ def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True, wasm=None
         f"  <artifactId>{er.MAVEN_ARTIFACT}</artifactId>\n"
         f"  <version>{wasm['maven']}</version></project>\n"
     )
+    data = tmp_path / "crates" / "fair-bioheaders-tools-bundles" / "data"
+    data.mkdir(parents=True)
+    (data / "bundle.json").write_text(json.dumps({"releases": {}, "files": {}}))
     if changelog:
         (tmp_path / "crates" / "CHANGELOG.md").write_text(
             "# Core\n\n## 0.2.0\n\nLater.\n\n## 0.1.0\n\nFirst release.\n- item\n\n## 0.0.9\n\nOld.\n"
@@ -154,6 +157,67 @@ def test_preflight_refuses_development_version(tmp_path):
 def test_preflight_refuses_bundles_mismatch(tmp_path):
     with pytest.raises(er.CheckError, match="bundles dependency version"):
         er.preflight("core-v0.1.0", make_root(tmp_path, bundles="0.1.0-dev"))
+
+
+def write_bundle(root, manifest):
+    data = root / "crates" / "fair-bioheaders-tools-bundles" / "data"
+    (data / "bundle.json").write_text(json.dumps(manifest))
+
+
+def test_preflight_refuses_a_prepared_bundle(tmp_path):
+    root = make_root(tmp_path)
+    write_bundle(root, {"releases": {}, "prepared": {"v1.0.0": {"commit": "6c89838"}}})
+    with pytest.raises(
+        er.CheckError, match=r"prepared Specification releases: v1\.0\.0 \(6c89838\)"
+    ):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_preflight_refuses_files_labelled_prepared(tmp_path):
+    # A tag refresh that left prepared labels behind must not pass (specs/020 M1).
+    root = make_root(tmp_path)
+    files = {
+        "fhr-3.0.json": {"label": "prepared"},
+        "fhr-2.1.json": {"label": "released"},
+    }
+    write_bundle(root, {"releases": {}, "files": files})
+    with pytest.raises(er.CheckError, match="files labelled prepared: fhr-3.0.json"):
+        er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize("content", [None, "{not json"])
+def test_preflight_refuses_a_missing_or_broken_bundle(tmp_path, content):
+    root = make_root(tmp_path)
+    path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
+    if content is None:
+        path.unlink()
+    else:
+        path.write_text(content)
+    with pytest.raises(er.CheckError, match="cannot read the contract bundle"):
+        er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize(
+    "manifest, match",
+    [
+        ([], "is not a JSON object"),
+        ({"files": [1]}, "malformed 'files' table"),
+        ({"files": {"a": "prepared"}}, "malformed 'files' table"),
+        ({"prepared": ["v1.0.0"]}, "malformed 'prepared' table"),
+        ({"prepared": {"v1.0.0": "6c89838"}}, "malformed 'prepared' table"),
+    ],
+)
+def test_preflight_refuses_a_malformed_bundle(tmp_path, manifest, match):
+    root = make_root(tmp_path)
+    write_bundle(root, manifest)
+    with pytest.raises(er.CheckError, match=match):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_preflight_accepts_a_bundle_without_prepared_releases(tmp_path):
+    root = make_root(tmp_path)
+    write_bundle(root, {"releases": {}})
+    assert er.preflight("core-v0.1.0", root)[0] == "0.1.0"
 
 
 @pytest.mark.parametrize(
@@ -844,6 +908,125 @@ def test_check_wasm_refuses_extra_files_and_wrong_pom(tmp_path):
     pom.write_text(pom.read_text().replace("<version>0.1.0<", "<version>0.2.0<"))
     with pytest.raises(er.CheckError, match="does not declare version 0.1.0"):
         er.check_wasm(w, "0.1.0")
+
+
+def make_maven_signed(
+    directory, version="0.1.0", asc=b"-----BEGIN PGP SIGNATURE-----\nx\n"
+):
+    """The four Maven files, each with a (fake armored) .asc."""
+    make_wasm(directory, version)
+    for name in er.maven_files(version):
+        (directory / f"{name}.asc").write_bytes(asc)
+    for name in er.wasm_files(version):
+        if name not in er.maven_files(version):
+            (directory / name).unlink()
+    return directory
+
+
+def test_maven_bundle_layout_and_checksums(tmp_path, capsys):
+    src = make_maven_signed(tmp_path / "m")
+    out = tmp_path / "bundle.zip"
+    names = er.maven_bundle(src, "0.1.0", out)
+    base = "io/github/fair-bioheaders/fair-bioheaders-core-wasm/0.1.0/"
+    assert len(names) == 16 and all(n.startswith(base) for n in names)
+    with zipfile.ZipFile(out) as archive:
+        assert sorted(archive.namelist()) == names
+        pom = f"{er.MAVEN_ARTIFACT}-0.1.0.pom"
+        data = archive.read(base + pom)
+        assert data == (src / pom).read_bytes()
+        assert archive.read(base + pom + ".sha1").decode() == (
+            hashlib.sha1(data).hexdigest() + "\n"
+        )
+        assert archive.read(base + pom + ".md5").decode() == (
+            hashlib.md5(data).hexdigest() + "\n"
+        )
+        assert base + pom + ".asc.md5" not in names
+    again = tmp_path / "again.zip"
+    er.maven_bundle(src, "0.1.0", again)
+    assert again.read_bytes() == out.read_bytes()
+    assert (
+        er.main(
+            [
+                "maven-bundle",
+                str(src),
+                "--version",
+                "0.1.0",
+                "--out",
+                str(tmp_path / "cli.zip"),
+            ]
+        )
+        == 0
+    )
+    assert len(capsys.readouterr().out.split()) == 16
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.jar.asc").unlink(),
+            "missing files",
+        ),
+        (lambda d: (d / "stray.txt").write_text("x"), "unexpected files"),
+        (lambda d: (d / "fhcore-0.1.0.wasm").write_bytes(b"\0asm"), "unexpected files"),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(
+                b"junk"
+            ),
+            "armored",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(b""),
+            "empty",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.md5").write_text("x"),
+            "unexpected files",
+        ),
+    ],
+)
+def test_maven_bundle_refuses(tmp_path, change, message):
+    src = make_maven_signed(tmp_path / "m")
+    change(src)
+    with pytest.raises(er.CheckError, match=message):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    assert not (tmp_path / "b.zip").exists()
+
+
+def test_maven_bundle_refuses_bad_version_and_output(tmp_path):
+    src = make_maven_signed(tmp_path / "m")
+    with pytest.raises(er.CheckError, match="not X.Y.Z"):
+        er.maven_bundle(src, "0.1.0-SNAPSHOT", tmp_path / "b.zip")
+    with pytest.raises(er.CheckError, match="not X.Y.Z"):
+        er.maven_bundle(src, "0.1", tmp_path / "b.zip")
+    with pytest.raises(er.CheckError, match="input directory"):
+        er.maven_bundle(src, "0.1.0", src / "b.zip")
+    existing = tmp_path / "b.zip"
+    existing.write_text("x")
+    with pytest.raises(er.CheckError, match="already exists"):
+        er.maven_bundle(src, "0.1.0", existing)
+
+
+def test_maven_bundle_refuses_symlinks_directories_and_dangling_out(tmp_path):
+    src = make_maven_signed(tmp_path / "m")
+    jar = src / "fair-bioheaders-core-wasm-0.1.0.jar"
+    real = tmp_path / "real.jar"
+    jar.rename(real)
+    jar.symlink_to(real)
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.unlink()
+    jar.mkdir()
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.rmdir()
+    real.rename(jar)
+    target = tmp_path / "victim"
+    dangling = tmp_path / "out.zip"
+    dangling.symlink_to(target)
+    with pytest.raises(er.CheckError, match="already exists"):
+        er.maven_bundle(src, "0.1.0", dangling)
+    assert not target.exists()
 
 
 def test_check_dist_with_wasm(tmp_path, capsys):

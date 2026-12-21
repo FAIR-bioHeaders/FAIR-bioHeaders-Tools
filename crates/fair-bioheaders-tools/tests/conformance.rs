@@ -7,8 +7,8 @@
 
 mod corpus;
 
-use corpus::{C_FROZEN, C_HIST, C_SOURCE, OUTSIDE_ENGINE, Pin, Run};
-use fair_bioheaders_tools::Engine;
+use corpus::{C_FROZEN, C_HIST, C_SOURCE, C_V100, OUTSIDE_ENGINE, Pin, Run};
+use fair_bioheaders_tools::{Engine, EngineBuilder};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
@@ -159,4 +159,181 @@ fn frozen_v060_suite() {
 fn current_34bbe21a_suite() {
     let run = run_suite(&C_SOURCE, 254, 65, None);
     assert!(run.superseded.is_empty());
+}
+
+/// A vector of the prepared v1.0.0 suite the engine is known to get wrong
+/// until a later PR of specs/020 lands.
+struct Gap {
+    id: &'static str,
+    /// The specs/020 PR that fixes it.
+    owner: &'static str,
+    reason: &'static str,
+    /// The exact wrong outcome observed (`check_vector`'s message): any other
+    /// failure of a listed vector is a new failure, not the known gap.
+    observed: &'static str,
+}
+
+/// The known gaps. The suite fails when a listed vector passes or fails
+/// differently, so each PR removes its own entries, and engine 0.11.0 (P13)
+/// requires the list to be empty.
+const V100_GAPS: &[Gap] = &[
+    Gap {
+        id: "fasta-schema-raw-main-version-3-0",
+        owner: "P2",
+        reason: "raw-main selects v1.0.0 only with rule V8; the engine still reads raw-main as v0.8.0 (FHR 2.1)",
+        observed: "expected valid, got invalid [SCHEMA.fhr (-): '3.0' is not one of ['2.0', '2.1']]",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-record-markers",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-greater-than",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-folded-scalar-indicator",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-comment-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fhp-fasta-fhp2-raw-record-markers",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fhp-fasta-fhp2-comment-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+];
+
+/// specs/020 P1: the prepared v1.0.0 suite at the pinned #331 head, read by
+/// the `test-v1-prepared` profile (v1.0.0 by its versioned URLs; raw-main
+/// still v0.8.0 until V8). Every run vector passes or is a listed gap.
+#[test]
+fn prepared_v100_suite() {
+    let pin = &C_V100;
+    let Some(root) = corpus::locate(pin) else {
+        return;
+    };
+    let manifest = corpus::manifest(&root, pin);
+    // The bundled v1.0.0 bytes are this checkout's (review L3).
+    let bundle: Json =
+        serde_json::from_str(fair_bioheaders_tools_bundles::BUNDLE_JSON).expect("bundle.json");
+    for (kind, path) in [
+        ("FHR", "fhr.json"),
+        ("FHP", "fhp.json"),
+        ("FHGFF3", "fhgff3.json"),
+    ] {
+        let file = bundle["releases"]["v1.0.0"][kind]
+            .as_str()
+            .expect("v1.0.0 row");
+        let entry = &bundle["files"][file];
+        let bytes = std::fs::read(root.join(path)).expect("contract in the checkout");
+        assert_eq!(
+            entry["sha256"].as_str(),
+            Some(corpus::sha256_hex(&bytes).as_str()),
+            "{file} vs {path} at {}",
+            pin.commit
+        );
+        assert_eq!(entry["commit"].as_str(), Some(pin.commit), "{file}");
+    }
+    if let Some(prepared) = bundle["prepared"].get("v1.0.0") {
+        assert_eq!(
+            prepared["commit"].as_str(),
+            Some(pin.commit),
+            "prepared commit vs C_V100"
+        );
+    }
+    let engine = EngineBuilder::new()
+        .profile("test-v1-prepared")
+        .build()
+        .expect("engine");
+    let gaps: BTreeMap<&str, &Gap> = V100_GAPS.iter().map(|g| (g.id, g)).collect();
+    assert_eq!(gaps.len(), V100_GAPS.len(), "duplicate gap ids");
+    let mut run = Run::default();
+    let mut gapped = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for vector in manifest["vectors"].as_array().unwrap() {
+        let id = vector["id"].as_str().unwrap();
+        let format = vector["format"].as_str().unwrap();
+        seen.insert(id);
+        if OUTSIDE_ENGINE.contains(&format) {
+            run.not_run(format, id, &format!("outside-engine-scope:{format}"));
+            continue;
+        }
+        let result = corpus::check_vector(&engine, &root, vector).map(|_| ());
+        match (gaps.get(id), result) {
+            (Some(gap), Err(message)) if message == gap.observed => {
+                gapped.push(id.to_owned());
+                run.not_run(format, id, "known-gap:specs/020");
+            }
+            (Some(gap), Err(message)) => run.record(
+                format,
+                id,
+                Err(format!(
+                    "fails differently from its {} gap ({}): {message}; expected {}",
+                    gap.owner, gap.reason, gap.observed
+                )),
+            ),
+            (Some(gap), Ok(())) => run.record(
+                format,
+                id,
+                Err(format!(
+                    "passes now; remove its {} entry from V100_GAPS",
+                    gap.owner
+                )),
+            ),
+            (None, result) => run.record(format, id, result),
+        }
+    }
+    for id in gaps.keys() {
+        assert!(
+            seen.contains(id),
+            "V100_GAPS names {id}, which the manifest lacks"
+        );
+    }
+    let receipt = run.write_receipt(pin, &engine);
+    let (total, ran, passed, failed) = run.totals();
+    eprintln!(
+        "{}: total {total}, run {ran}, passed {passed}, failed {failed}, known gaps {}; receipt {}",
+        pin.label,
+        gapped.len(),
+        receipt.display()
+    );
+    assert_eq!(total, pin.count, "{}: vectors accounted for", pin.label);
+    assert!(
+        run.failures.is_empty(),
+        "{}: {} failures:\n{}",
+        pin.label,
+        run.failures.len(),
+        run.failures.join("\n")
+    );
+    assert_eq!(gapped.len(), V100_GAPS.len());
+    assert_eq!(
+        run.declared_not_run.len(),
+        69 + V100_GAPS.len(),
+        "NOT_RUN count"
+    );
+    assert_eq!(ran, 401 - V100_GAPS.len(), "executed count");
 }

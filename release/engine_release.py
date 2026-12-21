@@ -9,8 +9,10 @@ Commands:
       The tag is core-vMAJOR.MINOR.PATCH, a final release equal to the workspace
       version and the bundles dependency version, with a "## X.Y.Z" entry in
       crates/CHANGELOG.md (written to --notes), and no toolkit ABI transition
-      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml). Prints
-      "version=X.Y.Z".
+      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml), and no
+      prepared (untagged) Specification release in the compiled-in bundle
+      (crates/fair-bioheaders-tools-bundles/data/bundle.json "prepared",
+      specs/020). Prints "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
   check-dist DIR --version V [--recovery] [--wasm]
@@ -214,6 +216,48 @@ def toolkit_transition(root=ROOT):
         )
 
 
+def prepared_bundle(root=ROOT):
+    """Refuse a release whose bundle holds prepared Specification contracts:
+    a ``prepared`` row, or any file labelled ``prepared`` (bytes from an
+    untagged commit, specs/020 FR-002). Refresh the bundle from the release
+    tag first (refresh_bundle.py --spec). A missing or unreadable bundle is
+    refused too."""
+    path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
+    where = path.relative_to(root)
+    try:
+        bundle = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CheckError(f"cannot read the contract bundle {where}: {error}") from None
+    if not isinstance(bundle, dict):
+        raise CheckError(f"{where} is not a JSON object")
+    prepared = bundle.get("prepared", {})
+    if not isinstance(prepared, dict) or not all(
+        isinstance(row, dict) for row in prepared.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'prepared' table: {prepared!r}")
+    if prepared:
+        rows = ", ".join(
+            f"{tag} ({row.get('commit')})" for tag, row in sorted(prepared.items())
+        )
+        raise CheckError(
+            f"{where} bundles prepared Specification releases: {rows}; "
+            "refresh them from their tags (tools/refresh_bundle.py --spec) before tagging"
+        )
+    files = bundle.get("files", {})
+    if not isinstance(files, dict) or not all(
+        isinstance(entry, dict) for entry in files.values()
+    ):
+        raise CheckError(f"{where} has a malformed 'files' table: {files!r}")
+    labelled = sorted(
+        name for name, entry in files.items() if entry.get("label") == "prepared"
+    )
+    if labelled:
+        raise CheckError(
+            f"{where} has files labelled prepared: {', '.join(labelled)}; "
+            "refresh their release from its tag (tools/refresh_bundle.py --spec) before tagging"
+        )
+
+
 def preflight(tag, root=ROOT):
     match = TAG_RE.match(tag)
     if not match:
@@ -229,6 +273,7 @@ def preflight(tag, root=ROOT):
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
     toolkit_transition(root)
+    prepared_bundle(root)
     for where, found in wasm_versions(root).items():
         if found != version:
             raise CheckError(
@@ -280,6 +325,88 @@ def wasm_files(version, maven_version=None):
             f"{jar}.pom",
         ]
     )
+
+
+MAVEN_BUNDLE_VERSION_RE = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+)
+ARMOR_SIGNATURE = b"-----BEGIN PGP SIGNATURE-----"
+
+
+def maven_files(version):
+    """The four Maven files of VERSION that Central requires signed."""
+    jar = f"{MAVEN_ARTIFACT}-{version}"
+    return sorted(
+        [f"{jar}.jar", f"{jar}-sources.jar", f"{jar}-javadoc.jar", f"{jar}.pom"]
+    )
+
+
+def maven_bundle(directory, version, out):
+    """Write the Central Portal bundle of the released Maven files to OUT.
+
+    DIRECTORY holds exactly the jar, sources jar, javadoc jar and pom of
+    VERSION and an armored detached .asc signature of each (signing is the
+    workflow's step, with a key this script never sees). The bundle lays
+    them out as io/github/fair-bioheaders/fair-bioheaders-core-wasm/VERSION/
+    with .md5 and .sha1 files of the four (16 files). The zip is
+    deterministic. Returns the member names.
+    """
+    directory = Path(directory)
+    out = Path(out)
+    if not MAVEN_BUNDLE_VERSION_RE.fullmatch(version):
+        raise CheckError(f"version {version!r} is not X.Y.Z")
+    if out.exists() or out.is_symlink():
+        raise CheckError(f"{out} already exists")
+    if out.resolve().parent == directory.resolve():
+        raise CheckError("the bundle must not be written into the input directory")
+    mains = maven_files(version)
+    expected = sorted(mains + [f"{n}.asc" for n in mains])
+    present = sorted(p.name for p in directory.iterdir())
+    problems = []
+    missing = sorted(set(expected) - set(present))
+    extra = sorted(set(present) - set(expected))
+    if missing:
+        problems.append("missing files: " + ", ".join(missing))
+    if extra:
+        problems.append("unexpected files: " + ", ".join(extra))
+    if not missing:
+        for name in expected:
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
+                problems.append(f"{name} is not a regular file")
+            elif path.stat().st_size == 0:
+                problems.append(f"{name} is empty")
+            elif name.endswith(".asc") and not path.read_bytes().startswith(
+                ARMOR_SIGNATURE
+            ):
+                problems.append(f"{name} is not an armored detached signature")
+    if problems:
+        raise CheckError("; ".join(problems))
+    prefix = f"{MAVEN_GROUP.replace('.', '/')}/{MAVEN_ARTIFACT}/{version}/"
+    members = {}
+    for name in expected:
+        data = (directory / name).read_bytes()
+        members[prefix + name] = data
+        if not name.endswith(".asc"):
+            members[f"{prefix}{name}.md5"] = (
+                hashlib.md5(data, usedforsecurity=False).hexdigest() + "\n"
+            ).encode()
+            members[f"{prefix}{name}.sha1"] = (
+                hashlib.sha1(data, usedforsecurity=False).hexdigest() + "\n"
+            ).encode()
+    # "xb": never follow or overwrite anything already at OUT (a dangling
+    # symlink passes exists()).
+    try:
+        handle = open(out, "xb")
+    except FileExistsError as error:
+        raise CheckError(f"{out} already exists") from error
+    with handle, zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(members):
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, members[name])
+    return sorted(members)
 
 
 def notices_problems(where, notices):
@@ -733,6 +860,10 @@ def main(argv=None):
     p.add_argument("directory", type=Path)
     p.add_argument("--version", required=True)
     p.add_argument("--maven-version")
+    p = sub.add_parser("maven-bundle")
+    p.add_argument("directory", type=Path)
+    p.add_argument("--version", required=True)
+    p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("sums")
     p.add_argument("directory", type=Path)
     p.add_argument("--verify", action="store_true")
@@ -757,6 +888,9 @@ def main(argv=None):
                 print(name)
         elif args.command == "check-wasm":
             for name in check_wasm(args.directory, args.version, args.maven_version):
+                print(name)
+        elif args.command == "maven-bundle":
+            for name in maven_bundle(args.directory, args.version, args.out):
                 print(name)
         elif args.command == "sums":
             names = (

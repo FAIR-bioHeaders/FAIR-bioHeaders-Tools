@@ -1789,3 +1789,39 @@ fn every_pinned_divergence_is_marked() {
     );
     assert_eq!(same_unicode, EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE);
 }
+
+/// A decimal that is a shortest round-trip text but not Python's `repr`
+/// (Tools#348): among equally short round-trip texts Python takes the
+/// correctly rounded one, ties to even, and Rust's `{:e}` rounds a tie up.
+/// `2171989563243622.3` is `…622.2` in Python, so the run is marked
+/// `python-number`; Python's own text `…622.2`, which the old check marked,
+/// is no longer marked.
+#[test]
+fn python_tie_to_even_is_marked() {
+    let manifest = manifest();
+    let engine = Engine::new().unwrap();
+    let entry = manifest["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "mutation/number-free-one-tenth@0.1")
+        .unwrap();
+    let data = String::from_utf8(blob(&manifest, entry["input"].as_str().unwrap())).unwrap();
+    assert_eq!(data.matches("#~x-number: 0.1\n").count(), 1);
+    let marks = |number: &str| {
+        let data = data.replace("#~x-number: 0.1\n", &format!("#~x-number: {number}\n"));
+        engine
+            .fhgm_check_models(
+                data.as_bytes(),
+                &[],
+                FhgmOptions {
+                    enabled: true,
+                    contract: FhgmContract::from_selection(Some("0.1")).unwrap(),
+                },
+            )
+            .unwrap()
+            .divergences
+    };
+    assert!(marks("2171989563243622.3").contains(&"python-number"));
+    assert!(!marks("2171989563243622.2").contains(&"python-number"));
+}

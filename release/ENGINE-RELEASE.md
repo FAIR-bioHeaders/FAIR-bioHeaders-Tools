@@ -59,6 +59,16 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    Development ABIs match exactly (decision 14), so the released toolkit
    refuses the new engine in `BIOHEADERS_ENGINE=rust` mode until its pin
    moves.
+5a. The compiled-in bundle holds no prepared Specification release
+   (`"prepared"` in `crates/fair-bioheaders-tools-bundles/data/bundle.json`,
+   specs/020): contract bytes read from an untagged Specification commit are
+   refreshed from the release tag first, with
+   `python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py --spec <checkout> --release vX.Y.Z`.
+   `preflight` refuses the tag otherwise, and also when any bundled file is
+   still labelled `prepared`. A hotfix release that cannot wait for the
+   Specification tag is cut from a release branch started before the merge
+   that bundled the prepared release (for v1.0.0, the parent of the specs/020
+   P1 merge), with the fix cherry-picked onto it.
 6. Locally, from a clean checkout of that commit:
 
    ```bash
@@ -195,7 +205,9 @@ first with the CPython licence.
 
 ## The Wasm packages (npm and Maven Central)
 
-Nothing in CI publishes them. The names are decided (Tools#249,
+Neither release.yml nor wasm.yml publishes them; npm is published by a
+maintainer and Maven Central by the manually triggered `maven-central.yml`
+(below). The names are decided (Tools#249,
 2026-12-07): npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm`. A maintainer publishes
 the attested files of the GitHub Release, never a local rebuild:
@@ -219,14 +231,62 @@ the pom is the consumer pom (no build section or test dependencies).
   account in the `fair-bioheaders` npm organisation (the package declares
   public access). `wasm.yml` runs `npm publish --dry-run` on every build.
 - **Maven Central**: the `io.github.fair-bioheaders` namespace must be
-  verified on the Central Portal for the GitHub organisation first. Sign the
-  jar, sources jar, javadoc jar and pom with the release key
-  ([SIGNING.md](SIGNING.md);
-  `gpg -ab -u BF09EC8A35333B6D34B506AE4C31313EAB549FE7`), add
-  their `.md5`/`.sha1` files, and upload them under
+  verified on the Central Portal for the GitHub organisation first. Preferred
+  route: **Actions → Maven Central → Run workflow** from `main` with
+  `tag = core-vX.Y.Z` ([`maven-central.yml`](../.github/workflows/maven-central.yml)).
+  It runs the download, checksum, attestation and `check-wasm` steps above
+  (attestations must come from `release.yml` at that tag), refuses a
+  version already on Central, signs the jar, sources jar, javadoc jar and
+  pom with the release key ([SIGNING.md](SIGNING.md)), builds the Portal
+  bundle with `engine_release.py maven-bundle` and uploads it as a
+  `USER_MANAGED` deployment. When Central reports `VALIDATED`, a maintainer
+  clicks **Publish** on <https://central.sonatype.com/publishing/deployments>;
+  the workflow never publishes by itself (`AUTOMATIC` publishing is a
+  possible later change, not used).
+
+  Maintainer setup, once, **before merging the workflow** (GitHub creates a
+  missing environment, unprotected, on its first run): create the
+  **`maven-central`** environment (Settings → Environments) with
+  - Deployment branches and tags = Selected branches and tags, one branch
+    rule `main`, no tag rules (this, not the workflow's own `main` check, is
+    the protection);
+  - Required reviewers = both maintainers;
+  - "Allow administrators to bypass" unticked;
+
+  and only then add these environment secrets:
+
+  | Secret | Value |
+  |---|---|
+  | `MAVEN_GPG_PRIVATE_KEY` | the armored secret key `BF09EC8A35333B6D34B506AE4C31313EAB549FE7` (`gpg --armor --export-secret-keys`); the revocation certificate stays offline and is never a secret |
+  | `MAVEN_GPG_PASSPHRASE` | its passphrase |
+  | `CENTRAL_TOKEN_USERNAME` | the Portal user token's username |
+  | `CENTRAL_TOKEN_PASSWORD` | the Portal user token's password |
+
+  The workflow has two jobs. `verify` (no environment, no secrets) runs
+  `release/verify-wasm-release.sh core-vX.Y.Z DIR`: download, `SHA256SUMS`,
+  `gh attestation verify` (provenance, from `release.yml` at that tag) and
+  `check-wasm`. `publish` (environment `maven-central`) re-runs the same
+  script, refuses a version already on Central, signs, uploads and polls.
+  Run with `verify_only = true` to check a release without publishing; after
+  merging, dispatch `tag = core-v0.10.0`, `verify_only = true` once to prove
+  the verification steps (0.10.0 is already on Central, so it cannot be
+  published). If a run fails after "Uploaded ... as deployment", check or
+  drop that deployment in the Portal before re-running, or Central gets a
+  duplicate.
+
+  Generate the user token at <https://central.sonatype.com/account> (View
+  Account → Generate User Token); it belongs to a namespace member and
+  can be revoked there.
+
+  Manual route (the fallback, and how 0.10.0 was published): sign the jar,
+  sources jar, javadoc jar and pom with
+  `gpg -ab -u BF09EC8A35333B6D34B506AE4C31313EAB549FE7`, add their
+  `.md5`/`.sha1` files, and upload them under
   `io/github/fair-bioheaders/fair-bioheaders-core-wasm/X.Y.Z/` as one Central
-  Portal bundle. The pom is the flattened consumer pom that `build.sh` writes
-  (flatten-maven-plugin), not `java/pom.xml`.
+  Portal bundle (`python3 release/engine_release.py maven-bundle DIR
+  --version X.Y.Z --out bundle.zip` lays it out from the four files and their
+  `.asc` signatures). The pom is the flattened consumer pom that `build.sh`
+  writes (flatten-maven-plugin), not `java/pom.xml`.
 
 Record what was published, with the hashes, on Tools#249.
 
@@ -279,3 +339,33 @@ Tools#205 and specification#296.
   `core-vX.Y.Z` commit.
 - Downstream handoffs (separate work): Tools-Python toolkit extra
   `fair-bioheaders[engine]` (#205 S3a), Bioconda, GHCR, Janeway.
+
+## Prepared Specification releases (specs/020)
+
+While a Specification release is prepared but not tagged, the engine bundles
+its contracts from one pinned commit (`"prepared"` in
+`crates/fair-bioheaders-tools-bundles/data/bundle.json`) and CI checks its
+conformance vectors (`FH_SPEC_V100` in `rust.yml`, `C_V100` in
+`crates/fair-bioheaders-tools/tests/corpus/mod.rs`). Draft PR branches can be
+rewritten, so the pinned commit is kept reachable by a branch in
+FAIR-bioHeaders-Specification named `prep/<release>-<short commit>` (for
+v1.0.0: `prep/v1.0.0-6c89838`). It is a branch, not a tag: a `v*` tag is a
+release.
+
+To re-pin when the Specification PR moves:
+
+1. Push a new branch `prep/<release>-<short commit>` at the new commit (keep
+   the old one until no open PR uses it).
+2. In a Specification checkout at that commit, run
+   `python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py --spec <checkout> --release <release>`.
+3. Update `rust.yml` (both corpus loops) and `C_V100` (commit, manifest
+   SHA-256 and vector count), and the known-gap list in `tests/conformance.rs`
+   to the new outcomes.
+
+After the tag, step 2 with the tag present turns the prepared row into a
+released one (it refuses a tag that is not in the canonical repository or
+whose `schemas/versions.json` still names the release as `preRelease`); the
+`C_V100` pin then moves to the tag's commit, in the same change as that
+refresh (the conformance suite checks the corpus against the bundled bytes,
+so a refresh without the re-pin, or the reverse, fails CI); the `prep/`
+branch can then be deleted.

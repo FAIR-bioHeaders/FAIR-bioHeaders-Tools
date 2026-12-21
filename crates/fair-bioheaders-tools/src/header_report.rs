@@ -1493,4 +1493,29 @@ mod tests {
             "'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte"
         );
     }
+
+    /// A header number that is a tie between equally short round-trip
+    /// texts, where Python's `repr` (ties to even) is not the lexeme, marks
+    /// the schema verdict inexact (Tools#348); Python's own text does not.
+    #[test]
+    fn python_tie_to_even_marks_the_schema_inexact() {
+        let engine = crate::Engine::new().unwrap();
+        let inexact = |number: &str| {
+            let gff = format!(
+                "##gff-version 3\n\
+                 #~schema: https://w3id.org/fair-bioheaders/fhgff3/v0.6.0\n\
+                 #~schemaVersion: '1.2'\n\
+                 #~x-number: {number}\n\
+                 toy\tsynthetic\tgene\t10\t30\t.\t+\t.\tID=toy-a\n"
+            );
+            let report = engine
+                .gff3_header_report("tie.gff3", gff.as_bytes(), None)
+                .unwrap();
+            assert_eq!(report.yaml.ok, Some(true), "{number}");
+            report.inexact.contains(&"schema")
+        };
+        assert!(inexact("2171989563243622.3"));
+        assert!(!inexact("2171989563243622.2"));
+        assert!(!inexact("0.1"));
+    }
 }

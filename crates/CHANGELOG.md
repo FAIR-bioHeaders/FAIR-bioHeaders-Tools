@@ -7,10 +7,63 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-- **FHGM evidence (Tools#326).** Pair the 0.11 Wasm module with its matching
-  hosts. The JavaScript method rejects unknown options, reports B1 separately,
-  distinguishes missing prerequisites from model rejections and retains
-  independent K2 to K5 diagnostics. Raw callers opt in with flag 4.
+Release tooling and one engine fix: a manually triggered `Maven Central`
+workflow signs and uploads the attested Wasm Maven files of a `core-v*`
+release to the Central Portal for a maintainer to publish, and
+`engine_release.py maven-bundle` builds the bundle. CI still does not
+publish to npm.
+
+Fixed:
+- **`python-number` follows Python's choice between equally short texts
+  (Tools#348).** Among equally short round-trip texts Python's `repr` takes
+  the correctly rounded one, ties to even; Rust's `{:e}`, which
+  `Number::differs_in_python` compared with, rounds a tie up. For a binary64
+  exactly halfway between two such texts the answer was therefore wrong
+  both ways: `2171989563243622.3` (Python prints `…622.2`) was not marked
+  and is now marked, and Python's own text `2171989563243622.2` was marked
+  and no longer is. This applies to the FHGM `python-number` divergence and
+  to the header report's `schema` inexact mark. A caller that falls back
+  on the mark now gets it where it was missing, and fewer spurious marks
+  where the engine already matched Python.
+
+Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
+- **The v1.0.0 contracts are bundled as a prepared release.** FHR 3.0,
+  FHP 2.0 and FHGFF3 2.0 from FAIR-bioHeaders-Specification#331 at
+  `6c89838` (not yet merged or tagged) are compiled in, digest-pinned, with
+  a `v1.0.0` release row, a `prepared` entry naming that commit and a
+  `contracts` table (file → header type and contract version) for rule V8.
+  No released profile lists v1.0.0: with the default `python` profile a
+  v1.0.0 citation is still an unsupported schema version (V4) with the same
+  message, raw-main still reads v0.8.0, and the `python` and `test-narrow`
+  profile bytes are unchanged. Reports' `bundle_id` and
+  `bundle_manifest_sha256` change because the manifest does. The test-only
+  `test-v1-prepared` profile selects v1.0.0 by its versioned URLs, and the
+  new `C-V100` conformance suite runs the #331 vectors with it: 393 of 401
+  run vectors pass and the other 8 are listed gaps, each pinned to its
+  observed wrong outcome and owned by a later specs/020 PR (rule V8, R11 as
+  an error). `engine_release.py preflight` refuses to
+  release an engine whose bundle holds a prepared release;
+  `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first
+  (the tag must exist in the canonical repository and clear `preRelease`;
+  every byte is read from the commit).
+- **An engine compiles only the schemas its profile can select.** The
+  default `python` profile compiles the same eleven files as before, so
+  `Engine::new` time and memory are unchanged (measured natively: 4.5 ms and
+  2.372 MB live heap on `main`, 4.6 ms and 2.377 MB here; compiling all
+  fourteen would cost 6.3 ms and 3.11 MB). The Wasm module's data grows by
+  the three schema files (about 75 KB).
+- **`test-v1-prepared` appears in the profile list** that
+  `capabilities().profiles` (Rust), `fh_engine_capability_*` with
+  `FH_CAP_PROFILES` (C ABI), the Wasm engine info and the Python binding
+  report, until P2 replaces it with the `family-1` profile. It is test-only;
+  do not select it in production.
+
+Breaking change for JavaScript (Tools#326):
+- Pair Wasm interface 0.11 with the matching hosts. The enabled
+  `fhgmCheckModels` result now includes B1, separates blocked prerequisites
+  from model rejections and preserves independent K2 through K5 evidence.
+  Unknown options are rejected. Raw callers add flag 4 to request this
+  report. Flag 1 alone retains the historical report.
 
 ## 0.10.0 — 2026-12-19
 
