@@ -77,16 +77,24 @@ mod tests {
         out
     }
 
+    /// Exact counts at the pinned v1.0.0 bytes: 27 plain non-blank
+    /// patterns and 12 anchored ones that embed the class (5 DOI suffixes,
+    /// 5 identifier suffixes, 2 whole-token values), each with the class
+    /// text unchanged. A contract edit changes a count and fails here.
     #[test]
     fn the_contracts_use_this_class() {
         let patterns = class_patterns();
         let plain = patterns.iter().filter(|p| p.as_str() == CLASS).count();
-        assert!(plain >= 20, "{plain} plain non-blank patterns");
-        // The anchored and embedded uses (DOI suffix, identifier suffix)
-        // carry the same class text.
+        assert_eq!(plain, 27);
         let body = &CLASS[2..CLASS.len() - 1];
+        let embedding: Vec<&String> = patterns
+            .iter()
+            .filter(|p| p.as_str() != CLASS && p.contains(body))
+            .collect();
+        assert_eq!(embedding.len(), 12, "{embedding:#?}");
+        // No pattern carries a variant of the class (a changed range).
         for p in &patterns {
-            if p.contains(r"\ufeff") || p.contains(r"\x1c") {
+            if p.contains(r"\ufeff") || p.contains(r"\x1c") || p.contains(r"\u3000") {
                 assert!(p.contains(body), "{p}");
             }
         }

@@ -51,6 +51,9 @@ pub mod selection;
 pub mod seqcol;
 pub mod serialize;
 pub mod strip;
+/// Unstable: the contracts' non-blank class, public for tests and for
+/// specs/020 P9 (migrate), its first planned user; not yet part of the API.
+#[doc(hidden)]
 pub mod text;
 pub mod value;
 pub mod vitalstats;

@@ -34,31 +34,52 @@ Fixed:
 
 Changed (specs/020 P3, FAIR-bioHeaders-Specification#330):
 - **Non-blank values, `minItems` and the required author `name` are
-  checked by the bundled v1.0.0 JSON Schemas, one error each at the
-  value's JSON Pointer.** Under `family-1`, a blank required text,
-  author/software/source name, `taxon.name`, list item, `identifier`
-  suffix (`'doi: '`) or legacy FHR `assemblySoftware` string, and an empty
-  author list, is rejected with the schema's message, e.g.
-  `'\ufeff' does not match '[^\\t-\\r \\x1c-\\x1f…\\ufeff]'` at
-  `/version` or `[] should be non-empty` at `/metadataAuthor`; U+200B is
-  text. An empty string fails both `minLength` and the class, and both are
-  reported (as Python `jsonschema` does), `minLength` first. Combine,
-  convert and the microdata export validate what they write, so none of
-  them emits a blank value under 3.0. All C-V100 vectors for these rules
-  are pinned by code, pointer and message (`v100_non_blank_by_vector`).
-- **New `text` module: `is_schema_space` and `is_blank`, the contracts'
-  non-blank class.** It equals the compiled schema pattern on every code
-  point (tested U+0000 to U+10FFFF) and differs from `char::is_whitespace`
-  and `str::trim` exactly on U+001C–U+001F and U+FEFF. No engine check
-  needed it yet: the native `trim`/`is_whitespace` uses (Python `\s`
-  parity in R14 and G2, HTML whitespace in microdata, SeqCol and the
-  header report's message folding) are not blank checks on contract
-  values.
-- **A failed `anyOf`/`oneOf` in a verify report reads like Python
-  `jsonschema`:** `' ' is not valid under any of the given schemas`
-  instead of the Rust validator's `" " is not valid under any of the
-  schemas listed in the 'anyOf' keyword` (FHR 3.0's `assemblySoftware`).
-  The toolkit-parity path already used this wording.
+  checked by the bundled v1.0.0 JSON Schemas.** Under `family-1`, a blank
+  required text, author/software/source name, `taxon.name`, list item,
+  `identifier` suffix (`'doi: '`), DOI suffix or whole-token value
+  (`scholarlyArticle`, FHGFF3 `featureType`), a legacy FHR
+  `assemblySoftware` string, an empty author list and a nameless author
+  are rejected with the schema's message at the value's JSON Pointer, e.g.
+  `'\ufeff' does not match '[^\\t-\\r \\x1c-\\x1f…\\ufeff]'` at `/version`,
+  `[] should be non-empty` at `/metadataAuthor`, `'name' is a required
+  property` at `/metadataAuthor/0`; U+200B is text. Each C-V100 vector for
+  these rules gives one error, with one exception: an empty string fails
+  both `minLength` and the class, and both are reported (as Python
+  `jsonschema`'s `iter_errors` does), `minLength` first. Combine, convert
+  and the microdata export validate what they write, so none of them
+  emits a blank value under 3.0; FHR 2.1 (v0.8.0, or raw-main by V8)
+  keeps accepting blank values, as its contract does. The vectors are
+  pinned by code, pointer and message (`v100_non_blank_by_vector`).
+- **New `text` module (hidden, unstable until P9's migrate uses it):
+  `is_schema_space` and `is_blank`, the contracts' non-blank class.** It
+  equals the compiled schema pattern on every code point (tested U+0000
+  to U+10FFFF) and differs from `char::is_whitespace` and `str::trim`
+  exactly on U+001C–U+001F and U+FEFF. No engine check needed it yet: the
+  native `trim`/`is_whitespace` uses (Python `\s` parity in R14 and G2,
+  HTML whitespace in microdata, SeqCol and the header report's message
+  folding) are not blank checks on contract values.
+- **Schema errors in verify reports and combine/convert rejections follow
+  Python `jsonschema` for `anyOf`/`oneOf`, under every contract and
+  profile.** A failed `anyOf`/`oneOf` is reported as Python's `best_match`
+  reports it: the most relevant branch error (deepest, then earliest
+  path, preferring a branch whose `type` matches the value) at that
+  error's pointer, so a blank name in FHR 3.0's `assemblySoftware` list is
+  `' ' does not match …` at `/assemblySoftware/0/name`, and the legacy
+  string `' '` the class error at `/assemblySoftware`. When the two most
+  relevant branch errors tie, the `anyOf`/`oneOf` itself is reported, now
+  in Python's words (`… is not valid under any of the given schemas`,
+  not the Rust validator's `… is not valid under any of the schemas
+  listed in the 'anyOf' keyword`); several valid `oneOf` branches read
+  `… is valid under each of …`. This applies equally to FHR 1/2.x
+  `assemblySoftware`, FHP `geneticCode` and FHT `derivedFrom` and
+  `Sample`: e.g. an FHT `derivedFrom` item with `headerType: FHR` and
+  `relationship: filteredFrom` now reads `'FHT' was expected` at
+  `/derivedFrom/0/headerType` instead of the `anyOf` at `/derivedFrom/0`.
+  Verdicts and codes are unchanged; only that message and, where a branch
+  is chosen, the pointer change. The FHGFF3 genome-link `anyOf` keeps its
+  own message. The value shown in a message is the record value's Python
+  repr (a float as Python prints it, `1e-05`), the same repr as the
+  toolkit-parity path. The W2 writer golden is regenerated.
 
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as

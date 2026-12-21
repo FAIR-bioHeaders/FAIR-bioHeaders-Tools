@@ -488,7 +488,9 @@ fn v100_selection_by_vector() {
 fn v100_non_blank_by_vector() {
     const CLASS: &str = r"'[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]'";
     const IDENTIFIER: &str = r"'^[A-Za-z0-9._\\-]+:[^\\n\\r\\u2028\\u2029]*[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff][^\\n\\r\\u2028\\u2029]*$'";
-    const ANY_OF: &str = "is not valid under any of the given schemas";
+    const DOI: &str = r"'^10\\.[0-9]+(\\.[0-9]+)*/[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$'";
+    const TOKEN: &str = r"'^[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$'";
+    const NAME: &str = "'name' is a required property";
     let pin = &C_V100;
     let Some(root) = corpus::locate(pin) else {
         return;
@@ -697,18 +699,63 @@ fn v100_non_blank_by_vector() {
             format!(r"'ex:\u3000' does not match {IDENTIFIER}"),
         ),
         // FHR `assemblySoftware` is a legacy string or a list of software
-        // objects (`anyOf`): jsonschema reports the `anyOf` at the field.
+        // objects (`anyOf`): as Python `best_match`, the error of the
+        // branch whose `type` matches is reported, at its own pointer.
         (
             "fasta-fhr3-blank-legacy-software",
             "SCHEMA.fhr",
             "/assemblySoftware",
-            format!("' ' {ANY_OF}"),
+            blank("' '"),
         ),
         (
             "fasta-fhr3-blank-software-name",
             "SCHEMA.fhr",
-            "/assemblySoftware",
-            format!("[{{'name': ' '}}] {ANY_OF}"),
+            "/assemblySoftware/0/name",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-blank-command-line-option",
+            "SCHEMA.fhr",
+            "/assemblySoftware/0/commandLineOption/0",
+            blank("' '"),
+        ),
+        // A nameless author (FHR 3.0 authors are closed objects).
+        (
+            "fasta-fhr3-author-without-name",
+            "SCHEMA.fhr",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fasta-fhr3-author-without-name-assembly",
+            "SCHEMA.fhr",
+            "/assemblyAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fhp-fasta-fhp2-author-without-name",
+            "P1.schema",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fhgff3-fhgff3v2-author-without-name",
+            "G2.schema",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        // The class inside anchored patterns.
+        (
+            "fasta-fhr3-scholarly-article-bom",
+            "SCHEMA.fhr",
+            "/scholarlyArticle",
+            format!(r"'10.1000/synthetic\ufeff' does not match {DOI}"),
+        ),
+        (
+            "fhgff3-fhgff3v2-feature-type-nel",
+            "G2.schema",
+            "/featureCounts/0/featureType",
+            format!(r"'gene\x85' does not match {TOKEN}"),
         ),
     ] {
         assert_eq!(
@@ -728,10 +775,6 @@ fn v100_non_blank_by_vector() {
             ("P1.schema".to_owned(), pointer, blank("''")),
         ]
     );
-    let nested = errors("fasta-fhr3-blank-command-line-option");
-    assert_eq!(nested.len(), 1, "{nested:?}");
-    assert_eq!(nested[0].1.as_deref(), Some("/assemblySoftware"));
-    assert!(nested[0].2.ends_with(ANY_OF), "{nested:?}");
     // The microdata vector (outside `check_vector`): the engine's microdata
     // export under `family-1` refuses the empty author list the same way.
     let html = std::fs::read_to_string(
