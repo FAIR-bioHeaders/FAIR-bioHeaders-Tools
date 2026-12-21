@@ -71,8 +71,11 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
   drafts (V7). V8 never applies under `python` or `test-narrow` (their
   current majors are the earliest with a two-part version). The C-FROZEN and
   C-SOURCE suites pass unchanged under `family-1`. A V5 value in the
-  warning is quoted and escaped like every other `schema` in a message, and
-  a record V8 reads gets no V5 near-miss warning beside it.
+  warning is quoted and escaped like every other `schema` in a message. A
+  record V8 reads gets no "read as FHR against the current schema … did
+  you mean …/fhr/v1.0.0?" near-miss beside it; a type mismatch keeps a
+  shorter V5 note, e.g. `schema 'https://w3id.org/fair-bioheaders/fhp/2.0.0'
+  is not a FAIR-bioHeaders schema URL; read as FHR, not FHP (rule V5)`.
 - **The microdata export and read select by the engine's profile.**
   `Engine::microdata_export`, `microdata_embed`, `microdata_read` and the
   `*_family` entry points used `python` whatever the engine's profile; under
@@ -80,7 +83,16 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
   read a raw-main record that states `"2.1"` as `v0.8.0` (rule V8). The free
   functions `read_article_record` and `build_microdata_contract` keep
   `python`; `read_article_record_in` and `build_microdata_contract_for`
-  take a profile. The Python binding (default `python`) is unchanged.
+  take a profile; `build_microdata_contract_for` returns a `Result`, and a
+  profile whose current release ships no schema for the family (e.g.
+  `test-narrow` and FHT) is an unsupported-microdata error, not a panic.
+  The Python binding's default (`python`) is unchanged, but
+  `Engine(profile="family-1")` or `Engine(profile="test-narrow")` now gets
+  that profile's microdata export, embed and read. Untyped
+  `schemaVersion` text (no `data-fhr-type`) selects as the string that
+  validation sees, except text whose number is exactly 1 (`1`, `1.0`,
+  `1e0`), which still binds V6: untyped `2.1` under `family-1` reads as
+  v0.8.0 instead of failing with a contract mismatch.
 - **The V6 warning names the current FHR contract version from the bundle's
   `contracts` table** (`move to schemaVersion "3.0"` under `family-1`,
   `"2.1"` under `python`, as before).

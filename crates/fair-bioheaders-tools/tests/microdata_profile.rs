@@ -6,10 +6,13 @@
 //! own profile. Under the default `family-1`, raw-main reads as v1.0.0, a
 //! versioned v1.0.0 citation is supported and a raw-main record stating an
 //! earlier major reads as v0.8.0 by rule V8; under `python` all three behave
-//! exactly as before.
+//! exactly as before. Review round 2: untyped numeric-looking
+//! `schemaVersion` text selects as the string validation sees (M-A), and a
+//! profile whose current release ships no schema for a family refuses
+//! instead of panicking (M-B).
 
 use fair_bioheaders_tools::microdata::{Family, Limits, write_scope};
-use fair_bioheaders_tools::{Engine, EngineBuilder, ExportFormat, Value};
+use fair_bioheaders_tools::{Container, Engine, EngineBuilder, ExportFormat, Value};
 
 const RAW_MAIN: &str =
     "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json";
@@ -42,6 +45,15 @@ fn table(schema: &str, version: &str) -> String {
     format!("<!doctype html><html><body>{scope}</body></html>")
 }
 
+/// The same table with `schemaVersion` written untyped (no
+/// `data-fhr-type`), so the reader's untyped branch converts it.
+fn untyped_table(schema: &str, version: &str) -> String {
+    const TYPED: &str = r#"itemprop="schemaVersion" data-fhr-type="string""#;
+    let typed = table(schema, version);
+    assert_eq!(typed.matches(TYPED).count(), 1, "{typed}");
+    typed.replace(TYPED, r#"itemprop="schemaVersion""#)
+}
+
 fn schema_id(file: &str) -> String {
     let json: serde_json::Value =
         serde_json::from_slice(fair_bioheaders_tools_bundles::schema(file).unwrap()).unwrap();
@@ -54,9 +66,13 @@ fn export(
     schema: &str,
     version: &str,
 ) -> Result<(String, String, Vec<String>), String> {
+    export_table(engine, &table(schema, version))
+}
+
+fn export_table(engine: &Engine, html: &str) -> Result<(String, String, Vec<String>), String> {
     engine
         .microdata_export_family(
-            &table(schema, version),
+            html,
             Family::Fhr,
             ExportFormat::MetadataYaml,
             &Limits::default(),
@@ -103,4 +119,101 @@ fn python_exports_as_before() {
     assert!(unsupported.contains("unsupported"), "{unsupported}");
     let invalid = export(&engine, RAW_MAIN, "3.0").unwrap_err();
     assert!(invalid.contains("'3.0' is not one of"), "{invalid}");
+}
+
+/// Review round 2, M-A: untyped `2.1`/`2.0` stays the string validation
+/// sees, so selection and validation agree (V8 under family-1, main under
+/// python), for export and embed alike.
+#[test]
+fn untyped_schema_version_selects_as_validated() {
+    let family_1 = Engine::new().unwrap();
+    let python = EngineBuilder::new().profile("python").build().unwrap();
+    let fhr21 = schema_id("fhr-2.1.json");
+    for version in ["2.1", "2.0"] {
+        let html = untyped_table(RAW_MAIN, version);
+        assert_eq!(
+            export_table(&family_1, &html).unwrap(),
+            (
+                "v0.8.0".into(),
+                fhr21.clone(),
+                vec!["V8.earlier-major".to_owned()]
+            ),
+            "{version}"
+        );
+        let embedded = family_1
+            .microdata_embed_family(
+                &html,
+                Family::Fhr,
+                b">s\nACGT\n",
+                Container::Fasta,
+                &Limits::default(),
+            )
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(embedded.provenance.contract, "v0.8.0", "{version}");
+        assert_eq!(
+            export_table(&python, &html).unwrap(),
+            ("main".into(), fhr21.clone(), vec![]),
+            "{version}"
+        );
+    }
+}
+
+/// Review round 2, M-A: untyped text whose number is exactly 1 (`1`,
+/// `1.0`, `1e0`) still binds rule V6, as the reference does.
+#[test]
+fn untyped_one_binds_v6() {
+    for engine in [
+        Engine::new().unwrap(),
+        EngineBuilder::new().profile("python").build().unwrap(),
+    ] {
+        for version in ["1", "1.0", "1e0"] {
+            let got = export_table(&engine, &untyped_table(RAW_MAIN, version));
+            let profile = &engine.provenance().profile_id;
+            match got {
+                Ok((contract, _, warnings)) => {
+                    assert_ne!(contract, "main", "{profile} {version}");
+                    assert!(
+                        warnings.iter().any(|w| w.starts_with("V6")),
+                        "{profile} {version}: {warnings:?}"
+                    );
+                }
+                Err(e) => panic!("{profile} {version}: {e}"),
+            }
+        }
+    }
+}
+
+/// Review round 2, M-B: `test-narrow` ships no FHT schema; FHT export and
+/// embed refuse with the FHT read gate's message instead of panicking.
+#[test]
+fn test_narrow_fht_is_unsupported_not_a_panic() {
+    let engine = EngineBuilder::new().profile("test-narrow").build().unwrap();
+    let html = table(RAW_MAIN, "2.1");
+    let export = engine
+        .microdata_export_family(
+            &html,
+            Family::Fht,
+            ExportFormat::MetadataYaml,
+            &Limits::default(),
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    let embed = engine
+        .microdata_embed_family(
+            &html,
+            Family::Fht,
+            b">s\nACGT\n",
+            Container::Fasta,
+            &Limits::default(),
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    for message in [export, embed] {
+        assert!(
+            message.contains("FHT microdata reading is served by its own binding port"),
+            "{message}"
+        );
+    }
 }

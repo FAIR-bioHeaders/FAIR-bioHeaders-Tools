@@ -495,18 +495,25 @@ impl Engine {
 /// [`build_microdata_contract_for`] for another profile.
 pub fn build_microdata_contract(family: Family) -> Contract<'static> {
     let profile = crate::selection::Profile::load("python").expect("python profile");
-    build_microdata_contract_for(family, &profile)
+    // The python profile's current release (v0.8.0) ships every family's
+    // schema, FHT included (bundle_integrity pins its bytes).
+    build_microdata_contract_for(family, &profile).expect("python ships every family")
 }
 
 /// Build a [`Contract`] for `family` under `profile`: the `current` root is
 /// the profile's current release; `releases` holds every release of the
 /// profile that ships a schema for `family` (a prepared release outside the
 /// profile stays unsupported, specs/020). Each schema root is parsed once
-/// per process and shared by every contract that names it.
+/// per process and shared by every contract that names it: the leaked roots
+/// are bounded by the bundle's schema file count, not by calls.
+///
+/// A profile whose current release ships no schema for `family` (e.g.
+/// `test-narrow` and FHT) is an unsupported-microdata error, the FHT read
+/// gate's for FHT (review round 2, M-B), never a panic.
 pub fn build_microdata_contract_for(
     family: Family,
     profile: &crate::selection::Profile,
-) -> Contract<'static> {
+) -> Result<Contract<'static>, MicrodataError> {
     use crate::selection::Bundle;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -535,8 +542,18 @@ pub fn build_microdata_contract_for(
         .releases
         .get(&profile.current_release)
         .and_then(|files| files.get(family_name))
-        .expect("current release ships this family");
-    let current = root(current_file).expect("current schema bundled");
+        .and_then(|file| root(file))
+        .ok_or_else(|| {
+            if family == Family::Fht {
+                crate::microdata::fht_read_unsupported()
+            } else {
+                MicrodataError::unsupported(format!(
+                    "profile {:?} ships no current {family_name} schema",
+                    profile.id
+                ))
+            }
+        })?;
+    let current = current_file;
 
     let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
     for (release, files) in &bundle.releases {
@@ -548,7 +565,7 @@ pub fn build_microdata_contract_for(
         }
     }
 
-    Contract { current, releases }
+    Ok(Contract { current, releases })
 }
 
 impl Engine {
@@ -563,7 +580,7 @@ impl Engine {
         format: ExportFormat,
         limits: &Limits,
     ) -> Result<Exported<'static>, ExportError> {
-        let contract = build_microdata_contract_for(family, self.selector().profile());
+        let contract = build_microdata_contract_for(family, self.selector().profile())?;
         self.microdata_export(text, family, &contract, format, limits)
     }
 
@@ -577,7 +594,7 @@ impl Engine {
         container: Container,
         limits: &Limits,
     ) -> Result<Embedded<'static>, ExportError> {
-        let contract = build_microdata_contract_for(family, self.selector().profile());
+        let contract = build_microdata_contract_for(family, self.selector().profile())?;
         self.microdata_embed(text, family, &contract, sequence, container, limits)
     }
 }

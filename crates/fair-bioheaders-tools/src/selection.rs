@@ -564,13 +564,12 @@ impl Selector {
                     ),
                 ));
             }
-            // A V8 reading names the release it reads; the V5 near-miss
-            // ("read as FHR against the current schema", "did you mean
-            // …/v1.0.0") would contradict it, so it is not added (review L1).
-            if earlier.is_none() {
-                if let Some(message) = self.near_miss_warning(value) {
-                    out.push(("V5", message));
-                }
+            // A V8 reading names the release it reads, so the near-miss
+            // says nothing about "the current schema" or "did you mean
+            // …/v1.0.0" (review L1); a type-mismatch note ("read as FHR,
+            // not FHP") still applies and is kept (review round 2, L-A).
+            if let Some(message) = self.near_miss_warning(value, earlier.is_some()) {
+                out.push(("V5", message));
             }
         }
         out
@@ -588,7 +587,10 @@ impl Selector {
         self.current_version("FHR").unwrap_or_default().to_owned()
     }
 
-    fn near_miss_warning(&self, value: &str) -> Option<String> {
+    /// The V5 near-miss note for `value`. Under a V8 reading (`v8`) only
+    /// the type-mismatch note is given, without "against the current
+    /// schema", since V8 names the release it reads.
+    fn near_miss_warning(&self, value: &str, v8: bool) -> Option<String> {
         if self.parse(value).is_some() {
             return None;
         }
@@ -599,10 +601,19 @@ impl Selector {
             return None;
         }
         if let Some(kind) = near_miss_type(&lowered) {
+            if v8 {
+                return Some(format!(
+                    "schema {} is not a FAIR-bioHeaders schema URL; read as FHR, not {kind} (rule V5)",
+                    py_repr(value)
+                ));
+            }
             return Some(format!(
                 "schema {} is not a FAIR-bioHeaders schema URL; read as FHR, not {kind}, against the current schema (rule V5)",
                 py_repr(value)
             ));
+        }
+        if v8 {
+            return None;
         }
         let message = format!(
             "schema {} is not a FAIR-bioHeaders schema URL; read as FHR against the current schema (rule V5)",
@@ -1117,9 +1128,7 @@ mod tests {
         let s = selector("family-1", false);
         for schema in [
             "https://w3id.org/fair-bioheaders/fhr/v0.8.0/fhr.json",
-            "https://w3id.org/fair-bioheaders/fhp/v0.8.0/fhp.json",
             "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.yaml",
-            FHT_DRAFT_RAW,
         ] {
             let r = record(schema, text("2.1"));
             let warnings = s.warnings(&r);
@@ -1134,6 +1143,55 @@ mod tests {
             let warnings = s.warnings(&r);
             assert_eq!(warnings.len(), 1, "{schema}: {warnings:?}");
             assert_eq!(warnings[0].0, "V5", "{schema}");
+            assert!(warnings[0].1.contains("did you mean"), "{schema}");
+        }
+        // Review round 2 (L-A): a type mismatch keeps its note under V8,
+        // without "against the current schema" or a v1.0.0 suggestion.
+        for (schema, kind) in [
+            ("https://w3id.org/fair-bioheaders/fhp/2.0.0", "FHP"),
+            (
+                "https://w3id.org/fair-bioheaders/fhp/v0.8.0/fhp.json",
+                "FHP",
+            ),
+            ("https://w3id.org/fair-bioheaders/fhgff3/2.0.0", "FHGFF3"),
+            (FHT_DRAFT_RAW, "FHT"),
+        ] {
+            let r = record(schema, text("2.0"));
+            let warnings = s.warnings(&r);
+            assert_eq!(
+                warnings,
+                vec![
+                    (
+                        "V8",
+                        format!(
+                            "schemaVersion \"2.0\" with schema {} is read as FHR 2.0 (v0.8.0); \
+                             cite https://w3id.org/fair-bioheaders/fhr/v0.8.0 or move to schemaVersion \"3.0\"",
+                            py_repr(schema)
+                        )
+                    ),
+                    (
+                        "V5",
+                        format!(
+                            "schema {} is not a FAIR-bioHeaders schema URL; read as FHR, not {kind} (rule V5)",
+                            py_repr(schema)
+                        )
+                    ),
+                ],
+                "{schema}"
+            );
+            assert_eq!(
+                chosen(&s, &r),
+                ("fhr-2.1.json".into(), "v0.8.0".into(), "V8")
+            );
+            // Without V8 the full near-miss note stays.
+            let warnings = s.warnings(&record(schema, text("3.0")));
+            assert_eq!(warnings.len(), 1, "{schema}: {warnings:?}");
+            assert!(
+                warnings[0].1.ends_with(&format!(
+                    "read as FHR, not {kind}, against the current schema (rule V5)"
+                )),
+                "{schema}: {warnings:?}"
+            );
         }
         // The engine's single-pass selection agrees with the two calls.
         let r = record(

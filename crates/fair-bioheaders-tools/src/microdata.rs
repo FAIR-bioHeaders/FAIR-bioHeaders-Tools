@@ -134,7 +134,7 @@ impl Error {
             message: message.into(),
         }
     }
-    fn unsupported(message: impl Into<String>) -> Self {
+    pub(crate) fn unsupported(message: impl Into<String>) -> Self {
         Self {
             kind: ErrorKind::Unsupported,
             message: message.into(),
@@ -1733,6 +1733,18 @@ pub fn read_article_record<'a>(
     read_article_record_in(text, family, contract, limits, &profile)
 }
 
+/// The FHT read gate's error, shared with the contract builder so an FHT
+/// export under a profile without an FHT schema fails the same way
+/// (review round 2, M-B).
+pub(crate) fn fht_read_unsupported() -> Error {
+    Error::unsupported(
+        "FHT microdata reading is served by its own binding port \
+         (fht_microdata.py visibility and identity rules), tracked as a \
+         follow-up on Tools #244; this shared mechanism reads FHR, FHP \
+         and FHGFF3",
+    )
+}
+
 /// [`read_article_record`] with the selection rules of `profile` (an
 /// engine's own profile; [`read_article_record`] uses `python`, the
 /// toolkit 0.13 baseline). `contract` must hold that profile's roots
@@ -1752,12 +1764,7 @@ pub fn read_article_record_in<'a>(
     // recognized for family detection (mixed-family failure) and its read
     // path is its own follow-up port on Tools #244.
     if family == Family::Fht {
-        return Err(Error::unsupported(
-            "FHT microdata reading is served by its own binding port \
-             (fht_microdata.py visibility and identity rules), tracked as a \
-             follow-up on Tools #244; this shared mechanism reads FHR, FHP \
-             and FHGFF3",
-        ));
+        return Err(fht_read_unsupported());
     }
     let policy = if family == Family::Fhgff3 {
         SelfClosing::Html
@@ -1833,16 +1840,18 @@ pub fn read_article_record_in<'a>(
             None => {
                 // Untyped (re-review finding 3): the FHR reference binds
                 // V6 from numeric-looking schemaVersion text regardless of
-                // markup typing; non-numeric text stays a string and
-                // selects by URL like before.
+                // markup typing. Any JSON number whose exact value is the
+                // integer 1 binds V6 (reads_as_fhr1 compares canonical
+                // forms), so `1`, `1.0` and `1e0` behave like the
+                // reference. Every other text stays the string validation
+                // sees, so `2.1` selects by V8/V1 exactly as validation
+                // does (review round 2, M-A).
                 let raw = tree.value_of(element)?;
-                // Any JSON number whose exact value is the integer 1 binds
-                // V6 (reads_as_fhr1 compares canonical forms), so `1`,
-                // `1.0` and `1e0` all behave like the reference; non-numeric
-                // text stays a string and selects by URL as before.
                 match parse_typed(&raw, "number") {
-                    Ok(number) => number,
-                    Err(_) => Value::String(raw),
+                    Ok(Value::Number(n)) if n.is_integral() && n.canonical() == "1" => {
+                        Value::Number(n)
+                    }
+                    _ => Value::String(raw),
                 }
             }
         };
@@ -1869,9 +1878,9 @@ pub fn read_article_record_in<'a>(
         } if header_type == family.name() => match rule {
             // The profile's current contract (or the draft).
             "V1" | "V7" => "main".to_string(),
-            // V8: the earlier major's release (e.g. v0.8.0 for a raw-main
-            // record that states FHR "2.1" under family-1), not `main`.
-            "V8" => release,
+            // Every other rule names its release; for V8 that is the
+            // earlier major's (e.g. v0.8.0 for a raw-main record that
+            // states FHR "2.1" under family-1), not `main`.
             _ => release,
         },
         Choice::Selected { .. } => {
