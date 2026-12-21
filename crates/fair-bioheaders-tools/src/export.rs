@@ -480,7 +480,7 @@ impl Engine {
 /// Build a [`Contract`] for `family` from the compiled-in bundle, so callers
 /// (notably the PyO3/Python binding) do not have to assemble schema roots by
 /// hand. The `current` root is the profile's current release; `releases` holds
-/// every bundle release that ships a schema for `family`.
+/// every release of the profile that ships a schema for `family`.
 pub fn build_microdata_contract(family: Family) -> Contract<'static> {
     use crate::selection::Bundle;
     use std::collections::HashMap;
@@ -510,9 +510,13 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         .expect("current release ships this family");
     let current = cache.get(current_file).expect("current schema cached");
 
-    // Releases: every bundle release that ships this family.
+    // Releases: every release of the profile that ships this family (a
+    // prepared release outside the profile stays unsupported, specs/020).
     let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
     for (release, files) in &bundle.releases {
+        if !profile.releases.contains(release) {
+            continue;
+        }
         if let Some(file) = files.get(family_name) {
             if let Some(json) = cache.get(file) {
                 releases.insert(release.as_str(), json);

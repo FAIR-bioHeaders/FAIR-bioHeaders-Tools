@@ -1,6 +1,6 @@
 {
   "bundleVersion": 1,
-  "note": "Digest-pinned schema bytes and the V1-V7 selection table, copied from the FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, pins.json). Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand.",
+  "note": "Digest-pinned schema bytes and the V1-V7 selection table. Releases up to v0.8.0 were copied from the FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, pins.json); later releases from the Specification (tools/refresh_bundle.py --spec). 'prepared' names releases read from an untagged Specification commit (specs/020). Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand.",
   "currentRelease": "v0.8.0",
   "specCommit": "72cb46b98160ecc7a7f20ef579a6879d5030c40b",
   "current": {
@@ -57,6 +57,71 @@
       "FHP": "fhp-1.2.json",
       "FHGFF3": "fhgff3-1.2.json",
       "FHT": "fht-1.0.json"
+    },
+    "v1.0.0": {
+      "FHR": "fhr-3.0.json",
+      "FHP": "fhp-2.0.json",
+      "FHGFF3": "fhgff3-2.0.json",
+      "FHT": "fht-1.0.json"
+    }
+  },
+  "prepared": {
+    "v1.0.0": {
+      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73"
+    }
+  },
+  "contracts": {
+    "fhgff3-1.0.json": {
+      "type": "FHGFF3",
+      "version": "1.0"
+    },
+    "fhgff3-1.1.json": {
+      "type": "FHGFF3",
+      "version": "1.1"
+    },
+    "fhgff3-1.2.json": {
+      "type": "FHGFF3",
+      "version": "1.2"
+    },
+    "fhgff3-2.0.json": {
+      "type": "FHGFF3",
+      "version": "2.0"
+    },
+    "fhp-1.0.json": {
+      "type": "FHP",
+      "version": "1.0"
+    },
+    "fhp-1.1.json": {
+      "type": "FHP",
+      "version": "1.1"
+    },
+    "fhp-1.2.json": {
+      "type": "FHP",
+      "version": "1.2"
+    },
+    "fhp-2.0.json": {
+      "type": "FHP",
+      "version": "2.0"
+    },
+    "fhr-1.json": {
+      "type": "FHR",
+      "version": "1"
+    },
+    "fhr-2.0.json": {
+      "type": "FHR",
+      "version": "2.0"
+    },
+    "fhr-2.1.json": {
+      "type": "FHR",
+      "version": "2.1"
+    },
+    "fhr-3.0.json": {
+      "type": "FHR",
+      "version": "3.0"
+    },
+    "fht-1.0.json": {
+      "type": "FHT",
+      "version": "1.0"
     }
   },
   "drafts": {
@@ -98,6 +163,15 @@
       "path": "fhgff3.json",
       "label": "released"
     },
+    "fhgff3-2.0.json": {
+      "sha256": "5995b1f12a1d42cb6f59312e139306a5f6a36d28f56525493a6ad4c461b9f2c3",
+      "bytes": 30739,
+      "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
+      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "path": "fhgff3.json",
+      "label": "prepared"
+    },
     "fhp-1.0.json": {
       "sha256": "e3f8f45260b833f931644e87ff7530cb9b4151e67094023dd96edde9a1d90366",
       "bytes": 20184,
@@ -125,6 +199,15 @@
       "path": "fhp.json",
       "label": "released"
     },
+    "fhp-2.0.json": {
+      "sha256": "2c2a097ac845dbb13563b55473a02a5972af73dedafa3a2288758016344215bd",
+      "bytes": 28237,
+      "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
+      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "path": "fhp.json",
+      "label": "prepared"
+    },
     "fhr-1.json": {
       "sha256": "e3d3843e1a1646e12495ccc9a615df94b7abe71b833c5f336c59444e0a49620a",
       "bytes": 7112,
@@ -151,6 +234,15 @@
       "commit": "170e677fbb6726a3f765373dbe1f214820000be7",
       "path": "fhr.json",
       "label": "released"
+    },
+    "fhr-3.0.json": {
+      "sha256": "2dfbac6dd4dbe2ac854cab64e7c0f6d2232111433747eab79422e10445de5b5b",
+      "bytes": 16210,
+      "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
+      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "path": "fhr.json",
+      "label": "prepared"
     },
     "fht-1.0.json": {
       "sha256": "082b0790b7878940c4496c97d7485e32c65de8ba75ecc080e53f04fb44251a43",

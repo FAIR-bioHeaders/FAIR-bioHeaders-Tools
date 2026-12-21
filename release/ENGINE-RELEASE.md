@@ -59,6 +59,12 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    Development ABIs match exactly (decision 14), so the released toolkit
    refuses the new engine in `BIOHEADERS_ENGINE=rust` mode until its pin
    moves.
+5a. The compiled-in bundle holds no prepared Specification release
+   (`"prepared"` in `crates/fair-bioheaders-tools-bundles/data/bundle.json`,
+   specs/020): contract bytes read from an untagged Specification commit are
+   refreshed from the release tag first, with
+   `python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py --spec <checkout> --release vX.Y.Z`.
+   `preflight` refuses the tag otherwise.
 6. Locally, from a clean checkout of that commit:
 
    ```bash

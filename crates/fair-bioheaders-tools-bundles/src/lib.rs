@@ -6,7 +6,9 @@
 //! consumer support profiles, compiled into the engine (Tools#213).
 //!
 //! Schema bytes are byte copies of the specification's released (and one
-//! historical draft) contracts; `data/bundle.json` records each file's source
+//! historical draft) contracts, plus the contracts of a release the
+//! specification prepares before its tag (`prepared` in the manifest,
+//! specs/020), which no consumer profile but a test profile lists; `data/bundle.json` records each file's source
 //! and SHA-256, which the core crate's tests verify. This crate has no logic.
 
 #![forbid(unsafe_code)]
@@ -30,6 +32,10 @@ pub const SCHEMAS: &[(&str, &[u8])] = &[
         include_bytes!("../data/schemas/fhgff3-1.2.json"),
     ),
     (
+        "fhgff3-2.0.json",
+        include_bytes!("../data/schemas/fhgff3-2.0.json"),
+    ),
+    (
         "fhp-1.0.json",
         include_bytes!("../data/schemas/fhp-1.0.json"),
     ),
@@ -41,6 +47,10 @@ pub const SCHEMAS: &[(&str, &[u8])] = &[
         "fhp-1.2.json",
         include_bytes!("../data/schemas/fhp-1.2.json"),
     ),
+    (
+        "fhp-2.0.json",
+        include_bytes!("../data/schemas/fhp-2.0.json"),
+    ),
     ("fhr-1.json", include_bytes!("../data/schemas/fhr-1.json")),
     (
         "fhr-2.0.json",
@@ -49,6 +59,10 @@ pub const SCHEMAS: &[(&str, &[u8])] = &[
     (
         "fhr-2.1.json",
         include_bytes!("../data/schemas/fhr-2.1.json"),
+    ),
+    (
+        "fhr-3.0.json",
+        include_bytes!("../data/schemas/fhr-3.0.json"),
     ),
     (
         "fht-1.0.json",
@@ -66,6 +80,10 @@ pub const PROFILES: &[(&str, &str)] = &[
     (
         "test-narrow",
         include_str!("../data/profiles/test-narrow.json"),
+    ),
+    (
+        "test-v1-prepared",
+        include_str!("../data/profiles/test-v1-prepared.json"),
     ),
 ];
 

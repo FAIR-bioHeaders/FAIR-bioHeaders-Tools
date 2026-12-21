@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w3id.org/fair-bioheaders/fhr/v1.0.0",
+  "title": "FHR",
+  "description": "FAIR Header Reference genome Schema for Genome Assemblies",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "pattern": "^(https://raw\\.githubusercontent\\.com/FAIR-bioHeaders/(FHR|FAIR-bioHeaders)-Specification/(main|v[0-9]+\\.[0-9]+\\.[0-9]+)/fhr\\.json|https://w3id\\.org/fair-bioheaders/fhr/v[0-9]+\\.[0-9]+\\.[0-9]+/?)$",
+      "description": "centralized schema file: from FHR 3.0 a FAIR-bioHeaders FHR schema URL, raw-main, a release's raw tag URL or its w3id URL (docs/SCHEMA-VERSIONS.md)"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "enum": [
+        "3.0"
+      ],
+      "description": "Version of the FHR schema contract, as \"MAJOR.MINOR\"; 2.0 from v0.4, 2.1 (extension fields) from v0.5, 3.0 from v1.0 (docs/SCHEMA-VERSIONS.md, docs/SCHEMA-CHANGES-v1.0.md)"
+    },
+    "genome": {
+      "type": "string",
+      "description": "Name of the Genome",
+      "minLength": 1,
+      "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+    },
+    "genomeSynonym": {
+      "type": "array",
+      "description": "Other common names of the genome",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+      }
+    },
+    "taxon": {
+      "type": "object",
+      "description": "Species name and the URL of its NCBI Taxonomy or ITIS identifier; uri is required from FHR 3.0",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^(?:(?:https://identifiers\\.org/taxonomy:|https?://purl\\.obolibrary\\.org/obo/NCBITaxon_|https://www\\.ncbi\\.nlm\\.nih\\.gov/Taxonomy/Browser/wwwtax\\.cgi\\?id=|https://www\\.itis\\.gov/servlet/SingleRpt/SingleRpt\\?search_topic=TSN&search_value=)[1-9][0-9]*|https://www\\.ncbi\\.nlm\\.nih\\.gov/datasets/taxonomy/[1-9][0-9]*/)$",
+          "description": "Required taxonomy identifier: an NCBI Taxonomy taxid as https://identifiers.org/taxonomy:<taxid>, http://purl.obolibrary.org/obo/NCBITaxon_<taxid> (or https), https://www.ncbi.nlm.nih.gov/datasets/taxonomy/<taxid>/ or https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=<taxid>, or an ITIS TSN as https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=<TSN>. The URL form names the system; NCBI taxids and ITIS TSNs are different numbers."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "uri"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "description": "Version number of Genome eg. 1.2.0",
+      "minLength": 1,
+      "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+    },
+    "metadataAuthor": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/author",
+        "description": "Author of the FHR Instance (Person or Org)"
+      }
+    },
+    "assemblyAuthor": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/author",
+        "description": "Assembler of the Genome (Person or Org)"
+      }
+    },
+    "dateCreated": {
+      "type": "string",
+      "format": "date",
+      "description": "Date the genome assembly was created"
+    },
+    "voucherSpecimen": {
+      "type": "string",
+      "description": "Description of the physical sample"
+    },
+    "accessionID": {
+      "type": "object",
+      "description": "accessionID genome assembly was created",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[A-Za-z0-9_~%!$&'\\(\\)*+,;=\\[]|(?:[Uu][Rr][Nn]|[Dd][Oo][Ii]|[Ii][Nn][Ff][Oo]):[!-~])[!-~]*$",
+          "description": "Accepted link scheme (docs/FORMAT.md R14): http, https or ftp with // and then a character other than / ? # : @ . - (a first-character check, not a host parse), or a urn:, doi: or info: identifier, in printable ASCII (percent-encode anything else)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "instrument": {
+      "type": "array",
+      "description": "Physical tools and instruments used in the creation of the genome assembly",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+      }
+    },
+    "scholarlyArticle": {
+      "type": "string",
+      "pattern": "^10\\.[0-9]+(\\.[0-9]+)*/[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
+      "description": "DOI (without a resolver prefix) of the scholarly article where the genome was published, e.g. 10.5281/zenodo.6762550"
+    },
+    "documentation": {
+      "type": "string",
+      "description": "Documentation about the genome"
+    },
+    "identifier": {
+      "type": "array",
+      "description": "Identifiers of the genome as prefix:accession (CURIE-like)",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._\\-]+:[^\\n\\r\\u2028\\u2029]*[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff][^\\n\\r\\u2028\\u2029]*$"
+      }
+    },
+    "relatedLink": {
+      "type": "array",
+      "description": "Related URLS to the genome. Accepted link scheme (docs/FORMAT.md R14): http, https or ftp with // and then a character other than / ? # : @ . - (a first-character check, not a host parse), or a urn:, doi: or info: identifier, in printable ASCII (percent-encode anything else).",
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[A-Za-z0-9_~%!$&'\\(\\)*+,;=\\[]|(?:[Uu][Rr][Nn]|[Dd][Oo][Ii]|[Ii][Nn][Ff][Oo]):[!-~])[!-~]*$"
+      }
+    },
+    "funding": {
+      "type": "string",
+      "description": "Grant Line Item"
+    },
+    "reuseConditions": {
+      "type": "string",
+      "description": "license and reuse conditions for the use of the Genome"
+    },
+    "masking": {
+      "type": "string",
+      "pattern": "^(not-masked|hard-masked|soft-masked|repeat-masked|unknown)$",
+      "description": "masking applied to the genome assembly"
+    },
+    "vitalStats": {
+      "type": "object",
+      "description": "General statistics about the genome assembly, computed as FORMAT.md R16 defines. N50, N90, L50 and L90 are contig statistics; the scaffold* variants are the scaffold statistics.",
+      "properties": {
+        "L50": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Contig L50, the smallest number of contigs, longest first, whose lengths sum to at least 50 percent of the summed contig length (see FORMAT.md R16)"
+        },
+        "N50": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Contig N50, the length in base pairs of the contig at which the descending cumulative contig length first reaches 50 percent of the summed contig length (see FORMAT.md R16)"
+        },
+        "L90": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Contig L90, the smallest number of contigs, longest first, whose lengths sum to at least 90 percent of the summed contig length (see FORMAT.md R16)"
+        },
+        "totalBasePairs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total base pairs of the genome assembly, the summed scaffold length including N and other ambiguity letters (see FORMAT.md R16)"
+        },
+        "numberContigs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of contigs of the genome assembly; every run of one or more N splits contigs (see FORMAT.md R16)"
+        },
+        "numberScaffolds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of scaffolds of the genome assembly, the sequence records containing at least one sequence letter (see FORMAT.md R16)"
+        },
+        "readTechnology": {
+          "type": "string",
+          "description": "read technology of the genome assembly (short, long, hifi, etc...)"
+        },
+        "N90": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Contig N90, the length in base pairs of the contig at which the descending cumulative contig length first reaches 90 percent of the summed contig length (see FORMAT.md R16)"
+        },
+        "scaffoldN50": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scaffold N50, the length in base pairs of the scaffold at which the descending cumulative scaffold length first reaches 50 percent of totalBasePairs (see FORMAT.md R16)"
+        },
+        "scaffoldN90": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scaffold N90, the length in base pairs of the scaffold at which the descending cumulative scaffold length first reaches 90 percent of totalBasePairs (see FORMAT.md R16)"
+        },
+        "scaffoldL50": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scaffold L50, the smallest number of scaffolds, longest first, whose lengths sum to at least 50 percent of totalBasePairs (see FORMAT.md R16)"
+        },
+        "scaffoldL90": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Scaffold L90, the smallest number of scaffolds, longest first, whose lengths sum to at least 90 percent of totalBasePairs (see FORMAT.md R16)"
+        },
+        "gcContent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "GC content as a percentage from 0 to 100, not a fraction (write 42.0 for 42 percent; 0.42 means 0.42 percent); N and other ambiguity letters are excluded from numerator and denominator (see FORMAT.md R16)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "checksum": {
+      "$ref": "#/definitions/sha2"
+    },
+    "assemblySoftware": {
+      "description": "Assembly software provenance; a legacy name string is also accepted.",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+              },
+              "uri": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[A-Za-z0-9_~%!$&'\\(\\)*+,;=\\[]|(?:[Uu][Rr][Nn]|[Dd][Oo][Ii]|[Ii][Nn][Ff][Oo]):[!-~])[!-~]*$",
+                "description": "Accepted link scheme (docs/FORMAT.md R14): http, https or ftp with // and then a character other than / ? # : @ . - (a first-character check, not a host parse), or a urn:, doi: or info: identifier, in printable ASCII (percent-encode anything else)."
+              },
+              "version": {
+                "type": "string"
+              },
+              "commandLineOption": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "assemblyProtocol": {
+      "type": "string",
+      "format": "uri",
+      "description": "URI of the assembly protocol or workflow documentation. Accepted link scheme (docs/FORMAT.md R14): http, https or ftp with // and then a character other than / ? # : @ . - (a first-character check, not a host parse), or a urn:, doi: or info: identifier, in printable ASCII (percent-encode anything else).",
+      "pattern": "^(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[A-Za-z0-9_~%!$&'\\(\\)*+,;=\\[]|(?:[Uu][Rr][Nn]|[Dd][Oo][Ii]|[Ii][Nn][Ff][Oo]):[!-~])[!-~]*$"
+    },
+    "seqcol_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32}$",
+      "description": "Unprefixed GA4GH refget sequence collection top-level digest (sha512t24u); supplied by the user, not calculated by FHR.",
+      "minLength": 32,
+      "maxLength": 32
+    }
+  },
+  "required": [
+    "schema",
+    "schemaVersion",
+    "genome",
+    "taxon",
+    "version",
+    "metadataAuthor",
+    "assemblyAuthor",
+    "dateCreated",
+    "masking",
+    "checksum"
+  ],
+  "definitions": {
+    "author": {
+      "type": "object",
+      "description": "Person or organization",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+        },
+        "uri": {
+          "$ref": "#/definitions/agentUri"
+        },
+        "nameType": {
+          "type": "string",
+          "enum": [
+            "Personal",
+            "Organizational"
+          ],
+          "description": "Whether the author is a person (Personal) or an organization (Organizational), as DataCite nameType"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "allOf": [
+        {
+          "description": "An author with nameType Personal has a uri that is an ORCID iD (#330 item 6)",
+          "if": {
+            "required": [
+              "nameType"
+            ],
+            "properties": {
+              "nameType": {
+                "const": "Personal"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "pattern": "^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$"
+              }
+            }
+          }
+        },
+        {
+          "description": "An author with nameType Organizational has a uri that is a ROR identifier (#330 item 6)",
+          "if": {
+            "required": [
+              "nameType"
+            ],
+            "properties": {
+              "nameType": {
+                "const": "Organizational"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "pattern": "^https://ror\\.org/0[0-9a-hjkmnp-tv-z]{6}[0-9]{2}$"
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "agentUri": {
+      "format": "uri",
+      "pattern": "^https://(?:orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]|ror\\.org/0[0-9a-hjkmnp-tv-z]{6}[0-9]{2})$",
+      "type": "string",
+      "description": "ORCID iD of a person or ROR identifier of an organization"
+    },
+    "sha2": {
+      "type": "string",
+      "minLength": 44,
+      "maxLength": 44,
+      "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
+      "description": "sha2-512/256 checksum value: canonical standard padded base64 of the 32-byte digest (42 characters, one of AEIMQUYcgkosw048, then =; docs/FORMAT.md R4)"
+    }
+  },
+  "patternProperties": {
+    "^x-[A-Za-z0-9][A-Za-z0-9_.-]*$": {
+      "description": "Extension field (docs/FORMAT.md R15): any value; it means nothing to the standard"
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "pattern": "\n"
+    }
+  },
+  "additionalProperties": false
+}

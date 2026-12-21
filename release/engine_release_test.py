@@ -156,6 +156,27 @@ def test_preflight_refuses_bundles_mismatch(tmp_path):
         er.preflight("core-v0.1.0", make_root(tmp_path, bundles="0.1.0-dev"))
 
 
+def write_bundle(root, manifest):
+    data = root / "crates" / "fair-bioheaders-tools-bundles" / "data"
+    data.mkdir(parents=True)
+    (data / "bundle.json").write_text(json.dumps(manifest))
+
+
+def test_preflight_refuses_a_prepared_bundle(tmp_path):
+    root = make_root(tmp_path)
+    write_bundle(root, {"releases": {}, "prepared": {"v1.0.0": {"commit": "6c89838"}}})
+    with pytest.raises(
+        er.CheckError, match=r"prepared Specification releases: v1\.0\.0 \(6c89838\)"
+    ):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_preflight_accepts_a_bundle_without_prepared_releases(tmp_path):
+    root = make_root(tmp_path)
+    write_bundle(root, {"releases": {}})
+    assert er.preflight("core-v0.1.0", root)[0] == "0.1.0"
+
+
 @pytest.mark.parametrize(
     "wasm, where",
     [

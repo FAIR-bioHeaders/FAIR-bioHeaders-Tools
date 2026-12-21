@@ -26,6 +26,24 @@ Fixed:
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
 
+Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
+- **The v1.0.0 contracts are bundled as a prepared release.** FHR 3.0,
+  FHP 2.0 and FHGFF3 2.0 from FAIR-bioHeaders-Specification#331 at
+  `6c89838` (not yet merged or tagged) are compiled in, digest-pinned, with
+  a `v1.0.0` release row, a `prepared` entry naming that commit and a
+  `contracts` table (file → header type and contract version) for rule V8.
+  No released profile lists v1.0.0: with the default `python` profile a
+  v1.0.0 citation is still an unsupported schema version (V4) with the same
+  message, raw-main still reads v0.8.0, and the `python` and `test-narrow`
+  profile bytes are unchanged. Reports' `bundle_id` and
+  `bundle_manifest_sha256` change because the manifest does. The test-only
+  `test-v1-prepared` profile selects v1.0.0 by its versioned URLs, and the
+  new `C-V100` conformance suite runs the #331 vectors with it: 393 of 401
+  run vectors pass and the other 8 are listed gaps owned by later specs/020
+  PRs (rule V8, R11 as an error). `engine_release.py preflight` refuses to
+  release an engine whose bundle holds a prepared release;
+  `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first.
+
 ## 0.10.0 — 2026-12-19
 
 Engine fixes since 0.9.0, mostly for the Wasm module's behaviour at the

@@ -9,8 +9,10 @@ Commands:
       The tag is core-vMAJOR.MINOR.PATCH, a final release equal to the workspace
       version and the bundles dependency version, with a "## X.Y.Z" entry in
       crates/CHANGELOG.md (written to --notes), and no toolkit ABI transition
-      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml). Prints
-      "version=X.Y.Z".
+      pending (TOOLKIT_ABI_TRANSITION empty in engine-python.yml), and no
+      prepared (untagged) Specification release in the compiled-in bundle
+      (crates/fair-bioheaders-tools-bundles/data/bundle.json "prepared",
+      specs/020). Prints "version=X.Y.Z".
   version
       Prints the workspace version as a Python (PEP 440) version.
   check-dist DIR --version V [--recovery] [--wasm]
@@ -214,6 +216,24 @@ def toolkit_transition(root=ROOT):
         )
 
 
+def prepared_bundle(root=ROOT):
+    """Refuse a release whose bundle holds a prepared Specification release:
+    contract bytes from an untagged commit (specs/020 FR-002). Refresh the
+    bundle from the release tag first (refresh_bundle.py --spec)."""
+    path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
+    if not path.is_file():
+        return
+    prepared = json.loads(path.read_text(encoding="utf-8")).get("prepared") or {}
+    if prepared:
+        rows = ", ".join(
+            f"{tag} ({row.get('commit')})" for tag, row in sorted(prepared.items())
+        )
+        raise CheckError(
+            f"{path.relative_to(root)} bundles prepared Specification releases: {rows}; "
+            "refresh them from their tags (tools/refresh_bundle.py --spec) before tagging"
+        )
+
+
 def preflight(tag, root=ROOT):
     match = TAG_RE.match(tag)
     if not match:
@@ -229,6 +249,7 @@ def preflight(tag, root=ROOT):
             f"bundles dependency version {bundles!r} differs from workspace version {workspace}"
         )
     toolkit_transition(root)
+    prepared_bundle(root)
     for where, found in wasm_versions(root).items():
         if found != version:
             raise CheckError(

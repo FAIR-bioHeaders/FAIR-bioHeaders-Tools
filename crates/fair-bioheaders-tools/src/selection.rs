@@ -38,6 +38,14 @@ pub struct Bundle {
     pub bundle_id: String,
     /// The specification commit of the current release.
     pub spec_commit: String,
+    /// Prepared releases (contracts from an untagged specification commit,
+    /// specs/020): release tag → that commit. Selected only by a profile
+    /// that lists them; otherwise read as unknown (V4), as before they were
+    /// bundled.
+    pub prepared: BTreeMap<String, String>,
+    /// File name → (header type, contract version), from the
+    /// specification's `schemas/versions.json`.
+    pub contracts: BTreeMap<String, (String, String)>,
 }
 
 impl Bundle {
@@ -67,6 +75,21 @@ impl Bundle {
                 entry["sha256"].as_str().unwrap_or_default().to_owned(),
             );
         }
+        let mut prepared = BTreeMap::new();
+        if let Some(rows) = json.get("prepared").and_then(Json::as_object) {
+            for (tag, row) in rows {
+                let commit = row["commit"].as_str().unwrap_or_default().to_owned();
+                prepared.insert(tag.clone(), commit);
+            }
+        }
+        let mut contracts = BTreeMap::new();
+        if let Some(rows) = json.get("contracts").and_then(Json::as_object) {
+            for (name, row) in rows {
+                let kind = row["type"].as_str().unwrap_or_default().to_owned();
+                let version = row["version"].as_str().unwrap_or_default().to_owned();
+                contracts.insert(name.clone(), (kind, version));
+            }
+        }
         let manifest_sha256 = hex(&Sha256::digest(text.as_bytes()));
         Bundle {
             releases,
@@ -75,6 +98,8 @@ impl Bundle {
             bundle_id: format!("fhb-{}", &manifest_sha256[..16]),
             manifest_sha256,
             spec_commit: json["specCommit"].as_str().unwrap_or_default().to_owned(),
+            prepared,
+            contracts,
         }
     }
 }
@@ -308,11 +333,15 @@ impl Selector {
                     draft: false,
                 };
             }
-            if self
-                .bundle
-                .releases
-                .get(&reference)
-                .is_some_and(|row| row.contains_key(&kind))
+            // A prepared release outside the profile is not reported as
+            // bundled: the reader answers V4, exactly as before the bytes
+            // were added (specs/020 FR-002).
+            if !self.bundle.prepared.contains_key(&reference)
+                && self
+                    .bundle
+                    .releases
+                    .get(&reference)
+                    .is_some_and(|row| row.contains_key(&kind))
             {
                 return Choice::OutsideProfile {
                     header_type: kind.clone(),
@@ -611,6 +640,109 @@ mod tests {
         );
         let s = selector("python", true);
         assert_eq!(file(s.select(Some(FHT_DRAFT_RAW))), "fht-draft.json");
+    }
+
+    /// specs/020 P1: the prepared v1.0.0 contracts are bundled but a profile
+    /// that does not list them answers exactly as before (V4, same message).
+    #[test]
+    fn prepared_release_is_unsupported_outside_its_profile() {
+        let s = selector("python", false);
+        for (kind, url) in [
+            ("FHR", "https://w3id.org/fair-bioheaders/fhr/v1.0.0"),
+            ("FHP", "https://w3id.org/fair-bioheaders/fhp/v1.0.0"),
+            (
+                "FHGFF3",
+                "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v1.0.0/fhgff3.json",
+            ),
+        ] {
+            let Choice::Unsupported {
+                header_type,
+                message,
+            } = s.select(Some(url))
+            else {
+                panic!("{url}")
+            };
+            assert_eq!(header_type, kind);
+            assert!(message.ends_with(", v0.7.0, v0.8.0)"), "{message}");
+            assert!(!message.contains("v1.0.0)"), "{message}");
+        }
+        // A tagged release outside a profile is still reported as such.
+        assert!(matches!(
+            selector("test-narrow", false)
+                .select(Some("https://w3id.org/fair-bioheaders/fhr/v0.8.0")),
+            Choice::OutsideProfile { .. }
+        ));
+        assert!(matches!(
+            selector("test-narrow", false)
+                .select(Some("https://w3id.org/fair-bioheaders/fhr/v1.0.0")),
+            Choice::Unsupported { .. }
+        ));
+    }
+
+    /// specs/020 P1: a profile that lists v1.0.0 selects its contracts by the
+    /// versioned URLs (V2, V3); raw-main keeps reading v0.8.0 until V8 (P2).
+    #[test]
+    fn prepared_release_by_versioned_url() {
+        let s = selector("test-v1-prepared", false);
+        let selected = |url: &str| match s.select(Some(url)) {
+            Choice::Selected {
+                file,
+                release,
+                rule,
+                ..
+            } => (file, release, rule),
+            other => panic!("{url}: {other:?}"),
+        };
+        assert_eq!(
+            selected("https://w3id.org/fair-bioheaders/fhr/v1.0.0"),
+            ("fhr-3.0.json".into(), "v1.0.0".into(), "V3")
+        );
+        assert_eq!(
+            selected("https://w3id.org/fair-bioheaders/fht/v1.0.0"),
+            ("fht-1.0.json".into(), "v1.0.0".into(), "V3")
+        );
+        assert_eq!(
+            selected(
+                "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/v1.0.0/fhp.json"
+            ),
+            ("fhp-2.0.json".into(), "v1.0.0".into(), "V2")
+        );
+        assert_eq!(
+            selected(
+                "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json"
+            ),
+            ("fhr-2.1.json".into(), "v0.8.0".into(), "V1")
+        );
+        assert_eq!(
+            selected("https://example.org/profile.json"),
+            ("fhr-2.1.json".into(), "v0.8.0".into(), "V5")
+        );
+    }
+
+    #[test]
+    fn bundle_records_prepared_releases_and_contract_versions() {
+        let bundle = Bundle::load();
+        assert_eq!(
+            bundle.prepared.get("v1.0.0").map(String::as_str),
+            Some("6c898386505e4c6e50f3de13090cfbbe62a0db73")
+        );
+        assert_eq!(bundle.prepared.len(), 1);
+        let version = |file: &str| bundle.contracts.get(file).cloned().unwrap();
+        assert_eq!(version("fhr-3.0.json"), ("FHR".into(), "3.0".into()));
+        assert_eq!(version("fhp-2.0.json"), ("FHP".into(), "2.0".into()));
+        assert_eq!(version("fhgff3-2.0.json"), ("FHGFF3".into(), "2.0".into()));
+        assert_eq!(version("fhr-2.1.json"), ("FHR".into(), "2.1".into()));
+        assert_eq!(version("fhr-1.json"), ("FHR".into(), "1".into()));
+        // Every file a release row names has a contract version, and only those.
+        let named: std::collections::BTreeSet<&String> = bundle
+            .releases
+            .values()
+            .flat_map(|row| row.values())
+            .collect();
+        let listed: std::collections::BTreeSet<&String> = bundle.contracts.keys().collect();
+        assert_eq!(named, listed);
+        // The current release is unchanged by the prepared row.
+        assert_eq!(Profile::load("python").unwrap().current_release, "v0.8.0");
     }
 
     #[test]
