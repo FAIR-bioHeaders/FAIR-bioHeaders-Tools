@@ -6,6 +6,7 @@ on:
     paths:
       - '**/*.py'
       - '.github/workflows/python-infrastructure-lint.yml'
+      - '.github/workflows/changed-paths.yml'
       - 'pyproject.toml'
       - 'poetry.lock'
   pull_request:
@@ -34,6 +35,7 @@ jobs:
       paths: |
         **/*.py
         .github/workflows/python-infrastructure-lint.yml
+        .github/workflows/changed-paths.yml
         pyproject.toml
         poetry.lock
 

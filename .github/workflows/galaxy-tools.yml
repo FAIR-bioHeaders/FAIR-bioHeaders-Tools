@@ -21,6 +21,7 @@ on:
       - 'galaxy/**'
       - 'tests/galaxy_metadata_tool_test.py'
       - '.github/workflows/galaxy-tools.yml'
+      - '.github/workflows/changed-paths.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     # No paths filter: the changes job applies it, so the summary check
@@ -58,6 +59,7 @@ jobs:
         galaxy/**
         tests/galaxy_metadata_tool_test.py
         .github/workflows/galaxy-tools.yml
+        .github/workflows/changed-paths.yml
 
   planemo:
     needs: changes
