@@ -1217,7 +1217,7 @@ impl<'a> api::Predecessors<'a> for PredecessorTable {
 /// predecessor: the data's pointer and length, each a little-endian u32;
 /// `d_n` a multiple of 8, `(0, 0)` for none), `contract` 0
 /// (`FH_FHGM_NATIVE`) or 1 (`FH_FHGM_DRAFT`) and `flags` 0 or 1
-/// (`FH_FHGM_ENABLED`). Every buffer is the host's and is only read during
+/// (`FH_FHGM_ENABLED`), plus optional flag 4 for D4 evidence. Every buffer is the host's and is only read during
 /// the call. The JSON is the FHGM document (`api::fhgm_document`). Memory
 /// that runs out is `FH_E_RANGE`.
 ///

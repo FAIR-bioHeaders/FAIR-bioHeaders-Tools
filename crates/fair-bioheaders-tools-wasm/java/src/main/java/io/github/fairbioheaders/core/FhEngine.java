@@ -447,6 +447,9 @@ public final class FhEngine implements AutoCloseable {
      * divergences} are empty, and a raise only when {@code raised.exact} is true and {@code
      * divergences} is empty.
      *
+     * <p>This Java method retains the historical report (enabled flag 1 alone) on Wasm
+     * interface 0.11. The JavaScript method also requests D4 evidence with flag 4.
+     *
      * <p>The module holds the carrier and every predecessor at once (one copy of an array given
      * twice) and reserves working room before each step that grows with them; memory that runs
      * out is an {@link FhException} with code 4 (range), and the instance stays usable.
