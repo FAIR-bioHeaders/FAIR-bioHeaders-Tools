@@ -11,12 +11,46 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
 
+concurrency:
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: engine-python-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    # Documentation-only changes skip this workflow's jobs (the summary check
+    # still reports). Everything counts as code except the paths excluded
+    # here. Markdown inside crates/ is never excluded: crate READMEs are
+    # packaged (pyproject readme, the npm README) and crates/CHANGELOG.md is
+    # read by the release checks. No .rs file include_str!s a markdown file
+    # outside crates/ (checked 2026-12-21); add an exclusion here only for
+    # files no build, test or package reads.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        **
+        !docs/**
+        !specs/**
+        !*.md
+        !.specify/**
+        !.agent/**
+        !.github/pull_request_template.md
+
   wheels:
+    needs: changes
+    # Not on documentation-only changes or draft pull requests (the full
+    # wheel and installed-suite matrix; the jobs that need it skip too).
+    # notices still runs on drafts.
+    if: needs.changes.outputs.changed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     uses: ./.github/workflows/engine-wheels.yml
 
   release-checks:
@@ -81,6 +115,8 @@ jobs:
           fi
 
   notices:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     # THIRD-PARTY-LICENSES.yaml must match Cargo.lock (Tools#210 section 1),
     # with the texts the crates do not ship filled in from the checked
     # supplement through the tool's own --previous mechanism (Tools#237).
@@ -321,3 +357,28 @@ jobs:
             echo "::error::engine mode wrote no trace events to $BIOHEADERS_ENGINE_TRACE; check that BIOHEADERS_ENGINE_TRACE reaches the toolkit"
             exit 1
           fi
+
+  engine-python-ok:
+    # The required check for the merge queue: one stable name that reports
+    # on every pull request and merge group. wheels covers every job of
+    # engine-wheels.yml; supplemental-reproducibility stays report-only.
+    name: engine-python-ok
+    if: always()
+    needs: [changes, wheels, release-checks, notices, toolkit-both-modes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed (on a draft, the heavy lanes may be skipped)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          CHANGED: ${{ needs.changes.outputs.changed }}
+        run: |
+          echo "draft: $DRAFT, code changed: $CHANGED"
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Skipped is accepted only where it is on purpose: a documentation-only
+          # change, or the heavy lanes of a draft pull request. Anywhere else
+          # every job must pass. (A job skipped because a job it needs failed
+          # is caught by that failure, which is also in the list.)
+          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" \
+            '.changes.result == "success" and all(.[]; .result == "success" or (.result == "skipped" and ($draft == "true" or $changed == "false")))' > /dev/null

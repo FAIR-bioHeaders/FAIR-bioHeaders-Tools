@@ -6,15 +6,11 @@ name: Alpine container candidate
 
 on:
   pull_request:
-    paths:
-      - crates/fair-bioheaders-tools-capi/**
-      - crates/fair-bioheaders-tools/**
-      - crates/fair-bioheaders-tools-bundles/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - LICENSE
-      - .github/workflows/container-alpine.yml
+    types: [opened, synchronize, reopened, ready_for_review]
+    # No paths filter: the changes job applies it, so the summary check
+    # reports on every pull request (changed-paths.yml).
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
     paths:
@@ -32,11 +28,31 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: container-alpine-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # The same paths as the push filter above; keep the two lists in step.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        crates/fair-bioheaders-tools-capi/**
+        crates/fair-bioheaders-tools/**
+        crates/fair-bioheaders-tools-bundles/**
+        Cargo.toml
+        Cargo.lock
+        rust-toolchain.toml
+        LICENSE
+        .github/workflows/container-alpine.yml
+
   alpine-acceptance:
+    needs: changes
+    # Only when a matching path changed, and not on draft pull requests.
+    if: needs.changes.outputs.changed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: alpine acceptance (linux/amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -74,3 +90,21 @@ jobs:
           path: |
             container-acceptance.log
             container-provenance.txt
+
+  container-alpine-ok:
+    # The required check for the merge queue (the Alpine container candidate).
+    # One stable name that reports on every pull request and merge group. It passes when the jobs
+    # passed, or were skipped because no matching path changed; it fails when
+    # a job (or the change detection) failed or was cancelled.
+    name: container-alpine-ok
+    if: always()
+    needs: [changes, alpine-acceptance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed or was skipped for paths
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null

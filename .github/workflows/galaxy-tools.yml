@@ -22,15 +22,23 @@ on:
       - 'tests/galaxy_metadata_tool_test.py'
       - '.github/workflows/galaxy-tools.yml'
   pull_request:
-    paths:
-      - 'galaxy/**'
-      - 'tests/galaxy_metadata_tool_test.py'
-      - '.github/workflows/galaxy-tools.yml'
+    types: [opened, synchronize, reopened, ready_for_review]
+    # No paths filter: the changes job applies it, so the summary check
+    # reports on every pull request (changed-paths.yml).
+  merge_group:
+    types: [checks_requested]
 
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: galaxy-tools-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The released toolkit the wrappers pin (macros.xml @TOOL_VERSION@), verified
@@ -42,7 +50,19 @@ env:
   TOOLKIT_WHEEL_SHA256: bc16d5d7dc23b0def0d6d045e880931eaa6f64e3c05b0ba55821127b645a093c
 
 jobs:
+  changes:
+    # The same paths as the push filter above; keep the two lists in step.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        galaxy/**
+        tests/galaxy_metadata_tool_test.py
+        .github/workflows/galaxy-tools.yml
+
   planemo:
+    needs: changes
+    # Only when a matching path changed, and not on draft pull requests.
+    if: needs.changes.outputs.changed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -141,3 +161,21 @@ jobs:
             --test_output "$RUNNER_TEMP/tool_test_output_27.html" \
             --test_output_json "$RUNNER_TEMP/tool_test_output_27.json" \
             .
+
+  galaxy-tools-ok:
+    # The required check for the merge queue (Galaxy wrapper lint and tests).
+    # One stable name that reports on every pull request and merge group. It passes when the jobs
+    # passed, or were skipped because no matching path changed; it fails when
+    # a job (or the change detection) failed or was cancelled.
+    name: galaxy-tools-ok
+    if: always()
+    needs: [changes, planemo]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed or was skipped for paths
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null

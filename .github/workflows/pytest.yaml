@@ -31,39 +31,57 @@ on:
       - 'scripts/render_capability_matrix.py'
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/pytest.yaml'
-      - 'bioheaders/**'
-      - 'compat/**'
-      - 'docs/CAPABILITY-MATRIX.md'
-      - 'docs/PIN-AUDIT.md'
-      - 'docs/FHT-SELECTION-DESIGN.md'
-      - 'scripts/check_jats_1_4.py'
-      - 'examples/**'
-      - 'fasta/**'
-      - 'fhr/**'
-      - 'gfa/**'
-      - 'plugins/**'
-      - 'references/**'
-      - 'tests/**'
-      - '!tests/galaxy_metadata_tool_test.py'
-      - '__init__.py'
-      - 'fhr.py'
-      - 'fhr_convert.py'
-      - 'fhr_schema.json'
-      - 'fhr_validate.py'
-      - 'poetry.lock'
-      - 'pyproject.toml'
-      - 'pytest.ini'
-      - 'scripts/check_release_versions.py'
-      - 'scripts/render_capability_matrix.py'
+    # No paths filter: the changes job applies it, so the summary check
+    # reports on every pull request (changed-paths.yml).
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: python-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    # The same paths as the push filter above; keep the two lists in step.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        .github/workflows/pytest.yaml
+        bioheaders/**
+        compat/**
+        docs/CAPABILITY-MATRIX.md
+        docs/PIN-AUDIT.md
+        docs/FHT-SELECTION-DESIGN.md
+        scripts/check_jats_1_4.py
+        examples/**
+        fasta/**
+        fhr/**
+        gfa/**
+        plugins/**
+        references/**
+        tests/**
+        !tests/galaxy_metadata_tool_test.py
+        __init__.py
+        fhr.py
+        fhr_convert.py
+        fhr_schema.json
+        fhr_validate.py
+        poetry.lock
+        pyproject.toml
+        pytest.ini
+        scripts/check_release_versions.py
+        scripts/render_capability_matrix.py
+
   build:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     # Pinned runner image; check Python build availability before changing it.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -127,6 +145,8 @@ jobs:
           python -m build compat/fhr --outdir dist
 
   fht-conformance:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     # The FHT draft acceptance suite at the revision pinned in
     # bioheaders/schemas/bundled.json (drafts.FHT.suite), with the opt-in draft
     # lane open. Draft evidence, not a released support claim; FHT_REQUIRE_SUITE
@@ -164,6 +184,8 @@ jobs:
         run: FHT_SPECIFICATION="$RUNNER_TEMP/FHT-Specification" poetry run pytest -rs tests/fht_conformance_test.py
 
   fhgm-conformance:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     # The FHGM development suite at the revision pinned in
     # bioheaders/schemas/bundled.json (drafts.FHGM.suite), scored through the opt-in
     # historical V7 lane and separate published native0.1 lane. The native tests
@@ -201,3 +223,21 @@ jobs:
           BIOHEADERS_EXPERIMENTAL_FHGM: '1'
           FHGM_REQUIRE_SUITE: '1'
         run: FHGM_SPECIFICATION="$RUNNER_TEMP/FHGM-Specification" poetry run pytest -rs tests/fhgm_conformance_test.py tests/fhgm_native_conformance_test.py
+
+  python-ci-ok:
+    # The required check for the merge queue (Python CI).
+    # One stable name that reports on every pull request and merge group. It passes when the jobs
+    # passed, or were skipped because no matching path changed; it fails when
+    # a job (or the change detection) failed or was cancelled.
+    name: python-ci-ok
+    if: always()
+    needs: [changes, build, fht-conformance, fhgm-conformance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed or was skipped for paths
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
