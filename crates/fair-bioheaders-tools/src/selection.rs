@@ -149,6 +149,29 @@ impl Profile {
     }
 }
 
+/// The bundled schema files an engine with `profile` can select: those of
+/// the profile's releases and current release, and the draft files of the
+/// draft lanes it may open. Its schemas are compiled at engine build
+/// (`Schemas::compile_files`); a file outside this set is never selected.
+pub fn profile_files(bundle: &Bundle, profile: &Profile) -> std::collections::BTreeSet<String> {
+    let mut files = std::collections::BTreeSet::new();
+    let releases = profile
+        .releases
+        .iter()
+        .chain(std::iter::once(&profile.current_release));
+    for release in releases {
+        if let Some(row) = bundle.releases.get(release) {
+            files.extend(row.values().cloned());
+        }
+    }
+    if profile.draft_lanes.iter().any(|lane| lane == "fht") {
+        if let Some((file, _, _)) = &bundle.fht_draft {
+            files.insert(file.clone());
+        }
+    }
+    files
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -722,11 +745,15 @@ mod tests {
     #[test]
     fn bundle_records_prepared_releases_and_contract_versions() {
         let bundle = Bundle::load();
-        assert_eq!(
-            bundle.prepared.get("v1.0.0").map(String::as_str),
-            Some("6c898386505e4c6e50f3de13090cfbbe62a0db73")
-        );
-        assert_eq!(bundle.prepared.len(), 1);
+        // Prepared releases (v1.0.0 until its tag refresh) are bundled rows
+        // with a full commit.
+        for (tag, commit) in &bundle.prepared {
+            assert!(bundle.releases.contains_key(tag), "{tag}");
+            assert!(
+                commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{tag}"
+            );
+        }
         let version = |file: &str| bundle.contracts.get(file).cloned().unwrap();
         assert_eq!(version("fhr-3.0.json"), ("FHR".into(), "3.0".into()));
         assert_eq!(version("fhp-2.0.json"), ("FHP".into(), "2.0".into()));
@@ -743,6 +770,38 @@ mod tests {
         assert_eq!(named, listed);
         // The current release is unchanged by the prepared row.
         assert_eq!(Profile::load("python").unwrap().current_release, "v0.8.0");
+    }
+
+    /// Review M5: an engine compiles only what its profile can select; the
+    /// default profile compiles exactly the files it did before v1.0.0 was
+    /// bundled.
+    #[test]
+    fn profile_files_follow_the_profile() {
+        let bundle = Bundle::load();
+        let files = |id: &str| profile_files(&bundle, &Profile::load(id).unwrap());
+        let before: std::collections::BTreeSet<String> = [
+            "fhgff3-1.0.json",
+            "fhgff3-1.1.json",
+            "fhgff3-1.2.json",
+            "fhp-1.0.json",
+            "fhp-1.1.json",
+            "fhp-1.2.json",
+            "fhr-1.json",
+            "fhr-2.0.json",
+            "fhr-2.1.json",
+            "fht-1.0.json",
+            "fht-draft.json",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(files("python"), before);
+        let v1 = files("test-v1-prepared");
+        assert_eq!(v1.difference(&before).count(), 3);
+        assert!(v1.contains("fhr-3.0.json") && v1.is_superset(&before));
+        let narrow = files("test-narrow");
+        assert!(!narrow.contains("fht-1.0.json") && !narrow.contains("fht-draft.json"));
+        assert!(!narrow.contains("fhr-3.0.json"));
     }
 
     #[test]

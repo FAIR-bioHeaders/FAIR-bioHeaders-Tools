@@ -488,9 +488,16 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
 
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
     static CACHE: OnceLock<HashMap<String, serde_json::Value>> = OnceLock::new();
+    let bundle = BUNDLE.get_or_init(Bundle::load);
+    let profile = crate::selection::Profile::load("python").expect("python profile");
     let cache = CACHE.get_or_init(|| {
+        // Only the files the profile can name (specs/020 review M5).
+        let needed = crate::selection::profile_files(bundle, &profile);
         let mut m = std::collections::HashMap::new();
         for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            if !needed.contains(*name) {
+                continue;
+            }
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
                 m.insert((*name).to_owned(), v);
             }
@@ -498,8 +505,6 @@ pub fn build_microdata_contract(family: Family) -> Contract<'static> {
         m
     });
 
-    let bundle = BUNDLE.get_or_init(Bundle::load);
-    let profile = crate::selection::Profile::load("python").expect("python profile");
     let family_name = family.name();
 
     // Current root = profile's current release.

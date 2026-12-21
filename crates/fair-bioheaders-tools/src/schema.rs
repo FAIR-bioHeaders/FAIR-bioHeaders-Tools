@@ -19,7 +19,7 @@ use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-/// Compiled validators for every bundled schema file.
+/// Compiled validators for the bundled schema files an engine can select.
 pub struct Schemas {
     compiled: BTreeMap<String, (Arc<Validator>, Json)>,
     /// For a record without a root checksum: each schema with `checksum`
@@ -116,8 +116,28 @@ pub fn validator_options() -> jsonschema::ValidationOptions<'static> {
 impl Schemas {
     /// Compile every bundled schema.
     pub fn compile() -> Result<Schemas, String> {
+        Self::compile_where(|_| true)
+    }
+
+    /// Compile the bundled schemas named in `files` (an engine's profile:
+    /// `selection::profile_files`), so a contract no release of the profile
+    /// carries costs that engine nothing (specs/020 P1 review M5). Every
+    /// name must be bundled.
+    pub fn compile_files(files: &std::collections::BTreeSet<String>) -> Result<Schemas, String> {
+        for name in files {
+            if fair_bioheaders_tools_bundles::schema(name).is_none() {
+                return Err(format!("{name}: not bundled"));
+            }
+        }
+        Self::compile_where(|name| files.contains(name))
+    }
+
+    fn compile_where(keep: impl Fn(&str) -> bool) -> Result<Schemas, String> {
         let mut compiled = BTreeMap::new();
         for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            if !keep(name) {
+                continue;
+            }
             let json: Json = serde_json::from_slice(bytes).map_err(|e| format!("{name}: {e}"))?;
             let validator = validator_options()
                 .build(&json)
