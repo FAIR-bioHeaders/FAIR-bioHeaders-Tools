@@ -76,15 +76,16 @@ Exit codes:
 A command's help text names the codes it uses. A code's meaning for a command does not change
 within 1.x.
 
-`bioheaders npp` is a prototype (Tools#169) and is not covered until its help text stops saying
-so.
+`bioheaders npp` is excluded: it is a prototype (Tools#169) and is not covered until a release
+note says it is no longer one.
 
 **Deprecation.** A subcommand, option or entry point is removed only after a deprecation notice
 in at least one minor release (in its help text, a warning when it is used, and the changelog),
 and then only in the next major release.
 
 **Machine output** (`--json`, `--report` and the other machine-readable documents) is versioned
-by a version field in the document (`report_version`, Open question 1). Within one version keys
+by a `report_version` field in the document (R-12 wrote `reportVersion`; the existing
+documents use `snake_case` keys, so the field follows them). Within one version keys
 are only added; a consumer ignores keys it does not know. Removing or retyping a key, or
 changing a value's meaning, is a new version of that document, and is a toolkit major.
 
@@ -135,21 +136,23 @@ breaking change; this closes the class of break that 0.10.0 had for exhaustive m
 A security fix may change a verdict in a patch release when the old verdict was unsafe (a file
 accepted that should have been refused, for example). The advisory and the changelog say so.
 
-## Open questions (resolve before 1.0.0, then delete this section)
+## Decisions (2026-12-21)
 
-1. **Name of the version field.** R-12 wrote `reportVersion`. The existing machine documents use
-   `snake_case` keys (`assess` reports have `report_version`; every engine result document is
-   `snake_case`), and the `migrate` contract (specs/020 `contracts/migrate.md`) uses
-   `report_version`. This document follows them. Documents that have no version field today
+Points where this document differs from or adds to R-12, settled under the maintainers'
+standing mandate (Adam may still override):
+
+1. **Version field**: `report_version` (`snake_case`, like `assess` reports and every engine
+   result document), not R-12's `reportVersion`. Documents without a version field today
    (`validate --json`, the engine result documents) gain one before 1.0.0 (an added key).
-2. **Exit codes 3 and 4.** R-12 listed 0/1/2/3 with 3 as "needs input". The CLI already used 3
-   for `verify-links` and `assess --fail-on-mismatch`, and 4 for the R13 limit outcome; section
-   4 describes them as they are rather than narrowing 3 to `migrate`.
-3. **Where this document lives.** `docs/` here is a Python-owned path (`.github/python-owned-paths.txt`),
-   so it is at the repository root. Tools-Python links to it, or carries a copy for the
-   `fair-bioheaders` package.
-4. **Profiles.** Section 1's sentence on profile bytes and the default profile is an addition to
-   R-12, drawn from the plan's decision to keep `python` and `test-narrow` byte-identical.
+2. **Exit codes**: described as they are. 3 already meant "a condition the caller asked about
+   is not met" (`verify-links`, `assess --fail-on-mismatch`) and 4 the R13 limit outcome;
+   `migrate` uses 0/1/2/3 only.
+3. **Location**: this file at the Tools repository root, because `docs/` here is a
+   Python-owned path (`.github/python-owned-paths.txt`). Tools-Python links to it and carries
+   no copy (a Tools-Python host task, with H1).
+4. **Profiles**: section 1's sentence on profile bytes and the default profile is an addition to
+   R-12, from the plan's decision to keep `python` and `test-narrow` byte-identical.
+5. **`bioheaders npp`** is excluded as a prototype.
 
 ## 1.0 mechanics (tracked in specs/020 tasks T085; not part of the promise)
 
@@ -157,5 +160,6 @@ accepted that should have been refused, for example). The advisory and the chang
 - C ABI 1.0: `fh_abi_major()` 1, SONAME `libfhcore.so.1`, wrappers switch to the `>=` minor
   check.
 - Wasm interface 1.0, hosts switch to the `>=` minor check.
-- A version field in every machine document (Open question 1).
+- A `report_version` field in every machine document (Decision 1).
+- Tools-Python: link to this file from its documentation (Decision 3).
 - Engine and `fair-bioheaders` 1.0.0 released together.
