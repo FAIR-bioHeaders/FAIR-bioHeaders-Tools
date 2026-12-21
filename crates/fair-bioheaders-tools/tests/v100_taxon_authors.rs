@@ -333,6 +333,15 @@ fn not_compared(species: &str) -> Vec<String> {
     )]
 }
 
+/// (case, engine, schema, schemaVersion, the selected contract file).
+type Case<'a> = (
+    &'a str,
+    &'a Engine,
+    String,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 /// specs/020 P4 review (M1, M2, L1, L2): the OBO read and the ITIS skip
 /// follow the SELECTED contract, not the stated `schemaVersion`. Only
 /// `fhgff3-2.0.json` turns them on; every other selection (earlier
@@ -345,8 +354,7 @@ fn species_forms_follow_the_selected_contract() {
     let family = Engine::new().expect("engine");
     let python = EngineBuilder::new().profile("python").build().unwrap();
     let narrow = EngineBuilder::new().profile("test-narrow").build().unwrap();
-    // (case, engine, schema, schemaVersion, the selected contract file).
-    let cases: Vec<(&str, &Engine, String, Option<&str>, Option<&str>)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "family-1 v1.0.0 '2.0'",
             &family,
