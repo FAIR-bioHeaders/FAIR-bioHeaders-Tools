@@ -16,6 +16,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -26,6 +29,13 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: wasm-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,8 +50,32 @@ env:
   WASM_FEATURES: mvp,mutable-global,sign-extension,saturating-float-to-int,multi-value,reference-types,bulk-memory
 
 jobs:
+  changes:
+    # Documentation-only changes skip this workflow's jobs (the summary check
+    # still reports). Everything counts as code except the paths excluded
+    # here. Markdown inside crates/ is never excluded: crate READMEs are
+    # packaged (pyproject readme, the npm README) and crates/CHANGELOG.md is
+    # read by the release checks. No .rs file include_str!s a markdown file
+    # outside crates/ (checked 2026-12-21); add an exclusion here only for
+    # files no build, test or package reads.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        **
+        !docs/**
+        !specs/**
+        !*.md
+        !.specify/**
+        !.agent/**
+        !.github/pull_request_template.md
+
   build:
     name: build and native cases
+    needs: changes
+    # Not on documentation-only changes or draft pull requests (about 41
+    # minutes; packages, node and chicory need it, so they skip too). deny
+    # and notices still run on drafts.
+    if: needs.changes.outputs.changed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -156,6 +190,8 @@ jobs:
 
   deny:
     name: cargo-deny (Wasm workspace)
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -173,6 +209,8 @@ jobs:
     # Cargo.lock, with the texts the crates do not ship filled in from the
     # Python crate's supplement (the same crates; release/ENGINE-RELEASE.md).
     name: notices (Wasm workspace)
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -378,3 +416,27 @@ jobs:
           name: wasm-receipt-chicory-java-${{ matrix.java }}
           path: target/receipts/wasm-chicory-java-${{ matrix.java }}.json
           if-no-files-found: error
+
+  wasm-ok:
+    # The required check for the merge queue: one stable name that reports
+    # on every pull request and merge group.
+    name: wasm-ok
+    if: always()
+    needs: [changes, build, deny, notices, packages, node, chicory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed (on a draft, the heavy lanes may be skipped)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          CHANGED: ${{ needs.changes.outputs.changed }}
+        run: |
+          echo "draft: $DRAFT, code changed: $CHANGED"
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Skipped is accepted only where it is on purpose: a documentation-only
+          # change, or the heavy lanes of a draft pull request. Anywhere else
+          # every job must pass. (A job skipped because a job it needs failed
+          # is caught by that failure, which is also in the list.)
+          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" \
+            '.changes.result == "success" and all(.[]; .result == "success" or (.result == "skipped" and ($draft == "true" or $changed == "false")))' > /dev/null

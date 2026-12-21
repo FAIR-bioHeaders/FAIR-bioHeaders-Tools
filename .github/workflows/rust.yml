@@ -9,6 +9,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:
@@ -21,6 +24,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A new push to a pull request cancels its superseded run; merge_group,
+  # push, schedule and dispatch runs each get their own group (run_id) and
+  # are never cancelled or replaced.
+  group: rust-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   FH_SPEC_V060: ${{ github.workspace }}/../spec-v0.6.0
@@ -30,14 +40,37 @@ env:
   FH_SPEC_V100: ${{ github.workspace }}/../spec-v100
 
 jobs:
+  changes:
+    # Documentation-only changes skip this workflow's jobs (the summary check
+    # still reports). Everything counts as code except the paths excluded
+    # here. Markdown inside crates/ is never excluded: crate READMEs are
+    # packaged (pyproject readme, the npm README) and crates/CHANGELOG.md is
+    # read by the release checks. No .rs file include_str!s a markdown file
+    # outside crates/ (checked 2026-12-21); add an exclusion here only for
+    # files no build, test or package reads.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        **
+        !docs/**
+        !specs/**
+        !*.md
+        !.specify/**
+        !.agent/**
+        !.github/pull_request_template.md
+
   test:
     name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        # A draft pull request runs Linux x86_64 only; the arm64 and macOS
+        # lanes run once it is ready for review, in the merge queue and on main.
+        os: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.draft) && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -103,6 +136,9 @@ jobs:
 
   alpine:
     name: test (alpine musl)
+    needs: changes
+    # Not on documentation-only changes or draft pull requests (heavy lane).
+    if: needs.changes.outputs.changed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: alpine:3.22
@@ -139,6 +175,8 @@ jobs:
           cargo test --workspace --exclude fair-bioheaders-tools-python --exclude fair-bioheaders-tools-capi --locked
 
   msrv:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -151,6 +189,8 @@ jobs:
           cargo +1.85.0 build --workspace --exclude fair-bioheaders-tools-python --locked
 
   deny:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -163,6 +203,8 @@ jobs:
           cargo deny --all-features check
 
   header:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -178,6 +220,8 @@ jobs:
 
   supplemental-cargo-vet:
     # Report-only in Phase 1 (decision 18); never required.
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     continue-on-error: true
     timeout-minutes: 20
@@ -236,3 +280,28 @@ jobs:
             fuzz/corpus/${{ matrix.target }}/
             fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
+
+  rust-ok:
+    # The required check for the merge queue: one stable name that reports
+    # on every pull request and merge group. supplemental-cargo-vet and the
+    # fuzz jobs stay report-only and are not needed here.
+    name: rust-ok
+    if: always()
+    needs: [changes, test, alpine, msrv, deny, header]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every gating job passed (on a draft, the heavy lanes may be skipped)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          CHANGED: ${{ needs.changes.outputs.changed }}
+        run: |
+          echo "draft: $DRAFT, code changed: $CHANGED"
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Skipped is accepted only where it is on purpose: a documentation-only
+          # change, or the heavy lanes of a draft pull request. Anywhere else
+          # every job must pass. (A job skipped because a job it needs failed
+          # is caught by that failure, which is also in the list.)
+          echo "$NEEDS" | jq -e --arg draft "$DRAFT" --arg changed "$CHANGED" \
+            '.changes.result == "success" and all(.[]; .result == "success" or (.result == "skipped" and ($draft == "true" or $changed == "false")))' > /dev/null
