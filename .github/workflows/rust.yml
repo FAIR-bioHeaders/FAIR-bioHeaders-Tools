@@ -25,7 +25,8 @@ env:
   CARGO_TERM_COLOR: always
   FH_SPEC_V060: ${{ github.workspace }}/../spec-v0.6.0
   FH_SPEC_34BBE21A: ${{ github.workspace }}/../spec-34bbe21a
-  # The prepared v1.0.0 suite: FAIR-bioHeaders-Specification#331 (specs/020).
+  # The prepared v1.0.0 suite: FAIR-bioHeaders-Specification#331 (specs/020),
+  # its commit kept by the Specification branch prep/v1.0.0-6c89838.
   FH_SPEC_V100: ${{ github.workspace }}/../spec-v100
 
 jobs:

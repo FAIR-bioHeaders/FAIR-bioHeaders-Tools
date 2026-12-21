@@ -39,10 +39,24 @@ Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
   `bundle_manifest_sha256` change because the manifest does. The test-only
   `test-v1-prepared` profile selects v1.0.0 by its versioned URLs, and the
   new `C-V100` conformance suite runs the #331 vectors with it: 393 of 401
-  run vectors pass and the other 8 are listed gaps owned by later specs/020
-  PRs (rule V8, R11 as an error). `engine_release.py preflight` refuses to
+  run vectors pass and the other 8 are listed gaps, each pinned to its
+  observed wrong outcome and owned by a later specs/020 PR (rule V8, R11 as
+  an error). `engine_release.py preflight` refuses to
   release an engine whose bundle holds a prepared release;
-  `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first.
+  `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first
+  (the tag must exist in the canonical repository and clear `preRelease`;
+  every byte is read from the commit).
+- **An engine compiles only the schemas its profile can select.** The
+  default `python` profile compiles the same eleven files as before, so
+  `Engine::new` time and memory are unchanged (measured natively: 4.5 ms and
+  2.372 MB live heap on `main`, 4.6 ms and 2.377 MB here; compiling all
+  fourteen would cost 6.3 ms and 3.11 MB). The Wasm module's data grows by
+  the three schema files (about 75 KB).
+- **`test-v1-prepared` appears in the profile list** that
+  `capabilities().profiles` (Rust), `fh_engine_capability_*` with
+  `FH_CAP_PROFILES` (C ABI), the Wasm engine info and the Python binding
+  report, until P2 replaces it with the `family-1` profile. It is test-only;
+  do not select it in production.
 
 ## 0.10.0 — 2026-12-19
 

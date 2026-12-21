@@ -217,20 +217,35 @@ def toolkit_transition(root=ROOT):
 
 
 def prepared_bundle(root=ROOT):
-    """Refuse a release whose bundle holds a prepared Specification release:
-    contract bytes from an untagged commit (specs/020 FR-002). Refresh the
-    bundle from the release tag first (refresh_bundle.py --spec)."""
+    """Refuse a release whose bundle holds prepared Specification contracts:
+    a ``prepared`` row, or any file labelled ``prepared`` (bytes from an
+    untagged commit, specs/020 FR-002). Refresh the bundle from the release
+    tag first (refresh_bundle.py --spec). A missing or unreadable bundle is
+    refused too."""
     path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
-    if not path.is_file():
-        return
-    prepared = json.loads(path.read_text(encoding="utf-8")).get("prepared") or {}
+    where = path.relative_to(root)
+    try:
+        bundle = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CheckError(f"cannot read the contract bundle {where}: {error}") from None
+    prepared = bundle.get("prepared") or {}
     if prepared:
         rows = ", ".join(
             f"{tag} ({row.get('commit')})" for tag, row in sorted(prepared.items())
         )
         raise CheckError(
-            f"{path.relative_to(root)} bundles prepared Specification releases: {rows}; "
+            f"{where} bundles prepared Specification releases: {rows}; "
             "refresh them from their tags (tools/refresh_bundle.py --spec) before tagging"
+        )
+    labelled = sorted(
+        name
+        for name, entry in (bundle.get("files") or {}).items()
+        if entry.get("label") == "prepared"
+    )
+    if labelled:
+        raise CheckError(
+            f"{where} has files labelled prepared: {', '.join(labelled)}; "
+            "refresh their release from its tag (tools/refresh_bundle.py --spec) before tagging"
         )
 
 

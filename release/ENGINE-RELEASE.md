@@ -64,7 +64,11 @@ macOS arm64 (11.0+), macOS x86_64 (10.12+), Windows x86_64; all
    specs/020): contract bytes read from an untagged Specification commit are
    refreshed from the release tag first, with
    `python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py --spec <checkout> --release vX.Y.Z`.
-   `preflight` refuses the tag otherwise.
+   `preflight` refuses the tag otherwise, and also when any bundled file is
+   still labelled `prepared`. A hotfix release that cannot wait for the
+   Specification tag is cut from a release branch started before the merge
+   that bundled the prepared release (for v1.0.0, the parent of the specs/020
+   P1 merge), with the fix cherry-picked onto it.
 6. Locally, from a clean checkout of that commit:
 
    ```bash
@@ -335,3 +339,31 @@ Tools#205 and specification#296.
   `core-vX.Y.Z` commit.
 - Downstream handoffs (separate work): Tools-Python toolkit extra
   `fair-bioheaders[engine]` (#205 S3a), Bioconda, GHCR, Janeway.
+
+## Prepared Specification releases (specs/020)
+
+While a Specification release is prepared but not tagged, the engine bundles
+its contracts from one pinned commit (`"prepared"` in
+`crates/fair-bioheaders-tools-bundles/data/bundle.json`) and CI checks its
+conformance vectors (`FH_SPEC_V100` in `rust.yml`, `C_V100` in
+`crates/fair-bioheaders-tools/tests/corpus/mod.rs`). Draft PR branches can be
+rewritten, so the pinned commit is kept reachable by a branch in
+FAIR-bioHeaders-Specification named `prep/<release>-<short commit>` (for
+v1.0.0: `prep/v1.0.0-6c89838`). It is a branch, not a tag: a `v*` tag is a
+release.
+
+To re-pin when the Specification PR moves:
+
+1. Push a new branch `prep/<release>-<short commit>` at the new commit (keep
+   the old one until no open PR uses it).
+2. In a Specification checkout at that commit, run
+   `python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py --spec <checkout> --release <release>`.
+3. Update `rust.yml` (both corpus loops) and `C_V100` (commit, manifest
+   SHA-256 and vector count), and the known-gap list in `tests/conformance.rs`
+   to the new outcomes.
+
+After the tag, step 2 with the tag present turns the prepared row into a
+released one (it refuses a tag that is not in the canonical repository or
+whose `schemas/versions.json` still names the release as `preRelease`); the
+`C_V100` pin then moves to the tag's commit and the `prep/` branch can be
+deleted.

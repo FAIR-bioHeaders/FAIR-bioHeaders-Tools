@@ -6,14 +6,18 @@
 
 Two sources:
 
-``--spec CHECKOUT --release vX.Y.Z`` (specs/020) adds or refreshes one release
-row from a FAIR-bioHeaders-Specification checkout: from the release tag when
-it exists, else from the checked-out commit when ``schemas/versions.json``
-names the release as ``preRelease`` (a prepared release, recorded under
-``prepared``; engine releases refuse such a bundle). It verifies every
+``--spec CHECKOUT --release vX.Y.Z`` (specs/020) adds a release row, or
+refreshes a prepared one, from a FAIR-bioHeaders-Specification checkout. With
+the release tag present (and naming the same commit in the canonical
+repository, whose ``schemas/versions.json`` no longer lists it as
+``preRelease``) the row is released; otherwise the checked-out commit must
+prepare it (``preRelease``) and the row is recorded under ``prepared`` with that
+commit (engine releases refuse such a bundle). Every byte is read from the
+commit with ``git show``, never from the working tree. It verifies every
 already-bundled released file against its tag, reuses a bundled file whose
-bytes are identical, and rewrites the ``contracts`` table (file -> header type
-and contract version) from ``schemas/versions.json``.
+bytes are identical (relabelling prepared bytes a tag now carries), rewrites
+the ``contracts`` table (file -> header type and contract version) and writes
+nothing unless every check passes.
 
 ``--toolkit`` (the original source) copies the in-repository toolkit 0.13.1
 bundle (bioheaders/schemas/bundled.json, pins.json). It refuses to run once the
@@ -29,6 +33,7 @@ python3 crates/fair-bioheaders-tools-bundles/tools/refresh_bundle.py \
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -39,6 +44,13 @@ DATA = ROOT / "crates" / "fair-bioheaders-tools-bundles" / "data"
 
 
 def toolkit():
+    existing = json.loads((DATA / "bundle.json").read_text())
+    if "prepared" in existing or "contracts" in existing:
+        # Written only by --spec: the toolkit copy would drop those releases.
+        raise SystemExit(
+            "the bundle holds releases added with --spec, which the toolkit bundle "
+            "lacks; refresh with --spec instead"
+        )
     bundled = json.loads((TOOLKIT / "schemas" / "bundled.json").read_text())
     pins = json.loads((TOOLKIT / "pins.json").read_text())
     by_local = {}
@@ -57,7 +69,6 @@ def toolkit():
         source = TOOLKIT / path
         return by_digest[hashlib.sha256(source.read_bytes()).hexdigest()]
 
-    existing = json.loads((DATA / "bundle.json").read_text())
     extra = sorted(set(existing["releases"]) - set(bundled["releases"]))
     if extra:
         raise SystemExit(
@@ -124,6 +135,12 @@ def toolkit():
     (DATA / "bundle.json").write_text(json.dumps(bundle, indent=2) + "\n")
 
 
+#: The canonical Specification repository: a release tag must exist there.
+CANONICAL = "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification.git"
+SPEC_REPOSITORY = "FAIR-bioHeaders/FAIR-bioHeaders-Specification"
+RELEASE_RE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
 def git(checkout, *args, binary=False):
     """Run git in ``checkout`` and return its standard output."""
     out = subprocess.run(
@@ -140,6 +157,25 @@ def tag_commit(checkout, tag):
         )
     except subprocess.CalledProcessError:
         return None
+
+
+def upstream_tag_commit(tag, remote=CANONICAL):
+    """The commit ``tag`` names in the canonical repository, or None."""
+    out = subprocess.run(
+        [
+            "git",
+            "ls-remote",
+            "--tags",
+            remote,
+            f"refs/tags/{tag}",
+            f"refs/tags/{tag}^{{}}",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    refs = dict(reversed(line.split("\t")) for line in out.splitlines() if line)
+    # An annotated tag's peeled line (^{}) names the commit; a light tag's own line does.
+    return refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
 
 
 def ordered(bundle):
@@ -159,42 +195,70 @@ def ordered(bundle):
     return {k: bundle[k] for k in keys if k in bundle}
 
 
-def spec(checkout, release):
+NOTE = (
+    "Digest-pinned schema bytes and the V1-V7 selection table. Releases up to v0.8.0 were "
+    "copied from the FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, "
+    "pins.json); later releases from the Specification (tools/refresh_bundle.py --spec). "
+    "'prepared' names releases read from an untagged Specification commit (specs/020). "
+    "Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand."
+)
+
+
+def spec(checkout, release, data=DATA, upstream=upstream_tag_commit):
+    """Add or refresh ``release`` from a Specification checkout (see the module
+    docstring). Every byte comes from a commit (``git show``), never from the
+    working tree, and nothing is written until every check has passed."""
+    if not RELEASE_RE.fullmatch(release):
+        raise SystemExit(f"--release {release!r} is not vMAJOR.MINOR.PATCH")
     checkout = Path(checkout).resolve()
-    bundle = json.loads((DATA / "bundle.json").read_text())
+    bundle = json.loads((data / "bundle.json").read_text())
     files = bundle["files"]
+    prepared = dict(bundle.get("prepared", {}))
+    if release in bundle["releases"] and release not in prepared:
+        raise SystemExit(
+            f"{release} is already bundled as a released row; --spec adds a new release "
+            "or refreshes a prepared one (released bytes are verified, never replaced)"
+        )
+
     tagged = tag_commit(checkout, release)
     if tagged:
-        commit, revision = tagged, release
-        versions = json.loads(git(checkout, "show", f"{tagged}:schemas/versions.json"))
-
-        def read(path):
-            return git(checkout, "show", f"{tagged}:{path}", binary=True)
-
-    else:
-        versions = json.loads((checkout / "schemas" / "versions.json").read_text())
-        if versions.get("preRelease") != release:
+        remote = upstream(release)
+        if remote != tagged:
             raise SystemExit(
-                f"{checkout} has no tag {release} and does not prepare it "
-                f"(schemas/versions.json preRelease is {versions.get('preRelease')!r})"
+                f"tag {release} is {tagged} in {checkout} but "
+                f"{remote or 'absent'} in {CANONICAL}; refusing a local or moved tag"
             )
-        if git(checkout, "status", "--porcelain", "--untracked-files=no"):
-            raise SystemExit(f"{checkout} has uncommitted changes")
-        commit = git(checkout, "rev-parse", "HEAD")
+        commit, revision = tagged, release
+    else:
+        commit = git(checkout, "rev-parse", "HEAD^{commit}")
         revision = commit
 
-        def read(path):
-            return (checkout / path).read_bytes()
+    def read(path):
+        return git(checkout, "show", f"{commit}:{path}", binary=True)
 
+    versions = json.loads(read("schemas/versions.json"))
+    if tagged and versions.get("preRelease") == release:
+        raise SystemExit(
+            f"schemas/versions.json at tag {release} still prepares it (preRelease); "
+            "a release tag must clear preRelease"
+        )
+    if not tagged and versions.get("preRelease") != release:
+        raise SystemExit(
+            f"{checkout} has no tag {release} and {commit} does not prepare it "
+            f"(schemas/versions.json preRelease is {versions.get('preRelease')!r})"
+        )
     row = versions["releases"].get(release)
     if not row:
-        raise SystemExit(f"schemas/versions.json has no release {release}")
+        raise SystemExit(
+            f"schemas/versions.json at {revision} has no release {release}"
+        )
 
     # Every released file already bundled must still match its tag.
     for file_name, entry in files.items():
-        if entry.get("label") != "released":
-            continue
-        if entry.get("repository") != "FAIR-bioHeaders/FAIR-bioHeaders-Specification":
+        if (
+            entry.get("label") != "released"
+            or entry.get("repository") != SPEC_REPOSITORY
+        ):
             continue
         source = tag_commit(checkout, entry["revision"])
         if source is None:
@@ -205,53 +269,71 @@ def spec(checkout, release):
                 f"{file_name} differs from {entry['revision']}:{entry['path']}"
             )
 
-    by_digest = {entry["sha256"]: name for name, entry in files.items()}
+    # Plan every change before writing anything.
     label = "released" if tagged else "prepared"
+    files = {name: dict(entry) for name, entry in files.items()}
+    by_digest = {entry["sha256"]: name for name, entry in files.items()}
+    writes = {}
     new_row = {}
     for kind, version in row.items():
         path = versions["files"][kind]
         raw = read(path)
         digest = hashlib.sha256(raw).hexdigest()
         name = by_digest.get(digest)
+        source = {
+            "repository": SPEC_REPOSITORY,
+            "revision": revision,
+            "commit": commit,
+            "path": path,
+            "label": label,
+        }
         if name is None:
             name = f"{kind.lower()}-{version}.json"
-            if name in files and files[name].get("label") == "released":
+            if name in files and files[name].get("label") != "prepared":
                 raise SystemExit(
-                    f"{name} is released with other bytes; refusing to replace it"
+                    f"{name} is {files[name].get('label')} with other bytes; refusing to replace it"
                 )
-            (DATA / "schemas" / name).write_bytes(raw)
-            files[name] = {
-                "sha256": digest,
-                "bytes": len(raw),
-                "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
-                "revision": revision,
-                "commit": commit,
-                "path": path,
-                "label": label,
-            }
+            writes[name] = raw
+            files[name] = {"sha256": digest, "bytes": len(raw)} | source
+        elif files[name].get("label") == "prepared":
+            # Prepared bytes now carried by this release (the tag refresh of
+            # an unchanged prepared release): they take this source.
+            files[name] |= source
         new_row[kind] = name
-    # A prepared file the new row no longer names (bytes changed) is dropped.
-    named = {f for r in bundle["releases"].values() for f in r.values()}
-    named |= set(new_row.values()) | {
-        d["file"] for d in bundle.get("drafts", {}).values()
-    }
-    named |= set(bundle["current"].values())
-    for name in sorted(files):
-        if name not in named and files[name].get("label") == "prepared":
-            (DATA / "schemas" / name).unlink()
-            del files[name]
-    bundle["releases"][release] = new_row
-    prepared = bundle.get("prepared", {})
+    releases = dict(bundle["releases"])
+    releases[release] = new_row
     prepared.pop(release, None)
     if not tagged:
         prepared[release] = {"commit": commit}
-    if prepared:
-        bundle["prepared"] = prepared
-    else:
-        bundle.pop("prepared", None)
+    # A prepared file no row names any more (its bytes changed) is dropped.
+    named = {f for r in releases.values() for f in r.values()}
+    named |= {d["file"] for d in bundle.get("drafts", {}).values()}
+    named |= set(bundle["current"].values())
+    removals = [
+        name
+        for name in sorted(files)
+        if name not in named and files[name]["label"] == "prepared"
+    ]
+    for name in removals:
+        del files[name]
+    prepared_files = {
+        f
+        for tag in prepared
+        for f in releases[tag].values()
+        if files[f]["label"] == "prepared"
+    }
+    stray = sorted(
+        n
+        for n, e in files.items()
+        if e["label"] == "prepared" and n not in prepared_files
+    )
+    if stray:
+        raise SystemExit(
+            f"files labelled prepared outside every prepared release: {stray}"
+        )
 
     contracts = {}
-    for tag, kinds in bundle["releases"].items():
+    for tag, kinds in releases.items():
         source = versions["releases"].get(tag, {})
         for kind, name in kinds.items():
             if kind not in source:
@@ -259,16 +341,20 @@ def spec(checkout, release):
             entry = {"type": kind, "version": str(source[kind])}
             if contracts.setdefault(name, entry) != entry:
                 raise SystemExit(f"{name} has two contract versions")
+
+    bundle["releases"] = releases
+    if prepared:
+        bundle["prepared"] = prepared
+    else:
+        bundle.pop("prepared", None)
     bundle["contracts"] = dict(sorted(contracts.items()))
     bundle["files"] = dict(sorted(files.items()))
-    bundle["note"] = (
-        "Digest-pinned schema bytes and the V1-V7 selection table. Releases up to v0.8.0 were "
-        "copied from the FAIR-bioHeaders toolkit 0.13.1 bundle (bioheaders/schemas/bundled.json, "
-        "pins.json); later releases from the Specification (tools/refresh_bundle.py --spec). "
-        "'prepared' names releases read from an untagged Specification commit (specs/020). "
-        "Regenerate with tools/refresh_bundle.py; never edit schema bytes by hand."
-    )
-    (DATA / "bundle.json").write_text(json.dumps(ordered(bundle), indent=2) + "\n")
+    bundle["note"] = NOTE
+    for name, raw in writes.items():
+        (data / "schemas" / name).write_bytes(raw)
+    for name in removals:
+        (data / "schemas" / name).unlink(missing_ok=True)
+    (data / "bundle.json").write_text(json.dumps(ordered(bundle), indent=2) + "\n")
 
 
 def main():

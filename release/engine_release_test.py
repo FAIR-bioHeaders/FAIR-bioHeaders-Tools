@@ -58,6 +58,9 @@ def make_root(tmp_path, version="0.1.0", bundles=None, changelog=True, wasm=None
         f"  <artifactId>{er.MAVEN_ARTIFACT}</artifactId>\n"
         f"  <version>{wasm['maven']}</version></project>\n"
     )
+    data = tmp_path / "crates" / "fair-bioheaders-tools-bundles" / "data"
+    data.mkdir(parents=True)
+    (data / "bundle.json").write_text(json.dumps({"releases": {}, "files": {}}))
     if changelog:
         (tmp_path / "crates" / "CHANGELOG.md").write_text(
             "# Core\n\n## 0.2.0\n\nLater.\n\n## 0.1.0\n\nFirst release.\n- item\n\n## 0.0.9\n\nOld.\n"
@@ -158,7 +161,6 @@ def test_preflight_refuses_bundles_mismatch(tmp_path):
 
 def write_bundle(root, manifest):
     data = root / "crates" / "fair-bioheaders-tools-bundles" / "data"
-    data.mkdir(parents=True)
     (data / "bundle.json").write_text(json.dumps(manifest))
 
 
@@ -168,6 +170,30 @@ def test_preflight_refuses_a_prepared_bundle(tmp_path):
     with pytest.raises(
         er.CheckError, match=r"prepared Specification releases: v1\.0\.0 \(6c89838\)"
     ):
+        er.preflight("core-v0.1.0", root)
+
+
+def test_preflight_refuses_files_labelled_prepared(tmp_path):
+    # A tag refresh that left prepared labels behind must not pass (specs/020 M1).
+    root = make_root(tmp_path)
+    files = {
+        "fhr-3.0.json": {"label": "prepared"},
+        "fhr-2.1.json": {"label": "released"},
+    }
+    write_bundle(root, {"releases": {}, "files": files})
+    with pytest.raises(er.CheckError, match="files labelled prepared: fhr-3.0.json"):
+        er.preflight("core-v0.1.0", root)
+
+
+@pytest.mark.parametrize("content", [None, "{not json"])
+def test_preflight_refuses_a_missing_or_broken_bundle(tmp_path, content):
+    root = make_root(tmp_path)
+    path = root / "crates" / "fair-bioheaders-tools-bundles" / "data" / "bundle.json"
+    if content is None:
+        path.unlink()
+    else:
+        path.write_text(content)
+    with pytest.raises(er.CheckError, match="cannot read the contract bundle"):
         er.preflight("core-v0.1.0", root)
 
 

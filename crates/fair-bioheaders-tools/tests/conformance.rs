@@ -161,51 +161,70 @@ fn current_34bbe21a_suite() {
     assert!(run.superseded.is_empty());
 }
 
-/// Vectors of the prepared v1.0.0 suite the engine is known to get wrong
-/// until a later PR of specs/020 lands: (id, owning PR, reason). The suite
-/// fails when a listed vector passes, so each PR removes its own entries,
-/// and engine 0.11.0 (P13) requires the list to be empty.
-const V100_GAPS: &[(&str, &str, &str)] = &[
-    (
-        "fasta-schema-raw-main-version-3-0",
-        "P2",
-        "raw-main selects v1.0.0 only with rule V8; the engine still reads raw-main as v0.8.0 (FHR 2.1)",
-    ),
-    (
-        "fasta-fhr3-raw-record-markers",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fasta-fhr3-raw-greater-than",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fasta-fhr3-raw-at-sign",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fasta-fhr3-folded-scalar-indicator",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fasta-fhr3-comment-at-sign",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fhp-fasta-fhp2-raw-record-markers",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
-    (
-        "fhp-fasta-fhp2-comment-at-sign",
-        "P7",
-        "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-    ),
+/// A vector of the prepared v1.0.0 suite the engine is known to get wrong
+/// until a later PR of specs/020 lands.
+struct Gap {
+    id: &'static str,
+    /// The specs/020 PR that fixes it.
+    owner: &'static str,
+    reason: &'static str,
+    /// The exact wrong outcome observed (`check_vector`'s message): any other
+    /// failure of a listed vector is a new failure, not the known gap.
+    observed: &'static str,
+}
+
+/// The known gaps. The suite fails when a listed vector passes or fails
+/// differently, so each PR removes its own entries, and engine 0.11.0 (P13)
+/// requires the list to be empty.
+const V100_GAPS: &[Gap] = &[
+    Gap {
+        id: "fasta-schema-raw-main-version-3-0",
+        owner: "P2",
+        reason: "raw-main selects v1.0.0 only with rule V8; the engine still reads raw-main as v0.8.0 (FHR 2.1)",
+        observed: "expected valid, got invalid [SCHEMA.fhr (-): '3.0' is not one of ['2.0', '2.1']]",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-record-markers",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-greater-than",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-raw-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-folded-scalar-indicator",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fasta-fhr3-comment-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fhp-fasta-fhp2-raw-record-markers",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
+    Gap {
+        id: "fhp-fasta-fhp2-comment-at-sign",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
+    },
 ];
 
 /// specs/020 P1: the prepared v1.0.0 suite at the pinned #331 head, read by
@@ -218,14 +237,39 @@ fn prepared_v100_suite() {
         return;
     };
     let manifest = corpus::manifest(&root, pin);
+    // The bundled v1.0.0 bytes are this checkout's (review L3).
+    let bundle: Json =
+        serde_json::from_str(fair_bioheaders_tools_bundles::BUNDLE_JSON).expect("bundle.json");
+    for (kind, path) in [
+        ("FHR", "fhr.json"),
+        ("FHP", "fhp.json"),
+        ("FHGFF3", "fhgff3.json"),
+    ] {
+        let file = bundle["releases"]["v1.0.0"][kind]
+            .as_str()
+            .expect("v1.0.0 row");
+        let entry = &bundle["files"][file];
+        let bytes = std::fs::read(root.join(path)).expect("contract in the checkout");
+        assert_eq!(
+            entry["sha256"].as_str(),
+            Some(corpus::sha256_hex(&bytes).as_str()),
+            "{file} vs {path} at {}",
+            pin.commit
+        );
+        assert_eq!(entry["commit"].as_str(), Some(pin.commit), "{file}");
+    }
+    if let Some(prepared) = bundle["prepared"].get("v1.0.0") {
+        assert_eq!(
+            prepared["commit"].as_str(),
+            Some(pin.commit),
+            "prepared commit vs C_V100"
+        );
+    }
     let engine = EngineBuilder::new()
         .profile("test-v1-prepared")
         .build()
         .expect("engine");
-    let gaps: BTreeMap<&str, (&str, &str)> = V100_GAPS
-        .iter()
-        .map(|(id, pr, why)| (*id, (*pr, *why)))
-        .collect();
+    let gaps: BTreeMap<&str, &Gap> = V100_GAPS.iter().map(|g| (g.id, g)).collect();
     assert_eq!(gaps.len(), V100_GAPS.len(), "duplicate gap ids");
     let mut run = Run::default();
     let mut gapped = Vec::new();
@@ -240,14 +284,25 @@ fn prepared_v100_suite() {
         }
         let result = corpus::check_vector(&engine, &root, vector).map(|_| ());
         match (gaps.get(id), result) {
-            (Some(_), Err(_)) => {
+            (Some(gap), Err(message)) if message == gap.observed => {
                 gapped.push(id.to_owned());
                 run.not_run(format, id, "known-gap:specs/020");
             }
-            (Some((pr, _)), Ok(())) => run.record(
+            (Some(gap), Err(message)) => run.record(
                 format,
                 id,
-                Err(format!("passes now; remove its {pr} entry from V100_GAPS")),
+                Err(format!(
+                    "fails differently from its {} gap ({}): {message}; expected {}",
+                    gap.owner, gap.reason, gap.observed
+                )),
+            ),
+            (Some(gap), Ok(())) => run.record(
+                format,
+                id,
+                Err(format!(
+                    "passes now; remove its {} entry from V100_GAPS",
+                    gap.owner
+                )),
             ),
             (None, result) => run.record(format, id, result),
         }

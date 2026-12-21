@@ -8,8 +8,10 @@
 //! Schema bytes are byte copies of the specification's released (and one
 //! historical draft) contracts, plus the contracts of a release the
 //! specification prepares before its tag (`prepared` in the manifest,
-//! specs/020), which no consumer profile but a test profile lists; `data/bundle.json` records each file's source
-//! and SHA-256, which the core crate's tests verify. This crate has no logic.
+//! specs/020), which no consumer profile but a test profile lists.
+//! `data/bundle.json` records each file's source and SHA-256, which the core
+//! crate's tests verify (`tests/bundle_integrity.rs`). This crate has no
+//! logic.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

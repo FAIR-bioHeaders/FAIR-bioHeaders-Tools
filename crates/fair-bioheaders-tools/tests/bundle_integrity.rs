@@ -90,51 +90,77 @@ fn release_rows_and_profiles_refer_to_bundled_files() {
     }
 }
 
+/// The `prepared` label is tied to the `prepared` table (review M1): a file
+/// is labelled prepared exactly when a prepared release names it and it
+/// came from that release's commit, and no released file claims a prepared
+/// release's commit as its tag. Holds with or without prepared releases, so
+/// it survives the tag refresh (P13).
 #[test]
-fn prepared_releases_name_their_commit() {
+fn prepared_labels_follow_the_prepared_table() {
     let manifest = manifest();
-    let prepared = manifest["prepared"].as_object().expect("prepared");
-    let expected: BTreeSet<&str> = ["v1.0.0"].into();
-    assert_eq!(
-        prepared.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        expected
-    );
-    let commit = prepared["v1.0.0"]["commit"].as_str().unwrap();
-    assert_eq!(commit, "6c898386505e4c6e50f3de13090cfbbe62a0db73");
-    let row = manifest["releases"]["v1.0.0"].as_object().unwrap();
+    let empty = serde_json::Map::new();
+    let prepared = manifest
+        .get("prepared")
+        .map(|p| p.as_object().expect("prepared is an object"))
+        .unwrap_or(&empty);
     let files = manifest["files"].as_object().unwrap();
-    for (kind, file) in row {
-        let entry = &files[file.as_str().unwrap()];
-        if entry["label"] == "prepared" {
-            assert_eq!(entry["commit"].as_str(), Some(commit), "{kind}");
-        } else {
-            // FHT 1.0 is carried unchanged from v0.7.0.
-            assert_eq!(entry["label"].as_str(), Some("released"), "{kind}");
+    let releases = manifest["releases"].as_object().unwrap();
+    let mut owned = std::collections::BTreeMap::new();
+    for (tag, row) in prepared {
+        let commit = row["commit"].as_str().expect("prepared commit");
+        assert_eq!(commit.len(), 40, "{tag}: full commit");
+        let release = releases[tag]
+            .as_object()
+            .expect("prepared release has a row");
+        for file in release.values() {
+            let file = file.as_str().unwrap();
+            if files[file]["label"] == "prepared" {
+                owned.insert(file.to_owned(), commit.to_owned());
+            }
         }
     }
     for (name, entry) in files {
-        if entry["label"] == "prepared" {
+        match owned.get(name) {
+            Some(commit) => {
+                assert_eq!(entry["commit"].as_str(), Some(commit.as_str()), "{name}");
+                assert_eq!(entry["revision"].as_str(), Some(commit.as_str()), "{name}");
+            }
+            None => assert_ne!(
+                entry["label"], "prepared",
+                "{name}: prepared outside the table"
+            ),
+        }
+        if entry["label"] == "released" {
+            let revision = entry["revision"].as_str().unwrap();
             assert!(
-                row.values().any(|f| f.as_str() == Some(name.as_str())),
-                "{name}: prepared but named by no prepared row"
+                revision.starts_with('v') && !prepared.contains_key(revision),
+                "{name}: released from {revision}"
             );
         }
     }
-    let prepared_files: BTreeSet<&str> = files
-        .iter()
-        .filter(|(_, e)| e["label"] == "prepared")
-        .map(|(n, _)| n.as_str())
-        .collect();
-    assert_eq!(
-        prepared_files,
-        ["fhgff3-2.0.json", "fhp-2.0.json", "fhr-3.0.json"].into()
-    );
-    // The contracts state the new majors.
-    for (file, version) in [
-        ("fhr-3.0.json", "3.0"),
-        ("fhp-2.0.json", "2.0"),
-        ("fhgff3-2.0.json", "2.0"),
-    ] {
+}
+
+/// The v1.0.0 contracts state the new majors (prepared now, released after
+/// the tag refresh).
+#[test]
+fn the_v1_contracts_state_the_new_majors() {
+    let manifest = manifest();
+    let row = manifest["releases"]["v1.0.0"]
+        .as_object()
+        .expect("v1.0.0 row");
+    let expected = [
+        ("FHR", "fhr-3.0.json", "3.0"),
+        ("FHP", "fhp-2.0.json", "2.0"),
+        ("FHGFF3", "fhgff3-2.0.json", "2.0"),
+        ("FHT", "fht-1.0.json", "1.0"),
+    ];
+    assert_eq!(row.len(), expected.len());
+    for (kind, file, version) in expected {
+        assert_eq!(row[kind].as_str(), Some(file), "{kind}");
+        assert_eq!(
+            manifest["contracts"][file]["version"].as_str(),
+            Some(version)
+        );
         let bytes = fair_bioheaders_tools_bundles::schema(file).unwrap();
         let schema: Json = serde_json::from_slice(bytes).unwrap();
         assert_eq!(
@@ -142,11 +168,9 @@ fn prepared_releases_name_their_commit() {
             Json::Array(vec![Json::String(version.into())]),
             "{file}"
         );
-        assert_eq!(
-            manifest["contracts"][file]["version"].as_str(),
-            Some(version)
-        );
     }
+    // FHT 1.0 is carried unchanged from v0.7.0.
+    assert_eq!(manifest["files"]["fht-1.0.json"]["label"], "released");
 }
 
 /// The released consumer profiles keep their bytes (their SHA-256 is part of
