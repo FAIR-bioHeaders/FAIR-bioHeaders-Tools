@@ -9,7 +9,7 @@ name: Wasm
 # artifacts from the same module (the module, the npm package and the Maven
 # jars, with their notices; packaging/build.sh), checks them and runs each
 # installed. release.yml calls this workflow for core-v* tags and attests and
-# attaches those artifacts. Nothing is published to npm or Maven Central.
+# attaches those artifacts. Nothing here publishes; maven-central.yml publishes to Maven Central on a maintainer's trigger.
 
 on:
   push:

@@ -846,6 +846,125 @@ def test_check_wasm_refuses_extra_files_and_wrong_pom(tmp_path):
         er.check_wasm(w, "0.1.0")
 
 
+def make_maven_signed(
+    directory, version="0.1.0", asc=b"-----BEGIN PGP SIGNATURE-----\nx\n"
+):
+    """The four Maven files, each with a (fake armored) .asc."""
+    make_wasm(directory, version)
+    for name in er.maven_files(version):
+        (directory / f"{name}.asc").write_bytes(asc)
+    for name in er.wasm_files(version):
+        if name not in er.maven_files(version):
+            (directory / name).unlink()
+    return directory
+
+
+def test_maven_bundle_layout_and_checksums(tmp_path, capsys):
+    src = make_maven_signed(tmp_path / "m")
+    out = tmp_path / "bundle.zip"
+    names = er.maven_bundle(src, "0.1.0", out)
+    base = "io/github/fair-bioheaders/fair-bioheaders-core-wasm/0.1.0/"
+    assert len(names) == 16 and all(n.startswith(base) for n in names)
+    with zipfile.ZipFile(out) as archive:
+        assert sorted(archive.namelist()) == names
+        pom = f"{er.MAVEN_ARTIFACT}-0.1.0.pom"
+        data = archive.read(base + pom)
+        assert data == (src / pom).read_bytes()
+        assert archive.read(base + pom + ".sha1").decode() == (
+            hashlib.sha1(data).hexdigest() + "\n"
+        )
+        assert archive.read(base + pom + ".md5").decode() == (
+            hashlib.md5(data).hexdigest() + "\n"
+        )
+        assert base + pom + ".asc.md5" not in names
+    again = tmp_path / "again.zip"
+    er.maven_bundle(src, "0.1.0", again)
+    assert again.read_bytes() == out.read_bytes()
+    assert (
+        er.main(
+            [
+                "maven-bundle",
+                str(src),
+                "--version",
+                "0.1.0",
+                "--out",
+                str(tmp_path / "cli.zip"),
+            ]
+        )
+        == 0
+    )
+    assert len(capsys.readouterr().out.split()) == 16
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.jar.asc").unlink(),
+            "missing files",
+        ),
+        (lambda d: (d / "stray.txt").write_text("x"), "unexpected files"),
+        (lambda d: (d / "fhcore-0.1.0.wasm").write_bytes(b"\0asm"), "unexpected files"),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(
+                b"junk"
+            ),
+            "armored",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.pom.asc").write_bytes(b""),
+            "empty",
+        ),
+        (
+            lambda d: (d / "fair-bioheaders-core-wasm-0.1.0.md5").write_text("x"),
+            "unexpected files",
+        ),
+    ],
+)
+def test_maven_bundle_refuses(tmp_path, change, message):
+    src = make_maven_signed(tmp_path / "m")
+    change(src)
+    with pytest.raises(er.CheckError, match=message):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    assert not (tmp_path / "b.zip").exists()
+
+
+def test_maven_bundle_refuses_bad_version_and_output(tmp_path):
+    src = make_maven_signed(tmp_path / "m")
+    with pytest.raises(er.CheckError, match="not X.Y.Z"):
+        er.maven_bundle(src, "0.1.0-SNAPSHOT", tmp_path / "b.zip")
+    with pytest.raises(er.CheckError, match="not X.Y.Z"):
+        er.maven_bundle(src, "0.1", tmp_path / "b.zip")
+    with pytest.raises(er.CheckError, match="input directory"):
+        er.maven_bundle(src, "0.1.0", src / "b.zip")
+    existing = tmp_path / "b.zip"
+    existing.write_text("x")
+    with pytest.raises(er.CheckError, match="already exists"):
+        er.maven_bundle(src, "0.1.0", existing)
+
+
+def test_maven_bundle_refuses_symlinks_directories_and_dangling_out(tmp_path):
+    src = make_maven_signed(tmp_path / "m")
+    jar = src / "fair-bioheaders-core-wasm-0.1.0.jar"
+    real = tmp_path / "real.jar"
+    jar.rename(real)
+    jar.symlink_to(real)
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.unlink()
+    jar.mkdir()
+    with pytest.raises(er.CheckError, match="not a regular file"):
+        er.maven_bundle(src, "0.1.0", tmp_path / "b.zip")
+    jar.rmdir()
+    real.rename(jar)
+    target = tmp_path / "victim"
+    dangling = tmp_path / "out.zip"
+    dangling.symlink_to(target)
+    with pytest.raises(er.CheckError, match="already exists"):
+        er.maven_bundle(src, "0.1.0", dangling)
+    assert not target.exists()
+
+
 def test_check_dist_with_wasm(tmp_path, capsys):
     dist = make_dist(tmp_path / "dist")
     with pytest.raises(er.CheckError, match="missing files: fair-bioheaders-core"):

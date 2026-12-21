@@ -51,12 +51,20 @@ Compare the full fingerprint, not the short key ID.
 - **Never in a repository.** No secret key material, passphrase or
   revocation certificate is committed to any FAIR-bioHeaders repository,
   in any form, encrypted or not. Only the public key lives here.
-- **Who signs.** Until the release workflow is automated, a maintainer
-  signs locally from the attested GitHub Release files (see
-  [ENGINE-RELEASE.md](ENGINE-RELEASE.md), "The Wasm packages"). When the
-  protected, manually triggered GitHub Actions workflow is added, the key
-  is stored as a secret of a protected environment that requires a
-  maintainer's approval, and this file is updated.
+- **Who signs.** The protected, manually triggered
+  [`maven-central.yml`](../.github/workflows/maven-central.yml) workflow signs
+  the four Maven files of an attested release. The armored secret key and its
+  passphrase are secrets (`MAVEN_GPG_PRIVATE_KEY`, `MAVEN_GPG_PASSPHRASE`) of
+  the `maven-central` environment, which requires a maintainer's approval
+  before any job can read them. The workflow imports the key into a
+  throwaway `GNUPGHOME`, refuses any key whose fingerprint is not the one
+  above, verifies each signature and deletes the key at the end. A
+  maintainer can still sign locally (the manual route in
+  [ENGINE-RELEASE.md](ENGINE-RELEASE.md), "The Wasm packages"). Rotating
+  or revoking the key means updating that environment secret too. A later
+  hardening option: export only a signing subkey for CI
+  (`gpg --export-secret-subkeys`), keeping the primary key offline; the
+  workflow's fingerprint checks would then name the subkey.
 
 ## Expiry and rotation
 
