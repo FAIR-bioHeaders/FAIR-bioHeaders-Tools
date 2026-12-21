@@ -1832,7 +1832,19 @@ fn check_snapshot(
             models
                 .iter()
                 .filter(|m| usable(m, "featureId"))
-                .try_for_each(|m| check_target(m, &inventory))
+                .try_for_each(|m| {
+                    if !evidence {
+                        // Legacy reports marked Unicode table use even on successful
+                        // K4 checks. Preserve that observable fallback signal without
+                        // building diagnostic strings. K5 sees the same model IDs.
+                        for key in ["modelId", "featureId"] {
+                            if let Some(id) = m.get(key).and_then(Value::as_str) {
+                                yaml::py_repr_len(id);
+                            }
+                        }
+                    }
+                    check_target(m, &inventory)
+                })
         });
         if targets.is_err() || models.iter().all(|m| usable(m, "featureId")) {
             record("K4", "complete inventory evaluated", targets)?;
@@ -2140,33 +2152,29 @@ impl RowIndex {
 
 /// K4: `featureId` resolves to exactly one local root gene row.
 fn check_target(model: &Value, rows: &RowIndex) -> Result<(), Stop> {
-    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
     let feature_id = py_str(model.get("featureId"));
     let found = rows
         .rows
         .get(feature_id.as_bytes())
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let shown_feature = yaml::py_repr(&feature_id);
-    match found {
+    // Rendering a diagnostic can set the unicode-repr divergence marker.
+    // Only inspect the display form if we actually need that diagnostic.
+    let suffix = match found {
         [(kind, has_parent)] if kind == b"gene" || kind == b"SO:0000704" => {
-            if *has_parent {
-                Err(Stop::Refused(Refusal::new(
-                    "K4",
-                    format!(
-                        "Model {model_id} must target one local gene row: {shown_feature} has a Parent \
-                         attribute, so it is not a root gene row"
-                    ),
-                )))
-            } else {
-                Ok(())
+            if !has_parent {
+                return Ok(());
             }
+            " has a Parent attribute, so it is not a root gene row"
         }
-        _ => Err(Stop::Refused(Refusal::new(
-            "K4",
-            format!("Model {model_id} must target one local gene row: {shown_feature}"),
-        ))),
-    }
+        _ => "",
+    };
+    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
+    let shown_feature = yaml::py_repr(&feature_id);
+    Err(Stop::Refused(Refusal::new(
+        "K4",
+        format!("Model {model_id} must target one local gene row: {shown_feature}{suffix}"),
+    )))
 }
 
 type LinkKeys = BTreeMap<&'static str, String>;
@@ -2220,21 +2228,19 @@ fn links_match(left: &LinkKeys, right: &LinkKeys) -> bool {
 
 /// K5: comparable with, and never contradicting, the file genome link.
 fn check_reference(model: &Value, file_keys: &LinkKeys) -> Result<(), Stop> {
-    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
     let keys = reference_keys(model);
-    if links_conflict(&keys, file_keys) {
-        return Err(Stop::Refused(Refusal::new(
-            "K5",
-            format!("Model {model_id} carries a reference that contradicts the file genome link"),
-        )));
-    }
-    if !links_match(&keys, file_keys) {
-        return Err(Stop::Refused(Refusal::new(
-            "K5",
-            format!("Model {model_id} has no reference form comparable with the file genome link"),
-        )));
-    }
-    Ok(())
+    let detail = if links_conflict(&keys, file_keys) {
+        "carries a reference that contradicts the file genome link"
+    } else if !links_match(&keys, file_keys) {
+        "has no reference form comparable with the file genome link"
+    } else {
+        return Ok(());
+    };
+    let model_id = yaml::py_repr(&py_str(model.get("modelId")));
+    Err(Stop::Refused(Refusal::new(
+        "K5",
+        format!("Model {model_id} {detail}"),
+    )))
 }
 
 /// A snapshot that passed K1–K5 (the reference's `Snapshot`).

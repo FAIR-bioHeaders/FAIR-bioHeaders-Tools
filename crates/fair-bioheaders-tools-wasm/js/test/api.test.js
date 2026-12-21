@@ -1776,6 +1776,32 @@ test("FHGM: D4 separates the base, independent rules and blocked history", { ski
     assert.deepEqual([blocked.model, blocked.rules.B1.status, blocked.snapshots[0].rules.B1.status, blocked.rules.K6.status],
       ["not-run", "pass", "reject", "not-run"]);
   }
+  // A stale checksum takes precedence even when K1 would reject the overlay.
+  const broken = fhgmCarrier(engine, { edit: (t) => t.replace("x-fhgm-models:", "x-no-models:") });
+  assert.equal(check(broken).rule, "K1");
+  const mixed = new Uint8Array([...broken, 10]);
+  for (const prior of [stale, mixed]) {
+    const blocked = check(carrier, [prior]);
+    assert.equal(blocked.rule, "B1");
+    assert.equal(blocked.snapshots[0].rules.K1.status, "not-run");
+  }
+  const noModel = check(fhgmCarrier(engine, { edit: (t) => t.replace('"modelId":"m0",', "") }));
+  assert.deepEqual([noModel.rules.K2.status, noModel.rules.K3.status, noModel.rules.K4.status],
+    ["reject", "not-run", "pass"]);
+  const noTarget = check(fhgmCarrier(engine, { edit: (t) => t.replace('"featureId":"g0",', "") }));
+  assert.deepEqual([noTarget.rules.K2.status, noTarget.rules.K3.status, noTarget.rules.K4.status],
+    ["reject", "pass", "not-run"]);
+
+  // An unavailable inventory must not mask an independent K5 rejection.
+  const badRows = (t) => t.replace("ID=g0", "ID=g0;ID=duplicate");
+  const unavailable = check(fhgmCarrier(engine, { edit: badRows }));
+  assert.deepEqual([unavailable.model, unavailable.rule], ["not-run", "K4"]);
+  const conflict = check(fhgmCarrier(engine, {
+    edit: (t) => badRows(t).replace("SYNTHETIC_ASSEMBLY.1", "SYNTHETIC_ASSEMBLY.2"),
+  }));
+  assert.deepEqual([conflict.model, conflict.rule, conflict.rules.K4.status, conflict.rules.K5.status],
+    ["reject", "K5", "not-run", "reject"]);
+  assert.equal(conflict.reason, conflict.rules.K5.reason);
   const missing = fhgmCarrier(engine, { edit: (text) => text.replace(`,"reference":{"genomeReference":${FHGM_GENOME}}`, "") });
   const r = check(missing);
   assert.deepEqual([r.rule, r.rules.K3.status, r.rules.K4.status, r.rules.K5.status, r.rules.K6.status],
@@ -1815,6 +1841,14 @@ test("FHGM: argument checks come first, in the documented order", { skip }, () =
   // predecessor, all before anything is read.
   const raw = (...args) => core.raw("fh_fhgm_check_models", engine.handle, ...args);
   const message = (out) => [out.rc, JSON.parse(out.json).message];
+  assert.equal(FHGM.EVIDENCE, 4);
+  for (const flags of [6, 8]) {
+    assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], FHGM.NATIVE, flags)),
+      [3, `unknown flags 0x${flags.toString(16)}`]);
+  }
+  const closed = core.rawFhgm(engine.handle, c1, [], FHGM.NATIVE, FHGM.EVIDENCE);
+  assert.equal(closed.rc, 0);
+  assert.equal(JSON.parse(closed.json).status, "lane");
   assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], FHGM.NATIVE, 2)), [3, "unknown flags 0x2"]);
   assert.deepEqual(message(core.rawFhgm(engine.handle, c1, [], 2, FHGM.ENABLED)), [3, "contract must be FH_FHGM_NATIVE or FH_FHGM_DRAFT"]);
   assert.equal(core.rawFhgm(engine.handle, c1, [], -1, 0).rc, 3);
@@ -1883,8 +1917,17 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
   const SLOW = { coarse: 2 ** 22, fine: 2 ** 18 };
   const badPredecessor = fhgmCarrier(base, { tail: fhgmBadIdRow(110000) });
   const missingTaxon = (t) => t.replace('#~taxon: {"name":"Synthetic example"}\n', "");
+  // Exercise flag 1 directly as Java does. The JS wrapper adds flag 4.
+  const legacy = (engine, data, predecessors) => {
+    const out = engine.core.rawFhgm(engine.handle, data, predecessors, FHGM.NATIVE, FHGM.ENABLED);
+    if (out.rc !== 0) throw new FhError(out.rc, JSON.parse(out.json).message);
+    return out;
+  };
   const cases = [
     ["golden", c2, [c1]],
+    ["legacy revision", c2, [c1], legacy],
+    ["legacy large inventory", rows, [], legacy],
+    ["legacy unresolved pointers", many2, [], legacy],
     ["the lane closed", c2, [c1], { enabled: false }],
     ["the draft lane", c2, [c1], { enabled: true, contract: "draft" }],
     ["gzip", gzipSync(c2), [c1]],
@@ -1925,7 +1968,11 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
   const MAX = 2 ** 32;
   const STEP = 2 ** 16;
   for (const [what, data, predecessors, opts = { enabled: true }, steps] of cases) {
-    const reference = base.fhgmCheckModels(data, predecessors, opts);
+    const run = (engine) => opts === legacy
+      ? legacy(engine, data, predecessors)
+      : engine.fhgmCheckModels(data, predecessors, opts);
+    const reference = run(base);
+    if (opts === legacy) assert.equal(JSON.parse(reference.json).report.rules.B1, undefined);
     const start = [...new Set([data, ...predecessors])].reduce((n, b) => n + b.length, 0);
     const attempt = (free) => {
       const core = FhCore.fromModule(module_);
@@ -1942,7 +1989,7 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
       }
       let r;
       try {
-        r = engine.fhgmCheckModels(data, predecessors, opts);
+        r = run(engine);
       } catch (e) {
         assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} bytes free: ${e.code} ${e.message}`);
         assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
