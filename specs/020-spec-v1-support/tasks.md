@@ -29,7 +29,7 @@ the merge command to a maintainer.
   unless every check passes (`refresh_bundle_test.py`).
 - [x] T011 `bundles/src/lib.rs`: include the new files; `Bundle` parses `prepared` and
   `contracts`; engines compile only their profile's files (`selection::profile_files`, review M5).
-- [ ] T011a P2 `current_fhr_version` reads `Bundle.contracts` instead of parsing the
+- [x] T011a P2 `current_fhr_version` reads `Bundle.contracts` instead of parsing the
   `schemaVersion` enum (no non-test reader of `contracts` until V8 uses it).
 - [x] T012 `rust.yml` and `tests/corpus/mod.rs`: corpus `FH_SPEC_V100` at the #331 commit
   (manifest digest and vector count pinned); conformance test with an expected-gap list (vector →
@@ -49,19 +49,28 @@ the merge command to a maintainer.
 
 ## Phase 2: Selection and schema rule families (P2–P6)
 
-- [ ] T020 [P] P2 `selection.rs`: V8 after V6, before V1/V5 (research R-05); `warnings()` adds
+- [x] T020 [P] P2 `selection.rs`: V8 after V6, before V1/V5 (research R-05); `warnings()` adds
   V8; `Choice::Selected.rule = "V8"`.
-- [ ] T021 [P] P2 `data/profiles/family-1.json` (current v1.0.0) as the default profile;
+- [x] T021 [P] P2 `data/profiles/family-1.json` (current v1.0.0) as the default profile;
   `python.json`, `test-narrow.json` unchanged; `diagnostics.rs` `V8.earlier-major`; snapshot.
-- [ ] T021a [P] P2 Notes from P1: the #331 V8 vectors list no `warnings`, so P2 tests the
+- [x] T021a [P] P2 Notes from P1: the #331 V8 vectors list no `warnings`, so P2 tests the
   `V8.earlier-major` warning itself; `fasta-schema-raw-main-version-3-0-raw-record-markers` passes
   today only because v0.8.0 rejects `'3.0'` and becomes a P7 gap once raw-main selects v1.0.0;
   remove `test-v1-prepared` when `family-1` lands. `fasta-fhr3-schema-other-value` and
   `fasta-fhr3-schema-trailing-newline` pass today against v0.8.0 (V5 rejects `'3.0'`); P2 must
   confirm that the FHR 3.0 schema pattern rejects them once V5 selects v1.0.0.
-- [ ] T022 [P] P2 Tests: the V8 vectors (`fasta-schema-raw-main-version-2-1`,
+- [x] T022 [P] P2 Tests: the V8 vectors (`fasta-schema-raw-main-version-2-1`,
   `-2-1-invalid`, `-2-5`, `-3-0`, FHP/FHGFF3 raw-main 1.2 and 1.5, `fasta-schema-other-value-*`);
   `test-narrow` never takes V8; V6 precedence; prepared rows skipped.
+- [x] T022a P2 opened as Tools#360 (draft). `family-1` is the Rust, C ABI and Wasm default; the
+  PyO3 binding keeps `python` because Tools-Python's `_engine.py` builds engines without a
+  profile and reads v0.8.0 (open point). C-V100 under `family-1`: 394/401 run vectors pass,
+  7 R11 gaps (P7, including `fasta-schema-raw-main-version-3-0-raw-record-markers`); C-FROZEN
+  and C-SOURCE pass unchanged under `family-1`; parity tests against the toolkit 0.13 reference
+  run `python` explicitly. Default engine start-up 5.2 ms / 3.11 MB live heap (`python` 3.9 ms
+  / 2.38 MB).
+- [ ] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
+  default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
 - [ ] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
   over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
 - [ ] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
@@ -81,7 +90,7 @@ the merge command to a maintainer.
 - [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
   checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
   `schema` pattern tests (V5 value with `'3.0'` invalid).
-- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list.
+- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360).
 
 ## Phase 3: R11 keyed (P7)
 
