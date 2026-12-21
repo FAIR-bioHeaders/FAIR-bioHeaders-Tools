@@ -51,6 +51,7 @@ pub mod selection;
 pub mod seqcol;
 pub mod serialize;
 pub mod strip;
+pub mod text;
 pub mod value;
 pub mod vitalstats;
 pub mod yaml;

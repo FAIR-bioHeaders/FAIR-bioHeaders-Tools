@@ -12,7 +12,8 @@ profile is now `family-1`, which reads raw-main as the prepared
 Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
 reads records that state an earlier major. Also: the v1.0.0 contracts are
 bundled as a prepared release, an engine compiles only its profile's
-schemas, one engine fix (`python-number` ties), and release tooling (a
+schemas, the v1.0.0 non-blank rules are pinned with a shared `is_schema_space`
+predicate, one engine fix (`python-number` ties), and release tooling (a
 manually triggered `Maven Central` workflow signs and uploads the attested
 Wasm Maven files of a `core-v*` release for a maintainer to publish;
 `engine_release.py maven-bundle` builds the bundle; CI still does not
@@ -30,6 +31,34 @@ Fixed:
   to the header report's `schema` inexact mark. A caller that falls back
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
+
+Changed (specs/020 P3, FAIR-bioHeaders-Specification#330):
+- **Non-blank values, `minItems` and the required author `name` are
+  checked by the bundled v1.0.0 JSON Schemas, one error each at the
+  value's JSON Pointer.** Under `family-1`, a blank required text,
+  author/software/source name, `taxon.name`, list item, `identifier`
+  suffix (`'doi: '`) or legacy FHR `assemblySoftware` string, and an empty
+  author list, is rejected with the schema's message, e.g.
+  `'\ufeff' does not match '[^\\t-\\r \\x1c-\\x1f…\\ufeff]'` at
+  `/version` or `[] should be non-empty` at `/metadataAuthor`; U+200B is
+  text. An empty string fails both `minLength` and the class, and both are
+  reported (as Python `jsonschema` does), `minLength` first. Combine,
+  convert and the microdata export validate what they write, so none of
+  them emits a blank value under 3.0. All C-V100 vectors for these rules
+  are pinned by code, pointer and message (`v100_non_blank_by_vector`).
+- **New `text` module: `is_schema_space` and `is_blank`, the contracts'
+  non-blank class.** It equals the compiled schema pattern on every code
+  point (tested U+0000 to U+10FFFF) and differs from `char::is_whitespace`
+  and `str::trim` exactly on U+001C–U+001F and U+FEFF. No engine check
+  needed it yet: the native `trim`/`is_whitespace` uses (Python `\s`
+  parity in R14 and G2, HTML whitespace in microdata, SeqCol and the
+  header report's message folding) are not blank checks on contract
+  values.
+- **A failed `anyOf`/`oneOf` in a verify report reads like Python
+  `jsonschema`:** `' ' is not valid under any of the given schemas`
+  instead of the Rust validator's `" " is not valid under any of the
+  schemas listed in the 'anyOf' keyword` (FHR 3.0's `assemblySoftware`).
+  The toolkit-parity path already used this wording.
 
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as

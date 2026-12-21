@@ -484,6 +484,13 @@ fn python_message(error: &ValidationError<'_>, _instance: &Json) -> String {
         }
         K::MinLength { .. } => format!("{} should be non-empty", shown(error.instance())),
         K::MinItems { .. } => format!("{} should be non-empty", shown(error.instance())),
+        // Python `jsonschema`'s wording, as the toolkit-parity path
+        // (`python_error`) already writes it; FHR 3.0's legacy
+        // `assemblySoftware` string reaches it (specs/020 P3).
+        K::AnyOf { .. } | K::OneOfNotValid { .. } => format!(
+            "{} is not valid under any of the given schemas",
+            shown(error.instance())
+        ),
         K::Minimum { limit } => format!(
             "{} is less than the minimum of {}",
             shown(error.instance()),
