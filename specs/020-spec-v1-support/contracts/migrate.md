@@ -203,7 +203,7 @@ in `changes[]` (M9) with its pointer, old and new value. Nothing else is changed
 | A1 | `schema` | the `schema` value is a FAIR-bioHeaders citation of the source's header type (raw-main of either repository name, a raw tag URL, a w3id URL; with or without the w3id trailing slash) | set to `https://w3id.org/fair-bioheaders/<fhr\|fhp\|fhgff3>/v1.0.0`. Any other FHR value (V5) is not changed: `needs` reason `schema-not-fair-bioheaders` (M7). |
 | A2 | `schemaVersion` | always (migratable source) | set to the string `"3.0"` (FHR) or `"2.0"` (FHP, FHGFF3); written quoted (`'3.0'`) |
 | A3 | `taxon-uri` | `/taxon/uri` is `https://identifiers.org/taxonomy:<digits>` with leading zeros, and the number is not all zeros | `https://identifiers.org/taxonomy:<digits without leading zeros>`. Reachable from valid sources: every FHR 2.x, FHP 1.x and FHGFF3 1.x contract has `^https://identifiers\.org/taxonomy:[0-9]+$`, which admits leading zeros; 3.0 requires `[1-9][0-9]*`. An all-zero number is not changed (`needs`, `taxon-uri-form`). No other taxon form is rewritten; in particular there is no `http` → `https` rule (no valid source can hold `http`, and a caller-supplied value is the caller's to fix: `taxon-uri-form`). |
-| A4 | `parent-checksum` | a `/derivedFrom/N/checksum` equal, as an exact string, to a ledger entry's `old`, where `new` differs (M8); also on an already-current record (M3.3) | set to that entry's `new`. A non-canonical value (M4.1) is compared through its canonical re-encoding; then the change records `"nonCanonical": true`. |
+| A4 | `parent-checksum` | a `/derivedFrom/N/checksum` equal, as an exact string, to a ledger entry's `old`, where `new` differs (M8); also on an already-current record (M3.3) | set to that entry's `new`. A non-canonical value (M4.1) is compared through its canonical re-encoding; then the change records `"non_canonical": true`. |
 | A5 | `header-rewritten` | file input | the header is written by `serialize::header` for the container (M5.1) |
 | A6 | `checksum` | file input | the root `checksum` is recomputed over the migrated file (the `combine` stamp path) |
 | A6' | `checksum-kept` | metadata input | the root `checksum` is kept as is, with warning `MIGRATE.checksum-not-recomputed`: combining the migrated metadata with its sequence (`bioheaders combine`) stamps the new checksum |
@@ -379,7 +379,7 @@ A need:
   "message": "'uri' is a required property",
   "suggestions": [
     {"operations": [{"op": "add", "path": "/taxon/uri",
-                     "valueHint": "an accepted taxon URL, e.g. https://identifiers.org/taxonomy:<taxid>"}],
+                     "value_hint": "an accepted taxon URL, e.g. https://identifiers.org/taxonomy:<taxid>"}],
      "mechanical": false, "lossy": false, "review": true}
   ],
   "cli": ["--set /taxon/uri=<taxon URL>"]
@@ -391,7 +391,7 @@ A need:
   contract).
 - `suggestions` is a list of alternatives. Each alternative is a list of `operations` that
   together resolve the need. An operation has `value` when migrate can compute it, else
-  `valueHint` (prose, not a value; never applied). Each alternative carries three flags:
+  `value_hint` (prose, not a value; never applied). Each alternative carries three flags:
   - `mechanical`: every operation has a `value`. A mechanical alternative is *mechanically
     applicable*: a program can apply it as written. That does not make it right.
   - `lossy`: it removes or overwrites a source value without keeping it elsewhere.
@@ -429,15 +429,15 @@ Reasons (append-only, M11.2). Anything not in the table is `schema-error`.
 
 | Reason | Target-contract error | Suggestions (flags: m = mechanical, l = lossy, r = review) |
 | --- | --- | --- |
-| `blank-value` | `minLength` or the non-blank class on a string that is blank (all schema space): required (`/genome`, `/proteome`, `/annotation`, `/version`, a software or source `name`) or optional (`/taxon/name`, the legacy FHR `assemblySoftware` string) | `replace` with `valueHint` (r); for an optional field also `remove` (m) |
-| `blank-item` | the same on a blank string list item (`/genomeSynonym/N`, `/instrument/N`, `.../commandLineOption/N`, `/identifier/N` blank after its prefix) | `remove` the item (m); or `replace` with `valueHint` (r) |
-| `value-form` | a pattern on a string or list item that is not blank and not covered below (`identifier: ["doi:a\rb"]`, a control character) | `replace` with `valueHint` (r); for an optional field or a list item also `remove` (m, l) |
-| `empty-author-list` | `minItems` on `/metadataAuthor` or `/assemblyAuthor` | `add` at `<list>/-` of `{"name": ...}` (`valueHint`, r) |
-| `author-name-missing` | `required: name` on an author | `add` at `<author>/name` (`valueHint`, r) |
-| `taxon-uri-missing` | `required: uri` on `/taxon` | `add /taxon/uri` (`valueHint`, r) |
-| `taxon-uri-form` | the `taxon.uri` pattern (an unlisted form, `taxonomy:0`) | `replace /taxon/uri` (`valueHint` listing the accepted forms, r) |
-| `author-id-name-type` | the `nameType` `if`/`then` (ORCID on `Organizational`, ROR on `Personal`) | `remove <author>/uri` (m, l); or `replace <author>/uri` with the right kind of identifier (`valueHint`, r); or `replace <author>/nameType` with the other value (m, r: it states whether the author is a person) |
-| `link-form` | the R14 link pattern or `format: uri` on a link field (including an author `uri` under `properties/uri`) | `replace` (`valueHint`: ASCII, percent-encoded, punycode host; r); or `remove` (m, l) |
+| `blank-value` | `minLength` or the non-blank class on a string that is blank (all schema space): required (`/genome`, `/proteome`, `/annotation`, `/version`, a software or source `name`) or optional (`/taxon/name`, the legacy FHR `assemblySoftware` string) | `replace` with `value_hint` (r); for an optional field also `remove` (m) |
+| `blank-item` | the same on a blank string list item (`/genomeSynonym/N`, `/instrument/N`, `.../commandLineOption/N`, `/identifier/N` blank after its prefix) | `remove` the item (m); or `replace` with `value_hint` (r) |
+| `value-form` | a pattern on a string or list item that is not blank and not covered below (`identifier: ["doi:a\rb"]`, a control character) | `replace` with `value_hint` (r); for an optional field or a list item also `remove` (m, l) |
+| `empty-author-list` | `minItems` on `/metadataAuthor` or `/assemblyAuthor` | `add` at `<list>/-` of `{"name": ...}` (`value_hint`, r) |
+| `author-name-missing` | `required: name` on an author | `add` at `<author>/name` (`value_hint`, r) |
+| `taxon-uri-missing` | `required: uri` on `/taxon` | `add /taxon/uri` (`value_hint`, r) |
+| `taxon-uri-form` | the `taxon.uri` pattern (an unlisted form, `taxonomy:0`) | `replace /taxon/uri` (`value_hint` listing the accepted forms, r) |
+| `author-id-name-type` | the `nameType` `if`/`then` (ORCID on `Organizational`, ROR on `Personal`) | `remove <author>/uri` (m, l); or `replace <author>/uri` with the right kind of identifier (`value_hint`, r); or `replace <author>/nameType` with the other value (m, r: it states whether the author is a person) |
+| `link-form` | the R14 link pattern or `format: uri` on a link field (including an author `uri` under `properties/uri`) | `replace` (`value_hint`: ASCII, percent-encoded, punycode host; r); or `remove` (m, l) |
 | `schema-not-fair-bioheaders` | FHR `schema` pattern (a V5 value that A1 does not rewrite) | (a) keep the old value as a link: `add /relatedLink/-` (or `add /relatedLink` with a one-item array when absent) with `value` = the old value, and `replace /schema` with `value` = the v1.0.0 URL (m). Offered only when the old value passes the target `relatedLink` item pattern and `format`, so it cannot create a new need. (b) drop it: `replace /schema` with the v1.0.0 URL (m, l). Never applied by migrate (plan decision 6). |
 | `parent-checksum-non-canonical` | M4.1: a non-canonical `/derivedFrom/N/checksum` with no ledger match | `replace` with `value` = the canonical encoding of the same digest (m, r). The message says the parent may since have been migrated; then its new checksum is the right value, and a ledger match does it (M8). |
 | `number-not-representable` | M5.2 | `replace` with `value` = the written value (m, l) |
@@ -453,21 +453,21 @@ Migrating a file changes its checksum, and files derived from it name the old on
 (`derivedFrom[].checksum`). Parents are migrated first; the ledger carries their new checksums
 to the children.
 
-Document (`--ledger FILE`; the `ledger` option). It is written by the engine's hosts, so its keys
-follow the result document (M9):
+Document (`--ledger FILE`; the `ledger` option). It is a file document, so it uses `snake_case`
+keys, `ledger_version` and `report_version`'s rule (M9), whichever host writes it:
 
 ```json
 {
-  "ledgerVersion": "1.0",
+  "ledger_version": "1.0",
   "entries": [
-    {"file": "genome.fhr.fa", "headerType": "FHR",
+    {"file": "genome.fhr.fa", "header_type": "FHR",
      "old": "F7Y4AtI2CcmMrp8sbNwopvBxvXpELbsEls0QupiEY0c=",
      "new": "kz1vNw0x0yQyN0bHLu1ZXrBqf5hVu2cZDCFRj1bW0Hg="}
   ]
 }
 ```
 
-- `old` and `new` are canonical checksums (else `bad-ledger`). `file` and `headerType` are
+- `old` and `new` are canonical checksums (else `bad-ledger`). `file` and `header_type` are
   informational: migrate never opens `file` and never reads a parent.
 - Matching is by exact string (FORMAT R4: compare checksums as exact strings, never by decoding
   them). The one decoding step is M4.1: a non-canonical `derivedFrom` value is re-encoded
@@ -494,7 +494,7 @@ each file is migrated after its parents, and its own entry then serves its child
 
 ### M8.2 Returning and writing an entry
 
-- A `migrated` file input returns `ledger_entry` = `{file: label, headerType, old: verified
+- A `migrated` file input returns `ledger_entry` = `{file: label, header_type, old: verified
   source checksum, new: stamped checksum}`. An `unchanged` file input returns its identity entry
   (M3.3). A metadata input returns no entry (its checksum was not recomputed). `needs-input`,
   `refused` and `--check` return none.
@@ -527,55 +527,59 @@ their identity entries reach the ledger. Ordering a directory is a host convenie
 slice); the engine handles one file per call. `bioheaders verify-links` after migration checks
 the result against the migrated parents.
 
-## M9 The result document (`reportVersion` 1.0)
+## M9 The result document (`report_version` 1.0)
 
 The same document from every binding and from `bioheaders migrate --report FILE` (standard error
 when `--report` is not given and the output goes to standard output; standard output for
 `--check`). The CLI writes the engine's document unchanged.
 
-**Key style.** Engine result documents are not uniform on Tools main today: the C ABI's
-`fh_result_json` is `camelCase` (`Report::to_json`: `headerLine`, `notRunReason`), while the Wasm
-result documents and the PyO3 dicts are `snake_case` (`header_line`). The 1.x stability promise
-(Tools#364) sets `camelCase` keys and a `reportVersion` field for engine result documents.
-Migrate is new, so it follows #364: `camelCase` keys and `reportVersion`. Diagnostics have the
-flattened form of `Report::to_json` (`severity`, `code`, `rule`, `layer`, `message`,
-`headerLine`, `byteOffset`, `byteLen`, `jsonPointer`). Every **top-level** key is always present
-(null when it does not apply). Keys are only ever added (M11.3).
+**Key style.** Each surface keeps its own key style (Tools#364). The file documents use
+`snake_case` keys and `report_version`, whichever host writes them: the `--report FILE`
+document and the ledger. The in-memory result follows the surface. Through the C ABI
+(`fh_result_json`, `Report::to_json`) it is `camelCase` with `reportVersion` (`headerLine`,
+`notRunReason`). Through Wasm and PyO3 it is `snake_case` with `report_version`
+(`header_line`). The example and the key tables below use the `snake_case` form. The `camelCase`
+form is the same document with each key converted (`report_version` is `reportVersion`,
+`ledger_entry` is `ledgerEntry`). Values, including `changes[].kind` values such as
+`schemaVersion`, are the same in both. Diagnostics have the flattened form of `Report::to_json`
+(`severity`, `code`, `rule`, `layer`, `message`, `header_line`, `byte_offset`, `byte_len`,
+`json_pointer`). Every **top-level** key is always present (null when it does not apply). Keys
+are only ever added (M11.3).
 
 ```json
 {
-  "reportVersion": "1.0",
+  "report_version": "1.0",
   "operation": "migrate",
   "status": "migrated",
   "container": "fasta",
   "compression": "plain",
   "source": {
-    "headerType": "FHR", "release": "v0.8.0", "rule": "V8",
+    "header_type": "FHR", "release": "v0.8.0", "rule": "V8",
     "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json",
-    "schemaVersion": "2.1"
+    "schema_version": "2.1"
   },
   "target": {
-    "headerType": "FHR", "release": "v1.0.0",
-    "schema": "https://w3id.org/fair-bioheaders/fhr/v1.0.0", "schemaVersion": "3.0"
+    "header_type": "FHR", "release": "v1.0.0",
+    "schema": "https://w3id.org/fair-bioheaders/fhr/v1.0.0", "schema_version": "3.0"
   },
   "checksum": {"before": "F7Y4…Y0c=", "verified": true, "after": "kz1v…0Hg="},
   "changes": [
     {"kind": "schema", "pointer": "/schema", "from": "https://raw.githubusercontent.com/…/main/fhr.json", "to": "https://w3id.org/fair-bioheaders/fhr/v1.0.0"},
     {"kind": "schemaVersion", "pointer": "/schemaVersion", "from": "2.1", "to": "3.0"},
     {"kind": "marker-escaped", "pointer": "/documentation", "count": 2},
-    {"kind": "header-rewritten", "linesBefore": 15, "linesAfter": 15, "bytesBefore": 571, "bytesAfter": 579},
+    {"kind": "header-rewritten", "lines_before": 15, "lines_after": 15, "bytes_before": 571, "bytes_after": 579},
     {"kind": "checksum", "pointer": "/checksum", "from": "F7Y4…Y0c=", "to": "kz1v…0Hg="}
   ],
-  "operationsApplied": 0,
+  "operations_applied": 0,
   "needs": [],
-  "sourceWarnings": [ {"severity": "warning", "code": "V8.earlier-major", "…": "…"},
+  "source_warnings": [ {"severity": "warning", "code": "V8.earlier-major", "…": "…"},
                       {"severity": "warning", "code": "R11.record-marker", "…": "…"} ],
   "warnings": [],
   "diagnostics": [],
-  "ledgerEntry": {"file": "genome.fhr.fa", "headerType": "FHR", "old": "F7Y4…Y0c=", "new": "kz1v…0Hg="},
-  "outputBytes": 600,
+  "ledger_entry": {"file": "genome.fhr.fa", "header_type": "FHR", "old": "F7Y4…Y0c=", "new": "kz1v…0Hg="},
+  "output_bytes": 600,
   "error": null,
-  "provenance": {"engineVersion": "0.11.0", "profileId": "family-1", "bundleId": "…", "specCommit": "…"}
+  "provenance": {"engine_version": "0.11.0", "profile_id": "family-1", "bundle_id": "…", "spec_commit": "…"}
 }
 ```
 
@@ -588,13 +592,13 @@ flattened form of `Report::to_json` (`severity`, `code`, `rule`, `layer`, `messa
 | `target` | null unless the source is migratable or already current |
 | `checksum` | `before`: the stated checksum; `verified`: the checksum layer passed (always false for metadata); `after`: the stamped checksum (`migrated` file input only) |
 | `changes[]` | in application order: caller operations and edits (`kind: "operation"`), then M5 A1 to A7 and the M5.1 items. `from`/`to` are JSON values. |
-| `operationsApplied` | the number of operations and edits applied |
+| `operations_applied` | the number of operations and edits applied |
 | `needs[]` | M7 |
-| `sourceWarnings[]` | warnings the source carried (not repeated in `warnings`) |
+| `source_warnings[]` | warnings the source carried (not repeated in `warnings`) |
 | `warnings[]` | migrate's own (`MIGRATE.parent-unmapped`, `MIGRATE.comment-removed`, `MIGRATE.checksum-not-recomputed`) and any warning of checking the output under the target contract |
 | `diagnostics[]` | errors: the refusal (`MIGRATE.*` and the source's errors, or a `LIMIT.*` code alone) or one `MIGRATE.needs-input` per need |
-| `ledgerEntry` | M8.2 |
-| `outputBytes` | bytes of output (`migrated`), else 0 |
+| `ledger_entry` | M8.2 |
+| `output_bytes` | bytes of output (`migrated`), else 0 |
 | `error` | null, except in the error document (M9.2) |
 
 Keys of a `changes[]` item depend on its `kind`. Every item has `kind`.
@@ -603,15 +607,15 @@ Keys of a `changes[]` item depend on its `kind`. Every item has `kind`.
 | --- | --- |
 | `operation` | `op` (`add`, `replace`, `remove`, `test`, `set`), `pointer`, `from`, `to` (null where they do not apply) |
 | `schema`, `schemaVersion`, `taxon-uri`, `checksum`, `checksum-kept` | `pointer`, `from`, `to` |
-| `parent-checksum` | `pointer`, `from`, `to`, `nonCanonical` |
+| `parent-checksum` | `pointer`, `from`, `to`, `non_canonical` |
 | `marker-escaped` | `pointer`, `count` |
 | `block-scalar-requoted` | `pointer`, `indicator` |
 | `comment-removed` | `line`, `text` |
-| `header-rewritten`, `document-rewritten` | `linesBefore`, `linesAfter`, `bytesBefore`, `bytesAfter` |
+| `header-rewritten`, `document-rewritten` | `lines_before`, `lines_after`, `bytes_before`, `bytes_after` |
 | `bom-removed` | none |
 
 The output bytes themselves are the result's data (bindings) or the output file (CLI), never in
-the document. A `--check` run reports what a real run would, with `outputBytes` the size that
+the document. A `--check` run reports what a real run would, with `output_bytes` the size that
 would be written and `checksum.after` the checksum that would be stamped (`check_only` still runs
 both hashes).
 
@@ -712,7 +716,7 @@ consumer must treat an unknown value as "something else" (the Rust enums are
 `#[non_exhaustive]`). The snapshot's `registryVersion` stays `1`: it versions the snapshot's
 format, and new keys are additions, which the registry test already allows.
 
-### M11.3 `reportVersion`
+### M11.3 `report_version` (`reportVersion` through the C ABI)
 
 `"1.0"` for this document. Adding a key or a vocabulary value is not a version change. Removing
 or retyping a key, or changing a value's meaning, is a new major (`"2.0"`), which needs a toolkit
@@ -960,7 +964,7 @@ bioheaders migrate INPUT [-o OUT | --in-place] [--check] [--type fasta|fhp-fasta
 | A1 | raw-main FHR and FAIR-bioHeaders repository names, raw tag URL, w3id with and without trailing slash, FHP/FHGFF3 citations; V5 value untouched + `schema-not-fair-bioheaders`; alternative (a) offered for `https://example.org/my-profile.json`, not for `my-profile`; caller `replace /schema` then migrates |
 | A2 | always the quoted string; `"2.1"` → `'3.0'` written |
 | A3 | `taxonomy:09606` → `9606`; `taxonomy:0`/`000` → need `taxon-uri-form`; caller-supplied `http://identifiers.org/...` not rewritten → need `taxon-uri-form`; other forms untouched |
-| A4 / ledger | exact match; non-canonical value whose canonical re-encoding is an `old` ⇒ replaced (`nonCanonical: true`); value equal to `new` untouched, no warning; identity entry ⇒ no change, no warning; unmatched canonical ⇒ `MIGRATE.parent-unmapped`; conflict in the ledger ⇒ usage error; identical duplicate entries accepted; `bad-ledger` on non-canonical `old` |
+| A4 / ledger | exact match; non-canonical value whose canonical re-encoding is an `old` ⇒ replaced (`non_canonical: true`); value equal to `new` untouched, no warning; identity entry ⇒ no change, no warning; unmatched canonical ⇒ `MIGRATE.parent-unmapped`; conflict in the ledger ⇒ usage error; identical duplicate entries accepted; `bad-ledger` on non-canonical `old` |
 | M4.1 | source whose only errors are non-canonical parent checksums ⇒ `needs-input`, `parent-checksum-non-canonical` with the canonical `value`; applying it ⇒ `migrated`; the same plus another error ⇒ `refused`, every R4 diagnostic listed; a parent value that does not decode to 32 bytes ⇒ `refused`; non-canonical root, file ⇒ `MIGRATE.checksum-mismatch`; non-canonical root, metadata ⇒ `MIGRATE.source-invalid` |
 | Already current | no-op `set`, `replace` and `test` ⇒ `unchanged`; an append, an insert or a `remove` ⇒ `already-current`; `1` replaced by `1.0` ⇒ `already-current`; reordered members ⇒ `already-current`; ledger `old` match ⇒ `migrated` with only `parent-checksum`, `header-rewritten`, `checksum`; identity entry returned for `unchanged`; no `parent-unmapped` |
 | Needs mapping | one fixture per M7.1 row; exact pointer, reason, `code`, suggestion ops and flags; ordering, highest index first within an array; joint application of the first alternatives in listed order; dedupe (`format` + `pattern`, `minLength` + class on `''`); `identifier: ["doi:a\rb"]` ⇒ `value-form`, not `blank-item`; a bad author `uri` ⇒ `link-form` and a `nameType` mismatch ⇒ `author-id-name-type`, told apart by schema path |
@@ -1097,7 +1101,7 @@ Report `changes`: `schema`, `schemaVersion`, `taxon-uri` (`…:09606` → `…:9
 `marker-escaped` (`/documentation`, `count: 2`), `block-scalar-requoted` (`/documentation`,
 `>-`), `comment-removed` (line 8, `# curated by @alice`), `header-rewritten`, `checksum`.
 Warnings: `MIGRATE.comment-removed`. Source warnings: `V8.earlier-major`, `R11.record-marker`.
-The ledger gains `{file: "genome.fhr.fa", headerType: "FHR", old: "F7Y4…Y0c=", new:
+The ledger gains `{file: "genome.fhr.fa", header_type: "FHR", old: "F7Y4…Y0c=", new:
 "kz1v…0Hg="}`. (Whether `version` is written plain or quoted is the writer's rule, the same as
 `combine`'s: `1.0.0` does not read as another type, so it is plain. The value is the same
 string. The folded value has no line break, so it is one double-quoted line.)
@@ -1134,7 +1138,7 @@ $ bioheaders verify-links v3/proteins.fhp.fa v3/genome.fhr.fa                   
 ```
 
 The FHP report lists `{"kind": "parent-checksum", "pointer": "/derivedFrom/0/checksum",
-"from": "F7Y4…Y0c=", "to": "kz1v…0Hg=", "nonCanonical": false}`. Without `--ledger`, the FHP
+"from": "F7Y4…Y0c=", "to": "kz1v…0Hg=", "non_canonical": false}`. Without `--ledger`, the FHP
 file still migrates (exit 0) with `MIGRATE.parent-unmapped` at `/derivedFrom/0/checksum`, and
 `verify-links` against the migrated genome reports `not matched`. The FHT file without
 `--ledger` is `unchanged`.
@@ -1181,7 +1185,7 @@ still override):
 6. On `unchanged` the CLI copies the input to `-o` (M3.2; encoding by decision 21).
 7. Metadata-only migration keeps `checksum` and warns `MIGRATE.checksum-not-recomputed` (M5 A6').
 8. A decimal the writer would round is needs-input, `number-not-representable` (M5.2).
-9. Revised by decision 24: the result document now uses `camelCase` and `reportVersion`.
+9. Revised by decision 24: file documents use `snake_case` and `report_version`; the in-memory result follows the surface.
 10. Revised by decision 23: migrate uses exit codes 0 to 4.
 11. No `http` → `https` taxon normalisation (unreachable from valid sources). The leading-zero
     fix stays: the FHR 2.x, FHP 1.x and FHGFF3 1.x taxon pattern `[0-9]+` admits leading zeros,
@@ -1230,9 +1234,11 @@ maintainers may revisit it.
 23. A limit refusal exits 4 (FORMAT R13). I/O, out-of-memory and internal errors exit 1 with an
     error document. `--report FILE` is always written or truncated (M9). (default chosen
     2026-12-21, maintainers may revisit)
-24. The result document and the ledger use `camelCase` keys and `reportVersion`, following
-    Tools#364 for engine result documents. The options document keeps the `snake_case` of the
-    Wasm engine options (M2, M9). (default chosen 2026-12-21, maintainers may revisit)
+24. The ledger and the `--report` file document use `snake_case` keys and `report_version`,
+    whichever host writes them. The in-memory result follows each surface: `camelCase` with
+    `reportVersion` through the C ABI, `snake_case` with `report_version` through Wasm and
+    PyO3. This follows Tools#364. The options document keeps the `snake_case` of the Wasm
+    engine options (M2, M9). (default chosen 2026-12-21, maintainers may revisit)
 25. The FHGM carrier check runs on the working record too; target validation names its layers;
     a schema check skipped for memory is `OutOfMemory` (M4, M10.1). (default chosen 2026-12-21,
     maintainers may revisit)
