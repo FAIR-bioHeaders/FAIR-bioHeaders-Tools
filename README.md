@@ -10,10 +10,12 @@ Convert and validate FAIR-bioHeaders Reference genome (FHR) metadata in JSON,
 YAML, JSON-LD, FASTA, GFA, GFF3, and HTML microdata. See
 [FAIR-bioHeaders-Specification](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification) for the
 schema and metadata design, and
-[docs/CAPABILITY-MATRIX.md](docs/CAPABILITY-MATRIX.md) for what is implemented for
+[the maintained Tools-Python capability matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) for what is implemented for
 each header type, operation, serialization and contract version — generated from
-the code and from commands run during the build of the document, not typed. This
-is the `fair-bioheaders` package, version
+the code and commands run to build the document. That matrix describes
+Tools-Python; the [retained matrix](docs/CAPABILITY-MATRIX.md) records the
+older Python toolkit in this checkout. This checkout retains the
+`fair-bioheaders` package, version
 **0.13.1**, formerly the FHR File Converter (`fhr`); see
 [Renamed from fhr](#renamed-from-fhr).
 
@@ -155,8 +157,8 @@ The family is selected from the metadata's `schema` URL; sequence residues are
 not used to infer the family, so the protein/nucleotide distinction is not enforced.
 For the whole picture — every family against every operation, serialization and
 contract version, cell by cell, each one cited to a test or to a command that ran
-— see [the capability matrix](docs/CAPABILITY-MATRIX.md), which is generated from
-the code and checked in CI.
+— see [the maintained capability matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md), generated from
+the code and checked in Tools-Python CI.
 
 `convert INPUT OUTPUT` detects `.json`, `.yaml`/`.yml`, `.jsonld`,
 `.fasta`/`.fa`/`.fas`/`.fna`/`.faa`/`.ffn`/`.frn`/`.fsa`/`.mpfa`, `.gfa`,
@@ -547,15 +549,10 @@ refuse JSON-LD.
 
 ### Schema versions and which schema is used
 
-The generated [capability matrix](docs/CAPABILITY-MATRIX.md) lists all five
-family types by operation, serialization and bundled contract version. It cites
-CLI probes and existing tests, records compression coverage per operation, and
-keeps FHT draft evidence, the opt-in FHGM model lane and the refusals around them
-explicit. Install this checkout non-editably in a fresh environment with
-`python -m pip install .`. Regenerate with
-`FHR_SPECIFICATION=/path/to/specification-at-v0.8.0 python
-scripts/render_capability_matrix.py`; add `--check --self-test` to verify the
-document and deliberate failure controls.
+The [maintained Python toolkit matrix](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python/blob/main/docs/CAPABILITY-MATRIX.md) records
+support by family, operation and bundled contract, with citations to probes and tests.
+The [retained 0.13.1 matrix](docs/CAPABILITY-MATRIX.md) is a snapshot for this
+checkout, not the maintained authority or a Rust capability claim.
 
 FHGM model records ride an FHGFF3 header's `x-fhgm-models` key. Native model
 contract0.1 is published separately in specification v0.8.0 and bundled outside

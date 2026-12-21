@@ -79,7 +79,8 @@ transition .github/workflows/pytest.yaml
 # release.yml belongs to the Rust engine/Wasm release (Tools #266, G-10).
 transition .github/workflows/container.yml
 transition .github/workflows/dockerfile.yml
-transition .github/workflows/capability-matrix.yml
+# Single owner after #266 capability handoff; refuse resurrection in Tools.
+owned .github/workflows/capability-matrix.yml
 transition .github/workflows/pin-audit.yml
 
 ## Exemptions inside the rules above
