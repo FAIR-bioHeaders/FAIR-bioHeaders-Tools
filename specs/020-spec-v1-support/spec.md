@@ -272,8 +272,8 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
   contract; otherwise `refused`. It never stamps a new checksum over a mismatching file.
 - **FR-017**: The payload is byte-identical (`strip(migrate(x)) == strip(x)`), the output is
   valid under v1.0.0 when the status is `migrated`, and migrate is idempotent.
-- **FR-018**: A migration of a file with a checksum can append `{old, new, file}` to a ledger;
-  a derived file's `derivedFrom[].checksum` that no ledger entry covers is reported as a warning
+- **FR-018**: A migration of a file with a checksum can add `{file, header_type, old, new}` to
+  a ledger, which is rewritten atomically after the output is in place; a derived file's `derivedFrom[].checksum` that no ledger entry covers is reported as a warning
   ("parent may have been migrated"), never changed.
 
 ### Bindings and hosts

@@ -286,9 +286,10 @@ Migrating an FHR genome changes its checksum (the header is hashed), so every FH
 file whose `derivedFrom[].checksum` (or FHGFF3 parent link) names the old checksum then points
 at a file that no longer exists in that form.
 
-**Decision**: migrate parents before children. A migration of a file with a checksum can write
-or append a ledger entry `{"file": <name>, "old": <checksum>, "new": <checksum>}`
-(`--ledger FILE`). Migrating a derived file with `--ledger FILE` replaces each
+**Decision**: migrate parents before children. A migration of a file with a checksum adds a
+ledger entry `{"file": <name>, "header_type": <type>, "old": <checksum>, "new": <checksum>}` to
+`--ledger FILE`. The ledger file is rewritten atomically (a temporary file beside it, then a
+rename), after the output is in place (contracts/migrate.md M8.3). Migrating a derived file with `--ledger FILE` replaces each
 `derivedFrom[].checksum` equal to an `old` with its `new` and lists the change. A `derivedFrom`
 checksum that no ledger entry covers is left unchanged with a `MIGRATE.parent-unmapped` warning
 ("the parent may have been migrated; run migrate on it first and pass --ledger"). Migrate never
