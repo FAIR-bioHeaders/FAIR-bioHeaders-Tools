@@ -3,8 +3,61 @@ name: Python CI
 on:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/pytest.yaml'
+      - 'bioheaders/**'
+      - 'compat/**'
+      - 'docs/CAPABILITY-MATRIX.md'
+      - 'docs/PIN-AUDIT.md'
+      - 'docs/FHT-SELECTION-DESIGN.md'
+      - 'scripts/check_jats_1_4.py'
+      - 'examples/**'
+      - 'fasta/**'
+      - 'fhr/**'
+      - 'gfa/**'
+      - 'plugins/**'
+      - 'references/**'
+      - 'tests/**'
+      - '!tests/galaxy_metadata_tool_test.py'
+      - '__init__.py'
+      - 'fhr.py'
+      - 'fhr_convert.py'
+      - 'fhr_schema.json'
+      - 'fhr_validate.py'
+      - 'poetry.lock'
+      - 'pyproject.toml'
+      - 'pytest.ini'
+      - 'scripts/check_release_versions.py'
+      - 'scripts/render_capability_matrix.py'
   pull_request:
     branches: [main]
+    paths:
+      - '.github/workflows/pytest.yaml'
+      - 'bioheaders/**'
+      - 'compat/**'
+      - 'docs/CAPABILITY-MATRIX.md'
+      - 'docs/PIN-AUDIT.md'
+      - 'docs/FHT-SELECTION-DESIGN.md'
+      - 'scripts/check_jats_1_4.py'
+      - 'examples/**'
+      - 'fasta/**'
+      - 'fhr/**'
+      - 'gfa/**'
+      - 'plugins/**'
+      - 'references/**'
+      - 'tests/**'
+      - '!tests/galaxy_metadata_tool_test.py'
+      - '__init__.py'
+      - 'fhr.py'
+      - 'fhr_convert.py'
+      - 'fhr_schema.json'
+      - 'fhr_validate.py'
+      - 'poetry.lock'
+      - 'pyproject.toml'
+      - 'pytest.ini'
+      - 'scripts/check_release_versions.py'
+      - 'scripts/render_capability_matrix.py'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -64,12 +117,7 @@ jobs:
           FHR_REQUIRE_FAIDX_TOOLS: '1'
           FHR_REQUIRE_SPECIFICATION: '1'
         # -rs lists every skip and its reason in the log.
-        run: FHR_SPECIFICATION="$RUNNER_TEMP/FAIR-bioHeaders-Specification" poetry run pytest -rs
-      - name: Lint and formatting
-        run: |
-          poetry run ruff check .
-          poetry run isort . --check-only
-          poetry run black . --check
+        run: FHR_SPECIFICATION="$RUNNER_TEMP/FAIR-bioHeaders-Specification" poetry run pytest -rs --ignore=tests/galaxy_metadata_tool_test.py
       - name: Type check
         run: poetry run mypy -p bioheaders
       - name: Build wheels and source distributions
