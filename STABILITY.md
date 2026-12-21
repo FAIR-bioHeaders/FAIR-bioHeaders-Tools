@@ -154,17 +154,22 @@ warning when it is used, and in the changelog. A deprecation noted in 1.N may be
 behaviour change and needs the same notice. Deprecation warnings go to stderr only. A
 deprecation made before 1.0.0 (the Python reader backend) carries over.
 
-**Machine output.** Each document family keeps its current key style, frozen at 1.0.
+**Machine output.** Each surface keeps its current key style, frozen at 1.0. This is the
+default chosen on 2026-12-21. The maintainers may revisit it.
 
-- Python toolkit documents use `snake_case` keys and a `report_version` field. Today the
-  commands that emit machine documents are `assess` (`--format json`, and the
-  `NAME.assessment.json` and `summary.json` files of batch mode), which already has
-  `report_version`, and `export-dcmi` (`report.json`), which has none yet. No `validate`,
-  `verify` or `verify-links` command emits one: they print text.
-- Engine result documents (the C ABI, Wasm and PyO3) use `camelCase` keys (`notRunReason`,
-  `headerLine`, `byteOffset`, `jsonPointer`, `schemaSha256`) and gain a `reportVersion` field
-  before 1.0.0. The Wasm info document is a different family: it uses `snake_case` keys and
-  is versioned by its `wasm_interface` field.
+- The C ABI result JSON uses `camelCase` keys (`notRunReason`, `headerLine`, `byteOffset`,
+  `jsonPointer`, `schemaSha256`) and gains a `reportVersion` field before 1.0.0.
+- Wasm results and PyO3 dicts use `snake_case` keys (`header_line`) and gain a
+  `report_version` field before 1.0.0. The Wasm info document is a different family. It is
+  versioned by its `wasm_interface` field.
+- Documents written to files, which other tools read, use `snake_case` keys and a
+  `report_version` field, whichever host writes them. This matches the toolkit's existing
+  file documents. These are the `assess` reports (`--format json`, and the
+  `NAME.assessment.json` and `summary.json` files of batch mode), the `export-dcmi`
+  `report.json`, the `migrate --report` document and the migrate ledger. `assess` already has
+  `report_version`. `export-dcmi` has none yet. No `validate`, `verify` or `verify-links`
+  command emits one: they print text.
+- Options documents stay as they are.
 
 Within one version of a document, keys are only added. A consumer ignores keys it does not
 know. Removing or retyping a key, or changing a value's meaning, is a new version of that
@@ -252,8 +257,8 @@ Engine:
   assert `(0, 7)` (`strip_abi.rs`, `abi_harness.rs`, `writers_abi.rs`, `w6_abi.rs`, the
   container acceptance `main.rs`). Set the macOS install name; decide the Windows name.
 - Wasm interface 1.0.
-- `reportVersion` in every engine result document (C ABI, Wasm, PyO3). The Wasm info document
-  keeps `wasm_interface`.
+- `reportVersion` in the C ABI result document. `report_version` in the Wasm results, the
+  PyO3 dicts and the `export-dcmi` report. The Wasm info document keeps `wasm_interface`.
 - The PyO3 `Engine()` default profile moves from `python` to `family-1`.
 - A PyO3 API reference (section 7).
 - A vocabulary snapshot test covering: the pointer and location form, statuses, layer names,
