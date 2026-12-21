@@ -71,11 +71,19 @@ the merge command to a maintainer.
   / 2.38 MB).
 - [ ] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
   default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
-- [ ] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
+- [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
   over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
-- [ ] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
+- [x] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
   software/source names, empty author arrays, nameless authors, blank list items and the
   legacy `assemblySoftware` string: one diagnostic each, pointer, message form.
+- [x] T024a P3 opened as Tools#361 (draft). No engine check needed: the v1.0.0 schemas enforce
+  every rule under `family-1`; `text::is_schema_space` tested on all code points (differs from
+  `char::is_whitespace` exactly on U+001C-1F, U+FEFF); no native blank shortcut exists to
+  replace. `v100_non_blank_by_vector` pins each C-V100 vector (one error, pointer, message);
+  combine/convert refuse blank values under 3.0; `anyOf`/`oneOf` verify messages now use the
+  Python `jsonschema` wording (W2 golden regenerated). Open: `''` reports `minLength` and the
+  class (both, as `jsonschema`); FHR `assemblySoftware` errors stay at the `anyOf` (P4-style
+  descent).
 - [ ] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
   rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
   `schema.rs` error selection picks the `then` pattern error.
