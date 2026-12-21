@@ -46,6 +46,10 @@ export declare class FhError extends Error {
 }
 
 export interface EngineOptions {
+  /**
+   * The support profile; default `"family-1"` (raw-main reads as Specification v1.0.0,
+   * earlier-major records by rule V8 with a warning). `"python"` keeps v0.8.0.
+   */
   profile?: string;
   limits?: Record<string, number>;
   raise_limits?: Record<string, number>;
@@ -444,7 +448,7 @@ export interface WrittenResult extends WithJson {
   /** The stamped checksum (combine); null for convert and when rejected. */
   checksum: string | null;
   output_bytes: number;
-  /** Validation warnings (V5-V7, R14); the reference CLI prints each as `TYPE: warning: message`. */
+  /** Validation warnings (V5-V8, R14); the reference CLI prints each as `TYPE: warning: message`. */
   warnings: Diagnostic[];
   /** The rejection's diagnostic. */
   diagnostic: Diagnostic | null;

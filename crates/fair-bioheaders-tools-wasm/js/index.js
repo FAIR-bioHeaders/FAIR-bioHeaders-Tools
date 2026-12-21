@@ -694,7 +694,7 @@ export class FhCore {
 
   /**
    * A new engine. `options`: `{ profile, limits, raise_limits, draft_lanes }`
-   * (limit names as in `LimitKind`, e.g. `header_bytes`).
+   * (limit names as in `LimitKind`, e.g. `header_bytes`); the default profile is `family-1`.
    */
   engine(options) {
     const text = options === undefined ? "" : JSON.stringify(options);

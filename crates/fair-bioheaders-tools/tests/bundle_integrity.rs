@@ -174,8 +174,8 @@ fn the_v1_contracts_state_the_new_majors() {
 }
 
 /// The released consumer profiles keep their bytes (their SHA-256 is part of
-/// every report's provenance); the default stays `python`, reading raw-main
-/// as v0.8.0, until rule V8 lands (specs/020 P2).
+/// every report's provenance); the default is `family-1` (specs/020 P2),
+/// whose raw-main reads as v1.0.0 and which lists every bundled release.
 #[test]
 fn released_profiles_keep_their_bytes() {
     for (id, digest) in [
@@ -192,5 +192,23 @@ fn released_profiles_keep_their_bytes() {
         assert_eq!(sha256_hex(text.as_bytes()), digest, "{id}");
     }
     let engine = fair_bioheaders_tools::Engine::new().unwrap();
-    assert_eq!(engine.provenance().profile_id, "python");
+    assert_eq!(engine.provenance().profile_id, "family-1");
+    assert_eq!(fair_bioheaders_tools::DEFAULT_PROFILE, "family-1");
+    let family: Json =
+        serde_json::from_str(fair_bioheaders_tools_bundles::profile("family-1").unwrap()).unwrap();
+    assert_eq!(family["currentRelease"], "v1.0.0");
+    let listed: std::collections::BTreeSet<&str> = family["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    let manifest = manifest();
+    let bundled: std::collections::BTreeSet<&str> = manifest["releases"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(listed, bundled);
 }

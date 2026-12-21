@@ -477,6 +477,8 @@ types.
 import { FhCore } from "@fair-bioheaders/core";  // or "./index.js" in this directory
 const core = await FhCore.load();           // the package's fhcore.wasm; or FhCore.load(moduleOrBytes)
 const engine = core.engine();               // or core.engine({ profile, limits, raise_limits, draft_lanes })
+// The default profile is "family-1": raw-main reads as Specification v1.0.0 and an
+// earlier-major record reads as v0.8.0 with a V8 warning; { profile: "python" } keeps v0.8.0.
 const report = engine.verify(bytes);        // { outcome, checksum, metadata, ... }; report.json is the exact text
 const streamed = await engine.verifyChunks(fs.createReadStream(path));
 const hr = engine.headerReport("input.gff3", gff, { label: "genome.fa", bytes: genome });

@@ -384,6 +384,12 @@
       "rule": null,
       "layer": "framing",
       "severity": "error"
+    },
+    {
+      "code": "V8.earlier-major",
+      "rule": "V8",
+      "layer": "selection",
+      "severity": "warning"
     }
   ]
 }

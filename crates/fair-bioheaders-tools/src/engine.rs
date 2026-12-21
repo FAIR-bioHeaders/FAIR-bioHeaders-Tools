@@ -414,6 +414,10 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// The profile an engine uses unless one is chosen (specs/020: `family-1`,
+/// whose raw-main reads as Specification v1.0.0).
+pub const DEFAULT_PROFILE: &str = "family-1";
+
 /// Builds an [`Engine`].
 #[derive(Clone, Debug)]
 pub struct EngineBuilder {
@@ -429,10 +433,12 @@ impl Default for EngineBuilder {
 }
 
 impl EngineBuilder {
-    /// The `python` profile with specification limits.
+    /// The default `family-1` profile (specs/020) with specification
+    /// limits. Pass `profile("python")` for the toolkit 0.13 baseline
+    /// (raw-main reads as v0.8.0).
     pub fn new() -> EngineBuilder {
         EngineBuilder {
-            profile: "python".into(),
+            profile: DEFAULT_PROFILE.into(),
             limits: Vec::new(),
             lanes: Vec::new(),
         }
@@ -727,7 +733,7 @@ impl Engine {
         })
     }
 
-    /// A default engine (`python` profile).
+    /// A default engine (the `family-1` profile, [`DEFAULT_PROFILE`]).
     pub fn new() -> Result<Engine, EngineError> {
         EngineBuilder::new().build()
     }
@@ -2273,15 +2279,16 @@ fn evaluate_record_mode(
     }
     let selector = &inner.selector;
     ev.ran(Layer::Selection);
-    for (rule, message) in selector.warnings(record) {
+    let (warnings, choice) = selector.select_record_and_warn(record);
+    for (rule, message) in warnings {
         let code = match rule {
             "V6" => Code::V6Fhr1Citation,
             "V7" => Code::V7DraftContract,
+            "V8" => Code::V8EarlierMajor,
             _ => Code::V5NearMiss,
         };
         ev.add(Diagnostic::new(code, message).at_pointer("/schema"));
     }
-    let choice = selector.select_record(record);
     let (header_type, file) = match choice {
         Choice::Selected {
             header_type,

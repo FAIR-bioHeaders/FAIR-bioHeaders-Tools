@@ -27,6 +27,16 @@ use fair_bioheaders_tools::{Check, Engine, GenomeInput, HeaderReport, HeaderRepo
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 
+/// The reference is the fair-bioheaders toolkit 0.13 (Specification
+/// v0.8.0), so the engine runs its `python` profile; the default `family-1`
+/// reads raw-main as v1.0.0 (specs/020).
+fn reference_engine() -> Engine {
+    fair_bioheaders_tools::EngineBuilder::new()
+        .profile("python")
+        .build()
+        .unwrap()
+}
+
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
 const EXPECTED_ENTRIES: usize = 2428;
@@ -397,7 +407,7 @@ fn header_report_matches_the_reference_field_by_field() {
         EXPECTED_ENTRIES,
         "the manifest's entry count changed: update EXPECTED_ENTRIES"
     );
-    let engine = Engine::new().unwrap();
+    let engine = reference_engine();
     let mut tally = Tally::default();
     let mut failures = Vec::new();
     for entry in entries {
@@ -490,7 +500,7 @@ fn header_report_guard_fails_on_tampered_expectations() {
         return;
     }
     let manifest = manifest();
-    let engine = Engine::new().unwrap();
+    let engine = reference_engine();
     let entries = manifest["entries"].as_array().unwrap();
     let mut checked = 0;
     for original in entries.iter().step_by(7) {

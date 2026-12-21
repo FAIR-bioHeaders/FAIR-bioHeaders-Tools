@@ -121,6 +121,11 @@ test("info, verify, validate and a stream", { skip }, async () => {
   const info = engine.info();
   assert.equal(info.wasm_interface, `${WASM_INTERFACE.major}.${WASM_INTERFACE.minor}`);
   assert.equal(info.abi_version, info.provenance.abi_version);
+  // The default profile is family-1 (specs/020); python stays selectable.
+  assert.equal(info.provenance.profile_id, "family-1");
+  const python = core.engine({ profile: "python" });
+  assert.equal(python.info().provenance.profile_id, "python");
+  python.free();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const report = engine.verify(file);
   assert.equal(report.outcome, "valid");

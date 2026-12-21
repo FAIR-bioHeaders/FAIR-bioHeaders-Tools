@@ -72,6 +72,20 @@ fn versions_and_capabilities() {
         unsafe { fh_engine_capability_at(e, FH_CAP_PROFILES, count, &mut p, &mut n) },
         FH_E_RANGE
     );
+    // The default profile is family-1 (specs/020), listed first; a C host
+    // detects it through the result provenance (ABI stays 0.7).
+    assert_eq!(
+        unsafe { fh_engine_capability_at(e, FH_CAP_PROFILES, 0, &mut p, &mut n) },
+        FH_OK
+    );
+    assert_eq!(bytes_of(p, n), b"family-1");
+    let r = verify(e, FH_OP_VALIDATE, FH_C_METADATA_YAML, FHR);
+    assert_eq!(
+        unsafe { fh_result_provenance(r, FH_PROV_PROFILE_ID, &mut p, &mut n) },
+        FH_OK
+    );
+    assert_eq!(bytes_of(p, n), b"family-1");
+    unsafe { fh_result_free(r) };
     unsafe { fh_engine_free(e) };
 }
 

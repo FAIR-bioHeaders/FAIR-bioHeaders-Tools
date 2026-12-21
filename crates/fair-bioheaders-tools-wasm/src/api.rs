@@ -195,7 +195,7 @@ pub fn container_for_name(name: &str) -> i32 {
 /// Build an engine from options JSON (empty input: the defaults):
 ///
 /// ```json
-/// {"profile": "python", "limits": {"header_bytes": 1048576},
+/// {"profile": "family-1", "limits": {"header_bytes": 1048576},
 ///  "raise_limits": {"yaml_depth": 128}, "draft_lanes": ["fht"]}
 /// ```
 ///

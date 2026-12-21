@@ -59,8 +59,8 @@ mod yaml_flow;
 pub use combine::{CombineError, CombinePhase, CombineStream, CombineSummary, Combined};
 pub use convert::{ConvertStream, Converted};
 pub use engine::{
-    ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
-    InputSource, LimitKind, Operation, Progress, VERIFY_ROOM, Verifier, VerifyError,
+    ABI_VERSION, CancelHandle, Capabilities, Container, DEFAULT_PROFILE, Engine, EngineBuilder,
+    EngineError, InputSource, LimitKind, Operation, Progress, VERIFY_ROOM, Verifier, VerifyError,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use fhgm::{
@@ -75,7 +75,7 @@ pub use jsonld::ContextDiagnostic;
 pub use microdata::{
     Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
     Limits as MicrodataLimits, Record as MicrodataRecord, SelfClosing, document_families,
-    read_article_record, write_scope,
+    read_article_record, read_article_record_in, write_scope,
 };
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,

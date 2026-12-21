@@ -40,7 +40,7 @@ pub enum Layer {
     Framing,
     /// YAML/JSON metadata syntax and portability.
     Yaml,
-    /// Schema selection (V1–V7).
+    /// Schema selection (V1–V8).
     Selection,
     /// JSON Schema validation.
     Schema,
