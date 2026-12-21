@@ -142,17 +142,19 @@ pub fn py_float_repr(value: f64) -> String {
 }
 
 /// Python's `repr` digits (David Gay's `dtoa` mode 0): the fewest
-/// significant digits that round-trip and, when several strings of that
-/// length round-trip, the one nearest the exact binary value. Rust's `{:e}`
-/// gives the fewest digits but not always the nearest string
-/// (`863349599694349.27` is `…349.3` there and `…349.2` in Python), so the
-/// correctly rounded string of that length, which is the nearest one, is
-/// used whenever it round-trips. It fails to round-trip only next to a power
-/// of two, where the shorter lower half-interval can exclude it; `{:e}` is
-/// then kept. Checked against CPython 3.13 `repr` on 2.9 million values
-/// (random bit patterns, 15-30-digit lexemes, exact ties next to binade
-/// boundaries, powers of two and their neighbours); the serializer manifest
-/// carries about 2,400 such lexemes.
+/// significant digits that round-trip and, among equally short round-trip
+/// texts, the correctly rounded one, ties to even. Rust's `{:e}` gives the
+/// fewest digits but rounds an exact tie up (`863349599694349.27` is
+/// `…349.3` there and `…349.2` in Python), so the correctly rounded string
+/// of that length is used whenever it round-trips. It fails to round-trip
+/// only next to a power of two, where the shorter lower half-interval can
+/// exclude it; `{:e}` is then kept. Checked against CPython 3.13 `repr` on
+/// 2.9 million values (random bit patterns, 15-30-digit lexemes, exact ties
+/// next to binade boundaries, powers of two and their neighbours); the
+/// serializer manifest carries about 2,400 such lexemes. A negative value
+/// is accepted and keeps its sign. Besides the writers,
+/// [`crate::value::Number::differs_in_python`] uses it to decide whether a
+/// decimal is Python's `repr` (Tools#348).
 pub(crate) fn shortest_nearest(value: f64) -> String {
     let shortest = format!("{value:e}");
     let digits = shortest.split_once('e').map_or(0, |(mantissa, _)| {

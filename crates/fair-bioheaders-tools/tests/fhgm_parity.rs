@@ -1790,12 +1790,14 @@ fn every_pinned_divergence_is_marked() {
     assert_eq!(same_unicode, EXPECTED_CONSERVATIVE_MARKS_SAME_UNICODE);
 }
 
-/// A decimal that is a shortest round-trip text but not Python's `repr`,
-/// which picks the nearer of equally short texts (Tools#348):
+/// A decimal that is a shortest round-trip text but not Python's `repr`
+/// (Tools#348): among equally short round-trip texts Python takes the
+/// correctly rounded one, ties to even, and Rust's `{:e}` rounds a tie up.
 /// `2171989563243622.3` is `…622.2` in Python, so the run is marked
-/// `python-number`; the nearer text itself is not.
+/// `python-number`; Python's own text `…622.2`, which the old check marked,
+/// is no longer marked.
 #[test]
-fn python_nearest_tie_is_marked() {
+fn python_tie_to_even_is_marked() {
     let manifest = manifest();
     let engine = Engine::new().unwrap();
     let entry = manifest["entries"]

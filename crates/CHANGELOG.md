@@ -14,12 +14,17 @@ release to the Central Portal for a maintainer to publish, and
 publish to npm.
 
 Fixed:
-- **A decimal Python prints as an equally short, nearer text is marked
-  `python-number` (Tools#348).** `Number::differs_in_python` compared with
-  Rust's shortest text, which for a tie such as `2171989563243622.3` is the
-  lexeme itself, while Python's `repr` is `2171989563243622.2`. It now uses
-  Python's choice, so such a header number gets the FHGM and header-report
-  `python-number` mark. Nothing else changes.
+- **`python-number` follows Python's choice between equally short texts
+  (Tools#348).** Among equally short round-trip texts Python's `repr` takes
+  the correctly rounded one, ties to even; Rust's `{:e}`, which
+  `Number::differs_in_python` compared with, rounds a tie up. For a binary64
+  exactly halfway between two such texts the answer was therefore wrong
+  both ways: `2171989563243622.3` (Python prints `…622.2`) was not marked
+  and is now marked, and Python's own text `2171989563243622.2` was marked
+  and no longer is. This applies to the FHGM `python-number` divergence and
+  to the header report's `schema` inexact mark. A caller that falls back
+  on the mark now gets it where it was missing, and fewer spurious marks
+  where the engine already matched Python.
 
 ## 0.10.0 — 2026-12-19
 

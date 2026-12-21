@@ -10,7 +10,7 @@ Details that matter for bytes, all confirmed by the manifests:
 - Plain style needs `_Dumper.resolve` to give `str`: PyYAML's YAML 1.1 resolver (6.0.4 patterns; timestamps are *not* strings here, unlike the reader's R12 rule) and the YAML 1.2 core patterns, plus `y/Y/n/N`.
 - Double-quoted escaping with `allow_unicode`: astral characters are still escaped (`\U0001F600`); U+FEFF, U+0085, U+2028/9 always.
 - Folding at width 80 for plain, single- and double-quoted scalars outside simple keys; columns count code points.
-- Floats: `repr(float).lower()` with `.0` inserted before a bare exponent; Rust's shortest round-trip digits (`{:e}`) equal CPython's `repr` digits.
+- Floats: `repr(float).lower()` with `.0` inserted before a bare exponent; Rust's shortest round-trip digits (`{:e}`) equal CPython's `repr` digits. (Correction, Tools#348: not on exact ties, where `repr` rounds to even and `{:e}` rounds up; the writers use `serialize::shortest_nearest`.)
 
 ## R2. Checksum stamping
 
