@@ -31,6 +31,26 @@ Fixed:
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
 
+Changed (specs/020 P4, FAIR-bioHeaders-Specification#330):
+- **The FHGFF3 `##species` cross-check reads the NCBI taxid from every
+  accepted `taxon.uri` form and skips ITIS.** The OBO PURL
+  `http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>` now yields its taxid
+  (identifiers.org `taxonomy:`, NCBI `wwwtax.cgi?id=` and
+  `datasets/taxonomy/<id>/` already did), so an FHGFF3 file citing it no
+  longer gets a spurious `FHGFF3.directive-mismatch` "not compared"
+  warning. A record stating FHGFF3 2.0 (major 2 or later) with an ITIS
+  `taxon.uri` is not compared with `##species` and gets no warning, as
+  docs/FHGFF3.md "Native directives" says; a 1.x record keeps the warning,
+  since its contract does not allow ITIS. The Python toolkit's
+  `cross_check` is unchanged (it reads no v1.0.0 contract).
+- **`taxon.uri` forms and ORCID/ROR by `nameType` are pinned by vector.**
+  Under `family-1` the bundled v1.0.0 schemas accept the six `taxon.uri`
+  forms (taxid or TSN 1 or more, no leading zero) and require an ORCID iD
+  for a `Personal` and a ROR identifier for an `Organizational` author; a
+  contradicting `uri` is reported once, with the `then` branch's pattern,
+  at e.g. `/metadataAuthor/0/uri`. All C-V100 vectors for these rules are
+  pinned by code, pointer and message (`v100_taxon_and_author_identifiers_by_vector`).
+
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as
   Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0).**
