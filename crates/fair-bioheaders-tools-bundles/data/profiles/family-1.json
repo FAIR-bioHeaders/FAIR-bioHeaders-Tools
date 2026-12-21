@@ -1,0 +1,9 @@
+{
+  "id": "family-1",
+  "description": "The default profile of the FAIR-bioHeaders toolkit 1.0 family (specs/020): released contracts v0.3.0-v0.8.0 and Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0); raw-main reads as v1.0.0, a raw-main or V5 record that states an earlier major reads as that major's last release (rule V8, with a warning); the historical FHT draft contract only through the explicit fht draft lane.",
+  "currentRelease": "v1.0.0",
+  "releases": ["v0.3.0", "v0.3.1", "v0.4.0", "v0.4.1", "v0.4.2", "v0.5.0", "v0.6.0", "v0.6.1", "v0.7.0", "v0.8.0", "v1.0.0"],
+  "draftLanes": ["fht"],
+  "containers": ["fasta", "fhp-fasta", "gfa", "gff3", "metadata-yaml", "metadata-json"],
+  "consumerExactIntegerBits": null
+}

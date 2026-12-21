@@ -178,10 +178,10 @@ struct Gap {
 /// requires the list to be empty.
 const V100_GAPS: &[Gap] = &[
     Gap {
-        id: "fasta-schema-raw-main-version-3-0",
-        owner: "P2",
-        reason: "raw-main selects v1.0.0 only with rule V8; the engine still reads raw-main as v0.8.0 (FHR 2.1)",
-        observed: "expected valid, got invalid [SCHEMA.fhr (-): '3.0' is not one of ['2.0', '2.1']]",
+        id: "fasta-schema-raw-main-version-3-0-raw-record-markers",
+        owner: "P7",
+        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
+        observed: "expected invalid (R11), got valid []",
     },
     Gap {
         id: "fasta-fhr3-raw-record-markers",
@@ -227,9 +227,9 @@ const V100_GAPS: &[Gap] = &[
     },
 ];
 
-/// specs/020 P1: the prepared v1.0.0 suite at the pinned #331 head, read by
-/// the `test-v1-prepared` profile (v1.0.0 by its versioned URLs; raw-main
-/// still v0.8.0 until V8). Every run vector passes or is a listed gap.
+/// specs/020: the prepared v1.0.0 suite at the pinned #331 head, read by
+/// the default `family-1` profile (raw-main reads as v1.0.0, V8 reads
+/// earlier majors). Every run vector passes or is a listed gap.
 #[test]
 fn prepared_v100_suite() {
     let pin = &C_V100;
@@ -265,10 +265,8 @@ fn prepared_v100_suite() {
             "prepared commit vs C_V100"
         );
     }
-    let engine = EngineBuilder::new()
-        .profile("test-v1-prepared")
-        .build()
-        .expect("engine");
+    let engine = EngineBuilder::new().build().expect("engine");
+    assert_eq!(engine.provenance().profile_id, "family-1");
     let gaps: BTreeMap<&str, &Gap> = V100_GAPS.iter().map(|g| (g.id, g)).collect();
     assert_eq!(gaps.len(), V100_GAPS.len(), "duplicate gap ids");
     let mut run = Run::default();
@@ -336,4 +334,146 @@ fn prepared_v100_suite() {
         "NOT_RUN count"
     );
     assert_eq!(ran, 401 - V100_GAPS.len(), "executed count");
+}
+
+/// specs/020 P2 (T021a, T022): what the v1.0.0 vectors select under the
+/// default `family-1` profile. The V8 vectors read v0.8.0 by rule V8 and
+/// carry the `V8.earlier-major` warning (the manifest lists no warnings for
+/// them, so this checks it directly); the FHR 3.0 `schema` pattern, not V5,
+/// rejects a V5 value and a trailing line feed.
+#[test]
+fn v100_selection_by_vector() {
+    let pin = &C_V100;
+    let Some(root) = corpus::locate(pin) else {
+        return;
+    };
+    let manifest = corpus::manifest(&root, pin);
+    let engine = Engine::new().expect("engine");
+    let vector = |id: &str| -> Json {
+        manifest["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("{id} not in the manifest"))
+            .clone()
+    };
+    let report = |id: &str| corpus::check_vector(&engine, &root, &vector(id)).unwrap();
+    let v8_warnings = |r: &fair_bioheaders_tools::Report| {
+        r.diagnostics
+            .iter()
+            .filter(|d| d.code == "V8.earlier-major")
+            .count()
+    };
+    for (id, kind, file) in [
+        ("fasta-schema-raw-main-version-2-1", "FHR", "fhr-2.1.json"),
+        (
+            "fasta-schema-other-value-version-2-1",
+            "FHR",
+            "fhr-2.1.json",
+        ),
+        (
+            "fasta-schema-raw-main-version-2-1-raw-record-markers",
+            "FHR",
+            "fhr-2.1.json",
+        ),
+        (
+            "fasta-schema-other-value-version-2-1-raw-record-markers",
+            "FHR",
+            "fhr-2.1.json",
+        ),
+        (
+            "fhp-fasta-schema-raw-main-version-1-0",
+            "FHP",
+            "fhp-1.2.json",
+        ),
+        (
+            "fhp-fasta-schema-raw-main-version-1-1",
+            "FHP",
+            "fhp-1.2.json",
+        ),
+        (
+            "fhp-fasta-schema-raw-main-version-1-2",
+            "FHP",
+            "fhp-1.2.json",
+        ),
+        (
+            "fhgff3-schema-raw-main-version-1-0",
+            "FHGFF3",
+            "fhgff3-1.2.json",
+        ),
+        (
+            "fhgff3-schema-raw-main-version-1-1",
+            "FHGFF3",
+            "fhgff3-1.2.json",
+        ),
+        (
+            "fhgff3-schema-raw-main-version-1-2",
+            "FHGFF3",
+            "fhgff3-1.2.json",
+        ),
+    ] {
+        let r = report(id);
+        let selection = r.selection.as_ref().expect(id);
+        assert_eq!(
+            (
+                selection.header_type.as_str(),
+                selection.release.as_str(),
+                selection.schema_file.as_str(),
+                selection.rule
+            ),
+            (kind, "v0.8.0", file, "V8"),
+            "{id}"
+        );
+        assert_eq!(v8_warnings(&r), 1, "{id}");
+        let warning = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "V8.earlier-major")
+            .unwrap();
+        assert_eq!(
+            warning.location.json_pointer.as_deref(),
+            Some("/schema"),
+            "{id}"
+        );
+    }
+    // Not covered by V8: V1/V5 apply and the current contract rejects them.
+    for (id, rule) in [
+        ("fasta-schema-raw-main-version-3-0", "V1"),
+        ("fasta-schema-raw-main-version-2-5", "V1"),
+        ("fasta-schema-raw-main-version-2-01", "V1"),
+        ("fasta-schema-raw-main-version-string-1-0", "V1"),
+        ("fhp-fasta-schema-raw-main-version-1-5", "V1"),
+        ("fasta-fhr3-schema-other-value", "V5"),
+        ("fasta-fhr3-schema-trailing-newline", "V5"),
+    ] {
+        let r = report(id);
+        let selection = r.selection.as_ref().expect(id);
+        assert_eq!(
+            (selection.release.as_str(), selection.rule),
+            ("v1.0.0", rule),
+            "{id}"
+        );
+        assert_eq!(v8_warnings(&r), 0, "{id}");
+    }
+    // T021a: the FHR 3.0 `schema` pattern rejects a V5 value and a trailing
+    // line feed (they were rejected by v0.8.0's schemaVersion before).
+    for id in [
+        "fasta-fhr3-schema-other-value",
+        "fasta-fhr3-schema-trailing-newline",
+    ] {
+        let r = report(id);
+        let errors: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == fair_bioheaders_tools::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{id}: {errors:?}");
+        assert_eq!(errors[0].code, "SCHEMA.fhr", "{id}");
+        assert_eq!(
+            errors[0].location.json_pointer.as_deref(),
+            Some("/schema"),
+            "{id}: {errors:?}"
+        );
+    }
 }

@@ -17,8 +17,21 @@ fn registry_rules_exist_in_the_pinned_specification() {
     };
     let manifest = corpus::manifest(&root, &corpus::C_SOURCE);
     let rules = manifest["rules"].as_object().unwrap();
+    // Rules new in the prepared v1.0.0 Specification (V8, specs/020) are in
+    // that pinned manifest; it is required when present.
+    let v100 = corpus::locate(&corpus::C_V100).map(|root| corpus::manifest(&root, &corpus::C_V100));
     for entry in REGISTRY {
         if let Some(rule) = entry.rule {
+            if rule == "V8" {
+                if let Some(v100) = &v100 {
+                    assert!(
+                        v100["rules"].as_object().unwrap().contains_key(rule),
+                        "{}: rule {rule} is not in the pinned v1.0.0 manifest",
+                        entry.code
+                    );
+                }
+                continue;
+            }
             // C1 and C3 are FHT contract rules (pinned FHT conformance
             // README, "FHT's own rules are C1-C3"; C is unassigned in the
             // shared register), not rows of the shared manifest table.

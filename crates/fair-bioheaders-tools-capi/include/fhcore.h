@@ -700,7 +700,7 @@ uint32_t fh_abi_minor(void);
 fh_rc fh_engine_version(const uint8_t **p, size_t *n);
 
 /*
- New options (python profile, specification limits).
+ New options (the default `family-1` profile, specification limits).
  */
 fh_rc fh_options_new(fh_options **out);
 

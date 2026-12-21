@@ -38,14 +38,30 @@ fn text_of(p: *const u8, n: usize) -> String {
     String::from_utf8(bytes_of(p, n)).expect("UTF-8 output")
 }
 
+/// An engine with the `python` profile: the W2 projection golden is shared
+/// with the Python binding's suite, which reads the toolkit 0.13 reference
+/// (Specification v0.8.0); the default `family-1` reads raw-main as v1.0.0.
 fn engine() -> *mut fh_engine {
-    let mut e = ptr::null_mut();
-    let mut err = ptr::null_mut();
+    let mut o = ptr::null_mut();
+    assert_eq!(unsafe { fh_options_new(&mut o) }, FH_OK);
+    let id = b"python";
     assert_eq!(
-        unsafe { fh_engine_new(ptr::null(), &mut e, &mut err) },
+        unsafe { fh_options_set_profile(o, id.as_ptr(), id.len()) },
         FH_OK
     );
+    let mut e = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    assert_eq!(unsafe { fh_engine_new(o, &mut e, &mut err) }, FH_OK);
+    unsafe { fh_options_free(o) };
     e
+}
+
+/// The Rust API engine with the same `python` profile as [`engine`].
+fn python_engine() -> Engine {
+    fair_bioheaders_tools::EngineBuilder::new()
+        .profile("python")
+        .build()
+        .unwrap()
 }
 
 fn error_text(err: *mut fh_error) -> String {
@@ -600,7 +616,7 @@ fn combine_manifest_parity() {
     let manifest = manifest("combine-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
     let e = engine();
-    let safe = Engine::new().unwrap();
+    let safe = python_engine();
     let scratch = std::env::temp_dir().join(format!("fh-w2abi-combine-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let (mut failures, mut digests, mut ran) = (Vec::new(), Vec::new(), 0usize);
@@ -661,7 +677,7 @@ fn convert_manifest_parity() {
     let manifest = manifest("convert-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
     let e = engine();
-    let safe = Engine::new().unwrap();
+    let safe = python_engine();
     let (mut failures, mut digests, mut ran) = (Vec::new(), Vec::new(), 0usize);
     for (i, entry) in entries.iter().enumerate() {
         let s = |k: &str| entry[k].as_str().unwrap();
@@ -703,7 +719,7 @@ fn vitalstats_manifest_parity() {
     let manifest = manifest("vitalstats-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
     let e = engine();
-    let safe = Engine::new().unwrap();
+    let safe = python_engine();
     let scratch = std::env::temp_dir().join(format!("fh-w2abi-stats-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let (mut failures, mut digests, mut ran) = (Vec::new(), Vec::new(), 0usize);
@@ -1082,8 +1098,7 @@ fn combine_file_safety() {
     std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
     let seq = dir.join("seq.fa");
     std::fs::write(&seq, SEQ).unwrap();
-    let expected = Engine::new()
-        .unwrap()
+    let expected = python_engine()
         .combine_bytes(
             &std::fs::read(&meta).unwrap(),
             Container::Fasta,
@@ -1174,7 +1189,7 @@ fn combine_file_safety() {
 #[test]
 fn convert_every_pair() {
     let e = engine();
-    let safe = Engine::new().unwrap();
+    let safe = python_engine();
     let forms = ["yaml", "json", "fasta", "fhp-fasta", "gfa", "gff3"];
     let inputs = [
         (
@@ -1249,8 +1264,7 @@ fn combine_file_review_rules() {
     std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
     let seq = dir.join("seq.fa");
     std::fs::write(&seq, SEQ).unwrap();
-    let expected = Engine::new()
-        .unwrap()
+    let expected = python_engine()
         .combine_bytes(
             &std::fs::read(&meta).unwrap(),
             Container::Fasta,

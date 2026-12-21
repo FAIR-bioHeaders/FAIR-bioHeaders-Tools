@@ -1037,6 +1037,11 @@ def _strict_json(value) -> bytes:
 class Engine:
     """An immutable engine for one consumer support profile.
 
+    ``profile`` defaults to ``"python"``, the profile of the
+    ``fair-bioheaders`` toolkit this binding serves (raw-main reads as
+    Specification v0.8.0). ``"family-1"``, the Rust, C and Wasm default,
+    reads raw-main as v1.0.0 and earlier-major records by rule V8 with a
+    warning (specs/020).
     ``limits`` lowers bounds (names as in ``provenance["limits_applied"]``,
     for example ``in_memory_decompressed_bytes``); ``raise_limits`` raises
     them above the specification values explicitly. ``draft_lanes`` opens

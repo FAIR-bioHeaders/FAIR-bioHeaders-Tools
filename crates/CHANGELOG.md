@@ -26,37 +26,73 @@ Fixed:
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
 
+Changed (specs/020 P2, FAIR-bioHeaders-Specification#330):
+- **The engine's default profile is `family-1`: raw-main reads as
+  Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0).**
+  `EngineBuilder::new`/`Engine::new` (`DEFAULT_PROFILE`), `fh_options_new`
+  and `fh_engine_new` without options (C ABI) and `engine()` without a
+  profile (Wasm: JS and Java) now use the new `family-1` profile: every
+  bundled release from v0.3.0 to v1.0.0, current release v1.0.0, the `fht`
+  draft lane. A raw-main citation, and a `schema` value rule V5 reads as FHR,
+  selects the v1.0.0 contract (`main (v1.0.0)` in V4 messages; the V5
+  near-miss suggestion names `…/fhr/v1.0.0`). Reports carry
+  `profile_id: "family-1"` and its digest. The `python` and `test-narrow`
+  profiles keep their bytes and their behaviour: select `python` to keep
+  reading raw-main as v0.8.0. **The Python binding keeps `python` as its
+  default** (`Engine()`), because its consumer, the `fair-bioheaders`
+  toolkit, builds engines without a profile and reads Specification v0.8.0;
+  it moves when the toolkit ships the v1.0.0 schemas.
+- **Rule V8 (earlier-major compatibility).** A raw-main `fhr.json`,
+  `fhp.json` or `fhgff3.json` citation (either repository name), or an FHR
+  value V5 reads, whose `schemaVersion` is a string `"M.N"` with M below the
+  profile's current major reads against the highest profile release (prepared
+  releases skipped) whose contract of that type is `M.K` with K ≥ N: under
+  `family-1` that is v0.8.0 for FHR `"2.0"`/`"2.1"` and FHP/FHGFF3
+  `"1.0"`–`"1.2"`. Selection reports `rule: "V8"`, and a new warning
+  `V8.earlier-major` (selection layer, pointer `/schema`; registry append
+  only) says, for example, `schemaVersion "2.1" via the raw-main schema URL is
+  read as FHR 2.1 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0
+  or move to schemaVersion "3.0"`. Not covered, as SCHEMA-VERSIONS V8 says:
+  a version no release carries (`"2.5"`), leading zeros (`"2.01"`), the FHR
+  strings `"1.0"` and `"1"`, numbers, versioned URLs (V2, V3), FHR 1 (V6) and
+  drafts (V7). V8 never applies under `python` or `test-narrow` (their
+  current majors are the earliest with a two-part version). The C-FROZEN and
+  C-SOURCE suites pass unchanged under `family-1`.
+- **The V6 warning names the current FHR contract version from the bundle's
+  `contracts` table** (`move to schemaVersion "3.0"` under `family-1`,
+  `"2.1"` under `python`, as before).
+- **Start-up cost of the default engine.** `family-1` compiles fourteen
+  schemas (the `python` profile eleven): measured natively over 40
+  `Engine::new` runs, 5.2 ms and 3.11 MB live heap instead of 3.9 ms and
+  2.38 MB (`python`, unchanged). A Wasm engine built with the default
+  options holds the same extra 0.73 MB.
+- **`test-v1-prepared` is removed** (it was test-only); `family-1` replaces
+  it in the profile lists (`capabilities().profiles`, `FH_CAP_PROFILES`, the
+  Wasm engine info and the Python binding), listed first. Tests that compare
+  with the toolkit 0.13 reference (combine, convert and header report parity,
+  the C ABI writer projections) run the `python` profile explicitly.
+
 Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
 - **The v1.0.0 contracts are bundled as a prepared release.** FHR 3.0,
   FHP 2.0 and FHGFF3 2.0 from FAIR-bioHeaders-Specification#331 at
   `6c89838` (not yet merged or tagged) are compiled in, digest-pinned, with
   a `v1.0.0` release row, a `prepared` entry naming that commit and a
   `contracts` table (file → header type and contract version) for rule V8.
-  No released profile lists v1.0.0: with the default `python` profile a
-  v1.0.0 citation is still an unsupported schema version (V4) with the same
-  message, raw-main still reads v0.8.0, and the `python` and `test-narrow`
-  profile bytes are unchanged. Reports' `bundle_id` and
-  `bundle_manifest_sha256` change because the manifest does. The test-only
-  `test-v1-prepared` profile selects v1.0.0 by its versioned URLs, and the
-  new `C-V100` conformance suite runs the #331 vectors with it: 393 of 401
-  run vectors pass and the other 8 are listed gaps, each pinned to its
-  observed wrong outcome and owned by a later specs/020 PR (rule V8, R11 as
-  an error). `engine_release.py preflight` refuses to
-  release an engine whose bundle holds a prepared release;
+  The released `python` and `test-narrow` profiles do not list v1.0.0: under
+  them a v1.0.0 citation is still an unsupported schema version (V4) with
+  the same message, and their bytes are unchanged. Reports' `bundle_id` and
+  `bundle_manifest_sha256` change because the manifest does. The `C-V100`
+  conformance suite runs the #331 vectors under `family-1`: 394 of 401 run
+  vectors pass and the other 7 are listed gaps (R11 as an error, P7), each
+  pinned to its observed wrong outcome. `engine_release.py preflight`
+  refuses to release an engine whose bundle holds a prepared release;
   `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first
   (the tag must exist in the canonical repository and clear `preRelease`;
   every byte is read from the commit).
-- **An engine compiles only the schemas its profile can select.** The
-  default `python` profile compiles the same eleven files as before, so
-  `Engine::new` time and memory are unchanged (measured natively: 4.5 ms and
-  2.372 MB live heap on `main`, 4.6 ms and 2.377 MB here; compiling all
-  fourteen would cost 6.3 ms and 3.11 MB). The Wasm module's data grows by
-  the three schema files (about 75 KB).
-- **`test-v1-prepared` appears in the profile list** that
-  `capabilities().profiles` (Rust), `fh_engine_capability_*` with
-  `FH_CAP_PROFILES` (C ABI), the Wasm engine info and the Python binding
-  report, until P2 replaces it with the `family-1` profile. It is test-only;
-  do not select it in production.
+- **An engine compiles only the schemas its profile can select** (and every
+  FHGFF3 base the FHGM registry names). The `python` profile compiles the
+  same eleven files as before, so its `Engine::new` time and memory are
+  unchanged.
 
 ## 0.10.0 — 2026-12-19
 

@@ -117,6 +117,9 @@ registry! {
     C3StrictUncheckedRequired => ("C3.strict-unchecked-required", Some("C3"), Model, Error),
     // A SeqCol collection over the `seqcol_memory_bytes` limit (specs/019).
     LimitSeqColMemoryBytes => ("LIMIT.seqcol-memory-bytes", None, Framing, Error),
+    // A raw-main or V5 record that states an earlier major, read against
+    // that major's last release (SCHEMA-VERSIONS V8, specs/020).
+    V8EarlierMajor => ("V8.earlier-major", Some("V8"), Selection, Warning),
 }
 
 #[cfg(test)]

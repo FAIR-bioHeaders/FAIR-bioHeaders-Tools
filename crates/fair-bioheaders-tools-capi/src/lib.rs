@@ -439,7 +439,7 @@ pub unsafe extern "C" fn fh_engine_version(p: *mut *const u8, n: *mut usize) -> 
 
 // ---------------------------------------------------------------- options
 
-/// New options (python profile, specification limits).
+/// New options (the default `family-1` profile, specification limits).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_options_new(out: *mut *mut fh_options) -> fh_rc {
     plain(|| {
@@ -448,7 +448,7 @@ pub unsafe extern "C" fn fh_options_new(out: *mut *mut fh_options) -> fh_rc {
         }
         let boxed = Box::new(fh_options {
             tag: TAG_OPTIONS,
-            profile: "python".into(),
+            profile: fair_bioheaders_tools::DEFAULT_PROFILE.into(),
             limits: Vec::new(),
             lanes: Vec::new(),
         });

@@ -76,16 +76,14 @@ pub const SCHEMAS: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// Consumer support profiles: `(id, definition JSON)`.
+/// Consumer support profiles: `(id, definition JSON)`. `family-1` is the
+/// engine's default (specs/020); `python` and `test-narrow` keep their bytes.
 pub const PROFILES: &[(&str, &str)] = &[
+    ("family-1", include_str!("../data/profiles/family-1.json")),
     ("python", include_str!("../data/profiles/python.json")),
     (
         "test-narrow",
         include_str!("../data/profiles/test-narrow.json"),
-    ),
-    (
-        "test-v1-prepared",
-        include_str!("../data/profiles/test-v1-prepared.json"),
     ),
 ];
 

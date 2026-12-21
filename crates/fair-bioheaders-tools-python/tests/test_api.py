@@ -46,7 +46,10 @@ def test_versions_and_provenance():
     assert fht.ABI_VERSION == "0.7"
     assert fht.ENGINE_VERSION
     provenance = engine.provenance
+    # The binding keeps the toolkit's python profile as its default; the
+    # engine default family-1 (specs/020) is selectable.
     assert provenance["profile_id"] == "python"
+    assert fht.Engine("family-1").provenance["profile_id"] == "family-1"
     assert provenance["limits_applied"]["in_memory_decompressed_bytes"] == (
         1 << 30,
         False,

@@ -15,6 +15,16 @@ mod corpus;
 use fair_bioheaders_tools::{CombineError, Container, Engine, Layer};
 use std::path::{Path, PathBuf};
 
+/// The reference is the fair-bioheaders toolkit 0.13 (Specification
+/// v0.8.0), so the engine runs its `python` profile; the default `family-1`
+/// reads raw-main as v1.0.0 (specs/020).
+fn reference_engine() -> Engine {
+    fair_bioheaders_tools::EngineBuilder::new()
+        .profile("python")
+        .build()
+        .unwrap()
+}
+
 fn resolve(rel: &str) -> Option<PathBuf> {
     let p = match rel.strip_prefix("{REPO}/") {
         Some(r) => Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(r),
@@ -208,7 +218,7 @@ fn convert_matches_the_reference_byte_for_byte() {
         EXPECTED_ENTRIES,
         "the manifest's entry count changed: update EXPECTED_ENTRIES"
     );
-    let engine = Engine::new().unwrap();
+    let engine = reference_engine();
     let mut tally = Tally::default();
     let failures: Vec<String> = entries
         .iter()
@@ -260,7 +270,7 @@ fn convert_guard_fails_on_tampered_expectations() {
     if !corpora_present() {
         return;
     }
-    let engine = Engine::new().unwrap();
+    let engine = reference_engine();
     let mut checked = 0;
     for original in manifest()["entries"]
         .as_array()

@@ -59,8 +59,8 @@ mod yaml_flow;
 pub use combine::{CombineError, CombinePhase, CombineStream, CombineSummary, Combined};
 pub use convert::{ConvertStream, Converted};
 pub use engine::{
-    ABI_VERSION, CancelHandle, Capabilities, Container, Engine, EngineBuilder, EngineError,
-    InputSource, LimitKind, Operation, Progress, VERIFY_ROOM, Verifier, VerifyError,
+    ABI_VERSION, CancelHandle, Capabilities, Container, DEFAULT_PROFILE, Engine, EngineBuilder,
+    EngineError, InputSource, LimitKind, Operation, Progress, VERIFY_ROOM, Verifier, VerifyError,
 };
 pub use export::{Embedded, ExportError, ExportFormat, ExportProvenance, Exported, Loss, Warning};
 pub use fhgm::{
