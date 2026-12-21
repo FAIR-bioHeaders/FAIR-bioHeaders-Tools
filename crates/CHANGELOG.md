@@ -7,11 +7,24 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-Release tooling only, no engine change: a manually triggered `Maven Central`
+Release tooling and one engine fix: a manually triggered `Maven Central`
 workflow signs and uploads the attested Wasm Maven files of a `core-v*`
 release to the Central Portal for a maintainer to publish, and
 `engine_release.py maven-bundle` builds the bundle. CI still does not
 publish to npm.
+
+Fixed:
+- **`python-number` follows Python's choice between equally short texts
+  (Tools#348).** Among equally short round-trip texts Python's `repr` takes
+  the correctly rounded one, ties to even; Rust's `{:e}`, which
+  `Number::differs_in_python` compared with, rounds a tie up. For a binary64
+  exactly halfway between two such texts the answer was therefore wrong
+  both ways: `2171989563243622.3` (Python prints `…622.2`) was not marked
+  and is now marked, and Python's own text `2171989563243622.2` was marked
+  and no longer is. This applies to the FHGM `python-number` divergence and
+  to the header report's `schema` inexact mark. A caller that falls back
+  on the mark now gets it where it was missing, and fewer spurious marks
+  where the engine already matched Python.
 
 ## 0.10.0 — 2026-12-19
 
