@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Record-aware schema selection (SCHEMA-VERSIONS.md V1–V7) over the bundled
+//! Record-aware schema selection (SCHEMA-VERSIONS.md V1–V8) over the bundled
 //! contracts, filtered by the engine's consumer support profile.
 //!
 //! Port of `bioheaders/selection.py` (toolkit 0.13.1). Schemas are never
@@ -342,7 +342,8 @@ impl Selector {
         }
     }
 
-    /// Select for a `schema` value (V1–V5, V7).
+    /// Select for a `schema` value alone (V1–V5, V7; the record rules V6
+    /// and V8 need the `schemaVersion`: [`Selector::select_record`]).
     pub fn select(&self, schema: Option<&str>) -> Choice {
         let Some(value) = schema else {
             return self.current("FHR", "V5");
@@ -414,6 +415,20 @@ impl Selector {
 
     /// Select for a record (V1–V8: V6 and V8 before V1/V5).
     pub fn select_record(&self, record: &Value) -> Choice {
+        self.select_record_with(record, self.earlier_major(record).as_ref())
+    }
+
+    /// The record's selection warnings and its choice, with V8 evaluated
+    /// once ([`Selector::warnings`] then [`Selector::select_record`]).
+    pub fn select_record_and_warn(&self, record: &Value) -> (Vec<(&'static str, String)>, Choice) {
+        let earlier = self.earlier_major(record);
+        (
+            self.warnings_with(record, earlier.as_ref()),
+            self.select_record_with(record, earlier.as_ref()),
+        )
+    }
+
+    fn select_record_with(&self, record: &Value, earlier: Option<&EarlierMajor>) -> Choice {
         if self.reads_as_fhr1(record) {
             if self.profile_has(FHR1_RELEASE, "FHR") {
                 return Choice::Selected {
@@ -433,11 +448,11 @@ impl Selector {
                 ),
             };
         }
-        if let Some(earlier) = self.earlier_major(record) {
+        if let Some(earlier) = earlier {
             return Choice::Selected {
-                header_type: earlier.header_type,
-                release: earlier.release,
-                file: earlier.file,
+                header_type: earlier.header_type.clone(),
+                release: earlier.release.clone(),
+                file: earlier.file.clone(),
                 rule: "V8",
                 draft: false,
             };
@@ -522,11 +537,19 @@ impl Selector {
     /// Selection warnings (V6, V8, V7, V5 near-miss), in the Python order
     /// (V8 has no Python reading yet; it sits beside V6, which it excludes).
     pub fn warnings(&self, record: &Value) -> Vec<(&'static str, String)> {
+        self.warnings_with(record, self.earlier_major(record).as_ref())
+    }
+
+    fn warnings_with(
+        &self,
+        record: &Value,
+        earlier: Option<&EarlierMajor>,
+    ) -> Vec<(&'static str, String)> {
         let mut out = Vec::new();
         if self.reads_as_fhr1(record) {
             out.push(("V6", self.fhr1_warning()));
         }
-        if let Some(earlier) = self.earlier_major(record) {
+        if let Some(earlier) = earlier {
             out.push(("V8", earlier.warning()));
         }
         let schema = record.get("schema").and_then(Value::as_str);
@@ -541,8 +564,13 @@ impl Selector {
                     ),
                 ));
             }
-            if let Some(message) = self.near_miss_warning(value) {
-                out.push(("V5", message));
+            // A V8 reading names the release it reads; the V5 near-miss
+            // ("read as FHR against the current schema", "did you mean
+            // …/v1.0.0") would contradict it, so it is not added (review L1).
+            if earlier.is_none() {
+                if let Some(message) = self.near_miss_warning(value) {
+                    out.push(("V5", message));
+                }
             }
         }
         out
@@ -607,15 +635,21 @@ pub struct EarlierMajor {
 impl EarlierMajor {
     /// The V8 warning, worded as SCHEMA-VERSIONS V8.
     pub fn warning(&self) -> String {
+        // The value is quoted as every other message quotes a record's
+        // `schema` (a control character or bidi mark is escaped, not
+        // written into the message).
         let via = match &self.schema {
             None => "via the raw-main schema URL".to_owned(),
-            Some(value) => format!("with schema {value}"),
+            Some(value) => format!("with schema {}", py_repr(value)),
         };
+        // The record is held to its stated version, read with the
+        // release's contract (review decision b): "read as FHGFF3 1.0
+        // (v0.8.0)", not the release's own 1.2.
         format!(
             "schemaVersion \"{}\" {via} is read as {} {} ({}); cite {W3ID_PREFIX}{}/{} or move to schemaVersion \"{}\"",
             self.stated,
             self.header_type,
-            self.contract,
+            self.stated,
             self.release,
             self.header_type.to_lowercase(),
             self.release,
@@ -1017,8 +1051,8 @@ mod tests {
             warnings(&record("https://example.org/my-profile.json", text("2.1"))),
             vec![(
                 "V8",
-                "schemaVersion \"2.1\" with schema https://example.org/my-profile.json is read as FHR 2.1 \
-                 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0 or move to schemaVersion \"3.0\""
+                "schemaVersion \"2.1\" with schema 'https://example.org/my-profile.json' is read as FHR \
+                 2.1 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0 or move to schemaVersion \"3.0\""
                     .to_owned()
             )]
         );
@@ -1026,7 +1060,7 @@ mod tests {
             warnings(&record(&format!("{RAW_MAIN}fhgff3.json"), text("1.0"))),
             vec![(
                 "V8",
-                "schemaVersion \"1.0\" via the raw-main schema URL is read as FHGFF3 1.2 (v0.8.0); \
+                "schemaVersion \"1.0\" via the raw-main schema URL is read as FHGFF3 1.0 (v0.8.0); \
                  cite https://w3id.org/fair-bioheaders/fhgff3/v0.8.0 or move to schemaVersion \"2.0\""
                     .to_owned()
             )]
@@ -1047,6 +1081,96 @@ mod tests {
                 .1
                 .ends_with("move to schemaVersion \"2.1\"")
         );
+    }
+
+    /// The host line `TYPE: warning: message` for V8 equals the
+    /// SCHEMA-VERSIONS examples (spec #331 at 28d47cd) byte for byte.
+    #[test]
+    fn v8_matches_the_schema_versions_examples() {
+        let s = selector("family-1", false);
+        let line = |r: &Value| {
+            let (warnings, choice) = s.select_record_and_warn(r);
+            let Choice::Selected {
+                header_type, rule, ..
+            } = choice
+            else {
+                panic!("not selected: {choice:?}");
+            };
+            assert_eq!(rule, "V8");
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            format!("{header_type}: warning: {}", warnings[0].1)
+        };
+        assert_eq!(
+            line(&record(&format!("{RAW_MAIN}fhgff3.json"), text("1.0"))),
+            "FHGFF3: warning: schemaVersion \"1.0\" via the raw-main schema URL is read as FHGFF3 1.0 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhgff3/v0.8.0 or move to schemaVersion \"2.0\""
+        );
+        assert_eq!(
+            line(&record("https://example.org/my-profile.json", text("2.1"))),
+            "FHR: warning: schemaVersion \"2.1\" with schema 'https://example.org/my-profile.json' is read as FHR 2.1 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0 or move to schemaVersion \"3.0\""
+        );
+    }
+
+    /// Review L1: a V8 reading carries one warning; the V5 near-miss that
+    /// would say "read as FHR against the current schema" is not added.
+    #[test]
+    fn v8_suppresses_the_near_miss() {
+        let s = selector("family-1", false);
+        for schema in [
+            "https://w3id.org/fair-bioheaders/fhr/v0.8.0/fhr.json",
+            "https://w3id.org/fair-bioheaders/fhp/v0.8.0/fhp.json",
+            "https://raw.githubusercontent.com/FAIR-bioHeaders/FAIR-bioHeaders-Specification/main/fhr.yaml",
+            FHT_DRAFT_RAW,
+        ] {
+            let r = record(schema, text("2.1"));
+            let warnings = s.warnings(&r);
+            assert_eq!(warnings.len(), 1, "{schema}: {warnings:?}");
+            assert_eq!(warnings[0].0, "V8", "{schema}");
+            assert_eq!(
+                chosen(&s, &r),
+                ("fhr-2.1.json".into(), "v0.8.0".into(), "V8")
+            );
+            // Without V8 the near-miss stays.
+            let r = record(schema, text("3.0"));
+            let warnings = s.warnings(&r);
+            assert_eq!(warnings.len(), 1, "{schema}: {warnings:?}");
+            assert_eq!(warnings[0].0, "V5", "{schema}");
+        }
+        // The engine's single-pass selection agrees with the two calls.
+        let r = record(
+            "https://w3id.org/fair-bioheaders/fhr/v0.8.0/fhr.json",
+            text("2.1"),
+        );
+        assert_eq!(
+            s.select_record_and_warn(&r),
+            (s.warnings(&r), s.select_record(&r))
+        );
+    }
+
+    /// Review L2: the V5 value is quoted and escaped as in every other
+    /// message, never written raw.
+    #[test]
+    fn v8_warning_quotes_the_value() {
+        let s = selector("family-1", false);
+        for (value, quoted) in [
+            ("a\nb", "'a\\nb'"),
+            ("\u{1b}[31mred", "'\\x1b[31mred'"),
+            ("x\u{202e}y", "'x\\u202ey'"),
+            ("", "''"),
+        ] {
+            let warning = s.warnings(&record(value, text("2.1")))[0].1.clone();
+            assert!(
+                warning.contains(&format!("with schema {quoted} is read as FHR 2.1")),
+                "{value:?}: {warning}"
+            );
+            assert!(
+                !warning.contains('\n')
+                    && !warning.contains('\u{1b}')
+                    && !warning.contains('\u{202e}')
+            );
+        }
+        let long = "x".repeat(200_000);
+        let warning = s.warnings(&record(&long, text("2.1")))[0].1.clone();
+        assert!(warning.contains(&format!("with schema '{long}' is read")));
     }
 
     /// V8 never widens a profile: `python` and `test-narrow` have no earlier

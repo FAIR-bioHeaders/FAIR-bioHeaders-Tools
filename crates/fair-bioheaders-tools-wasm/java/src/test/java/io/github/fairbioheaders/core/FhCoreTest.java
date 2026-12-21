@@ -53,6 +53,11 @@ class FhCoreTest {
         try (FhEngine engine = core.engine()) {
             JsonNode info = JSON.readTree(engine.info());
             assertEquals(FhCore.WASM_INTERFACE_MAJOR + "." + FhCore.WASM_INTERFACE_MINOR, info.get("wasm_interface").asText());
+            // The default profile is family-1 (specs/020); python stays selectable.
+            assertEquals("family-1", info.get("provenance").get("profile_id").asText());
+            try (FhEngine python = core.engine("{\"profile\":\"python\"}")) {
+                assertEquals("python", JSON.readTree(python.info()).get("provenance").get("profile_id").asText());
+            }
             byte[] file = corpus("valid/fasta-lf.fhr.fasta");
             JsonNode report = JSON.readTree(engine.verify(file));
             assertEquals("valid", report.get("outcome").asText());

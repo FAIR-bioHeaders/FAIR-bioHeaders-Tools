@@ -75,7 +75,7 @@ pub use jsonld::ContextDiagnostic;
 pub use microdata::{
     Contract, Error as MicrodataError, ErrorKind as MicrodataErrorKind, Family as MicrodataFamily,
     Limits as MicrodataLimits, Record as MicrodataRecord, SelfClosing, document_families,
-    read_article_record, write_scope,
+    read_article_record, read_article_record_in, write_scope,
 };
 pub use parentlink::{
     ANNOTATION_NOTICE, Claim, ClaimVerdict, IDENTITY_NOTICE, NotCheckedReason, ParentDisposition,

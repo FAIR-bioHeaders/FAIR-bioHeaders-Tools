@@ -2279,7 +2279,8 @@ fn evaluate_record_mode(
     }
     let selector = &inner.selector;
     ev.ran(Layer::Selection);
-    for (rule, message) in selector.warnings(record) {
+    let (warnings, choice) = selector.select_record_and_warn(record);
+    for (rule, message) in warnings {
         let code = match rule {
             "V6" => Code::V6Fhr1Citation,
             "V7" => Code::V7DraftContract,
@@ -2288,7 +2289,6 @@ fn evaluate_record_mode(
         };
         ev.add(Diagnostic::new(code, message).at_pointer("/schema"));
     }
-    let choice = selector.select_record(record);
     let (header_type, file) = match choice {
         Choice::Selected {
             header_type,

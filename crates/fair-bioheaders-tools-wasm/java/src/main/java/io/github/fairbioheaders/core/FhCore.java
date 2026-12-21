@@ -872,7 +872,11 @@ public final class FhCore {
         return c;
     }
 
-    /** A new engine with the default options. */
+    /**
+     * A new engine with the default options: the {@code family-1} profile (raw-main reads as
+     * Specification v1.0.0, earlier-major records by rule V8 with a warning; select
+     * {@code {"profile":"python"}} to keep v0.8.0).
+     */
     public FhEngine engine() {
         return engine("");
     }
@@ -880,7 +884,7 @@ public final class FhCore {
     /**
      * A new engine. {@code optionsJson}: {@code {"profile", "limits", "raise_limits",
      * "draft_lanes"}} (limit names as {@code LimitKind}, e.g. {@code header_bytes}); empty for
-     * the defaults.
+     * the defaults ({@code family-1}).
      */
     public FhEngine engine(String optionsJson) {
         Result r = checked("fh_engine_new", (Object) optionsJson.getBytes(StandardCharsets.UTF_8));

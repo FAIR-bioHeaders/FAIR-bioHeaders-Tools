@@ -1728,6 +1728,22 @@ pub fn read_article_record<'a>(
     contract: &Contract<'a>,
     limits: &Limits,
 ) -> Result<Record<'a>, Error> {
+    let profile =
+        Profile::load("python").ok_or_else(|| Error::unsupported("missing python profile"))?;
+    read_article_record_in(text, family, contract, limits, &profile)
+}
+
+/// [`read_article_record`] with the selection rules of `profile` (an
+/// engine's own profile; [`read_article_record`] uses `python`, the
+/// toolkit 0.13 baseline). `contract` must hold that profile's roots
+/// ([`crate::export::build_microdata_contract_for`]).
+pub fn read_article_record_in<'a>(
+    text: &str,
+    family: Family,
+    contract: &Contract<'a>,
+    limits: &Limits,
+    profile: &Profile,
+) -> Result<Record<'a>, Error> {
     // FHT reads are gated (re-review 6134113795 findings 2 and 7): the
     // accepted FHT binding (bioheaders/fht_microdata.py) carries hidden-
     // property (F7), multi-token itemprop, mixed-identity and unsupported-
@@ -1842,26 +1858,22 @@ pub fn read_article_record<'a>(
         selection_fields.push(("schemaVersion".to_string(), value));
     }
     let selection_record = Value::Object(selection_fields);
-    let selector = Selector::new(
-        Bundle::load(),
-        Profile::load("python").ok_or_else(|| Error::unsupported("missing python profile"))?,
-        false,
-    );
-    let choice = selector.select_record(&selection_record);
-    let warnings = selector.warnings(&selection_record);
+    let selector = Selector::new(Bundle::load(), profile.clone(), false);
+    let (warnings, choice) = selector.select_record_and_warn(&selection_record);
     let reference = match choice {
         Choice::Selected {
             header_type,
             release,
             rule,
             ..
-        } if header_type == family.name() => {
-            if matches!(rule, "V1" | "V7") {
-                "main".to_string()
-            } else {
-                release
-            }
-        }
+        } if header_type == family.name() => match rule {
+            // The profile's current contract (or the draft).
+            "V1" | "V7" => "main".to_string(),
+            // V8: the earlier major's release (e.g. v0.8.0 for a raw-main
+            // record that states FHR "2.1" under family-1), not `main`.
+            "V8" => release,
+            _ => release,
+        },
         Choice::Selected { .. } => {
             return Err(Error::unsupported(format!(
                 "schema selection does not match {}",
@@ -2150,7 +2162,9 @@ pub fn write_scope(record: &Value, itemtype: &str) -> Result<String, Error> {
 use crate::engine::{Engine, guard};
 
 impl Engine {
-    /// Read exactly one article record of `family` from microdata markup.
+    /// Read exactly one article record of `family` from microdata markup,
+    /// selecting by this engine's profile (`contract` should be
+    /// [`crate::export::build_microdata_contract_for`] that profile).
     /// Engine-only surface (no ABI/PyO3 change in this slice); the shared
     /// guard turns a contained panic into an internal error like every other
     /// entry point.
@@ -2161,7 +2175,8 @@ impl Engine {
         contract: &Contract<'a>,
         limits: &Limits,
     ) -> Result<Record<'a>, Error> {
-        guard(|| read_article_record(text, family, contract, limits))
+        let profile = self.selector().profile();
+        guard(|| read_article_record_in(text, family, contract, limits, profile))
     }
 
     /// Render a metadata record as the approved microdata item scope.

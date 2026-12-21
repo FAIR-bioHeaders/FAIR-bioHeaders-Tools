@@ -44,7 +44,7 @@
 //!
 //! [`Exported`] carries the full [`crate::microdata::Record`] (typed values,
 //! ordering, selected contract reference and root), the merged advisory
-//! diagnostics of contract selection (V5–V7) and validation (R14 etc.), an
+//! diagnostics of contract selection (V5–V8) and validation (R14 etc.), an
 //! explicit `losses` list (documented below) and [`ExportProvenance`]
 //! binding the output to: the exact input bytes (SHA-256), the caller's
 //! selected contract root (SHA-256 of its compact, insertion-ordered JSON serialization), the
@@ -133,7 +133,7 @@ impl From<EngineError> for ExportError {
     }
 }
 
-/// An advisory note carried by an export. Selection warnings (V5–V7) and
+/// An advisory note carried by an export. Selection warnings (V5–V8) and
 /// validation warnings (R14 etc.) share this shape: a stable code plus the
 /// human-readable message the producing layer emitted. Severity is always
 /// advisory — anything with error severity fails the call instead.
@@ -214,7 +214,7 @@ pub struct Exported<'a> {
     pub document: Vec<u8>,
     /// The full extracted record: typed values, ordering, contract.
     pub record: Record<'a>,
-    /// Merged advisory diagnostics: contract-selection warnings (V5–V7)
+    /// Merged advisory diagnostics: contract-selection warnings (V5–V8)
     /// followed by validation warnings (R14 etc.).
     pub warnings: Vec<Warning>,
     /// Every representational normalization the output performs.
@@ -354,7 +354,13 @@ impl Engine {
         limits: &Limits,
     ) -> Result<Exported<'a>, ExportError> {
         crate::engine::guard(|| {
-            let record = microdata::read_article_record(text, family, contract, limits)?;
+            let record = microdata::read_article_record_in(
+                text,
+                family,
+                contract,
+                limits,
+                self.selector().profile(),
+            )?;
             // Prepare bounded serializer text, but return no artifact until
             // exact numeric preservation and selected-root validation pass.
             let document = match format {
@@ -416,7 +422,13 @@ impl Engine {
                     },
                 )));
             }
-            let record = microdata::read_article_record(text, family, contract, limits)?;
+            let record = microdata::read_article_record_in(
+                text,
+                family,
+                contract,
+                limits,
+                self.selector().profile(),
+            )?;
             let mut warnings = Vec::new();
             // Check bounded emission and exact-number preservation first.
             // A missing checksum is allowed in metadata; combine supplies and
@@ -477,55 +489,62 @@ impl Engine {
     }
 }
 
-/// Build a [`Contract`] for `family` from the compiled-in bundle, so callers
-/// (notably the PyO3/Python binding) do not have to assemble schema roots by
-/// hand. The `current` root is the profile's current release; `releases` holds
-/// every release of the profile that ships a schema for `family`.
+/// Build a [`Contract`] for `family` from the compiled-in bundle under the
+/// `python` profile (the toolkit 0.13 baseline), so callers (notably the
+/// PyO3/Python binding) do not have to assemble schema roots by hand. See
+/// [`build_microdata_contract_for`] for another profile.
 pub fn build_microdata_contract(family: Family) -> Contract<'static> {
+    let profile = crate::selection::Profile::load("python").expect("python profile");
+    build_microdata_contract_for(family, &profile)
+}
+
+/// Build a [`Contract`] for `family` under `profile`: the `current` root is
+/// the profile's current release; `releases` holds every release of the
+/// profile that ships a schema for `family` (a prepared release outside the
+/// profile stays unsupported, specs/020). Each schema root is parsed once
+/// per process and shared by every contract that names it.
+pub fn build_microdata_contract_for(
+    family: Family,
+    profile: &crate::selection::Profile,
+) -> Contract<'static> {
     use crate::selection::Bundle;
     use std::collections::HashMap;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
-    static CACHE: OnceLock<HashMap<String, serde_json::Value>> = OnceLock::new();
+    static ROOTS: OnceLock<Mutex<HashMap<String, &'static serde_json::Value>>> = OnceLock::new();
     let bundle = BUNDLE.get_or_init(Bundle::load);
-    let profile = crate::selection::Profile::load("python").expect("python profile");
-    let cache = CACHE.get_or_init(|| {
-        // Only the files the profile can name (specs/020 review M5).
-        let needed = crate::selection::profile_files(bundle, &profile);
-        let mut m = std::collections::HashMap::new();
-        for (name, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
-            if !needed.contains(*name) {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
-                m.insert((*name).to_owned(), v);
-            }
+    // Only the files the profile can name are parsed (specs/020 review M5).
+    let root = |file: &str| -> Option<&'static serde_json::Value> {
+        let mut roots = ROOTS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(json) = roots.get(file) {
+            return Some(*json);
         }
-        m
-    });
+        let bytes = fair_bioheaders_tools_bundles::schema(file)?;
+        let json: &'static serde_json::Value =
+            Box::leak(Box::new(serde_json::from_slice(bytes).ok()?));
+        roots.insert(file.to_owned(), json);
+        Some(json)
+    };
 
     let family_name = family.name();
-
-    // Current root = profile's current release.
     let current_file = bundle
         .releases
         .get(&profile.current_release)
         .and_then(|files| files.get(family_name))
         .expect("current release ships this family");
-    let current = cache.get(current_file).expect("current schema cached");
+    let current = root(current_file).expect("current schema bundled");
 
-    // Releases: every release of the profile that ships this family (a
-    // prepared release outside the profile stays unsupported, specs/020).
     let mut releases: HashMap<&'static str, &'static serde_json::Value> = HashMap::new();
     for (release, files) in &bundle.releases {
         if !profile.releases.contains(release) {
             continue;
         }
-        if let Some(file) = files.get(family_name) {
-            if let Some(json) = cache.get(file) {
-                releases.insert(release.as_str(), json);
-            }
+        if let Some(json) = files.get(family_name).and_then(|file| root(file)) {
+            releases.insert(release.as_str(), json);
         }
     }
 
@@ -544,7 +563,7 @@ impl Engine {
         format: ExportFormat,
         limits: &Limits,
     ) -> Result<Exported<'static>, ExportError> {
-        let contract = build_microdata_contract(family);
+        let contract = build_microdata_contract_for(family, self.selector().profile());
         self.microdata_export(text, family, &contract, format, limits)
     }
 
@@ -558,7 +577,7 @@ impl Engine {
         container: Container,
         limits: &Limits,
     ) -> Result<Embedded<'static>, ExportError> {
-        let contract = build_microdata_contract(family);
+        let contract = build_microdata_contract_for(family, self.selector().profile());
         self.microdata_embed(text, family, &contract, sequence, container, limits)
     }
 }

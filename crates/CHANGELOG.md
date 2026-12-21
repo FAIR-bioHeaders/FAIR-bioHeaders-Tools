@@ -7,11 +7,16 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
-Release tooling and one engine fix: a manually triggered `Maven Central`
-workflow signs and uploads the attested Wasm Maven files of a `core-v*`
-release to the Central Portal for a maintainer to publish, and
-`engine_release.py maven-bundle` builds the bundle. CI still does not
-publish to npm.
+**Breaking for hosts that do not choose a profile:** the engine's default
+profile is now `family-1`, which reads raw-main as the prepared
+Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
+reads records that state an earlier major. Also: the v1.0.0 contracts are
+bundled as a prepared release, an engine compiles only its profile's
+schemas, one engine fix (`python-number` ties), and release tooling (a
+manually triggered `Maven Central` workflow signs and uploads the attested
+Wasm Maven files of a `core-v*` release for a maintainer to publish;
+`engine_release.py maven-bundle` builds the bundle; CI still does not
+publish to npm).
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -26,7 +31,7 @@ Fixed:
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
 
-Changed (specs/020 P2, FAIR-bioHeaders-Specification#330):
+Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as
   Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0).**
   `EngineBuilder::new`/`Engine::new` (`DEFAULT_PROFILE`), `fh_options_new`
@@ -42,6 +47,13 @@ Changed (specs/020 P2, FAIR-bioHeaders-Specification#330):
   default** (`Engine()`), because its consumer, the `fair-bioheaders`
   toolkit, builds engines without a profile and reads Specification v0.8.0;
   it moves when the toolkit ships the v1.0.0 schemas.
+  The C ABI stays 0.7 and the Wasm interface 0.10: a C or Wasm host detects
+  the default through the result provenance (`FH_PROV_PROFILE_ID`,
+  `provenance.profile_id`) or the profile list (`FH_CAP_PROFILES`,
+  `capabilities.profiles`, where `family-1` is now listed first, before
+  `python` and `test-narrow`). On C and Wasm hosts that keep the default,
+  raw-main FHR 2.x and FHP/FHGFF3 1.x files stay valid but now carry a
+  `V8.earlier-major` warning, and `capabilities().rules` gains `V8`.
 - **Rule V8 (earlier-major compatibility).** A raw-main `fhr.json`,
   `fhp.json` or `fhgff3.json` citation (either repository name), or an FHR
   value V5 reads, whose `schemaVersion` is a string `"M.N"` with M below the
@@ -50,14 +62,25 @@ Changed (specs/020 P2, FAIR-bioHeaders-Specification#330):
   `family-1` that is v0.8.0 for FHR `"2.0"`/`"2.1"` and FHP/FHGFF3
   `"1.0"`–`"1.2"`. Selection reports `rule: "V8"`, and a new warning
   `V8.earlier-major` (selection layer, pointer `/schema`; registry append
-  only) says, for example, `schemaVersion "2.1" via the raw-main schema URL is
-  read as FHR 2.1 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0
+  only) names the stated version and the release read, for example
+  `schemaVersion "2.1" via the raw-main schema URL is read as FHR 2.1
+  (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0
   or move to schemaVersion "3.0"`. Not covered, as SCHEMA-VERSIONS V8 says:
   a version no release carries (`"2.5"`), leading zeros (`"2.01"`), the FHR
   strings `"1.0"` and `"1"`, numbers, versioned URLs (V2, V3), FHR 1 (V6) and
   drafts (V7). V8 never applies under `python` or `test-narrow` (their
   current majors are the earliest with a two-part version). The C-FROZEN and
-  C-SOURCE suites pass unchanged under `family-1`.
+  C-SOURCE suites pass unchanged under `family-1`. A V5 value in the
+  warning is quoted and escaped like every other `schema` in a message, and
+  a record V8 reads gets no V5 near-miss warning beside it.
+- **The microdata export and read select by the engine's profile.**
+  `Engine::microdata_export`, `microdata_embed`, `microdata_read` and the
+  `*_family` entry points used `python` whatever the engine's profile; under
+  `family-1` they now read raw-main as v1.0.0, accept `…/fhr/v1.0.0`, and
+  read a raw-main record that states `"2.1"` as `v0.8.0` (rule V8). The free
+  functions `read_article_record` and `build_microdata_contract` keep
+  `python`; `read_article_record_in` and `build_microdata_contract_for`
+  take a profile. The Python binding (default `python`) is unchanged.
 - **The V6 warning names the current FHR contract version from the bundle's
   `contracts` table** (`move to schemaVersion "3.0"` under `family-1`,
   `"2.1"` under `python`, as before).

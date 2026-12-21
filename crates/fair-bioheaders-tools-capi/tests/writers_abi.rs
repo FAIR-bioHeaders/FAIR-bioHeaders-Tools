@@ -38,10 +38,22 @@ fn text_of(p: *const u8, n: usize) -> String {
     String::from_utf8(bytes_of(p, n)).expect("UTF-8 output")
 }
 
-/// An engine with the `python` profile: the W2 projection golden is shared
-/// with the Python binding's suite, which reads the toolkit 0.13 reference
-/// (Specification v0.8.0); the default `family-1` reads raw-main as v1.0.0.
+/// The default engine (`family-1`, specs/020).
 fn engine() -> *mut fh_engine {
+    let mut e = ptr::null_mut();
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, &mut err) },
+        FH_OK
+    );
+    e
+}
+
+/// An engine with the `python` profile, for the W2 projection golden: it
+/// is shared with the Python binding's suite, which reads the toolkit 0.13
+/// reference (Specification v0.8.0); the default `family-1` reads raw-main
+/// as v1.0.0.
+fn golden_engine() -> *mut fh_engine {
     let mut o = ptr::null_mut();
     assert_eq!(unsafe { fh_options_new(&mut o) }, FH_OK);
     let id = b"python";
@@ -56,7 +68,7 @@ fn engine() -> *mut fh_engine {
     e
 }
 
-/// The Rust API engine with the same `python` profile as [`engine`].
+/// The Rust API engine with the same `python` profile as [`golden_engine`].
 fn python_engine() -> Engine {
     fair_bioheaders_tools::EngineBuilder::new()
         .profile("python")
@@ -615,7 +627,7 @@ fn digest(projection: &str) -> String {
 fn combine_manifest_parity() {
     let manifest = manifest("combine-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
-    let e = engine();
+    let e = golden_engine();
     let safe = python_engine();
     let scratch = std::env::temp_dir().join(format!("fh-w2abi-combine-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
@@ -676,7 +688,7 @@ fn combine_manifest_parity() {
 fn convert_manifest_parity() {
     let manifest = manifest("convert-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
-    let e = engine();
+    let e = golden_engine();
     let safe = python_engine();
     let (mut failures, mut digests, mut ran) = (Vec::new(), Vec::new(), 0usize);
     for (i, entry) in entries.iter().enumerate() {
@@ -719,7 +731,7 @@ fn vitalstats_manifest_parity() {
     let manifest = manifest("vitalstats-parity.json");
     let entries = manifest["entries"].as_array().unwrap();
     let e = engine();
-    let safe = python_engine();
+    let safe = Engine::new().unwrap();
     let scratch = std::env::temp_dir().join(format!("fh-w2abi-stats-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let (mut failures, mut digests, mut ran) = (Vec::new(), Vec::new(), 0usize);
@@ -1098,7 +1110,8 @@ fn combine_file_safety() {
     std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
     let seq = dir.join("seq.fa");
     std::fs::write(&seq, SEQ).unwrap();
-    let expected = python_engine()
+    let expected = Engine::new()
+        .unwrap()
         .combine_bytes(
             &std::fs::read(&meta).unwrap(),
             Container::Fasta,
@@ -1189,7 +1202,7 @@ fn combine_file_safety() {
 #[test]
 fn convert_every_pair() {
     let e = engine();
-    let safe = python_engine();
+    let safe = Engine::new().unwrap();
     let forms = ["yaml", "json", "fasta", "fhp-fasta", "gfa", "gff3"];
     let inputs = [
         (
@@ -1264,7 +1277,8 @@ fn combine_file_review_rules() {
     std::fs::copy(example("example.fhr.fasta"), &meta).unwrap();
     let seq = dir.join("seq.fa");
     std::fs::write(&seq, SEQ).unwrap();
-    let expected = python_engine()
+    let expected = Engine::new()
+        .unwrap()
         .combine_bytes(
             &std::fs::read(&meta).unwrap(),
             Container::Fasta,
@@ -1377,4 +1391,55 @@ fn other_descriptor_paths_are_refused() {
     assert_eq!(std::fs::read(&target).unwrap(), b"pre\npost\n");
     std::fs::remove_dir_all(&dir).unwrap();
     unsafe { fh_engine_free(e) };
+}
+
+/// specs/020 P2: under the default `family-1` a raw-main record that states
+/// FHR "2.0" is combined and converted by rule V8 (read as v0.8.0) with one
+/// `V8.earlier-major` warning, identically through the C ABI and the Rust
+/// API; under `python` (the golden engine) it carries no warning.
+#[test]
+fn family_1_v8_projection() {
+    const META: &[u8] = b"schema: https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json\nschemaVersion: '2.0'\ngenome: G\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: '1'\nmetadataAuthor:\n- name: A\nassemblyAuthor:\n- name: B\ndateCreated: '2022-03-21'\nmasking: soft-masked\n";
+    // Convert reads a complete record, so its input carries a checksum.
+    let stamped = [
+        META,
+        b"checksum: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='\n",
+    ]
+    .concat();
+    const V8: &str = "diag=warning|V8.earlier-major|V8|selection|-|-|-|/schema|schemaVersion \"2.0\" via the raw-main schema URL is read as FHR 2.0 (v0.8.0); cite https://w3id.org/fair-bioheaders/fhr/v0.8.0 or move to schemaVersion \"3.0\"\n";
+    let e = engine();
+    let safe = Engine::new().unwrap();
+    let combined = combine_c(e, FH_C_METADATA_YAML, META, FH_C_FASTA, SEQ);
+    assert_eq!(
+        combined,
+        rust_combined(&safe.combine_bytes(META, Container::MetadataYaml, SEQ, Container::Fasta))
+    );
+    assert!(combined.starts_with("status=written\n"), "{combined}");
+    assert_eq!(
+        combined.matches("V8.earlier-major").count(),
+        1,
+        "{combined}"
+    );
+    assert!(combined.contains(V8), "{combined}");
+    let converted = convert_c(e, FH_C_METADATA_YAML, &stamped, FH_C_METADATA_JSON);
+    assert_eq!(
+        converted,
+        rust_converted(&safe.convert_bytes(
+            &stamped,
+            Container::MetadataYaml,
+            Container::MetadataJson
+        ))
+    );
+    assert!(converted.starts_with("status=written\n"), "{converted}");
+    assert!(converted.contains(V8), "{converted}");
+    unsafe { fh_engine_free(e) };
+    let g = golden_engine();
+    for out in [
+        combine_c(g, FH_C_METADATA_YAML, META, FH_C_FASTA, SEQ),
+        convert_c(g, FH_C_METADATA_YAML, &stamped, FH_C_METADATA_JSON),
+    ] {
+        assert!(out.starts_with("status=written\n"), "{out}");
+        assert!(!out.contains("V8"), "{out}");
+    }
+    unsafe { fh_engine_free(g) };
 }
