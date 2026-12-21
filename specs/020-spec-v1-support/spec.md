@@ -305,6 +305,7 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
 - **SC-003**: Migrate over every valid 2.x/1.x FASTA, GFA and GFF3 vector of the v0.6.0 and
   `34bbe21a` corpora ends either `migrated` (valid under v1.0.0, payload identical, idempotent)
   or `needs-input` with at least one named pointer; never with an invalid output.
-- **SC-004**: Native, PyO3, C ABI and Wasm (Node, Chicory) give identical migrate results on the
-  parity corpus.
+- **SC-004**: Native, PyO3, C ABI and Wasm (Node, Chicory) give identical migrate output bytes
+  and equal result documents on the parity corpus, modulo key style (the C ABI document is
+  `camelCase`; contracts/migrate.md M9, M14.4). The ledger document is byte-identical.
 - **SC-005**: No validation throughput regression above 5% on the SC-006 benchmark (specs/018).

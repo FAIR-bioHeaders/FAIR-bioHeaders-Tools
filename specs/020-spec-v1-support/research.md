@@ -215,7 +215,10 @@ the full Python toolkit.
 ## R-09 `migrate`: behaviour, inputs and exit codes
 
 **Inputs**: a FASTA (FHR or FHP), GFA (FHR) or GFF3 (FHGFF3) file with a header, plain or gzip;
-or YAML/JSON metadata. FHT and FHGM inputs: `unchanged` (nothing to migrate). FHR 1 (V6):
+or YAML/JSON metadata. Already-current inputs (FHR 3.x, FHP 2.x, FHGFF3 2.x) and FHT inputs:
+`unchanged`, unless a ledger entry relinks a parent checksum; then the record is relinked and
+restamped, status `migrated` (contracts/migrate.md M3.3). FHGFF3 files that carry FHGM models
+(`x-fhgm-models`): `refused` with `MIGRATE.fhgm-carrier` until FHGM C1 is decided. FHR 1 (V6):
 `refused` with `MIGRATE.unsupported-source` (no FHR 1 → 2 migrator exists).
 
 **Precondition**: the input reads, selects (V1–V8) and is valid under its own contract, and a
@@ -250,11 +253,16 @@ empty optional field and a removed one are different records.
 
 **User values**: RFC 6902 operations (`add`, `replace`, `remove`, `test`) applied to the record
 before the automatic changes. The CLI sugar is `--set POINTER=VALUE` (a string; `--set-json` for
-other types), `--remove POINTER` and `--patch FILE` (a JSON Patch document). A `test` failure is
-a usage error. The engine API takes the operations as JSON.
+other types), `--remove POINTER` and `--patch FILE` (a JSON Patch document). `--set` and
+`--remove` become *edits*: pointers resolve against the record as given, `set` never inserts,
+removals apply high to low, and overlapping edits are a usage error (contracts/migrate.md
+M6.3). A `test` failure is a usage error. The engine API takes the operations and edits as JSON.
 
-**Output**: never in place by default: `-o OUT`, or standard output; `--in-place` writes
-atomically. `--check` (dry run) prints the plan and exits 0, 3 or 1 without writing. The report
+**Output**: `-o OUT`, or standard output. There is no in-place mode in 1.0: write to a new file,
+check it, then move it over the original. `-o` is written atomically (a temporary file beside
+it, then a rename). Before anything is read, the engine's paths check refuses an input, output,
+report, ledger or patch path that names the same file as another (`same-file`, exit 2;
+contracts/migrate.md M13.1). `--check` (dry run) exits 0, 1, 2, 3 or 4 without writing. The report
 (`--report FILE` or standard error) is JSON with `status`, `changes`, `needs`, `warnings`,
 `checksum.before`, `checksum.after`.
 
@@ -264,9 +272,9 @@ atomically. `--check` (dry run) prints the plan and exits 0, 3 or 1 without writ
 | --- | --- |
 | 0 | migrated and valid under v1.0.0, or already at the new major (`unchanged`) |
 | 1 | refused: unreadable, invalid under its own contract, checksum mismatch, unsupported source |
-| 2 | usage error (bad option, bad pointer, failed `test` operation) |
+| 2 | usage error (bad option, bad pointer, failed `test` operation, same-file paths, ledger conflict) |
 | 3 | needs input: nothing written; the report lists what to supply |
-| 4 | refused by a limit (FORMAT R13; contracts/migrate.md M9.1) |
+| 4 | refused by any `LIMIT.*` diagnostic (FORMAT R13; contracts/migrate.md M9.1) |
 
 **Streaming**: for files the header is small and the payload is copied; migrate is the combine
 pipeline with a different metadata step, so the existing `combine_path` and Wasm

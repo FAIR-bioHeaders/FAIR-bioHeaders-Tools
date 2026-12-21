@@ -119,17 +119,23 @@ the merge command to a maintainer.
 
 ## Phase 4: Migrate (P8, P9)
 
-- [ ] T050 P8 `migrate.rs`: `MigrateOptions` (operations, ledger, flags), `Migrated` (status,
-  output, changes, needs, warnings, checksums, diagnostics); precondition via the normal
-  validate path; `unchanged` for new majors, FHT, FHGM; `refused` for FHR 1.
+- [ ] T050 P8 `migrate.rs` (contracts/migrate.md M13.1): `MigrateOptions` (operations, edits,
+  ledger, `check_only`, label; no in-place option), `Migration` (status, output, changes, needs,
+  warnings, checksums, diagnostics, ledger entry), `MigrateError`, `Ledger`, `MigratePaths`,
+  `check_paths`, `AtomicOutput`; precondition via the normal validate path; `unchanged` for
+  already-current records and FHT, but a ledger match relinks them (`migrated`, M3.3);
+  `refused` for FHR 1, V7 drafts and FHGFF3 FHGM carriers.
 - [ ] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
   errors as usage errors; tests from RFC 6902 appendix A where applicable.
 - [ ] T052 P8 Automatic changes and normalizations (research R-09); ledger replacement of
   `derivedFrom[].checksum` and `MIGRATE.parent-unmapped` warning (R-10).
 - [ ] T053 P8 `needs` report: run v1.0.0 validation on the transformed record and turn each
   remaining error into a pointer plus suggested operation; never change those fields.
-- [ ] T054 P8 `diagnostics.rs`: `MIGRATE.*` codes (`unsupported-source`, `needs-input`,
-  `parent-unmapped`, `checksum-mismatch`), `MIGRATE` prefix allowed in the registry test.
+- [ ] T054 P8 `diagnostics.rs`: the ten `MIGRATE.*` codes of contracts/migrate.md M11.1
+  (`source-invalid`, `checksum-mismatch`, `unsupported-source`, `fhgm-carrier`, `needs-input`,
+  `input-changed`, `parent-unmapped`, `parent-checksum-recoded`, `comment-removed`,
+  `checksum-not-recomputed`) and the M11.2 vocabularies in the snapshot; `MIGRATE` prefix
+  allowed in the registry test.
 - [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
 - [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;
@@ -137,16 +143,22 @@ the merge command to a maintainer.
 
 ## Phase 5: Bindings (P10–P12)
 
-- [ ] T060 [P] P10 C ABI 0.8: `fh_engine_migrate_bytes`, `fh_engine_migrate_file`,
-  `fh_migrated_status/output/report_json/diag_*`, `fh_migrated_free`; `fh_abi_minor` 8;
+- [ ] T060 [P] P10 C ABI 0.8 (contracts/migrate.md M13.2): `fh_engine_migrate_bytes`,
+  `fh_engine_migrate_file` (paths as pointer plus length; no in-place field),
+  `fh_migrated_status/output/report_json/ledger_json/diag_*`, `fh_migrated_commit`,
+  `fh_migrated_free`, `fh_migrate_check_paths`, `fh_atomic_output_*`; `fh_abi_minor` 8;
   cbindgen header; README (behaviour changes: V8, R11, default profile); fault injection; smoke.
-- [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, ledger=None, ...)`,
-  `Engine.migrate_path(...)`; tests.
+- [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
+  ledger=None, ...)`, `Engine.migrate_path(...)` with `.commit()`, `Engine.ledger_merge`,
+  `migrate_check_paths`, `AtomicOutput`; tests.
 - [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
-  `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2);
-  JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; contract doc
+  `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
+  `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
+  JS and Java hosts' own atomic-write and same-file tests (M10.6); contract doc
   `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
-- [ ] T063 `tests/shapes.rs`: migrate results identical across PyO3, C and Wasm (SC-004).
+- [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
+  style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md
+  M14.4).
 
 ## Phase 6: Hosts (other repositories; one PR each)
 
