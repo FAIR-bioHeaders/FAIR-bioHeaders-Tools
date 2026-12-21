@@ -85,10 +85,10 @@ the merge command to a maintainer.
   FHR 2.1. Review round 1: a failed `anyOf`/`oneOf` now follows Python `best_match` (branch
   error at its pointer, e.g. `/assemblySoftware/0/name`; ties keep the `anyOf` in Python's
   words) for every contract and profile; messages use the record value's Python repr.
-- [ ] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
+- [x] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
   rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
   `schema.rs` error selection picks the `then` pattern error.
-- [ ] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
+- [x] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
   Datasets; ITIS skip without warning for FHGFF3 2.0; vectors `fhgff3-fhgff3v2-*` expect no
   spurious warning.
 - [ ] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
