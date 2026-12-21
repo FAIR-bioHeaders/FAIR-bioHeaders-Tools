@@ -71,6 +71,12 @@ the merge command to a maintainer.
   / 2.38 MB).
 - [ ] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
   default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
+- [ ] T022c P11 precondition for T022b (P4 review, Tools#362): before PyO3 flips to `family-1`,
+  Python `cross_check` / `_TAXON_ID` (`bioheaders/__init__.py`) reads the OBO PURL
+  (`http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, anchored) and skips an exact ITIS
+  `taxon.uri` silently, both only under an FHGFF3 2.0 contract, as the engine does; and the
+  header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
+  `##species` entries.
 - [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
   over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
 - [x] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
