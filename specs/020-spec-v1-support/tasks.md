@@ -79,11 +79,12 @@ the merge command to a maintainer.
 - [x] T024a P3 opened as Tools#361 (draft). No engine check needed: the v1.0.0 schemas enforce
   every rule under `family-1`; `text::is_schema_space` tested on all code points (differs from
   `char::is_whitespace` exactly on U+001C-1F, U+FEFF); no native blank shortcut exists to
-  replace. `v100_non_blank_by_vector` pins each C-V100 vector (one error, pointer, message);
-  combine/convert refuse blank values under 3.0; `anyOf`/`oneOf` verify messages now use the
-  Python `jsonschema` wording (W2 golden regenerated). Open: `''` reports `minLength` and the
-  class (both, as `jsonschema`); FHR `assemblySoftware` errors stay at the `anyOf` (P4-style
-  descent).
+  replace. `v100_non_blank_by_vector` pins each C-V100 non-blank, `minItems` and author-name
+  vector (code, pointer, message; one error each except `''`, which reports `minLength` and the
+  class, as `jsonschema` does); combine/convert refuse blank values under 3.0 and keep them under
+  FHR 2.1. Review round 1: a failed `anyOf`/`oneOf` now follows Python `best_match` (branch
+  error at its pointer, e.g. `/assemblySoftware/0/name`; ties keep the `anyOf` in Python's
+  words) for every contract and profile; messages use the record value's Python repr.
 - [ ] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
   rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
   `schema.rs` error selection picks the `then` pattern error.
