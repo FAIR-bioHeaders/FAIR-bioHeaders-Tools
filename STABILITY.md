@@ -163,8 +163,9 @@ default chosen on 2026-12-21. The maintainers may revisit it.
 - Wasm results and PyO3 dicts use `snake_case` keys (`header_line`) and gain a
   `report_version` field before 1.0.0. The Wasm info document is a different family. It is
   versioned by its `wasm_interface` field.
-- Documents written to files, which other tools read, use `snake_case` keys and a
-  `report_version` field, whichever host writes them. This matches the toolkit's existing
+- Documents written to files, which other tools read, use `snake_case` keys and carry a
+  version field, whichever host writes them. The field is `report_version`, except in the
+  migrate ledger, which uses `ledger_version`. This matches the toolkit's existing
   file documents. These are the `assess` reports (`--format json`, and the
   `NAME.assessment.json` and `summary.json` files of batch mode), the `export-dcmi`
   `report.json`, the `migrate --report` document and the migrate ledger. `assess` already has
