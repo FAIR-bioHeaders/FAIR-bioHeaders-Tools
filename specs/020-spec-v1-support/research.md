@@ -220,7 +220,9 @@ or YAML/JSON metadata. FHT and FHGM inputs: `unchanged` (nothing to migrate). FH
 
 **Precondition**: the input reads, selects (V1–V8) and is valid under its own contract, and a
 file's checksum verifies. Otherwise `refused`, exit 1. Re-stamping a checksum over changed bytes
-would launder a tampered file (constitution II and III).
+would launder a tampered file (constitution II and III). One exception: a source whose only
+errors are non-canonical `derivedFrom[].checksum` values is needs-input, not refused
+(contracts/migrate.md M4.1).
 
 **Automatic changes** (each listed in the report):
 
@@ -230,7 +232,7 @@ would launder a tampered file (constitution II and III).
 | `schemaVersion` → `'3.0'` / `'2.0'` | step 2 |
 | FASTA header values with `>`/`@` written as `\x3E`/`\x40` | already what `serialize.rs` writes for FASTA; R11 |
 | root checksum recomputed (the `combine` path) | step 4 |
-| `taxon.uri` `https://identifiers.org/taxonomy:0…` leading zeros removed; `http://identifiers.org/taxonomy:` → `https` | the same identifier written in the accepted form (kept, Adam 2026-12-21) |
+| `taxon.uri` `https://identifiers.org/taxonomy:0…` leading zeros removed | the same identifier written in the accepted form (kept, Adam 2026-12-21). There is no `http` → `https` rule: every earlier contract requires `https`, so no valid source holds `http` (dropped 2026-12-21; contracts/migrate.md M5 A3). |
 | `derivedFrom[].checksum` found in the supplied ledger → its new value | R-10 |
 
 **Not changed automatically** (status `needs-input`, exit 3, each with a pointer and a suggested
@@ -256,7 +258,7 @@ atomically. `--check` (dry run) prints the plan and exits 0, 3 or 1 without writ
 (`--report FILE` or standard error) is JSON with `status`, `changes`, `needs`, `warnings`,
 `checksum.before`, `checksum.after`.
 
-**Exit codes** (the existing `validate` convention, 0/1/2, plus 3):
+**Exit codes** (the existing `validate` convention, 0/1/2, plus 3, and 4 for a limit):
 
 | Code | Meaning |
 | --- | --- |
@@ -264,6 +266,7 @@ atomically. `--check` (dry run) prints the plan and exits 0, 3 or 1 without writ
 | 1 | refused: unreadable, invalid under its own contract, checksum mismatch, unsupported source |
 | 2 | usage error (bad option, bad pointer, failed `test` operation) |
 | 3 | needs input: nothing written; the report lists what to supply |
+| 4 | refused by a limit (FORMAT R13; contracts/migrate.md M9.1) |
 
 **Streaming**: for files the header is small and the payload is copied; migrate is the combine
 pipeline with a different metadata step, so the existing `combine_path` and Wasm
@@ -339,9 +342,11 @@ and Tools-Java keep their own version numbers and state which engine 1.x they ne
 3. **Diagnostics**: codes are append-only, a code's rule and severity never change, and its
    JSON Pointer form is stable. Message text is not part of the promise.
 4. **CLI**: the `bioheaders` subcommands, their options and exit codes (0 valid/success, 1
-   invalid/refused, 2 usage, 3 needs input) and the `fhr-*` entry points are stable; additions in
-   minor versions; removals only after a deprecation notice in one minor and in the next major.
-   Machine output (`--json`, reports) is versioned by a `reportVersion` field.
+   invalid/refused, 2 usage, 3 needs input, 4 limit outcome) and the `fhr-*` entry points are
+   stable; additions in minor versions; removals only after a deprecation notice in one minor and in the next major.
+   Machine output is versioned. Python toolkit documents use `snake_case` keys and a
+   `report_version` field. Engine result documents (C ABI, Wasm, PyO3) use a `reportVersion`
+   field (Tools#364).
 5. **C ABI**: 1.x is backward compatible: existing functions, signatures, result layouts and
    constants keep their meaning; new functions and enum values in minors; wrappers check
    `major == 1 && minor >= built`. SONAME `libfhcore.so.1`.

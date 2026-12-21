@@ -103,9 +103,10 @@ Answers to the twelve open questions of the first draft of [plan.md](plan.md#dec
   and Tools-Java keep their own version numbers.
 - Q: The stability promise (research R-12)? → A: Accepted as drafted.
 - Q: Default profile? → A: A new `family-1` default profile; existing profiles keep their bytes.
-- Q: Migrate normalizations? → A: Keep the identifiers.org leading-zero and `http` → `https`
-  normalization. Do not move a non-FAIR-bioHeaders FHR `schema` value into `relatedLink`: it is
-  reported as needs-input instead.
+- Q: Migrate normalizations? → A: Keep the identifiers.org leading-zero normalization. The
+  `http` → `https` rule was dropped later on 2026-12-21: no valid source can hold `http`. Do
+  not move a non-FAIR-bioHeaders FHR `schema` value into `relatedLink`: it is reported as
+  needs-input instead.
 - Q: v1.0.0 schema copies in Tools-Python? → A: Yes, Tools-Python ships them (data for pin
   audit and release checks; the engine validates).
 - Q: gff3-validator? → A: A direct engine dependency, as a follow-up after the toolkit release.
@@ -264,8 +265,9 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
   diagnostics.
 - **FR-015**: Automatic changes: `schema` → the type's v1.0.0 w3id URL; `schemaVersion` →
   `'3.0'`/`'2.0'`; FASTA header values with `>`/`@` written as `\x3E`/`\x40`; the root checksum
-  recomputed; the listed deterministic normalizations (research R-09); `derivedFrom[].checksum`
-  values found in the supplied ledger replaced by their new values; nothing else.
+  recomputed; the identifiers.org taxonomy leading-zero fix (research R-09; there is no
+  `http` → `https` rule); `derivedFrom[].checksum` values found in the supplied ledger replaced
+  by their new values; nothing else.
 - **FR-016**: Migrate requires the input to read, select and (for files) verify under its own
   contract; otherwise `refused`. It never stamps a new checksum over a mismatching file.
 - **FR-017**: The payload is byte-identical (`strip(migrate(x)) == strip(x)`), the output is

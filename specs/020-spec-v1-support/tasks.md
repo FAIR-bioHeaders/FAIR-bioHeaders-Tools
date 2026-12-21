@@ -136,8 +136,9 @@ the merge command to a maintainer.
   cbindgen header; README (behaviour changes: V8, R11, default profile); fault injection; smoke.
 - [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, ledger=None, ...)`,
   `Engine.migrate_path(...)`; tests.
-- [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new/feed/finish`; JS
-  `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; contract doc
+- [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
+  `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2);
+  JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; contract doc
   `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
 - [ ] T063 `tests/shapes.rs`: migrate results identical across PyO3, C and Wasm (SC-004).
 

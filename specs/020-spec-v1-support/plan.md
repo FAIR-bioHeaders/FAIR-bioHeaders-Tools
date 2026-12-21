@@ -154,7 +154,7 @@ Adam's answers of 2026-12-21 to the twelve open questions of the first draft:
 | 3 | What "toolkit 1.0" covers | The engine and `fair-bioheaders`. Tools-JavaScript and Tools-Java keep their own versions. |
 | 4 | Stability promise (research R-12) | Accepted as drafted. |
 | 5 | Default consumer profile | New `family-1` default; `python` and `test-narrow` keep their bytes. |
-| 6 | Migrate normalizations | Keep the identifiers.org leading-zero and `http` → `https` normalization. Moving a non-FAIR-bioHeaders FHR `schema` value into `relatedLink` is dropped: it is reported as needs-input, with the `add` operation suggested. |
+| 6 | Migrate normalizations | Keep the identifiers.org leading-zero normalization (the `http` → `https` rule was dropped later the same day: no valid source can hold `http`). Moving a non-FAIR-bioHeaders FHR `schema` value into `relatedLink` is dropped: it is reported as needs-input, with the `add` operation suggested. |
 | 7 | v1.0.0 schema copies in Tools-Python | Shipped (data for pin audit and `check_release.py --converter`; only the engine validates). |
 | 8 | gff3-validator | Direct engine dependency, as a follow-up after the toolkit release. |
 | 9 | Toolkit pin swap | Its own Specification PR after the release (H5). |
