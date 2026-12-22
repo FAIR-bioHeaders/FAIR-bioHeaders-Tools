@@ -13,7 +13,10 @@ Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
 reads records that state an earlier major. Also: the v1.0.0 contracts are
 bundled as a prepared release, an engine compiles only its profile's
 schemas, the v1.0.0 non-blank rules are pinned with a shared `is_schema_space`
-predicate, one engine fix (`python-number` ties), and release tooling (a
+predicate and schema errors follow Python `best_match` for `anyOf`/`oneOf`,
+the FHGFF3 `##species` cross-check reads the v1.0.0 taxon forms under the
+FHGFF3 2.0 contract, one engine fix (`python-number` ties), and release
+tooling (a
 manually triggered `Maven Central` workflow signs and uploads the attested
 Wasm Maven files of a `core-v*` release for a maintainer to publish;
 `engine_release.py maven-bundle` builds the bundle; CI still does not
@@ -90,6 +93,33 @@ Changed (specs/020 P3, FAIR-bioHeaders-Specification#330):
   own message. The value shown in a message is the record value's Python
   repr (a float as Python prints it, `1e-05`), the same repr as the
   toolkit-parity path. The W2 writer golden is regenerated.
+
+Changed (specs/020 P4, FAIR-bioHeaders-Specification#330):
+- **Under the FHGFF3 2.0 contract the `##species` cross-check reads every
+  NCBI `taxon.uri` form and skips ITIS.** When the selected contract is
+  `fhgff3-2.0.json`, the OBO PURL
+  `http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>` yields its taxid
+  (identifiers.org `taxonomy:`, NCBI `wwwtax.cgi?id=` and
+  `datasets/taxonomy/<id>/` already did), so such a file no longer gets a
+  spurious `FHGFF3.directive-mismatch` "not compared" warning, and an ITIS
+  `taxon.uri` (exactly the SingleRpt form with a TSN of 1 or more) is not
+  compared with `##species` and gets no warning, as docs/FHGFF3.md "Native
+  directives" says. Every other selection (an earlier release, V8, a
+  pinned v0.8.0 citation, the `python` and `test-narrow` profiles, an
+  unsupported or outside-profile citation) compares exactly as before. That
+  keeps parity with the Python toolkit's `cross_check`, because the new
+  forms apply only under the v1.0.0 contract, which the Python reader
+  lacks. The verify report and the GFF3 header report agree.
+- **`taxon.uri` forms and ORCID/ROR by `nameType` are pinned by vector.**
+  Under `family-1` the bundled v1.0.0 schemas accept the six `taxon.uri`
+  forms (taxid or TSN 1 or more, no leading zero), and an author `uri`,
+  when given, must be an ORCID iD for a `Personal` and a ROR identifier
+  for an `Organizational` author; a contradicting `uri` is reported once,
+  with the `then` branch's pattern, at e.g. `/metadataAuthor/0/uri`. The
+  C-V100 FASTA, GFA, FHP and FHGFF3 vectors for these rules are pinned by
+  code, pointer and message (`v100_taxon_and_author_identifiers_by_vector`);
+  the JSON-LD vector `jsonld-fhr3-ror-personal` (J6) is outside this
+  verify suite.
 
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/pytest.yaml'
+      - '.github/workflows/changed-paths.yml'
       - 'bioheaders/**'
       - 'compat/**'
       - 'docs/CAPABILITY-MATRIX.md'
@@ -54,6 +55,7 @@ jobs:
     with:
       paths: |
         .github/workflows/pytest.yaml
+        .github/workflows/changed-paths.yml
         bioheaders/**
         compat/**
         docs/CAPABILITY-MATRIX.md

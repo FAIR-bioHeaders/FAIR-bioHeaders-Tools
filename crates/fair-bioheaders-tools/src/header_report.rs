@@ -1300,11 +1300,11 @@ impl Engine {
                 }
             }
         };
-        let directive_warnings = |record: &Value| -> Vec<String> {
+        let directive_warnings = |record: &Value, v1_forms: bool| -> Vec<String> {
             if header_type != "FHGFF3" {
                 return Vec::new();
             }
-            crate::family::directive_warnings(record, &scan.directives)
+            crate::family::directive_warnings(record, &scan.directives, v1_forms)
                 .into_iter()
                 .map(|d| d.message)
                 .collect()
@@ -1314,7 +1314,7 @@ impl Engine {
             Choice::Unsupported { message, .. } | Choice::OutsideProfile { message, .. } => {
                 report.schema = Check::fail(message);
                 report.genome_link = Check::skipped("the schema version is unsupported");
-                report.warnings = directive_warnings(&record);
+                report.warnings = directive_warnings(&record, false);
                 report.reference_raises = reference_type_error(&record, &header_type, false);
                 return Ok(report);
             }
@@ -1366,7 +1366,7 @@ impl Engine {
         } else {
             Check::pass(format!("genome link by {}", link_form(&record)))
         };
-        report.warnings = directive_warnings(&record);
+        report.warnings = directive_warnings(&record, crate::family::v1_taxon_forms(&file));
         report.reference_raises =
             reference_type_error(&record, &header_type, report.genome_link.ok == Some(true));
         if report.reference_raises.is_some() {

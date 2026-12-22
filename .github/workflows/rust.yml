@@ -287,6 +287,9 @@ jobs:
     # fuzz jobs stay report-only and are not needed here.
     name: rust-ok
     if: always()
+    permissions:
+      contents: read
+      pull-requests: read # gh pr view (live draft state)
     needs: [changes, test, alpine, msrv, deny, header]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -294,10 +297,24 @@ jobs:
       - name: Every gating job passed (on a draft, the heavy lanes may be skipped)
         env:
           NEEDS: ${{ toJSON(needs) }}
-          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PAYLOAD_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           CHANGED: ${{ needs.changes.outputs.changed }}
         run: |
-          echo "draft: $DRAFT, code changed: $CHANGED"
+          # The live draft state, not the event payload's: re-running a run
+          # from while the pull request was a draft must not pass with the
+          # heavy lanes skipped once it is ready for review. The payload is
+          # the fallback when the API cannot be read.
+          DRAFT="$PAYLOAD_DRAFT"
+          if [ -n "$PR" ]; then
+            if live="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"; then
+              DRAFT="$live"
+            else
+              echo "::warning::could not read the live draft state of #$PR; using the event payload ($PAYLOAD_DRAFT)"
+            fi
+          fi
+          echo "draft: $DRAFT (payload: $PAYLOAD_DRAFT), code changed: $CHANGED"
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # Skipped is accepted only where it is on purpose: a documentation-only
           # change, or the heavy lanes of a draft pull request. Anywhere else

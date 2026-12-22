@@ -80,6 +80,13 @@ jobs:
 
   wasm:
     needs: preflight
+    # wasm.yml's wasm-ok summary job asks for pull-requests: read (it reads
+    # a pull request's live draft state). A called workflow can ask for no
+    # more than its caller grants, so grant it here; on a tag push there is
+    # no pull request and the job does not use it.
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/wasm.yml
     with:
       release-version: ${{ needs.preflight.outputs.version }}
