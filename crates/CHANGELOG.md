@@ -76,9 +76,17 @@ Changed (specs/020 P3, FAIR-bioHeaders-Specification#330):
   `assemblySoftware`, FHP `geneticCode` and FHT `derivedFrom` and
   `Sample`: e.g. an FHT `derivedFrom` item with `headerType: FHR` and
   `relationship: filteredFrom` now reads `'FHT' was expected` at
-  `/derivedFrom/0/headerType` instead of the `anyOf` at `/derivedFrom/0`.
+  `/derivedFrom/0/headerType` instead of the `anyOf` at `/derivedFrom/0`. These FHT
+  messages are kept for Python parity, like the others.
   Verdicts and codes are unchanged; only that message and, where a branch
-  is chosen, the pointer change. The FHGFF3 genome-link `anyOf` keeps its
+  is chosen, the pointer change. When the two most relevant branch errors tie, the
+  whole field is still reported: an empty item (`''` fails `minLength` and
+  the class) or a non-URI `uri` inside FHR 3.0's `assemblySoftware` list
+  reports the `anyOf` at `/assemblySoftware`. For the `uri` this differs
+  from Python, whose default `FormatChecker` does not check `format: uri`
+  and so reports the single pattern error at `/assemblySoftware/0/uri`;
+  the difference is in the message and pointer only, the verdict and code
+  are the same. The FHGFF3 genome-link `anyOf` keeps its
   own message. The value shown in a message is the record value's Python
   repr (a float as Python prints it, `1e-05`), the same repr as the
   toolkit-parity path. The W2 writer golden is regenerated.
