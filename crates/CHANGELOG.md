@@ -162,6 +162,39 @@ Changed (specs/020 P5, FAIR-bioHeaders-Specification#330):
 - The engine decides once per compiled schema whether a contract states
   R14 by pattern, instead of per record.
 
+Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
+- **The prepared v1.0.0 bundle now tracks Specification `896341a`**
+  (was `6c89838`; kept reachable by the Specification branch
+  `prep/v1.0.0-896341a`). FHR 3.0, FHP 2.0 and FHGFF3 2.0 add a
+  trailing-line-feed guard, `"not": {"pattern": "\n"}`, beside every
+  `$`-anchored string pattern, so hosts whose `$` also matches before a
+  final line feed (Python `re`, PCRE, Java) reject a value ending in `\n`
+  too. The `C-V100` suite has 478 vectors (was 470): the 8 new
+  trailing-line-feed vectors all pass, and the 8 known R11 gaps (P7) are
+  unchanged. No verdict changes; the engine (ECMA-262 `$`) already rejected
+  those values. Under the v1.0.0 contracts such a value now gets one more
+  schema error per guarded pattern at the same pointer, the guard's, before
+  that pattern's (an author `uri` has two: `agentUri` and its `nameType`'s
+  `then`), worded as Python `jsonschema` does (`'…\n' should not be valid
+  under {'pattern': '\n'}`). In the header report, convert and combine
+  (the toolkit-parity messages), the R15 "the key … contains a line feed"
+  wording is now used only for the R15 key guard under `propertyNames`, not
+  for the same `not` beside a value's pattern. The validate report's
+  diagnostics never used that wording for keys: an extension key with a
+  line feed still gets `R15.unknown-field` plus a `SCHEMA.*` error there
+  (a follow-up in specs/020 tasks.md). A failing v1.0.0 author `uri` with a
+  trailing line feed now quotes its value in five error messages (about
+  six copies with the record's own), against
+  the 4 bytes per text byte the Wasm schema room reserves
+  (`PER_SCHEMA_TEXT_BYTE`); the room is to be re-measured for v1.0.0
+  records (specs/020 tasks.md). The pattern-portability test's list of
+  unguarded fields is now empty (no field relies on `format: uri` alone),
+  and it pins 16, 26 and 29 `$`-anchored patterns in FHR 3.0, FHP 2.0 and
+  FHGFF3 2.0, of which 12, 18 and 20 carry the line-feed guard. The
+  released `python` and `test-narrow` profiles select the same bytes as
+  before; reports' `bundle_id` and `bundle_manifest_sha256` change because
+  the manifest does.
+
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as
   Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0).**
@@ -241,16 +274,18 @@ Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
 - **The v1.0.0 contracts are bundled as a prepared release.** FHR 3.0,
   FHP 2.0 and FHGFF3 2.0 from FAIR-bioHeaders-Specification#331 at
-  `6c89838` (not yet merged or tagged) are compiled in, digest-pinned, with
+  `6c89838` (not yet merged or tagged; now `896341a`, see the refresh
+  entry above) are compiled in, digest-pinned, with
   a `v1.0.0` release row, a `prepared` entry naming that commit and a
   `contracts` table (file → header type and contract version) for rule V8.
   The released `python` and `test-narrow` profiles do not list v1.0.0: under
   them a v1.0.0 citation is still an unsupported schema version (V4) with
   the same message, and their bytes are unchanged. Reports' `bundle_id` and
   `bundle_manifest_sha256` change because the manifest does. The `C-V100`
-  conformance suite runs the #331 vectors under `family-1`: 394 of 401 run
-  vectors pass and the other 7 are listed gaps (R11 as an error, P7), each
-  pinned to its observed wrong outcome. `engine_release.py preflight`
+  conformance suite runs the #331 vectors under `family-1`: at `896341a`,
+  401 of the 409 vectors in the engine's scope pass and the other 8 are
+  listed gaps (R11 as an error, P7), each pinned to its observed wrong
+  outcome. `engine_release.py preflight`
   refuses to release an engine whose bundle holds a prepared release;
   `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first
   (the tag must exist in the canonical repository and clear `preRelease`;
