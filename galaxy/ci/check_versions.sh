@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: MPL-2.0
 # Check the actual XML tokens, independent of the retained toolkit checkout.
 set -euo pipefail
 file=${1:?expected macros.xml}
