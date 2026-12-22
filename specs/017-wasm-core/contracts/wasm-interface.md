@@ -727,7 +727,12 @@ or not at random within a narrow band: measured, about 80 KB for
 about 18.74 MB free; 1 to 2 fresh instances in 30 ran out within 50 KB
 above it), and none once the engine has checked a record before. Inside
 the band a call is `FH_E_RANGE` or its result, never a trap or a different
-result; the tests do not assert an exact edge. (Review of #322: before
+result; the tests do not assert an exact edge. A check made before does
+not always remove the band, since the heap it leaves follows the seeds
+too: a combine stream on an engine that has made one before gives the
+plain 2 MiB case its result from 573,440 or from 655,360 bytes free,
+by whether the buffers of pass 1's first chunk find a hole in the heap
+(Tools#371; its sweep has the band as well). (Review of #322: before
 it, framing in place in the unbounded verifier also moved combine's
 metadata read into such a band, about 360 KB wide; the unbounded verifier
 now allocates as in 0.9.)

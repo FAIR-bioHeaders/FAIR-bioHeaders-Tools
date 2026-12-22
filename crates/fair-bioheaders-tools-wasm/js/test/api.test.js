@@ -649,12 +649,13 @@ function extensionMetadata(keys, width) {
 // largest take coarser steps, or the node job runs out of time). Every step
 // is FH_E_RANGE or the result, and once the result fits it always fits.
 function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16, band = 0 } = {}) {
-  // `band`: for a call that checks a record on a fresh engine (BAND), no
-  // exact edge is asserted (decided 2026-12-13): its lazily compiled schema
-  // validator follows the CSPRNG-seeded hashing, so within `band` above its
-  // first result it may still run out by chance (review of #322), never
-  // past it, and never traps. Other calls keep an exact edge (band 0). The
-  // fine pass starts 8 MiB below the coarse fit, well below any band.
+  // `band`: for a call that checks a record (BAND), no exact edge is
+  // asserted (decided 2026-12-13): its lazily compiled schema validator
+  // follows the CSPRNG-seeded hashing, so within `band` above its first
+  // result it may still run out by chance (review of #322), never past
+  // it, and never traps. Calls that check no record keep an exact edge
+  // (band 0). The fine pass starts 8 MiB below the coarse fit, well below
+  // any band.
   let coarse = Infinity;
   for (let free = start; coarse === Infinity; free += up) {
     if (attempt(free) === "result") coarse = free;
@@ -3050,12 +3051,27 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
   // its result, then in `fine` steps (16 KiB) from one coarse step below
   // that point to 256 KiB past it: every step is FH_E_RANGE (from
   // whichever call ran out: making the stream, pass 1, its end, pass 2 or
-  // the finish) or `combine`'s result byte for byte, never a trap; once the
-  // result fits it always fits. A call that runs out finishes only its
-  // stream (later calls FH_E_STATE, free works), the stream made before is
-  // unharmed, and the instance stays usable. The free memory counts the
-  // chunk the host copies in, not the sequence, which is never held: a
-  // 16 MiB sequence needs no more than a 2 MiB one.
+  // the finish) or `combine`'s result byte for byte, never a trap; past
+  // the first result plus BAND, always the result. A call that runs out
+  // finishes only its stream (later calls FH_E_STATE, free works), the
+  // stream made before is unharmed, and the instance stays usable. The
+  // free memory counts the chunk the host copies in, not the sequence,
+  // which is never held: a 16 MiB sequence needs no more than a 2 MiB one.
+  //
+  // No exact edge (Tools#371; an exact one was kept in the re-review of
+  // #322, on the premise that the stream made before leaves the engine's
+  // heap the same in every instance). It does not: making that stream
+  // checks a record, and the heap it leaves follows the CSPRNG-seeded
+  // hashing (two layouts at #369, four at #371, by where a probe's
+  // allocations land). "Free" here is the memory left to grow into, not
+  // the holes inside the heap, and whether the buffers pass 1 makes at its
+  // first chunk find a hole or come out of that memory is the layout's to
+  // say (the largest free block after that call: unchanged, or about
+  // 130 KB less): the plain case gives its result from 573,440 bytes free
+  // in one layout and from 655,360 in another. At #369 every instance happened to get the
+  // first (16 bytes held between making the engine and the stream gave the
+  // second, every time); at #371, whose check allocates a little
+  // differently, an instance gets either.
   const module_ = new WebAssembly.Module(readFileSync(MODULE));
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
@@ -3166,21 +3182,25 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
     }
     let fits = Infinity;
     let range = 0;
-    for (let free = Math.max(0, coarse - up); free <= coarse + past; free += fine) {
+    // From one coarse step and BAND below the coarse fit: a chance
+    // FH_E_RANGE at the coarse step just above the true fit puts the coarse
+    // fit a step too high (as in `boundedSweep`).
+    for (let free = Math.max(0, coarse - up - BAND); free <= coarse + past; free += fine) {
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
-        assert.equal(fits, Infinity, `${what}: FH_E_RANGE with ${free} bytes free, its result with ${fits}`);
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
         range += 1;
       }
     }
-    assert.ok(fits <= coarse && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    assert.ok(fits <= coarse + BAND && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
     minimums[what] = { fits, ranOut };
     console.log(`combine stream ${what} (${metadata.length} bytes of metadata, ${seq.length} of sequence): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
   }
   // Bounded independent of the sequence's size; failures in the middle of
   // each pass, after calls of that pass that succeeded.
-  assert.ok(Math.abs(minimums["one huge sequence"].fits - minimums.plain.fits) <= 2 ** 16, "the huge sequence needs more");
+  // (Each first result varies within BAND.)
+  assert.ok(Math.abs(minimums["one huge sequence"].fits - minimums.plain.fits) <= 2 ** 16 + BAND, "the huge sequence needs more");
   for (const [what, phase] of [
     ["plain, pass 2 growing", "write after write"],
     ["gzip members (BGZF's shape), pass 2 growing", "write after write"],
@@ -3416,9 +3436,12 @@ test("a chunked convert: argument and handle checks never poison the instance", 
 // The width above a call's first result within which it may still run out
 // at random: a fresh engine's lazily compiled schema validator follows the
 // module's CSPRNG-seeded hashing, so near its least memory a call fits or
-// not by chance (review of #322; about 80 KB measured). No sweep asserts an
-// exact out-of-memory edge (decided 2026-12-13): every step must be
-// FH_E_RANGE or the result, never a trap, and past the band the result.
+// not by chance (review of #322; about 80 KB measured). A stream made
+// first does not settle it: the heap it leaves follows the hashing too
+// (Tools#371, the combine stream's sweep). No sweep of a call that checks
+// a record asserts an exact out-of-memory edge (decided 2026-12-13): every
+// step must be FH_E_RANGE or the result, never a trap, and past the band
+// the result.
 const BAND = 2 ** 18;
 
 // GFF3 with four 64 KiB compared native directive lines (`byte` values),

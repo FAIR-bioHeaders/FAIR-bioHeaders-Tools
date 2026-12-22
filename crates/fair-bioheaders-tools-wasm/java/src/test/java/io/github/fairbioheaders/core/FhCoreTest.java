@@ -526,10 +526,12 @@ class FhCoreTest {
     }
 
     /**
-     * The width above a call's first result within which a call that checks a record on a fresh
-     * engine may still run out by chance: its lazily compiled schema validator follows the
-     * module's CSPRNG-seeded hashing (review of #322). Such sweeps assert no exact edge (decided
-     * 2026-12-13); none may trap. Other sweeps keep an exact edge.
+     * The width above a call's first result within which a call that checks a record may still
+     * run out by chance: its lazily compiled schema validator follows the module's CSPRNG-seeded
+     * hashing (review of #322), and so does the heap a stream made first leaves (Tools#371: the
+     * combine stream's plain case gives its result from 573,440 or from 655,360 bytes free by
+     * the heap's layout). Such sweeps assert no exact edge (decided 2026-12-13); none may trap.
+     * Sweeps of calls that check no record keep an exact edge.
      */
     private static final long BAND = 1 << 18;
 
@@ -2447,7 +2449,8 @@ class FhCoreTest {
     @Test
     void aChunkedCombineAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
         // Spec 017 T013f, coarser than the JS host's sweep (CI time): every step is FH_E_RANGE
-        // (from whichever call ran out) or combine's result, byte for byte; a stream that ran out
+        // (from whichever call ran out) or combine's result, byte for byte (past the first result
+        // plus BAND, always the result); a stream that ran out
         // is finished (FH_E_STATE after), a stream made before is unharmed and the instance usable.
         // The shapes run out in pass 1 after earlier chunks hashed (a long header line in the
         // sequence) and in pass 2 after earlier writes (small chunks, then large).
@@ -2467,7 +2470,8 @@ class FhCoreTest {
             int writeSize = (int) c[3];
             FhCore.Result expected = FhCore.load().engine().combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
             java.util.Set<String> ranOut = new java.util.TreeSet<>();
-            long[] swept = sweepFree(what, 0, 1 << 18, free -> {
+            // The stamped header is checked at the end of pass 1: BAND.
+            long[] swept = sweepFree(what, 0, 1 << 18, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 FhCombineStream before = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);

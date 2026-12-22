@@ -16,7 +16,9 @@ schemas, the v1.0.0 non-blank rules are pinned with a shared `is_schema_space`
 predicate and schema errors follow Python `best_match` for `anyOf`/`oneOf`,
 the FHGFF3 `##species` cross-check reads the v1.0.0 taxon forms under the
 FHGFF3 2.0 contract, a link the v1.0.0 pattern rejects gets its schema
-error without an R14 warning, one engine fix (`python-number` ties), and
+error without an R14 warning, a non-canonical checksum under the v1.0.0
+contracts gets one `R4.non-canonical-checksum` and no schema error beside
+it, one engine fix (`python-number` ties), and
 release tooling (a
 manually triggered `Maven Central` workflow signs and uploads the attested
 Wasm Maven files of a `core-v*` release for a maintainer to publish;
@@ -161,6 +163,60 @@ Changed (specs/020 P5, FAIR-bioHeaders-Specification#330):
   v0.7.0, keeps four lookahead patterns and is outside the check.
 - The engine decides once per compiled schema whether a contract states
   R14 by pattern, instead of per record.
+
+Changed (specs/020 P6, FAIR-bioHeaders-Specification#330):
+- **Under the v1.0.0 contracts a non-canonical checksum is one
+  `R4.non-canonical-checksum`, with no schema error beside it.** FHR 3.0,
+  FHP 2.0 and FHGFF3 2.0 pattern the root `checksum` and every
+  `derivedFrom[].checksum` with the canonical class
+  (`^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$`), so a non-canonical value
+  failed both that `pattern` (`SCHEMA.fhr`, `P1.schema` or `G2.schema`)
+  and the engine's own R4 check. Under those contracts the engine now
+  reports `R4.non-canonical-checksum` once per non-canonical checksum at
+  its JSON Pointer (`/checksum`, `/derivedFrom/N/checksum`), every one of
+  them rather than the first only, and leaves out the schema's `pattern`,
+  `minLength` and `maxLength` errors on that value. R4 survives because it
+  is the specific code, the one every earlier contract already gives for
+  the same value, and the one the Python reference appends after its
+  schema errors (research R-04, FR-009); a non-string checksum keeps its
+  schema `type` error. Verdicts do not change. The C-V100 vectors
+  `fhp-fasta-fhp2-noncanonical-checksum`, `fhp-fasta-fhp2-noncanonical-parent`
+  and `fhgff3-fhgff3v2-noncanonical-genome-checksum` are pinned by code,
+  pointer and message. The choice follows the selected contract's bytes
+  (every `checksum` it declares carries the canonical pattern), not the
+  stated `schemaVersion`: a v1.0.0 citation stating `'2.1'` gets one R4;
+  V8, pinned earlier releases, the `python` and `test-narrow` profiles and
+  FHT 1.0 (canonical parents, not its own checksum) report exactly as
+  before: the first non-canonical checksum only, beside the schema errors
+  their 43-character pattern gives. A before/after run of every C-FROZEN,
+  C-SOURCE and C-V100 vector under all three profiles differs only in
+  those three vectors under `family-1`. `Schemas::validate` is unchanged:
+  it still returns every schema error, the checksum `pattern` error under
+  FHR 3.0 included; the engine's report runs the schema check and R4
+  together. The GFF3 header report keeps the Python toolkit's form (the
+  schema errors, then the R4 line) under every contract.
+- **The R15 minor gate applies only under a contract that spans minors.**
+  `R15.extension-not-in-version` for an `x-` key in a record that states
+  an older minor is now reported only when the selected contract's
+  `schemaVersion` lists more than one value (FHR 2.1, FHP and FHGFF3 1.1
+  and 1.2, the only bundled contracts that carry the gate). FHR 3.0, FHP
+  2.0 and FHGFF3 2.0 list one minor and allow extension fields in every
+  record they read, whatever it states (`fasta-fhr3-extension-field`).
+  The gate is live in the toolkit-parity path (the GFF3 header report and
+  the convert/combine validation messages); in the verify report the
+  `^x-` arm stays unreachable until `propertyNames` errors are unwrapped
+  there (T028b). No output changes: no single-minor bundled contract
+  carries the gate.
+- **The FHR 3.0 `schema` pattern is pinned.** A V5 value (any other
+  `schema` string) stating `'3.0'` selects FHR 3.0, whose pattern admits
+  only a FAIR-bioHeaders FHR URL (raw-main under either repository name,
+  a release's raw tag URL or its w3id URL), so it is invalid with one
+  `SCHEMA.fhr` error at `/schema`; with a trailing line feed the
+  not-line-feed guard is reported first. The same value stating `'2.1'`
+  reads FHR 2.1 (V8) and is valid; under `python` it reads FHR 2.1.
+  `tests/v100_checksum_schema.rs` pins the vectors
+  (`fasta-fhr3-schema-other-value`, `fasta-fhr3-schema-trailing-newline`)
+  and the selection table.
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**
