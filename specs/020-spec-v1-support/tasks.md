@@ -135,11 +135,23 @@ the merge command to a maintainer.
   4 per text byte, measured at about 1.1 before v1.0.0) for v1.0.0 records: a failing author
   `uri` with a trailing line feed quotes its value in five messages (format, guard, `agentUri`,
   guard, `then` pattern).
-- [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
+- [x] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
   checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
-  `schema` pattern tests (V5 value with `'3.0'` invalid).
-- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360;
-  P5: none listed, the C-V100 R14 vectors already passed on verdict).
+  `schema` pattern tests (V5 value with `'3.0'` invalid). `Schemas::states_r4_by_pattern`
+  (from the selected contract's bytes: every declared `checksum` carries
+  `^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$`; exactly FHR 3.0, FHP 2.0, FHGFF3 2.0; FHT 1.0
+  patterns only its parents) and `checksum_diagnostics`: under it each non-canonical checksum is
+  one R4 and the schema's `pattern`/`minLength`/`maxLength` errors on that value are dropped;
+  elsewhere the first R4 only, beside the schema errors (unchanged). R4 survives (specific
+  code, the one 2.x gives, the one Python appends; R-04). The R15 `^x-` gate arms (`describe`,
+  `python_error`) require `spans_minors` (root `schemaVersion` enum longer than one); every
+  bundled contract carrying the gate spans minors, so no output changes. Before/after dump of
+  C-FROZEN, C-SOURCE and C-V100 under `family-1`, `python`, `test-narrow`: only the three
+  v1.0.0 R4 vectors under `family-1` differ. `tests/v100_checksum_schema.rs`. Not changed: the
+  GFF3 header report keeps the Python form (schema errors, then the R4 line).
+- [x] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360;
+  P5: none listed, the C-V100 R14 vectors already passed on verdict; P6: none listed, the
+  C-V100 R4 and `schema` vectors already passed on verdict). The remaining 8 gaps are P7's.
 
 ## Phase 3: R11 keyed (P7)
 

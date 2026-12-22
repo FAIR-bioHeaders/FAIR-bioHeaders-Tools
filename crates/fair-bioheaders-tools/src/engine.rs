@@ -2358,7 +2358,9 @@ fn evaluate_record_mode(
     for d in diagnostics {
         ev.add(d);
     }
-    if let Some(d) = schema::check_checksums(record, &document) {
+    // R4: one diagnostic per non-canonical checksum where the contract
+    // states it by `pattern`, the first one otherwise (specs/020 T029).
+    for d in inner.schemas.checksum_diagnostics(&file, record) {
         ev.add(d);
     }
     if header_type == "FHT" {
