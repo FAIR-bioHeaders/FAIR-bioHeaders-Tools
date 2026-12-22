@@ -234,22 +234,26 @@ pub(crate) fn link_warnings_under(
 }
 
 /// R11 for FASTA header lines holding a raw `>` or `@`, one diagnostic per
-/// line: the `R11.raw-record-marker` error when `error` (the record states
-/// FHR 3.0 or FHP 2.0 or later, [`crate::selection::Selector::raw_marker_is_error`]),
-/// the `R11.record-marker` warning otherwise. The raw line counts, YAML
-/// syntax and comments included; `lines` are the FH header lines only.
-pub fn record_markers(lines: &[(Vec<u8>, u64)], prefix: &[u8], error: bool) -> Vec<Diagnostic> {
-    let (code, keyed) = if error {
-        (
-            Code::R11RawRecordMarker,
-            "an error from FHR 3.0 and FHP 2.0; ",
-        )
-    } else {
-        (Code::R11RecordMarker, "")
-    };
+/// line. With `error`, the header type selection reports for a record that
+/// states FHR 3.0 or FHP 2.0 or later
+/// ([`crate::selection::Selector::raw_marker_is_error`]), it is the
+/// `R11.raw-record-marker` error, whose advice follows where the character
+/// sits ([`marker_places`]); otherwise the `R11.record-marker` warning,
+/// whose text is unchanged. The raw line counts, YAML syntax and comments
+/// included; `lines` are the FH header lines only.
+pub fn record_markers(
+    lines: &[(Vec<u8>, u64)],
+    prefix: &[u8],
+    error: Option<&str>,
+) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    let mut state = LineState::default();
     for (index, (line, number)) in lines.iter().enumerate() {
         let body = &line[prefix.len().min(line.len())..];
+        let places = match error {
+            Some(_) => marker_places(body, &mut state),
+            None => Vec::new(),
+        };
         let found: Vec<char> = ['>', '@']
             .into_iter()
             .filter(|c| body.contains(&(*c as u8)))
@@ -257,29 +261,232 @@ pub fn record_markers(lines: &[(Vec<u8>, u64)], prefix: &[u8], error: bool) -> V
         if found.is_empty() {
             continue;
         }
-        let raw = found
-            .iter()
-            .map(|c| format!("'{c}'"))
-            .collect::<Vec<_>>()
-            .join(" and ");
-        let escaped = found
-            .iter()
-            .map(|c| if *c == '>' { "\\x3E" } else { "\\x40" })
-            .collect::<Vec<_>>()
-            .join(" and ");
-        out.push(
-            Diagnostic::new(
-                code,
-                format!(
-                    "FHR header line {} contains a raw {raw}: kseq-based FASTA readers start a record there; write {escaped} \
-                     in a double-quoted value instead ({keyed}FAIR-bioHeaders-Specification docs/FORMAT.md R11)",
-                    index + 1
-                ),
-            )
-            .at_line(*number),
-        );
+        let raw = quoted(&found);
+        let message = match error {
+            None => format!(
+                "FHR header line {} contains a raw {raw}: kseq-based FASTA readers start a record there; write {} \
+                 in a double-quoted value instead (FAIR-bioHeaders-Specification docs/FORMAT.md R11)",
+                index + 1,
+                escaped(&found)
+            ),
+            Some(header_type) => format!(
+                "{header_type} header line {} contains a raw {raw}: kseq-based FASTA readers start a record there; {} \
+                 (an error from FHR 3.0 and FHP 2.0; FAIR-bioHeaders-Specification docs/FORMAT.md R11)",
+                index + 1,
+                marker_advice(&places)
+            ),
+        };
+        let code = if error.is_some() {
+            Code::R11RawRecordMarker
+        } else {
+            Code::R11RecordMarker
+        };
+        out.push(Diagnostic::new(code, message).at_line(*number));
     }
     out
+}
+
+/// `'>' and '@'`.
+fn quoted(chars: &[char]) -> String {
+    chars
+        .iter()
+        .map(|c| format!("'{c}'"))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// `\x3E and \x40`.
+fn escaped(chars: &[char]) -> String {
+    chars
+        .iter()
+        .map(|c| if *c == '>' { "\\x3E" } else { "\\x40" })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// Where a raw `>` or `@` sits on an FH header line, for the R11 error's
+/// advice (FORMAT.md R11: escape it in a double-quoted value, write long
+/// text as a literal block or a quoted scalar, remove it from comments).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MarkerPlace {
+    /// The `>` of a folded block scalar indicator (`key: >`, `>-`, `>+`,
+    /// `>2`).
+    Folded,
+    /// A line of a block scalar's content, where escapes do not apply.
+    BlockContent,
+    /// Any other place before a comment: a value or other YAML syntax.
+    Value,
+    /// A YAML comment (a `#` that starts a comment, before the character).
+    Comment,
+}
+
+/// What the scan of earlier header lines leaves open.
+#[derive(Default)]
+struct LineState {
+    /// The column a block scalar's content must be indented beyond.
+    block_parent: Option<usize>,
+    /// An open quoted scalar (`"` or `'`) continuing onto this line.
+    quote: Option<u8>,
+}
+
+/// The place of each raw `>`/`@` on one header line's YAML text, in order.
+/// A light line scan, not a YAML parse: it tracks quoted scalars (which
+/// may span lines), comments and block scalar headers and their content
+/// lines (indented beyond the key or `-` that holds them).
+fn marker_places(body: &[u8], state: &mut LineState) -> Vec<(char, MarkerPlace)> {
+    let mut end = body.len();
+    while end > 0 && matches!(body[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    let body = &body[..end];
+    let markers = |place: &dyn Fn(usize) -> MarkerPlace| -> Vec<(char, MarkerPlace)> {
+        body.iter()
+            .enumerate()
+            .filter(|(_, b)| matches!(b, b'>' | b'@'))
+            .map(|(i, b)| (*b as char, place(i)))
+            .collect()
+    };
+    let space = |b: u8| matches!(b, b' ' | b'\t');
+    let indent = body.iter().take_while(|b| **b == b' ').count();
+    if let Some(parent) = state.block_parent {
+        if body.iter().all(|b| space(*b)) || indent > parent {
+            return markers(&|_| MarkerPlace::BlockContent);
+        }
+        state.block_parent = None;
+    }
+    // The node start, after any `- ` sequence entries.
+    let mut node = indent;
+    let mut dash = None;
+    if state.quote.is_none() {
+        while body.get(node) == Some(&b'-') && body.get(node + 1).is_none_or(|b| space(*b)) {
+            dash = Some(node);
+            node += 1;
+            while body.get(node).is_some_and(|b| space(*b)) {
+                node += 1;
+            }
+        }
+    }
+    let scalar_start = |j: usize| -> bool {
+        if j == node {
+            return true;
+        }
+        let before = body[..j].iter().rposition(|b| !space(*b));
+        before.is_some_and(|k| match body[k] {
+            b'[' | b'{' | b',' => true,
+            b':' => k + 1 < j,
+            _ => false,
+        })
+    };
+    let mut quote = state.quote;
+    let mut comment = None;
+    let mut colon = None;
+    let mut j = if quote.is_some() { 0 } else { node };
+    while j < body.len() {
+        let b = body[j];
+        match quote {
+            Some(b'"') => {
+                if b == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    if body.get(j + 1) == Some(&b'\'') {
+                        j += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'#' && (j == 0 || space(body[j - 1])) {
+                    comment = Some(j);
+                    break;
+                }
+                if matches!(b, b'"' | b'\'') && scalar_start(j) {
+                    quote = Some(b);
+                } else if b == b':' && colon.is_none() && body.get(j + 1).is_none_or(|b| space(*b))
+                {
+                    colon = Some(j + 1);
+                }
+            }
+        }
+        j += 1;
+    }
+    let started_in_quote = state.quote.is_some();
+    state.quote = quote;
+    // A block scalar header: `|` or `>` with optional indentation and
+    // chomping indicators, then only a comment.
+    let mut folded = None;
+    if !started_in_quote {
+        let value_end = comment.unwrap_or(body.len());
+        let mut v = colon.unwrap_or(node);
+        while v < value_end && space(body[v]) {
+            v += 1;
+        }
+        let header = v < value_end
+            && matches!(body[v], b'|' | b'>')
+            && body[v + 1..value_end]
+                .iter()
+                .all(|b| matches!(b, b'+' | b'-' | b'1'..=b'9') || space(*b));
+        if header {
+            if body[v] == b'>' {
+                folded = Some(v);
+            }
+            state.block_parent = Some(match (colon, dash) {
+                (Some(_), _) => node,
+                (None, Some(d)) => d,
+                (None, None) => indent,
+            });
+        }
+    }
+    markers(&|i| {
+        if comment.is_some_and(|c| i > c) {
+            MarkerPlace::Comment
+        } else if folded == Some(i) {
+            MarkerPlace::Folded
+        } else {
+            MarkerPlace::Value
+        }
+    })
+}
+
+/// The R11 error's advice for the places on one line, in the order
+/// folded, block content, value, comment.
+fn marker_advice(places: &[(char, MarkerPlace)]) -> String {
+    let mut kinds: Vec<MarkerPlace> = places.iter().map(|(_, p)| *p).collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+        .into_iter()
+        .map(|kind| {
+            let chars: Vec<char> = ['>', '@']
+                .into_iter()
+                .filter(|c| places.iter().any(|(m, p)| m == c && *p == kind))
+                .collect();
+            match kind {
+                MarkerPlace::Folded => "write the value as a literal block ('|') or a quoted scalar, \
+                     not a folded block scalar ('>')"
+                    .to_owned(),
+                MarkerPlace::BlockContent => format!(
+                    "a block scalar cannot escape {}: write the value as a double-quoted scalar with {} instead",
+                    quoted(&chars),
+                    escaped(&chars)
+                ),
+                MarkerPlace::Value => {
+                    format!("write {} in a double-quoted value instead", escaped(&chars))
+                }
+                MarkerPlace::Comment => {
+                    format!("remove {} from the YAML comment", quoted(&chars))
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The NCBI Taxonomy ID in a taxon URL or `##species` value: the digits
@@ -563,6 +770,58 @@ fn strip_accession_prefix(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+
+    /// P7 review: where a raw marker sits, across lines.
+    #[test]
+    fn marker_places_by_context() {
+        use MarkerPlace::*;
+        let run = |lines: &[&str]| -> Vec<Vec<(char, MarkerPlace)>> {
+            let mut state = LineState::default();
+            lines
+                .iter()
+                .map(|l| marker_places(l.as_bytes(), &mut state))
+                .collect()
+        };
+        assert_eq!(run(&["a: 'x > y @z'"]), [vec![('>', Value), ('@', Value)]]);
+        assert_eq!(run(&["a: x  # ask @b"]), [vec![('@', Comment)]]);
+        assert_eq!(run(&["a: 'x#y @z'"]), [vec![('@', Value)]]);
+        assert_eq!(run(&["a: \"x # @y\""]), [vec![('@', Value)]]);
+        assert_eq!(run(&["a: x#@y"]), [vec![('@', Value)]]);
+        for header in ["a: >", "a: >-", "a: >+", "a: >2", "a: >2-", "a: >-  "] {
+            assert_eq!(run(&[header]), [vec![('>', Folded)]], "{header}");
+        }
+        assert_eq!(
+            run(&["a: >- # by @b"]),
+            [vec![('>', Folded), ('@', Comment)]]
+        );
+        assert_eq!(
+            run(&["- >", "  x @ y"]),
+            [vec![('>', Folded)], vec![('@', BlockContent)]]
+        );
+        // Literal content, then the next key ends the block.
+        assert_eq!(
+            run(&["a: |", "  x > y", "", "  # @not-a-comment", "b: 'c @ d'"]),
+            [
+                vec![],
+                vec![('>', BlockContent)],
+                vec![],
+                vec![('@', BlockContent)],
+                vec![('@', Value)]
+            ]
+        );
+        // In a sequence of mappings the content is indented beyond the key.
+        assert_eq!(
+            run(&["- name: |", "    x @ y", "  uri: 'p > q'"]),
+            [vec![], vec![('@', BlockContent)], vec![('>', Value)]]
+        );
+        // A value that only starts with '>' is not a block header.
+        assert_eq!(run(&["a: > x"]), [vec![('>', Value)]]);
+        // A double-quoted scalar spanning lines: '#' inside it is text.
+        assert_eq!(
+            run(&["a: \"x", "  # @y\" # @z"]),
+            [vec![], vec![('@', Value), ('@', Comment)]]
+        );
+    }
     use super::*;
 
     #[test]

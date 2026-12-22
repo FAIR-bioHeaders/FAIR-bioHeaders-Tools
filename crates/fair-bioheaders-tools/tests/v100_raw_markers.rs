@@ -18,7 +18,9 @@
 mod corpus;
 
 use corpus::C_V100;
-use fair_bioheaders_tools::{Container, Engine, EngineBuilder, Operation, Report, Severity};
+use fair_bioheaders_tools::{
+    Container, Engine, EngineBuilder, LayerStatus, Operation, Report, Severity,
+};
 use serde_json::Value as Json;
 
 const ERROR: &str = "R11.raw-record-marker";
@@ -45,11 +47,44 @@ fn codes(report: &Report) -> Vec<&'static str> {
     r11(report).into_iter().map(|(code, _, _)| code).collect()
 }
 
-fn validate(engine: &Engine, container: Container, bytes: &[u8]) -> Report {
-    engine
-        .verify_bytes(Operation::Validate, container, bytes)
-        .expect("report")
+fn r11_messages(report: &Report) -> Vec<&str> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == Some("R11"))
+        .map(|d| d.message.as_str())
+        .collect()
 }
+
+/// The validate report of `bytes`, after checking that verify (which adds
+/// the checksum layer) gives the same R11 diagnostics, word for word.
+fn validate(engine: &Engine, container: Container, bytes: &[u8]) -> Report {
+    let report = engine
+        .verify_bytes(Operation::Validate, container, bytes)
+        .expect("report");
+    let verified = engine
+        .verify_bytes(Operation::Verify, container, bytes)
+        .expect("report");
+    assert_eq!(r11(&verified), r11(&report), "verify vs validate");
+    assert_eq!(
+        r11_messages(&verified),
+        r11_messages(&report),
+        "verify vs validate"
+    );
+    report
+}
+
+fn error_messages(report: &Report) -> Vec<&str> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == ERROR)
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+const TAIL: &str =
+    " (an error from FHR 3.0 and FHP 2.0; FAIR-bioHeaders-Specification docs/FORMAT.md R11)";
 
 /// A small header with one raw `>` and `@` on the `documentation` line
 /// (header line 4, file line 5 after an ordinary comment line).
@@ -164,7 +199,8 @@ fn v100_invalid_r11_vectors() {
     }
 }
 
-/// The exact error text: the warning's words plus the keyed note.
+/// The exact error texts: the warning's opening words, advice that
+/// follows where the character sits (FORMAT.md R11) and the keyed note.
 #[test]
 fn v100_error_message() {
     let Some((root, vectors)) = vectors() else {
@@ -182,15 +218,179 @@ fn v100_error_message() {
          write \\x3E and \\x40 in a double-quoted value instead (an error from FHR 3.0 and FHP 2.0; \
          FAIR-bioHeaders-Specification docs/FORMAT.md R11)"
     );
-    let report = run_vector(&engine, &root, &vectors, "fasta-fhr3-raw-at-sign");
-    assert!(
-        report.first_error().unwrap().message.contains(
-            "contains a raw '@': kseq-based FASTA readers start a record there; write \\x40 in a \
-             double-quoted value instead (an error from FHR 3.0 and FHP 2.0; "
+    for (id, expected) in [
+        (
+            "fasta-fhr3-raw-at-sign",
+            "FHR header line 14 contains a raw '@': kseq-based FASTA readers start a record there; \
+             write \\x40 in a double-quoted value instead",
         ),
-        "{}",
-        report.first_error().unwrap().message
+        (
+            "fasta-fhr3-folded-scalar-indicator",
+            "FHR header line 14 contains a raw '>': kseq-based FASTA readers start a record there; \
+             write the value as a literal block ('|') or a quoted scalar, not a folded block scalar ('>')",
+        ),
+        (
+            "fasta-fhr3-comment-at-sign",
+            "FHR header line 7 contains a raw '@': kseq-based FASTA readers start a record there; \
+             remove '@' from the YAML comment",
+        ),
+        (
+            "fhp-fasta-fhp2-comment-at-sign",
+            "FHP header line 8 contains a raw '@': kseq-based FASTA readers start a record there; \
+             remove '@' from the YAML comment",
+        ),
+        (
+            "fhp-fasta-fhp2-raw-record-markers",
+            "FHP header line 16 contains a raw '>' and '@': kseq-based FASTA readers start a record \
+             there; write \\x3E and \\x40 in a double-quoted value instead",
+        ),
+    ] {
+        let report = run_vector(&engine, &root, &vectors, id);
+        assert_eq!(
+            error_messages(&report),
+            [format!("{expected}{TAIL}")],
+            "{id}"
+        );
+    }
+}
+
+/// The advice by place, on synthetic lines; several places on one line
+/// are advised in the order folded, block content, value, comment. The
+/// warning keeps its one wording everywhere.
+#[test]
+fn error_advice_by_place() {
+    let engine = Engine::new().expect("engine");
+    let open = "kseq-based FASTA readers start a record there; ";
+    let file = |lines: &str| {
+        format!(";~schema: {FHR_V1}\n;~schemaVersion: '3.0'\n{lines}>c1\nACGT\n").into_bytes()
+    };
+    for (lines, expected) in [
+        (
+            ";~documentation: 'contigs > 1000 bp'\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '>': {open}write \\x3E in a double-quoted value instead"
+            )],
+        ),
+        (
+            ";~documentation: contact someone@example.org\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '@': {open}write \\x40 in a double-quoted value instead"
+            )],
+        ),
+        (
+            ";~documentation: >\n;~  folded text\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '>': {open}write the value as a literal block ('|') or a quoted scalar, not a folded block scalar ('>')"
+            )],
+        ),
+        (
+            ";~documentation: >+\n;~  folded text\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '>': {open}write the value as a literal block ('|') or a quoted scalar, not a folded block scalar ('>')"
+            )],
+        ),
+        (
+            ";~documentation: >2\n;~  folded text\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '>': {open}write the value as a literal block ('|') or a quoted scalar, not a folded block scalar ('>')"
+            )],
+        ),
+        (
+            ";~documentation: |\n;~  contigs > 1000 bp, ask @someone\n",
+            vec![format!(
+                "FHR header line 4 contains a raw '>' and '@': {open}a block scalar cannot escape '>' and '@': write the value as a double-quoted scalar with \\x3E and \\x40 instead"
+            )],
+        ),
+        (
+            ";~documentation: >-  # by @someone\n;~  text with > in it\n",
+            vec![
+                format!(
+                    "FHR header line 3 contains a raw '>' and '@': {open}write the value as a literal block ('|') or a quoted scalar, not a folded block scalar ('>'); remove '@' from the YAML comment"
+                ),
+                format!(
+                    "FHR header line 4 contains a raw '>': {open}a block scalar cannot escape '>': write the value as a double-quoted scalar with \\x3E instead"
+                ),
+            ],
+        ),
+        (
+            ";~documentation: 'a > b'  # ask @someone\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '>' and '@': {open}write \\x3E in a double-quoted value instead; remove '@' from the YAML comment"
+            )],
+        ),
+        (
+            ";~documentation: 'a # b @c'\n",
+            vec![format!(
+                "FHR header line 3 contains a raw '@': {open}write \\x40 in a double-quoted value instead"
+            )],
+        ),
+    ] {
+        let report = validate(&engine, Container::Fasta, &file(lines));
+        let expected: Vec<String> = expected.into_iter().map(|e| format!("{e}{TAIL}")).collect();
+        assert_eq!(error_messages(&report), expected, "{lines}");
+    }
+    // The same lines stating "2.1" warn in the one existing wording.
+    let report = validate(
+        &engine,
+        Container::Fasta,
+        format!(
+            ";~schema: {FHR_RAW_MAIN}\n;~schemaVersion: '2.1'\n;~documentation: >-  # by @someone\n;~  text\n>c1\nACGT\n"
+        )
+        .as_bytes(),
     );
+    assert_eq!(
+        r11_messages(&report),
+        [
+            "FHR header line 3 contains a raw '>' and '@': kseq-based FASTA readers start a record there; \
+          write \\x3E and \\x40 in a double-quoted value instead (FAIR-bioHeaders-Specification docs/FORMAT.md R11)"
+        ]
+    );
+    // FHP files name FHP in the error, from the selected type.
+    let report = validate(&engine, Container::FhpFasta, &fasta(FHP_V1, "'2.0'"));
+    assert!(
+        error_messages(&report)[0].starts_with("FHP header line 4 contains a raw '>' and '@': "),
+        "{:?}",
+        error_messages(&report)
+    );
+}
+
+/// When the schema fails too, the Family layer fails and each marked line
+/// gets exactly one R11 error.
+#[test]
+fn family_fails_beside_schema_errors() {
+    let engine = Engine::new().expect("engine");
+    let bytes = format!(
+        ";~schema: {FHR_V1}\n\
+         ;~schemaVersion: '3.0'\n\
+         ;~genome: Synthetic genome\n\
+         ;~masking: not-a-masking-value\n\
+         ;~documentation: 'contigs > 1000 bp'  # ask @someone\n\
+         ;~version: '1.0.0'\n\
+         ;~identifier: ['x@y']\n\
+         >c1\nACGT\n"
+    );
+    for operation in [Operation::Validate, Operation::Verify] {
+        let report = engine
+            .verify_bytes(operation, Container::Fasta, bytes.as_bytes())
+            .unwrap();
+        let status = |layer: &str| {
+            report
+                .layers
+                .iter()
+                .find(|l| l.layer.as_str() == layer)
+                .map(|l| l.status)
+        };
+        assert_eq!(status("schema"), Some(LayerStatus::Fail));
+        assert_eq!(status("family"), Some(LayerStatus::Fail));
+        assert_eq!(
+            r11(&report),
+            [
+                (ERROR, Severity::Error, Some(5)),
+                (ERROR, Severity::Error, Some(7))
+            ],
+            "{operation:?}"
+        );
+    }
 }
 
 /// Valid R11 vectors: the escaped values, an ordinary `;` comment with
@@ -264,7 +464,10 @@ fn keyed_to_the_stated_version() {
         (FHR_V1, "'+3.0'", &warning),
         (FHR_V1, "null", &warning),
         (FHR_V1, "['3.0']", &warning),
-        (FHR_V1, "'99999999999999999999.0'", &warning),
+        // Huge versions still compare as numbers (no 64-bit limit).
+        (FHR_V1, "'99999999999999999999.0'", &error),
+        (FHR_V1, "'3.99999999999999999999'", &error),
+        (FHR_V1, "'2.99999999999999999999'", &warning),
     ] {
         let report = validate(&engine, Container::Fasta, &fasta(schema, version));
         assert_eq!(
@@ -322,14 +525,6 @@ fn keyed_to_the_selected_type() {
         let report = validate(&engine, container, &fasta(schema, version));
         assert_eq!(codes(&report), [expected], "{schema} {version}");
     }
-    // The `fhp` near-miss names FHP, but V5 (and V8) read it as FHR, so
-    // the FHR threshold applies.
-    let report = validate(
-        &engine,
-        Container::Fasta,
-        &fasta("https://w3id.org/fair-bioheaders/fhp/latest", "'2.0'"),
-    );
-    assert_eq!(report.selection.as_ref().unwrap().header_type, "FHR");
 }
 
 /// A record that does not load, or a selection that fails, keeps the
@@ -350,6 +545,35 @@ fn unloaded_or_unselected_records_warn() {
         &fasta("https://w3id.org/fair-bioheaders/fhr/v9.0.0", "'3.0'"),
     );
     assert_eq!(report.outcome.as_str(), "unsupported");
+    assert_eq!(codes(&report), [WARNING]);
+    // `python` does not list the prepared v1.0.0: a v1.0.0 citation is an
+    // unsupported version there (V4) and keeps the warning.
+    let python = EngineBuilder::new().profile("python").build().unwrap();
+    let report = validate(&python, Container::Fasta, &fasta(FHR_V1, "'3.0'"));
+    assert!(report.selection.is_none());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "V4.unsupported-version")
+    );
+    assert_eq!(codes(&report), [WARNING]);
+    // Outside the profile: `test-narrow` stops at v0.6.0, so a v0.8.0
+    // citation stating "3.0" is NOTRUN.outside-profile and keeps the
+    // warning.
+    let narrow = EngineBuilder::new().profile("test-narrow").build().unwrap();
+    let report = validate(
+        &narrow,
+        Container::Fasta,
+        &fasta("https://w3id.org/fair-bioheaders/fhr/v0.8.0", "'3.0'"),
+    );
+    assert!(report.selection.is_none());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "NOTRUN.outside-profile")
+    );
     assert_eq!(codes(&report), [WARNING]);
 }
 

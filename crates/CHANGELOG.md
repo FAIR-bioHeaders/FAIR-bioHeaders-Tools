@@ -226,12 +226,18 @@ Changed (specs/020 P7, FAIR-bioHeaders-Specification#330):
   R11 keys the rule to the stated version: under `family-1`, when
   selection (V1–V8) reports FHR and the root `schemaVersion` is a string
   `"M.N"` (each part `0` or without a leading zero) of at least `"3.0"`,
-  or FHP and at least `"2.0"`, compared as numbers (`"3.10"` and `"10.0"`
-  count), each `;~` line holding a raw `>` or `@` gets one error at its
-  file line, whatever the character is part of: a value, a folded block
-  scalar indicator (`key: >-`) or a YAML comment. The message is the
-  warning's with `an error from FHR 3.0 and FHP 2.0; ` before the
-  citation. Every other record keeps the `R11.record-marker` warning,
+  or FHP and at least `"2.0"`, compared as numbers of any size (`"3.10"`,
+  `"10.0"` and `"99999999999999999999.0"` count), each `;~` line holding a raw `>` or `@` gets one
+  error at its file line, in a value, a folded block scalar indicator
+  (`key: >-`), a block scalar's content or a YAML comment alike. The
+  message names the selected type (`FHP header line N …` in FHP files)
+  and gives FORMAT.md R11's advice for where the character sits: write
+  `\x3E`/`\x40` in a double-quoted value; write the value as a literal
+  block (`|`) or a quoted scalar, not a folded one; write a block
+  scalar's value as a double-quoted scalar, since a block cannot escape;
+  remove the character from the YAML comment. It ends with `(an error
+  from FHR 3.0 and FHP 2.0; FAIR-bioHeaders-Specification docs/FORMAT.md
+  R11)`. Every other record keeps the `R11.record-marker` warning,
   unchanged: one stating an earlier version (a v1.0.0 citation stating
   `'2.1'` included), an unreadable version (`'3'`, the number `3.0`,
   `'03.0'`, none), a record that does not load and an unsupported or
@@ -255,7 +261,7 @@ Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
   final line feed (Python `re`, PCRE, Java) reject a value ending in `\n`
   too. The `C-V100` suite has 478 vectors (was 470): the 8 new
   trailing-line-feed vectors all pass, and the 8 known R11 gaps (P7) are
-  unchanged (P7 has since cleared them; see below). No verdict changes; the engine (ECMA-262 `$`) already rejected
+  unchanged (since cleared by P7). No verdict changes; the engine (ECMA-262 `$`) already rejected
   those values. Under the v1.0.0 contracts such a value now gets one more
   schema error per guarded pattern at the same pointer, the guard's, before
   that pattern's (an author `uri` has two: `agentUri` and its `nameType`'s
@@ -369,7 +375,7 @@ Prepared (specs/020 P1, FAIR-bioHeaders-Specification#330):
   conformance suite runs the #331 vectors under `family-1`: at `896341a`,
   401 of the 409 vectors in the engine's scope pass and the other 8 are
   listed gaps (R11 as an error, P7), each pinned to its observed wrong
-  outcome (P7 has since cleared them: 409 of 409 pass). `engine_release.py preflight`
+  outcome (since cleared by P7). `engine_release.py preflight`
   refuses to release an engine whose bundle holds a prepared release;
   `refresh_bundle.py --spec` refreshes the row from the v1.0.0 tag first
   (the tag must exist in the canonical repository and clear `preRelease`;

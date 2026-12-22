@@ -532,29 +532,29 @@ impl Selector {
     /// `header_type`, the type selection (V1–V8) reports, is FHR and the
     /// stated `schemaVersion` is at least `"3.0"`, or FHP and at least
     /// `"2.0"`. The stated version is read only as a string `"M.N"` (each
-    /// part `0` or without a leading zero) and compared as numbers, so
-    /// `"3.10"` and `"10.0"` count; a number, `"3"`, `"03.0"` or a missing
-    /// value never makes it an error. The rule is keyed to the stated
-    /// version, not to the selected contract. A profile whose current
-    /// contract of that type predates the rule (`python`, `test-narrow`)
-    /// reads as the toolkit it mirrors: always the warning.
+    /// part `0` or without a leading zero) and compared as numbers of any
+    /// size, so `"3.10"`, `"10.0"` and `"99999999999999999999.0"` count; a
+    /// number, `"3"`, `"03.0"` or a missing value never makes it an error.
+    /// The rule is keyed to the stated version, not to the selected
+    /// contract. A profile whose current contract of that type predates the
+    /// rule (`python`, `test-narrow`) reads as the toolkit it mirrors:
+    /// always the warning.
     pub fn raw_marker_is_error(&self, header_type: &str, record: &Value) -> bool {
         let threshold = match header_type {
-            "FHR" => (3, 0),
-            "FHP" => (2, 0),
+            "FHR" => ("3", "0"),
+            "FHP" => ("2", "0"),
             _ => return false,
         };
         let implements = self
             .current_version(header_type)
-            .and_then(major_minor)
-            .is_some_and(|current| current >= threshold);
+            .is_some_and(|current| version_at_least(current, threshold));
         if !implements {
             return false;
         }
         let Some(Value::String(stated)) = record.get("schemaVersion") else {
             return false;
         };
-        major_minor(stated).is_some_and(|stated| stated >= threshold)
+        version_at_least(stated, threshold)
     }
 
     /// The contract version of the profile's current file of `kind`, from
@@ -711,6 +711,26 @@ fn major_minor(text: &str) -> Option<(u64, u64)> {
         p.parse().ok()
     };
     Some((part(major)?, part(minor)?))
+}
+
+/// Whether `text`, read as `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`, is at
+/// least `(major, minor)` (canonical digit strings), compared as numbers of
+/// any size: a longer canonical digit string is the larger number, and two
+/// of equal length compare as text. `false` when `text` is not of that form.
+fn version_at_least(text: &str, (major, minor): (&str, &str)) -> bool {
+    let Some((m, n)) = text.split_once('.') else {
+        return false;
+    };
+    let canonical = |p: &str| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && !(p.len() > 1 && p.starts_with('0'))
+    };
+    if !canonical(m) || !canonical(n) {
+        return false;
+    }
+    let number = |a: &str, b: &str| a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+    number(m, major).then_with(|| number(n, minor)) != std::cmp::Ordering::Less
 }
 
 /// `vX.Y.Z` as numbers, for ordering releases.
@@ -1232,6 +1252,36 @@ mod tests {
             s.select_record_and_warn(&r),
             (s.warnings(&r), s.select_record(&r))
         );
+    }
+
+    /// P7 review: the R11 version comparison works on digit strings, so a
+    /// version beyond 64 bits still compares as a number.
+    #[test]
+    fn version_at_least_compares_numbers_of_any_size() {
+        for (text, expected) in [
+            ("3.0", true),
+            ("3.1", true),
+            ("3.10", true),
+            ("10.0", true),
+            ("2.9", false),
+            ("2.99999999999999999999", false),
+            ("3.99999999999999999999", true),
+            ("99999999999999999999.0", true),
+            ("0.0", false),
+            ("03.0", false),
+            ("3.00", false),
+            ("3", false),
+            ("3.0.0", false),
+            ("+3.0", false),
+            (" 3.0", false),
+            ("3.", false),
+            (".0", false),
+            ("", false),
+        ] {
+            assert_eq!(version_at_least(text, ("3", "0")), expected, "{text}");
+        }
+        assert!(version_at_least("2.0", ("2", "0")));
+        assert!(!version_at_least("1.99", ("2", "0")));
     }
 
     /// Review L2: the V5 value is quoted and escaped as in every other

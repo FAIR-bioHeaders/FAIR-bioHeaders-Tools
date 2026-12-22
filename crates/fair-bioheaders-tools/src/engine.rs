@@ -2182,12 +2182,16 @@ fn evaluate_sequence(inner: &Inner, ev: &mut Evaluation, kind: Kind, scan: &Scan
         // an unloaded record or an unsupported or out-of-profile selection
         // keeps the warning.
         let error = match (&record, &ev.selection) {
-            (Some(record), Some(selection)) => inner
-                .selector
-                .raw_marker_is_error(&selection.header_type, record),
-            _ => false,
+            (Some(record), Some(selection))
+                if inner
+                    .selector
+                    .raw_marker_is_error(&selection.header_type, record) =>
+            {
+                Some(selection.header_type.clone())
+            }
+            _ => None,
         };
-        for d in family::record_markers(&scan.header, prefix, error) {
+        for d in family::record_markers(&scan.header, prefix, error.as_deref()) {
             ev.add(d);
         }
     }

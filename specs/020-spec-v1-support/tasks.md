@@ -193,8 +193,13 @@ the merge command to a maintainer.
   the warning. The rule is keyed to the stated version, not the selected contract, so under
   `family-1` a record citing an earlier release but stating `"3.0"` (already invalid by its
   `schemaVersion` enum) gets the error as well. A profile whose current contract of the type
-  predates the rule (`python`, `test-narrow`) always warns. Message: the warning's text with
-  `an error from FHR 3.0 and FHP 2.0; ` inside its closing parenthesis. Before/after dump of
+  predates the rule (`python`, `test-narrow`) always warns. Review round 1: versions compare as
+  digit strings (length, then text), so `"99999999999999999999.0"` is an error too; the error
+  names the selected type (`FHP header line N`) and its advice follows where the character
+  sits (`family::marker_places`, a line scan: a YAML comment, a folded block indicator, a block
+  scalar's content, otherwise a value), in FORMAT.md R11's words; it ends with `(an error from
+  FHR 3.0 and FHP 2.0; FAIR-bioHeaders-Specification docs/FORMAT.md R11)`. The warning text is
+  unchanged. Before/after dump of
   C-FROZEN, C-SOURCE and C-V100 (verify and validate) under `family-1`, `python` and
   `test-narrow`: only the 8 R11 vectors under `family-1` differ, and only by code, severity,
   that note and the Family layer status. `V100_GAPS` is empty: C-V100 409 of 409 in-scope
