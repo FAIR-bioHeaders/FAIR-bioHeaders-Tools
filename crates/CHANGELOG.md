@@ -13,7 +13,8 @@ Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
 reads records that state an earlier major. Also: the v1.0.0 contracts are
 bundled as a prepared release, an engine compiles only its profile's
 schemas, the FHGFF3 `##species` cross-check reads the v1.0.0 taxon forms
-under the FHGFF3 2.0 contract, one engine fix (`python-number` ties), and
+under the FHGFF3 2.0 contract, a link the v1.0.0 pattern rejects gets its
+schema error without an R14 warning, one engine fix (`python-number` ties), and
 release tooling (a
 manually triggered `Maven Central` workflow signs and uploads the attested
 Wasm Maven files of a `core-v*` release for a maintainer to publish;
@@ -61,6 +62,35 @@ Changed (specs/020 P4, FAIR-bioHeaders-Specification#330):
   code, pointer and message (`v100_taxon_and_author_identifiers_by_vector`);
   the JSON-LD vector `jsonld-fhr3-ror-personal` (J6) is outside this
   verify suite.
+
+Changed (specs/020 P5, FAIR-bioHeaders-Specification#330):
+- **Under the v1.0.0 contracts a rejected link gets its schema error and
+  no `R14.link-scheme` warning.** FHR 3.0, FHP 2.0 and FHGFF3 2.0 put a
+  `pattern` beside `format: uri` on every link field (and narrower ones on
+  `taxon.uri` and the author `uri`), so R14 is the schema rule there
+  (docs/FORMAT.md R14). `family::link_scheme_warnings` now skips such a
+  field when the selected contract patterns every `format: uri` field, so
+  a `javascript:` or `https:///x` link, or a non-link `taxon.uri`, is
+  reported only by its schema error at its pointer (e.g.
+  `/relatedLink/0`), where it used to get that error plus an
+  `R14.link-scheme` warning. Verdicts do not change: those values were
+  already invalid. The validation warnings that convert, combine and the
+  exports carry follow the same rule. The choice follows the selected contract, not the
+  stated `schemaVersion`: a v1.0.0 citation stating `'2.1'` skips; V8
+  (raw-main stating `'2.1'`), pinned earlier releases and the `python` and
+  `test-narrow` profiles select a 2.x or 1.x contract and keep every
+  warning and message as before, including on `taxon.uri` and the ORCID
+  `uri`, which those contracts also pattern. FHT 1.0 is unchanged. No
+  message text changes for any contract.
+- **The v1.0.0 patterns are pinned as portable.** A new test compiles
+  every `pattern` and `patternProperties` key of FHR 3.0, FHP 2.0 and
+  FHGFF3 2.0 in `regress` (ECMA-262, `u`) and, with `\uXXXX` written
+  `\x{XXXX}`, in the `regex` crate, rejects lookaround, and checks that
+  both engines agree on a probe set (research R-03). `regex` is a new
+  dev-dependency only; 1.13.2 was already in the lockfile through
+  `jsonschema`, so no crate is added to the build. FHT 1.0, carried over
+  unchanged from v0.7.0, keeps its released lookaheads and is outside the
+  check.
 
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as

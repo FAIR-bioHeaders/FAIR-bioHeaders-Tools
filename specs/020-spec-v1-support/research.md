@@ -98,7 +98,10 @@ bundling it.
   diagnostic that `check_checksums` already produces (one error, the specific code).
 - R14: `link_scheme_warnings` skips a field whose resolved schema carries a `pattern` next to
   `format: uri` (the v1.0.0 link fields); the schema error stands alone. Earlier contracts have
-  no such pattern and keep the warning.
+  no such pattern on their link fields and keep the warning. They do pattern `taxon.uri` and the
+  ORCID `uri`, so the skip applies only under a contract that patterns every `format: uri`
+  field (FHR 3.0, FHP 2.0, FHGFF3 2.0), read from the selected contract's bytes; 2.x keeps the
+  warning on those two fields too (P5).
 - R15: the minor gate in `schema.rs` (`R15.extension-not-in-version`) applies only when the
   contract's `schemaVersion` enum lists more than one minor; the v1.0.0 contracts list one.
 

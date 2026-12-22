@@ -105,20 +105,18 @@ fn resolve<'a>(mut schema: &'a Json, root: &'a Json) -> &'a Json {
     schema
 }
 
-fn uri_values(
-    value: &Value,
-    schema: &Json,
-    path: &str,
-    root: &Json,
-    found: &mut Vec<(String, String)>,
-) {
+/// A `format: uri` value: its path, the value, and whether the schema that
+/// names `format: uri` also carries a `pattern`.
+type UriValue = (String, String, bool);
+
+fn uri_values(value: &Value, schema: &Json, path: &str, root: &Json, found: &mut Vec<UriValue>) {
     let schema = resolve(schema, root);
     let Some(map) = schema.as_object() else {
         return;
     };
-    if map.get("format").and_then(Json::as_str) == Some("uri") {
+    if is_uri_format(map) {
         if let Value::String(s) = value {
-            found.push((path.to_owned(), s.clone()));
+            found.push((path.to_owned(), s.clone(), map.contains_key("pattern")));
         }
     }
     for keyword in ["allOf", "anyOf", "oneOf"] {
@@ -154,12 +152,59 @@ fn uri_values(
     }
 }
 
+fn is_uri_format(map: &serde_json::Map<String, Json>) -> bool {
+    map.get("format").and_then(Json::as_str) == Some("uri")
+}
+
+/// Whether a contract states R14 by `pattern`: it has at least one
+/// `format: uri` schema, and every one of them carries a `pattern`. Of the
+/// bundled contracts that is FHR 3.0, FHP 2.0 and FHGFF3 2.0 (v1.0.0), where
+/// a pattern on every link field enforces R14 (FAIR-bioHeaders-Specification
+/// docs/FORMAT.md R14). Earlier contracts put a pattern only on `taxon.uri`
+/// and the ORCID `uri`, and leave `relatedLink` and the other links without
+/// one; so do FHR 1 and FHT 1.0.
+///
+/// The answer is read from the selected contract's bytes, never from the
+/// record's stated `schemaVersion` (specs/020 R-04).
+fn states_r14_by_pattern(schema: &Json) -> bool {
+    fn walk(node: &Json, seen: &mut bool) -> bool {
+        match node {
+            Json::Object(map) => {
+                if is_uri_format(map) {
+                    if !map.contains_key("pattern") {
+                        return false;
+                    }
+                    *seen = true;
+                }
+                map.values().all(|v| walk(v, seen))
+            }
+            Json::Array(items) => items.iter().all(|v| walk(v, seen)),
+            _ => true,
+        }
+    }
+    let mut seen = false;
+    walk(schema, &mut seen) && seen
+}
+
 /// R14 warnings for `format: uri` values without an accepted link scheme.
+///
+/// `schema` is the selected contract. When that contract states R14 by
+/// `pattern` (FHR 3.0, FHP 2.0, FHGFF3 2.0), a field whose schema carries a
+/// `pattern` beside `format: uri` gets no warning: the pattern is the rule,
+/// and a value it rejects already has its schema error (specs/020 T027).
+/// Under every other contract each `format: uri` field is checked as
+/// before, the patterned `taxon.uri` and ORCID `uri` of FHR 2.x, FHP and
+/// FHGFF3 1.x included.
 pub fn link_scheme_warnings(record: &Value, schema: &Json) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     uri_values(record, schema, "", schema, &mut found);
+    let by_pattern =
+        found.iter().any(|(_, _, patterned)| *patterned) && states_r14_by_pattern(schema);
     let mut messages: Vec<String> = Vec::new();
-    for (path, value) in found {
+    for (path, value, patterned) in found {
+        if by_pattern && patterned {
+            continue;
+        }
         if let Some(problem) = link_problem(&value) {
             let message = format!(
                 "{path} {problem}; links should use http or https (accepted: {}; docs/FORMAT.md R14)",
@@ -681,5 +726,118 @@ mod tests {
                 "assemblyName False differs from ##genome-build NCBI False",
             ]
         );
+    }
+
+    fn record(json: &str) -> Value {
+        crate::json::load(
+            json,
+            crate::yaml::YamlLimits {
+                nodes: 100,
+                depth: 16,
+                scalar_bytes: 1000,
+            },
+        )
+        .unwrap()
+        .value
+        .unwrap()
+    }
+
+    fn link_messages(record_json: &str, schema: &Json) -> Vec<String> {
+        link_scheme_warnings(&record(record_json), schema)
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    /// specs/020 T027: of the bundled contracts, exactly the v1.0.0 majors
+    /// (FHR 3.0, FHP 2.0, FHGFF3 2.0) state R14 by `pattern`. The earlier
+    /// ones carry a pattern on `taxon.uri` and the ORCID `uri` only, and
+    /// FHT 1.0 leaves its links without one.
+    #[test]
+    fn r14_by_pattern_exactly_in_the_v100_majors() {
+        for (file, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
+            let schema: Json = serde_json::from_slice(bytes).unwrap();
+            let expected = matches!(*file, "fhr-3.0.json" | "fhp-2.0.json" | "fhgff3-2.0.json");
+            assert_eq!(states_r14_by_pattern(&schema), expected, "{file}");
+        }
+        assert!(!states_r14_by_pattern(&serde_json::json!({})));
+        assert!(!states_r14_by_pattern(
+            &serde_json::json!({"pattern": "^a$"})
+        ));
+    }
+
+    /// T027: under a contract that states R14 by `pattern`, a patterned
+    /// `format: uri` field gets no warning (its schema error stands alone);
+    /// a `format: uri` field without a pattern there would still be warned
+    /// about, and so is every field of a contract that does not.
+    #[test]
+    fn link_warnings_skip_patterned_fields_only_where_the_contract_states_r14() {
+        let patterned = serde_json::json!({
+            "properties": {
+                "link": {"type": "string", "format": "uri", "pattern": "^https://"},
+                "ref": {"$ref": "#/$defs/link"},
+            },
+            "$defs": {"link": {"format": "uri", "pattern": "^https://"}},
+        });
+        let bad = r#"{"link": "javascript:void(0)", "ref": "https:///x"}"#;
+        assert_eq!(link_messages(bad, &patterned), Vec::<String>::new());
+        // One `format: uri` without a pattern: the contract no longer states
+        // R14 by pattern, so every field is checked as before.
+        let mixed = serde_json::json!({
+            "properties": {
+                "link": {"type": "string", "format": "uri", "pattern": "^https://"},
+                "ref": {"$ref": "#/$defs/link"},
+                "plain": {"format": "uri"},
+            },
+            "$defs": {"link": {"format": "uri", "pattern": "^https://"}},
+        });
+        let r14 = "links should use http or https (accepted: http, https, ftp, urn, doi, info; docs/FORMAT.md R14)";
+        assert_eq!(
+            link_messages(
+                r#"{"link": "javascript:void(0)", "ref": "https:///x", "plain": "data:x"}"#,
+                &mixed
+            ),
+            vec![
+                format!("link uses the URI scheme 'javascript'; {r14}"),
+                format!("ref is not an absolute https URL; {r14}"),
+                format!("plain uses the URI scheme 'data'; {r14}"),
+            ]
+        );
+    }
+
+    /// T027 with the bundled bytes: FHR 3.0 gives no R14 warning for any of
+    /// its link fields or `taxon.uri`; FHR 2.1 keeps every warning, the
+    /// patterned `taxon.uri` included.
+    #[test]
+    fn link_warnings_by_bundled_fhr_contract() {
+        let contract = |file: &str| -> Json {
+            serde_json::from_slice(fair_bioheaders_tools_bundles::schema(file).unwrap()).unwrap()
+        };
+        let bad = r#"{
+            "taxon": {"name": "x", "uri": "javascript:void(0)"},
+            "relatedLink": ["javascript:void(0)", "https:///x", "http://?q", "https://\u00e9x.example/"],
+            "assemblyProtocol": "data:x",
+            "accessionID": {"url": "file:///etc/passwd"},
+            "assemblySoftware": [{"name": "s", "uri": "vbscript:x"}]
+        }"#;
+        assert_eq!(
+            link_messages(bad, &contract("fhr-3.0.json")),
+            Vec::<String>::new()
+        );
+        let r14 = "links should use http or https (accepted: http, https, ftp, urn, doi, info; docs/FORMAT.md R14)";
+        let mut got = link_messages(bad, &contract("fhr-2.1.json"));
+        got.sort();
+        let mut expected = vec![
+            format!("taxon.uri uses the URI scheme 'javascript'; {r14}"),
+            format!("relatedLink[0] uses the URI scheme 'javascript'; {r14}"),
+            format!("relatedLink[1] is not an absolute https URL; {r14}"),
+            format!("assemblyProtocol uses the URI scheme 'data'; {r14}"),
+            format!("accessionID.url uses the URI scheme 'file'; {r14}"),
+            format!("assemblySoftware[0].uri uses the URI scheme 'vbscript'; {r14}"),
+        ];
+        expected.sort();
+        // `http://?q` and the non-ASCII host have an accepted scheme, `//`
+        // and a first authority character other than `/`: no 2.x warning.
+        assert_eq!(got, expected);
     }
 }

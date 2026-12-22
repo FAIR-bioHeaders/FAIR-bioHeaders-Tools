@@ -40,6 +40,10 @@ enum-ordinalize.workspace = true
 enum-ordinalize-derive.workspace = true
 
 [dev-dependencies]
+# specs/020 T028: the v1.0.0 patterns also compile in `regex` (portability
+# test only; contracts run on `regress`). 1.13.2 is already in the lockfile
+# through jsonschema, with the same default features, so nothing new is built.
+regex = "1.13.2"
 # corpus provenance digest for the microdata fixes lane (PR #255 finding 2)
 sha2.workspace = true
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }

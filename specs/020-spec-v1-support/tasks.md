@@ -97,15 +97,25 @@ the merge command to a maintainer.
 - [x] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
   Datasets; ITIS skip without warning for FHGFF3 2.0; vectors `fhgff3-fhgff3v2-*` expect no
   spurious warning.
-- [ ] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
+- [x] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
   beside `format: uri`; tests for 2.x (warning kept) and 3.0 (schema error only),
-  non-ASCII and `/?#:@` authority cases.
-- [ ] T028 [P] P5 Portability test: every `pattern` in the v1.0.0 bytes compiles in `regress`
+  non-ASCII and `/?#:@` authority cases. The skip applies only under a contract that states R14
+  by pattern (every `format: uri` schema in it carries a `pattern`), read from the selected
+  contract's bytes: exactly FHR 3.0, FHP 2.0, FHGFF3 2.0. FHR 2.x, FHP/FHGFF3 1.x, FHR 1 and FHT
+  1.0 also pattern `taxon.uri` and the ORCID `uri`, and keep their warnings unchanged.
+  `tests/v100_links.rs` pins it by selection (v1.0.0 stating `'2.1'` skips; V8 raw-main `'2.1'`
+  and `python` raw-main `'3.0'` warn) and over the 21 rejecting C-V100 R14 vectors.
+- [x] T028 [P] P5 Portability test: every `pattern` in the v1.0.0 bytes compiles in `regress`
   (`u`) and, rewritten (`\uXXXX` → `\x{XXXX}`), in `regex` as a dev-dependency; no lookaround.
+  `tests/pattern_portability.rs`: the contracts v1.0.0 introduces (FHR 3.0, FHP 2.0, FHGFF3
+  2.0; `patternProperties` keys included) also agree between the two engines on a probe set.
+  FHT 1.0, carried over from v0.7.0, keeps its released `(?![\s\S])` lookaheads and is out of
+  scope. `regex` 1.13.2 was already in the lockfile through `jsonschema`: no new crate.
 - [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
   checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
   `schema` pattern tests (V5 value with `'3.0'` invalid).
-- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360).
+- [ ] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360;
+  P5: none listed, the C-V100 R14 vectors already passed on verdict).
 
 ## Phase 3: R11 keyed (P7)
 
