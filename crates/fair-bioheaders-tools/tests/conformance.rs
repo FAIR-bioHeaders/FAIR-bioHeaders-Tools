@@ -477,3 +477,339 @@ fn v100_selection_by_vector() {
         );
     }
 }
+
+/// specs/020 P3 (T024): the v1.0.0 non-blank, `minItems` and author `name`
+/// rules come from the bundled JSON Schemas under `family-1`. Each C-V100
+/// vector for them is rejected by exactly one error at the instance's JSON
+/// Pointer, in the engine's jsonschema message form; the valid edge cases
+/// (U+200B is text, non-blank list items, author identifiers) pass with no
+/// error. The class is `text::is_schema_space`.
+#[test]
+fn v100_non_blank_by_vector() {
+    const CLASS: &str = r"'[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]'";
+    const IDENTIFIER: &str = r"'^[A-Za-z0-9._\\-]+:[^\\n\\r\\u2028\\u2029]*[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff][^\\n\\r\\u2028\\u2029]*$'";
+    const DOI: &str = r"'^10\\.[0-9]+(\\.[0-9]+)*/[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$'";
+    const TOKEN: &str = r"'^[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$'";
+    const NAME: &str = "'name' is a required property";
+    let pin = &C_V100;
+    let Some(root) = corpus::locate(pin) else {
+        return;
+    };
+    let manifest = corpus::manifest(&root, pin);
+    let engine = Engine::new().expect("engine");
+    assert_eq!(engine.provenance().profile_id, "family-1");
+    let vector = |id: &str| -> Json {
+        manifest["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("{id} not in the manifest"))
+            .clone()
+    };
+    let errors = |id: &str| -> Vec<(String, Option<String>, String)> {
+        let v = vector(id);
+        let r = corpus::check_vector(&engine, &root, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        r.diagnostics
+            .iter()
+            .filter(|d| d.severity == fair_bioheaders_tools::Severity::Error)
+            .map(|d| {
+                (
+                    d.code.to_string(),
+                    d.location.json_pointer.clone(),
+                    d.message.clone(),
+                )
+            })
+            .collect()
+    };
+    for id in [
+        "fasta-fhr3-non-blank-items",
+        "fasta-fhr3-zero-width-space",
+        "fasta-fhr3-author-identifiers",
+        "fhp-fasta-fhp2-author-identifiers",
+    ] {
+        assert_eq!(errors(id), vec![], "{id}");
+    }
+    let blank = |value: &str| format!("{value} does not match {CLASS}");
+    let empty = |value: &str| format!("{value} should be non-empty");
+    for (id, code, pointer, message) in [
+        (
+            "fasta-fhr3-blank-genome",
+            "SCHEMA.fhr",
+            "/genome",
+            blank("'   '"),
+        ),
+        (
+            "gfa-fhr3-blank-genome",
+            "SCHEMA.fhr",
+            "/genome",
+            blank("'   '"),
+        ),
+        (
+            "fhp-fasta-fhp2-blank-proteome",
+            "P1.schema",
+            "/proteome",
+            blank("'   '"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-annotation",
+            "G2.schema",
+            "/annotation",
+            blank("'   '"),
+        ),
+        (
+            "fasta-fhr3-blank-version",
+            "SCHEMA.fhr",
+            "/version",
+            blank(r"'\u3000'"),
+        ),
+        (
+            "fhp-fasta-fhp2-blank-version",
+            "P1.schema",
+            "/version",
+            blank(r"'\u3000'"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-version",
+            "G2.schema",
+            "/version",
+            blank(r"'\u3000'"),
+        ),
+        // The class edges Rust's `char::is_whitespace` gets wrong or right
+        // differently: U+FEFF is space here; U+00A0 and U+0085 too.
+        (
+            "fasta-fhr3-blank-version-bom",
+            "SCHEMA.fhr",
+            "/version",
+            blank(r"'\ufeff'"),
+        ),
+        (
+            "fasta-fhr3-blank-version-nbsp",
+            "SCHEMA.fhr",
+            "/version",
+            blank(r"'\xa0'"),
+        ),
+        (
+            "fasta-fhr3-blank-version-nel",
+            "SCHEMA.fhr",
+            "/version",
+            blank(r"'\x85'"),
+        ),
+        (
+            "fasta-fhr3-empty-metadata-author",
+            "SCHEMA.fhr",
+            "/metadataAuthor",
+            empty("[]"),
+        ),
+        (
+            "gfa-fhr3-empty-metadata-author",
+            "SCHEMA.fhr",
+            "/metadataAuthor",
+            empty("[]"),
+        ),
+        (
+            "fasta-fhr3-empty-assembly-author",
+            "SCHEMA.fhr",
+            "/assemblyAuthor",
+            empty("[]"),
+        ),
+        (
+            "fhp-fasta-fhp2-empty-metadata-author",
+            "P1.schema",
+            "/metadataAuthor",
+            empty("[]"),
+        ),
+        (
+            "fhgff3-fhgff3v2-empty-metadata-author",
+            "G2.schema",
+            "/metadataAuthor",
+            empty("[]"),
+        ),
+        (
+            "fasta-fhr3-blank-author-name",
+            "SCHEMA.fhr",
+            "/metadataAuthor/0/name",
+            blank("' '"),
+        ),
+        (
+            "fhp-fasta-fhp2-blank-author-name",
+            "P1.schema",
+            "/metadataAuthor/0/name",
+            blank("' '"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-author-name",
+            "G2.schema",
+            "/metadataAuthor/0/name",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-taxon-blank-name",
+            "SCHEMA.fhr",
+            "/taxon/name",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-blank-genome-synonym",
+            "SCHEMA.fhr",
+            "/genomeSynonym/0",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-blank-instrument",
+            "SCHEMA.fhr",
+            "/instrument/0",
+            blank(r"'\t'"),
+        ),
+        (
+            "fhp-fasta-fhp2-blank-software-name",
+            "P1.schema",
+            "/predictionSoftware/0/name",
+            blank("' '"),
+        ),
+        (
+            "fhp-fasta-fhp2-blank-source-name",
+            "P1.schema",
+            "/source/0/name",
+            blank("' '"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-software-name",
+            "G2.schema",
+            "/annotationSoftware/0/name",
+            blank("' '"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-source-name",
+            "G2.schema",
+            "/source/0/name",
+            blank("' '"),
+        ),
+        // The identifier suffix after the prefix.
+        (
+            "fasta-fhr3-blank-identifier",
+            "SCHEMA.fhr",
+            "/identifier/0",
+            format!("'doi: ' does not match {IDENTIFIER}"),
+        ),
+        (
+            "fhgff3-fhgff3v2-blank-identifier",
+            "G2.schema",
+            "/identifier/0",
+            format!(r"'ex:\u3000' does not match {IDENTIFIER}"),
+        ),
+        // FHR `assemblySoftware` is a legacy string or a list of software
+        // objects (`anyOf`): as Python `best_match`, the error of the
+        // branch whose `type` matches is reported, at its own pointer.
+        (
+            "fasta-fhr3-blank-legacy-software",
+            "SCHEMA.fhr",
+            "/assemblySoftware",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-blank-software-name",
+            "SCHEMA.fhr",
+            "/assemblySoftware/0/name",
+            blank("' '"),
+        ),
+        (
+            "fasta-fhr3-blank-command-line-option",
+            "SCHEMA.fhr",
+            "/assemblySoftware/0/commandLineOption/0",
+            blank("' '"),
+        ),
+        // A nameless author (FHR 3.0 authors are closed objects).
+        (
+            "fasta-fhr3-author-without-name",
+            "SCHEMA.fhr",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fasta-fhr3-author-without-name-assembly",
+            "SCHEMA.fhr",
+            "/assemblyAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fhp-fasta-fhp2-author-without-name",
+            "P1.schema",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        (
+            "fhgff3-fhgff3v2-author-without-name",
+            "G2.schema",
+            "/metadataAuthor/0",
+            NAME.to_owned(),
+        ),
+        // The class inside anchored patterns.
+        (
+            "fasta-fhr3-scholarly-article-bom",
+            "SCHEMA.fhr",
+            "/scholarlyArticle",
+            format!(r"'10.1000/synthetic\ufeff' does not match {DOI}"),
+        ),
+        (
+            "fhgff3-fhgff3v2-feature-type-nel",
+            "G2.schema",
+            "/featureCounts/0/featureType",
+            format!(r"'gene\x85' does not match {TOKEN}"),
+        ),
+    ] {
+        assert_eq!(
+            errors(id),
+            vec![(code.to_owned(), Some(pointer.to_owned()), message)],
+            "{id}"
+        );
+    }
+    // An empty list item fails `minLength` and the class: jsonschema reports
+    // both keywords, `minLength` first (the engine's best-match order).
+    let both = errors("fhp-fasta-fhp2-blank-command-line-option");
+    let pointer = Some("/predictionSoftware/0/commandLineOption/0".to_owned());
+    assert_eq!(
+        both,
+        vec![
+            ("P1.schema".to_owned(), pointer.clone(), empty("''")),
+            ("P1.schema".to_owned(), pointer, blank("''")),
+        ]
+    );
+    // The microdata vector (outside `check_vector`): the engine's microdata
+    // export under `family-1` refuses the empty author list the same way.
+    let html = std::fs::read_to_string(
+        root.join("conformance").join(
+            vector("microdata-fhr3-empty-author")["file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let refused = engine
+        .microdata_export_family(
+            &html,
+            fair_bioheaders_tools::microdata::Family::Fhr,
+            fair_bioheaders_tools::ExportFormat::MetadataYaml,
+            &fair_bioheaders_tools::microdata::Limits::default(),
+        )
+        .map(|_| ())
+        .unwrap_err();
+    let fair_bioheaders_tools::ExportError::Metadata(
+        fair_bioheaders_tools::CombineError::Rejected(d),
+    ) = refused
+    else {
+        panic!("{refused}");
+    };
+    assert_eq!(
+        (
+            d.code.to_string(),
+            d.location.json_pointer.as_deref(),
+            d.message.as_str()
+        ),
+        (
+            "SCHEMA.fhr".to_owned(),
+            Some("/metadataAuthor"),
+            "[] should be non-empty"
+        )
+    );
+}
