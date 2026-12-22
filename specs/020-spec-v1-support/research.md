@@ -71,9 +71,14 @@ the anchored taxon alternatives, the R14 pattern, ORCID/ROR, the checksum class)
 - `regress` with `u` compiles them as written; ECMA `$` without `m` matches only at the end, so
   the #264 trailing-line-feed difference cannot arise in the engine.
 - They would also compile in the Rust `regex` crate and RE2 after rewriting `\uXXXX` as
-  `\x{XXXX}`; a unit test does exactly that for every pattern in the v1.0.0 bytes, as a
-  portability check the family's other hosts (Java's `EcmaRegularExpressionFactory`, ajv in
-  JavaScript, Go/RE2 users) can rely on. It is a test, not a runtime path.
+  `\x{XXXX}`; a test (`tests/pattern_portability.rs`, P5) does exactly that for every pattern
+  in the contracts v1.0.0 introduces (FHR 3.0, FHP 2.0, FHGFF3 2.0) and checks that the two
+  engines agree on a probe set. It is a test, not a runtime path. It does not cover hosts
+  whose `$` also matches before a final line feed (Python `re`, PCRE, Java
+  `java.util.regex`): under them most `$`-anchored v1.0.0 patterns accept one trailing `\n`;
+  only `checksum` and `seqcol_id` (`maxLength`), `schemaVersion` (`enum`) and the R15 keys
+  (`propertyNames`) are guarded. The test pins that list as a known Specification gap (raised
+  on #331); the engine is unaffected.
 - Native checks never use a regex. Where migrate or a message needs to know whether a value is
   blank, it uses one predicate, `is_schema_space(c)`, equal to the schema class. `str::trim` and
   `char::is_whitespace` differ from it: Rust treats U+001C–U+001F as non-whitespace and U+FEFF
@@ -82,7 +87,10 @@ the anchored taxon alternatives, the R14 pattern, ORCID/ROR, the checksum class)
 
 **Family convergence**: the FHGM 0.1 `link` pattern (lookahead) stays in its released bytes; the
 engine needs nothing when a later FHGM contract adopts the lookaround-free pattern, beyond
-bundling it.
+bundling it. FHT 1.0, which v1.0.0 carries over unchanged from v0.7.0, keeps four lookahead
+patterns (`(?![\s\S])` on `checksum` in `derivedFrom`, `schema`, `sequencingRuns` and
+`tissueIdentifier`), so it is not RE2-portable; a later FHT contract converges on the
+lookaround-free forms.
 
 ## R-04 Messages and duplicate diagnostics
 
@@ -98,7 +106,10 @@ bundling it.
   diagnostic that `check_checksums` already produces (one error, the specific code).
 - R14: `link_scheme_warnings` skips a field whose resolved schema carries a `pattern` next to
   `format: uri` (the v1.0.0 link fields); the schema error stands alone. Earlier contracts have
-  no such pattern and keep the warning.
+  no such pattern on their link fields and keep the warning. They do pattern `taxon.uri` and the
+  ORCID `uri`, so the skip applies only under a contract that patterns every `format: uri`
+  field (FHR 3.0, FHP 2.0, FHGFF3 2.0), read from the selected contract's bytes; 2.x keeps the
+  warning on those two fields too (P5).
 - R15: the minor gate in `schema.rs` (`R15.extension-not-in-version`) applies only when the
   contract's `schemaVersion` enum lists more than one minor; the v1.0.0 contracts list one.
 

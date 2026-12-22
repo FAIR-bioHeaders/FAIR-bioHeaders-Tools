@@ -385,6 +385,7 @@ dependencies = [
  "memchr",
  "num-bigint",
  "num-traits",
+ "regex",
  "regress",
  "saphyr-parser",
  "serde_json",
