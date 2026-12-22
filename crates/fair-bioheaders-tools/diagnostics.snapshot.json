@@ -390,6 +390,12 @@
       "rule": "V8",
       "layer": "selection",
       "severity": "warning"
+    },
+    {
+      "code": "R11.raw-record-marker",
+      "rule": "R11",
+      "layer": "family",
+      "severity": "error"
     }
   ]
 }

@@ -134,7 +134,7 @@ the merge command to a maintainer.
   guard `"not": {"pattern": "\n"}` beside every `$`-anchored string pattern and 8 vectors.
   `refresh_bundle.py --spec`, `rust.yml`, `C_V100`; the T028 known-gap list is now empty
   (16/26/29 `$`-anchored patterns in FHR 3.0/FHP 2.0/FHGFF3 2.0, 12/18/20 with the guard).
-  C-V100: 401 of 409 in-scope vectors pass, 8 R11 gaps (P7).
+  C-V100: 401 of 409 in-scope vectors pass, 8 R11 gaps (P7; cleared by T043, 409 of 409).
 - [ ] T028b Follow-up: unwrap `K::PropertyNames` in `schema.rs::describe` (as `python_error`
   does) so an extension key in the validate report gets `R15.unknown-field` or
   `R15.extension-not-in-version` and not the extra `SCHEMA.*` diagnostic
@@ -173,17 +173,32 @@ the merge command to a maintainer.
   contracts it now replaces the schema error that quoted the value.
 - [x] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360;
   P5: none listed, the C-V100 R14 vectors already passed on verdict; P6: none listed, the
-  C-V100 R4 and `schema` vectors already passed on verdict). The remaining 8 gaps are P7's.
+  C-V100 R4 and `schema` vectors already passed on verdict). The remaining 8 gaps were P7's;
+  P7 removed them (T043), so the list is empty.
 
 ## Phase 3: R11 keyed (P7)
 
-- [ ] T040 `diagnostics.rs`: `R11.raw-record-marker` (Error, Family); snapshot.
-- [ ] T041 `engine.rs`/`family.rs`: R11 after selection, FH header lines only, header type from
+- [x] T040 `diagnostics.rs`: `R11.raw-record-marker` (Error, Family); snapshot.
+- [x] T041 `engine.rs`/`family.rs`: R11 after selection, FH header lines only, header type from
   selection, numeric `(major, minor)` comparison; warning for unreadable versions and unloaded
   records (research R-06).
-- [ ] T042 Tests: `fasta-fhr3-raw-record-markers`, `fhp-fasta-fhp2-raw-record-markers` (error),
+- [x] T042 Tests: `fasta-fhr3-raw-record-markers`, `fhp-fasta-fhp2-raw-record-markers` (error),
   the escaped vectors (valid), GFA/GFF3 raw-marker vectors (valid), `"10.0"`, `"3.10"`, `"3"`,
   number `3`, v1.0.0 URL with `"2.1"` (warning), ordinary `;` comment line with `>` (no R11).
+- [x] T043 P7 done: `Selector::raw_marker_is_error` (FHR ≥ `"3.0"`, FHP ≥ `"2.0"`, the stated
+  version read as `"M.N"` without leading zeros, as FORMAT.md R11 and `major_minor` read it) and
+  `family::record_markers`. As FORMAT.md R11 says, `"10.0"` and `"3.10"` are errors (numeric
+  comparison: 10 > 3, 3.10 ≥ 3.0); `"3"`, the number `3`/`3.0`, `"03.0"`, a missing version, a
+  v1.0.0 URL with `"2.1"`, a record that does not load and a V4/out-of-profile selection keep
+  the warning. The rule is keyed to the stated version, not the selected contract, so under
+  `family-1` a record citing an earlier release but stating `"3.0"` (already invalid by its
+  `schemaVersion` enum) gets the error as well. A profile whose current contract of the type
+  predates the rule (`python`, `test-narrow`) always warns. Message: the warning's text with
+  `an error from FHR 3.0 and FHP 2.0; ` inside its closing parenthesis. Before/after dump of
+  C-FROZEN, C-SOURCE and C-V100 (verify and validate) under `family-1`, `python` and
+  `test-narrow`: only the 8 R11 vectors under `family-1` differ, and only by code, severity,
+  that note and the Family layer status. `V100_GAPS` is empty: C-V100 409 of 409 in-scope
+  vectors pass. `tests/v100_raw_markers.rs`.
 
 ## Phase 4: Migrate (P8, P9)
 

@@ -527,6 +527,36 @@ impl Selector {
         })
     }
 
+    /// R11 (FORMAT.md; specs/020 R-06): whether a raw `>` or `@` on a FASTA
+    /// header line of `record` is an error rather than a warning. It is when
+    /// `header_type`, the type selection (V1–V8) reports, is FHR and the
+    /// stated `schemaVersion` is at least `"3.0"`, or FHP and at least
+    /// `"2.0"`. The stated version is read only as a string `"M.N"` (each
+    /// part `0` or without a leading zero) and compared as numbers, so
+    /// `"3.10"` and `"10.0"` count; a number, `"3"`, `"03.0"` or a missing
+    /// value never makes it an error. The rule is keyed to the stated
+    /// version, not to the selected contract. A profile whose current
+    /// contract of that type predates the rule (`python`, `test-narrow`)
+    /// reads as the toolkit it mirrors: always the warning.
+    pub fn raw_marker_is_error(&self, header_type: &str, record: &Value) -> bool {
+        let threshold = match header_type {
+            "FHR" => (3, 0),
+            "FHP" => (2, 0),
+            _ => return false,
+        };
+        let implements = self
+            .current_version(header_type)
+            .and_then(major_minor)
+            .is_some_and(|current| current >= threshold);
+        if !implements {
+            return false;
+        }
+        let Some(Value::String(stated)) = record.get("schemaVersion") else {
+            return false;
+        };
+        major_minor(stated).is_some_and(|stated| stated >= threshold)
+    }
+
     /// The contract version of the profile's current file of `kind`, from
     /// the bundle's `contracts` table.
     fn current_version(&self, kind: &str) -> Option<&str> {

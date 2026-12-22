@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Family predicates outside JSON Schema: container pairing (R17), link
-//! schemes (R14 warnings), FASTA record markers (R11 warnings) and FHGFF3
+//! schemes (R14 warnings), FASTA record markers (R11 warnings, errors for
+//! records that state FHR 3.0 or FHP 2.0 or later) and FHGFF3
 //! native-directive cross-checks (warnings). Ports of
 //! `validate_header_family`, `link_scheme_warnings`, `record_marker_warnings`
 //! and `cross_check` in the Python reference.
@@ -232,8 +233,20 @@ pub(crate) fn link_warnings_under(
         .collect()
 }
 
-/// R11 warnings for FASTA header lines holding a raw `>` or `@`.
-pub fn record_marker_warnings(lines: &[(Vec<u8>, u64)], prefix: &[u8]) -> Vec<Diagnostic> {
+/// R11 for FASTA header lines holding a raw `>` or `@`, one diagnostic per
+/// line: the `R11.raw-record-marker` error when `error` (the record states
+/// FHR 3.0 or FHP 2.0 or later, [`crate::selection::Selector::raw_marker_is_error`]),
+/// the `R11.record-marker` warning otherwise. The raw line counts, YAML
+/// syntax and comments included; `lines` are the FH header lines only.
+pub fn record_markers(lines: &[(Vec<u8>, u64)], prefix: &[u8], error: bool) -> Vec<Diagnostic> {
+    let (code, keyed) = if error {
+        (
+            Code::R11RawRecordMarker,
+            "an error from FHR 3.0 and FHP 2.0; ",
+        )
+    } else {
+        (Code::R11RecordMarker, "")
+    };
     let mut out = Vec::new();
     for (index, (line, number)) in lines.iter().enumerate() {
         let body = &line[prefix.len().min(line.len())..];
@@ -256,10 +269,10 @@ pub fn record_marker_warnings(lines: &[(Vec<u8>, u64)], prefix: &[u8]) -> Vec<Di
             .join(" and ");
         out.push(
             Diagnostic::new(
-                Code::R11RecordMarker,
+                code,
                 format!(
                     "FHR header line {} contains a raw {raw}: kseq-based FASTA readers start a record there; write {escaped} \
-                     in a double-quoted value instead (FAIR-bioHeaders-Specification docs/FORMAT.md R11)",
+                     in a double-quoted value instead ({keyed}FAIR-bioHeaders-Specification docs/FORMAT.md R11)",
                     index + 1
                 ),
             )

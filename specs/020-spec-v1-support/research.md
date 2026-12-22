@@ -150,16 +150,20 @@ v0.8.0 as raw-main until they move.
   header lines and are not checked, as today);
 - the raw line, not parsed values: any `>` or `@` byte after the `;~` prefix counts, including
   YAML syntax (a folded block scalar `key: >`) and YAML comments, which is what
-  `record_marker_warnings` already scans;
+  `record_marker_warnings` (now `family::record_markers`) already scans;
 - the header type that selection (V1–V8) reports, not a type guessed from `schema`;
-- the stated `schemaVersion`, parsed as two non-negative integers; FHR ≥ (3, 0) or FHP ≥ (2, 0)
-  compared as integer pairs;
+- the stated `schemaVersion`, read only as a string `MAJOR.MINOR` (each part `0` or a number
+  without a leading zero, as FORMAT.md R11 states it); FHR ≥ (3, 0) or FHP ≥ (2, 0) compared as
+  integer pairs;
 - error `R11.raw-record-marker` (new, append-only, severity Error) when both hold, otherwise the
   existing `R11.record-marker` warning. A record that does not load, an unreadable or
   non-string version, or a header type other than FHR/FHP gives the warning.
 
-The message keeps the existing text and adds "(an error from FHR 3.0 and FHP 2.0)". Layer:
-`Family`, so `has_error(Layer::Family)` fails validation as R17 does.
+The message keeps the existing text and adds "an error from FHR 3.0 and FHP 2.0; " inside its
+closing parenthesis, before the FORMAT.md citation. Layer: `Family`, so
+`has_error(Layer::Family)` fails validation as R17 does. A profile whose current contract of the
+type predates the rule (`python`, `test-narrow`) always gives the warning, so the frozen profiles
+are unchanged (P7, T043).
 
 **Rationale**: FORMAT.md R11 keys the rule to the stated version, not to the release a reader
 implements; ruling 4 fixes the type to the selected one and the comparison to numbers (so

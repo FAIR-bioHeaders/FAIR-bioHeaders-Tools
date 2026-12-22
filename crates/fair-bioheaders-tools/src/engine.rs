@@ -2177,7 +2177,17 @@ fn evaluate_sequence(inner: &Inner, ev: &mut Evaluation, kind: Kind, scan: &Scan
         }
     }
     if kind == Kind::Fasta {
-        for d in family::record_marker_warnings(&scan.header, prefix) {
+        // R11 is an error only for a record that loaded, under the header
+        // type selection reports and the stated version (specs/020 R-06);
+        // an unloaded record or an unsupported or out-of-profile selection
+        // keeps the warning.
+        let error = match (&record, &ev.selection) {
+            (Some(record), Some(selection)) => inner
+                .selector
+                .raw_marker_is_error(&selection.header_type, record),
+            _ => false,
+        };
+        for d in family::record_markers(&scan.header, prefix, error) {
             ev.add(d);
         }
     }
