@@ -107,10 +107,14 @@ the merge command to a maintainer.
   and `python` raw-main `'3.0'` warn) and over the 21 rejecting C-V100 R14 vectors.
 - [x] T028 [P] P5 Portability test: every `pattern` in the v1.0.0 bytes compiles in `regress`
   (`u`) and, rewritten (`\uXXXX` → `\x{XXXX}`), in `regex` as a dev-dependency; no lookaround.
-  `tests/pattern_portability.rs`: the contracts v1.0.0 introduces (FHR 3.0, FHP 2.0, FHGFF3
-  2.0; `patternProperties` keys included) also agree between the two engines on a probe set.
-  FHT 1.0, carried over from v0.7.0, keeps its released `(?![\s\S])` lookaheads and is out of
-  scope. `regex` 1.13.2 was already in the lockfile through `jsonschema`: no new crate.
+  `tests/pattern_portability.rs`: every pattern in the contracts v1.0.0 introduces (FHR 3.0,
+  FHP 2.0, FHGFF3 2.0; `patternProperties` keys included) compiles in both, and the two agree
+  on a probe set (a match and a non-match per pattern; no `\d`/`\w`/`\b`/`\s`). Not covered:
+  hosts whose `$` matches before a final `\n` (Python, PCRE, Java); the `$`-anchored fields
+  without a `maxLength`/`enum`/`propertyNames` guard are pinned as a known gap. FHT 1.0,
+  carried over from v0.7.0, keeps four `(?![\s\S])` lookahead patterns (not RE2-portable) and
+  is out of scope. `regex` 1.13.2 was already in the lockfile through `jsonschema`: no new
+  crate.
 - [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
   checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
   `schema` pattern tests (V5 value with `'3.0'` invalid).

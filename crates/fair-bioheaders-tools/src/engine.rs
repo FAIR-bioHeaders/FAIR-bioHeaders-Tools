@@ -2368,11 +2368,13 @@ fn evaluate_record_mode(
             schema::C1::Fail(d) | schema::C1::Limit(d) => ev.add(d),
         }
     }
+    // Whether the selected contract states R14 by `pattern` (T027).
+    let by_pattern = inner.schemas.states_r14_by_pattern(&file);
     if let Some(kind) = kind {
-        family_checks(inner, ev, record, kind, Some(&document));
+        family_checks(inner, ev, record, kind, Some((&document, by_pattern)));
     } else {
         ev.ran(Layer::Family);
-        for d in family::link_scheme_warnings(record, &document) {
+        for d in family::link_warnings_under(record, &document, by_pattern) {
             ev.add(d);
         }
     }
@@ -2383,7 +2385,7 @@ fn family_checks(
     ev: &mut Evaluation,
     record: &Value,
     kind: Kind,
-    schema: Option<&serde_json::Value>,
+    schema: Option<(&serde_json::Value, bool)>,
 ) {
     ev.ran(Layer::Family);
     let header_type = inner.selector.record_header_type(record);
@@ -2391,8 +2393,8 @@ fn family_checks(
     if let Some(d) = family::check_container(kind, &header_type, fht) {
         ev.add(d);
     }
-    if let Some(schema) = schema {
-        for d in family::link_scheme_warnings(record, schema) {
+    if let Some((schema, by_pattern)) = schema {
+        for d in family::link_warnings_under(record, schema, by_pattern) {
             ev.add(d);
         }
     }

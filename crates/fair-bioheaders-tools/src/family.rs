@@ -156,17 +156,20 @@ fn is_uri_format(map: &serde_json::Map<String, Json>) -> bool {
     map.get("format").and_then(Json::as_str) == Some("uri")
 }
 
-/// Whether a contract states R14 by `pattern`: it has at least one
+/// Whether a header contract states R14 by `pattern`: it has at least one
 /// `format: uri` schema, and every one of them carries a `pattern`. Of the
-/// bundled contracts that is FHR 3.0, FHP 2.0 and FHGFF3 2.0 (v1.0.0), where
-/// a pattern on every link field enforces R14 (FAIR-bioHeaders-Specification
-/// docs/FORMAT.md R14). Earlier contracts put a pattern only on `taxon.uri`
-/// and the ORCID `uri`, and leave `relatedLink` and the other links without
-/// one; so do FHR 1 and FHT 1.0.
+/// bundled header contracts that is FHR 3.0, FHP 2.0 and FHGFF3 2.0
+/// (v1.0.0), where a pattern on every link field enforces R14
+/// (FAIR-bioHeaders-Specification docs/FORMAT.md R14). Earlier contracts
+/// put a pattern only on `taxon.uri` and the ORCID `uri`, and leave
+/// `relatedLink` and the other links without one; so do FHR 1 and FHT 1.0.
+/// Only header contracts reach R14; the FHGM model contracts are never
+/// passed to [`link_scheme_warnings`].
 ///
 /// The answer is read from the selected contract's bytes, never from the
-/// record's stated `schemaVersion` (specs/020 R-04).
-fn states_r14_by_pattern(schema: &Json) -> bool {
+/// record's stated `schemaVersion` (specs/020 R-04). The engine decides it
+/// once per compiled schema (`Schemas::states_r14_by_pattern`).
+pub(crate) fn states_r14_by_pattern(schema: &Json) -> bool {
     fn walk(node: &Json, seen: &mut bool) -> bool {
         match node {
             Json::Object(map) => {
@@ -196,10 +199,18 @@ fn states_r14_by_pattern(schema: &Json) -> bool {
 /// before, the patterned `taxon.uri` and ORCID `uri` of FHR 2.x, FHP and
 /// FHGFF3 1.x included.
 pub fn link_scheme_warnings(record: &Value, schema: &Json) -> Vec<Diagnostic> {
+    link_warnings_under(record, schema, states_r14_by_pattern(schema))
+}
+
+/// [`link_scheme_warnings`] with the contract's [`states_r14_by_pattern`]
+/// already decided (`by_pattern`).
+pub(crate) fn link_warnings_under(
+    record: &Value,
+    schema: &Json,
+    by_pattern: bool,
+) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     uri_values(record, schema, "", schema, &mut found);
-    let by_pattern =
-        found.iter().any(|(_, _, patterned)| *patterned) && states_r14_by_pattern(schema);
     let mut messages: Vec<String> = Vec::new();
     for (path, value, patterned) in found {
         if by_pattern && patterned {
@@ -764,6 +775,103 @@ mod tests {
         assert!(!states_r14_by_pattern(
             &serde_json::json!({"pattern": "^a$"})
         ));
+        // The FHGM model contracts pattern their links too, but nothing
+        // calls `link_scheme_warnings` with an FHGM schema: R14 is checked
+        // for header contracts only. Pinned so a change is noticed.
+        for (file, bytes) in fair_bioheaders_tools_bundles::FHGM_FILES {
+            let schema: Json = serde_json::from_slice(bytes).unwrap();
+            let expected = matches!(
+                *file,
+                "schemas/fhgm-model-0.1.json" | "schemas/fhgm-model-draft.json"
+            );
+            assert_eq!(states_r14_by_pattern(&schema), expected, "{file}");
+        }
+    }
+
+    /// Every `pattern` beside `format: uri` in a schema (after `$ref`).
+    fn uri_patterns(node: &Json, root: &Json, out: &mut Vec<String>) {
+        match node {
+            Json::Object(map) => {
+                if let Some(target) = resolve(node, root).as_object() {
+                    if is_uri_format(target) {
+                        if let Some(Json::String(p)) = target.get("pattern") {
+                            if !out.contains(p) {
+                                out.push(p.clone());
+                            }
+                        }
+                    }
+                }
+                map.values().for_each(|v| uri_patterns(v, root, out));
+            }
+            Json::Array(items) => items.iter().for_each(|v| uri_patterns(v, root, out)),
+            _ => {}
+        }
+    }
+
+    /// specs/020 P5 review M2: skipping the warning loses nothing. Under
+    /// each contract that states R14 by pattern, every value `link_problem`
+    /// flags is rejected by every pattern beside `format: uri`, so the
+    /// schema error always takes the warning's place.
+    #[test]
+    fn gated_patterns_reject_every_flagged_link() {
+        let probes = [
+            "javascript:void(0)",
+            "JavaScript:alert(1)",
+            "data:text/html,x",
+            "vbscript:x",
+            "file:///etc/passwd",
+            "mailto:a@example.org",
+            "no scheme",
+            "example.org/x",
+            "",
+            ":x",
+            "https:",
+            "http:x",
+            "https:/x",
+            "https:///x",
+            "HTTPS:///x",
+            "ftp:////x",
+            "https://example.org/a b",
+            "https://example.org/\n",
+            "https://example.org/\t",
+            "https://example.org/\u{85}",
+            "https://example.org/\u{a0}",
+            "https://example.org/\u{200e}",
+            "https://example.org/\u{202e}",
+            "https://example.org/\u{2066}",
+            "https://example.org/\u{3000}",
+            "https://example.org/\u{7f}",
+            "https://example.org/\u{9f}",
+            "https://example.org/\u{1c}",
+            " https://example.org/",
+            "https://example.org/ ",
+            "doi:10.1000/x y",
+            "urn:\u{2028}",
+        ];
+        let mut flagged = 0;
+        for file in ["fhr-3.0.json", "fhp-2.0.json", "fhgff3-2.0.json"] {
+            let schema: Json =
+                serde_json::from_slice(fair_bioheaders_tools_bundles::schema(file).unwrap())
+                    .unwrap();
+            assert!(states_r14_by_pattern(&schema), "{file}");
+            let mut patterns = Vec::new();
+            uri_patterns(&schema, &schema, &mut patterns);
+            assert!(patterns.len() >= 3, "{file}: {patterns:?}");
+            for source in &patterns {
+                let re = regress::Regex::with_flags(source, "u").unwrap();
+                for probe in probes {
+                    if link_problem(probe).is_none() {
+                        continue;
+                    }
+                    flagged += 1;
+                    assert!(
+                        re.find(probe).is_none(),
+                        "{file}: {source:?} accepts {probe:?}, which R14 flags"
+                    );
+                }
+            }
+        }
+        assert!(flagged > 0);
     }
 
     /// T027: under a contract that states R14 by `pattern`, a patterned

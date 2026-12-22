@@ -223,6 +223,184 @@ fn link_warnings_follow_the_selected_contract() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Header lines (without their prefix) for a record of `kind` citing
+/// `schema` with one `relatedLink`.
+fn header(kind: &str, schema: &str, version: &str, link: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("schema: {schema}"),
+        format!("schemaVersion: {version}"),
+    ];
+    let body: &[&str] = match kind {
+        "FHP" => &["proteome: Synthetic proteins", "sourceType: predicted"],
+        "FHGFF3" => &["annotation: Synthetic annotation"],
+        _ => &["genome: Synthetic genome"],
+    };
+    lines.extend(body.iter().map(|l| (*l).to_owned()));
+    lines.extend(
+        [
+            "taxon:",
+            "  name: Homo sapiens",
+            "  uri: https://identifiers.org/taxonomy:9606",
+            "version: '1.0.0'",
+            "metadataAuthor:",
+            "- name: Synthetic author",
+            "dateCreated: '2026-12-21'",
+            "relatedLink:",
+        ]
+        .iter()
+        .map(|l| (*l).to_owned()),
+    );
+    lines.push(format!("- '{link}'"));
+    if kind == "FHR" {
+        lines.push("assemblyAuthor:".into());
+        lines.push("- name: Synthetic author".into());
+        lines.push("masking: not-masked".into());
+    }
+    lines
+}
+
+/// (case, engine, header type, container, schema, schemaVersion, the
+/// selected contract file).
+type Shaped<'a> = (
+    &'a str,
+    &'a Engine,
+    &'a str,
+    Container,
+    String,
+    &'a str,
+    &'a str,
+);
+
+/// specs/020 P5 review L3: the same rule for FHP and FHGFF3, for a
+/// metadata-only YAML document (the engine's path without a container
+/// kind), and under the `test-narrow` profile.
+#[test]
+fn link_warnings_by_header_type_container_and_profile() {
+    let family = Engine::new().expect("engine");
+    let narrow = EngineBuilder::new().profile("test-narrow").build().unwrap();
+    let w3 =
+        |kind: &str, release: &str| format!("https://w3id.org/fair-bioheaders/{kind}/{release}");
+    let cases: Vec<Shaped> = vec![
+        (
+            "FHP 2.0",
+            &family,
+            "FHP",
+            Container::FhpFasta,
+            w3("fhp", "v1.0.0"),
+            "'2.0'",
+            "fhp-2.0.json",
+        ),
+        (
+            "FHP 1.2",
+            &family,
+            "FHP",
+            Container::FhpFasta,
+            w3("fhp", "v0.6.0"),
+            "'1.2'",
+            "fhp-1.2.json",
+        ),
+        (
+            "FHGFF3 2.0",
+            &family,
+            "FHGFF3",
+            Container::Gff3,
+            w3("fhgff3", "v1.0.0"),
+            "'2.0'",
+            "fhgff3-2.0.json",
+        ),
+        (
+            "FHGFF3 1.2",
+            &family,
+            "FHGFF3",
+            Container::Gff3,
+            w3("fhgff3", "v0.6.0"),
+            "'1.2'",
+            "fhgff3-1.2.json",
+        ),
+        (
+            "metadata YAML FHR 3.0",
+            &family,
+            "FHR",
+            Container::MetadataYaml,
+            w3("fhr", "v1.0.0"),
+            "'3.0'",
+            "fhr-3.0.json",
+        ),
+        (
+            "metadata YAML FHR 2.1",
+            &family,
+            "FHR",
+            Container::MetadataYaml,
+            w3("fhr", "v0.6.0"),
+            "'2.1'",
+            "fhr-2.1.json",
+        ),
+        (
+            "test-narrow raw-main '3.0'",
+            &narrow,
+            "FHR",
+            Container::Fasta,
+            RAW_MAIN.into(),
+            "'3.0'",
+            "fhr-2.1.json",
+        ),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (case, engine, kind, container, schema, version, expected_file) in cases {
+        let by_pattern = expected_file.starts_with("fhr-3.")
+            || expected_file.starts_with("fhp-2.")
+            || expected_file.starts_with("fhgff3-2.");
+        let lines = header(kind, &schema, version, "javascript:void(0)");
+        let bytes = match container {
+            Container::MetadataYaml => lines.join("\n") + "\n",
+            Container::Gff3 => {
+                let mut text = String::from("##gff-version 3\n");
+                for l in &lines {
+                    text.push_str(&format!("#~{l}\n"));
+                }
+                text + "ctg1\tsynthetic\tgene\t1\t20\t.\t+\t.\tID=gene1\n"
+            }
+            _ => {
+                let mut text = String::new();
+                for l in &lines {
+                    text.push_str(&format!(";~{l}\n"));
+                }
+                text + ">s1\nMKT\n"
+            }
+        };
+        let report = engine
+            .verify_bytes(Operation::Validate, container, bytes.as_bytes())
+            .expect("report");
+        let file = report.selection.as_ref().map(|s| s.schema_file.as_str());
+        if file != Some(expected_file) {
+            wrong.push(format!(
+                "{case}: selected {file:?}, expected {expected_file}"
+            ));
+            continue;
+        }
+        let expected: Vec<String> = if by_pattern {
+            vec![]
+        } else {
+            vec![format!(
+                "relatedLink[0] uses the URI scheme 'javascript'; {R14}"
+            )]
+        };
+        if r14(&report) != expected {
+            wrong.push(format!(
+                "{case}: R14 {:?}, expected {expected:?}",
+                r14(&report)
+            ));
+        }
+        if by_pattern != error_at(&report, "/relatedLink/0") {
+            wrong.push(format!(
+                "{case}: error at /relatedLink/0 is {}, expected {by_pattern}",
+                !by_pattern
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The C-V100 vectors: no vector whose selected contract is a v1.0.0 major
 /// carries an `R14.link-scheme` warning; every R14 vector agrees with the
 /// manifest (each rejecting one under a v1.0.0 major); and the FHR 2.0

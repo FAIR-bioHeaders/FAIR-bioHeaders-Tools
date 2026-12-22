@@ -29,6 +29,10 @@ pub struct Schemas {
     /// a record fails its schema by more than that before room is
     /// reserved for the failure (`combine::room::SchemaRoom`).
     documents: BTreeMap<String, OnceLock<Option<Arc<Validator>>>>,
+    /// The compiled contracts that state R14 by `pattern`
+    /// ([`crate::family::states_r14_by_pattern`]), decided once per schema
+    /// rather than per record.
+    r14_by_pattern: std::collections::BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Schemas {
@@ -148,9 +152,15 @@ impl Schemas {
             .keys()
             .map(|k| (k.clone(), OnceLock::new()))
             .collect();
+        let r14_by_pattern = compiled
+            .iter()
+            .filter(|(_, (_, json))| crate::family::states_r14_by_pattern(json))
+            .map(|(name, _)| name.clone())
+            .collect();
         Ok(Schemas {
             compiled,
             documents,
+            r14_by_pattern,
         })
     }
 
@@ -174,6 +184,12 @@ impl Schemas {
                 validator_options().build(&variant).ok().map(Arc::new)
             })
             .as_deref()
+    }
+
+    /// Whether the compiled contract `file` states R14 by `pattern`
+    /// (cached at compile time; specs/020 T027).
+    pub fn states_r14_by_pattern(&self, file: &str) -> bool {
+        self.r14_by_pattern.contains(file)
     }
 
     /// The parsed schema document `file`.
@@ -1551,6 +1567,7 @@ mod tests {
                 ),
             )]),
             documents: BTreeMap::from([("test.json".into(), OnceLock::new())]),
+            r14_by_pattern: Default::default(),
         };
         assert!(
             schemas.document_validator("test.json", &nested).is_none(),
@@ -1571,6 +1588,7 @@ mod tests {
         let schemas = Schemas {
             compiled: BTreeMap::from([("test.json".into(), (Arc::new(validator), root))]),
             documents: BTreeMap::new(),
+            r14_by_pattern: Default::default(),
         };
         let record = Value::Object(vec![("parent".into(), Value::Object(vec![]))]);
         assert_eq!(schemas.validate("test.json", "FHR", &record).len(), 2);

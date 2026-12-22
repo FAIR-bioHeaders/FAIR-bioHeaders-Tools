@@ -82,15 +82,26 @@ Changed (specs/020 P5, FAIR-bioHeaders-Specification#330):
   warning and message as before, including on `taxon.uri` and the ORCID
   `uri`, which those contracts also pattern. FHT 1.0 is unchanged. No
   message text changes for any contract.
-- **The v1.0.0 patterns are pinned as portable.** A new test compiles
-  every `pattern` and `patternProperties` key of FHR 3.0, FHP 2.0 and
-  FHGFF3 2.0 in `regress` (ECMA-262, `u`) and, with `\uXXXX` written
-  `\x{XXXX}`, in the `regex` crate, rejects lookaround, and checks that
-  both engines agree on a probe set (research R-03). `regex` is a new
-  dev-dependency only; 1.13.2 was already in the lockfile through
-  `jsonschema`, so no crate is added to the build. FHT 1.0, carried over
-  unchanged from v0.7.0, keeps its released lookaheads and is outside the
-  check.
+- **The v1.0.0 patterns compile in both `regress` and `regex`, and the two
+  agree.** A new test takes every `pattern` and `patternProperties` key
+  of the contracts v1.0.0 introduces (FHR 3.0, FHP 2.0, FHGFF3 2.0),
+  compiles it in `regress` (ECMA-262, `u`) and, with `\uXXXX` written
+  `\x{XXXX}`, in the `regex` crate, rejects lookaround and the `\d`,
+  `\w`, `\b`, `\s` shorthands, and checks that both engines give the
+  same answer on a probe set with a match and a non-match for each
+  pattern (research R-03). This does **not** cover hosts whose `$` also
+  matches before a final line feed (Python `re`, PCRE, Java): there most
+  `$`-anchored v1.0.0 patterns accept a trailing `\n` (a `taxon.uri`,
+  an ORCID or ROR `uri`, a link, `schema`, an identifier, `masking`);
+  only `checksum` and `seqcol_id` (`maxLength`), `schemaVersion`
+  (`enum`) and the R15 keys (`propertyNames`) are protected. A second
+  test pins that list as a known Specification gap; the engine, on
+  ECMA-262 semantics, is unaffected. `regex` is a new dev-dependency
+  only; 1.13.2 was already in the lockfile through `jsonschema`, so no
+  crate is added to the build. FHT 1.0, carried over unchanged from
+  v0.7.0, keeps four lookahead patterns and is outside the check.
+- The engine decides once per compiled schema whether a contract states
+  R14 by pattern, instead of per record.
 
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as
