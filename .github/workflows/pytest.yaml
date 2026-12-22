@@ -29,6 +29,13 @@ on:
       - 'poetry.lock'
       - 'pyproject.toml'
       - 'pytest.ini'
+      - '.pytest.ini'
+      - 'pytest.toml'
+      - '.pytest.toml'
+      - 'conftest.py'
+      - 'setup.cfg'
+      - 'tox.ini'
+      - '.github/scripts/test-python-ci-paths.sh'
       - 'scripts/check_release_versions.py'
       - 'scripts/render_capability_matrix.py'
   workflow_call:
@@ -54,6 +61,9 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ matrix.python }}
+      - name: Check snapshot trigger coverage
+        if: matrix.python == '3.13'
+        run: bash .github/scripts/test-python-ci-paths.sh
       - name: Preflight release versions before any tag
         if: matrix.python == '3.13'
         run: python scripts/check_release_versions.py

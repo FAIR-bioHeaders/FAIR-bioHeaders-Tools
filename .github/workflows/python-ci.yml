@@ -48,6 +48,13 @@ jobs:
         poetry.lock
         pyproject.toml
         pytest.ini
+        .pytest.ini
+        pytest.toml
+        .pytest.toml
+        conftest.py
+        setup.cfg
+        tox.ini
+        .github/scripts/test-python-ci-paths.sh
         scripts/check_release_versions.py
         scripts/render_capability_matrix.py
 
