@@ -4,7 +4,11 @@
 
 //! JSON Schema draft 2020-12 validation of metadata against the selected
 //! bundled contract, plus the non-schema value checks the Python reference
-//! applies after it (`check_checksums` R4 and FHT C1).
+//! applies after it (R4 and FHT C1). The engine runs the schema and R4
+//! together through `Schemas::check_record`, which reports a non-canonical
+//! checksum once under a contract that states R4 by `pattern` (specs/020
+//! T029); `Schemas::validate` and `check_checksums` stay the plain schema
+//! check and the reference's first-only R4.
 //!
 //! Differences from the Python reference that decision 9 (specification#296)
 //! makes deliberate: `pattern` is evaluated by an ECMA-262 engine (`regress`),
@@ -207,19 +211,55 @@ impl Schemas {
         self.r4_by_pattern.contains(file)
     }
 
-    /// R4 for `record` under the compiled contract `file`, as the engine
-    /// reports it after [`Schemas::validate`]. Under a contract that states
-    /// R4 by `pattern` ([`states_r4_by_pattern`]) every non-canonical
-    /// checksum the contract declares gets one `R4.non-canonical-checksum`,
-    /// and `validate` leaves out the schema's own errors on that value;
-    /// under every other contract only the first one is reported, beside
-    /// whatever the schema says (unchanged; [`check_checksums`]).
-    pub fn checksum_diagnostics(&self, file: &str, record: &Value) -> Vec<Diagnostic> {
-        let Some((_, schema)) = self.compiled.get(file) else {
-            return Vec::new();
+    /// The schema check and R4 of `record` under `file`, as the engine
+    /// reports them: the schema's diagnostics, then R4. `document` is a
+    /// metadata-only document (`validate_document`).
+    ///
+    /// Under a contract that states R4 by `pattern` ([`states_r4_by_pattern`])
+    /// every non-canonical checksum the contract declares is one
+    /// `R4.non-canonical-checksum`, and the schema's `pattern`, `minLength`
+    /// and `maxLength` errors on that value are left out (specs/020 T029,
+    /// research R-04). Under every other contract the schema's diagnostics
+    /// are [`Schemas::validate`]'s, followed by the first non-canonical
+    /// checksum only ([`check_checksums`]), as before. One walk of the
+    /// record serves both steps, so the drop and the R4 that replaces it
+    /// cannot come apart.
+    pub(crate) fn check_record(
+        &self,
+        file: &str,
+        header_type: &str,
+        record: &Value,
+        document: bool,
+    ) -> Vec<Diagnostic> {
+        let plain = |schemas: &Schemas| {
+            if document {
+                schemas.validate_document(file, header_type, record)
+            } else {
+                schemas.validate(file, header_type, record)
+            }
         };
-        let all = self.states_r4_by_pattern(file);
-        non_canonical_checksums(record, schema, all)
+        let Some((_, schema)) = self.compiled.get(file) else {
+            return plain(self);
+        };
+        // Skipped for room (`combine::room::SchemaRoom`): the caller
+        // reports that instead of this report, R4 included.
+        if crate::combine::room::schema_skipped() {
+            return Vec::new();
+        }
+        let by_pattern = self.states_r4_by_pattern(file);
+        let r4 = non_canonical_checksums(record, schema, by_pattern);
+        let mut out = if by_pattern {
+            let dropped: std::collections::BTreeSet<String> = r4
+                .iter()
+                .filter_map(|d| d.location.json_pointer.clone())
+                .collect();
+            self.validate_record(file, header_type, record, document, Some(&dropped))
+        } else {
+            // Every earlier contract: exactly `validate`, then the first R4.
+            plain(self)
+        };
+        out.extend(r4);
+        out
     }
 
     /// The parsed schema document `file`.
@@ -228,28 +268,36 @@ impl Schemas {
     }
 
     /// Validate `record` against `file`; diagnostics in the order the
-    /// validator reports them, the Python `best_match` choice first.
+    /// validator reports them, the Python `best_match` choice first. Every
+    /// schema error, under every contract: a non-canonical checksum under
+    /// FHR 3.0, FHP 2.0 or FHGFF3 2.0 keeps its `pattern` error here, and
+    /// R4 is not run (the engine's report uses `check_record`).
     pub fn validate(&self, file: &str, header_type: &str, record: &Value) -> Vec<Diagnostic> {
-        self.validate_record(file, header_type, record, false)
+        self.validate_record(file, header_type, record, false, None)
     }
 
     /// Metadata-only documents may omit the root checksum, without relaxing
     /// supplied checksum values, nested requirements or any other constraint.
+    /// Every schema error, as [`Schemas::validate`].
     pub(crate) fn validate_document(
         &self,
         file: &str,
         header_type: &str,
         record: &Value,
     ) -> Vec<Diagnostic> {
-        self.validate_record(file, header_type, record, true)
+        self.validate_record(file, header_type, record, true, None)
     }
 
+    /// `dropped`: the pointers of the checksums R4 reports in place of the
+    /// schema's `pattern`, `minLength` and `maxLength` errors
+    /// (`check_record`).
     fn validate_record(
         &self,
         file: &str,
         header_type: &str,
         record: &Value,
         allow_absent_checksum: bool,
+        dropped: Option<&std::collections::BTreeSet<String>>,
     ) -> Vec<Diagnostic> {
         let Some((validator, schema)) = self.compiled.get(file) else {
             return vec![Diagnostic::new(
@@ -284,25 +332,9 @@ impl Schemas {
         }) {
             return Vec::new();
         }
-        // R4 stated by the contract's `pattern` (FHR 3.0, FHP 2.0, FHGFF3
-        // 2.0): a non-canonical checksum is reported once, as
-        // `R4.non-canonical-checksum` (`checksum_diagnostics`), so the
-        // schema's `pattern`, `minLength` and `maxLength` errors on that
-        // value are left out here (specs/020 T029, research R-04).
-        let r4_pointers: Vec<String> = if self.states_r4_by_pattern(file) {
-            non_canonical_checksums(record, schema, true)
-                .into_iter()
-                .filter_map(|d| d.location.json_pointer)
-                .collect()
-        } else {
-            Vec::new()
-        };
         let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
         for error in validator.iter_errors(&instance) {
-            if !r4_pointers.is_empty()
-                && r4_pointers
-                    .iter()
-                    .any(|p| p == error.instance_path().as_str())
+            if dropped.is_some_and(|d| d.contains(error.instance_path().as_str()))
                 && matches!(
                     error.schema_path().as_str().rsplit('/').next(),
                     Some("pattern" | "minLength" | "maxLength")
@@ -586,7 +618,9 @@ fn describe(
         // toolkit-parity path, `python_error`, does unwrap it.
         // The R15 minor gate (`R15.extension-not-in-version`) applies only
         // under a contract that accepts more than one minor
-        // ([`spans_minors`]; specs/020 T029, research R-04).
+        // ([`spans_minors`]; specs/020 T029, research R-04). Dead in this
+        // path until T028b unwraps `K::PropertyNames` here; the live gate is
+        // `python_error`'s (header report, convert, combine).
         K::Not { schema } if schema == &serde_json::json!({"pattern": "^x-"}) && spans_minors(root) => {
             let key = error.instance().as_str().unwrap_or_default().to_owned();
             if !is_extension_key(&key) {
@@ -813,7 +847,9 @@ fn mentions(root: &Json, schema_path: &str, word: &str) -> bool {
 
 /// R4 over checksum properties declared by the selected contract
 /// (`check_checksums`): unknown and extension fields stay opaque. The first
-/// non-canonical checksum only, as the Python reference reports it.
+/// non-canonical checksum only, as the Python reference reports it, under
+/// every contract. The engine's report goes through `Schemas::check_record`,
+/// which reports every one under a contract that states R4 by `pattern`.
 pub fn check_checksums(record: &Value, schema: &Json) -> Option<Diagnostic> {
     non_canonical_checksums(record, schema, false)
         .into_iter()
@@ -828,6 +864,7 @@ fn non_canonical_checksums(record: &Value, schema: &Json, all: bool) -> Vec<Diag
     struct Walk {
         all: bool,
         out: Vec<Diagnostic>,
+        seen: std::collections::BTreeSet<String>,
     }
     impl Walk {
         fn done(&self) -> bool {
@@ -868,9 +905,7 @@ fn non_canonical_checksums(record: &Value, schema: &Json, all: bool) -> Vec<Diag
                                     let mut pointer = path.clone();
                                     pointer.push(key.clone());
                                     let pointer = to_pointer(&pointer);
-                                    if !walk.out.iter().any(|d| {
-                                        d.location.json_pointer.as_deref() == Some(&pointer)
-                                    }) {
+                                    if walk.seen.insert(pointer.clone()) {
                                         walk.out.push(
                                             Diagnostic::new(
                                                 Code::R4NonCanonical,
@@ -916,6 +951,7 @@ fn non_canonical_checksums(record: &Value, schema: &Json, all: bool) -> Vec<Diag
     let mut walk = Walk {
         all,
         out: Vec::new(),
+        seen: Default::default(),
     };
     visit(record, schema, schema, &mut Vec::new(), &mut walk);
     walk.out
@@ -949,6 +985,11 @@ pub(crate) fn states_r4_by_pattern(schema: &Json) -> bool {
             Json::Object(map) => {
                 if let Some(Json::Object(properties)) = map.get("properties") {
                     if let Some(checksum) = properties.get("checksum") {
+                        // A `$ref` with a sibling `pattern` applies both;
+                        // only a lone canonical pattern counts.
+                        if checksum.get("$ref").is_some() && checksum.get("pattern").is_some() {
+                            return false;
+                        }
                         let resolved = match checksum.get("$ref").and_then(Json::as_str) {
                             Some(r) => r
                                 .strip_prefix('#')
@@ -2149,7 +2190,10 @@ mod tests {
 
     /// specs/020 T029: of the bundled contracts, exactly the v1.0.0 majors
     /// (FHR 3.0, FHP 2.0, FHGFF3 2.0) state R4 by `pattern`, and that
-    /// pattern accepts exactly what the native R4 check accepts.
+    /// pattern accepts exactly what the native R4 check accepts. This
+    /// inventory is the guard on the exact-string gate: a re-pinned
+    /// contract whose checksum pattern text changes, or a new contract,
+    /// fails here rather than silently changing the R4 reporting.
     #[test]
     fn r4_by_pattern_exactly_in_the_v100_majors() {
         for (file, bytes) in fair_bioheaders_tools_bundles::SCHEMAS {
@@ -2165,6 +2209,18 @@ mod tests {
                 "checksum": {"pattern": super::CANONICAL_CHECKSUM_PATTERN},
                 "derivedFrom": {"items": {"properties": {"checksum": {"pattern": "^[A-Za-z0-9+/]{43}=$"}}}}
             }
+        })));
+        // A `$ref` to the canonical class with a sibling `pattern` applies
+        // both, so it does not count (review N1).
+        assert!(!super::states_r4_by_pattern(&serde_json::json!({
+            "definitions": {"sha2": {"pattern": super::CANONICAL_CHECKSUM_PATTERN}},
+            "properties": {
+                "checksum": {"$ref": "#/definitions/sha2", "pattern": "^[A-Za-z0-9+/]{43}=$"}
+            }
+        })));
+        assert!(super::states_r4_by_pattern(&serde_json::json!({
+            "definitions": {"sha2": {"pattern": super::CANONICAL_CHECKSUM_PATTERN}},
+            "properties": {"checksum": {"$ref": "#/definitions/sha2"}}
         })));
         let canonical = regress::Regex::with_flags(super::CANONICAL_CHECKSUM_PATTERN, "u").unwrap();
         let good = "Z1p/siczUlN/N+lDB5Kg6vFRrztGErgLw9H4MfVfZeU=";
@@ -2231,9 +2287,8 @@ mod tests {
         };
         let codes = |file: &str, record: &Value| -> Vec<(String, Option<String>)> {
             schemas
-                .validate(file, "FHR", record)
+                .check_record(file, "FHR", record, false)
                 .into_iter()
-                .chain(schemas.checksum_diagnostics(file, record))
                 .map(|d| (d.code.to_owned(), d.location.json_pointer))
                 .collect()
         };
@@ -2270,60 +2325,160 @@ mod tests {
                 at("R4.non-canonical-checksum", "/checksum")
             ]
         );
-        // FHP 2.0: the root and each parent once, in the contract's order.
-        let parent = |checksum: &str| {
-            Value::Object(vec![
-                ("headerType".to_owned(), text("FHR")),
-                ("relationship".into(), text("derivedFrom")),
-                ("checksum".into(), text(checksum)),
-            ])
-        };
-        let fhp = Value::Object(vec![
-            ("checksum".to_owned(), text(odd)),
-            (
-                "derivedFrom".into(),
-                Value::Array(vec![parent(odd), parent(good), parent(odd)]),
-            ),
-        ]);
-        let r4: Vec<_> = schemas
-            .checksum_diagnostics("fhp-2.0.json", &fhp)
+        // `validate` stays the plain schema check (review M1): under FHR 3.0
+        // a non-canonical checksum keeps its `pattern` error there, and no
+        // R4 is added.
+        let plain: Vec<_> = schemas
+            .validate("fhr-3.0.json", "FHR", &fhr(&w3id("v1.0.0"), "3.0", odd))
             .into_iter()
-            .map(|d| (d.code.to_owned(), d.location.json_pointer))
+            .map(|d| (d.code.to_owned(), d.location.json_pointer, d.message))
             .collect();
         assert_eq!(
-            r4.iter()
-                .filter(|(c, _)| c == "R4.non-canonical-checksum")
-                .count(),
-            3,
-            "{r4:?}"
+            plain,
+            [(
+                "SCHEMA.fhr".to_owned(),
+                Some("/checksum".to_owned()),
+                format!("'{odd}' does not match '{CANONICAL_CHECKSUM_PATTERN}'")
+            )]
         );
-        for p in [
-            "/checksum",
-            "/derivedFrom/0/checksum",
-            "/derivedFrom/2/checksum",
-        ] {
-            assert!(
-                r4.contains(&at("R4.non-canonical-checksum", p)),
-                "{p}: {r4:?}"
-            );
-        }
-        let schema_at_checksums: Vec<_> = schemas
-            .validate("fhp-2.0.json", "FHP", &fhp)
+        let plain_document =
+            schemas.validate_document("fhr-3.0.json", "FHR", &fhr(&w3id("v1.0.0"), "3.0", odd));
+        assert_eq!(plain_document.len(), 1, "{plain_document:?}");
+        assert_eq!(plain_document[0].code, "SCHEMA.fhr");
+    }
+
+    /// The errors of `check_record` at a `checksum` pointer, in emission
+    /// order (not sorted).
+    fn at_checksums(
+        schemas: &Schemas,
+        file: &str,
+        header_type: &str,
+        record: &crate::value::Value,
+        document: bool,
+    ) -> Vec<(String, String)> {
+        schemas
+            .check_record(file, header_type, record, document)
             .into_iter()
-            .filter(|d| {
-                d.location
-                    .json_pointer
-                    .as_deref()
-                    .is_some_and(|p| p.ends_with("/checksum"))
+            .filter_map(|d| {
+                let p = d.location.json_pointer?;
+                p.ends_with("checksum").then(|| (d.code.to_owned(), p))
             })
-            .map(|d| (d.location.json_pointer, d.message))
-            .collect();
-        assert!(schema_at_checksums.is_empty(), "{schema_at_checksums:?}");
+            .collect()
+    }
+
+    /// specs/020 T029 (review L4): FHP 2.0 and FHGFF3 2.0 report the root
+    /// and each parent once, root first, then the parents in order; FHGFF3
+    /// 2.0 reaches `derivedFrom` through `properties` and through an
+    /// `allOf` `if`/`then`, so the walk's de-duplication is exercised. A
+    /// non-string parent checksum keeps its schema `type` error; a
+    /// metadata-only document without a root checksum gets the parents' R4.
+    #[test]
+    fn every_non_canonical_checksum_once_root_first() {
+        use crate::value::Value;
+        let schemas = Schemas::compile_files(
+            &[
+                "fhp-2.0.json".to_owned(),
+                "fhgff3-2.0.json".to_owned(),
+                "fhp-1.2.json".to_owned(),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let text = |s: &str| Value::String(s.into());
+        let good = "Z1p/siczUlN/N+lDB5Kg6vFRrztGErgLw9H4MfVfZeU=";
+        let odd = "Z1p/siczUlN/N+lDB5Kg6vFRrztGErgLw9H4MfVfZeV=";
+        let parent = |relationship: &str, checksum: Value| {
+            Value::Object(vec![
+                ("headerType".to_owned(), text("FHR")),
+                ("relationship".into(), text(relationship)),
+                ("checksum".into(), checksum),
+            ])
+        };
+        let record = |root: Option<&str>, parents: Vec<Value>| {
+            let mut fields = vec![("derivedFrom".to_owned(), Value::Array(parents))];
+            if let Some(root) = root {
+                fields.insert(0, ("checksum".to_owned(), text(root)));
+            }
+            Value::Object(fields)
+        };
+        let r4 = |p: &str| ("R4.non-canonical-checksum".to_owned(), p.to_owned());
+        // FHP 2.0: root, then parents 0 and 2; parent 1 is canonical.
+        let fhp = record(
+            Some(odd),
+            vec![
+                parent("translatedFrom", text(odd)),
+                parent("translatedFrom", text(good)),
+                parent("translatedFrom", text(odd)),
+            ],
+        );
+        assert_eq!(
+            at_checksums(&schemas, "fhp-2.0.json", "FHP", &fhp, false),
+            [
+                r4("/checksum"),
+                r4("/derivedFrom/0/checksum"),
+                r4("/derivedFrom/2/checksum")
+            ]
+        );
+        // FHP 1.2: unchanged, the first only (no schema error: its pattern
+        // admits the unused bit).
+        assert_eq!(
+            at_checksums(&schemas, "fhp-1.2.json", "FHP", &fhp, false),
+            [r4("/checksum")]
+        );
+        // FHGFF3 2.0: three checksums, each once.
+        let gff3 = record(
+            Some(odd),
+            vec![
+                parent("annotates", text(odd)),
+                parent("derivedFrom", text(odd)),
+            ],
+        );
+        assert_eq!(
+            at_checksums(&schemas, "fhgff3-2.0.json", "FHGFF3", &gff3, false),
+            [
+                r4("/checksum"),
+                r4("/derivedFrom/0/checksum"),
+                r4("/derivedFrom/1/checksum")
+            ]
+        );
+        // A non-string parent checksum between two non-canonical ones.
+        let mixed = record(
+            Some(good),
+            vec![
+                parent("translatedFrom", text(odd)),
+                parent("translatedFrom", Value::Bool(true)),
+                parent("translatedFrom", text(odd)),
+            ],
+        );
+        let got = at_checksums(&schemas, "fhp-2.0.json", "FHP", &mixed, false);
+        assert_eq!(
+            got,
+            [
+                ("P1.schema".to_owned(), "/derivedFrom/1/checksum".to_owned()),
+                r4("/derivedFrom/0/checksum"),
+                r4("/derivedFrom/2/checksum")
+            ],
+            "{got:?}"
+        );
+        // Metadata-only document: no root checksum, no `required` error for
+        // it, and the parent's R4 without its `pattern` error.
+        let document = record(None, vec![parent("translatedFrom", text(odd))]);
+        assert_eq!(
+            at_checksums(&schemas, "fhp-2.0.json", "FHP", &document, true),
+            [r4("/derivedFrom/0/checksum")]
+        );
+        assert!(
+            schemas
+                .check_record("fhp-2.0.json", "FHP", &document, true)
+                .iter()
+                .all(|d| !d.message.contains("'checksum' is a required property")),
+        );
         // The first-only reporting stays for `check_checksums`.
         assert_eq!(
             super::check_checksums(&fhp, schemas.document("fhp-2.0.json").unwrap())
-                .and_then(|d| d.location.json_pointer),
-            r4.first().and_then(|(_, p)| p.clone())
+                .and_then(|d| d.location.json_pointer)
+                .as_deref(),
+            Some("/checksum")
         );
     }
 

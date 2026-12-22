@@ -403,10 +403,11 @@ fn checksum_reporting_follows_the_selected_contract() {
 fn every_non_canonical_checksum_once() {
     let family = Engine::new().expect("engine");
     let python = EngineBuilder::new().profile("python").build().unwrap();
+    // Root first, then the parents in order (not sorted).
     let all = vec![
+        r4("/checksum"),
         r4("/derivedFrom/0/checksum"),
         r4("/derivedFrom/1/checksum"),
-        r4("/checksum"),
     ];
     let mut wrong: Vec<String> = Vec::new();
     for (case, engine, schema, version, expected) in [
@@ -434,10 +435,7 @@ fn every_non_canonical_checksum_once() {
         ),
     ] {
         let report = validate(engine, Container::Fasta, &fhp(&schema, version, ODD, [ODD, ODD]));
-        let mut got = at_checksums(&report);
-        got.sort();
-        let mut expected = expected;
-        expected.sort();
+        let got = at_checksums(&report);
         if got != expected {
             wrong.push(format!(
                 "{case}:\n  got      {got:?}\n  expected {expected:?}"

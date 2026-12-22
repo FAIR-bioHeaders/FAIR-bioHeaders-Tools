@@ -190,9 +190,11 @@ Changed (specs/020 P6, FAIR-bioHeaders-Specification#330):
   before: the first non-canonical checksum only, beside the schema errors
   their 43-character pattern gives. A before/after run of every C-FROZEN,
   C-SOURCE and C-V100 vector under all three profiles differs only in
-  those three vectors under `family-1`. The GFF3 header report keeps the
-  Python toolkit's form (the schema errors, then the R4 line) under every
-  contract.
+  those three vectors under `family-1`. `Schemas::validate` is unchanged:
+  it still returns every schema error, the checksum `pattern` error under
+  FHR 3.0 included; the engine's report runs the schema check and R4
+  together. The GFF3 header report keeps the Python toolkit's form (the
+  schema errors, then the R4 line) under every contract.
 - **The R15 minor gate applies only under a contract that spans minors.**
   `R15.extension-not-in-version` for an `x-` key in a record that states
   an older minor is now reported only when the selected contract's
@@ -200,7 +202,11 @@ Changed (specs/020 P6, FAIR-bioHeaders-Specification#330):
   and 1.2, the only bundled contracts that carry the gate). FHR 3.0, FHP
   2.0 and FHGFF3 2.0 list one minor and allow extension fields in every
   record they read, whatever it states (`fasta-fhr3-extension-field`).
-  No output changes: no single-minor bundled contract carries the gate.
+  The gate is live in the toolkit-parity path (the GFF3 header report and
+  the convert/combine validation messages); in the verify report the
+  `^x-` arm stays unreachable until `propertyNames` errors are unwrapped
+  there (T028b). No output changes: no single-minor bundled contract
+  carries the gate.
 - **The FHR 3.0 `schema` pattern is pinned.** A V5 value (any other
   `schema` string) stating `'3.0'` selects FHR 3.0, whose pattern admits
   only a FAIR-bioHeaders FHR URL (raw-main under either repository name,

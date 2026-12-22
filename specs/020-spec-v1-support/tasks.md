@@ -140,15 +140,26 @@ the merge command to a maintainer.
   `schema` pattern tests (V5 value with `'3.0'` invalid). `Schemas::states_r4_by_pattern`
   (from the selected contract's bytes: every declared `checksum` carries
   `^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$`; exactly FHR 3.0, FHP 2.0, FHGFF3 2.0; FHT 1.0
-  patterns only its parents) and `checksum_diagnostics`: under it each non-canonical checksum is
+  patterns only its parents) and `Schemas::check_record` (the engine's one entry point for schema plus R4; `validate` stays unfiltered): under it each non-canonical checksum is
   one R4 and the schema's `pattern`/`minLength`/`maxLength` errors on that value are dropped;
   elsewhere the first R4 only, beside the schema errors (unchanged). R4 survives (specific
   code, the one 2.x gives, the one Python appends; R-04). The R15 `^x-` gate arms (`describe`,
-  `python_error`) require `spans_minors` (root `schemaVersion` enum longer than one); every
+  `python_error`; the `describe` one is dead until T028b) require `spans_minors` (root `schemaVersion` enum longer than one); every
   bundled contract carrying the gate spans minors, so no output changes. Before/after dump of
   C-FROZEN, C-SOURCE and C-V100 under `family-1`, `python`, `test-narrow`: only the three
   v1.0.0 R4 vectors under `family-1` differ. `tests/v100_checksum_schema.rs`. Not changed: the
   GFF3 header report keeps the Python form (schema errors, then the R4 line).
+- [ ] T029a Follow-up (P6 review): de-duplicate the GFF3 header report's `schema` check
+  under the v1.0.0 contracts (today: the schema `pattern` error, then the `R4: …` line) once
+  Tools-Python gains v1.0.0 and its form for 3.0 is known. The R4 line comes last, so
+  `take(5)` can drop it from the check text when there are five or more schema errors.
+- [ ] T029b Follow-up (P6 review): in the verify-report path a `minLength` error reads
+  `… should be non-empty` whatever the limit (e.g. 44 for a short FHR 2.x checksum); the
+  toolkit-parity path already says `is too short` for a limit above 1. Fixing it changes
+  older-contract message bytes, so it needs its own changelog note.
+- [ ] T029c Follow-up (P6 review): quote the value, or say why it is not canonical (length,
+  character, unused bits), in the `R4.non-canonical-checksum` message; under the v1.0.0
+  contracts it now replaces the schema error that quoted the value.
 - [x] T030 Each of P2–P6 removes its entries from the expected-gap list (P2: done in Tools#360;
   P5: none listed, the C-V100 R14 vectors already passed on verdict; P6: none listed, the
   C-V100 R4 and `schema` vectors already passed on verdict). The remaining 8 gaps are P7's.
