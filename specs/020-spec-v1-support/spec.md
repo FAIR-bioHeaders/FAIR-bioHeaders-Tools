@@ -14,6 +14,9 @@
 `docs/SCHEMA-CHANGES-v1.0.md`, `docs/SCHEMA-VERSIONS.md` V8, `docs/FORMAT.md` R11/R14, 470
 conformance vectors and `conformance/toolkit-pin.json`), including Adam's rulings of 2026-12-20
 (see [Specification revision](#specification-revision-resolved-at-6c89838)).
+Re-pin (2026-12-22): the prepared bundle moved from `6c89838` (470 vectors) to `896341a` (478
+vectors), which adds the trailing-line-feed guard `"not": {"pattern": "\n"}` beside every
+`$`-anchored v1.0.0 string pattern (tasks.md T028a).
 
 ## Scope
 

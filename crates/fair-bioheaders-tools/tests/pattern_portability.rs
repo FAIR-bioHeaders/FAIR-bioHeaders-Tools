@@ -317,30 +317,34 @@ fn v100_patterns_compile_in_regress_and_regex_and_agree() {
     assert!(compiled > 0);
 }
 
-/// The known gap (specs/020 P5 review M1): the `$`-anchored v1.0.0
-/// patterns under which a host whose `$` also matches before a final line
-/// feed (Python `re`, PCRE, Java) accepts a value with a trailing `\n`.
+/// specs/020 P5 review M1, closed by the Specification: no `$`-anchored
+/// v1.0.0 pattern lets a host whose `$` also matches before a final line
+/// feed (Python `re`, PCRE, Java) accept a value with a trailing `\n`.
 /// Simulated: a probe the pattern matches (in `regress`), plus `\n`, which
-/// no `not: {pattern: "\n"}`, `maxLength`, `enum`, `const` or
-/// `propertyNames` guard beside it rejects. ` [format: uri]` marks a field where a host that asserts
-/// `format: uri` still rejects it (the ORCID/ROR `then` patterns sit under
-/// an author `uri` that has `format: uri` too). When the Specification adds
-/// a guard, its entry leaves this list.
+/// some guard beside the pattern must reject: `not: {pattern: "\n"}`
+/// (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at 896341a),
+/// `maxLength`, `enum`, `const`, or `propertyNames` for a key. A field
+/// with none is listed, marked ` [format: uri]` where a host that asserts
+/// `format: uri` would still reject it; the list is empty for every file.
+/// The per-file counts pin how many patterns are `$`-anchored and how many
+/// of those carry the line-feed guard, so a Specification change that adds
+/// a pattern or drops a guard shows up here.
 #[test]
 fn trailing_line_feed_gap_under_python_style_dollar() {
-    // Since Specification 896341a (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331)
-    // every such field carries the `not: {pattern: "\n"}` guard, so no
-    // field is open, not even one guarded only by `format: uri`.
-    let expected: &[(&str, &[&str])] = &[
-        ("fhgff3-2.0.json", &[]),
-        ("fhp-2.0.json", &[]),
-        ("fhr-3.0.json", &[]),
+    // (file, `$`-anchored patterns and `patternProperties` keys, of them
+    // with the line-feed guard, fields left open).
+    let expected: &[(&str, usize, usize, &[&str])] = &[
+        ("fhgff3-2.0.json", 29, 20, &[]),
+        ("fhp-2.0.json", 26, 18, &[]),
+        ("fhr-3.0.json", 16, 12, &[]),
     ];
     let probes = probes();
-    let mut got: Vec<(String, Vec<String>)> = Vec::new();
+    let mut got: Vec<(String, usize, usize, Vec<String>)> = Vec::new();
     let mut guarded = 0;
     for (file, found) in v100_patterns() {
         let mut gaps = Vec::new();
+        let mut anchored = 0;
+        let mut line_feed_guarded = 0;
         for Found {
             pointer,
             source,
@@ -350,8 +354,15 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
             if !ends_in_dollar(&source) {
                 continue;
             }
-            let ecma = regress::Regex::with_flags(&source, "u").unwrap();
+            anchored += 1;
             let key = pointer.ends_with(" (key)");
+            // The Specification's trailing-line-feed guard beside the
+            // pattern.
+            let line_feed_guard = !key && holder["not"]["pattern"].as_str() == Some("\n");
+            if line_feed_guard {
+                line_feed_guarded += 1;
+            }
+            let ecma = regress::Regex::with_flags(&source, "u").unwrap();
             // A value the host would accept: the pattern matches `probe`,
             // so a Python-style `$` also matches before the added `\n`,
             // which ECMA-262 rejects.
@@ -372,9 +383,6 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
                     || holder.get("const").is_some_and(|v| v != value.as_str());
                 let key_guard =
                     key && holder["propertyNames"]["not"]["pattern"].as_str() == Some("\n");
-                // The Specification's trailing-line-feed guard beside the
-                // pattern (#331 at 896341a).
-                let line_feed_guard = !key && holder["not"]["pattern"].as_str() == Some("\n");
                 !(too_long || not_listed || key_guard || line_feed_guard)
             });
             if accepted {
@@ -388,21 +396,24 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
                 guarded += 1;
             }
         }
-        got.push((file, gaps));
+        got.push((file, anchored, line_feed_guarded, gaps));
     }
-    let expected: Vec<(String, Vec<String>)> = expected
+    let expected: Vec<(String, usize, usize, Vec<String>)> = expected
         .iter()
-        .map(|(file, gaps)| {
+        .map(|(file, anchored, line_feed, gaps)| {
             (
                 (*file).to_owned(),
+                *anchored,
+                *line_feed,
                 gaps.iter().map(|g| (*g).to_owned()).collect(),
             )
         })
         .collect();
     assert_eq!(got, expected);
-    // Every other `$`-anchored pattern: the line-feed guard, `checksum`,
-    // `seqcol_id`, `schemaVersion` and the R15 keys.
-    assert!(guarded > 0);
+    // Every `$`-anchored pattern: the line-feed guard, or `maxLength`
+    // (`checksum`, `seqcol_id`), `enum` (`schemaVersion`) or
+    // `propertyNames` (the R15 keys).
+    assert_eq!(guarded, 16 + 26 + 29);
 }
 
 #[test]
