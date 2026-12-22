@@ -213,9 +213,15 @@ pub fn record_marker_warnings(lines: &[(Vec<u8>, u64)], prefix: &[u8]) -> Vec<Di
     out
 }
 
-fn taxon_id(value: Option<&str>) -> Option<String> {
-    let text = value?.trim();
-    let text = text.strip_suffix('/').unwrap_or(text);
+/// The NCBI Taxonomy ID in a taxon URL or `##species` value: the digits
+/// after `taxonomy:`, `/`, `?id=` or `&id=` (the toolkit's `_TAXON_ID`).
+/// With `v1_forms` (the selected contract is FHGFF3 2.0) also the OBO PURL
+/// `http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, as
+/// FAIR-bioHeaders-Specification docs/FHGFF3.md "Native directives" lists
+/// (specs/020 R-07). An ITIS TSN (`search_value=`) is not an NCBI taxid.
+fn taxon_id(value: Option<&str>, v1_forms: bool) -> Option<String> {
+    let full = value?.trim();
+    let text = full.strip_suffix('/').unwrap_or(full);
     let digits: String = text
         .chars()
         .rev()
@@ -233,14 +239,61 @@ fn taxon_id(value: Option<&str>) -> Option<String> {
         || before.ends_with("?id=")
         || before.ends_with("&id=")
     {
-        Some(digits)
-    } else {
-        None
+        return Some(digits);
     }
+    // The OBO PURL is anchored: the whole value, no trailing slash.
+    let obo = OBO_TAXON
+        .iter()
+        .any(|prefix| full.strip_prefix(prefix) == Some(digits.as_str()));
+    (v1_forms && obo).then_some(digits)
+}
+
+/// The OBO PURL forms of an NCBI taxid (FHR 3.0, FHP and FHGFF3 2.0).
+const OBO_TAXON: [&str; 2] = [
+    "http://purl.obolibrary.org/obo/NCBITaxon_",
+    "https://purl.obolibrary.org/obo/NCBITaxon_",
+];
+
+/// The ITIS `taxon.uri` form the v1.0.0 contracts accept (FHR 3.0, FHP and
+/// FHGFF3 2.0).
+const ITIS_TAXON: &str =
+    "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=";
+
+/// Whether a taxon URL is the ITIS form exactly: the prefix, then a TSN
+/// `[1-9][0-9]*` to the end of the trimmed value. Anything else is not ITIS.
+fn is_itis(value: &str) -> bool {
+    value.trim().strip_prefix(ITIS_TAXON).is_some_and(|tsn| {
+        tsn.bytes()
+            .next()
+            .is_some_and(|b| (b'1'..=b'9').contains(&b))
+            && tsn.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Whether the selected contract file is FHGFF3 2.0 or a later major, under
+/// which the `##species` comparison reads the v1.0.0 taxon forms.
+pub fn v1_taxon_forms(schema_file: &str) -> bool {
+    schema_file
+        .strip_prefix("fhgff3-")
+        .and_then(|rest| rest.split('.').next())
+        .filter(|major| !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|major| major.parse::<u64>().ok())
+        .is_some_and(|major| major >= 2)
 }
 
 /// FHGFF3 header vs native directive warnings (never errors).
-pub fn directive_warnings(record: &Value, directives: &[(String, String)]) -> Vec<Diagnostic> {
+///
+/// `v1_forms` is true only when the selected contract is FHGFF3 2.0
+/// ([`v1_taxon_forms`]). Then the OBO PURL yields its taxid, and an ITIS
+/// `taxon.uri` has no NCBI taxid, so `##species` is not compared with it
+/// and no warning is given (docs/FHGFF3.md, Native directives; specs/020
+/// FR-011). Otherwise the comparison is the toolkit's `cross_check`
+/// unchanged: earlier contracts do not allow these forms.
+pub fn directive_warnings(
+    record: &Value,
+    directives: &[(String, String)],
+    v1_forms: bool,
+) -> Vec<Diagnostic> {
     let get = |name: &str| {
         directives
             .iter()
@@ -251,7 +304,9 @@ pub fn directive_warnings(record: &Value, directives: &[(String, String)]) -> Ve
     if let (Some(taxon @ Value::Object(_)), Some(species)) = (record.get("taxon"), get("##species"))
     {
         let uri = taxon.get("uri").and_then(Value::as_str);
-        match (taxon_id(uri), taxon_id(Some(species))) {
+        let itis = v1_forms && uri.is_some_and(is_itis);
+        match (taxon_id(uri, v1_forms), taxon_id(Some(species), v1_forms)) {
+            _ if itis => {}
             (Some(header), Some(native)) if header != native => messages.push(format!(
                 "taxon {} (taxonomy ID {header}) differs from ##species {species} (taxonomy ID {native})",
                 uri.unwrap_or("None")
@@ -380,18 +435,219 @@ mod tests {
 
     #[test]
     fn taxon_ids() {
+        for v1 in [false, true] {
+            assert_eq!(
+                taxon_id(Some("https://identifiers.org/taxonomy:9606"), v1).as_deref(),
+                Some("9606")
+            );
+            assert_eq!(
+                taxon_id(
+                    Some("https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606"),
+                    v1
+                )
+                .as_deref(),
+                Some("9606")
+            );
+            assert_eq!(taxon_id(Some("Homo sapiens"), v1), None);
+        }
+    }
+
+    const ITIS: &str =
+        "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=180092";
+
+    /// specs/020 T026: under the FHGFF3 2.0 contract every NCBI form of the
+    /// v1.0.0 `taxon.uri` pattern yields its taxid; ITIS yields none. Under
+    /// earlier contracts the OBO PURL yields none, as on main.
+    #[test]
+    fn taxon_ids_v100_forms() {
+        for uri in [
+            "https://identifiers.org/taxonomy:9606",
+            "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606",
+            "https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606/",
+        ] {
+            for v1 in [false, true] {
+                assert_eq!(taxon_id(Some(uri), v1).as_deref(), Some("9606"), "{uri}");
+            }
+        }
+        for uri in [
+            "http://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://purl.obolibrary.org/obo/NCBITaxon_9606",
+            " https://purl.obolibrary.org/obo/NCBITaxon_9606 ",
+        ] {
+            assert_eq!(taxon_id(Some(uri), true).as_deref(), Some("9606"), "{uri}");
+            assert_eq!(taxon_id(Some(uri), false), None, "{uri}");
+        }
+        // N1: the OBO form is anchored on the PURL host and path.
+        for uri in [
+            "https://example.org/NCBITaxon_9606",
+            "ftp://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://purl.obolibrary.org/obo/NCBITaxon_9606/",
+            "https://purl.obolibrary.org/obo/NCBITaxon_",
+            "NCBITaxon_9606",
+        ] {
+            assert_eq!(taxon_id(Some(uri), true), None, "{uri}");
+        }
+        assert_eq!(taxon_id(Some(ITIS), true), None);
+        assert_eq!(taxon_id(Some(ITIS), false), None);
+    }
+
+    /// L3: ITIS is the exact prefix and a TSN `[1-9][0-9]*` to the end.
+    #[test]
+    fn itis_is_anchored() {
+        assert!(is_itis(ITIS));
+        assert!(is_itis(&format!(" {ITIS}\t")));
+        assert!(!is_itis(""));
+        assert!(!is_itis("abc"));
+        assert!(!is_itis(ITIS.trim_end_matches(char::is_numeric)));
+        assert!(!is_itis(&ITIS.replace("=180092", "=0180092")));
+        assert!(!is_itis(&ITIS.replace("=180092", "=abc")));
+        assert!(!is_itis(&format!("{ITIS}&id=9606")));
+        assert!(!is_itis(&format!("{ITIS}/")));
+        assert!(!is_itis(&ITIS.replace("https:", "http:")));
+    }
+
+    #[test]
+    fn v1_taxon_forms_by_contract_file() {
+        for file in ["fhgff3-2.0.json", "fhgff3-2.1.json", "fhgff3-10.0.json"] {
+            assert!(v1_taxon_forms(file), "{file}");
+        }
+        for file in [
+            "fhgff3-1.2.json",
+            "fhgff3-1.0.json",
+            "fhr-3.0.json",
+            "fhp-2.0.json",
+            "fhgff3-.json",
+            "fhgff3-x.0.json",
+            "",
+        ] {
+            assert!(!v1_taxon_forms(file), "{file}");
+        }
+    }
+
+    fn species_warnings(record: &str, species: &str, v1: bool) -> Vec<String> {
+        let record = crate::json::load(
+            record,
+            crate::yaml::YamlLimits {
+                nodes: 100,
+                depth: 16,
+                scalar_bytes: 1000,
+            },
+        )
+        .unwrap()
+        .value
+        .unwrap();
+        let directives = vec![("##species".to_owned(), species.to_owned())];
+        directive_warnings(&record, &directives, v1)
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    }
+
+    fn taxon_record(uri: &str) -> String {
+        format!(r#"{{"schemaVersion": "2.0", "taxon": {{"name": "x", "uri": "{uri}"}}}}"#)
+    }
+
+    fn not_compared(species: &str) -> Vec<String> {
+        vec![format!(
+            "taxon not compared with ##species {species} (no NCBI Taxonomy ID found in one of them)"
+        )]
+    }
+
+    /// specs/020 T026: under the FHGFF3 2.0 contract `##species` is compared
+    /// by taxid across the forms and an ITIS `taxon.uri` skips the
+    /// comparison silently; otherwise main's behaviour stands.
+    #[test]
+    fn species_cross_check_v100_forms() {
+        let ncbi = "https://identifiers.org/taxonomy:9606";
+        let mouse = "https://identifiers.org/taxonomy:10090";
+        for uri in [
+            "http://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606",
+            "https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606/",
+        ] {
+            let record = taxon_record(uri);
+            assert_eq!(
+                species_warnings(&record, ncbi, true),
+                Vec::<String>::new(),
+                "{uri}"
+            );
+            assert_eq!(
+                species_warnings(&record, mouse, true),
+                vec![format!(
+                    "taxon {uri} (taxonomy ID 9606) differs from ##species \
+                     {mouse} (taxonomy ID 10090)"
+                )],
+                "{uri}"
+            );
+            // An OBO `##species` is read too.
+            assert_eq!(
+                species_warnings(
+                    &taxon_record(ncbi),
+                    "https://purl.obolibrary.org/obo/NCBITaxon_9606",
+                    true
+                ),
+                Vec::<String>::new()
+            );
+        }
+        // Not the 2.0 contract: the OBO forms are not read, on either side.
+        for uri in [
+            "http://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://purl.obolibrary.org/obo/NCBITaxon_9606",
+        ] {
+            assert_eq!(
+                species_warnings(&taxon_record(uri), ncbi, false),
+                not_compared(ncbi)
+            );
+            assert_eq!(
+                species_warnings(&taxon_record(ncbi), uri, false),
+                not_compared(uri)
+            );
+        }
+        // ITIS: skipped silently under the 2.0 contract only.
         assert_eq!(
-            taxon_id(Some("https://identifiers.org/taxonomy:9606")).as_deref(),
-            Some("9606")
+            species_warnings(&taxon_record(ITIS), ncbi, true),
+            Vec::<String>::new()
         );
         assert_eq!(
-            taxon_id(Some(
-                "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606"
-            ))
-            .as_deref(),
-            Some("9606")
+            species_warnings(&taxon_record(ITIS), ncbi, false),
+            not_compared(ncbi)
         );
-        assert_eq!(taxon_id(Some("Homo sapiens")), None);
+        // L3: a value that is not exactly the ITIS form takes the normal
+        // path; a trailing `&id=` is then read as an NCBI taxid.
+        for v1 in [true, false] {
+            for uri in [
+                ITIS.trim_end_matches(char::is_numeric).to_owned(),
+                ITIS.replace("=180092", "=0180092"),
+                "".to_owned(),
+                "abc".to_owned(),
+            ] {
+                assert_eq!(
+                    species_warnings(&taxon_record(&uri), ncbi, v1),
+                    not_compared(ncbi),
+                    "{uri} {v1}"
+                );
+            }
+            let with_id = format!("{ITIS}&id=9606");
+            assert_eq!(
+                species_warnings(&taxon_record(&with_id), ncbi, v1),
+                Vec::<String>::new(),
+                "{v1}"
+            );
+            assert_eq!(
+                species_warnings(&taxon_record(&with_id), mouse, v1),
+                vec![format!(
+                    "taxon {with_id} (taxonomy ID 9606) differs from ##species \
+                     {mouse} (taxonomy ID 10090)"
+                )],
+                "{v1}"
+            );
+        }
+        // An ITIS value in `##species` itself is still not compared.
+        assert_eq!(
+            species_warnings(&taxon_record(ncbi), ITIS, true),
+            not_compared(ITIS)
+        );
     }
 
     #[test]
@@ -414,7 +670,7 @@ mod tests {
             ),
             ("##genome-build".to_owned(), "NCBI False".to_owned()),
         ];
-        let messages: Vec<String> = directive_warnings(&record, &directives)
+        let messages: Vec<String> = directive_warnings(&record, &directives, false)
             .into_iter()
             .map(|d| d.message)
             .collect();

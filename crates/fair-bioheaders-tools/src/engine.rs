@@ -2164,7 +2164,13 @@ fn evaluate_sequence(inner: &Inner, ev: &mut Evaluation, kind: Kind, scan: &Scan
     if kind == Kind::Gff3 {
         if let Some(record) = &record {
             if inner.selector.record_header_type(record) == "FHGFF3" {
-                for d in family::directive_warnings(record, &scan.directives) {
+                // The v1.0.0 taxon forms apply only under the selected
+                // FHGFF3 2.0 contract (specs/020 R-07).
+                let v1_forms = ev
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| family::v1_taxon_forms(&s.schema_file));
+                for d in family::directive_warnings(record, &scan.directives, v1_forms) {
                     ev.add(d);
                 }
             }
