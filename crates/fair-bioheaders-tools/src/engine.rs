@@ -2350,15 +2350,13 @@ fn evaluate_record_mode(
             return;
         }
     }
-    let diagnostics = if document_schema.is_some() {
-        inner.schemas.validate_document(&file, &header_type, record)
-    } else {
-        inner.schemas.validate(&file, &header_type, record)
-    };
-    for d in diagnostics {
-        ev.add(d);
-    }
-    if let Some(d) = schema::check_checksums(record, &document) {
+    // The schema, then R4: one diagnostic per non-canonical checksum where
+    // the contract states it by `pattern`, the first one otherwise
+    // (specs/020 T029).
+    for d in inner
+        .schemas
+        .check_record(&file, &header_type, record, document_schema.is_some())
+    {
         ev.add(d);
     }
     if header_type == "FHT" {
