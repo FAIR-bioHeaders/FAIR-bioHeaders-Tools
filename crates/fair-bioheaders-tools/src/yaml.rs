@@ -92,14 +92,33 @@ pub struct Loaded {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tag {
+pub enum Tag {
     Null,
     Bool,
     Int,
     Float,
     Str,
+    /// The YAML 1.1 merge key `<<` as a plain scalar.
     Merge,
+    /// The YAML 1.1 value key `=` as a plain scalar.
     Value,
+}
+
+impl Tag {
+    /// Stable short name of the tag, for portable-scalar decisions across the
+    /// language wrappers (the R reader maps these 1:1; the spelling is the
+    /// interface, the variants above stay the single source).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Tag::Null => "null",
+            Tag::Bool => "bool",
+            Tag::Int => "int",
+            Tag::Float => "float",
+            Tag::Str => "str",
+            Tag::Merge => "merge",
+            Tag::Value => "value",
+        }
+    }
 }
 
 struct Patterns {
@@ -205,7 +224,9 @@ fn yaml11_tag(value: &str) -> Tag {
 }
 
 /// The tag of a plain scalar, or `None` if YAML 1.1 and 1.2 disagree (R12).
-fn portable_plain_tag(value: &str) -> Option<Tag> {
+/// Public so language wrappers delegate R12 to this single source instead of
+/// keeping resolver copies (FAIR-bioHeaders-Tools-R #28 slice 5).
+pub fn portable_plain_tag(value: &str) -> Option<Tag> {
     let tag = yaml12_tag(value);
     if tag != yaml11_tag(value) {
         return None;
@@ -1671,6 +1692,39 @@ mod tests {
         ] {
             assert_eq!(err(text), Code::R12NonPortable, "{text}");
         }
+    }
+
+    // The public portable-classification API for language wrappers
+    // (FAIR-bioHeaders-Tools-R #28 slice 5): the SAME decisions the loader
+    // enforces, reachable per scalar without parsing a document.
+    #[test]
+    fn portable_plain_tag_public_surface() {
+        let tag = |t: &str| portable_plain_tag(t).map(|g| g.as_str());
+        // agree under both versions -> the portable tag
+        assert_eq!(tag("true"), Some("bool"));
+        assert_eq!(tag("FALSE"), Some("bool"));
+        assert_eq!(tag("null"), Some("null"));
+        assert_eq!(tag("~"), Some("null"));
+        assert_eq!(tag(""), Some("null"));
+        assert_eq!(tag("10"), Some("int"));
+        assert_eq!(tag("-41.5"), Some("float"));
+        assert_eq!(tag("plain text"), Some("str"));
+        assert_eq!(tag("2026-01-02"), Some("str")); // timestamps stay strings
+        // 1.1 vs 1.2 disagree -> None (R12 refusal)
+        assert_eq!(tag("yes"), None);
+        assert_eq!(tag("on"), None);
+        assert_eq!(tag("y"), None);
+        assert_eq!(tag("n"), None);
+        assert_eq!(tag("1e5"), None);
+        assert_eq!(tag("1_000"), None);
+        assert_eq!(tag("0o17"), None);
+        assert_eq!(tag("="), None);
+        assert_eq!(tag("<<"), None);
+        // leading-zero integers: 1.1 reads octal -> None though 1.2 reads int
+        assert_eq!(tag("012"), None);
+        assert_eq!(tag("017"), None);
+        // a hex scalar resolves the same under both versions (stays portable)
+        assert!(tag("0x1f").is_some());
     }
 
     #[test]
