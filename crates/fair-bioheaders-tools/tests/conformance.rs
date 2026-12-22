@@ -333,7 +333,7 @@ fn prepared_v100_suite() {
         69 + V100_GAPS.len(),
         "NOT_RUN count"
     );
-    assert_eq!(ran, 401 - V100_GAPS.len(), "executed count");
+    assert_eq!(ran, 409 - V100_GAPS.len(), "executed count");
 }
 
 /// specs/020 P2 (T021a, T022): what the v1.0.0 vectors select under the
@@ -457,10 +457,13 @@ fn v100_selection_by_vector() {
         assert_eq!(v8_warnings(&r), 0, "{id}");
     }
     // T021a: the FHR 3.0 `schema` pattern rejects a V5 value and a trailing
-    // line feed (they were rejected by v0.8.0's schemaVersion before).
-    for id in [
-        "fasta-fhr3-schema-other-value",
-        "fasta-fhr3-schema-trailing-newline",
+    // line feed (they were rejected by v0.8.0's schemaVersion before). The
+    // line feed also fails the not-line-feed guard beside the pattern
+    // (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at 896341a),
+    // reported first.
+    for (id, count) in [
+        ("fasta-fhr3-schema-other-value", 1),
+        ("fasta-fhr3-schema-trailing-newline", 2),
     ] {
         let r = report(id);
         let errors: Vec<_> = r
@@ -468,14 +471,166 @@ fn v100_selection_by_vector() {
             .iter()
             .filter(|d| d.severity == fair_bioheaders_tools::Severity::Error)
             .collect();
-        assert_eq!(errors.len(), 1, "{id}: {errors:?}");
-        assert_eq!(errors[0].code, "SCHEMA.fhr", "{id}");
-        assert_eq!(
-            errors[0].location.json_pointer.as_deref(),
-            Some("/schema"),
-            "{id}: {errors:?}"
-        );
+        assert_eq!(errors.len(), count, "{id}: {errors:?}");
+        for error in &errors {
+            assert_eq!(error.code, "SCHEMA.fhr", "{id}");
+            assert_eq!(
+                error.location.json_pointer.as_deref(),
+                Some("/schema"),
+                "{id}: {errors:?}"
+            );
+        }
+        if count == 2 {
+            assert_eq!(
+                errors[0].message,
+                format!("'https://w3id.org/fair-bioheaders/fhr/v1.0.0\\n' {LINE_FEED_GUARD}"),
+                "{id}"
+            );
+        }
     }
+}
+
+/// The Python-form message of the v1.0.0 not-line-feed guard, after the
+/// failing value's `repr`.
+const LINE_FEED_GUARD: &str = r"should not be valid under {'pattern': '\n'}";
+
+/// FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at 896341a: the
+/// `"not": {"pattern": "\n"}` guard beside every `$`-anchored v1.0.0 string
+/// pattern. Each trailing-line-feed vector the revision added (and the
+/// earlier link one) is rejected at the field's JSON Pointer by the guard,
+/// then by the pattern itself (ECMA-262's `$` is the end of the text), with
+/// `format: uri` first where the field has it. For an author `uri`, the
+/// `agentUri` pair comes before its `nameType`'s `then` pair.
+#[test]
+fn v100_trailing_line_feed_by_vector() {
+    const AGENT: &str = r"'^https://(?:orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]|ror\\.org/0[0-9a-hjkmnp-tv-z]{6}[0-9]{2})$'";
+    const ORCID: &str = r"'^https://orcid\\.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$'";
+    const ROR: &str = r"'^https://ror\\.org/0[0-9a-hjkmnp-tv-z]{6}[0-9]{2}$'";
+    const TAXON: &str = r"'^(?:(?:https://identifiers\\.org/taxonomy:|https?://purl\\.obolibrary\\.org/obo/NCBITaxon_|https://www\\.ncbi\\.nlm\\.nih\\.gov/Taxonomy/Browser/wwwtax\\.cgi\\?id=|https://www\\.itis\\.gov/servlet/SingleRpt/SingleRpt\\?search_topic=TSN&search_value=)[1-9][0-9]*|https://www\\.ncbi\\.nlm\\.nih\\.gov/datasets/taxonomy/[1-9][0-9]*/)$'";
+    const LINK: &str = r#""^(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[A-Za-z0-9_~%!$&'\\(\\)*+,;=\\[]|(?:[Uu][Rr][Nn]|[Dd][Oo][Ii]|[Ii][Nn][Ff][Oo]):[!-~])[!-~]*$""#;
+    const MASKING: &str = "'^(not-masked|hard-masked|soft-masked|repeat-masked|unknown)$'";
+    const IDENTIFIER: &str = r"'^[A-Za-z0-9._\\-]+:[^\\n\\r\\u2028\\u2029]*[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff][^\\n\\r\\u2028\\u2029]*$'";
+    const LINEAGE: &str = r"'^[a-z0-9_]+_odb[0-9]+(\\.[0-9]+)*$'";
+    const TOKEN: &str = r"'^[^\\t-\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$'";
+    const ORCID_ID: &str = r"'https://orcid.org/0000-0002-1825-0097\n'";
+    const ROR_ID: &str = r"'https://ror.org/000000098\n'";
+    const TAXON_ID: &str = r"'https://identifiers.org/taxonomy:9606\n'";
+    let pin = &C_V100;
+    let Some(root) = corpus::locate(pin) else {
+        return;
+    };
+    let manifest = corpus::manifest(&root, pin);
+    let engine = Engine::new().expect("engine");
+    assert_eq!(engine.provenance().profile_id, "family-1");
+    let vector = |id: &str| -> Json {
+        manifest["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("{id} not in the manifest"))
+            .clone()
+    };
+    let errors = |id: &str| -> Vec<(String, Option<String>, String)> {
+        let v = vector(id);
+        let r = corpus::check_vector(&engine, &root, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        r.diagnostics
+            .iter()
+            .filter(|d| d.severity == fair_bioheaders_tools::Severity::Error)
+            .map(|d| {
+                (
+                    d.code.to_string(),
+                    d.location.json_pointer.clone(),
+                    d.message.clone(),
+                )
+            })
+            .collect()
+    };
+    let uri = |value: &str| format!("{value} is not a 'uri'");
+    let guard = |value: &str| format!("{value} {LINE_FEED_GUARD}");
+    let mismatch = |value: &str, pattern: &str| format!("{value} does not match {pattern}");
+    // The guard, then the pattern beside it.
+    let pair = |value: &str, pattern: &str| [guard(value), mismatch(value, pattern)];
+    let author = |value: &str, then: &str| -> Vec<String> {
+        let mut messages = vec![uri(value)];
+        messages.extend(pair(value, AGENT));
+        messages.extend(pair(value, then));
+        messages
+    };
+    let cases: Vec<(&str, &str, &str, Vec<String>)> = vec![
+        (
+            "fasta-fhr3-masking-trailing-newline",
+            "SCHEMA.fhr",
+            "/masking",
+            pair(r"'not-masked\n'", MASKING).to_vec(),
+        ),
+        (
+            "fasta-fhr3-identifier-trailing-newline",
+            "SCHEMA.fhr",
+            "/identifier/0",
+            pair(r"'doi:10.0000/synthetic\n'", IDENTIFIER).to_vec(),
+        ),
+        (
+            "fasta-fhr3-orcid-trailing-newline",
+            "SCHEMA.fhr",
+            "/assemblyAuthor/0/uri",
+            author(ORCID_ID, ORCID),
+        ),
+        (
+            "fasta-fhr3-ror-trailing-newline",
+            "SCHEMA.fhr",
+            "/metadataAuthor/0/uri",
+            author(ROR_ID, ROR),
+        ),
+        (
+            "fhp-fasta-fhp2-author-uri-trailing-newline",
+            "P1.schema",
+            "/metadataAuthor/0/uri",
+            author(ORCID_ID, ORCID),
+        ),
+        (
+            "fhp-fasta-fhp2-lineage-dataset-trailing-newline",
+            "P1.schema",
+            "/completeness/lineageDataset",
+            pair(r"'primates_odb10\n'", LINEAGE).to_vec(),
+        ),
+        (
+            "fhgff3-fhgff3v2-feature-type-trailing-newline",
+            "G2.schema",
+            "/featureCounts/0/featureType",
+            pair(r"'gene\n'", TOKEN).to_vec(),
+        ),
+        (
+            "fhgff3-fhgff3v2-taxon-uri-trailing-newline",
+            "G2.schema",
+            "/taxon/uri",
+            [vec![uri(TAXON_ID)], pair(TAXON_ID, TAXON).to_vec()].concat(),
+        ),
+        (
+            "fasta-fhr3-link-trailing-newline",
+            "SCHEMA.fhr",
+            "/relatedLink/0",
+            [
+                vec![uri(r"'https://example.org/synthetic\n'")],
+                pair(r"'https://example.org/synthetic\n'", LINK).to_vec(),
+            ]
+            .concat(),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (id, code, pointer, messages) in cases {
+        let expected: Vec<(String, Option<String>, String)> = messages
+            .into_iter()
+            .map(|m| (code.to_owned(), Some(pointer.to_owned()), m))
+            .collect();
+        let got = errors(id);
+        if got != expected {
+            wrong.push(format!(
+                "{id}:\n  got      {got:?}\n  expected {expected:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// specs/020 P3 (T024): the v1.0.0 non-blank, `minItems` and author `name`

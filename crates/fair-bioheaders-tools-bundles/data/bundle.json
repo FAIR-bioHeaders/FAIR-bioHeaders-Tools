@@ -67,7 +67,7 @@
   },
   "prepared": {
     "v1.0.0": {
-      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73"
+      "commit": "896341a27a15ec6f7714dbf497a3f9a3ef945afb"
     }
   },
   "contracts": {
@@ -164,11 +164,11 @@
       "label": "released"
     },
     "fhgff3-2.0.json": {
-      "sha256": "5995b1f12a1d42cb6f59312e139306a5f6a36d28f56525493a6ad4c461b9f2c3",
-      "bytes": 30739,
+      "sha256": "976d195f302dc9acaf86335106a58681c699afd6aa7b0528ce64b2f6f1a7a052",
+      "bytes": 31939,
       "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
-      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
-      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "revision": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
+      "commit": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
       "path": "fhgff3.json",
       "label": "prepared"
     },
@@ -200,11 +200,11 @@
       "label": "released"
     },
     "fhp-2.0.json": {
-      "sha256": "2c2a097ac845dbb13563b55473a02a5972af73dedafa3a2288758016344215bd",
-      "bytes": 28237,
+      "sha256": "01a08142e48fe18893278f7602763c82c6b08644b5670bff2e040a85c1e62bf3",
+      "bytes": 29317,
       "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
-      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
-      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "revision": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
+      "commit": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
       "path": "fhp.json",
       "label": "prepared"
     },
@@ -236,11 +236,11 @@
       "label": "released"
     },
     "fhr-3.0.json": {
-      "sha256": "2dfbac6dd4dbe2ac854cab64e7c0f6d2232111433747eab79422e10445de5b5b",
-      "bytes": 16210,
+      "sha256": "97f03f0046f6624df92544072098590617e94eb9874bfbb8f4188f5e8274d540",
+      "bytes": 16912,
       "repository": "FAIR-bioHeaders/FAIR-bioHeaders-Specification",
-      "revision": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
-      "commit": "6c898386505e4c6e50f3de13090cfbbe62a0db73",
+      "revision": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
+      "commit": "896341a27a15ec6f7714dbf497a3f9a3ef945afb",
       "path": "fhr.json",
       "label": "prepared"
     },

@@ -15,19 +15,18 @@
 //! a test, not a runtime path: the engine never uses `regex` for a
 //! contract.
 //!
-//! What it does NOT cover: hosts whose `$` (without a multi-line flag) also
-//! matches before a final line feed, as Python `re`, PCRE and Java
-//! `java.util.regex` do. ECMA-262 and `regex` agree that `$` is the end of
-//! the text; those hosts do not. Under them most `$`-anchored v1.0.0
-//! patterns accept a value with one trailing `\n`: a `taxon.uri`, an ORCID
-//! or ROR `uri`, a link, `schema`, an identifier, `scholarlyArticle`,
-//! `masking`, and so on. Only fields with a second guard are protected:
-//! `checksum` and `seqcol_id` by `maxLength`, `schemaVersion` by its `enum`,
-//! the R15 keys by `propertyNames`; on the link, taxon and author fields
-//! `format: uri` catches it where a host asserts formats.
-//! `trailing_line_feed_gap_under_python_style_dollar` pins that list, so a
-//! Specification fix shows up as a change to this test. The engine itself
-//! is unaffected.
+//! Hosts whose `$` (without a multi-line flag) also matches before a final
+//! line feed, as Python `re`, PCRE and Java `java.util.regex` do, are
+//! covered by the Specification, not by `regex`: ECMA-262 and `regex` agree
+//! that `$` is the end of the text; those hosts do not. Since Specification
+//! 896341a (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331) every
+//! `$`-anchored v1.0.0 pattern has a second guard that rejects a value with
+//! one trailing `\n`: `"not": {"pattern": "\n"}` beside it, or `maxLength`
+//! (`checksum`, `seqcol_id`), an `enum` (`schemaVersion`) or
+//! `propertyNames` (the R15 keys).
+//! `trailing_line_feed_gap_under_python_style_dollar` pins that no field is
+//! left open, so a Specification change that drops a guard shows up as a
+//! change to this test. The engine itself is unaffected.
 //!
 //! FHT 1.0, which v1.0.0 carries over unchanged from v0.7.0, is not in
 //! scope: its released bytes keep four `(?![\s\S])` lookahead patterns,
@@ -318,89 +317,34 @@ fn v100_patterns_compile_in_regress_and_regex_and_agree() {
     assert!(compiled > 0);
 }
 
-/// The known gap (specs/020 P5 review M1): the `$`-anchored v1.0.0
-/// patterns under which a host whose `$` also matches before a final line
-/// feed (Python `re`, PCRE, Java) accepts a value with a trailing `\n`.
+/// specs/020 P5 review M1, closed by the Specification: no `$`-anchored
+/// v1.0.0 pattern lets a host whose `$` also matches before a final line
+/// feed (Python `re`, PCRE, Java) accept a value with a trailing `\n`.
 /// Simulated: a probe the pattern matches (in `regress`), plus `\n`, which
-/// no `maxLength`, `enum`, `const` or `propertyNames` guard beside it
-/// rejects. ` [format: uri]` marks a field where a host that asserts
-/// `format: uri` still rejects it (the ORCID/ROR `then` patterns sit under
-/// an author `uri` that has `format: uri` too). When the Specification adds
-/// a guard, its entry leaves this list.
+/// some guard beside the pattern must reject: `not: {pattern: "\n"}`
+/// (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at 896341a),
+/// `maxLength`, `enum`, `const`, or `propertyNames` for a key. A field
+/// with none is listed, marked ` [format: uri]` where a host that asserts
+/// `format: uri` would still reject it; the list is empty for every file.
+/// The per-file counts pin how many patterns are `$`-anchored and how many
+/// of those carry the line-feed guard, so a Specification change that adds
+/// a pattern or drops a guard shows up here.
 #[test]
 fn trailing_line_feed_gap_under_python_style_dollar() {
-    let expected: &[(&str, &[&str])] = &[
-        (
-            "fhgff3-2.0.json",
-            &[
-                "/$defs/Completeness/properties/lineageDataset/pattern",
-                "/$defs/FHGFF3/properties/annotationProtocol/pattern [format: uri]",
-                "/$defs/FHGFF3/properties/identifier/items/pattern",
-                "/$defs/FHGFF3/properties/relatedLink/items/pattern [format: uri]",
-                "/$defs/FHGFF3/properties/schema/pattern",
-                "/$defs/FHGFF3/properties/scholarlyArticle/pattern",
-                "/$defs/FeatureCount/properties/featureType/pattern",
-                "/$defs/GenomeReference/properties/accession/pattern",
-                "/$defs/IdentifiedTaxon/properties/uri/pattern [format: uri]",
-                "/$defs/LinkedAccessionID/properties/url/pattern [format: uri]",
-                "/$defs/NamedAuthor/properties/uri/pattern [format: uri]",
-                "/$defs/NamedAuthor/allOf/0/then/properties/uri/pattern",
-                "/$defs/NamedAuthor/allOf/1/then/properties/uri/pattern",
-                "/$defs/NamedSoftware/properties/uri/pattern [format: uri]",
-                "/$defs/NamedSource/properties/url/pattern [format: uri]",
-                "/properties/annotationProtocol/pattern [format: uri]",
-                "/properties/identifier/items/pattern",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/schema/pattern",
-                "/properties/scholarlyArticle/pattern",
-            ],
-        ),
-        (
-            "fhp-2.0.json",
-            &[
-                "/$defs/Completeness/properties/lineageDataset/pattern",
-                "/$defs/FHP/properties/identifier/items/pattern",
-                "/$defs/FHP/properties/predictionProtocol/pattern [format: uri]",
-                "/$defs/FHP/properties/relatedLink/items/pattern [format: uri]",
-                "/$defs/FHP/properties/schema/pattern",
-                "/$defs/FHP/properties/scholarlyArticle/pattern",
-                "/$defs/IdentifiedTaxon/properties/uri/pattern [format: uri]",
-                "/$defs/LinkedAccessionID/properties/url/pattern [format: uri]",
-                "/$defs/NamedAuthor/properties/uri/pattern [format: uri]",
-                "/$defs/NamedAuthor/allOf/0/then/properties/uri/pattern",
-                "/$defs/NamedAuthor/allOf/1/then/properties/uri/pattern",
-                "/$defs/NamedSoftware/properties/uri/pattern [format: uri]",
-                "/$defs/NamedSource/properties/url/pattern [format: uri]",
-                "/properties/identifier/items/pattern",
-                "/properties/predictionProtocol/pattern [format: uri]",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/schema/pattern",
-                "/properties/scholarlyArticle/pattern",
-            ],
-        ),
-        (
-            "fhr-3.0.json",
-            &[
-                "/properties/schema/pattern",
-                "/properties/taxon/properties/uri/pattern [format: uri]",
-                "/properties/accessionID/properties/url/pattern [format: uri]",
-                "/properties/scholarlyArticle/pattern",
-                "/properties/identifier/items/pattern",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/masking/pattern",
-                "/properties/assemblySoftware/anyOf/1/items/properties/uri/pattern [format: uri]",
-                "/properties/assemblyProtocol/pattern [format: uri]",
-                "/definitions/author/allOf/0/then/properties/uri/pattern",
-                "/definitions/author/allOf/1/then/properties/uri/pattern",
-                "/definitions/agentUri/pattern [format: uri]",
-            ],
-        ),
+    // (file, `$`-anchored patterns and `patternProperties` keys, of them
+    // with the line-feed guard, fields left open).
+    let expected: &[(&str, usize, usize, &[&str])] = &[
+        ("fhgff3-2.0.json", 29, 20, &[]),
+        ("fhp-2.0.json", 26, 18, &[]),
+        ("fhr-3.0.json", 16, 12, &[]),
     ];
     let probes = probes();
-    let mut got: Vec<(String, Vec<String>)> = Vec::new();
+    let mut got: Vec<(String, usize, usize, Vec<String>)> = Vec::new();
     let mut guarded = 0;
     for (file, found) in v100_patterns() {
         let mut gaps = Vec::new();
+        let mut anchored = 0;
+        let mut line_feed_guarded = 0;
         for Found {
             pointer,
             source,
@@ -410,8 +354,15 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
             if !ends_in_dollar(&source) {
                 continue;
             }
-            let ecma = regress::Regex::with_flags(&source, "u").unwrap();
+            anchored += 1;
             let key = pointer.ends_with(" (key)");
+            // The Specification's trailing-line-feed guard beside the
+            // pattern.
+            let line_feed_guard = !key && holder["not"]["pattern"].as_str() == Some("\n");
+            if line_feed_guard {
+                line_feed_guarded += 1;
+            }
+            let ecma = regress::Regex::with_flags(&source, "u").unwrap();
             // A value the host would accept: the pattern matches `probe`,
             // so a Python-style `$` also matches before the added `\n`,
             // which ECMA-262 rejects.
@@ -432,7 +383,7 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
                     || holder.get("const").is_some_and(|v| v != value.as_str());
                 let key_guard =
                     key && holder["propertyNames"]["not"]["pattern"].as_str() == Some("\n");
-                !(too_long || not_listed || key_guard)
+                !(too_long || not_listed || key_guard || line_feed_guard)
             });
             if accepted {
                 let uri = holder.get("format").and_then(Json::as_str) == Some("uri");
@@ -445,20 +396,24 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
                 guarded += 1;
             }
         }
-        got.push((file, gaps));
+        got.push((file, anchored, line_feed_guarded, gaps));
     }
-    let expected: Vec<(String, Vec<String>)> = expected
+    let expected: Vec<(String, usize, usize, Vec<String>)> = expected
         .iter()
-        .map(|(file, gaps)| {
+        .map(|(file, anchored, line_feed, gaps)| {
             (
                 (*file).to_owned(),
+                *anchored,
+                *line_feed,
                 gaps.iter().map(|g| (*g).to_owned()).collect(),
             )
         })
         .collect();
     assert_eq!(got, expected);
-    // `checksum`, `seqcol_id`, `schemaVersion` and the R15 keys.
-    assert!(guarded > 0);
+    // Every `$`-anchored pattern: the line-feed guard, or `maxLength`
+    // (`checksum`, `seqcol_id`), `enum` (`schemaVersion`) or
+    // `propertyNames` (the R15 keys).
+    assert_eq!(guarded, 16 + 26 + 29);
 }
 
 #[test]

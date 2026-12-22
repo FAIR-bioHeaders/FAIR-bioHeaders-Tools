@@ -36,7 +36,7 @@ env:
   FH_SPEC_V060: ${{ github.workspace }}/../spec-v0.6.0
   FH_SPEC_34BBE21A: ${{ github.workspace }}/../spec-34bbe21a
   # The prepared v1.0.0 suite: FAIR-bioHeaders-Specification#331 (specs/020),
-  # its commit kept by the Specification branch prep/v1.0.0-6c89838.
+  # its commit kept by the Specification branch prep/v1.0.0-896341a.
   FH_SPEC_V100: ${{ github.workspace }}/../spec-v100
 
 jobs:
@@ -77,7 +77,7 @@ jobs:
           persist-credentials: false
       - name: Check out the pinned specification corpora
         run: |
-          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b" "v100 6c898386505e4c6e50f3de13090cfbbe62a0db73"; do
+          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b" "v100 896341a27a15ec6f7714dbf497a3f9a3ef945afb"; do
             set -- $pin
             dir="$GITHUB_WORKSPACE/../spec-$1"
             git init -q "$dir"
@@ -151,7 +151,7 @@ jobs:
       - name: Corpora and toolchain
         shell: bash
         run: |
-          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b" "v100 6c898386505e4c6e50f3de13090cfbbe62a0db73"; do
+          for pin in "v0.6.0 0ae18b00ee4bd71ab2dc28bae706b0f9d195076b" "34bbe21a 34bbe21ac68a99c6e9324cbe7b6a66cd449fbe3b" "v100 896341a27a15ec6f7714dbf497a3f9a3ef945afb"; do
             set -- $pin
             dir="$GITHUB_WORKSPACE/../spec-$1"
             git init -q "$dir"

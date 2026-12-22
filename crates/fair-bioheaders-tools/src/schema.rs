@@ -525,6 +525,11 @@ fn describe(
     let at_root = pointer.is_empty();
     let schema_at = resolve_pointer(root, error.schema_path().as_str());
     let (code, message) = match error.kind() {
+        // Unreachable until `K::PropertyNames` is unwrapped here: jsonschema
+        // reports a `propertyNames` failure as `K::PropertyNames { error }`,
+        // never as the inner `K::Not`, so an extension key currently falls
+        // through to the default arm (specs/020 tasks.md follow-up). The
+        // toolkit-parity path, `python_error`, does unwrap it.
         K::Not { schema } if schema == &serde_json::json!({"pattern": "^x-"}) => {
             let key = error.instance().as_str().unwrap_or_default().to_owned();
             if !is_extension_key(&key) {
@@ -540,7 +545,14 @@ fn describe(
                 )
             }
         }
-        K::Not { schema } if schema == &serde_json::json!({"pattern": "\n"}) => {
+        // R15's key guard. Unreachable until `K::PropertyNames` is unwrapped
+        // here (see the `^x-` arm above). The same `not` beside a value's
+        // `pattern` (the v1.0.0 trailing-line-feed guard) is reachable and
+        // is an ordinary schema error (the default arm).
+        K::Not { schema }
+            if schema == &serde_json::json!({"pattern": "\n"})
+                && error.schema_path().as_str().contains("/propertyNames/") =>
+        {
             let key = error.instance().as_str().unwrap_or_default();
             (Code::R15UnknownField, format!("the key {} contains a line feed ({EXTENSION_RULE})", crate::yaml::py_repr(key)))
         }
@@ -655,6 +667,13 @@ fn python_message(error: &ValidationError<'_>, root: &Json, record: &Value) -> S
             format!("{} is less than the minimum of {}", instance(), limit)
         }
         K::Maximum { limit } => format!("{} is greater than the maximum of {}", instance(), limit),
+        // Python's wording, as `python_error` writes it: the v1.0.0
+        // trailing-line-feed guard `not: {pattern: "\n"}` beside a pattern.
+        K::Not { schema } => format!(
+            "{} should not be valid under {}",
+            instance(),
+            python_literal(schema)
+        ),
         _ => error.to_string(),
     }
 }
@@ -1257,7 +1276,13 @@ fn python_error(
             extension = Some(text.clone());
             text
         }
-        K::Not { schema } if !raw && schema == &serde_json::json!({"pattern": "\n"}) => {
+        // R15's key guard only (`kind_error` is the unwrapped `propertyNames`
+        // error): the value guard beside a `pattern` is not.
+        K::Not { schema }
+            if !raw
+                && schema == &serde_json::json!({"pattern": "\n"})
+                && matches!(error.kind(), K::PropertyNames { .. }) =>
+        {
             let key = kind_error.instance().as_str().unwrap_or_default();
             let text = format!(
                 "the key {} contains a line feed ({EXTENSION_RULE})",
@@ -1908,6 +1933,65 @@ mod tests {
                 .iter()
                 .any(|d| d.location.json_pointer.as_deref() == Some("/masking")),
             "{diagnostics:#?}"
+        );
+    }
+
+    /// The R15 key guard and the v1.0.0 value guard share the schema
+    /// `{"pattern": "\n"}` (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331
+    /// at 896341a). In the toolkit-parity path only the `propertyNames` one
+    /// reads as a key with a line feed; the one beside `masking`'s pattern
+    /// keeps Python's `not` wording.
+    #[test]
+    fn line_feed_guards_on_keys_and_values_read_differently() {
+        use crate::value::Value;
+        let schemas = Schemas::compile_files(&["fhr-3.0.json".to_owned()].into()).unwrap();
+        let text = |s: &str| Value::String(s.into());
+        let author = || Value::Array(vec![Value::Object(vec![("name".into(), text("A"))])]);
+        let record = |masking: &str, extra: Option<(&str, &str)>| {
+            let mut fields = vec![
+                (
+                    "schema".to_owned(),
+                    text("https://w3id.org/fair-bioheaders/fhr/v1.0.0"),
+                ),
+                ("schemaVersion".into(), text("3.0")),
+                (
+                    "taxon".into(),
+                    Value::Object(vec![
+                        ("name".into(), text("H")),
+                        ("uri".into(), text("https://identifiers.org/taxonomy:9606")),
+                    ]),
+                ),
+                ("version".into(), text("1")),
+                ("metadataAuthor".into(), author()),
+                ("assemblyAuthor".into(), author()),
+                ("dateCreated".into(), text("2026-12-20")),
+                ("masking".into(), text(masking)),
+            ];
+            if let Some((key, value)) = extra {
+                fields.push((key.to_owned(), text(value)));
+            }
+            Value::Object(fields)
+        };
+        let messages = |record: &Value| -> Vec<String> {
+            schemas
+                .python_errors("fhr-3.0.json", record)
+                .expect("fhr-3.0.json is compiled")
+                .into_iter()
+                .filter(|e| {
+                    e.message.contains("line feed") || e.message.contains("should not be valid")
+                })
+                .map(|e| e.message)
+                .collect()
+        };
+        assert_eq!(
+            messages(&record("soft-masked\n", None)),
+            [r"'soft-masked\n' should not be valid under {'pattern': '\n'}"]
+        );
+        let key = messages(&record("soft-masked", Some(("x-note\n", "a"))));
+        assert_eq!(key.len(), 1, "{key:?}");
+        assert!(
+            key[0].starts_with(r"the key 'x-note\n' contains a line feed ("),
+            "{key:?}"
         );
     }
 }

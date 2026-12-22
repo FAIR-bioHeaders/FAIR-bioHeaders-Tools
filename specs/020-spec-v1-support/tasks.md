@@ -118,6 +118,23 @@ the merge command to a maintainer.
   carried over from v0.7.0, keeps four `(?![\s\S])` lookahead patterns (not RE2-portable) and
   is out of scope. `regex` 1.13.2 was already in the lockfile through `jsonschema`: no new
   crate.
+- [x] T028a Re-pin: the prepared v1.0.0 bundle moved from #331 `6c89838` (470 vectors) to
+  `896341a` (478 vectors; branch `prep/v1.0.0-896341a`), which adds the trailing-line-feed
+  guard `"not": {"pattern": "\n"}` beside every `$`-anchored string pattern and 8 vectors.
+  `refresh_bundle.py --spec`, `rust.yml`, `C_V100`; the T028 known-gap list is now empty
+  (16/26/29 `$`-anchored patterns in FHR 3.0/FHP 2.0/FHGFF3 2.0, 12/18/20 with the guard).
+  C-V100: 401 of 409 in-scope vectors pass, 8 R11 gaps (P7).
+- [ ] T028b Follow-up: unwrap `K::PropertyNames` in `schema.rs::describe` (as `python_error`
+  does) so an extension key in the validate report gets `R15.unknown-field` or
+  `R15.extension-not-in-version` and not the extra `SCHEMA.*` diagnostic
+  (`{"pattern":"\n"} is not allowed for …`); test both codes (e.g. C-V100
+  `fasta-extension-key-trailing-line-feed`, and an `x-` key under a contract without
+  extensions). Its `^x-` and `\n` arms are unreachable until then. Check released-contract
+  codes before and after.
+- [ ] T028c Follow-up: re-measure the Wasm schema room (`combine::room::PER_SCHEMA_TEXT_BYTE`,
+  4 per text byte, measured at about 1.1 before v1.0.0) for v1.0.0 records: a failing author
+  `uri` with a trailing line feed quotes its value in five messages (format, guard, `agentUri`,
+  guard, `then` pattern).
 - [ ] T029 [P] P6 `schema.rs`: one `R4.non-canonical-checksum` for root and `derivedFrom`
   checksums under the canonical pattern; R15 minor gate only for multi-minor contracts; FHR
   `schema` pattern tests (V5 value with `'3.0'` invalid).
