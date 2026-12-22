@@ -91,6 +91,9 @@ the merge command to a maintainer.
   FHR 2.1. Review round 1: a failed `anyOf`/`oneOf` now follows Python `best_match` (branch
   error at its pointer, e.g. `/assemblySoftware/0/name`; ties keep the `anyOf` in Python's
   words) for every contract and profile; messages use the record value's Python repr.
+- [ ] T024b Follow-up (predates P3): FHR schema errors carry rule `None` (code `SCHEMA.fhr`) while
+  the C-V100 manifest lists those vectors under rule V3; FHP and FHGFF3 errors carry `P1`/`G2`.
+  Decide whether FHR schema diagnostics should cite V3.
 - [x] T025 [P] P4 Tests: every accepted taxon form (`https` OBO, NCBI Datasets),
   rejected forms, leading zero, missing `uri`; ORCID/ROR with and without `nameType`;
   `schema.rs` error selection picks the `then` pattern error.

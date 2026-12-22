@@ -271,7 +271,20 @@ impl Schemas {
                     | jsonschema::error::ValidationErrorKind::OneOfNotValid { .. }
                     | jsonschema::error::ValidationErrorKind::OneOfMultipleValid { .. }
             );
-            let diagnostic = describe(&error, header_type, schema, &instance);
+            // Python `best_match`: a failed `anyOf`/`oneOf` is reported as
+            // its most relevant branch error (specs/020 P3 review L3).
+            let shown = best_match_descent(&error, schema);
+            let diagnostic = describe(shown, header_type, schema, record);
+            // A descended branch error is a plain keyword error of a
+            // described field (the bundled `anyOf`/`oneOf` branches carry no
+            // extension-key `not` or `additionalProperties` with
+            // `patternProperties`), so it keeps the contract's schema code,
+            // not an R15 one (review NIT-1).
+            debug_assert!(
+                std::ptr::eq(shown, &error) || !diagnostic.code.starts_with("R15"),
+                "descended error took {}",
+                diagnostic.code
+            );
             errors.push((depth * 2 + usize::from(weak), diagnostic));
         }
         // best_match: the shallowest error, preferring non-anyOf/oneOf; stable.
@@ -400,11 +413,112 @@ fn unknown_field_message(keys: &[String]) -> String {
     )
 }
 
+/// Python `jsonschema.exceptions.best_match`'s descent: a failed `anyOf`
+/// or `oneOf` is replaced by the most relevant error of its branches
+/// (`relevance`: deepest path, then earliest path, then a weak keyword,
+/// then one whose schema's `type` matches the instance), repeatedly, and
+/// kept when the two most relevant branch errors tie. A blank `name` in
+/// FHR 3.0's `assemblySoftware` list is then reported at
+/// `/assemblySoftware/0/name`, as `best_match` does (specs/020 P3 review
+/// L3). The FHGFF3 genome-link `anyOf` keeps its own message.
+fn best_match_descent<'e, 'i>(
+    error: &'e ValidationError<'i>,
+    root: &Json,
+) -> &'e ValidationError<'i> {
+    use jsonschema::error::ValidationErrorKind as K;
+    // Only a failed `anyOf`/`oneOf` descends; test the kind before
+    // serialising its keyword schema (review NIT-2).
+    if !matches!(error.kind(), K::AnyOf { .. } | K::OneOfNotValid { .. })
+        || mentions(root, error.schema_path().as_str(), "genomeReference")
+    {
+        return error;
+    }
+    let mut best = error;
+    loop {
+        let context = match best.kind() {
+            K::AnyOf { context } | K::OneOfNotValid { context } => context,
+            _ => return best,
+        };
+        let mut ranked: Vec<(Relevance, &ValidationError<'static>)> = context
+            .iter()
+            .flatten()
+            .map(|e| (relevance(e, root), e))
+            .collect();
+        if ranked.is_empty() {
+            return best;
+        }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0));
+        if ranked.len() >= 2 && ranked[0].0 == ranked[1].0 {
+            return best;
+        }
+        best = ranked[0].1;
+    }
+}
+
+/// Python `relevance` as `nsmallest` orders it (smaller is better).
+///
+/// Paths compare as `PySeg`s; siblings never mix a key and an index at
+/// one position (one parent value is an object or an array), so the
+/// variant order cannot matter, as Python's `deque` comparison would
+/// raise there.
+type Relevance = (std::cmp::Reverse<usize>, Vec<PySeg>, bool, bool);
+
+fn relevance(error: &ValidationError<'_>, root: &Json) -> Relevance {
+    use jsonschema::error::ValidationErrorKind as K;
+    let path = pointer_to_segments(error.instance_path());
+    let weak = matches!(
+        error.kind(),
+        K::AnyOf { .. } | K::OneOfNotValid { .. } | K::OneOfMultipleValid { .. }
+    );
+    (
+        // `-len(error.path)`: deeper first.
+        std::cmp::Reverse(path.len()),
+        path,
+        // `validator not in weak`: False (weak) sorts first, as in Python.
+        !weak,
+        // `not error._matches_type()`.
+        !matches_type(error, root),
+    )
+}
+
+/// `ValidationError._matches_type`: the failing keyword's schema has a
+/// `type` the instance is.
+fn matches_type(error: &ValidationError<'_>, root: &Json) -> bool {
+    let schema_path = error.schema_path().as_str();
+    let Some(cut) = schema_path.rfind('/') else {
+        return false;
+    };
+    let Some(expected) = root
+        .pointer(&schema_path[..cut])
+        .and_then(|s| s.get("type"))
+    else {
+        return false;
+    };
+    let instance = error.instance();
+    let is = |t: &str| match t {
+        "string" => instance.is_string(),
+        "object" => instance.is_object(),
+        "array" => instance.is_array(),
+        "boolean" => instance.is_boolean(),
+        "null" => instance.is_null(),
+        "number" => instance.is_number(),
+        "integer" => instance.as_number().is_some_and(|n| {
+            n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+        }),
+        _ => false,
+    };
+    match expected {
+        Json::String(t) => is(t),
+        Json::Array(ts) => ts.iter().filter_map(Json::as_str).any(is),
+        _ => false,
+    }
+}
+
 fn describe(
     error: &ValidationError<'_>,
     header_type: &str,
     root: &Json,
-    instance: &Json,
+    record: &Value,
 ) -> Diagnostic {
     use jsonschema::error::ValidationErrorKind as K;
     let pointer = error.instance_path().as_str().to_owned();
@@ -446,7 +560,7 @@ fn describe(
                     ),
                 )
             } else {
-                (default_code(header_type), python_message(error, instance))
+                (default_code(header_type), python_message(error, root, record))
             }
         }
         K::AnyOf { .. } if error.schema_path().as_str().contains("anyOf") && mentions(root, error.schema_path().as_str(), "genomeReference") => (
@@ -458,36 +572,47 @@ fn describe(
         K::Not { schema } if schema.to_string().contains("Annotates") || mentions(root, error.schema_path().as_str(), "Annotates") => {
             (default_code(header_type), "more than one derivedFrom item has the relationship annotates".to_owned())
         }
-        _ => (default_code(header_type), python_message(error, instance)),
+        _ => (default_code(header_type), python_message(error, root, record)),
     };
     Diagnostic::new(code, message).at_pointer(pointer)
 }
 
 /// A message in the shape of Python `jsonschema` (informative only).
-fn python_message(error: &ValidationError<'_>, _instance: &Json) -> String {
+///
+/// The failing instance is shown as [`py_value_repr`] of the record's value
+/// (Python's `float` repr, e.g. `1e-05`), the repr the toolkit-parity path
+/// (`python_error`) uses; other values (`enum` options, keys) as
+/// [`python_literal`].
+fn python_message(error: &ValidationError<'_>, root: &Json, record: &Value) -> String {
     use jsonschema::error::ValidationErrorKind as K;
     let shown = |v: &Json| python_literal(v);
+    // Rendered only by the arms that print the instance (review MEDIUM-1):
+    // a root-level `required` or `additionalProperties` error must not repr
+    // the whole record, x- extensions included, which neither the
+    // extension-size accounting nor the Wasm schema room covers.
+    let instance = || -> String {
+        #[cfg(test)]
+        tests::INSTANCE_REPRS.with(|n| n.set(n.get() + 1));
+        // A `propertyNames` error is about a key: its instance is the key,
+        // while its instance path is the object's (review NIT-3), so the
+        // record value there would be the whole object.
+        if error.schema_path().as_str().contains("/propertyNames/") {
+            return python_literal(error.instance());
+        }
+        let path = pointer_to_segments(error.instance_path());
+        value_at(record, &path)
+            .map(py_value_repr)
+            .unwrap_or_else(|| python_literal(error.instance()))
+    };
     match error.kind() {
         K::Required { property } => format!("{} is a required property", shown(property)),
-        K::Type { kind } => format!(
-            "{} is not of type {}",
-            shown(error.instance()),
-            type_names(kind)
-        ),
-        K::Enum { options } => format!(
-            "{} is not one of {}",
-            shown(error.instance()),
-            shown(options)
-        ),
+        K::Type { kind } => format!("{} is not of type {}", instance(), type_names(kind)),
+        K::Enum { options } => format!("{} is not one of {}", instance(), shown(options)),
         K::Constant { expected_value } => format!("{} was expected", shown(expected_value)),
-        K::Format { format } => format!(
-            "{} is not a {}",
-            shown(error.instance()),
-            crate::yaml::py_repr(format)
-        ),
+        K::Format { format } => format!("{} is not a {}", instance(), crate::yaml::py_repr(format)),
         K::Pattern { pattern } => format!(
             "{} does not match {}",
-            shown(error.instance()),
+            instance(),
             crate::yaml::py_repr(pattern)
         ),
         K::Custom { message, .. } => message.clone(),
@@ -498,18 +623,38 @@ fn python_message(error: &ValidationError<'_>, _instance: &Json) -> String {
                 quoted(unexpected)
             )
         }
-        K::MinLength { .. } => format!("{} should be non-empty", shown(error.instance())),
-        K::MinItems { .. } => format!("{} should be non-empty", shown(error.instance())),
-        K::Minimum { limit } => format!(
-            "{} is less than the minimum of {}",
-            shown(error.instance()),
-            limit
-        ),
-        K::Maximum { limit } => format!(
-            "{} is greater than the maximum of {}",
-            shown(error.instance()),
-            limit
-        ),
+        K::MinLength { .. } => format!("{} should be non-empty", instance()),
+        K::MinItems { .. } => format!("{} should be non-empty", instance()),
+        // Python `jsonschema`'s wording, as the toolkit-parity path
+        // (`python_error`) already writes it (specs/020 P3). Reached when
+        // `best_match_descent` finds no single most relevant branch.
+        K::AnyOf { .. } | K::OneOfNotValid { .. } => {
+            format!("{} is not valid under any of the given schemas", instance())
+        }
+        K::OneOfMultipleValid { context } => {
+            // Python lists the later valid branches, then the first one.
+            let branches = root
+                .pointer(error.schema_path().as_str())
+                .and_then(Json::as_array);
+            match branches {
+                Some(branches) => {
+                    let valid: Vec<&Json> = branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| context.get(*i).is_none_or(Vec::is_empty))
+                        .map(|(_, b)| b)
+                        .collect();
+                    let ordered = valid.iter().skip(1).chain(valid.first());
+                    let reprs: Vec<String> = ordered.map(|b| python_literal(b)).collect();
+                    format!("{} is valid under each of {}", instance(), reprs.join(", "))
+                }
+                None => error.to_string(),
+            }
+        }
+        K::Minimum { limit } => {
+            format!("{} is less than the minimum of {}", instance(), limit)
+        }
+        K::Maximum { limit } => format!("{} is greater than the maximum of {}", instance(), limit),
         _ => error.to_string(),
     }
 }
@@ -669,7 +814,7 @@ fn to_pointer(path: &[String]) -> String {
 }
 
 /// One element of a Python `jsonschema` `absolute_path`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PySeg {
     /// An object key.
     Key(String),
@@ -1493,6 +1638,107 @@ pub fn check_fht_completeness(record: &Value, consumer_bits: Option<u32>) -> C1 
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// How often `python_message` rendered an instance repr.
+        pub(super) static INSTANCE_REPRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Review MEDIUM-1: a root-level `required` error under FHR 3.0 does
+    /// not repr the record, however large its x- extension.
+    #[test]
+    fn root_errors_do_not_render_the_record() {
+        use crate::value::Value;
+        let bytes = fair_bioheaders_tools_bundles::SCHEMAS
+            .iter()
+            .find(|(name, _)| *name == "fhr-3.0.json")
+            .unwrap()
+            .1;
+        let schema: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        let validator = validator_options().build(&schema).unwrap();
+        let text = |s: &str| Value::String(s.into());
+        let author = || Value::Array(vec![Value::Object(vec![("name".into(), text("A"))])]);
+        let record = Value::Object(vec![
+            (
+                "schema".into(),
+                text("https://w3id.org/fair-bioheaders/fhr/v1.0.0"),
+            ),
+            ("schemaVersion".into(), text("3.0")),
+            (
+                "taxon".into(),
+                Value::Object(vec![
+                    ("name".into(), text("H")),
+                    ("uri".into(), text("https://identifiers.org/taxonomy:9606")),
+                ]),
+            ),
+            ("version".into(), text("1")),
+            ("metadataAuthor".into(), author()),
+            ("assemblyAuthor".into(), author()),
+            ("dateCreated".into(), text("2026-12-20")),
+            ("masking".into(), text("soft-masked")),
+            ("x-big".into(), text(&"x".repeat(1 << 20))),
+        ]);
+        let instance = record.to_json();
+        let errors: Vec<_> = validator.iter_errors(&instance).collect();
+        assert!(!errors.is_empty());
+        INSTANCE_REPRS.with(|n| n.set(0));
+        for error in &errors {
+            let message = python_message(best_match_descent(error, &schema), &schema, &record);
+            assert!(message.len() < 200, "{}", &message[..200]);
+        }
+        let required = errors
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind(),
+                    jsonschema::error::ValidationErrorKind::Required { .. }
+                )
+            })
+            .count();
+        assert!(required >= 1);
+        assert_eq!(INSTANCE_REPRS.with(std::cell::Cell::get), 0);
+    }
+
+    /// Review N1 and L3: `oneOf`/`anyOf` messages and the `best_match`
+    /// descent agree with Python `jsonschema` 4.26 (outputs recorded from
+    /// it): several valid `oneOf` branches are listed later ones first; an
+    /// `anyOf` whose branches tie stays the `anyOf`.
+    #[test]
+    fn one_of_and_any_of_read_like_python() {
+        use crate::value::{Number, Value};
+        let first = |schema: serde_json::Value, record: &Value| -> (String, String) {
+            let validator = validator_options().build(&schema).unwrap();
+            let instance = record.to_json();
+            let error = validator.iter_errors(&instance).next().unwrap();
+            let shown = best_match_descent(&error, &schema);
+            (
+                shown.instance_path().as_str().to_owned(),
+                python_message(shown, &schema, record),
+            )
+        };
+        let one = Value::Number(Number::parse_int("1").unwrap());
+        assert_eq!(
+            first(
+                serde_json::json!({"oneOf": [{"type": "integer"}, {"type": "string"}, {"type": "number"}]}),
+                &one
+            ),
+            (
+                String::new(),
+                "1 is valid under each of {'type': 'number'}, {'type': 'integer'}".to_owned()
+            )
+        );
+        let five = Value::Number(Number::parse_int("5").unwrap());
+        assert_eq!(
+            first(
+                serde_json::json!({"anyOf": [{"type": "string", "minLength": 1}, {"type": "array"}]}),
+                &five
+            ),
+            (
+                String::new(),
+                "5 is not valid under any of the given schemas".to_owned()
+            )
+        );
+    }
+
     /// Review of #315: the room for a failing schema check counts below an
     /// unknown or extension field only for schemas whose root reports
     /// nothing there (every bundled schema but FHGFF3's, whose root `anyOf`
