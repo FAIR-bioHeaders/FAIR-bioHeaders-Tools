@@ -62,7 +62,7 @@ same PR, including low-severity ones.
 | P1 | Bundle v1.0.0 from a Specification checkout (prepared row, `contracts` table, `FH_SPEC_V100` corpus pin with expected gaps) | P0, #331 revised head | `refresh_bundle.py`, `data/`, `bundles/src/lib.rs`, `rust.yml`, `tests/corpus/mod.rs`, `engine_release.py` (refuse prepared) | medium |
 | P2 | V8 and the raw-main switch (`family-1` profile) | P1 | `selection.rs`, `engine.rs`, `diagnostics.rs`, profiles | high |
 | P3 | Non-blank, `minItems`, required author `name`: messages, pointers, shared `is_schema_space` predicate | P1 | `schema.rs`, new `text.rs` | medium |
-| P4 | `taxon.uri` forms and ORCID/ROR by `nameType` (`if`/`then` error selection); FHGFF3 `##species` taxid forms and ITIS skip | P1 | `schema.rs`, `family.rs` | medium |
+| P4 | `taxon.uri` forms and ORCID/ROR by `nameType` (`if`/`then` error selection); FHGFF3 `##species` taxid forms and ITIS TSN comparison (T026b) | P1 | `schema.rs`, `family.rs` | medium |
 | P5 | R14 link pattern: suppress the warning where the pattern applies; portability test of every v1.0.0 pattern in `regex`/RE2 syntax | P1 | `family.rs`, tests | low |
 | P6 | FHR `schema` pattern and canonical checksum: one `R4` diagnostic; R15 single-minor gate | P1 | `schema.rs` | low |
 | P7 | R11 keyed to the selected type and stated version (`R11.raw-record-marker`) | P2 | `family.rs`, `engine.rs`, `diagnostics.rs` | medium |
@@ -90,7 +90,7 @@ as the Specification's `--known-gaps` does. P13 requires the list to be empty.
 | Tools-Python | H1 | engine `main` build after P9; David's confirmation of decision 1 | engine required and default; `EngineRequiredError` and no replay for v1.0.0/V8; `bioheaders migrate`; assess via engine; plugin skill and Galaxy `@TOOL_VERSION@` bumps; release 0.15.0 after engine 0.11.0 |
 | Tools-JavaScript | H2 | engine 0.11.0 on npm; JS#40 merged | `@fair-bioheaders/core` pin; route v1.0.0/V8 to the engine; `migrate`; types (`"V8"`, new codes); conformance run on the v1.0.0 vectors |
 | Tools-Java | H3 | engine 0.11.0 on Maven Central; Java#26 merged | `core-wasm` version; `SharedEngine` routing; `migrate` in the CLI; acceptance on the v1.0.0 vectors |
-| gff3-validator | H4 | Tools-Python 0.15.0 | `headers` extra range; FHGFF3 2.0 fixtures (ITIS skip, OBO, link pattern); follow-up: depend on the engine directly (decision 8) |
+| gff3-validator | H4 | Tools-Python 0.15.0 | `headers` extra range; FHGFF3 2.0 fixtures (ITIS TSN comparison per T026b, OBO, link pattern); follow-up: depend on the engine directly (decision 8) |
 | Specification | H5 | Tools-Python 0.15.0 on PyPI | `toolkit-pin.json` version; remove `v1.0.0` from `unsupportedReleases`, the `fasta-schema-raw-main-version-3-0` gap and any older gaps the engine now fixes; new reader-policy observation; FHT draft digest check |
 
 H1–H4 can run in parallel once their engine dependency is released.

@@ -73,8 +73,9 @@ the merge command to a maintainer.
   default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
 - [ ] T022c P11 precondition for T022b (P4 review, Tools#362): before PyO3 flips to `family-1`,
   Python `cross_check` / `_TAXON_ID` (`bioheaders/__init__.py`) reads the OBO PURL
-  (`http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, anchored) and skips an exact ITIS
-  `taxon.uri` silently, both only under an FHGFF3 2.0 contract, as the engine does; and the
+  (`http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, anchored) and compares exact ITIS TSNs
+  as T026b does (mismatch, mixed-authority and "not compared" wording), both only under an
+  FHGFF3 2.0 contract, as the engine does; and the
   header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
   `##species` entries.
 - [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
@@ -100,6 +101,14 @@ the merge command to a maintainer.
 - [x] T026 [P] P4 `family.rs::taxon_id`: OBO (`http`/`https`), NCBI browser, NCBI
   Datasets; ITIS skip without warning for FHGFF3 2.0; vectors `fhgff3-fhgff3v2-*` expect no
   spurious warning.
+- [x] T026b P4 follow-up (Tools#362, David): under the FHGFF3 2.0 contract only,
+  `family.rs::itis_tsn` reads the TSN from the one ITIS form the v1.0.0 schemas accept;
+  `directive_warnings` compares two ITIS TSNs (mismatch warning parallel to NCBI's), reports
+  ITIS next to any NCBI form as not directly comparable (also when the numbers coincide; no
+  mapping inferred) and words "not compared" as `no NCBI Taxonomy ID or ITIS TSN found`.
+  Earlier contracts unchanged (Python `cross_check` parity). Tests: `species_cross_check_itis`
+  (unit) and `itis_species_comparison_in_verify_and_header_report` (verify and header report);
+  vector `fhgff3-fhgff3v2-taxon-itis` now expects the mixed-authority warning.
 - [x] T027 [P] P5 `family.rs::link_scheme_warnings`: skip fields whose schema carries a pattern
   beside `format: uri`; tests for 2.x (warning kept) and 3.0 (schema error only),
   non-ASCII and `/?#:@` authority cases. The skip applies only under a contract that states R14

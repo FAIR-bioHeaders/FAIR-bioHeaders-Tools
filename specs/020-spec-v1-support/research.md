@@ -175,6 +175,13 @@ code → severity mapping fixed (codes are append-only, `diagnostics.rs`).
 skips the comparison without the "not compared" warning, for FHGFF3 2.0 records only (for 1.x
 records the existing warning stays, because those contracts did not allow ITIS).
 
+**Update (T026b, Tools#362)**: under the FHGFF3 2.0 contract an exact ITIS URL now yields its
+TSN. Two TSNs are compared (mismatch: `taxon <uri> (ITIS TSN <a>) differs from ##species
+<species> (ITIS TSN <b>)`); ITIS next to an NCBI form gives a "not directly comparable" warning
+even when the digits coincide (no ITIS-NCBI mapping); with no recognised identifier on one side
+the "not compared" warning names both (`no NCBI Taxonomy ID or ITIS TSN found in one of them`).
+Earlier contracts are unchanged.
+
 **Rationale**: today `taxon_id` returns `None` for `NCBITaxon_9606` (the character before the
 digits is `_`) and for ITIS, which would make every OBO or ITIS FHGFF3 2.0 file carry a
 spurious warning. The vector `fhgff3-fhgff3v2-taxon-obo-purl` expects no warning.
