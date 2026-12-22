@@ -22,6 +22,7 @@ on:
       - rust-toolchain.toml
       - LICENSE
       - .github/workflows/container-alpine.yml
+      - .github/workflows/changed-paths.yml
   workflow_dispatch:
 
 permissions:
@@ -48,6 +49,7 @@ jobs:
         rust-toolchain.toml
         LICENSE
         .github/workflows/container-alpine.yml
+        .github/workflows/changed-paths.yml
 
   alpine-acceptance:
     needs: changes

@@ -41,7 +41,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          # The newest toolkit release (vX.Y.Z). Engine releases (core-vX.Y.Z)
+          # carry no fair_bioheaders wheel, and are the newest releases now.
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 \
+            --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(.publishedAt) | last | .tagName // ""')"
           case "$tag" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "Not a release tag: $tag" >&2; exit 1 ;;
