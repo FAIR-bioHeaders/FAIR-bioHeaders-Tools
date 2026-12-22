@@ -28,7 +28,9 @@ this). Values reach `bioheaders` unchanged; line breaks and other control
 characters are refused.
 All five tools require the Bioconda package `fair-bioheaders` at the version in `macros.xml`
 (`@TOOL_VERSION@`, which CI keeps equal to the published, hash-verified toolkit
-the planemo suite runs against). From
+the planemo suite runs against). Galaxy CI also requires exactly one
+`@VERSION_SUFFIX@` of one or more ASCII digits. Run `bash galaxy/ci/check_versions_test.sh`
+with `xmllint` installed to check both token rules locally. From
 0.8.2 the Bioconda package also brings `pyld` (the `jsonld` extra, needed for
 JSON-LD that is not in the canonical form), so the tools use the single
 BioContainers image `quay.io/biocontainers/fair-bioheaders`.

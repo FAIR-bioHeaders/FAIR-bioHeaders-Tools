@@ -74,11 +74,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
-      - name: Check that the wrappers pin the released toolkit version
+      - name: Check the published toolkit pin and Galaxy version suffix
         run: |
-          tool="$(sed -n 's|.*<token name="@TOOL_VERSION@">\(.*\)</token>.*|\1|p' galaxy/tools/fair_bioheaders/macros.xml)"
-          echo "@TOOL_VERSION@ $tool, published toolkit $TOOLKIT_VERSION"
-          test -n "$tool" && test "$tool" = "$TOOLKIT_VERSION"
+          if ! command -v xmllint >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libxml2-utils
+          fi
+          bash galaxy/ci/check_versions_test.sh
+          bash galaxy/ci/check_versions.sh galaxy/tools/fair_bioheaders/macros.xml "$TOOLKIT_VERSION"
       - name: Install planemo and the hash-verified published toolkit
         run: |
           python -m venv "$RUNNER_TEMP/planemo"
