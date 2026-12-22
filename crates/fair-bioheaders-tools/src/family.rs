@@ -328,7 +328,7 @@ fn itis_tsn(value: &str) -> Option<&str> {
 }
 
 /// The taxonomy authority of an identifier read under the v1.0.0 forms.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Authority {
     Ncbi,
     Itis,
@@ -344,7 +344,11 @@ impl Authority {
         }
     }
 
-    /// The identifier's full name in the mixed-authority warning.
+    /// The identifier's full name in the mixed-authority warning. This one
+    /// says "NCBI Taxonomy ID" where `id_label` says "taxonomy ID": the
+    /// same-authority NCBI message is the Python toolkit's `cross_check`
+    /// text, kept byte-identical for parity, while the mixed message is new
+    /// and must name both authorities to be understood.
     fn id_name(self) -> &'static str {
         match self {
             Authority::Ncbi => "NCBI Taxonomy ID",
@@ -362,12 +366,18 @@ impl Authority {
 
 /// The authority and identifier of a taxon URL or `##species` value under
 /// the v1.0.0 forms: an exact ITIS URL gives its TSN, any NCBI form its
-/// taxid. ITIS and NCBI numbers are never mapped onto each other.
+/// taxid. A value that starts with the ITIS prefix but is not exactly the
+/// ITIS form (`...search_value=1&id=9606`) is neither: it is not read as an
+/// NCBI taxid. ITIS and NCBI numbers are never mapped onto each other.
 fn v1_taxon(value: Option<&str>) -> Option<(Authority, String)> {
-    if let Some(tsn) = value.and_then(itis_tsn) {
+    let value = value?;
+    if let Some(tsn) = itis_tsn(value) {
         return Some((Authority::Itis, tsn.to_owned()));
     }
-    taxon_id(value, true).map(|id| (Authority::Ncbi, id))
+    if value.trim().starts_with(ITIS_TAXON) {
+        return None;
+    }
+    taxon_id(Some(value), true).map(|id| (Authority::Ncbi, id))
 }
 
 /// Whether the selected contract file is FHGFF3 2.0 or a later major, under
@@ -693,16 +703,23 @@ mod tests {
         }
     }
 
-    fn not_comparable(uri: &str, header: &str, species: &str, native: &str) -> Vec<String> {
-        let name = |id: &str| match id {
-            "ITIS TSN" => "ITIS",
-            _ => "NCBI Taxonomy",
-        };
+    /// (identifier name, authority name) in the mixed-authority warning.
+    type Named = (&'static str, &'static str);
+    const ITIS_A: Named = ("ITIS TSN", "ITIS");
+    const NCBI_A: Named = ("NCBI Taxonomy ID", "NCBI Taxonomy");
+
+    fn not_comparable(
+        uri: &str,
+        (header_id, header_authority): Named,
+        header: &str,
+        species: &str,
+        (native_id, native_authority): Named,
+        native: &str,
+    ) -> Vec<String> {
         vec![format!(
-            "taxon {uri} ({header}) and ##species {species} ({native}) are not directly \
-             comparable: {} and {} are separate authorities and no mapping between them is inferred",
-            name(header.rsplit_once(' ').unwrap().0),
-            name(native.rsplit_once(' ').unwrap().0),
+            "taxon {uri} ({header_id} {header}) and ##species {species} ({native_id} {native}) are not \
+             directly comparable: {header_authority} and {native_authority} are separate authorities \
+             and no mapping between them is inferred"
         )]
     }
 
@@ -760,7 +777,7 @@ mod tests {
         // ITIS next to NCBI: not comparable under the 2.0 contract only.
         assert_eq!(
             species_warnings(&taxon_record(ITIS), ncbi, true),
-            not_comparable(ITIS, "ITIS TSN 180092", ncbi, "NCBI Taxonomy ID 9606")
+            not_comparable(ITIS, ITIS_A, "180092", ncbi, NCBI_A, "9606")
         );
         assert_eq!(
             species_warnings(&taxon_record(ITIS), ncbi, false),
@@ -781,25 +798,32 @@ mod tests {
                     "{uri} {v1}"
                 );
             }
-            let with_id = format!("{ITIS}&id=9606");
+        }
+        // Under earlier contracts a trailing `&id=` after the ITIS prefix is
+        // read as an NCBI taxid, as Python's `_TAXON_ID` reads it; under the
+        // 2.0 contract an ITIS-prefixed value is never read as NCBI.
+        let with_id = format!("{ITIS}&id=9606");
+        assert_eq!(
+            species_warnings(&taxon_record(&with_id), ncbi, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&with_id), mouse, false),
+            vec![format!(
+                "taxon {with_id} (taxonomy ID 9606) differs from ##species \
+                 {mouse} (taxonomy ID 10090)"
+            )]
+        );
+        for species in [ncbi, mouse] {
             assert_eq!(
-                species_warnings(&taxon_record(&with_id), ncbi, v1),
-                Vec::<String>::new(),
-                "{v1}"
-            );
-            assert_eq!(
-                species_warnings(&taxon_record(&with_id), mouse, v1),
-                vec![format!(
-                    "taxon {with_id} (taxonomy ID 9606) differs from ##species \
-                     {mouse} (taxonomy ID 10090)"
-                )],
-                "{v1}"
+                species_warnings(&taxon_record(&with_id), species, true),
+                not_compared_v1(species)
             );
         }
         // An ITIS value in `##species` next to an NCBI `taxon.uri`.
         assert_eq!(
             species_warnings(&taxon_record(ncbi), ITIS, true),
-            not_comparable(ncbi, "NCBI Taxonomy ID 9606", ITIS, "ITIS TSN 180092")
+            not_comparable(ncbi, NCBI_A, "9606", ITIS, ITIS_A, "180092")
         );
         assert_eq!(
             species_warnings(&taxon_record(ncbi), ITIS, false),
@@ -844,23 +868,23 @@ mod tests {
         ] {
             assert_eq!(
                 species_warnings(&taxon_record(ITIS), n, true),
-                not_comparable(ITIS, "ITIS TSN 180092", n, "NCBI Taxonomy ID 9606"),
+                not_comparable(ITIS, ITIS_A, "180092", n, NCBI_A, "9606"),
                 "{n}"
             );
             assert_eq!(
                 species_warnings(&taxon_record(n), ITIS, true),
-                not_comparable(n, "NCBI Taxonomy ID 9606", ITIS, "ITIS TSN 180092"),
+                not_comparable(n, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
                 "{n}"
             );
             // Coinciding digits are still not comparable.
             assert_eq!(
                 species_warnings(&taxon_record(&itis_9606), n, true),
-                not_comparable(&itis_9606, "ITIS TSN 9606", n, "NCBI Taxonomy ID 9606"),
+                not_comparable(&itis_9606, ITIS_A, "9606", n, NCBI_A, "9606"),
                 "{n}"
             );
             assert_eq!(
                 species_warnings(&taxon_record(n), &itis_9606, true),
-                not_comparable(n, "NCBI Taxonomy ID 9606", &itis_9606, "ITIS TSN 9606"),
+                not_comparable(n, NCBI_A, "9606", &itis_9606, ITIS_A, "9606"),
                 "{n}"
             );
         }
@@ -887,6 +911,79 @@ mod tests {
             assert_eq!(
                 species_warnings(&taxon_record(uri), species, false),
                 not_compared(species),
+                "{uri} {species}"
+            );
+        }
+        // An ITIS-prefixed value with a trailing `&id=` is not read as NCBI,
+        // on either side: "not compared", never a match.
+        let prefixed = format!("{ITIS_TAXON}1&id=9606");
+        assert_eq!(v1_taxon(Some(&prefixed)), None);
+        assert_eq!(
+            v1_taxon(Some(&format!("{ITIS} "))),
+            Some((Authority::Itis, "180092".to_owned()))
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(ncbi), &prefixed, true),
+            not_compared_v1(&prefixed)
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&prefixed), ncbi, true),
+            not_compared_v1(ncbi)
+        );
+        // A missing or non-string `taxon.uri` has no identifier. The "not
+        // compared" warning shows only `##species`, so the uri's `None` never
+        // appears in it.
+        for record in [
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x"}}"#,
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x", "uri": 9606}}"#,
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x", "uri": null}}"#,
+        ] {
+            for species in [ITIS, ncbi] {
+                assert_eq!(
+                    species_warnings(record, species, true),
+                    not_compared_v1(species),
+                    "{record} {species}"
+                );
+            }
+        }
+        // An NCBI id with a leading zero is still an NCBI form here (the
+        // toolkit's `_TAXON_ID` reads the digits as written; the schema, not
+        // this comparison, rejects it in `taxon.uri`): next to ITIS it is not
+        // comparable, and its digits are shown as written.
+        let zero_ncbi = "https://identifiers.org/taxonomy:09606";
+        assert_eq!(
+            species_warnings(&taxon_record(ITIS), zero_ncbi, true),
+            not_comparable(ITIS, ITIS_A, "180092", zero_ncbi, NCBI_A, "09606")
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(zero_ncbi), ITIS, true),
+            not_comparable(zero_ncbi, NCBI_A, "09606", ITIS, ITIS_A, "180092")
+        );
+        // A whitespace-padded ITIS `taxon.uri` is read; the uri is shown as
+        // recorded.
+        let padded = format!("  {ITIS} ");
+        assert!(species_warnings(&taxon_record(&padded), ITIS, true).is_empty());
+        assert_eq!(
+            species_warnings(&taxon_record(&padded), &other, true),
+            vec![format!(
+                "taxon {padded} (ITIS TSN 180092) differs from ##species {other} (ITIS TSN 180091)"
+            )]
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&padded), ncbi, true),
+            not_comparable(&padded, ITIS_A, "180092", ncbi, NCBI_A, "9606")
+        );
+        // An `http://` ITIS URL is not the accepted form, on either side.
+        let http = ITIS.replace("https:", "http:");
+        for (uri, species) in [
+            (http.as_str(), ITIS),
+            (ITIS, http.as_str()),
+            (http.as_str(), ncbi),
+            (ncbi, http.as_str()),
+        ] {
+            assert_eq!(
+                species_warnings(&taxon_record(uri), species, true),
+                not_compared_v1(species),
                 "{uri} {species}"
             );
         }

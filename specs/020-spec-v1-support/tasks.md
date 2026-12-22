@@ -105,7 +105,9 @@ the merge command to a maintainer.
   `family.rs::itis_tsn` reads the TSN from the one ITIS form the v1.0.0 schemas accept;
   `directive_warnings` compares two ITIS TSNs (mismatch warning parallel to NCBI's), reports
   ITIS next to any NCBI form as not directly comparable (also when the numbers coincide; no
-  mapping inferred) and words "not compared" as `no NCBI Taxonomy ID or ITIS TSN found`.
+  mapping inferred) and words "not compared" as `no NCBI Taxonomy ID or ITIS TSN found`; a
+  value with the ITIS prefix that is not exactly the ITIS form (`...search_value=1&id=9606`) is
+  not read as an NCBI taxid.
   Earlier contracts unchanged (Python `cross_check` parity). Tests: `species_cross_check_itis`
   (unit) and `itis_species_comparison_in_verify_and_header_report` (verify and header report);
   vector `fhgff3-fhgff3v2-taxon-itis` now expects the mixed-authority warning.

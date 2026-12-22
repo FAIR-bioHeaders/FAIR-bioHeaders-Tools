@@ -131,7 +131,7 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             .filter(|(code, _, _)| code == "FHGFF3.directive-mismatch")
             .map(|(_, _, m)| m)
             .collect();
-        let expected = not_comparable(ITIS, "ITIS TSN 180092", NCBI, "NCBI Taxonomy ID 9606");
+        let expected = not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606");
         if directive != expected {
             wrong.push(format!(
                 "{id}: ##species warnings {directive:?}, expected {expected:?}"
@@ -372,21 +372,24 @@ fn not_compared_v1(species: &str) -> Vec<String> {
     )]
 }
 
-/// The mixed-authority warning: `header` and `native` are
-/// "<identifier name> <number>".
-fn not_comparable(uri: &str, header: &str, species: &str, native: &str) -> Vec<String> {
-    let name = |id: &str| {
-        if id.starts_with("ITIS") {
-            "ITIS"
-        } else {
-            "NCBI Taxonomy"
-        }
-    };
+/// (identifier name, authority name) in the mixed-authority warning.
+type Named = (&'static str, &'static str);
+const ITIS_A: Named = ("ITIS TSN", "ITIS");
+const NCBI_A: Named = ("NCBI Taxonomy ID", "NCBI Taxonomy");
+
+/// The mixed-authority warning.
+fn not_comparable(
+    uri: &str,
+    (header_id, header_authority): Named,
+    header: &str,
+    species: &str,
+    (native_id, native_authority): Named,
+    native: &str,
+) -> Vec<String> {
     vec![format!(
-        "taxon {uri} ({header}) and ##species {species} ({native}) are not directly \
-         comparable: {} and {} are separate authorities and no mapping between them is inferred",
-        name(header),
-        name(native),
+        "taxon {uri} ({header_id} {header}) and ##species {species} ({native_id} {native}) are not \
+         directly comparable: {header_authority} and {native_authority} are separate authorities \
+         and no mapping between them is inferred"
     )]
 }
 
@@ -525,7 +528,7 @@ fn species_forms_follow_the_selected_contract() {
                 ITIS,
                 NCBI,
                 if v1 {
-                    not_comparable(ITIS, "ITIS TSN 180092", NCBI, "NCBI Taxonomy ID 9606")
+                    not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606")
                 } else {
                     not_compared(NCBI)
                 },
@@ -579,6 +582,7 @@ fn itis_species_comparison_in_verify_and_header_report() {
     let v100 = "https://w3id.org/fair-bioheaders/fhgff3/v1.0.0";
     let other = itis("180091");
     let itis_9606 = itis("9606");
+    let prefixed = format!("{}&id=9606", itis("1"));
     let mismatch = |uri: &str, a: &str, species: &str, b: &str| {
         vec![format!(
             "taxon {uri} (ITIS TSN {a}) differs from ##species {species} (ITIS TSN {b})"
@@ -609,28 +613,28 @@ fn itis_species_comparison_in_verify_and_header_report() {
             "'2.0'",
             ITIS,
             NCBI,
-            not_comparable(ITIS, "ITIS TSN 180092", NCBI, "NCBI Taxonomy ID 9606"),
+            not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606"),
         ),
         (
             v100,
             "'2.0'",
             ITIS,
             OBO,
-            not_comparable(ITIS, "ITIS TSN 180092", OBO, "NCBI Taxonomy ID 9606"),
+            not_comparable(ITIS, ITIS_A, "180092", OBO, NCBI_A, "9606"),
         ),
         (
             v100,
             "'2.0'",
             NCBI,
             ITIS,
-            not_comparable(NCBI, "NCBI Taxonomy ID 9606", ITIS, "ITIS TSN 180092"),
+            not_comparable(NCBI, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
         ),
         (
             v100,
             "'2.0'",
             OBO,
             ITIS,
-            not_comparable(OBO, "NCBI Taxonomy ID 9606", ITIS, "ITIS TSN 180092"),
+            not_comparable(OBO, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
         ),
         // Mixed authority with coinciding numbers, each way.
         (
@@ -638,14 +642,14 @@ fn itis_species_comparison_in_verify_and_header_report() {
             "'2.0'",
             &itis_9606,
             NCBI,
-            not_comparable(&itis_9606, "ITIS TSN 9606", NCBI, "NCBI Taxonomy ID 9606"),
+            not_comparable(&itis_9606, ITIS_A, "9606", NCBI, NCBI_A, "9606"),
         ),
         (
             v100,
             "'2.0'",
             NCBI,
             &itis_9606,
-            not_comparable(NCBI, "NCBI Taxonomy ID 9606", &itis_9606, "ITIS TSN 9606"),
+            not_comparable(NCBI, NCBI_A, "9606", &itis_9606, ITIS_A, "9606"),
         ),
         // No recognised identifier on one side.
         (
@@ -655,6 +659,8 @@ fn itis_species_comparison_in_verify_and_header_report() {
             "Homo sapiens",
             not_compared_v1("Homo sapiens"),
         ),
+        // An ITIS-prefixed value with a trailing `&id=` is not read as NCBI.
+        (v100, "'2.0'", NCBI, &prefixed, not_compared_v1(&prefixed)),
         // The NCBI comparison is unchanged.
         (
             v100,
