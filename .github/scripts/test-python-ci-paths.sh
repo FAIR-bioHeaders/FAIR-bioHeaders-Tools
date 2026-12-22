@@ -10,10 +10,14 @@ if [[ $push != "$gate" ]]; then
     exit 1
 fi
 
-# Include root configuration even before those paths exist. A newly added
-# conftest can change discovery without touching tests/ or the package.
+# Matching filters can both miss an input. Cover the release preflight,
+# matrix links, plugin and container tests, and root pytest/mypy configuration
+# even before a configuration file is added.
 for path in conftest.py pytest.ini .pytest.ini pytest.toml .pytest.toml \
-            setup.cfg tox.ini pyproject.toml 'tests/**' \
+            setup.cfg tox.ini pyproject.toml mypy.ini .mypy.ini \
+            CITATION.cff README.md CHANGELOG.md AGENTS.md LICENSE \
+            .claude-plugin/marketplace.json docker/requirements.in \
+            docker/requirements.txt 'tests/**' \
             '!tests/galaxy_metadata_tool_test.py' .github/scripts/test-python-ci-paths.sh; do
     if ! grep -Fxq -- "$path" <<< "$gate"; then
         echo "Missing snapshot path: $path" >&2

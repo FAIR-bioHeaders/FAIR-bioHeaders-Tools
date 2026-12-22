@@ -28,6 +28,14 @@ jobs:
         .github/workflows/changed-paths.yml
         bioheaders/**
         compat/**
+        CITATION.cff
+        README.md
+        CHANGELOG.md
+        AGENTS.md
+        LICENSE
+        .claude-plugin/marketplace.json
+        docker/requirements.in
+        docker/requirements.txt
         docs/CAPABILITY-MATRIX.md
         docs/PIN-AUDIT.md
         docs/FHT-SELECTION-DESIGN.md
@@ -54,6 +62,8 @@ jobs:
         conftest.py
         setup.cfg
         tox.ini
+        mypy.ini
+        .mypy.ini
         .github/scripts/test-python-ci-paths.sh
         scripts/check_release_versions.py
         scripts/render_capability_matrix.py
