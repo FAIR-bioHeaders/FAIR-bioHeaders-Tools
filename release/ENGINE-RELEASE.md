@@ -349,7 +349,7 @@ conformance vectors (`FH_SPEC_V100` in `rust.yml`, `C_V100` in
 `crates/fair-bioheaders-tools/tests/corpus/mod.rs`). Draft PR branches can be
 rewritten, so the pinned commit is kept reachable by a branch in
 FAIR-bioHeaders-Specification named `prep/<release>-<short commit>` (for
-v1.0.0: `prep/v1.0.0-6c89838`). It is a branch, not a tag: a `v*` tag is a
+v1.0.0: `prep/v1.0.0-896341a`). It is a branch, not a tag: a `v*` tag is a
 release.
 
 To re-pin when the Specification PR moves:

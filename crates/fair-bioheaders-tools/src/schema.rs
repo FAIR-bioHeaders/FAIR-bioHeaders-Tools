@@ -540,7 +540,12 @@ fn describe(
                 )
             }
         }
-        K::Not { schema } if schema == &serde_json::json!({"pattern": "\n"}) => {
+        // R15's key guard. The same `not` beside a value's `pattern` (the
+        // v1.0.0 trailing-line-feed guard) is an ordinary schema error.
+        K::Not { schema }
+            if schema == &serde_json::json!({"pattern": "\n"})
+                && error.schema_path().as_str().contains("/propertyNames/") =>
+        {
             let key = error.instance().as_str().unwrap_or_default();
             (Code::R15UnknownField, format!("the key {} contains a line feed ({EXTENSION_RULE})", crate::yaml::py_repr(key)))
         }
@@ -655,6 +660,13 @@ fn python_message(error: &ValidationError<'_>, root: &Json, record: &Value) -> S
             format!("{} is less than the minimum of {}", instance(), limit)
         }
         K::Maximum { limit } => format!("{} is greater than the maximum of {}", instance(), limit),
+        // Python's wording, as `python_error` writes it: the v1.0.0
+        // trailing-line-feed guard `not: {pattern: "\n"}` beside a pattern.
+        K::Not { schema } => format!(
+            "{} should not be valid under {}",
+            instance(),
+            python_literal(schema)
+        ),
         _ => error.to_string(),
     }
 }
@@ -1257,7 +1269,12 @@ fn python_error(
             extension = Some(text.clone());
             text
         }
-        K::Not { schema } if !raw && schema == &serde_json::json!({"pattern": "\n"}) => {
+        // R15's key guard only: the value guard beside a `pattern` is not.
+        K::Not { schema }
+            if !raw
+                && schema == &serde_json::json!({"pattern": "\n"})
+                && keyword_location.contains("/propertyNames/") =>
+        {
             let key = kind_error.instance().as_str().unwrap_or_default();
             let text = format!(
                 "the key {} contains a line feed ({EXTENSION_RULE})",

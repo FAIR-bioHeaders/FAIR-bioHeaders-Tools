@@ -15,19 +15,18 @@
 //! a test, not a runtime path: the engine never uses `regex` for a
 //! contract.
 //!
-//! What it does NOT cover: hosts whose `$` (without a multi-line flag) also
-//! matches before a final line feed, as Python `re`, PCRE and Java
-//! `java.util.regex` do. ECMA-262 and `regex` agree that `$` is the end of
-//! the text; those hosts do not. Under them most `$`-anchored v1.0.0
-//! patterns accept a value with one trailing `\n`: a `taxon.uri`, an ORCID
-//! or ROR `uri`, a link, `schema`, an identifier, `scholarlyArticle`,
-//! `masking`, and so on. Only fields with a second guard are protected:
-//! `checksum` and `seqcol_id` by `maxLength`, `schemaVersion` by its `enum`,
-//! the R15 keys by `propertyNames`; on the link, taxon and author fields
-//! `format: uri` catches it where a host asserts formats.
-//! `trailing_line_feed_gap_under_python_style_dollar` pins that list, so a
-//! Specification fix shows up as a change to this test. The engine itself
-//! is unaffected.
+//! Hosts whose `$` (without a multi-line flag) also matches before a final
+//! line feed, as Python `re`, PCRE and Java `java.util.regex` do, are
+//! covered by the Specification, not by `regex`: ECMA-262 and `regex` agree
+//! that `$` is the end of the text; those hosts do not. Since Specification
+//! 896341a (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331) every
+//! `$`-anchored v1.0.0 pattern has a second guard that rejects a value with
+//! one trailing `\n`: `"not": {"pattern": "\n"}` beside it, or `maxLength`
+//! (`checksum`, `seqcol_id`), an `enum` (`schemaVersion`) or
+//! `propertyNames` (the R15 keys).
+//! `trailing_line_feed_gap_under_python_style_dollar` pins that no field is
+//! left open, so a Specification change that drops a guard shows up as a
+//! change to this test. The engine itself is unaffected.
 //!
 //! FHT 1.0, which v1.0.0 carries over unchanged from v0.7.0, is not in
 //! scope: its released bytes keep four `(?![\s\S])` lookahead patterns,
@@ -322,79 +321,20 @@ fn v100_patterns_compile_in_regress_and_regex_and_agree() {
 /// patterns under which a host whose `$` also matches before a final line
 /// feed (Python `re`, PCRE, Java) accepts a value with a trailing `\n`.
 /// Simulated: a probe the pattern matches (in `regress`), plus `\n`, which
-/// no `maxLength`, `enum`, `const` or `propertyNames` guard beside it
-/// rejects. ` [format: uri]` marks a field where a host that asserts
+/// no `not: {pattern: "\n"}`, `maxLength`, `enum`, `const` or
+/// `propertyNames` guard beside it rejects. ` [format: uri]` marks a field where a host that asserts
 /// `format: uri` still rejects it (the ORCID/ROR `then` patterns sit under
 /// an author `uri` that has `format: uri` too). When the Specification adds
 /// a guard, its entry leaves this list.
 #[test]
 fn trailing_line_feed_gap_under_python_style_dollar() {
+    // Since Specification 896341a (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331)
+    // every such field carries the `not: {pattern: "\n"}` guard, so no
+    // field is open, not even one guarded only by `format: uri`.
     let expected: &[(&str, &[&str])] = &[
-        (
-            "fhgff3-2.0.json",
-            &[
-                "/$defs/Completeness/properties/lineageDataset/pattern",
-                "/$defs/FHGFF3/properties/annotationProtocol/pattern [format: uri]",
-                "/$defs/FHGFF3/properties/identifier/items/pattern",
-                "/$defs/FHGFF3/properties/relatedLink/items/pattern [format: uri]",
-                "/$defs/FHGFF3/properties/schema/pattern",
-                "/$defs/FHGFF3/properties/scholarlyArticle/pattern",
-                "/$defs/FeatureCount/properties/featureType/pattern",
-                "/$defs/GenomeReference/properties/accession/pattern",
-                "/$defs/IdentifiedTaxon/properties/uri/pattern [format: uri]",
-                "/$defs/LinkedAccessionID/properties/url/pattern [format: uri]",
-                "/$defs/NamedAuthor/properties/uri/pattern [format: uri]",
-                "/$defs/NamedAuthor/allOf/0/then/properties/uri/pattern",
-                "/$defs/NamedAuthor/allOf/1/then/properties/uri/pattern",
-                "/$defs/NamedSoftware/properties/uri/pattern [format: uri]",
-                "/$defs/NamedSource/properties/url/pattern [format: uri]",
-                "/properties/annotationProtocol/pattern [format: uri]",
-                "/properties/identifier/items/pattern",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/schema/pattern",
-                "/properties/scholarlyArticle/pattern",
-            ],
-        ),
-        (
-            "fhp-2.0.json",
-            &[
-                "/$defs/Completeness/properties/lineageDataset/pattern",
-                "/$defs/FHP/properties/identifier/items/pattern",
-                "/$defs/FHP/properties/predictionProtocol/pattern [format: uri]",
-                "/$defs/FHP/properties/relatedLink/items/pattern [format: uri]",
-                "/$defs/FHP/properties/schema/pattern",
-                "/$defs/FHP/properties/scholarlyArticle/pattern",
-                "/$defs/IdentifiedTaxon/properties/uri/pattern [format: uri]",
-                "/$defs/LinkedAccessionID/properties/url/pattern [format: uri]",
-                "/$defs/NamedAuthor/properties/uri/pattern [format: uri]",
-                "/$defs/NamedAuthor/allOf/0/then/properties/uri/pattern",
-                "/$defs/NamedAuthor/allOf/1/then/properties/uri/pattern",
-                "/$defs/NamedSoftware/properties/uri/pattern [format: uri]",
-                "/$defs/NamedSource/properties/url/pattern [format: uri]",
-                "/properties/identifier/items/pattern",
-                "/properties/predictionProtocol/pattern [format: uri]",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/schema/pattern",
-                "/properties/scholarlyArticle/pattern",
-            ],
-        ),
-        (
-            "fhr-3.0.json",
-            &[
-                "/properties/schema/pattern",
-                "/properties/taxon/properties/uri/pattern [format: uri]",
-                "/properties/accessionID/properties/url/pattern [format: uri]",
-                "/properties/scholarlyArticle/pattern",
-                "/properties/identifier/items/pattern",
-                "/properties/relatedLink/items/pattern [format: uri]",
-                "/properties/masking/pattern",
-                "/properties/assemblySoftware/anyOf/1/items/properties/uri/pattern [format: uri]",
-                "/properties/assemblyProtocol/pattern [format: uri]",
-                "/definitions/author/allOf/0/then/properties/uri/pattern",
-                "/definitions/author/allOf/1/then/properties/uri/pattern",
-                "/definitions/agentUri/pattern [format: uri]",
-            ],
-        ),
+        ("fhgff3-2.0.json", &[]),
+        ("fhp-2.0.json", &[]),
+        ("fhr-3.0.json", &[]),
     ];
     let probes = probes();
     let mut got: Vec<(String, Vec<String>)> = Vec::new();
@@ -432,7 +372,10 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
                     || holder.get("const").is_some_and(|v| v != value.as_str());
                 let key_guard =
                     key && holder["propertyNames"]["not"]["pattern"].as_str() == Some("\n");
-                !(too_long || not_listed || key_guard)
+                // The Specification's trailing-line-feed guard beside the
+                // pattern (#331 at 896341a).
+                let line_feed_guard = !key && holder["not"]["pattern"].as_str() == Some("\n");
+                !(too_long || not_listed || key_guard || line_feed_guard)
             });
             if accepted {
                 let uri = holder.get("format").and_then(Json::as_str) == Some("uri");
@@ -457,7 +400,8 @@ fn trailing_line_feed_gap_under_python_style_dollar() {
         })
         .collect();
     assert_eq!(got, expected);
-    // `checksum`, `seqcol_id`, `schemaVersion` and the R15 keys.
+    // Every other `$`-anchored pattern: the line-feed guard, `checksum`,
+    // `seqcol_id`, `schemaVersion` and the R15 keys.
     assert!(guarded > 0);
 }
 

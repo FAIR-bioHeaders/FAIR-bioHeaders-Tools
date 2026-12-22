@@ -162,6 +162,27 @@ Changed (specs/020 P5, FAIR-bioHeaders-Specification#330):
 - The engine decides once per compiled schema whether a contract states
   R14 by pattern, instead of per record.
 
+Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
+- **The prepared v1.0.0 bundle now tracks Specification `896341a`**
+  (was `6c89838`; kept reachable by the Specification branch
+  `prep/v1.0.0-896341a`). FHR 3.0, FHP 2.0 and FHGFF3 2.0 add a
+  trailing-line-feed guard, `"not": {"pattern": "\n"}`, beside every
+  `$`-anchored string pattern, so hosts whose `$` also matches before a
+  final line feed (Python `re`, PCRE, Java) reject a value ending in `\n`
+  too. The `C-V100` suite has 478 vectors (was 470): the 8 new
+  trailing-line-feed vectors all pass, and the 8 known R11 gaps (P7) are
+  unchanged. No verdict changes; the engine (ECMA-262 `$`) already rejected
+  those values. Under the v1.0.0 contracts such a value now gets one more
+  schema error at the same pointer, the guard's, worded as Python
+  `jsonschema` does (`'…\n' should not be valid under {'pattern': '\n'}`),
+  before the pattern's. The `R15.unknown-field` "key contains a line feed"
+  wording is now used only for the R15 key guard under `propertyNames`,
+  not for the same `not` beside a value's pattern. The pattern-portability
+  test's list of unguarded fields is now empty (no field relies on
+  `format: uri` alone). The released `python` and `test-narrow` profiles
+  select the same bytes as before; reports' `bundle_id` and `bundle_manifest_sha256`
+  change because the manifest does.
+
 Breaking (specs/020 P2, FAIR-bioHeaders-Specification#330):
 - **The engine's default profile is `family-1`: raw-main reads as
   Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0).**
