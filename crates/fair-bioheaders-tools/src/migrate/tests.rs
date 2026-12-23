@@ -304,6 +304,22 @@ fn defaults_patch(m: &Migration, fill: impl Fn(&Need) -> Value) -> MigrateOption
 // ---- Statuses and the happy path ----
 
 #[test]
+fn migrate_error_keeps_its_public_tuple_variants() {
+    // Downstream matches like these must keep compiling: the context is a
+    // wrapper variant, not a change to the payload shape.
+    match MigrateError::out_of_memory("no room") {
+        MigrateError::OutOfMemory(message) => assert_eq!(message, "no room"),
+        other => panic!("unexpected {other:?}"),
+    }
+    match MigrateError::engine(EngineError::Internal {
+        message: "x".into(),
+    }) {
+        MigrateError::Engine(EngineError::Internal { message }) => assert_eq!(message, "x"),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
 fn an_fhr_2_1_metadata_record_migrates() {
     let engine = engine();
     let m = ok(
@@ -2022,7 +2038,7 @@ fn a_check_without_room_is_out_of_memory() {
     let result = migrate_record(&engine, &prepared, &options, &report);
     drop(room);
     assert!(
-        matches!(result, Err(MigrateError::OutOfMemory { .. })),
+        matches!(result, Err(ref e) if e.out_of_memory_message().is_some()),
         "{result:?}"
     );
 }

@@ -786,10 +786,7 @@ mod tests {
         std::fs::write(target.join("keep"), b"kept").unwrap();
         assert!(matches!(
             out.commit(),
-            Err(MigrateError::Engine {
-                error: EngineError::Io { .. },
-                ..
-            })
+            Err(MigrateError::Engine(EngineError::Io { .. }))
         ));
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");

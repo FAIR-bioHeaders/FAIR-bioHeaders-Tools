@@ -549,11 +549,14 @@ impl<'o> Core<'o> {
             pump.header_lines(),
         ) {
             Ok(record) => record,
-            Err(MigrateError::OutOfMemory { message, .. }) => {
-                h.provisional_oom = Some(message);
-                None
+            Err(e) => {
+                if let Some(message) = e.out_of_memory_message() {
+                    h.provisional_oom = Some(message.to_owned());
+                    None
+                } else {
+                    return Err(e.with_compression(Some(compression_of(&h.head))));
+                }
             }
-            Err(e) => return Err(e.with_compression(Some(compression_of(&h.head)))),
         };
         let held_sink = pump.writer_mut();
         match provisional {
@@ -1308,7 +1311,7 @@ fn provisional_record(
         {
             Err(e)
         }
-        Err(e @ MigrateError::OutOfMemory { .. }) => Err(e),
+        Err(e) if e.out_of_memory_message().is_some() => Err(e),
         // Decided again from the whole input's report.
         Err(_) => Ok(None),
     }

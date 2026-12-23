@@ -288,19 +288,16 @@ pub enum MigrateError {
         context: ErrorContext,
     },
     /// M12; never an abort; exit 1.
-    #[non_exhaustive]
-    OutOfMemory {
-        /// Informative message.
-        message: String,
-        /// Where the call had got to (M9.2), as for a usage error.
-        context: ErrorContext,
-    },
+    OutOfMemory(String),
     /// I/O, invalid argument, internal; exit 1.
+    Engine(EngineError),
+    /// An error together with where the call had got to (M9.2). Wraps the
+    /// original error so the public tuple variants above keep their shape.
     #[non_exhaustive]
-    Engine {
-        /// The engine's error.
-        error: EngineError,
-        /// Where the call had got to (M9.2), as for a usage error.
+    Contextual {
+        /// The error itself.
+        error: Box<MigrateError>,
+        /// The source the call had read, for the error document.
         context: ErrorContext,
     },
 }
@@ -321,9 +318,15 @@ impl MigrateError {
 
     /// Memory ran out (M12).
     pub(crate) fn out_of_memory(message: impl Into<String>) -> MigrateError {
-        MigrateError::OutOfMemory {
-            message: message.into(),
-            context: ErrorContext::default(),
+        MigrateError::OutOfMemory(message.into())
+    }
+
+    /// The out-of-memory message, through a context wrapper.
+    pub fn out_of_memory_message(&self) -> Option<&str> {
+        match self {
+            MigrateError::OutOfMemory(message) => Some(message),
+            MigrateError::Contextual { error, .. } => error.out_of_memory_message(),
+            _ => None,
         }
     }
 
@@ -336,46 +339,82 @@ impl MigrateError {
     /// error.
     pub fn engine_error(&self) -> Option<&EngineError> {
         match self {
-            MigrateError::Engine { error, .. } => Some(error),
+            MigrateError::Engine(error) => Some(error),
+            MigrateError::Contextual { error, .. } => error.engine_error(),
             _ => None,
         }
     }
 
-    fn context_mut(&mut self) -> &mut ErrorContext {
+    fn context(&self) -> Option<&ErrorContext> {
         match self {
-            MigrateError::Usage { context, .. }
-            | MigrateError::OutOfMemory { context, .. }
-            | MigrateError::Engine { context, .. } => context,
-        }
-    }
-
-    fn context(&self) -> &ErrorContext {
-        match self {
-            MigrateError::Usage { context, .. }
-            | MigrateError::OutOfMemory { context, .. }
-            | MigrateError::Engine { context, .. } => context,
+            MigrateError::Usage { context, .. } | MigrateError::Contextual { context, .. } => {
+                Some(context)
+            }
+            _ => None,
         }
     }
 
     /// The same error with the source the call had read (M9.2: `source`
     /// is filled when selection had run), whatever its kind.
-    pub(crate) fn with_context(mut self, m: &Migration) -> MigrateError {
-        {
-            let context = self.context_mut();
-            if context.0.is_none() {
-                context.0 = Some(Box::new(m.seen()));
+    pub(crate) fn with_context(self, m: &Migration) -> MigrateError {
+        match self {
+            MigrateError::Contextual { error, mut context } => {
+                if context.0.is_none() {
+                    context.0 = Some(Box::new(m.seen()));
+                }
+                MigrateError::Contextual { error, context }
             }
+            MigrateError::Usage {
+                code,
+                pointer,
+                message,
+                mut context,
+            } => {
+                if context.0.is_none() {
+                    context.0 = Some(Box::new(m.seen()));
+                }
+                MigrateError::Usage {
+                    code,
+                    pointer,
+                    message,
+                    context,
+                }
+            }
+            other => MigrateError::Contextual {
+                error: Box::new(other),
+                context: ErrorContext(Some(Box::new(m.seen()))),
+            },
         }
-        self
     }
 
     /// Record the input's compression in the error's context (when it
     /// has one: selection had run).
-    pub(crate) fn with_compression(mut self, compression: Option<Compression>) -> MigrateError {
-        if let ErrorContext(Some(seen)) = self.context_mut() {
-            seen.compression = compression;
+    pub(crate) fn with_compression(self, compression: Option<Compression>) -> MigrateError {
+        match self {
+            MigrateError::Contextual { error, mut context } => {
+                if let ErrorContext(Some(seen)) = &mut context {
+                    seen.compression = compression;
+                }
+                MigrateError::Contextual { error, context }
+            }
+            MigrateError::Usage {
+                code,
+                pointer,
+                message,
+                mut context,
+            } => {
+                if let ErrorContext(Some(seen)) = &mut context {
+                    seen.compression = compression;
+                }
+                MigrateError::Usage {
+                    code,
+                    pointer,
+                    message,
+                    context,
+                }
+            }
+            other => other,
         }
-        self
     }
 
     /// The usage code, for a usage error (the bindings' `code`).
@@ -389,16 +428,11 @@ impl MigrateError {
     fn kind(&self) -> ErrorKind {
         match self {
             MigrateError::Usage { .. } => ErrorKind::Usage,
-            MigrateError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
-            MigrateError::Engine {
-                error: EngineError::Io { .. },
-                ..
-            } => ErrorKind::Io,
-            MigrateError::Engine {
-                error: EngineError::DecoderMemory(_),
-                ..
-            } => ErrorKind::OutOfMemory,
-            MigrateError::Engine { .. } => ErrorKind::Internal,
+            MigrateError::OutOfMemory(_) => ErrorKind::OutOfMemory,
+            MigrateError::Engine(EngineError::Io { .. }) => ErrorKind::Io,
+            MigrateError::Engine(EngineError::DecoderMemory(_)) => ErrorKind::OutOfMemory,
+            MigrateError::Engine(_) => ErrorKind::Internal,
+            MigrateError::Contextual { error, .. } => error.kind(),
         }
     }
 
@@ -420,8 +454,8 @@ impl MigrateError {
             "error"
         };
         let mut document = match self.context() {
-            ErrorContext(Some(seen)) => seen.document(engine),
-            ErrorContext(None) => Migration::new(MigrateStatus::Refused).document(engine),
+            Some(ErrorContext(Some(seen))) => seen.document(engine),
+            _ => Migration::new(MigrateStatus::Refused).document(engine),
         };
         document["status"] = status.into();
         document["error"] = serde_json::json!({
@@ -439,8 +473,9 @@ impl std::fmt::Display for MigrateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MigrateError::Usage { code, message, .. } => write!(f, "{code}: {message}"),
-            MigrateError::OutOfMemory { message, .. } => write!(f, "out of memory: {message}"),
-            MigrateError::Engine { error, .. } => error.fmt(f),
+            MigrateError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
+            MigrateError::Engine(error) => error.fmt(f),
+            MigrateError::Contextual { error, .. } => error.fmt(f),
         }
     }
 }
@@ -457,10 +492,7 @@ impl From<EngineError> for MigrateError {
     fn from(error: EngineError) -> MigrateError {
         match error {
             EngineError::DecoderMemory(m) => MigrateError::out_of_memory(m.to_string()),
-            other => MigrateError::Engine {
-                error: other,
-                context: ErrorContext::default(),
-            },
+            other => MigrateError::Engine(other),
         }
     }
 }
