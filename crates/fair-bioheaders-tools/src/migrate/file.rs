@@ -1109,14 +1109,13 @@ fn refused(mut m: Migration, diagnostics: Vec<Diagnostic>) -> Migration {
 
 /// A refused file result, its diagnostics kept: no record, entry or output.
 fn refused_file(mut m: Migration) -> Migration {
-    if m.status == MigrateStatus::Refused {
-        m.needs.clear();
-        m.record = None;
-        m.ledger_entry = None;
-        m.checksum_after = None;
-        m.output_bytes = 0;
-        m.output = None;
-    }
+    debug_assert_eq!(m.status, MigrateStatus::Refused);
+    m.needs.clear();
+    m.record = None;
+    m.ledger_entry = None;
+    m.checksum_after = None;
+    m.output_bytes = 0;
+    m.output = None;
     m
 }
 
