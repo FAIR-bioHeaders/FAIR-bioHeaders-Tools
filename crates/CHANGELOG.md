@@ -280,18 +280,33 @@ Changed (specs/020 T054a, David Molik's decisions of 2026-12-23):
   saturate. Over it: `bad-options`.
 - **A blank value is one need** (item 17): a blank link that also fails
   `format: uri` is `blank-value` or `blank-item` only, no longer also
-  `link-form`.
+  `link-form`. The same fix answers review thread #380 (`needs.rs:360`);
+  see "Fixed" below.
 - **Pass 2 compares the whole input** (item 28): a change to the header
   lines alone between the two passes is now `refused`
   (`MIGRATE.input-changed`), as a changed payload already was.
-- Tests for every decision: ledger and options read limits at and over each
+- **The held lines refuse whatever else applies** (item 21, after the
+  review of these decisions): a file whose lines before or among the
+  header lines pass `header_bytes` is `refused` (`LIMIT.header-bytes`)
+  even when the record has needs, is unchanged or already current, or an
+  operation would be a usage error; before, that limit applied to a
+  `migrated` result only. The written-header limit still applies only to
+  a result that would otherwise be `migrated`.
+- **Pass 2's whole-input digest is of the raw bytes as fed** (item 28): the
+  same records under another compression in pass 2 are
+  `MIGRATE.input-changed` too.
+- Tests for every decision except item 11 (open: no C-V100 migration
+  vectors yet) and item 27 (documentation only): ledger and options read limits at and over each
   (and with limits raised to `u64::MAX`), a limit before a step-5 usage
   error and a transient peak, append and index edits against the record,
   platform path collisions (a folding-file-system probe; a Windows
   read-only target), needs before the written-header limit, physical file
-  lines of removed comments, and a header-only change. The SC-003 sweep keys
-  its test values on reason and instance pointer and fails on a value that
-  does not clear its need (item 23); JSON-LD and microdata vectors are
+  lines of removed comments, the held-lines limit over needs, and a
+  header-only change (plain, gzip, BGZF, of another length, a GFF3 lead).
+  The SC-003 sweep keys its test values on reason and instance pointer,
+  fails on a value that does not clear its need, and its ORCID, ROR,
+  taxon and default link values are shown to clear real needs on a
+  synthetic record (item 23); JSON-LD and microdata vectors are
   counted as excluded, not passes (item 25); the FHT round trip is an FHT
   parent and child (item 24). `contracts/migrate.md` states every decision
   (M16.1). Migration conformance is not claimed: C-V100 has no migration
@@ -301,15 +316,20 @@ Fixed (automated review threads on Tools#378, #380 and #381):
 - **`family::record_marker_warnings` is back**, deprecated, as a shim over
   `record_markers(lines, prefix, None)`: it was public from 0.1.0 to
   0.10.0 and P7 had removed it.
-- **`Ledger::merge` is atomic**: a conflict leaves the ledger as it was
+- **`Ledger::merge` is atomic**: a conflict, or running out of memory
+  (room for every entry is reserved first), leaves the ledger as it was
   (before, entries before the conflicting one were already merged).
+- **A blank link is one need, not also `link-form`** (#380, `needs.rs:360`):
+  the same change as T054a item 17 under "Changed" above.
 - **Ledger conflict lines count a lone CR as a line end** (as LF and CRLF).
-- **`check_paths` compares names that are not UTF-8 exactly**: two
-  distinct such new names were folded through U+FFFD into one and refused
-  as `same-file`.
+- **`check_paths` keeps the invalid parts of names that are not UTF-8**:
+  two distinct such new names were folded through U+FFFD into one and
+  refused as `same-file`. Their valid runs are still case folded, so
+  `OUT\xff.fa` and `out\xff.fa` remain one name.
 - **The migrate side scan treats a YAML alias as a node**: after
   `b: *x` a later block scalar was listed under the wrong pointer
-  (`block-scalar-requoted`).
+  (`block-scalar-requoted`). An alias used as a mapping key is the
+  anchored scalar's value.
 - **Migrate reserves per-call working room in Wasm** before each pass-1 and
   pass-2 call, as `CombineStream` does (natively a no-op), so the restamp
   hashing cannot trap on memory in the coming Wasm binding.
@@ -403,8 +423,8 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   `MigratePhase`, `MigrateStream`, `PathMigration`, `ErrorContext` and
   `MigrateError::engine_error` (the `Migration` fields `container`,
   `compression` and `operations_applied` and the `Compression` type were
-  public here too, and are crate-private again: see "Changed (T054a)"
-  below). `MigrateError`'s variants are
+  public here too, and are crate-private again: see "Changed (specs/020
+  T054a)" above). `MigrateError`'s variants are
   struct variants (`Usage`, `OutOfMemory { message, context }`,
   `Engine { error, context }`, each `#[non_exhaustive]`) whose opaque
   `ErrorContext` fills the M9.2 error document's `source`, `container` and

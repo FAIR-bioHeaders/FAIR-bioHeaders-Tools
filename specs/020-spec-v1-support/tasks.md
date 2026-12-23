@@ -434,15 +434,21 @@ the merge command to a maintainer.
   decided and stays open.
   - [x] (21) `needs-input` when unresolved metadata prevents a final migration; the written
     header limit is checked only when the result would otherwise be `migrated`; hard limits stay
-    in force. Code matched; M3.1 steps 7 and 8 amended; test
-    `needs_win_over_the_written_header_limit` added.
+    in force. M3.1 steps 7 and 8 amended; test `needs_win_over_the_written_header_limit`
+    added. **Code changed** after review: the held-lines `header_bytes` limit (M12) now refuses
+    whatever else applies (needs, an unchanged or already-current record, a usage error); before,
+    it was checked only for a `migrated` result. Test: the gzip comment-lines input with
+    `remove /taxon/uri` is `refused` `LIMIT.header-bytes`, not `needs-input`.
   - [x] (22) Held lines: the current approach accepted (lead and lines before or among the
     header lines count against `header_bytes`; later lines streamed; a late header line after
     the budget forced a decision is `LIMIT.header-bytes`). Code and tests matched; M12 amended.
   - [x] (23) Sweep keys: public `Need` unchanged; the sweep keys values on reason and instance
-    pointer (author `uri` by `nameType`, taxon URIs, ordinary links) and fails explicitly on a
-    missing value or a need its value did not clear. `tests/migrate_corpus.rs`,
-    `sweep-values.json`; M14.3 amended. (No decision in the golden changed.)
+    pointer (author `uri` by `nameType`, ordinary links; taxon URIs by their own reasons) and
+    fails explicitly on a missing value or a need its value did not clear.
+    `tests/migrate_corpus.rs`, `sweep-values.json`; M14.3 amended. (No decision in the golden
+    changed.) After review: `the_pointer_keyed_sweep_values_clear_real_needs` shows the ORCID,
+    ROR, taxon and default link values clearing real needs on a synthetic record (the corpus
+    reaches only `/relatedLink/*`), and the unreachable `link-form` key `/taxon/uri` is gone.
   - [x] (24) The FHT 1.0 child of an FHR parent is removed from M14.3 and the ledger round
     trip; replaced by an FHT 1.0 parent and FHT 1.0 child (identity entry, `unchanged`,
     verify-links). FHP/FHGFF3 → FHR checks kept.
@@ -456,8 +462,41 @@ the merge command to a maintainer.
     for P12.
   - [x] (28) Header-only changes between the passes are detected and refused
     (`MIGRATE.input-changed`). **Code changed**: pass 2 compares a keyed digest of the whole
-    raw input as well as the stripped stream. Tests: a header-only change (stream and path
-    forms) separately from the payload change.
+    raw input as well as the stripped stream (the raw bytes as fed, so a different compression
+    in pass 2 is a change too). Tests: a header-only change (stream and path forms, plain,
+    gzip, BGZF, a length-changing header, a GFF3 lead line) separately from the payload change.
+  - [ ] *Question for David (small; from the review of these decisions).* The options and patch
+    node limit is exactly 5 × `yaml_nodes`, as decided (P8's `+ 16` removed). At a very small
+    `yaml_nodes` the document's own wrapper has no headroom: a patch spends one node on its
+    array and three on each `remove` (the object, `op`, `path`), so with `yaml_nodes = 1` a
+    patch holds one operation and an options document that also carries `edits` or a `ledger`
+    may be `bad-options` although its record values are tiny. Keep exactly 5× (the record limit
+    makes such engines impractical anyway), or add a small constant for the wrapper? M12 notes
+    it.
+
+  **Review-thread fixes (graphify-labs bot, PRs #378 to #381)**, kept apart from David's
+  decisions above. Each is a separate commit on `v1-t054a-decisions`; CHANGELOG "Fixed
+  (automated review threads)".
+  - [x] #378 `family.rs:247`: `record_marker_warnings` was public in core-v0.1.0 to v0.10.0;
+    restored as a `#[deprecated]` shim over `record_markers` (eca9f0b).
+  - [x] #379 `yaml.rs:100`: `Tag` stays `#[non_exhaustive]` on purpose; no change.
+  - [x] #380 `needs.rs:360`: a blank link value is one need, not also `link-form` (99e1d47;
+    the same as decision 17).
+  - [x] #380 `ledger.rs:341`: `Ledger::merge` is atomic (f92061d), and under memory
+    exhaustion too, by reserving before any change (a44bc3c, after review).
+  - [x] #380 `ledger.rs:491`: conflict line numbers count a lone CR as a line end (f92061d).
+  - [x] #380 `paths.rs:165`: names that are not UTF-8 keep their invalid parts exactly, not
+    through U+FFFD (9bcbbce); their valid runs are case folded as any name (5b9894d, after
+    review).
+  - [x] #381 `style.rs:168`: the side scan treats a YAML alias as a node (11b789b); an alias
+    used as a mapping key is the anchored scalar's value (85a5000, after review).
+  - [x] #381 `ledger.rs:358`: not a bug (the conflicting entry's source and line are kept);
+    pinned by a test (f92061d).
+  - [x] #381 `combine.rs:2490`: migrate reserves `STREAM_ROOM` per `hash` and `write` call in
+    Wasm (c7d36ce; `STREAM_ROOM`'s doc says so, bea277f); no native test is possible, so
+    T062's memory tests must cover it.
+  - [x] #381 fuzz `migrate.rs:210`: not a bug (a `check_only` stream gives no output, as
+    `migrate_bytes`); pinned by a test (475449f).
 - [x] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
   Done as `src/migrate/file.rs` and `src/migrate/style.rs`: `Engine::migrate_bytes`,
@@ -525,7 +564,9 @@ the merge command to a maintainer.
 - [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
   `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
   `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
-  JS and Java hosts' own atomic-write and same-file tests (M10.6); contract doc
+  JS and Java hosts' own atomic-write and same-file tests (M10.6); Wasm memory tests that
+  cover `fh_migrate_stream_hash` and `_write` at the edge of memory (each call reserves
+  `STREAM_ROOM`; two decoders plus a `Restamp` are live in pass 1); contract doc
   `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
 - [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
   style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md

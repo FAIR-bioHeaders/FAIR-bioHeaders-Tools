@@ -78,7 +78,8 @@
 //!   [`MigrateError::usage_code`], [`MigrateError::engine_error`],
 //!   [`MigrateError::to_json`], and for bindings
 //!   [`MigrateError::bad_options`], [`MigrateError::out_of_memory`],
-//!   [`MigrateError::out_of_memory_after`]) and the opaque
+//!   [`MigrateError::out_of_memory_after`]; `Display`, `std::error::Error`
+//!   and `From<EngineError>`) and the opaque
 //!   [`ErrorContext`].
 //!
 //! Not API: `Migration::to_json_value`, `MigrateError::to_json_value`

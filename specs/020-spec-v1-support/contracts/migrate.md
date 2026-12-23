@@ -927,7 +927,12 @@ value under these limits but over `scalar_bytes`, `yaml_depth` or `yaml_nodes` r
 refused by the record limit when it applies (`LIMIT.*`, exit 4, M3.1 step 5). `Ledger::from_json`
 and `from_sources` (no engine) use the default `metadata_bytes`. The boundaries (at and over
 each) are tested: `options_and_patch_limits_at_and_over_each`, `options_limits_saturate`,
-`ledger_read_limits_at_and_over_each`, `ledger_limits_saturate`.
+`ledger_read_limits_at_and_over_each`, `ledger_limits_saturate`. The options and patch node
+limit is exactly 5 × `yaml_nodes`, as decided, with no allowance for the document's own
+wrapper (the patch array, each operation's object, `op` and `path`; the options object and its
+keys). So at a very small `yaml_nodes` there is no headroom: with `yaml_nodes = 1` a patch holds
+one `remove`. This is a question for David (tasks.md T054a); the default (`yaml_nodes` 20 000)
+is unaffected.
 
 Each operation walks one pointer and touches at most one array, so the work is bounded by the
 operation count times `yaml_nodes`.
@@ -948,7 +953,18 @@ stripped stream equal pass 1's (else `refused`, `MIGRATE.input-changed`), as `co
 does. Pass 2 also compares a keyed digest and the length of the **whole** input, header
 lines included, with pass 1's: a change to the complete logical input, a header-only change
 too, is `MIGRATE.input-changed` (T054a item 28, decided 2026-12-23: detection was preferred to
-first-pass snapshot semantics; its cost is one SipHash pass over the raw input in each pass).
+first-pass snapshot semantics). The digest is of the **raw bytes as fed**, before any
+decompression, so pass 2 must feed the same bytes: the same records under a different
+compression (or a different gzip level or BGZF blocking) are `MIGRATE.input-changed` too. The
+cost is one keyed SipHash-1-3 pass over the raw bytes in each pass. Measured on 2026-12-23
+(x86-64, `rustc -C opt-level=3`, 256 MiB in 64 KiB and 1 MiB writes), SipHash ran at about
+4.7 GiB/s (about 0.21 s per GiB) and SHA-512/256, the checksum digest, at about 0.55 GiB/s
+(about 1.8 s per GiB). Pass 1 already runs two checksum hashers over plain input and pass 2
+runs at least one (the output check, M10.1) plus the stripped-stream digest, so the added
+digest is estimated at about 6% of pass 1 and at most about 10% of pass 2 for plain input. For
+gzip or BGZF input the digest sees the compressed bytes and inflating them dominates, so it is
+negligible. A whole migrate pass was not timed (that needs a release build of the crate); the
+percentages are estimates from these two measurements.
 `migrate_bytes` runs both passes over the buffer; `check_only` runs pass 1 only.
 
 **Output commitment** (T054a item 27, decided 2026-12-23; for P12). A file's output streams
@@ -964,7 +980,9 @@ header lines are body bytes (R10 allows the mix). The new hasher needs them afte
 header, and the new header is known only when the header block ends. So pass 1 buffers them.
 The lead and the lines before or among the header lines count with the header lines against
 `header_bytes` (per file; not a separate budget). Past that, the input is refused with
-`LIMIT.header-bytes` (exit 4), unless the limit was raised. Lines after the last header line
+`LIMIT.header-bytes` (exit 4), unless the limit was raised. This is a hard resource limit, so it
+refuses whatever else applies: needs, an unchanged or already-current record, or an operation
+that would be a usage error (T054a item 21; unlike the written-header limit, M3.1 steps 7-8). Lines after the last header line
 (payload, GFF3 directives) are streamed, not held, and do not count. While the header block is
 open migrate cannot know which lines come after the last header line, so once the held lines
 pass the budget it decides from the header lines read so far and stops holding; a header line
@@ -1189,7 +1207,8 @@ every pair of named paths that are given:
   equates through upper case (`ß`/`SS`/`ss`, `σ`/`ς`/`Σ`, Kelvin sign and `k`), and may equate a
   few more; being conservative, an extra equality only refuses a pair of distinct new names. A
   name that is not valid Unicode (Unix bytes that are not UTF-8, unpaired surrogates on Windows)
-  is compared exactly as given, never through replacement characters.
+  has each valid run folded as above and its invalid bytes or surrogates kept exactly, never
+  replaced: `OUT\xff.fa` and `out\xff.fa` are one name, `out\xff.fa` and `out\xfe.fa` two.
 - When a parent directory does not resolve, two paths whose strings are equal are the same.
 - A path that exists and one that does not are different.
 
@@ -1267,8 +1286,8 @@ not part of the API.
 - `MigratePaths` (fields `input`, `output`, `report`, `ledgers`, `patch`; `new`),
   `check_paths`, `AtomicOutput` (`create`, `write_all`, `commit`).
 - `MigrateError` (`Usage`, `OutOfMemory`, `Engine`; `usage_code`, `engine_error`, `to_json`;
-  for bindings `bad_options`, `out_of_memory`, `out_of_memory_after`) and the opaque
-  `ErrorContext`.
+  for bindings `bad_options`, `out_of_memory`, `out_of_memory_after`; `Display`,
+  `std::error::Error` and `From<EngineError>`) and the opaque `ErrorContext`.
 
 Not API (`#[doc(hidden)]`, public only for sibling crates and tests): `Migration::to_json_value`
 and `MigrateError::to_json_value` (the C ABI's `camelCase` document) and `migrate::vocabularies`
@@ -1401,9 +1420,9 @@ Over the pinned corpora C-FROZEN (v0.6.0), C-SOURCE (`34bbe21a`) and C-V100 (#33
     with one reason need different replacements, the entry is keyed by pointer pattern (`*`
     matches an array index), and an author `uri` by the author's `nameType`: for example a
     `link-form` at an author `uri` gets `https://orcid.org/0000-0002-1825-0097` (Personal) or
-    `https://ror.org/03yrm5c26` (Organizational), at `/taxon/uri`
-    `https://identifiers.org/taxonomy:9606`, and at any other link `https://example.org/`; the
-    `taxon-uri-*` reasons get the taxonomy URL; an author list `{"name": "Test author"}`; a
+    `https://ror.org/03yrm5c26` (Organizational), and any other link `https://example.org/`
+    (a taxon URI's need is `taxon-uri-form`, never `link-form`, so it has no `link-form` key);
+    the `taxon-uri-*` reasons get the taxonomy URL; an author list `{"name": "Test author"}`; a
     non-blank string `"Test value"`; an `identifier` item `"test:1"`. A mechanical default is used as given; for
     `number-not-representable` that is the suggested written value. It applies them as one
     RFC 6902 patch (M7: jointly applicable over defaults) and reruns. A need left without a
@@ -1411,7 +1430,10 @@ Over the pinned corpora C-FROZEN (v0.6.0), C-SOURCE (`34bbe21a`) and C-V100 (#33
     round; at most three rounds. The sweep **fails, naming the vector id**, when a need has no
     default and nothing covers it, when a need's reason and pointer have no test value, or when
     a supplied value leaves its need (the same pointer and reason) in the next round. Otherwise the status must end `migrated`, with the invariants
-    above.
+    above. The corpus reaches only `link-form` at `/relatedLink/*` (every source contract fixes
+    an author `uri` to an ORCID iD), so the author keys are tested on a synthetic record whose
+    first operations write the failing values; the sweep's values then clear every need
+    (`the_pointer_keyed_sweep_values_clear_real_needs`).
 - **C-FROZEN vectors with a non-canonical parent checksum** (such as `fhp-fasta-lf` and
   `fhp-fasta-crlf`, citing `BBBB…BBB=`): `needs-input`, with `parent-checksum-non-canonical`
   needs only (M4.1). The value step above applies the canonical encodings and they then
@@ -1549,15 +1571,25 @@ there.
 ```console
 $ bioheaders migrate genome.fhr.fa -o v3/genome.fhr.fa --ledger ledger.json      # exit 0; ledger.json rewritten atomically with the entry
 $ bioheaders migrate proteins.fhp.fa -o v3/proteins.fhp.fa --ledger ledger.json  # exit 0
-$ bioheaders migrate tracks.fht.fa -o v3/tracks.fht.fa --ledger ledger.json      # exit 0, relinked (M3.3)
 $ bioheaders verify-links v3/proteins.fhp.fa v3/genome.fhr.fa                      # matched
+$ bioheaders migrate base.fht.fa -o v3/base.fht.fa --ledger ledger.json          # exit 0, unchanged (FHT 1.0); identity entry
+$ bioheaders migrate tracks.fht.fa -o v3/tracks.fht.fa --ledger ledger.json      # exit 0, unchanged; parent found in the ledger
+$ bioheaders verify-links v3/tracks.fht.fa v3/base.fht.fa                          # matched
 ```
 
 The FHP report lists `{"kind": "parent-checksum", "pointer": "/derivedFrom/0/checksum",
 "from": "F7Y4…Y0c=", "to": "kz1v…0Hg="}`. Without `--ledger`, the FHP file still migrates
 (exit 0) with `MIGRATE.parent-unmapped` at `/derivedFrom/0/checksum`, and `verify-links`
-against the migrated genome reports `not matched`. The FHT file without `--ledger` is
-`unchanged`.
+against the migrated genome reports `not matched`.
+
+The FHT files are an FHT 1.0 parent (`base.fht.fa`) and its FHT 1.0 child (`tracks.fht.fa`),
+whose `derivedFrom[0]` cites the parent with `headerType: FHT`. FHT 1.0 fixes
+`derivedFrom[].headerType` to `FHT`, so an FHT file cannot cite the FHR genome (T054a item 24,
+decided 2026-12-23). Both are already current, so both are `unchanged` (M3.3): the parent's
+checksum does not change, its ledger entry is an identity entry, and the child, with that entry
+in the ledger, has no parent warning. Without `--ledger` the child is `unchanged` too (an
+already-current record gets no `MIGRATE.parent-unmapped`, M3.3). A relink (M3.3) happens only when a ledger maps the cited parent to
+a new checksum.
 
 In parallel, each genome job writes its own ledger, and each child reads them all:
 
@@ -1757,7 +1789,9 @@ Where each is stated: (1) M4, M4.1; (2) M5.2; (3) M7.1; (4) M7.1; (5) M4.1, M7.1
 (7) M8, M12; (8) M13.1 `check_paths`, `AtomicOutput`; (9) M9, M13.1; (10) M9.2; (11) Status,
 M14.3 (open: C-V100 migration vectors, spec repository); (12) M3.1 step 5; (13) M12; (14) M4;
 (15) M4.1; (16) M3.3; (17) M7.1; (18) M7; (19) M13.1 "Public items"; (20) M6.3; (21) M3.1
-steps 7 and 8; (22) M12; (23) M14.3; (24) M14.3; (25) M14.3; (26) M5.1; (27) M12; (28) M12.
+steps 7 and 8, M12 (held lines); (22) M12; (23) M14.3; (24) M14.3, M15.3; (25) M14.3; (26)
+M5.1; (27) M12; (28) M12. One question is open beside item 11: whether the options and patch
+node limit keeps exactly 5 × `yaml_nodes` at a very small `yaml_nodes` (M12; tasks.md T054a).
 Decision 48 above is superseded by item 23 (the sweep keys on reason and pointer).
 
 ## M17 Out of scope for P8/P9

@@ -20,8 +20,8 @@
 //! not `check_only`) is `combine`'s write pass ([`CombineStream`]): it
 //! writes `lead + header + body` from a second read, and a keyed digest and
 //! the length of the stripped stream must equal pass 1's, and so must a
-//! keyed digest and the length of the whole raw input (header lines
-//! included: T054a item 28), else the input changed
+//! keyed digest and the length of the whole raw input as fed (header lines
+//! included and before decompression: T054a item 28), else the input changed
 //! (`MIGRATE.input-changed`). Every byte written is fed to a second
 //! `Verify` stream: the output must verify under the target contract
 //! (M10.1), or the call is an internal error.
@@ -1384,8 +1384,10 @@ fn strip_error(error: StripError) -> MigrateError {
 /// split. Pass 2 must feed the bytes pass 1 did: when it does not, `finish`
 /// returns a `refused` migration with `MIGRATE.input-changed`, and the
 /// output already released is wrong (discard it). The whole input is
-/// compared, header lines included, so a change to the header lines alone
-/// is `MIGRATE.input-changed` too (T054a item 28). A file's output is
+/// compared as the raw bytes fed, header lines included and before any
+/// decompression: a change to the header lines alone is
+/// `MIGRATE.input-changed` (T054a item 28), and so is the same content
+/// under a different compression in pass 2. A file's output is
 /// provisional until `finish` succeeds; a metadata output is released
 /// whole by `finish` (T054a item 27). After an error every call is
 /// [`EngineError::State`]. Every call runs under the engine's panic guard.
