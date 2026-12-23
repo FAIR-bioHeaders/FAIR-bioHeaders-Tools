@@ -207,23 +207,71 @@ the merge command to a maintainer.
 
 ## Phase 4: Migrate (P8, P9)
 
-- [ ] T050 P8 `migrate.rs` (contracts/migrate.md M13.1): `MigrateOptions` (operations, edits,
+- [x] T050 P8 `migrate.rs` (contracts/migrate.md M13.1): `MigrateOptions` (operations, edits,
   ledger, `check_only`, label; no in-place option), `Migration` (status, output, changes, needs,
   warnings, checksums, diagnostics, ledger entry), `MigrateError`, `Ledger`, `MigratePaths`,
   `check_paths`, `AtomicOutput`; precondition via the normal validate path; `unchanged` for
   already-current records and FHT, but a ledger match relinks them (`migrated`, M3.3);
   `refused` for FHR 1, V7 drafts and FHGFF3 FHGM carriers.
-- [ ] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
+  P8 done as `src/migrate/` (`mod.rs`, `pointer.rs`, `ledger.rs`, `needs.rs`, `paths.rs`,
+  `tests.rs`). **P9 boundary:** the record transform is `pub(crate)`
+  `migrate::prepare` (M3.1 step 1, before the input is opened) and `migrate::migrate_record`
+  (steps 2 to 8 over the source's engine `Report`: `Verify` for a file, `Validate` for
+  metadata). It returns `Migration` with the working record in the crate-private `record`
+  field; P9 writes it (A5, A7, M5.1), restamps (A6, `checksum_after`), returns the ledger
+  entry of a migrated file after the `ledger-conflict` check (step 9, `Ledger::insert` on a
+  copy), checks the written output (M10.1) and the written header's limits, and sets
+  `output`, `output_bytes` and `compression`. Until then the module carries
+  `#![cfg_attr(not(test), allow(dead_code))]`. `check_paths` and `AtomicOutput` are done
+  (M13.1, Unix identity by device and inode). Not in the contract's struct but needed by the
+  M9 document, kept crate-private for P9 to settle: `container`, `compression`,
+  `operations_applied`, `source_schema`, `source_schema_version`.
+- [x] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
   errors as usage errors; tests from RFC 6902 appendix A where applicable.
-- [ ] T052 P8 Automatic changes and normalizations (research R-09); ledger replacement of
+  Done: A.1 to A.5, A.8 to A.10, A.12 to A.16 as written; A.6/A.7 (`move`, `copy`) are
+  `unsupported-operation`; A.11 (an unknown member) is `bad-operation`, not ignored (M6.1).
+  The CLI edits (M6.3) and their validation are in the same module.
+- [x] T052 P8 Automatic changes and normalizations (research R-09); ledger replacement of
   `derivedFrom[].checksum` and `MIGRATE.parent-unmapped` warning (R-10).
-- [ ] T053 P8 `needs` report: run v1.0.0 validation on the transformed record and turn each
+  Done: A1, A2, A3, A4, A4' and A6' (M5), the root member placement before `checksum`, the
+  ledger merge and conflict messages with source and line (M8.1), M8.2, the M4.1 exception
+  with a lenient decoder of the unused bits, and the already-current relink and identity
+  entry (M3.3). A5, A6, A7 and the M5.1 items are P9.
+- [x] T053 P8 `needs` report: run v1.0.0 validation on the transformed record and turn each
   remaining error into a pointer plus suggested operation; never change those fields.
-- [ ] T054 P8 `diagnostics.rs`: the ten `MIGRATE.*` codes of contracts/migrate.md M11.1
+  Done: every M7.1 reason, keyed on the error's schema path with `$ref` resolved, `anyOf`
+  descended by instance type, deduped by (pointer, reason) with `R4.*` first, ordered as M7
+  (highest index first), defaults assigned as M7 says, and `cli` alternatives; M5.2 numbers.
+- [x] T054 P8 `diagnostics.rs`: the ten `MIGRATE.*` codes of contracts/migrate.md M11.1
   (`source-invalid`, `checksum-mismatch`, `unsupported-source`, `fhgm-carrier`, `needs-input`,
   `input-changed`, `parent-unmapped`, `parent-checksum-recoded`, `comment-removed`,
   `checksum-not-recomputed`) and the M11.2 vocabularies in the snapshot; `MIGRATE` prefix
   allowed in the registry test.
+  Done: the vocabularies are snapshotted under `migrateStatus`, `migrateUsageCodes`,
+  `migrateNeedReasons`, `migrateChangeKinds`, `migrateOperationNames` and `migrateErrorKinds`,
+  and the registry test checks them append-only.
+- [ ] T054a Follow-ups from P8 for David (contract gaps; decide or amend migrate.md):
+  (1) M4.1 says a non-canonical root checksum line fails R3; the engine's checksum layer
+  reports `R5.checksum-line-content` (a checksum line must hold a canonical value), so the
+  refusal lists R4 and R5. The summary is `MIGRATE.checksum-mismatch` as specified.
+  (2) M5.2 names no registry code for a `number-not-representable` need; P8 uses
+  `MIGRATE.needs-input`. (3) An absent FHR `schema` (V5) is `schema-error` (the table keys
+  `schema-not-fair-bioheaders` on the pattern only). (4) A `link-form` or `value-form` `remove`
+  alternative is offered only for an optional field or a list item: removing a required
+  field cannot resolve the need. (5) A caller-written `derivedFrom[].checksum` that does not
+  have the M4.1 shape is `value-form`, not `parent-checksum-non-canonical` (no canonical
+  value exists). (6) `no-target` is not decided for FHT (it has no target; it is already
+  current), and the `target` of an already-current record is its own contract. (7) The
+  ledger reader accepts any `ledger_version` `1.x`, ignores unknown keys, and reads an empty
+  document as an empty ledger (a new ledger file). (8) `check_paths` case-folds with
+  `to_lowercase`, not full Unicode case folding, and on non-Unix hosts compares canonical
+  paths: the Windows volume serial number and file index are not in stable `std` (a
+  `windows-sys` dependency or a later `std` is needed). (9) The `Migration` struct of M13.1
+  lacks `container`, `compression` and `operations_applied`, which M9 writes; P8 keeps them
+  crate-private for P9 to settle. (10) The M9.2 error document's `source` stays null:
+  `MigrateError::Usage` carries no selection (its variant is `#[non_exhaustive]`, so P9 can
+  add one). (11) C-V100 has no migrate vectors; the M14.3 sweep and the corpus-built ledger
+  chain are T056.
 - [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
 - [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;
