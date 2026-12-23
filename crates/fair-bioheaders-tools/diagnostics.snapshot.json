@@ -396,6 +396,132 @@
       "rule": "R11",
       "layer": "family",
       "severity": "error"
+    },
+    {
+      "code": "MIGRATE.source-invalid",
+      "rule": null,
+      "layer": "schema",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.checksum-mismatch",
+      "rule": null,
+      "layer": "checksum",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.unsupported-source",
+      "rule": null,
+      "layer": "selection",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.fhgm-carrier",
+      "rule": null,
+      "layer": "model",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.needs-input",
+      "rule": null,
+      "layer": "schema",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.input-changed",
+      "rule": null,
+      "layer": "checksum",
+      "severity": "error"
+    },
+    {
+      "code": "MIGRATE.parent-unmapped",
+      "rule": null,
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "MIGRATE.parent-checksum-recoded",
+      "rule": null,
+      "layer": "model",
+      "severity": "warning"
+    },
+    {
+      "code": "MIGRATE.comment-removed",
+      "rule": null,
+      "layer": "yaml",
+      "severity": "warning"
+    },
+    {
+      "code": "MIGRATE.checksum-not-recomputed",
+      "rule": null,
+      "layer": "checksum",
+      "severity": "warning"
     }
+  ],
+  "migrateStatus": [
+    "migrated",
+    "unchanged",
+    "needs-input",
+    "refused",
+    "usage-error",
+    "error"
+  ],
+  "migrateUsageCodes": [
+    "bad-options",
+    "bad-operation",
+    "unsupported-operation",
+    "reserved-pointer",
+    "pointer-not-found",
+    "test-failed",
+    "bad-ledger",
+    "ledger-conflict",
+    "unsupported-container",
+    "no-target",
+    "already-current",
+    "same-file"
+  ],
+  "migrateNeedReasons": [
+    "blank-value",
+    "blank-item",
+    "value-form",
+    "empty-author-list",
+    "author-name-missing",
+    "taxon-uri-missing",
+    "taxon-uri-form",
+    "author-id-name-type",
+    "link-form",
+    "schema-not-fair-bioheaders",
+    "parent-checksum-non-canonical",
+    "number-not-representable",
+    "schema-error"
+  ],
+  "migrateChangeKinds": [
+    "operation",
+    "schema",
+    "schemaVersion",
+    "taxon-uri",
+    "parent-checksum",
+    "parent-checksum-recoded",
+    "header-rewritten",
+    "checksum",
+    "checksum-kept",
+    "document-rewritten",
+    "marker-escaped",
+    "block-scalar-requoted",
+    "comment-removed",
+    "bom-removed"
+  ],
+  "migrateOperationNames": [
+    "add",
+    "replace",
+    "remove",
+    "test",
+    "set"
+  ],
+  "migrateErrorKinds": [
+    "usage",
+    "io",
+    "out-of-memory",
+    "internal"
   ]
 }

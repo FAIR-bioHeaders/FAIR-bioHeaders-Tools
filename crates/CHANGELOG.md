@@ -265,6 +265,54 @@ Changed (specs/020 P7, FAIR-bioHeaders-Specification#330):
   empty: all 409 vectors in the engine's scope pass.
   `tests/v100_raw_markers.rs`.
 
+Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
+- **`migrate` record transform (new module `fair_bioheaders_tools::migrate`,
+  tasks T050 to T054; `specs/020-spec-v1-support/contracts/migrate.md`).**
+  The P8 half of `migrate`: options (`MigrateOptions`, with
+  `MigrateOptions::from_json` for the bindings' `snake_case` options
+  document), the RFC 6902 subset (`parse_patch`, `PatchOperation`: `add`,
+  `replace`, `remove`, `test`; `move` and `copy` are
+  `unsupported-operation`) and the CLI edits (`Edit`: `set`, `remove`,
+  validated and applied as M6.3 says), the precondition and its one
+  summary code (M4, with the M4.1 exception for non-canonical parent
+  checksums), the already-current rules (M3.3: operations act as tests;
+  a ledger match relinks), the automatic changes A1 (`schema`), A2
+  (`schemaVersion`), A3 (`taxon.uri` leading zeros), A4/A4' (ledger) and
+  A6' (`checksum-kept`), the parent ledger (`Ledger`, `LedgerEntry`,
+  `LedgerSource`: merged by `old`, line-numbered conflicts, written in
+  `snake_case` with `ledger_version`), the needs report (M7: v1.0.0
+  errors mapped by schema path to reasons, suggestions with
+  `mechanical`/`lossy`/`review` flags, defaults and `bioheaders migrate`
+  options), the M9 result and error documents (`Migration::to_json`,
+  `MigrateError::to_json`, `snake_case`, `report_version` `1.0`), and the
+  path helpers `check_paths`/`MigratePaths` and `AtomicOutput` (M13.1).
+  Every public type is `#[non_exhaustive]`. Reading files and streams,
+  writing the header or document (A5, A7, M5.1), restamping the checksum
+  (A6) and `Engine::migrate_bytes`/`migrate_path`/`migrate_stream` are P9
+  (T055): the record transform is not yet reachable from an `Engine`
+  method, so the module is `#[doc(hidden)]` and not yet part of the
+  documented API (STABILITY.md section 8 applies once P9 lands). Also:
+  `Ledger::entries`, `Ledger::lookup`, `Ledger::from_json_with` and
+  `Ledger::from_sources_with` (an engine's `metadata_bytes` limit),
+  `Ledger::rewrite_json` (a ledger read from a later minor
+  `ledger_version` or with unknown keys is read but not rewritten),
+  `Migration::refused_by_limit` (exit 4 against 1) and `FromStr` for
+  `Pointer`. Operation and edit values count toward the record limits as
+  they apply, measured without recursion (M12), so no composition of
+  operations and no value built in Rust can overflow the stack; over a
+  limit the migration is `refused` with the `LIMIT.*` diagnostic alone.
+  Every public function runs under the engine's panic guard.
+- **Ten `MIGRATE.*` diagnostic codes** (rule none; layers as M11.1:
+  `source-invalid` Schema, `checksum-mismatch` Checksum,
+  `unsupported-source` Selection, `fhgm-carrier` Model, `needs-input`
+  Schema, `input-changed` Checksum, and the warnings `parent-unmapped`
+  Model, `parent-checksum-recoded` Model, `comment-removed` Yaml,
+  `checksum-not-recomputed` Checksum), and the migrate vocabularies
+  (statuses, usage codes, need reasons, change kinds, operation names,
+  error kinds) in `diagnostics.snapshot.json` under their own keys, checked
+  append-only by the registry test. No existing code, layer, report or
+  output changes; the frozen profiles are untouched.
+
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**
   (was `6c89838`; kept reachable by the Specification branch

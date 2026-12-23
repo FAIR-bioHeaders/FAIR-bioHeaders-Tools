@@ -397,7 +397,7 @@ impl Schemas {
 /// counted whole, and every other field is its key. A schema with any
 /// other root keyword (an `anyOf` or `not` at the root quotes, and may
 /// copy, the whole record) counts the whole record.
-fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
+pub(crate) fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
     let whole = || crate::combine::record_size(record);
     let (Value::Object(entries), Some(properties)) =
         (record, schema.get("properties").and_then(Json::as_object))
@@ -600,7 +600,7 @@ fn matches_type(error: &ValidationError<'_>, root: &Json) -> bool {
     }
 }
 
-fn describe(
+pub(crate) fn describe(
     error: &ValidationError<'_>,
     header_type: &str,
     root: &Json,
@@ -854,6 +854,13 @@ pub fn check_checksums(record: &Value, schema: &Json) -> Option<Diagnostic> {
     non_canonical_checksums(record, schema, false)
         .into_iter()
         .next()
+}
+
+/// Every non-canonical checksum `schema` declares in `record`, once each, in
+/// the order the contract's properties are walked (specs/020 migrate M4.1:
+/// the engine's own check under the earlier contracts stops at the first).
+pub(crate) fn all_non_canonical_checksums(record: &Value, schema: &Json) -> Vec<Diagnostic> {
+    non_canonical_checksums(record, schema, true)
 }
 
 /// The R4 diagnostics of `record` under `schema`: the first non-canonical

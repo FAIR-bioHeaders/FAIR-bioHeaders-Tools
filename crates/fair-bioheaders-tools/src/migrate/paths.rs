@@ -1,0 +1,761 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The named paths of one call and their checks, and the atomic output
+//! file (specs/020 contracts/migrate.md M1, M10.6, M13.1).
+
+use super::{MigrateError, UsageCode};
+use crate::engine::EngineError;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The named paths of one call (M1).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MigratePaths {
+    /// Always a path. Standard input is spooled by the host to a temporary
+    /// file first.
+    pub input: PathBuf,
+    /// `None` only with `check_only`. Standard output is not a path: the
+    /// host uses the stream form for it (M13.3).
+    pub output: Option<PathBuf>,
+    /// For the same-file check only; the engine never opens it.
+    pub report: Option<PathBuf>,
+    /// For the same-file check only; the engine never opens them.
+    pub ledgers: Vec<PathBuf>,
+    /// For the same-file check only; the engine never opens it.
+    pub patch: Option<PathBuf>,
+}
+
+impl MigratePaths {
+    /// The paths of a call that reads `input`.
+    pub fn new(input: impl Into<PathBuf>) -> MigratePaths {
+        MigratePaths {
+            input: input.into(),
+            output: None,
+            report: None,
+            ledgers: Vec::new(),
+            patch: None,
+        }
+    }
+
+    fn named(&self) -> Vec<(Role, &Path)> {
+        let mut out = vec![(Role::Input, self.input.as_path())];
+        if let Some(p) = &self.output {
+            out.push((Role::Output, p));
+        }
+        if let Some(p) = &self.report {
+            out.push((Role::Report, p));
+        }
+        for (i, p) in self.ledgers.iter().enumerate() {
+            out.push((Role::Ledger(i + 1), p));
+        }
+        if let Some(p) = &self.patch {
+            out.push((Role::Patch, p));
+        }
+        out
+    }
+}
+
+/// The role of a named path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Input,
+    Output,
+    Report,
+    /// 1-based.
+    Ledger(usize),
+    Patch,
+}
+
+impl Role {
+    /// The output, the report and each ledger are written: they must be
+    /// regular files or new paths.
+    fn written(self) -> bool {
+        matches!(self, Role::Output | Role::Report | Role::Ledger(_))
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Role::Input => f.write_str("the input"),
+            Role::Output => f.write_str("the output (-o)"),
+            Role::Report => f.write_str("--report"),
+            Role::Ledger(n) => write!(f, "--ledger #{n}"),
+            Role::Patch => f.write_str("--patch"),
+        }
+    }
+}
+
+/// A file's identity: device and inode on Unix; elsewhere the canonical
+/// path (see the module's gap note in tasks.md: the Windows volume serial
+/// number and file index are not reachable from stable `std`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Identity {
+    #[cfg(unix)]
+    Inode(u64, u64),
+    #[cfg(not(unix))]
+    Canonical(PathBuf),
+}
+
+fn identity(path: &Path) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some(Identity::Inode(m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).ok().map(Identity::Canonical)
+    }
+}
+
+/// The most symbolic links followed in a row (as Linux's `MAXSYMLINKS`).
+const MAX_LINKS: usize = 40;
+
+/// `path` with its final component's symbolic links resolved, even a
+/// dangling one (it names the file that writing would create). More than
+/// [`MAX_LINKS`] links in a row (a loop) is an I/O error.
+fn resolve_final(path: &Path) -> Result<PathBuf, MigrateError> {
+    let mut at = path.to_path_buf();
+    for _ in 0..=MAX_LINKS {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => match std::fs::read_link(&at) {
+                Ok(target) if target.is_absolute() => at = target,
+                Ok(target) => {
+                    at = at
+                        .parent()
+                        .map_or_else(|| target.clone(), |p| p.join(&target));
+                }
+                Err(_) => return Ok(at),
+            },
+            _ => return Ok(at),
+        }
+    }
+    Err(io(
+        path,
+        &std::io::Error::other(format!(
+            "more than {MAX_LINKS} symbolic links in a row (a link loop)"
+        )),
+    ))
+}
+
+/// How a named path compares with another.
+struct Named {
+    role: Role,
+    resolved: PathBuf,
+    /// The file's identity when it exists.
+    exists: Option<Identity>,
+    /// For a new path: its parent directory's identity and its NFC,
+    /// case-folded name.
+    new: Option<(Option<Identity>, String)>,
+}
+
+/// A new path's name for comparison (M13.1): NFC, then case folded. Rust's
+/// `std` has no full Unicode case folding; upper-casing first, then
+/// lower-casing, folds the cases that differ from simple lower-casing
+/// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form.
+fn fold(name: &std::ffi::OsStr) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let nfc: String = name.to_string_lossy().nfc().collect();
+    nfc.to_uppercase().to_lowercase().nfc().collect()
+}
+
+fn named(role: Role, path: &Path) -> Result<Named, MigrateError> {
+    let resolved = resolve_final(path)?;
+    let exists = identity(&resolved);
+    let new = if exists.is_none() {
+        let parent = match resolved.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let name = resolved.file_name().map(fold).unwrap_or_default();
+        Some((identity(&parent), name))
+    } else {
+        None
+    };
+    Ok(Named {
+        role,
+        resolved,
+        exists,
+        new,
+    })
+}
+
+fn same(a: &Named, b: &Named) -> bool {
+    match (&a.exists, &b.exists, &a.new, &b.new) {
+        (Some(x), Some(y), _, _) => x == y,
+        (None, None, Some((Some(pa), na)), Some((Some(pb), nb))) => pa == pb && na == nb,
+        (None, None, _, _) => a.resolved.as_os_str() == b.resolved.as_os_str(),
+        _ => false,
+    }
+}
+
+/// Refuse named paths that are the same file (`same-file`), and output,
+/// ledger or report targets that are not regular files or new paths
+/// (`bad-options`). Hosts call this before anything else and again before
+/// each later commit (M13.1). A link loop is an I/O error. Runs under the
+/// engine's panic guard (M13.1).
+pub fn check_paths(paths: &MigratePaths) -> Result<(), MigrateError> {
+    crate::engine::guard(|| check_paths_unguarded(paths))
+}
+
+fn check_paths_unguarded(paths: &MigratePaths) -> Result<(), MigrateError> {
+    let all: Vec<Named> = paths
+        .named()
+        .into_iter()
+        .map(|(role, path)| named(role, path))
+        .collect::<Result<_, _>>()?;
+    // Kinds: the output, the report and each ledger are regular files or
+    // new paths (a directory, FIFO, device or descriptor path is refused).
+    for n in &all {
+        if !n.role.written() {
+            continue;
+        }
+        if n.exists.is_some() {
+            let regular = std::fs::metadata(&n.resolved).is_ok_and(|m| m.is_file());
+            if !regular {
+                return Err(MigrateError::usage(
+                    UsageCode::BadOptions,
+                    None,
+                    format!(
+                        "{} ({}) is not a regular file: it must be a regular file or a new path",
+                        n.role,
+                        n.resolved.display()
+                    ),
+                ));
+            }
+        }
+    }
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            if same(a, b) {
+                return Err(MigrateError::usage(
+                    UsageCode::SameFile,
+                    None,
+                    format!(
+                        "{} and {} are the same file ({}): give each a different path; migrate never \
+                         replaces its input",
+                        a.role,
+                        b.role,
+                        b.resolved.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A file written beside its target and renamed into place (M10.6). Dropped
+/// without [`AtomicOutput::commit`], its temporary file is deleted.
+///
+/// A process killed outright (`SIGKILL`, an abort, a power loss) runs no
+/// destructor: its `.NAME.fhmigrate-XXXXXX` file stays beside the target,
+/// and the target is untouched. The name makes such files easy to find and
+/// delete; nothing reads them. A host that handles `SIGINT` should let the
+/// value drop (unwind) before it exits.
+///
+/// On Windows the rename over the target fails while another process has
+/// the target open without delete sharing, and when the target is
+/// read-only (its read-only attribute is not cleared: replacing a file its
+/// owner marked read-only is refused, not forced); either is an I/O error,
+/// and the target is left as it was.
+#[derive(Debug)]
+pub struct AtomicOutput {
+    temporary: PathBuf,
+    target: PathBuf,
+    file: Option<File>,
+}
+
+fn io(path: &Path, error: &std::io::Error) -> MigrateError {
+    MigrateError::Engine(EngineError::io_at(path, error))
+}
+
+/// Six characters for a temporary name, from the standard library's
+/// randomly seeded hasher (no clock, no extra dependency).
+fn random_suffix(attempt: u32) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(attempt);
+    hasher.write_u32(std::process::id());
+    let mut n = hasher.finish();
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..6)
+        .map(|_| {
+            let c = ALPHABET[(n % 36) as usize] as char;
+            n /= 36;
+            c
+        })
+        .collect()
+}
+
+impl AtomicOutput {
+    /// Resolve symbolic links in `target`, then create
+    /// `.NAME.fhmigrate-XXXXXX` beside it with exclusive create (and the
+    /// target's permission bits when it exists). A target that exists and
+    /// is not a regular file is `bad-options`; a temporary file that cannot
+    /// be created is an I/O error, and nothing is touched.
+    pub fn create(target: &Path) -> Result<AtomicOutput, MigrateError> {
+        crate::engine::guard(|| AtomicOutput::create_unguarded(target))
+    }
+
+    fn create_unguarded(target: &Path) -> Result<AtomicOutput, MigrateError> {
+        let resolved = resolve_final(target)?;
+        let existing = std::fs::metadata(&resolved).ok();
+        if existing.as_ref().is_some_and(|m| !m.is_file()) {
+            return Err(MigrateError::usage(
+                UsageCode::BadOptions,
+                None,
+                format!("the output {} is not a regular file", resolved.display()),
+            ));
+        }
+        let Some(name) = resolved.file_name() else {
+            return Err(MigrateError::usage(
+                UsageCode::BadOptions,
+                None,
+                format!("the output {} names no file", resolved.display()),
+            ));
+        };
+        let directory = match resolved.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let mut last_error = None;
+        for attempt in 0..16 {
+            let mut temporary_name = OsString::from(".");
+            temporary_name.push(name);
+            temporary_name.push(".fhmigrate-");
+            temporary_name.push(random_suffix(attempt));
+            let temporary = directory.join(temporary_name);
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+            {
+                Ok(file) => {
+                    if let Some(m) = &existing {
+                        if let Err(e) = copy_permissions(&file, m) {
+                            let _ = std::fs::remove_file(&temporary);
+                            return Err(io(&temporary, &e));
+                        }
+                    }
+                    return Ok(AtomicOutput {
+                        temporary,
+                        target: resolved,
+                        file: Some(file),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_error = Some((temporary, e))
+                }
+                Err(e) => return Err(io(&temporary, &e)),
+            }
+        }
+        let (path, e) = last_error.expect("sixteen attempts");
+        Err(io(&path, &e))
+    }
+
+    /// The temporary file's path (beside the target).
+    pub(crate) fn temporary_path(&self) -> &Path {
+        &self.temporary
+    }
+
+    /// Append `bytes` to the temporary file. Runs under the engine's panic
+    /// guard (M13.1).
+    pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), MigrateError> {
+        crate::engine::guard(|| {
+            let Some(file) = self.file.as_mut() else {
+                // `commit` takes `self`: the file is open until then.
+                return Err(MigrateError::Engine(EngineError::Internal {
+                    message: "AtomicOutput: written after its file was closed".into(),
+                }));
+            };
+            file.write_all(bytes).map_err(|e| io(&self.temporary, &e))
+        })
+    }
+
+    /// Flush and sync the file, rename it over the target, then sync the
+    /// directory (Unix). On a failure the temporary file is deleted and the
+    /// target is left as it was. Runs under the engine's panic guard
+    /// (M13.1).
+    pub fn commit(self) -> Result<(), MigrateError> {
+        crate::engine::guard(|| self.commit_unguarded())
+    }
+
+    fn commit_unguarded(mut self) -> Result<(), MigrateError> {
+        let Some(file) = self.file.take() else {
+            return Err(MigrateError::Engine(EngineError::Internal {
+                message: "AtomicOutput: committed after its file was closed".into(),
+            }));
+        };
+        let result = (|| {
+            let mut file = file;
+            file.flush().map_err(|e| io(&self.temporary, &e))?;
+            file.sync_all().map_err(|e| io(&self.temporary, &e))?;
+            drop(file);
+            std::fs::rename(&self.temporary, &self.target).map_err(|e| io(&self.target, &e))
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&self.temporary);
+            // Already removed: nothing left for `Drop`.
+            self.temporary = PathBuf::new();
+            return Err(e);
+        }
+        self.temporary = PathBuf::new();
+        #[cfg(unix)]
+        if let Some(directory) = self.target.parent() {
+            let directory = if directory.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                directory
+            };
+            // The rename is done and the target is the new file: a
+            // directory that cannot be opened or synced (some file systems
+            // refuse `fsync` on a directory) only weakens durability over a
+            // power loss, so it is not an error of the commit (M13.1: "where
+            // the platform allows it").
+            if let Ok(d) = File::open(directory) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The target's permission bits on the temporary file (M13.1). On Unix only
+/// the bits `0o777`: never set-user-ID, set-group-ID or sticky, which a new
+/// file owned by whoever runs migrate must not inherit. On Windows the only
+/// bit is read-only; it is not copied, so the temporary file stays writable
+/// (a read-only target itself is not replaced: see [`AtomicOutput`]).
+fn copy_permissions(file: &File, target: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(
+            target.permissions().mode() & 0o777,
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, target);
+        Ok(())
+    }
+}
+
+impl Drop for AtomicOutput {
+    fn drop(&mut self) {
+        if !self.temporary.as_os_str().is_empty() {
+            drop(self.file.take());
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fh-migrate-paths-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn code(r: Result<(), MigrateError>) -> Option<UsageCode> {
+        r.err().and_then(|e| e.usage_code())
+    }
+
+    #[test]
+    fn same_files_are_refused() {
+        let dir = scratch("same");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b">a\nACGT\n").unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(input.clone());
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        #[cfg(unix)]
+        {
+            std::fs::hard_link(&input, dir.join("hard.fa")).unwrap();
+            std::os::unix::fs::symlink(&input, dir.join("soft.fa")).unwrap();
+            for other in ["hard.fa", "soft.fa"] {
+                let mut paths = MigratePaths::new(&input);
+                paths.output = Some(dir.join(other));
+                assert_eq!(
+                    code(check_paths(&paths)),
+                    Some(UsageCode::SameFile),
+                    "{other}"
+                );
+            }
+            // A dangling link to the (new) output.
+            std::os::unix::fs::symlink(dir.join("new.fa"), dir.join("dangling.json")).unwrap();
+            let mut paths = MigratePaths::new(&input);
+            paths.output = Some(dir.join("new.fa"));
+            paths.report = Some(dir.join("dangling.json"));
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        }
+        let mut paths = MigratePaths::new(&input);
+        paths.report = Some(input.clone());
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        let mut paths = MigratePaths::new(&input);
+        paths.ledgers = vec![dir.join("l.json")];
+        paths.patch = Some(dir.join("l.json"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // Two new paths: same directory, same name after NFC and case folding.
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("New.fa"));
+        paths.report = Some(dir.join(".").join("new.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("caf\u{e9}.fa"));
+        paths.report = Some(dir.join("cafe\u{301}.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // Different files are fine.
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("out.fa"));
+        paths.report = Some(dir.join("report.json"));
+        paths.ledgers = vec![dir.join("ledger.json")];
+        assert!(check_paths(&paths).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_directory_is_the_same_directory() {
+        let dir = scratch("dirlink");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        std::fs::create_dir(dir.join("d")).unwrap();
+        std::os::unix::fs::symlink(dir.join("d"), dir.join("dl")).unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("dl").join("new.fa"));
+        paths.report = Some(dir.join("d").join("new.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_and_ledger_must_be_regular_files_or_new_paths() {
+        let dir = scratch("kinds");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.report = Some(dir.clone());
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::BadOptions));
+        let mut paths = MigratePaths::new(&input);
+        paths.ledgers = vec![dir.clone()];
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::BadOptions));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_output_commits_or_leaves_nothing() {
+        let dir = scratch("atomic");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        // Dropped without commit: no temporary file, target untouched.
+        {
+            let mut out = AtomicOutput::create(&target).unwrap();
+            assert!(
+                out.temporary_path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".out.fa.fhmigrate-")
+            );
+            out.write_all(b"new").unwrap();
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let mut out = AtomicOutput::create(&target).unwrap();
+        out.write_all(b"new").unwrap();
+        out.commit().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A directory target is not a regular file.
+        assert!(matches!(
+            AtomicOutput::create(&dir)
+                .map(|_| ())
+                .err()
+                .and_then(|e| e.usage_code()),
+            Some(UsageCode::BadOptions)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_output_follows_a_link_and_keeps_it() {
+        let dir = scratch("link");
+        let real = dir.join("real.fa");
+        std::fs::write(&real, b"old").unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link.fa")).unwrap();
+        let mut out = AtomicOutput::create(&dir.join("link.fa")).unwrap();
+        out.write_all(b"new").unwrap();
+        out.commit().unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        assert!(
+            std::fs::symlink_metadata(dir.join("link.fa"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_fold_beyond_lower_case() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            fold(OsStr::new("Stra\u{df}e.fa")),
+            fold(OsStr::new("STRASSE.fa"))
+        );
+        // A final sigma, a medial one and the capital fold alike.
+        assert_eq!(
+            fold(OsStr::new("\u{39f}\u{394}\u{39f}\u{3a3}.fa")),
+            fold(OsStr::new("\u{3bf}\u{3b4}\u{3bf}\u{3c2}.fa"))
+        );
+        assert_eq!(
+            fold(OsStr::new("\u{3bf}\u{3b4}\u{3bf}\u{3c3}.fa")),
+            fold(OsStr::new("\u{3bf}\u{3b4}\u{3bf}\u{3c2}.fa"))
+        );
+        assert_ne!(fold(OsStr::new("a.fa")), fold(OsStr::new("b.fa")));
+    }
+
+    #[test]
+    fn new_paths_without_a_parent_or_relative_compare_as_named() {
+        let dir = scratch("parents");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        // A parent that does not resolve: equal strings are the same file.
+        let missing = dir.join("no-such-dir");
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(missing.join("out.fa"));
+        paths.report = Some(missing.join("out.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        paths.report = Some(missing.join("report.json"));
+        assert!(check_paths(&paths).is_ok());
+        // Bare relative names: their parent is the current directory.
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(PathBuf::from("fh-migrate-bare-test.fa"));
+        paths.report = Some(PathBuf::from("./FH-migrate-bare-test.fa"));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_target_and_a_link_loop_are_refused() {
+        let dir = scratch("fifo");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let fifo = dir.join("report.fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let mut paths = MigratePaths::new(&input);
+            paths.report = Some(fifo.clone());
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::BadOptions));
+            // A FIFO input is the host's to refuse; check_paths only
+            // compares it.
+            let paths = MigratePaths::new(&fifo);
+            assert!(check_paths(&paths).is_ok());
+        }
+        std::os::unix::fs::symlink(dir.join("b"), dir.join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.join("a"), dir.join("b")).unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("a"));
+        let err = check_paths(&paths).unwrap_err();
+        assert!(
+            matches!(err, MigrateError::Engine(EngineError::Io { .. })),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("link loop"), "{err}");
+        assert!(AtomicOutput::create(&dir.join("a")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_output_creates_a_new_target() {
+        let dir = scratch("newtarget");
+        let target = dir.join("new.fa");
+        let mut out = AtomicOutput::create(&target).unwrap();
+        out.write_all(b"one ").unwrap();
+        out.write_all(b"two").unwrap();
+        out.commit().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_output_copies_only_the_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        let target = dir.join("out.fa");
+        for (mode, want) in [(0o640, 0o640), (0o4755, 0o755), (0o1700, 0o700)] {
+            std::fs::write(&target, b"old").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            let mut out = AtomicOutput::create(&target).unwrap();
+            out.write_all(b"new").unwrap();
+            out.commit().unwrap();
+            let got = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(got, want, "{mode:o}");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_directory_is_an_io_error_and_nothing_is_touched() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("readonly");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // As root the directory stays writable: nothing to test then.
+        let writable = std::fs::write(dir.join("probe"), b"").is_ok();
+        if !writable {
+            let err = AtomicOutput::create(&target).unwrap_err();
+            assert!(
+                matches!(err, MigrateError::Engine(EngineError::Io { .. })),
+                "{err:?}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_rename_deletes_the_temporary_file_and_keeps_the_target() {
+        let dir = scratch("renamefail");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        let mut out = AtomicOutput::create(&target).unwrap();
+        out.write_all(b"new").unwrap();
+        let temporary = out.temporary_path().to_path_buf();
+        // The target becomes a non-empty directory: no rename replaces it.
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), b"kept").unwrap();
+        assert!(matches!(
+            out.commit(),
+            Err(MigrateError::Engine(EngineError::Io { .. }))
+        ));
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
