@@ -289,9 +289,12 @@ Changed (specs/020 T054a, David Molik's decisions of 2026-12-23):
   review of these decisions): a file whose lines before or among the
   header lines pass `header_bytes` is `refused` (`LIMIT.header-bytes`)
   even when the record has needs, is unchanged or already current, or an
-  operation would be a usage error; before, that limit applied to a
-  `migrated` result only. The written-header limit still applies only to
-  a result that would otherwise be `migrated`.
+  operation would be a step-5 usage error; before, that limit applied to a
+  `migrated` result only. It is decided after the precondition: a step-2
+  usage error (`no-target`, `reserved-pointer`) and an M4 refusal (a
+  tampered file stays `MIGRATE.checksum-mismatch`, exit 1) come first. The
+  written-header limit still applies only to a result that would
+  otherwise be `migrated`.
 - **Pass 2's whole-input digest is of the raw bytes as fed** (item 28): the
   same records under another compression in pass 2 are
   `MIGRATE.input-changed` too.

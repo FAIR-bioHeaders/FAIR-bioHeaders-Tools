@@ -436,9 +436,15 @@ the merge command to a maintainer.
     header limit is checked only when the result would otherwise be `migrated`; hard limits stay
     in force. M3.1 steps 7 and 8 amended; test `needs_win_over_the_written_header_limit`
     added. **Code changed** after review: the held-lines `header_bytes` limit (M12) now refuses
-    whatever else applies (needs, an unchanged or already-current record, a usage error); before,
-    it was checked only for a `migrated` result. Test: the gzip comment-lines input with
-    `remove /taxon/uri` is `refused` `LIMIT.header-bytes`, not `needs-input`.
+    whatever comes after the precondition (needs, an unchanged or already-current record, a
+    step-5 usage error); before, it was checked only for a `migrated` result. A step-2 usage
+    error and an M4 refusal come first. Tests: the gzip comment-lines input with
+    `remove /taxon/uri` is `refused` `LIMIT.header-bytes`, not `needs-input`;
+    `step_2_and_m4_come_before_the_held_lines_limit` (6 MiB and 100 bytes over).
+  - [ ] *Note for David (from the re-review): limit vs M4 refusal: M4 wins.* A tampered file
+    whose held lines are also over `header_bytes` is refused as tampered
+    (`MIGRATE.checksum-mismatch`, exit 1), not `LIMIT.header-bytes` (exit 4): M4 is step 3 of
+    M3.1 and the more useful answer. Overrule if the limit should win.
   - [x] (22) Held lines: the current approach accepted (lead and lines before or among the
     header lines count against `header_bytes`; later lines streamed; a late header line after
     the budget forced a decision is `LIMIT.header-bytes`). Code and tests matched; M12 amended.
