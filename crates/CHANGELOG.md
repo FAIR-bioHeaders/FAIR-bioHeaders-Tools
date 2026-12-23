@@ -561,8 +561,10 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
   file. Errors: a usage error is
   `MigrateUsageError` (a `ValueError`, with `code`, `pointer` and
   `document`, the M9.2 error document), including `bad-options` for an
-  unknown container, an empty or NUL path, a string with a lone surrogate
-  or a non-finite number; a wrong Python type is `TypeError`; out of memory is `MemoryError`,
+  unknown container, an empty or NUL path, a `str` path the file system
+  encoding cannot represent, a string with a lone surrogate or a
+  non-finite number (an `int` past CPython's 4300-digit limit is passed
+  exactly); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
   I/O an `OSError` errno subclass, and engine failures the binding's usual
   exceptions, each with `document`; host misuse of a result's state (a
   second commit, a commit after `close`, a write after a commit, the ledger

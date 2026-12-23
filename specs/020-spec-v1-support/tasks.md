@@ -523,9 +523,12 @@ the merge command to a maintainer.
   (33) **Confirm.** *Proposed:* a wrong Python type (`operations=42`, an `object()` value,
   `check=1`, a non-`str` label) stays `TypeError`, no document. A value that has the right
   type but no form the engine can read, a string with a lone surrogate (in `operations`,
-  `edits`, `ledger`, `label`, a ledger text or entry, `source`) or a NaN or infinite `float`
-  or `Decimal`, is now `MigrateUsageError` `bad-options` with the document, so `except
-  ValueError as e: e.document` works for every value error. Tested.
+  `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file
+  system encoding cannot represent (every path of `migrate_path`, `migrate_check_paths` and
+  `AtomicOutput`; on POSIX a lone surrogate other than a surrogate escape) or a NaN or
+  infinite `float` or `Decimal`, is now `MigrateUsageError` `bad-options` with the document,
+  so `except ValueError as e: e.document` works for every value error. An `int` past
+  CPython's 4300-digit string limit is passed exactly (through `Decimal`). Tested.
   (34) **Confirm.** *Proposed:* no; `ledgers` stay paths for the same-file check only, the
   C ABI shape; the host reads the ledgers and passes their text in `ledger`.
   (35) **Confirm.** *Proposed (implemented):* each JSON-text part is read on its own
