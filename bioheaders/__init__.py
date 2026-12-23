@@ -1660,29 +1660,163 @@ def _taxon_id(value):
     return match.group(1) if match else None
 
 
-def cross_check(metadata, directives):
+# The v1.0.0 taxon forms (FHR 3.0, FHP and FHGFF3 2.0), read from a
+# ``##species`` value or ``taxon.uri`` only under an FHGFF3 2.0 contract, as the
+# engine's ``family::directive_warnings`` reads them (specs/020 R-07, T026b,
+# T022c): the anchored OBO PURL of an NCBI taxid, and the one ITIS URL form,
+# whose TSN is compared with another ITIS TSN only, never mapped onto an NCBI
+# taxid.
+_OBO_TAXON = (
+    "http://purl.obolibrary.org/obo/NCBITaxon_",
+    "https://purl.obolibrary.org/obo/NCBITaxon_",
+)
+_ITIS_TAXON = (
+    "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value="
+)
+# Rust's ``str::trim`` (the Unicode White_Space property), which the engine
+# applies; ``str.strip`` also removes U+001C to U+001F.
+_WHITE_SPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+_ASCII_DIGITS = re.compile(r"[0-9]+\Z")
+_ITIS_TSN = re.compile(r"[1-9][0-9]*\Z")
+# (identifier label in the same-authority warning, full name in the
+# mixed-authority warning, authority name), as the engine words them.
+_AUTHORITIES = {
+    "ncbi": ("taxonomy ID", "NCBI Taxonomy ID", "NCBI Taxonomy"),
+    "itis": ("ITIS TSN", "ITIS TSN", "ITIS"),
+}
+
+
+def _v1_taxon_id(value):
+    """The NCBI taxid of ``value`` under the v1.0.0 forms: the digits after
+    ``taxonomy:``, ``/``, ``?id=`` or ``&id=`` (one trailing ``/`` allowed),
+    or the whole value an OBO PURL (no trailing slash)."""
+    full = value.strip(_WHITE_SPACE)
+    text = full[:-1] if full.endswith("/") else full
+    match = _ASCII_DIGITS.search(text)
+    if match is None:
+        return None
+    digits = match.group(0)
+    before = text[: len(text) - len(digits)]
+    if before.endswith(("taxonomy:", "/", "?id=", "&id=")):
+        return digits
+    if any(full == prefix + digits for prefix in _OBO_TAXON):
+        return digits
+    return None
+
+
+def _v1_taxon(value):
+    """``(authority, identifier)`` of a taxon URL or ``##species`` value under
+    the v1.0.0 forms: an exact ITIS URL gives its TSN, any NCBI form its taxid,
+    and a value that starts with the ITIS prefix but is not exactly the ITIS
+    form is neither."""
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip(_WHITE_SPACE)
+    if trimmed.startswith(_ITIS_TAXON):
+        tsn = trimmed[len(_ITIS_TAXON) :]
+        return ("itis", tsn) if _ITIS_TSN.match(tsn) else None
+    taxid = _v1_taxon_id(value)
+    return ("ncbi", taxid) if taxid is not None else None
+
+
+def v1_taxon_forms(metadata):
+    """Whether ``metadata`` selects an FHGFF3 contract of major 2 or later,
+    under which :func:`cross_check` reads the v1.0.0 taxon forms (the
+    engine's ``family::v1_taxon_forms``). False when it selects no
+    contract."""
+    from . import selection
+
+    if not isinstance(metadata, dict):
+        return False
+    parsed = selection.parse(metadata.get("schema"))
+    if parsed is None or parsed[0] != "FHGFF3":
+        # Only an FHGFF3 citation can select one (and nothing else is
+        # loaded, so no draft-lane warning is emitted here).
+        return False
+    try:
+        kind, _, schema = selection.select_record(metadata)
+    except Exception:  # noqa: BLE001 - an unselectable record reads no new forms
+        return False
+    if kind != "FHGFF3" or not isinstance(schema, dict):
+        return False
+    version = (schema.get("properties") or {}).get("schemaVersion") or {}
+    versions = version.get("enum") or ([version["const"]] if "const" in version else [])
+    majors = [
+        text.split(".", 1)[0]
+        for text in versions
+        if isinstance(text, str) and text.split(".", 1)[0].isdigit()
+    ]
+    return bool(majors) and all(int(major) >= 2 for major in majors)
+
+
+def _species_warning(taxon, species, v1_forms):
+    uri = taxon.get("uri")
+    if not v1_forms:
+        header_id, native_id = _taxon_id(uri), _taxon_id(species)
+        if header_id is None or native_id is None:
+            return (
+                f"taxon not compared with ##species {species} "
+                "(no NCBI Taxonomy ID found in one of them)"
+            )
+        if header_id != native_id:
+            return (
+                f"taxon {uri} (taxonomy ID {header_id}) differs from "
+                f"##species {species} (taxonomy ID {native_id})"
+            )
+        return None
+    shown = uri if isinstance(uri, str) else "None"
+    header, native = _v1_taxon(uri), _v1_taxon(species)
+    if header is None or native is None:
+        return (
+            f"taxon not compared with ##species {species} "
+            "(no NCBI Taxonomy ID or ITIS TSN found in one of them)"
+        )
+    (a, header_id), (b, native_id) = header, native
+    if a == b:
+        if header_id == native_id:
+            return None
+        label = _AUTHORITIES[a][0]
+        return (
+            f"taxon {shown} ({label} {header_id}) differs from "
+            f"##species {species} ({label} {native_id})"
+        )
+    return (
+        f"taxon {shown} ({_AUTHORITIES[a][1]} {header_id}) and ##species {species} "
+        f"({_AUTHORITIES[b][1]} {native_id}) are not directly comparable: "
+        f"{_AUTHORITIES[a][2]} and {_AUTHORITIES[b][2]} are separate authorities "
+        "and no mapping between them is inferred"
+    )
+
+
+def cross_check(metadata, directives, *, v1_forms=None):
     """Warnings where an FHGFF3 header and native directives disagree.
 
     ``directives`` maps a directive name (``##species``, ``##genome-build``,
     ``#!genome-build``, ``#!genome-build-accession``) to its first value in the
     leading block. Values missing on either side are not compared; nothing is
     rewritten and a disagreement never makes the file invalid.
+
+    Under an FHGFF3 2.0 contract (``v1_forms``; by default
+    :func:`v1_taxon_forms` of ``metadata``) the ``##species`` comparison reads
+    the v1.0.0 taxon forms as the engine does (specs/020 T026b): the anchored
+    OBO PURL ``http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`` gives its
+    taxid, and the ITIS URL its TSN. Two ITIS TSNs are compared as two NCBI
+    taxids are; an ITIS TSN next to an NCBI taxid is reported as not directly
+    comparable, even when the digits coincide. Earlier contracts compare NCBI
+    taxids only, unchanged.
     """
     warnings = []
     taxon = metadata.get("taxon")
     species = directives.get("##species")
     if isinstance(taxon, dict) and species is not None:
-        header_id, native_id = _taxon_id(taxon.get("uri")), _taxon_id(species)
-        if header_id is None or native_id is None:
-            warnings.append(
-                f"taxon not compared with ##species {species} "
-                "(no NCBI Taxonomy ID found in one of them)"
-            )
-        elif header_id != native_id:
-            warnings.append(
-                f"taxon {taxon.get('uri')} (taxonomy ID {header_id}) differs from "
-                f"##species {species} (taxonomy ID {native_id})"
-            )
+        if v1_forms is None:
+            v1_forms = v1_taxon_forms(metadata)
+        warning = _species_warning(taxon, species, v1_forms)
+        if warning is not None:
+            warnings.append(warning)
     reference = metadata.get("genomeReference")
     reference = reference if isinstance(reference, dict) else {}
     accession = reference.get("accession")

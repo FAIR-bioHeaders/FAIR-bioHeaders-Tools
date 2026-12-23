@@ -525,6 +525,219 @@ def test_cross_check_pairs(record):
     ]
 
 
+# specs/020 T022c: under an FHGFF3 2.0 contract the ##species comparison reads
+# the v1.0.0 taxon forms with the engine's wording (crates/fair-bioheaders-tools
+# src/family.rs, species_cross_check_v100_forms and species_cross_check_itis).
+
+ITIS_PREFIX = (
+    "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value="
+)
+ITIS = ITIS_PREFIX + "180092"
+ITIS_OTHER = ITIS_PREFIX + "180091"
+ITIS_9606 = ITIS_PREFIX + "9606"
+NCBI = "https://identifiers.org/taxonomy:9606"
+MOUSE = "https://identifiers.org/taxonomy:10090"
+OBO = "https://purl.obolibrary.org/obo/NCBITaxon_9606"
+OBO_HTTP = "http://purl.obolibrary.org/obo/NCBITaxon_9606"
+NCBI_FORMS = (
+    NCBI,
+    OBO,
+    OBO_HTTP,
+    "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606",
+    "https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606/",
+)
+ITIS_NAMED = ("ITIS TSN", "ITIS")
+NCBI_NAMED = ("NCBI Taxonomy ID", "NCBI Taxonomy")
+
+
+def _species(uri, species, v1, *, taxon=None):
+    taxon = {"name": "x", "uri": uri} if taxon is None else taxon
+    return cross_check({"taxon": taxon}, {"##species": species}, v1_forms=v1)
+
+
+def _not_compared(species, v1):
+    found = "NCBI Taxonomy ID or ITIS TSN" if v1 else "NCBI Taxonomy ID"
+    return [
+        f"taxon not compared with ##species {species} (no {found} found in one of them)"
+    ]
+
+
+def _not_comparable(uri, header_named, header, species, native_named, native):
+    return [
+        f"taxon {uri} ({header_named[0]} {header}) and ##species {species} "
+        f"({native_named[0]} {native}) are not directly comparable: "
+        f"{header_named[1]} and {native_named[1]} are separate authorities and no "
+        "mapping between them is inferred"
+    ]
+
+
+def _differs(uri, label, header, species, native):
+    return [
+        f"taxon {uri} ({label} {header}) differs from ##species {species} ({label} {native})"
+    ]
+
+
+@pytest.mark.parametrize("uri", NCBI_FORMS[1:])
+def test_cross_check_v1_reads_the_obo_purl_and_ncbi_forms(uri):
+    assert _species(uri, NCBI, True) == []
+    assert _species(uri, MOUSE, True) == _differs(
+        uri, "taxonomy ID", "9606", MOUSE, "10090"
+    )
+    assert _species(NCBI, OBO, True) == []
+
+
+@pytest.mark.parametrize("obo", [OBO, OBO_HTTP])
+def test_cross_check_before_v1_does_not_read_the_obo_purl(obo):
+    assert _species(obo, NCBI, False) == _not_compared(NCBI, False)
+    assert _species(NCBI, obo, False) == _not_compared(obo, False)
+
+
+def test_cross_check_obo_purl_is_anchored():
+    for value in (
+        OBO + "/",
+        "x" + OBO,
+        OBO + "x",
+        OBO.replace("NCBITaxon_", "NCBITaxon"),
+    ):
+        assert _species(NCBI, value, True) == _not_compared(value, True), value
+
+
+def test_cross_check_v1_compares_itis_tsns():
+    assert _species(ITIS, ITIS, True) == []
+    assert _species(ITIS, ITIS + " ", True) == []
+    assert _species(ITIS, ITIS_OTHER, True) == _differs(
+        ITIS, "ITIS TSN", "180092", ITIS_OTHER, "180091"
+    )
+    assert _species(ITIS_OTHER, ITIS, True) == _differs(
+        ITIS_OTHER, "ITIS TSN", "180091", ITIS, "180092"
+    )
+
+
+@pytest.mark.parametrize("ncbi", NCBI_FORMS)
+def test_cross_check_v1_itis_next_to_ncbi_is_not_comparable(ncbi):
+    assert _species(ITIS, ncbi, True) == _not_comparable(
+        ITIS, ITIS_NAMED, "180092", ncbi, NCBI_NAMED, "9606"
+    )
+    assert _species(ncbi, ITIS, True) == _not_comparable(
+        ncbi, NCBI_NAMED, "9606", ITIS, ITIS_NAMED, "180092"
+    )
+    # Coinciding digits are still not comparable: no mapping is inferred.
+    assert _species(ITIS_9606, ncbi, True) == _not_comparable(
+        ITIS_9606, ITIS_NAMED, "9606", ncbi, NCBI_NAMED, "9606"
+    )
+    assert _species(ncbi, ITIS_9606, True) == _not_comparable(
+        ncbi, NCBI_NAMED, "9606", ITIS_9606, ITIS_NAMED, "9606"
+    )
+
+
+def test_cross_check_v1_near_itis_values_are_not_itis():
+    zero = ITIS.replace("=180092", "=0180092")
+    http = ITIS.replace("https:", "http:")
+    prefixed = ITIS_PREFIX + "1&id=9606"
+    for uri, species in [
+        (ITIS, "abc"),
+        ("abc", ITIS),
+        (ITIS, zero),
+        (NCBI, prefixed),
+        (prefixed, NCBI),
+        (http, ITIS),
+        (ITIS, http),
+        (http, NCBI),
+        (NCBI, http),
+        (ITIS_PREFIX, NCBI),
+        ("", NCBI),
+    ]:
+        assert _species(uri, species, True) == _not_compared(species, True), (
+            uri,
+            species,
+        )
+    # Before v1 a trailing &id= after the ITIS prefix is an NCBI taxid, as
+    # _TAXON_ID always read it; under v1 an ITIS-prefixed value never is.
+    with_id = ITIS + "&id=9606"
+    assert _species(with_id, NCBI, False) == []
+    assert _species(with_id, MOUSE, False) == _differs(
+        with_id, "taxonomy ID", "9606", MOUSE, "10090"
+    )
+    for species in (NCBI, MOUSE):
+        assert _species(with_id, species, True) == _not_compared(species, True)
+
+
+def test_cross_check_before_v1_keeps_its_wording_for_itis():
+    for uri, species in [
+        (ITIS, ITIS),
+        (ITIS, ITIS_OTHER),
+        (ITIS_9606, NCBI),
+        (NCBI, ITIS_9606),
+    ]:
+        assert _species(uri, species, False) == _not_compared(species, False)
+
+
+def test_cross_check_v1_uri_shapes():
+    for taxon in (
+        {"name": "x"},
+        {"name": "x", "uri": 9606},
+        {"name": "x", "uri": None},
+    ):
+        for species in (ITIS, NCBI):
+            assert _species(None, species, True, taxon=taxon) == _not_compared(
+                species, True
+            )
+    zero_ncbi = "https://identifiers.org/taxonomy:09606"
+    assert _species(ITIS, zero_ncbi, True) == _not_comparable(
+        ITIS, ITIS_NAMED, "180092", zero_ncbi, NCBI_NAMED, "09606"
+    )
+    padded = f"  {ITIS} "
+    assert _species(padded, ITIS, True) == []
+    assert _species(padded, ITIS_OTHER, True) == _differs(
+        padded, "ITIS TSN", "180092", ITIS_OTHER, "180091"
+    )
+    assert _species(NCBI, MOUSE, True) == _differs(
+        NCBI, "taxonomy ID", "9606", MOUSE, "10090"
+    )
+    # Only ASCII digits are an identifier under v1 (as the engine reads it).
+    arabic = "https://identifiers.org/taxonomy:\u0669\u0666\u0660\u0666"
+    assert _species(arabic, NCBI, True) == _not_compared(NCBI, True)
+
+
+def test_cross_check_reads_v1_forms_only_under_an_fhgff3_2_contract(monkeypatch):
+    from bioheaders import selection, v1_taxon_forms
+
+    schema_2 = json.loads(
+        (
+            ROOT / "crates/fair-bioheaders-tools-bundles/data/schemas/fhgff3-2.0.json"
+        ).read_text()
+    )
+    record = {
+        "schema": "https://w3id.org/fair-bioheaders/fhgff3/v1.0.0",
+        "schemaVersion": "2.0",
+        "taxon": {"name": "x", "uri": ITIS},
+    }
+    # This toolkit bundles no v1.0.0: the record selects nothing, so the
+    # earlier comparison applies.
+    assert not v1_taxon_forms(record)
+    assert cross_check(record, {"##species": ITIS}) == _not_compared(ITIS, False)
+    real = selection.select_record
+
+    def with_v100(metadata):
+        if metadata.get("schema") == record["schema"]:
+            return "FHGFF3", "v1.0.0", schema_2
+        return real(metadata)
+
+    monkeypatch.setattr(selection, "select_record", with_v100)
+    assert v1_taxon_forms(record)
+    assert cross_check(record, {"##species": ITIS}) == []
+    assert cross_check(record, {"##species": NCBI}) == _not_comparable(
+        ITIS, ITIS_NAMED, "180092", NCBI, NCBI_NAMED, "9606"
+    )
+    # FHGFF3 1.x and other header types never read the new forms.
+    current = dict(record, schema="https://w3id.org/fair-bioheaders/fhgff3/v0.8.0")
+    assert not v1_taxon_forms(current)
+    assert cross_check(current, {"##species": ITIS}) == _not_compared(ITIS, False)
+    fhr_record = dict(record, schema="https://w3id.org/fair-bioheaders/fhr/v0.8.0")
+    assert not v1_taxon_forms(fhr_record)
+    assert not v1_taxon_forms("not a record")
+
+
 def test_cross_check_uses_the_annotates_accession(record):
     item = dict(record["derivedFrom"][0], accessionID={"name": "GCA_000146045.2"})
     metadata = dict(record, derivedFrom=[item])

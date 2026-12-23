@@ -39,7 +39,7 @@ fn reference_engine() -> Engine {
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2428;
+const EXPECTED_ENTRIES: usize = 2437;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
@@ -97,7 +97,7 @@ const EXPECTED_LIMITS: usize = 1;
 const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
 /// (reports equal field by field, raises equal, of which reports with a
 /// genome match, with a failing schema check, with directive warnings).
-const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2255, 155, 1564, 575, 186);
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2264, 155, 1564, 578, 194);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",
@@ -540,7 +540,13 @@ fn header_report_guard_fails_on_tampered_expectations() {
                     Json::Bool(false) => Json::Null,
                     _ => Json::Bool(true),
                 };
-                assert!(rejects(&tampered), "{field} ok");
+                // An inexact schema verdict (`python-number`) may differ
+                // from the reference's, so one entry accepts any `ok`; the
+                // totals pin those entries (SCHEMA_VERDICT_TARGETS). The
+                // sample reaches one since the T022c entries moved it.
+                if !(inexact && field == "schema") {
+                    assert!(rejects(&tampered), "{field} ok");
+                }
             }
             let mut tampered = original.clone();
             tampered["report"]["present"] = (!report["present"].as_bool().unwrap()).into();

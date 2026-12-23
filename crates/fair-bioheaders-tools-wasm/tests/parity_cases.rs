@@ -1850,7 +1850,7 @@ fn wasm_parity_cases() {
         ("C-SOURCE", 319),
         ("C-FHT", 93),
         ("C-POLICY", 64),
-        ("gff3-header-report-parity", 2428),
+        ("gff3-header-report-parity", 2437),
         ("strip-parity", 577),
         ("seqcol-parity.json", SEQCOL_INPUTS),
         ("vitalstats-parity.json", VITALSTATS_INPUTS),

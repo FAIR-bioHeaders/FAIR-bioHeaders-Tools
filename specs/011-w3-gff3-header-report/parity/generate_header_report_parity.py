@@ -463,6 +463,43 @@ def mutations():
         [b"##species https://identifiers.org/taxonomy:10090\n"],
         lambda m: m.update(schema="https://w3id.org/fair-bioheaders/fhr/v0.4.0"),
     )
+    # The v1.0.0 taxon forms (specs/020 T022c): the OBO PURL and ITIS URL in
+    # ##species and taxon.uri. Under these FHGFF3 1.x contracts neither is
+    # read (the engine and the toolkit read them under FHGFF3 2.0 only), and
+    # a trailing `&id=` after the ITIS prefix is an NCBI taxid. Added
+    # 2026-12-23; their reference results came from this checkout's
+    # `bioheaders` (cross_check unchanged for FHGFF3 1.x), not the pinned
+    # reference commit.
+    itis = "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value="
+    species = [
+        ("species-obo-http", "http://purl.obolibrary.org/obo/NCBITaxon_9606", None),
+        ("species-obo-https", "https://purl.obolibrary.org/obo/NCBITaxon_9606", None),
+        (
+            "species-obo-mismatch",
+            "https://purl.obolibrary.org/obo/NCBITaxon_10090",
+            None,
+        ),
+        ("species-itis", f"{itis}180092", None),
+        ("species-itis-9606", f"{itis}9606", None),
+        ("species-itis-id-suffix", f"{itis}180092&id=9606", None),
+        (
+            "taxon-obo-species-ncbi",
+            "https://identifiers.org/taxonomy:9606",
+            "https://purl.obolibrary.org/obo/NCBITaxon_9606",
+        ),
+        ("taxon-itis-species-itis", f"{itis}180092", f"{itis}180092"),
+        (
+            "taxon-itis-species-ncbi",
+            "https://identifiers.org/taxonomy:9606",
+            f"{itis}180092",
+        ),
+    ]
+    for name, value, uri in species:
+        directives(
+            name,
+            [f"##species {value}\n".encode()],
+            (lambda m, uri=uri: m["taxon"].update(uri=uri)) if uri else None,
+        )
     # Text-level mutations: YAML, UTF-8, placement, checksum lines.
     good = build(lead, meta, rest)
     glead, gheader, grest = split(good)
