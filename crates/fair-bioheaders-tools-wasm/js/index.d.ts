@@ -41,8 +41,17 @@ export declare class FhError extends Error {
   /**
    * A machine-readable reason for a few failures, else null. Interface 0.9 has one:
    * `"sequence-changed"`, a combine stream whose second pass differs from its first (code 3).
+   * Interface 0.12: a migrate usage error's code (`"pointer-not-found"`, `"bad-options"`,
+   * `"bad-ledger"`, `"ledger-conflict"`, ...; code 3), and the host's own `"same-file"` and
+   * `"bad-options"` from `checkPaths` and `AtomicOutput`.
    */
   readonly reason: string | null;
+  /**
+   * A failed migrate call's M9.2 error document (interface 0.12, `snake_case`: `status`
+   * `"error"`, `error`, ...), else null (and for host misuse, code 5, and the host's own path
+   * checks).
+   */
+  readonly document: Record<string, unknown> | null;
 }
 
 export interface EngineOptions {
@@ -279,6 +288,49 @@ export declare class Engine {
     onOutput: (piece: Uint8Array) => unknown,
     options: { metadataContainer: ContainerName | number; container: ContainerName | number },
   ): Promise<Omit<WrittenResult, "output">>;
+  /**
+   * Migrate a file or metadata document held whole to FAIR-bioHeaders v1.0.0 (interface 0.12;
+   * specs/020 contracts/migrate.md). `operations` (RFC 6902), `edits` and `ledger` (`[{ source,
+   * document }]`) are values or JSON text (text keeps exact numbers); `check` decides without
+   * output; `label` is the ledger entry's `file`. Returns the M9 document with `output` (the
+   * migrated bytes, plain) for `migrated` without `check`, else null. A usage error is `FhError` 3
+   * with `reason` its code and `document` the M9.2 error document; memory that runs out is
+   * `FhError` 4.
+   */
+  migrate(data: Bytes, options?: MigrateOptions): MigrateResult;
+  /**
+   * A chunked migrate (interface 0.12): the input is fed twice (hashed, then written); the output
+   * and document are `migrate`'s however either pass is split. See `MigrateStream`.
+   */
+  migrateStream(options?: MigrateOptions): MigrateStream;
+  /**
+   * Migrate an input read twice in chunks: `input()` is called once per pass; each output piece
+   * goes to `onOutput` (awaited). Output is provisional until the end (a second pass that differs
+   * ends `refused`, `MIGRATE.input-changed`): keep it only when `migrated`.
+   */
+  migrateChunks(
+    input: () => AsyncIterable<Uint8Array | ArrayBuffer | ArrayBufferView> | Iterable<Uint8Array | ArrayBuffer | ArrayBufferView>,
+    onOutput: (piece: Uint8Array) => unknown,
+    options?: MigrateOptions,
+  ): Promise<Omit<MigrateResult, "output">>;
+  /**
+   * Migrate the file `input` into `output` (Node only; M10.6): the named paths checked
+   * (`checkPaths`), the output written beside its target and renamed into place only when
+   * `migrated`; otherwise, and on any failure, `output` is left as it was and no temporary file
+   * stays. A temporary file that cannot be created (a read-only directory) is `FhError` 6.
+   */
+  migrateFile(
+    input: string,
+    output: string | null,
+    options?: MigrateOptions & { report?: string; ledgers?: string[]; patch?: string; chunkSize?: number },
+  ): Promise<Omit<MigrateResult, "output">>;
+  /**
+   * The ledger document (M8, a string) with `entry` (a migrate document's `ledger_entry`, or null)
+   * merged into `ledger` (its text; null or empty is an empty ledger). `FhError` 3 with reason
+   * `"bad-ledger"`, `"ledger-conflict"` or `"bad-options"`. Write it only after the output is
+   * committed (M8.3).
+   */
+  ledgerMerge(ledger: Bytes | null, entry: Record<string, unknown> | string | null): string;
   /**
    * Convert FHR metadata held whole (PyO3 `convert_bytes`): `from` any container but `auto` (a
    * sequence container's header is read), `to` a metadata form or a sequence header. Validated,
@@ -583,4 +635,67 @@ export declare class StripStream {
   /** The strip result; `payload` holds the bytes released at the end (possibly empty). */
   finish(): StripResult & { payload: Uint8Array };
   free(): void;
+}
+
+/** The options of `migrate` (M2): each part a value or its JSON text. */
+export interface MigrateOptions {
+  container?: ContainerName | number;
+  operations?: unknown[] | string;
+  edits?: { op: "set" | "remove"; path: string; value?: unknown }[] | string;
+  ledger?: { source: string; document: string }[] | string;
+  check?: boolean;
+  label?: string;
+}
+
+/** The migrate document (M9, `snake_case`), with `output` from the result's binary data. */
+export interface MigrateResult extends WithJson {
+  status: "migrated" | "unchanged" | "needs-input" | "refused";
+  [key: string]: unknown;
+  /** The migrated bytes (plain); null unless `migrated` without `check`. */
+  output: Uint8Array | null;
+}
+
+/**
+ * A chunked migrate (interface 0.12). Pass 1: `hash` (the whole chunk), then `endHash` ("write",
+ * or "done" for every status but `migrated` and for a check). Pass 2: `pieces` or `write`, then
+ * `finish`. Output is provisional until `finish` (a second pass that differs ends `refused`,
+ * `MIGRATE.input-changed`); calls out of order are `FhError` 5; a call failure finishes the stream.
+ */
+export declare class MigrateStream {
+  readonly handle: number;
+  readonly done: boolean;
+  /** The output's size, once `endHash` answered "write". */
+  readonly outputBytes: number | null;
+  hash(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): "need-more";
+  endHash(): "write" | "done";
+  pieces(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): Generator<Uint8Array, void, unknown>;
+  write(chunk: Uint8Array | ArrayBuffer | ArrayBufferView): Uint8Array;
+  finish(): MigrateResult;
+  free(): void;
+}
+
+/**
+ * Check the named paths of one migrate call (Node only; M13.1): two that are the same file
+ * (identity, or a new path's parent and folded name) are `FhError` 3 with reason `"same-file"`;
+ * an output, report or ledger that exists and is not a regular file is reason `"bad-options"`.
+ */
+export declare function checkPaths(paths: {
+  input?: string;
+  output?: string;
+  report?: string;
+  ledgers?: string[];
+  patch?: string;
+}): Promise<void>;
+
+/**
+ * A file written beside its target and renamed into place (Node only; M10.6). `close` without a
+ * `commit` deletes the temporary file. A temporary file that cannot be created is `FhError` 6.
+ */
+export declare class AtomicOutput {
+  static create(target: string): Promise<AtomicOutput>;
+  readonly target: string;
+  readonly temporary: string;
+  write(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): Promise<void>;
+  commit(): Promise<void>;
+  close(): Promise<void>;
 }

@@ -175,7 +175,7 @@ jobs:
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-20.json
           FH_WASM_NATIVE_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-native-cases.json
           FH_WASM_REQUIRE: '1'
-        run: node --test test/*.test.js
+        run: node --test test/*.test.js test/*.test.mjs
       - name: Receipts
         if: always()
         run: cat target/receipts/*.json
@@ -345,7 +345,7 @@ jobs:
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-${{ matrix.node }}.json
           FH_WASM_NATIVE_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-native-cases.json
           FH_WASM_REQUIRE: '1'
-        run: node --test test/*.test.js
+        run: node --test test/*.test.js test/*.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
