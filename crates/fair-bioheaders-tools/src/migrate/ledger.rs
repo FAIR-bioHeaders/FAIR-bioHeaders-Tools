@@ -333,8 +333,9 @@ impl Ledger {
         crate::engine::guard(|| self.merge_unguarded(other))
     }
 
-    /// Atomic: every entry of `other` is checked against `self` first, so a
-    /// conflict leaves `self` as it was (review thread #380, ledger.rs:341).
+    /// Atomic: every entry of `other` is checked against `self` first, and
+    /// room for all of them is reserved, so a conflict or running out of
+    /// memory leaves `self` as it was (review thread #380, ledger.rs:341).
     /// `other`'s own entries have distinct `old` values (it is a merged
     /// ledger), so checking each against `self` before any is inserted is
     /// the same as checking them in turn.
@@ -348,6 +349,19 @@ impl Ledger {
                 }
             }
         }
+        // Room for every entry before anything changes, so running out of
+        // memory leaves `self` as it was too (M12: never an abort).
+        let n = other.entries.len();
+        self.entries
+            .try_reserve(n)
+            .and_then(|()| self.by_old.try_reserve(n))
+            .and_then(|()| self.by_new.try_reserve(n))
+            .map_err(|_| {
+                MigrateError::out_of_memory(format!(
+                    "memory ran out reserving room to merge {n} ledger entries; use a host with \
+                     more memory"
+                ))
+            })?;
         if self.foreign.is_none() {
             self.foreign = other.foreign;
         }
