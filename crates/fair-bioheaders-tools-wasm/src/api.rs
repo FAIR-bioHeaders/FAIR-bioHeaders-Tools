@@ -24,6 +24,7 @@ use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{
     Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePhase, MigrateStatus, Migration,
 };
+use fair_bioheaders_tools::yaml::YamlLimits;
 use fair_bioheaders_tools::{
     ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
     Engine, EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
@@ -1730,8 +1731,13 @@ pub fn convert_stream_finish(stream: ConvertStream) -> Result<(String, Vec<u8>),
 /// that runs out `FH_E_RANGE`, an engine error its own code.
 ///
 /// In Wasm, room for the document is reserved and released first (it is
-/// built infallibly): when even that does not fit, the failure is the same
-/// code and message without a document, never a trap.
+/// built infallibly), sized from the error itself: its message and pointer
+/// (which quote the caller's input: a pointer, a label, a ledger's name)
+/// and the source values the call had read. When that does not fit, the
+/// failure is the same code, reason and message without a document; when
+/// even room for the message does not fit, the message is cut to its first
+/// KiB. Never a trap. The `reason` is authoritative; the document may be
+/// absent near full memory.
 fn migrate_failure(engine: &Engine, e: &MigrateError) -> Failure {
     let code = match e {
         MigrateError::Usage { .. } => rc::INVALID_ARGUMENT,
@@ -1739,19 +1745,87 @@ fn migrate_failure(engine: &Engine, e: &MigrateError) -> Failure {
         MigrateError::Engine { error, .. } => Failure::from(error.clone()).code,
         _ => rc::INTERNAL,
     };
-    let mut failure = Failure::new(code, e.to_string());
     // A usage error's code (M6.5) is its machine-readable reason, as
     // `"sequence-changed"` is a combine stream's.
-    failure.reason = e.usage_code().map(|c| c.as_str());
-    if reserve_room(ERROR_DOCUMENT_ROOM, "write the migrate error document").is_ok() {
+    let reason = e.usage_code().map(|c| c.as_str());
+    let (message_len, pointer_len) = match e {
+        MigrateError::Usage {
+            message, pointer, ..
+        } => (message.len() + 32, pointer.as_ref().map_or(0, String::len)),
+        MigrateError::OutOfMemory { message, .. } => (message.len() + 32, 0),
+        // An engine error's text is its own (a path, a short message).
+        _ => (1024, 0),
+    };
+    // The message is held in the failure, copied into its JSON head and
+    // written escaped (up to six bytes a byte), the head grown by doubling.
+    let message_room = ERROR_FIXED_ROOM.saturating_add(message_len.saturating_mul(ERROR_PER_BYTE));
+    let source = e.context_migration().map_or(0, |m| {
+        m.source_record_values()
+            .into_iter()
+            .flatten()
+            .fold(0usize, |a, v| a.saturating_add(value_tree(v)))
+    });
+    let document_room = message_room
+        .saturating_add(DOCUMENT_FIXED)
+        .saturating_add(
+            message_len
+                .saturating_add(pointer_len)
+                .saturating_mul(ERROR_PER_BYTE),
+        )
+        .saturating_add(source.saturating_mul(2));
+    if reserve_room(document_room, "write the migrate error document").is_ok() {
+        let mut failure = Failure::new(code, e.to_string());
+        failure.reason = reason;
         failure.document = Some(Box::new(e.to_json_value(engine)));
+        return failure;
     }
+    let message = if reserve_room(message_room, "write the migrate error").is_ok() {
+        e.to_string()
+    } else {
+        // Room for the message itself is gone: its first KiB, from a
+        // writer that stops there (the emergency block holds it).
+        let mut cut = Cut(String::new(), 1024, false);
+        let _ = std::fmt::write(&mut cut, format_args!("{e}"));
+        if cut.2 {
+            cut.0.push_str(" [cut: memory ran out]");
+        }
+        cut.0
+    };
+    let mut failure = Failure::new(code, message);
+    failure.reason = reason;
     failure
 }
 
-/// Room for an M9.2 error document (Wasm only): its keys, the source the
-/// call had read and the engine's provenance, a few KiB, with margin.
-const ERROR_DOCUMENT_ROOM: usize = 64 << 10;
+/// A writer that keeps the first `.1` bytes (at a character boundary) and
+/// notes in `.2` that it dropped the rest.
+struct Cut(String, usize, bool);
+
+impl std::fmt::Write for Cut {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let room = self.1.saturating_sub(self.0.len());
+        if s.len() <= room {
+            self.0.push_str(s);
+            return Ok(());
+        }
+        let mut end = room;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.0.push_str(&s[..end]);
+        self.2 = true;
+        self.1 = self.0.len();
+        Ok(())
+    }
+}
+
+/// Fixed room for an M9.2 error document (Wasm only): its keys, the
+/// engine's provenance and the small buffers that write it.
+const ERROR_FIXED_ROOM: usize = 64 << 10;
+
+/// Room per byte of an error's message and pointer: held, copied into the
+/// tree and the head, written escaped (a control character is six bytes),
+/// the text grown by doubling.
+const ERROR_PER_BYTE: usize = 16;
 
 /// The `bad-options` usage error (M6.5) for an argument the engine never
 /// sees as a value: an unknown container, an entry that is not a
@@ -1773,12 +1847,85 @@ fn migrate_container(engine: &Engine, c: i32) -> Result<Container, Failure> {
 }
 
 /// The options document (M2): `operations`, `edits`, `ledger`,
-/// `check_only`, `label`; empty is the defaults.
-fn migrate_options(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, Failure> {
+/// `check_only`, `label`; empty is the defaults. Also the room the
+/// options take while a migration uses them ([`options_room`]).
+///
+/// In Wasm the document is read only after room for reading it is
+/// reserved (M12, never a trap): its text, its tree and the options built
+/// from it, by [`json_room`], its nodes counted up to the reader's limit
+/// (five times `yaml_nodes`).
+fn migrate_options(engine: &Engine, json: &[u8]) -> Result<(MigrateOptions, usize), Failure> {
     if json.is_empty() {
-        return Ok(MigrateOptions::default());
+        return Ok((MigrateOptions::default(), 0));
     }
-    MigrateOptions::from_json(engine, json).map_err(|e| migrate_failure(engine, &e))
+    let cap = limit_of(engine, LimitKind::MetadataBytes);
+    if json.len() as u64 <= cap {
+        let nodes = limit_of(engine, LimitKind::YamlNodes).saturating_mul(5);
+        reserve_migrate_room(engine, json_room(json, nodes), "read the migrate options")?;
+    }
+    let options =
+        MigrateOptions::from_json(engine, json).map_err(|e| migrate_failure(engine, &e))?;
+    Ok((options, options_room(json)))
+}
+
+/// The room a migration takes beside its input for the options it uses
+/// (Wasm only), reserved before each call that may use them: the ledger
+/// documents read and merged, the operations' and edits' values copied
+/// into the record and the document, the label copied into the ledger
+/// entry. Counted from the options text, every node (the ledger
+/// documents' too: they are strings of it) and byte charged, plus the
+/// engine's stream room.
+fn options_room(json: &[u8]) -> usize {
+    if json.is_empty() {
+        return 0;
+    }
+    json_room(json, u64::MAX).saturating_add(256 << 10)
+}
+
+/// Reserve `bytes` (Wasm only) for a migrate call: `FH_E_RANGE` with the
+/// out-of-memory error document when they cannot be had.
+fn reserve_migrate_room(engine: &Engine, bytes: usize, what: &str) -> Result<(), Failure> {
+    reserve_room(bytes, what)
+        .map_err(|f| migrate_failure(engine, &MigrateError::out_of_memory(f.message)))
+}
+
+/// Room for reading JSON text with the engine's reader and holding what is
+/// built from it (Wasm only): a fixed allowance, [`JSON_PER_BYTE`] a byte
+/// and [`JSON_PER_NODE`] a node, the nodes counted from the text's
+/// delimiters (`[`, `{`, `,`, `:`; an upper estimate) up to `node_cap`,
+/// the reader's limit.
+fn json_room(text: &[u8], node_cap: u64) -> usize {
+    let delimiters = text
+        .iter()
+        .filter(|b| matches!(b, b'[' | b'{' | b',' | b':'))
+        .count();
+    let nodes = (delimiters as u64)
+        .saturating_add(1)
+        .min(node_cap.saturating_add(1));
+    let nodes = usize::try_from(nodes).unwrap_or(usize::MAX);
+    JSON_FIXED
+        .saturating_add(text.len().saturating_mul(JSON_PER_BYTE))
+        .saturating_add(nodes.saturating_mul(JSON_PER_NODE))
+}
+
+/// [`json_room`]'s fixed allowance.
+const JSON_FIXED: usize = 256 << 10;
+/// [`json_room`] per byte of text: the text, its strings, their copies
+/// (an options document's label in the ledger entry and the document),
+/// the text written again (a ledger rewritten).
+const JSON_PER_BYTE: usize = 12;
+/// [`json_room`] per node: the tree, the vectors that grow by doubling as
+/// it is read, the values built from it.
+const JSON_PER_NODE: usize = 256;
+
+/// The value of an engine limit (`u64::MAX` when unbounded).
+fn limit_of(engine: &Engine, kind: LimitKind) -> u64 {
+    engine
+        .provenance()
+        .limits_applied
+        .iter()
+        .find(|(k, _, _)| k == kind.as_str())
+        .map_or(u64::MAX, |&(_, value, _)| value)
 }
 
 /// An upper estimate of the M9 document's JSON tree (`Migration::to_json`),
@@ -1787,6 +1934,19 @@ fn migration_tree(m: &Migration) -> usize {
     let text = |s: Option<&String>| s.map_or(0, |s| 2 * s.len());
     let value = |v: Option<&Value>| v.map_or(TREE_NODE, value_tree);
     let mut tree: usize = 96 * TREE_NODE + 8192;
+    // The source record's `schema` and `schemaVersion` (record values) and
+    // the ledger entry (its `file` is the caller's label).
+    for v in m.source_record_values().into_iter().flatten() {
+        tree = tree.saturating_add(value_tree(v));
+    }
+    if let Some(entry) = &m.ledger_entry {
+        tree = tree.saturating_add(
+            2 * (entry.file.as_ref().map_or(0, String::len)
+                + entry.header_type.len()
+                + entry.old.len()
+                + entry.new.len()),
+        );
+    }
     for c in &m.changes {
         tree = tree
             .saturating_add(16 * TREE_NODE)
@@ -1860,7 +2020,8 @@ pub fn migrate_bytes(
     options: &[u8],
 ) -> Result<(String, Vec<u8>), Failure> {
     let container = migrate_container(engine, c)?;
-    let options = migrate_options(engine, options)?;
+    let (options, room) = migrate_options(engine, options)?;
+    reserve_migrate_room(engine, room, "migrate with these options")?;
     let mut m = engine
         .migrate_bytes(container, input, &options)
         .map_err(|e| migrate_failure(engine, &e))?;
@@ -1878,6 +2039,8 @@ pub struct MigrateStream {
     engine: Engine,
     pass: MigratePass,
     done: Option<String>,
+    /// The options' room ([`options_room`]), reserved before every call.
+    room: usize,
 }
 
 /// The pass a chunked migrate is in, as the host sees it.
@@ -1922,6 +2085,10 @@ impl MigrateStream {
     }
 
     fn live(&mut self) -> Result<&mut EngineMigrateStream, Failure> {
+        let room = self.room;
+        if room > 0 && self.stream.is_some() {
+            reserve_migrate_room(&self.engine, room, "migrate with these options")?;
+        }
         self.stream
             .as_mut()
             .ok_or_else(|| migrate_state("the migrate stream is finished"))
@@ -1938,7 +2105,8 @@ pub fn migrate_stream_new(
     options: &[u8],
 ) -> Result<MigrateStream, Failure> {
     let container = migrate_container(engine, c)?;
-    let options = migrate_options(engine, options)?;
+    let (options, room) = migrate_options(engine, options)?;
+    reserve_migrate_room(engine, room, "migrate with these options")?;
     let stream = engine
         .migrate_stream(container, options)
         .map_err(|e| migrate_failure(engine, &e))?;
@@ -1947,6 +2115,7 @@ pub fn migrate_stream_new(
         engine: engine.clone(),
         pass: MigratePass::Hash,
         done: None,
+        room,
     })
 }
 
@@ -2046,6 +2215,7 @@ pub fn migrate_stream_finish(stream: MigrateStream) -> Result<(String, Vec<u8>),
         engine,
         pass: _,
         done,
+        room,
     } = stream;
     let Some(mut live) = stream else {
         return Ok((
@@ -2053,6 +2223,7 @@ pub fn migrate_stream_finish(stream: MigrateStream) -> Result<(String, Vec<u8>),
             Vec::new(),
         ));
     };
+    reserve_migrate_room(&engine, room, "migrate with these options")?;
     let mut out = Vec::new();
     let m = live
         .finish(&mut out)
@@ -2065,52 +2236,75 @@ pub fn migrate_stream_finish(stream: MigrateStream) -> Result<(String, Vec<u8>),
     Ok((json, out))
 }
 
-/// A `ledger_entry` (M8.3) as the host passes it: empty or `null` for none,
-/// else an object with exactly the keys `file` (a string or null; may be
-/// absent), `header_type`, `old` and `new` (strings). Anything else is
-/// `bad-options`, as PyO3 refuses a dict with other keys.
+/// A `ledger_entry` (M8.3) as the host passes it: empty, white space or
+/// `null` for none, else an object with exactly the keys `file` (a string
+/// or null; may be absent), `header_type`, `old` and `new` (strings), read
+/// with the engine's JSON reader (duplicate keys refused, at most
+/// `metadata_bytes`, its room reserved first in Wasm). Anything else is
+/// `bad-options`, as PyO3 refuses a dict with other keys (T054a item 43).
 fn ledger_entry(engine: &Engine, entry: &[u8]) -> Result<Option<LedgerEntry>, Failure> {
     let bad = |m: &str| migrate_bad_options(engine, format!("entry: {m}"));
-    if entry.iter().all(u8::is_ascii_whitespace) {
+    let trimmed = entry.trim_ascii();
+    if trimmed.is_empty() || trimmed == b"null" {
         return Ok(None);
     }
-    let cap = engine
-        .provenance()
-        .limits_applied
-        .iter()
-        .find(|(kind, _, _)| kind == LimitKind::MetadataBytes.as_str())
-        .map_or(u64::MAX, |&(_, value, _)| value);
+    let cap = limit_of(engine, LimitKind::MetadataBytes);
     if entry.len() as u64 > cap {
         return Err(bad(&format!(
             "over the metadata_bytes limit of {cap} bytes"
         )));
     }
-    let parsed: Json = serde_json::from_slice(entry).map_err(|e| bad(&format!("not JSON: {e}")))?;
-    let Json::Object(map) = parsed else {
-        if parsed.is_null() {
-            return Ok(None);
-        }
+    // An object or nothing: anything else is refused before it is read
+    // (a hostile `[0,0,...]` costs nothing).
+    if trimmed.first() != Some(&b'{') {
+        return Err(bad("must be a ledger_entry object or null"));
+    }
+    let text = std::str::from_utf8(entry).map_err(|_| bad("not UTF-8"))?;
+    // Four members and their scalars.
+    let limits = YamlLimits {
+        nodes: 8,
+        depth: 2,
+        scalar_bytes: cap,
+    };
+    reserve_migrate_room(
+        engine,
+        json_room(entry, limits.nodes),
+        "read the ledger entry",
+    )?;
+    let loaded = fair_bioheaders_tools::json::load(text, limits)
+        .map_err(|e| bad(&format!("not a ledger_entry: {}", e.message)))?;
+    let Some(Value::Object(members)) = loaded.value else {
         return Err(bad("must be a ledger_entry object or null"));
     };
-    for key in map.keys() {
-        if !matches!(key.as_str(), "file" | "header_type" | "old" | "new") {
-            return Err(bad(&format!("unknown key {key:?}")));
+    let mut file = None;
+    let (mut header_type, mut old, mut new) = (None, None, None);
+    for (key, value) in members {
+        let slot = match key.as_str() {
+            "file" => {
+                file = match value {
+                    Value::Null => None,
+                    Value::String(s) => Some(s),
+                    _ => return Err(bad("file must be a string or null")),
+                };
+                continue;
+            }
+            "header_type" => &mut header_type,
+            "old" => &mut old,
+            "new" => &mut new,
+            _ => return Err(bad(&format!("unknown key {key:?}"))),
+        };
+        match value {
+            Value::String(s) => *slot = Some(s),
+            _ => return Err(bad(&format!("{key} must be a string"))),
         }
     }
-    let string = |key: &str| match map.get(key) {
-        Some(Json::String(s)) => Ok(s.clone()),
-        _ => Err(bad(&format!("{key} must be a string"))),
-    };
-    let file = match map.get("file") {
-        None | Some(Json::Null) => None,
-        Some(Json::String(s)) => Some(s.clone()),
-        Some(_) => return Err(bad("file must be a string or null")),
-    };
+    let need =
+        |v: Option<String>, key: &str| v.ok_or_else(|| bad(&format!("{key} must be a string")));
     Ok(Some(LedgerEntry::new(
         file,
-        string("header_type")?,
-        string("old")?,
-        string("new")?,
+        need(header_type, "header_type")?,
+        need(old, "old")?,
+        need(new, "new")?,
     )))
 }
 
@@ -2132,6 +2326,26 @@ pub fn ledger_merge(
 ) -> Result<(String, Vec<u8>), Failure> {
     let entry = ledger_entry(engine, entry)?;
     let fail = |e: MigrateError| migrate_failure(engine, &e);
+    // Room (Wasm only) for reading the ledger, holding its entries and
+    // writing it again: by its text and nodes when it is read at all (the
+    // engine refuses a ledger whose top level is not an object, and one
+    // over `metadata_bytes`, before reading it), and the entry's text.
+    let cap = limit_of(engine, LimitKind::MetadataBytes);
+    let read = ledger.len() as u64 <= cap && ledger.trim_ascii_start().first() == Some(&b'{');
+    let room = if read {
+        json_room(ledger, (cap / 22).saturating_add(16))
+    } else {
+        JSON_FIXED
+    }
+    .saturating_add(entry.as_ref().map_or(0, |e| {
+        JSON_PER_BYTE.saturating_mul(
+            e.file.as_ref().map_or(0, String::len)
+                + e.header_type.len()
+                + e.old.len()
+                + e.new.len(),
+        )
+    }));
+    reserve_migrate_room(engine, room, "merge the ledger")?;
     let mut merged = Ledger::from_json_with(engine, ledger, "ledger").map_err(fail)?;
     if let Some(entry) = entry {
         merged.insert(entry).map_err(fail)?;

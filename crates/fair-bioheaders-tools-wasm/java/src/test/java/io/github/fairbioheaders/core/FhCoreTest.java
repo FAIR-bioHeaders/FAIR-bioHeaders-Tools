@@ -3207,6 +3207,7 @@ class FhCoreTest {
         byte[] file = corpus("valid/fasta-lf.fhr.fasta");
         byte[] big = migratable(FhCore.load().engine(), file, 1 << 20);
         java.util.Set<String> ranOut = new java.util.TreeSet<>();
+        java.util.Set<String> hashAbove = new java.util.TreeSet<>();
         Object[][] cases = {
             {"plain", big},
             {"gzip (two decoders and the restamp in pass 1)", gzip(big, 9)},
@@ -3215,7 +3216,10 @@ class FhCoreTest {
             String what = (String) c[0];
             byte[] data = (byte[]) c[1];
             FhCore.Result reference = FhCore.load().engine().migrate(data);
-            long[] swept = sweepFree(what, 0, 1 << 16, BAND, free -> {
+            // Review of P12 (M3): coarse steps of 4 MiB, so that the fine pass runs from 0 bytes
+            // free (the fit is within 4 MiB) and visits the first edge, where pass 1 itself runs
+            // out, not only the ones above a coarse step.
+            long[] swept = sweepFree(what, 0, 4L << 20, 1 << 16, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 FhMigrateStream before = engine.migrateStream(FhCore.C_AUTO, null);
@@ -3249,6 +3253,9 @@ class FhCoreTest {
                             || e.getMessage().contains("does not fit"), e.getMessage());
                     if (!e.getMessage().contains("cannot allocate")) {
                         ranOut.add(phase);
+                        if (phase.equals("hash") && free > 0) {
+                            hashAbove.add(what);
+                        }
                         if (s != null) {
                             assertEquals(5, assertThrows(FhException.class, s::finish).code(), where);
                         }
@@ -3278,5 +3285,107 @@ class FhCoreTest {
         // The module itself ran out in both passes, each call's working room reserved first.
         assertTrue(ranOut.contains("hash"), ranOut.toString());
         assertTrue(ranOut.contains("write"), ranOut.toString());
+        // Pass 1 ran out with memory free, above the first step, in each case: the sweep
+        // reached that edge rather than starting past it.
+        assertEquals(java.util.Set.of("plain", "gzip (two decoders and the restamp in pass 1)"), hashAbove);
+    }
+
+    @Test
+    void migratesOptionsLedgersAndEntriesAcrossThePointWhereMemoryRunsOutAreRangeOrTheResult() throws Exception {
+        // Review of P12 (H1), as the JS host's memory-11 sweep but smaller (each Chicory step
+        // holds the rest of its 2 GiB): a long label and a large operation for fh_migrate_bytes,
+        // a ledger option for fh_migrate_stream_new, a large ledger and a large entry for
+        // fh_migrate_ledger_merge. Each call reserves room in proportion to its options, ledger
+        // and entry before it parses them: every step is FH_E_RANGE or the reference outcome
+        // (the result, or the usage error with its reason), never a trap, and the instance stays
+        // usable.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        int k256 = 1 << 18;
+        java.util.function.IntFunction<String> b64 = i -> {
+            try {
+                return java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(("v" + i).getBytes(StandardCharsets.UTF_8)));
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        StringBuilder entries = new StringBuilder();
+        for (int i = 0; i < 1500; i++) {
+            entries.append(i == 0 ? "" : ",").append("{\"file\":\"f").append(i).append(".fa\",\"header_type\":\"FHR\",")
+                    .append("\"old\":\"").append(b64.apply(2 * i)).append("\",\"new\":\"").append(b64.apply(2 * i + 1))
+                    .append("\"}");
+        }
+        String ledger = "{\"ledger_version\":\"1.0\",\"entries\":[" + entries + "]}";
+        String label = "{\"label\":\"" + "x".repeat(k256) + "\"}";
+        String ops = "{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":\"" + "a".repeat(k256) + "\"}]}";
+        String pointer = "{\"edits\":[{\"op\":\"remove\",\"path\":\"/" + "a".repeat(k256) + "\"}]}";
+        String ledgerOption = "{\"ledger\":[{\"source\":\"l.json\",\"document\":" + JSON.writeValueAsString(ledger) + "}]}";
+        String entry = "{\"file\":\"" + "f".repeat(k256) + "\",\"header_type\":\"FHR\",\"old\":\"" + b64.apply(0)
+                + "\",\"new\":\"" + b64.apply(1) + "\"}";
+        interface Call {
+            Object run(FhEngine e) throws Exception;
+        }
+        Call streamed = e -> {
+            try (FhMigrateStream s = e.migrateStream(FhCore.C_AUTO, ledgerOption)) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                s.hash(file);
+                if (s.endHash()) {
+                    s.write(file, 0, file.length, out::write);
+                }
+                FhCore.Result r = s.finish();
+                out.write(r.data());
+                return List.of(r.json(), java.util.HexFormat.of().formatHex(out.toByteArray()));
+            }
+        };
+        Object[][] cases = {
+            {"fh_migrate_bytes, a 256 KiB label", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, label))},
+            {"fh_migrate_bytes, an operation adding 256 KiB", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, ops))},
+            {"fh_migrate_bytes, a usage error at a 256 KiB pointer", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, pointer))},
+            {"fh_migrate_stream_new, a ledger option of 1,500 entries", streamed},
+            {"fh_migrate_ledger_merge, a ledger of 1,500 entries", (Call) e -> e.ledgerMerge(ledger, null)},
+            {"fh_migrate_ledger_merge, an entry with a 256 KiB file", (Call) e -> e.ledgerMerge(null, entry)},
+        };
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            Call call = (Call) c[1];
+            Call outcome = e -> {
+                try {
+                    return call.run(e);
+                } catch (FhException x) {
+                    if (x.code() == 4 || x.code() == 9) {
+                        throw x;
+                    }
+                    return List.of(x.code(), String.valueOf(x.reason()));
+                }
+            };
+            Object reference = outcome.run(FhCore.load().engine());
+            long[] swept = sweepFree(what, 0, 1 << 20, 1 << 18, BAND, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                Object r = null;
+                try {
+                    r = outcome.run(engine);
+                } catch (FhException x) {
+                    assertEquals(4, x.code(), where + ": " + x.getMessage());
+                }
+                assertFalse(core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                if (r == null) {
+                    return false;
+                }
+                assertEquals(reference, r, where);
+                return true;
+            });
+            System.out.println(what + ": first result with " + swept[0] + " bytes free (" + swept[1] + " range steps)");
+        }
+    }
+
+    private static List<String> whole(FhCore.Result r) {
+        return List.of(r.json(), java.util.HexFormat.of().formatHex(r.data()));
     }
 }

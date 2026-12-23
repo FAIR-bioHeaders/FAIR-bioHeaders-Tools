@@ -431,6 +431,15 @@ impl MigrateError {
         }
     }
 
+    /// The migration the call had got to (its `source`, M9.2), when the
+    /// error carries one: for a binding that sizes the error document
+    /// before building it (Wasm, which reserves its room first). Not part
+    /// of the stable API.
+    #[doc(hidden)]
+    pub fn context_migration(&self) -> Option<&Migration> {
+        self.context().0.as_deref()
+    }
+
     fn context(&self) -> &ErrorContext {
         match self {
             MigrateError::Usage { context, .. }
@@ -1142,6 +1151,18 @@ impl Migration {
             source_schema_version: None,
             record: None,
         }
+    }
+
+    /// The source record's `schema` and `schemaVersion` values, as the
+    /// document's `source.schema` and `source.schema_version` write them:
+    /// for a binding that sizes the document before building it (Wasm).
+    /// Not part of the stable API.
+    #[doc(hidden)]
+    pub fn source_record_values(&self) -> [Option<&Value>; 2] {
+        [
+            self.source_schema.as_ref(),
+            self.source_schema_version.as_ref(),
+        ]
     }
 
     /// What a source's report says before anything is decided: its
