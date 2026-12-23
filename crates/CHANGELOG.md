@@ -332,21 +332,33 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   with one `MIGRATE.comment-removed` warning. A migrated file returns its
   ledger entry once it is checked against the ledger (M3.1 step 9,
   `ledger-conflict`), and the written output is verified again in full
-  under the target contract (M10.1): a failure there is an internal error,
-  never `migrated`. Lines among the header lines count against
-  `header_bytes` (`LIMIT.header-bytes`, exit 4; raise the limit to
-  migrate), and a written header over the header limits is refused by the
-  limit (M3.1 step 7). `check_only` runs pass 1 only and reports the size,
+  under the target contract (M10.1): a failure there is an internal error
+  (`migrate bug [tag]`), never `migrated`. Lines before or among the header
+  lines count against `header_bytes` (`LIMIT.header-bytes`, exit 4; raise
+  the limit to migrate); lines after the last header line (GFF3
+  directives, say) are not held and do not count. A written header over the
+  header limits is refused by the limit (M3.1 step 7). `no-target` and
+  `reserved-pointer` (M3.1 step 2) are returned as soon as the header block
+  has ended, before the payload is read. `check_only` runs pass 1 only and reports the size,
   checksum and ledger entry a real run would give. `migrate_path` calls
-  `check_paths`, re-checks the opened input's identity (Unix), writes to an
-  `AtomicOutput` beside the target and returns a `PathMigration` whose
-  `commit` renames it into place (dropping it deletes the temporary file).
-  `MigrateStream` is the push form (`hash`, `end_hash` giving a
-  `MigratePhase`, `write` with an output budget, `finish`). New public
-  items: `MigratePhase`, `MigrateStream`, `PathMigration`, `Compression`,
-  `ErrorContext` (opaque; the M9.2 error document now fills `source`,
-  `container` and `compression` for a usage error) and the `Migration`
-  fields `container`, `compression` and `operations_applied`. The
+  `check_paths`, re-checks the opened input's identity (Unix), reads both
+  passes through one handle, writes to an `AtomicOutput` beside the target
+  and returns a `PathMigration` whose `commit` renames it into place
+  (dropping it deletes the temporary file). An input replaced between the
+  passes is `refused` (`MIGRATE.input-changed`); an output target that has
+  become the input is `same-file`, checked before the output is created and
+  again at `commit`. `MigrateStream` is the push form (`hash`, `end_hash`
+  giving `MigratePhase::Write { output_bytes }` or `MigratePhase::Done`,
+  `write` with an output budget that may be set at any point, `finish`; a
+  metadata output is released whole by `finish`). New public items:
+  `MigratePhase`, `MigrateStream`, `PathMigration`, `Compression` (in the
+  vocabulary snapshot as `migrateCompression`), `ErrorContext`,
+  `MigrateError::engine_error` and the `Migration` fields `container`,
+  `compression` and `operations_applied`. `MigrateError`'s variants are
+  struct variants (`Usage`, `OutOfMemory { message, context }`,
+  `Engine { error, context }`, each `#[non_exhaustive]`) whose opaque
+  `ErrorContext` fills the M9.2 error document's `source`, `container` and
+  `compression` once selection has run. The
   `migrate` module is no longer `#[doc(hidden)]`: STABILITY.md section 8
   applies. Every entry point runs under the engine's panic guard; in Wasm
   room is reserved for the working record and the record checks
@@ -356,12 +368,18 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   default suggestions, and pins every decision in
   `tests/data/migrate/sweep.json`; a ledger chain FHR to FHP and FHGFF3
   built from corpus shapes; unit tests for payload identity, idempotence,
-  determinism, tampered headers and payloads, gzip and BGZF, the M15.1
-  worked example, the stream split every way, the path variant and the
-  limits; and a `migrate` fuzz target.
+  determinism, tampered headers and payloads, gzip (multi-member,
+  truncated) and BGZF (several blocks), the M15.1 worked example, the
+  stream split every way (FASTA, CRLF, GFF3, metadata), the path variant
+  and the limits; and a `migrate` fuzz target that builds valid files and
+  compares the stream form with `migrate_bytes` (scheduled in CI). The
+  sweep's golden pins need, warning and diagnostic codes and the output
+  checksum, and every migrated output is checked against `changes[]`
+  (M10.5).
 - Internal, no behaviour change: `StripPump` can keep its header lines,
-  report where the header block ended and record a sniffed metadata
-  container; `combine` gains a deferred restamp (`Restamp`) and a stream
+  report where the header block ended and where the latest header line was,
+  and record a sniffed metadata container (it grows by about 40 bytes, also
+  on wasm32); `combine` gains a deferred restamp (`Restamp`) and a stream
   that starts in its write pass; the YAML reader's block-scalar helpers
   are shared with migrate's side scan. Every existing output, including
   the frozen `python` and `test-narrow` profiles, is unchanged.
