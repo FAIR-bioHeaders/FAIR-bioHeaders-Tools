@@ -1087,7 +1087,10 @@ fn header_only_changes_are_caught_in_every_form() {
     let refused = |m: &Migration, what: &str| {
         assert_eq!(m.status, MigrateStatus::Refused, "{what}");
         assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"], "{what}");
-        assert!(m.ledger_entry.is_none() && m.checksum_after.is_none(), "{what}");
+        assert!(
+            m.ledger_entry.is_none() && m.checksum_after.is_none(),
+            "{what}"
+        );
     };
     refused(
         &two_feeds(&engine, Container::Fasta, &input, &longer),
@@ -1762,8 +1765,7 @@ fn gzip_comment_lines_among_the_header_lines_reach_the_limit_not_memory() {
     assert!(m.refused_by_limit());
     // ... and win over an operation that would be a usage error.
     let options = MigrateOptions {
-        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/no-such-field"}]"#)
-            .unwrap(),
+        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/no-such-field"}]"#).unwrap(),
         ..MigrateOptions::default()
     };
     let m = migrate(&engine, Container::Fasta, &packed, &options);

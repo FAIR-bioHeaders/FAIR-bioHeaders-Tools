@@ -676,8 +676,11 @@ fn the_pointer_keyed_sweep_values_clear_real_needs() {
     working["relatedLink"] = json!(["https://exa mple.org/"]);
     let run = |operations: &[Json]| {
         let mut options = MigrateOptions::default();
-        options.operations =
-            parse_patch(&engine, Json::Array(operations.to_vec()).to_string().as_bytes()).unwrap();
+        options.operations = parse_patch(
+            &engine,
+            Json::Array(operations.to_vec()).to_string().as_bytes(),
+        )
+        .unwrap();
         engine
             .migrate_bytes(Container::Fasta, &bytes, &options)
             .unwrap()
