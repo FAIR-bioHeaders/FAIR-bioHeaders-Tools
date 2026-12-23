@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: MPL-2.0
+# Sole producer of the required python-ci-ok context (Tools #266).
+name: Python CI gate
+
+on:
+  pull_request:
+    branches: [main]
+    # No paths filter: the changes job applies it, so the summary check
+    # reports on every pull request (changed-paths.yml).
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    # The same paths as the push filter in pytest.yaml; keep the two lists in step.
+    uses: ./.github/workflows/changed-paths.yml
+    with:
+      paths: |
+        .github/workflows/python-ci.yml
+        .github/workflows/pytest.yaml
+        .github/workflows/changed-paths.yml
+        bioheaders/**
+        compat/**
+        CITATION.cff
+        README.md
+        CHANGELOG.md
+        AGENTS.md
+        LICENSE
+        .claude-plugin/marketplace.json
+        docker/requirements.in
+        docker/requirements.txt
+        docs/CAPABILITY-MATRIX.md
+        docs/PIN-AUDIT.md
+        docs/FHT-SELECTION-DESIGN.md
+        scripts/check_jats_1_4.py
+        examples/**
+        fasta/**
+        fhr/**
+        gfa/**
+        plugins/**
+        references/**
+        tests/**
+        !tests/galaxy_metadata_tool_test.py
+        __init__.py
+        fhr.py
+        fhr_convert.py
+        fhr_schema.json
+        fhr_validate.py
+        poetry.lock
+        pyproject.toml
+        pytest.ini
+        .pytest.ini
+        pytest.toml
+        .pytest.toml
+        conftest.py
+        setup.cfg
+        tox.ini
+        mypy.ini
+        .mypy.ini
+        .github/scripts/test-python-ci-paths.sh
+        scripts/check_release_versions.py
+        scripts/render_capability_matrix.py
+
+  snapshot:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    uses: ./.github/workflows/pytest.yaml
+
+  python-ci-ok:
+    name: python-ci-ok
+    if: always()
+    needs: [changes, snapshot]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all snapshot tests or a confirmed path skip
+        env:
+          DETECTION: ${{ needs.changes.result }}
+          CHANGED: ${{ needs.changes.outputs.changed }}
+          SNAPSHOT: ${{ needs.snapshot.result }}
+        run: |
+          echo "Detection $DETECTION, changed $CHANGED, snapshot $SNAPSHOT"
+          case "$DETECTION:$CHANGED:$SNAPSHOT" in
+            success:true:success|success:false:skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac
