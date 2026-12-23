@@ -1806,6 +1806,33 @@ fn gzip_comment_lines_among_the_header_lines_reach_the_limit_not_memory() {
     let doc: serde_json::Value = serde_json::from_str(&usage.to_json(&engine)).unwrap();
     assert_eq!(doc["checksum"]["verified"], true);
     assert!(doc["checksum"]["before"].is_string() && doc["target"].is_object());
+    // An already-current record (M3.3, step 4) is refused by the limit
+    // too, with no identity ledger entry: the limit is decided before M3.3.
+    let fasta = String::from_utf8(fasta_of(&fhr30())).unwrap();
+    let (first, rest) = fasta.split_once('\n').unwrap();
+    let text = format!("{first}\n{}{rest}", ";\n".repeat(3 << 20));
+    let input = restamped(Container::Fasta, &text);
+    // The record is already current: without the comment lines it is
+    // unchanged, with its identity entry.
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        fasta.as_bytes(),
+        &MigrateOptions::default(),
+    );
+    assert_eq!(m.status, MigrateStatus::Unchanged, "{:?}", m.diagnostics);
+    assert!(m.ledger_entry.is_some());
+    let engine = tight(200, &input, Container::Fasta);
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        &gzip(&input),
+        &MigrateOptions::default(),
+    );
+    assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.diagnostics);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.refused_by_limit());
+    assert!(m.ledger_entry.is_none());
 }
 
 /// The held-lines limit against what M3.1 decides before it (review N2,
