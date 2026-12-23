@@ -171,8 +171,8 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
             }
             // An alias is a node like a scalar: as a value it moves the
             // frame on, as a key it is the key, the anchored scalar's value
-            // (review thread #381, style.rs:168: `a: &x 1\nb: *x\nc: |` put
-            // `c`'s block under the wrong pointer). An alias of a
+            // (#382 for the value case; review thread #381, style.rs:168: `a: &x 1\nb: *x\nc: |`
+            // put `c`'s block under the wrong pointer). An alias of a
             // collection is no key a record can have; it gives the empty
             // key.
             Event::Alias(id) => {
@@ -268,6 +268,18 @@ mod tests {
                 ("/a".to_owned(), ">-".to_owned()),
                 ("/b/0".to_owned(), "|".to_owned()),
                 ("/c/d~1e".to_owned(), "|2+".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_alias_consumes_one_mapping_value_or_sequence_item() {
+        let text = "a: &x 1\nb: *x\nc: |\n  text\nd:\n- *x\n- >-\n  more\n";
+        assert_eq!(
+            blocks(text),
+            [
+                ("/c".to_owned(), "|".to_owned()),
+                ("/d/1".to_owned(), ">-".to_owned()),
             ]
         );
     }
