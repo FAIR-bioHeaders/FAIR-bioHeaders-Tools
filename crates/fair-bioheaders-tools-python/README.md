@@ -252,9 +252,10 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   (`{"op": "set" | "remove", "path", "value"}`, the CLI's `--set`/`--remove`;
   M6.3) and `ledger` (`{"source": NAME, "document": TEXT}` items; M8) are each
   a list or JSON text (`str` or bytes). Values are passed exactly: `int` of any
-  size (also past CPython's 4300-digit string-conversion limit, through
-  `Decimal`; the engine's `scalar_bytes` still applies), finite `float` by its
-  `repr`, `decimal.Decimal` by its digits. Each
+  size (also past CPython's integer string-conversion limit, whatever
+  `sys.set_int_max_str_digits` sets: converted in chunks under it, without
+  the `decimal` module; the engine's `scalar_bytes` still applies), finite
+  `float` by its `repr`, `decimal.Decimal` by its digits. Each
   part is read as its own member of the engine's options document, so text
   that is not exactly one JSON value is `bad-options` and cannot set another
   option; each part has its own M12 limits (at most `metadata_bytes`, five
@@ -289,10 +290,12 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   safe route for a file. `source` names the ledger in messages.
 - `migrate_check_paths(input, output=None, report=None, ledgers=(),
   patch=None, *, engine=None)` refuses named paths that are the same file
-  (`same-file`: by device and inode, or for new names by NFC and case
-  folding) and report or ledger targets that are not regular files or new
-  paths (`bad-options`). Call it before anything else and again before each
-  later commit; `migrate_path` calls it too. `engine` gives an error
+  (`same-file`: by device and inode on Unix; on Windows by canonical path,
+  so a hard link to the input is not caught there, an open gap of M13.1;
+  for new names by NFC and case folding) and report or ledger targets that
+  are not regular files or new paths (`bad-options`). Call it before
+  anything else and again before each later commit; `migrate_path` calls it
+  too. `engine` gives an error
   document its provenance; by default that of `Engine()`, a `family-1`
   engine with the default limits (the same for `AtomicOutput`).
 - `AtomicOutput(target, *, engine=None)` writes a file beside `target`
@@ -309,8 +312,10 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
 **Numbers in the document.** The `dict` converts numbers as every result
 does: an integer exactly (any size), a decimal as the nearest `float` unless
 the engine was built with `exact_decimals=True`, which gives
-`decimal.Decimal`. A `float` loses what the engine kept: a value reported as
-`number-not-representable` reads as its nearest float, and `1e-400` as `0.0`.
+`decimal.Decimal`. An integer is built from its bytes, so neither the
+digit limit nor the `decimal` module bounds it. A `float` loses what the
+engine kept: a value reported as `number-not-representable` reads as its
+nearest float, and `1e-400` as `0.0`.
 `report_json` keeps the engine's text unchanged (`1e-400` written out in
 full); write it, not `json.dumps(report)`, for a report file (the CLI's
 `--report FILE`), through `AtomicOutput`. A negative zero is `0.0` in both:
@@ -328,7 +333,8 @@ the engine's document gives it so, although the migrated output keeps
 | Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
 | Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
 | A Python argument of the wrong type (not a list or JSON text, an object with no JSON form, `check` not a `bool`) | `TypeError` | no |
-| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file system encoding cannot represent (any path of `migrate_path`, `migrate_check_paths` or `AtomicOutput`), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file system encoding cannot represent (any path of `migrate_path`, `migrate_check_paths` or `AtomicOutput`; on POSIX a lone surrogate other than a surrogate escape; on Windows every `str` is representable, WTF-16), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| A representable name the file system refuses to create (a surrogate escape, that is bytes that are not UTF-8, on APFS: `EILSEQ` on macOS) | `OSError` (I/O) | yes (`io`) |
 
 `document` is the M9.2 error document: every top-level key of the result
 document, `status` `usage-error` or `error`, and `error` (`{"kind", "code",

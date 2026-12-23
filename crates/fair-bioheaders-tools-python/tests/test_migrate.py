@@ -421,17 +421,24 @@ def test_unencodable_arguments_are_bad_options(engine, parent):
         engine.migrate(parent, "fasta", operations=42)
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="Windows paths carry lone surrogates (WTF-16)"
-)
 def test_unencodable_paths_are_bad_options(engine, parent, tmp_path):
     """A ``str`` path the file system encoding cannot represent (a lone
     surrogate that is not a surrogate escape) is bad-options with the
-    document, for every named path; surrogate escapes stay valid."""
+    document, for every named path; surrogate escapes stay valid. On
+    Windows a lone surrogate is representable (WTF-16): a valid name."""
     source = tmp_path / "genome.fa"
     source.write_bytes(parent)
     bad = str(tmp_path / "x\ud800.fa")
     output = tmp_path / "out.fa"
+    if sys.platform == "win32":
+        fht.migrate_check_paths(source, bad)
+        with fht.AtomicOutput(bad) as out:
+            out.write(b"x")
+            out.commit()
+        assert sorted(os.listdir(tmp_path)) == ["genome.fa", "x\ud800.fa"]
+        with open(bad, "rb") as written:
+            assert written.read() == b"x"
+        return
     calls = [
         lambda: engine.migrate_path(bad, output),
         lambda: engine.migrate_path(source, bad),
@@ -451,25 +458,107 @@ def test_unencodable_paths_are_bad_options(engine, parent, tmp_path):
         assert "U+D800" in str(error.value)
         assert error.value.document["error"]["code"] == "bad-options"
     assert os.listdir(tmp_path) == ["genome.fa"]
-    # A surrogate escape (undecodable bytes) is a valid name.
+    # A surrogate escape (undecodable bytes) is a valid name: never
+    # bad-options. A file system may still refuse to create it (APFS takes
+    # only UTF-8 names: EILSEQ on macOS); that is the I/O error the file
+    # system gives (M13.1: a temporary file that cannot be created is an
+    # I/O error), with its document, and nothing is created.
     escaped = tmp_path / os.fsdecode(b"out\xff.fa")
-    with fht.AtomicOutput(escaped) as out:
-        out.write(b"x")
-        out.commit()
-    assert escaped.read_bytes() == b"x"
+    probe = tmp_path / os.fsdecode(b"probe\xff.fa")
+    try:
+        probe.write_bytes(b"")
+    except OSError as error:
+        refused = error.errno
+    else:
+        refused = None
+        probe.unlink()
+    fht.migrate_check_paths(source, escaped)
+    if refused is None:
+        with fht.AtomicOutput(escaped) as out:
+            out.write(b"x")
+            out.commit()
+        assert escaped.read_bytes() == b"x"
+    else:
+        with pytest.raises(OSError) as error:
+            fht.AtomicOutput(escaped)
+        assert not isinstance(error.value, ValueError)
+        assert error.value.errno == refused
+        assert error.value.document["error"]["kind"] == "io"
+        assert os.listdir(tmp_path) == ["genome.fa"]
 
 
-def test_integers_past_the_string_limit_are_exact(engine):
+@pytest.fixture(params=["default", "640 digits, _pydecimal"])
+def int_limits(request, monkeypatch):
+    """The interpreter as it is, and with the least integer string-conversion
+    limit ``sys.set_int_max_str_digits`` accepts (where it exists, 3.11 and
+    later) and the pure-Python ``_pydecimal`` as ``decimal`` (as where
+    ``_decimal`` is not built, CPython 3.15 test runners): neither may bound
+    an exact integer either way."""
+    if request.param == "default":
+        yield
+        return
+    import _pydecimal
+
+    monkeypatch.setitem(sys.modules, "decimal", _pydecimal)
+    # The package's own reference too, so no path can reach the C module.
+    monkeypatch.setattr(fht, "decimal", _pydecimal)
+    if not hasattr(sys, "set_int_max_str_digits"):
+        yield
+        return
+    old = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        yield
+    finally:
+        sys.set_int_max_str_digits(old)
+
+
+def _digits_unbounded(value):
+    """``str(value)`` with no digit limit, as a reference."""
+    if not hasattr(sys, "set_int_max_str_digits"):
+        return str(value)
+    old = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        return str(value)
+    finally:
+        sys.set_int_max_str_digits(old)
+
+
+def test_exact_json_integers_at_any_size(int_limits):
+    """Integers become their exact digits, whatever the digit limit: chunk
+    boundaries, zero runs that need padding, both signs."""
+    values = [0, 1, -1, 2**63, -(2**63) - 1, 7 * 10**3000 + 5, -(10**5000 + 7)]
+    for bits in (1999, 2000, 2001, 4000, 4001, 14300, 50000):
+        values += [2**bits - 1, 2**bits, 2**bits + 1, -(2**bits)]
+    for digits in (603, 604, 1206, 4300, 4301, 20000):
+        values += [10**digits - 1, 10**digits, 10**digits + 1]
+    values.append(int("9" * 640) ** 9 + 12345)
+    references = [_digits_unbounded(v) for v in values]
+    for value, reference in zip(values, references):
+        assert fht._exact_json([value]) == f"[{reference}]", len(reference)
+
+    class Count(int):
+        def __repr__(self):
+            return "Count"
+
+    # An int subclass converts by its value, not its repr.
+    assert fht._exact_json(Count(10**5000)) == "1" + "0" * 5000
+
+
+def test_integers_past_the_string_limit_are_exact(engine, int_limits):
     """An ``int`` over CPython's 4300-digit string-conversion limit reaches
-    the engine exactly and comes back exactly."""
+    the engine exactly and comes back exactly, also with the least limit and
+    the pure-Python ``decimal``, and with ``exact_decimals``."""
     text = json.dumps(fhr21()).encode()
     big = -(10**5000 + 7)
-    report = engine.migrate(
-        text, "metadata-json", [{"op": "add", "path": "/x-big", "value": big}]
-    )
-    assert report["status"] == "migrated"
-    assert report["changes"][0]["to"] == big
-    assert b'"x-big": -1' + b"0" * 4999 + b"7" in report["output"]
+    for each in (engine, fht.Engine(exact_decimals=True)):
+        report = each.migrate(
+            text, "metadata-json", [{"op": "add", "path": "/x-big", "value": big}]
+        )
+        assert report["status"] == "migrated"
+        assert report["changes"][0]["to"] == big
+        assert b'"x-big": -1' + b"0" * 4999 + b"7" in report["output"]
 
 
 def test_io_errors_carry_the_document(engine, tmp_path):
@@ -650,8 +739,13 @@ def test_check_paths_collisions(engine, parent, tmp_path):
             fht.migrate_check_paths(*args, **kwargs)
         assert error.value.code == "same-file", (args, kwargs)
         assert error.value.document["status"] == "usage-error"
-    if hasattr(os, "link"):
-        os.link(source, tmp_path / "hard.fa")
+    os.link(source, tmp_path / "hard.fa")
+    if sys.platform == "win32":
+        # The Windows identity is the canonical path (M13.1's open gap: the
+        # volume serial number and file index are not in stable std), so a
+        # hard link is another file there.
+        fht.migrate_check_paths(source, tmp_path / "hard.fa")
+    else:
         with pytest.raises(fht.MigrateUsageError) as error:
             fht.migrate_check_paths(source, tmp_path / "hard.fa")
         assert error.value.code == "same-file"

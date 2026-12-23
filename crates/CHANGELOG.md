@@ -572,8 +572,14 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
   `document`, the M9.2 error document), including `bad-options` for an
   unknown container, an empty or NUL path, a `str` path the file system
   encoding cannot represent, a string with a lone surrogate or a
-  non-finite number (an `int` past CPython's 4300-digit limit is passed
-  exactly); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
+  non-finite number (an `int` past CPython's integer string-conversion
+  limit is passed, and returned, exactly, whatever
+  `sys.set_int_max_str_digits` sets and without the `decimal` C module, so
+  also where only `_pydecimal` is built, as on CPython 3.15 runners; on
+  Windows a lone surrogate in a `str` path is a valid WTF-16 name, and a
+  hard link to the input is not caught, M13.1's open gap; a name the file
+  system refuses, as APFS refuses bytes that are not UTF-8, is an
+  `OSError`); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
   I/O an `OSError` errno subclass, and engine failures the binding's usual
   exceptions, each with `document`; host misuse of a result's state (a
   second commit, a commit after `close`, a write after a commit, the ledger
