@@ -1828,7 +1828,12 @@ fn step_2_and_m4_come_before_the_held_lines_limit() {
     );
     let small_engine = tight(10 * comment.len() as u64 - 100, &small, Container::Fasta);
     let cases = [
-        ("6 MiB", tight(200, &big, Container::Fasta), gzip(&big), big.clone()),
+        (
+            "6 MiB",
+            tight(200, &big, Container::Fasta),
+            gzip(&big),
+            big.clone(),
+        ),
         ("100 bytes", small_engine, small.clone(), small.clone()),
     ];
     let reserved = with_edits(vec![Edit::parse_set(&format!("/checksum={A}")).unwrap()]);
@@ -1840,7 +1845,11 @@ fn step_2_and_m4_come_before_the_held_lines_limit() {
         let e = engine
             .migrate_bytes(Container::Fasta, input, &reserved)
             .unwrap_err();
-        assert_eq!(e.usage_code(), Some(UsageCode::ReservedPointer), "{size}: {e}");
+        assert_eq!(
+            e.usage_code(),
+            Some(UsageCode::ReservedPointer),
+            "{size}: {e}"
+        );
         // Step 2: no-target (a profile without the target, same limit).
         let header_bytes = engine.limit(LimitKind::HeaderBytes).unwrap();
         let python = EngineBuilder::new()
@@ -1861,7 +1870,12 @@ fn step_2_and_m4_come_before_the_held_lines_limit() {
         } else {
             gzip(tampered.as_bytes())
         };
-        let m = migrate(engine, Container::Fasta, &tampered, &MigrateOptions::default());
+        let m = migrate(
+            engine,
+            Container::Fasta,
+            &tampered,
+            &MigrateOptions::default(),
+        );
         assert_eq!(m.status, MigrateStatus::Refused, "{size}");
         assert_eq!(
             codes(&m.diagnostics),

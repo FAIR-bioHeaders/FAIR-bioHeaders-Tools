@@ -659,8 +659,7 @@ impl<'o> Core<'o> {
             m.compression = Some(compression);
             return Ok(MigratePhase::Done(Box::new(refused_file(m))));
         }
-        let mut m =
-            super::migrate_record(&self.engine, &self.prepared, &self.options, &report)?;
+        let mut m = super::migrate_record(&self.engine, &self.prepared, &self.options, &report)?;
         m.compression = Some(compression);
         if m.status != MigrateStatus::Migrated {
             return Ok(MigratePhase::Done(Box::new(m)));
