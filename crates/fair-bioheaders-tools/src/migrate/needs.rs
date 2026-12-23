@@ -737,8 +737,10 @@ fn order(a: &Need, b: &Need) -> std::cmp::Ordering {
 /// defaults (M7).
 ///
 /// A blank value is one need, `blank-value` or `blank-item`: a `value-form`
-/// at the same pointer (a `not` or `format` keyword on the same blank
-/// string) is the same problem and is dropped.
+/// or `link-form` at the same pointer (a `not` or `format` keyword on the
+/// same blank string; `link-form` is `value-form` for a link field) is the
+/// same problem and is dropped (T054a item 17, David 2026-12-23; review
+/// thread #380, needs.rs:360).
 fn finish(engine: &Engine, root: &Json, raw: Vec<Raw>, record: &Value) -> Vec<Need> {
     let blank: std::collections::HashSet<String> = raw
         .iter()
@@ -748,7 +750,9 @@ fn finish(engine: &Engine, root: &Json, raw: Vec<Raw>, record: &Value) -> Vec<Ne
     let mut needs: Vec<Need> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for r in raw {
-        if r.reason == NeedReason::ValueForm && blank.contains(&r.pointer) {
+        if matches!(r.reason, NeedReason::ValueForm | NeedReason::LinkForm)
+            && blank.contains(&r.pointer)
+        {
             continue;
         }
         if !seen.insert((r.pointer.clone(), r.reason)) {

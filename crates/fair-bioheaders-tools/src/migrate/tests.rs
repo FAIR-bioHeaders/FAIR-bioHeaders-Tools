@@ -2485,6 +2485,38 @@ fn remove_and_add_on_a_current_record_keeps_integrity_and_reserved_fields() {
 }
 
 #[test]
+fn a_blank_value_is_one_need_whatever_else_it_fails() {
+    // Item 17 (and review thread #380, needs.rs:360): a blank value that
+    // also fails `not` or `format` is one blank need, not also value-form
+    // or link-form.
+    let engine = engine();
+    let report = metadata(&engine, &fhr21());
+    let cases = [
+        ("/scholarlyArticle", s("\n"), "blank-value"),
+        ("/identifier", json(r#"["\n"]"#), "blank-item"),
+        ("/relatedLink", json(r#"["\n"]"#), "blank-item"),
+        ("/relatedLink", json(r#"[" "]"#), "blank-item"),
+        ("/assemblyProtocol", s(" "), "blank-value"),
+    ];
+    for (pointer, value, reason) in cases {
+        let m = ok(
+            &engine,
+            &report,
+            &with_edits(vec![Edit::Set {
+                path: Pointer::parse(pointer).unwrap(),
+                value: value.clone(),
+            }]),
+        );
+        let at = if matches!(value, Value::Array(_)) {
+            format!("{pointer}/0")
+        } else {
+            pointer.to_owned()
+        };
+        assert_eq!(needs(&m), [(at, reason)], "{pointer} {value:?}");
+    }
+}
+
+#[test]
 fn append_and_index_edits_of_one_array_against_the_record() {
     // Item 20: an append and a `set` of an index of the same array are
     // `bad-options`, decided against R0 (the record the operations left);
