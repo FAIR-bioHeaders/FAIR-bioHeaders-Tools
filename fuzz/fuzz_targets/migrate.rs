@@ -16,17 +16,28 @@
 //! adds a YAML comment line to its header (restamped).
 //!
 //! In both modes byte 2 bit 0 asks for `check_only`, bit 1 gzips the input
-//! (built mode), and bits 4-7 with the input length seed the stream's split
-//! points and output budget.
+//! (built mode), bit 2 migrates under an engine whose `header_bytes` is 2048
+//! (the held-lines paths), and bits 4-7 with the input length seed the
+//! stream's split points and output budget. In built GFF3 files, bit 0 of
+//! the first byte after the header bytes adds a header line after the
+//! directives (a late header line).
 use fair_bioheaders_tools::migrate::{
     MigrateError, MigrateOptions, MigratePhase, MigrateStatus, Migration, parse_patch,
 };
-use fair_bioheaders_tools::{Container, Engine, EngineError, Operation, Value};
+use fair_bioheaders_tools::{
+    Container, Engine, EngineBuilder, EngineError, LimitKind, Operation, Value,
+};
 use libfuzzer_sys::fuzz_target;
 use std::io::Write as _;
 use std::sync::OnceLock;
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// An engine with a small `header_bytes`, so that the held-lines paths
+/// (the early decision, a late header line, the limit) are reached.
+static SMALL: OnceLock<Engine> = OnceLock::new();
+
+/// The small engine's `header_bytes`.
+const SMALL_HEADER_BYTES: u64 = 2048;
 
 const CONTAINERS: [Container; 7] = [
     Container::Auto,
@@ -74,7 +85,14 @@ impl Splits {
 
 /// A valid source file of `kind` from `rest`, or `None` when the engine
 /// does not stamp it.
-fn built(engine: &Engine, kind: u8, doc_len: u8, rest: &[u8], comment: bool) -> Option<(Container, Vec<u8>)> {
+fn built(
+    engine: &Engine,
+    kind: u8,
+    doc_len: u8,
+    rest: &[u8],
+    comment: bool,
+    late: bool,
+) -> Option<(Container, Vec<u8>)> {
     let (container, template) = match kind % 3 {
         0 => (Container::Fasta, FHR21),
         1 => (Container::Gfa, FHR21),
@@ -90,12 +108,27 @@ fn built(engine: &Engine, kind: u8, doc_len: u8, rest: &[u8], comment: bool) -> 
             return None;
         };
         let doc = String::from_utf8_lossy(doc).into_owned();
-        members.insert(members.len() - 1, ("documentation".into(), Value::String(doc)));
+        members.insert(
+            members.len() - 1,
+            ("documentation".into(), Value::String(doc)),
+        );
     }
-    let letters: Vec<u8> = payload.iter().map(|b| b"ACGTN\n"[*b as usize % 6]).collect();
+    let letters: Vec<u8> = payload
+        .iter()
+        .map(|b| b"ACGTN\n"[*b as usize % 6])
+        .collect();
     let body: Vec<u8> = match container {
         Container::Fasta => [b">c1\n".as_slice(), &letters, b"\n"].concat(),
-        Container::Gfa => [b"H\tVN:Z:1.0\nS\ts1\t".as_slice(), &letters.iter().copied().filter(|b| *b != b'\n').collect::<Vec<_>>(), b"\n"].concat(),
+        Container::Gfa => [
+            b"H\tVN:Z:1.0\nS\ts1\t".as_slice(),
+            &letters
+                .iter()
+                .copied()
+                .filter(|b| *b != b'\n')
+                .collect::<Vec<_>>(),
+            b"\n",
+        ]
+        .concat(),
         _ => {
             let mut body = b"##gff-version 3\n".to_vec();
             for i in 0..payload.len() {
@@ -106,15 +139,35 @@ fn built(engine: &Engine, kind: u8, doc_len: u8, rest: &[u8], comment: bool) -> 
         }
     };
     let mut file = engine.combine_value(&record, &body, container).ok()?.output;
+    let prefix: &[u8] = if container == Container::Fasta {
+        b";~"
+    } else {
+        b"#~"
+    };
+    let mut changed = false;
+    if late && container == Container::Gff3 {
+        // A header comment line after the directives, just before the
+        // feature: a header line late in the block (the held-lines rule).
+        let at = file.windows(5).position(|w| w == b"ctg1\t")?;
+        let mut line = prefix.to_vec();
+        line.extend_from_slice(b"# a late header line\n");
+        file.splice(at..at, line);
+        changed = true;
+    }
     if comment {
-        // A comment line after the first header line, then restamped.
-        let prefix: &[u8] = if container == Container::Fasta { b";~" } else { b"#~" };
+        // A comment line after the first header line.
         let start = file.windows(2).position(|w| w == prefix)?;
         let end = start + file[start..].iter().position(|b| *b == b'\n')? + 1;
         let mut line = prefix.to_vec();
         line.extend_from_slice(b"# a fuzz comment\n");
         file.splice(end..end, line);
-        let report = engine.verify_bytes(Operation::Verify, container, &file).ok()?;
+        changed = true;
+    }
+    if changed {
+        // Restamped.
+        let report = engine
+            .verify_bytes(Operation::Verify, container, &file)
+            .ok()?;
         let c = report.checksum?;
         let (stated, computed) = (c.stated?, c.computed?);
         let text = String::from_utf8(file).ok()?;
@@ -162,10 +215,21 @@ fn streamed(
 }
 
 fuzz_target!(|data: &[u8]| {
-    let engine = ENGINE.get_or_init(|| Engine::new().unwrap());
+    let builder = ENGINE.get_or_init(|| Engine::new().unwrap());
     if data.len() < 3 {
         return;
     }
+    // Byte 2 bit 2: migrate under the small engine.
+    let engine = if data[2] & 4 != 0 {
+        SMALL.get_or_init(|| {
+            EngineBuilder::new()
+                .limit(LimitKind::HeaderBytes, SMALL_HEADER_BYTES)
+                .build()
+                .unwrap()
+        })
+    } else {
+        builder
+    };
     let rest = &data[3..];
     let mut options = MigrateOptions::default();
     options.check_only = data[2] & 1 == 1;
@@ -180,7 +244,11 @@ fuzz_target!(|data: &[u8]| {
         }
         (container, input.to_vec())
     } else {
-        let Some((container, file)) = built(engine, data[0] >> 1, data[1], rest, data[2] & 8 != 0)
+        // Files are built under the default engine (their headers may be
+        // over the small engine's limit: migrate must then refuse them).
+        let late = rest.first().is_some_and(|b| b & 1 == 1);
+        let Some((container, file)) =
+            built(builder, data[0] >> 1, data[1], rest, data[2] & 8 != 0, late)
         else {
             return;
         };
@@ -224,7 +292,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let read = migration.container.expect("a migrated container");
-    let report = engine.verify_bytes(Operation::Verify, read, output).unwrap();
+    let report = engine
+        .verify_bytes(Operation::Verify, read, output)
+        .unwrap();
     assert!(report.is_valid(), "{:?}", report.first_error());
     if read != Container::MetadataYaml && read != Container::MetadataJson {
         let before = engine.strip_bytes(read, &input).unwrap().0;

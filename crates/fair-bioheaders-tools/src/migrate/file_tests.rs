@@ -1639,6 +1639,7 @@ fn the_output_budget_applies_after_the_first_pass_too() {
     assert_eq!(m.output_bytes, output_bytes);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
     let engine = engine();
@@ -1693,4 +1694,23 @@ fn an_output_that_becomes_the_input_is_same_file() {
     assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
     assert_eq!(std::fs::read(&input).unwrap(), original);
     assert!(strays(&dir).is_empty());
+}
+
+#[test]
+fn a_source_failing_in_its_first_piece_under_auto_holds_no_copy() {
+    // A BOM-led FASTA fails the source read in its first piece, before the
+    // strip pipeline has sniffed the container: the raw copy is dropped.
+    let engine = engine();
+    let mut input = b"\xef\xbb\xbf".to_vec();
+    input.extend_from_slice(&fasta_of(&fhr21()));
+    let mut stream = engine
+        .migrate_stream(Container::Auto, MigrateOptions::default())
+        .unwrap();
+    assert!(stream.holds_raw());
+    stream.hash(&input).unwrap();
+    assert!(!stream.holds_raw());
+    let MigratePhase::Done(m) = stream.end_hash().unwrap() else {
+        panic!("not migrated")
+    };
+    assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.diagnostics);
 }

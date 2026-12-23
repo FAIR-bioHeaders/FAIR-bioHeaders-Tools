@@ -401,10 +401,13 @@ impl<'o> Core<'o> {
             if let (Some(verifier), false) = (&mut h.verifier, h.verifier_done) {
                 // A Verify stream is Complete only once it has failed.
                 if verifier.try_feed(piece).map_err(from_verify)? == Progress::Complete {
-                    // The source is refused: the new side is not needed.
+                    // The source is refused: the new side is not needed,
+                    // nor a metadata copy (the pump may not have sniffed
+                    // yet: a BOM-led FASTA fails in its first piece).
                     h.verifier_done = true;
                     h.pump = None;
                     h.provisional_done = true;
+                    h.raw = None;
                 }
             }
             let size = if h.provisional_done {
@@ -434,6 +437,7 @@ impl<'o> Core<'o> {
         if let Err(e) = pump.push_input(piece) {
             let out_of_memory = pump.out_of_memory() || pump.writer_mut().out_of_memory;
             h.pump = None;
+            h.provisional_done = true;
             // A sequence file (or no file at all): no metadata copy.
             h.raw = None;
             if out_of_memory {
@@ -1356,6 +1360,12 @@ impl std::fmt::Debug for MigrateStream {
 }
 
 impl MigrateStream {
+    /// Whether pass 1 still holds a copy of the raw input (tests).
+    #[cfg(test)]
+    pub(crate) fn holds_raw(&self) -> bool {
+        matches!(&self.core.phase, Phase::Hashing(h) if h.raw.is_some())
+    }
+
     /// The same stream, stopping each write once it has released `bytes`
     /// (at least 1) of output (as [`CombineStream::with_output_budget`]).
     /// It may be set at any point and applies from the next
@@ -1612,24 +1622,37 @@ impl Engine {
                     pending: None,
                 });
             };
-            let Phase::Writing(_, decided) = &core.phase else {
-                unreachable!("end_hash said Write")
-            };
-            let decided: Migration = (**decided).clone();
             // The input path now names another file (replaced by a rename):
             // the input changed (M12), whatever the handle still reads.
             if opened.is_some() && paths::path_identity(input) != opened {
+                let Phase::Writing(_, decided) =
+                    std::mem::replace(&mut core.phase, Phase::Finished)
+                else {
+                    unreachable!("end_hash said Write")
+                };
                 return Ok(PathMigration {
-                    migration: input_changed(decided),
+                    migration: input_changed(*decided),
                     pending: None,
                 });
             }
             let target = paths.output.as_deref().expect("checked above");
-            target_is_not_input(target, opened.as_ref()).map_err(|e| e.with_context(&decided))?;
+            if let Err(e) = target_is_not_input(target, opened.as_ref()) {
+                let Phase::Writing(_, decided) = &core.phase else {
+                    unreachable!("end_hash said Write")
+                };
+                return Err(e.with_context(decided));
+            }
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
-            std::io::Seek::rewind(&mut file)
-                .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
+            std::io::Seek::rewind(&mut file).map_err(|e| {
+                MigrateError::engine(EngineError::InvalidArgument {
+                    message: format!(
+                        "input {} is not seekable ({e}): migrate reads it twice; spool standard \
+                         input or a pipe to a file first, or use migrate_stream",
+                        input.display()
+                    ),
+                })
+            })?;
             read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;
                 while !rest.is_empty() {

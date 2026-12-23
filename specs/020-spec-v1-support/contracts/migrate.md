@@ -999,6 +999,8 @@ impl AtomicOutput {
 #[non_exhaustive]
 pub struct PathMigration { pub migration: Migration, /* the pending AtomicOutput */ }
 impl PathMigration {
+    /// Checks the output target again first: a target that has become the input (a symbolic
+    /// link swapped in) is the usage error `same-file`, and nothing is renamed.
     pub fn commit(self) -> Result<Migration, MigrateError>;
 }
 
@@ -1041,7 +1043,8 @@ pub enum MigratePhase {
 impl MigrateStream {
     /// At any point; it applies from the next `write`.
     pub fn with_output_budget(self, bytes: usize) -> MigrateStream;
-    /// First feed of the whole input.
+    /// First feed of the whole input. Returns the M3.1 step-2 usage errors (`no-target`,
+    /// `reserved-pointer`) as soon as the header block has ended, before the payload is read.
     pub fn hash(&mut self, chunk: &[u8]) -> Result<(), MigrateError>;
     /// `Write` when the status is `Migrated` and not `check_only`; otherwise `Done`.
     pub fn end_hash(&mut self) -> Result<MigratePhase, MigrateError>;
