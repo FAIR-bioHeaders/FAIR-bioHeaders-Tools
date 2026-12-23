@@ -535,11 +535,14 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
 - **`migrate` in the Python binding** (task T061;
   `specs/020-spec-v1-support/contracts/migrate.md` M13.2; the binding copies
   the C ABI 0.8 choices). `Engine.migrate(data, container, operations=None,
-  edits=None, ledger=None, check=False, label=None)` returns the M9
-  document (`snake_case`, `report_version` 1.0) plus `output` (the migrated
-  bytes, always plain, or None). `Engine.migrate_path(input, output=None,
+  edits=None, ledger=None, check=False, label=None)` returns a
+  `MigrateResult`: the M9 document as a dict (`snake_case`, `report_version`
+  1.0) plus `output` (the migrated bytes, always plain, or None), with
+  `report_json`, the document's text exactly as the engine wrote it (the
+  dict's decimals are `float` unless `exact_decimals`, so write
+  `report_json` for a report file). `Engine.migrate_path(input, output=None,
   container="auto", report=None, ledgers=(), patch=None, *, operations,
-  edits, ledger, check, label)` returns a `PathMigration`: `report`,
+  edits, ledger, check, label)` returns a `PathMigration`: `report`, `report_json`,
   `commit()` (renames the temporary output into place), `ledger_merge()`
   (only after a successful commit of a migrated file, never for a check),
   `close()`, and a context manager that deletes an uncommitted output.
@@ -549,35 +552,40 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
   `AtomicOutput(target)` (`write`, `commit`, `close`, context manager) are
   the path checks and atomic writes for the host's report, ledger and
   compressed output. `operations`, `edits` and `ledger` take lists (Decimal
-  values kept exactly) or JSON text; each part is read as its own options
-  member, so text cannot set another option. Errors: a usage error is
+  values kept exactly) or JSON text; each part is read on its own
+  (`MigrateOptions::from_part_json`, doc-hidden), under its own M12 options
+  limits, so text cannot set another option, and a message names the part
+  and counts positions from its start. A `close()` from another thread
+  during an `AtomicOutput` write wins (the write deletes the file and
+  raises), and a `write` of the wrong type is `TypeError` and keeps the
+  file. Errors: a usage error is
   `MigrateUsageError` (a `ValueError`, with `code`, `pointer` and
   `document`, the M9.2 error document), including `bad-options` for an
-  unknown container or an empty or NUL path; out of memory is `MemoryError`,
+  unknown container, an empty or NUL path, a string with a lone surrogate
+  or a non-finite number; a wrong Python type is `TypeError`; out of memory is `MemoryError`,
   I/O an `OSError` errno subclass, and engine failures the binding's usual
   exceptions, each with `document`; host misuse of a result's state (a
   second commit, a commit after `close`, a write after a commit, the ledger
   of a check or of an uncommitted migrated file) is `RuntimeError` with
   plain text (T054a item 29). Engine work runs with the interpreter
-  detached.
+  detached; converting arguments and building the Python objects hold the
+  GIL.
 
 Changed (specs/020 T022b, T022c):
 - **Behaviour change: the Python binding's `Engine()` default profile is
   now `family-1`**, the Rust, C and Wasm default (raw-main read as v1.0.0,
   rule V8, and the v1.0.0 targets `migrate` needs). Pass `"python"` to keep
   the previous reading; Tools-Python names it explicitly
-  (`_engine.PROFILE`), and so does this repository's copy of the toolkit
-  (`bioheaders/_engine.py`). The binding's tests that compare with the
+  (`_engine.PROFILE`). The binding's tests that compare with the
   toolkit 0.13 reference run `python` explicitly.
-- **The toolkit's `cross_check` reads the v1.0.0 taxon forms under an
-  FHGFF3 2.0 contract** (T022c, the precondition for T022b): the anchored
-  OBO PURL `http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>` and exact
-  ITIS TSN comparison, with the engine's mismatch, mixed-authority and "not
-  compared" wording (T026b). `cross_check(metadata, directives, *,
-  v1_forms=None)` decides from the record's selected contract
-  (`v1_taxon_forms`); earlier contracts are unchanged. The header-report
-  parity manifest gains nine `##species`/`taxon.uri` OBO and ITIS entries
-  (2437 entries; under the FHGFF3 1.x contracts neither form is read).
+- **The GFF3 header-report parity manifest gains nine `##species` /
+  `taxon.uri` OBO and ITIS entries** (2437 entries; T022c). Under the
+  FHGFF3 1.x contracts neither form is read; their results reproduce
+  exactly with the pinned Tools-Python `3380f95`. The matching
+  `cross_check` change (OBO PURL and exact ITIS TSN comparison under an
+  FHGFF3 2.0 contract) is a Tools-Python PR, as `bioheaders/` is
+  Tools-Python's. The header-report guard samples entries by a digest of
+  their identity, so added entries no longer reshuffle it.
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**
