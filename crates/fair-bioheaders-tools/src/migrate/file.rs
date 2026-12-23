@@ -379,6 +379,15 @@ impl<'o> Core<'o> {
         if !matches!(self.phase, Phase::Hashing(_)) {
             return Err(state("the first pass is over"));
         }
+        // Per call, as `CombineStream::hash` does (Wasm only; natively a
+        // no-op): working room for what the call allocates infallibly
+        // further down (the gzip decoder, the framers' state, the
+        // `Restamp` pass and a diagnostic). Review thread #381
+        // (combine.rs:2490): `Restamp::push` is reached only from here.
+        if !chunk.is_empty() {
+            combine::reserve_room(combine::STREAM_ROOM, "migrate in chunks")
+                .map_err(from_combine)?;
+        }
         let metadata_cap = self
             .engine
             .limit(LimitKind::MetadataBytes)
@@ -915,6 +924,11 @@ impl<'o> Core<'o> {
             return Err(state("the stream is not in its second pass"));
         };
         let m: &Migration = m;
+        // Per call, as `CombineStream::write` does (Wasm only).
+        if !chunk.is_empty() {
+            combine::reserve_room(combine::STREAM_ROOM, "migrate in chunks")
+                .map_err(|e| from_combine(e).with_context(m))?;
+        }
         let written = (|| match &mut **writing {
             Writing::Sequence {
                 stream,
