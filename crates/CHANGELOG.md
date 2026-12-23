@@ -40,6 +40,19 @@ Fixed:
   on the mark now gets it where it was missing, and fewer spurious marks
   where the engine already matched Python.
 
+Added:
+- **`yaml::portable_plain_tag`, `yaml::Tag` and `Tag::as_str` are public
+  (Tools#370).** Language wrappers can ask the engine whether a plain YAML
+  scalar resolves the same under YAML 1.1 and 1.2 (the R12 portability
+  decision) instead of keeping their own resolver copies. This is additive
+  and changes no behaviour: the loader's enforcement path is untouched. `Tag`
+  is `#[non_exhaustive]`, so a later release can add a tag (for example one of
+  the YAML 1.1 types that now fold into `Str`). The `as_str` spellings `null`,
+  `bool`, `int`, `float`, `str`, `merge` and `value` are part of the 1.x
+  promise. `portable_plain_tag` never returns `Merge` or `Value`. A unit test
+  pins the public classifications, including the edges of the leading-zero
+  and hexadecimal rules.
+
 Changed (specs/020 P3, FAIR-bioHeaders-Specification#330):
 - **Non-blank values, `minItems` and the required author `name` are
   checked by the bundled v1.0.0 JSON Schemas.** Under `family-1`, a blank
