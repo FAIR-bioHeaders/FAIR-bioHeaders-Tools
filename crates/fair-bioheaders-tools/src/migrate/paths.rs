@@ -183,17 +183,57 @@ struct Named {
 /// lower-casing, folds the cases that differ from simple lower-casing
 /// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form. A
 /// name that is not Unicode (Unix bytes that are not UTF-8, unpaired
-/// surrogates on Windows) is compared exactly as given: replacing its
-/// invalid parts would make distinct names equal. A folded name is always
-/// valid Unicode, so it never equals a name that is not.
+/// surrogates on Windows) has each Unicode run folded so, and its invalid
+/// parts kept exactly: `OUT\xff.fa` and `out\xff.fa` are one name, while
+/// replacing the invalid parts would make distinct names equal
+/// (`out\xff.fa`, `out\xfe.fa`). A name that is not Unicode stays so after
+/// folding, so it never equals one that is.
 fn fold(name: &std::ffi::OsStr) -> OsString {
+    if let Some(text) = name.to_str() {
+        return OsString::from(fold_text(text));
+    }
+    fold_invalid(name)
+}
+
+fn fold_text(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    let Some(text) = name.to_str() else {
-        return name.to_os_string();
-    };
     let nfc: String = text.nfc().collect();
-    let folded: String = nfc.to_uppercase().to_lowercase().nfc().collect();
-    OsString::from(folded)
+    nfc.to_uppercase().to_lowercase().nfc().collect()
+}
+
+#[cfg(unix)]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut out = Vec::with_capacity(name.len());
+    for chunk in name.as_bytes().utf8_chunks() {
+        out.extend_from_slice(fold_text(chunk.valid()).as_bytes());
+        out.extend_from_slice(chunk.invalid());
+    }
+    OsString::from_vec(out)
+}
+
+#[cfg(windows)]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut out: Vec<u16> = Vec::new();
+    let mut run = String::new();
+    for unit in char::decode_utf16(name.encode_wide()) {
+        match unit {
+            Ok(c) => run.push(c),
+            Err(e) => {
+                out.extend(fold_text(&run).encode_utf16());
+                run.clear();
+                out.push(e.unpaired_surrogate());
+            }
+        }
+    }
+    out.extend(fold_text(&run).encode_utf16());
+    OsString::from_wide(&out)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    name.to_os_string()
 }
 
 fn named(role: Role, path: &Path) -> Result<Named, MigrateError> {
@@ -820,6 +860,14 @@ mod tests {
         // The same bytes are still the same new file.
         paths.report = paths.output.clone();
         assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // The Unicode parts fold as in any name; the invalid bytes stay exact.
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"OUT\xff.FA")));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        paths.output = Some(dir.join(std::ffi::OsStr::from_bytes(b"Stra\xc3\x9fe\xff")));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"STRASSE\xff")));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"STRASSE\xfe")));
+        assert!(check_paths(&paths).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
