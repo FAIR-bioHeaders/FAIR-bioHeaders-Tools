@@ -10,22 +10,22 @@ use super::*;
 use crate::engine::{EngineBuilder, Operation};
 use crate::value::Number;
 
-const RAW_MAIN: &str =
+pub(super) const RAW_MAIN: &str =
     "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json";
-const TARGET: &str = "https://w3id.org/fair-bioheaders/fhr/v1.0.0";
-const ROOT: &str = "caPY59m/5GoHrL9jOutg0Il2fM0uDvhKgWBB6iWE6aE=";
-const A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+pub(super) const TARGET: &str = "https://w3id.org/fair-bioheaders/fhr/v1.0.0";
+pub(super) const ROOT: &str = "caPY59m/5GoHrL9jOutg0Il2fM0uDvhKgWBB6iWE6aE=";
+pub(super) const A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
 /// Non-canonical: the 43rd character has non-zero unused bits.
 const B_NON: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
 /// The canonical encoding of the same digest.
 const B_CANON: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
 
-fn engine() -> Engine {
+pub(super) fn engine() -> Engine {
     Engine::new().unwrap()
 }
 
-fn json(text: &str) -> Value {
+pub(super) fn json(text: &str) -> Value {
     crate::json::load(
         text,
         crate::yaml::YamlLimits {
@@ -39,11 +39,11 @@ fn json(text: &str) -> Value {
     .unwrap()
 }
 
-fn s(text: &str) -> Value {
+pub(super) fn s(text: &str) -> Value {
     Value::String(text.to_owned())
 }
 
-fn fhr21() -> Value {
+pub(super) fn fhr21() -> Value {
     json(&format!(
         r#"{{"schema": "{RAW_MAIN}", "schemaVersion": "2.1", "genome": "Synthetic genome",
             "taxon": {{"name": "Homo sapiens", "uri": "https://identifiers.org/taxonomy:9606"}},
@@ -53,7 +53,7 @@ fn fhr21() -> Value {
     ))
 }
 
-fn fhp(version: &str, schema: &str, parents: &[&str]) -> Value {
+pub(super) fn fhp(version: &str, schema: &str, parents: &[&str]) -> Value {
     let parents: Vec<String> = parents
         .iter()
         .map(|c| {
@@ -72,7 +72,7 @@ fn fhp(version: &str, schema: &str, parents: &[&str]) -> Value {
     ))
 }
 
-fn fhp12(parents: &[&str]) -> Value {
+pub(super) fn fhp12(parents: &[&str]) -> Value {
     fhp(
         "1.2",
         "https://w3id.org/fair-bioheaders/fhp/v0.8.0",
@@ -80,7 +80,7 @@ fn fhp12(parents: &[&str]) -> Value {
     )
 }
 
-fn fhgff3_12() -> Value {
+pub(super) fn fhgff3_12() -> Value {
     json(&format!(
         r#"{{"schema": "https://w3id.org/fair-bioheaders/fhgff3/v0.8.0", "schemaVersion": "1.2",
             "annotation": "Synthetic annotation",
@@ -91,14 +91,14 @@ fn fhgff3_12() -> Value {
     ))
 }
 
-fn fhr30() -> Value {
+pub(super) fn fhr30() -> Value {
     let mut record = fhr21();
     set(&mut record, "/schema", s(TARGET));
     set(&mut record, "/schemaVersion", s("3.0"));
     record
 }
 
-fn fht10(parent: &str) -> Value {
+pub(super) fn fht10(parent: &str) -> Value {
     json(&format!(
         r#"{{"schema": "https://w3id.org/fair-bioheaders/fht/v0.7.0", "schemaVersion": "1.0",
             "transcriptome": "Synthetic transcripts", "assemblyType": "de novo",
@@ -109,7 +109,7 @@ fn fht10(parent: &str) -> Value {
     ))
 }
 
-fn set(record: &mut Value, pointer: &str, value: Value) {
+pub(super) fn set(record: &mut Value, pointer: &str, value: Value) {
     let path = Pointer::parse(pointer).unwrap();
     let unlimited = YamlLimits {
         nodes: u64::MAX,
@@ -169,7 +169,7 @@ pub(crate) fn dismantle(value: Value) {
     }
 }
 
-fn get<'a>(record: &'a Value, pointer: &str) -> Option<&'a Value> {
+pub(super) fn get<'a>(record: &'a Value, pointer: &str) -> Option<&'a Value> {
     pointer::get(record, &Pointer::parse(pointer).unwrap())
 }
 
@@ -223,14 +223,14 @@ fn usage(r: Result<Migration, MigrateError>) -> UsageCode {
     }
 }
 
-fn with_ops(patch: &str) -> MigrateOptions {
+pub(super) fn with_ops(patch: &str) -> MigrateOptions {
     MigrateOptions {
         operations: parse_patch_value(&json(patch)).unwrap(),
         ..MigrateOptions::default()
     }
 }
 
-fn with_edits(edits: Vec<Edit>) -> MigrateOptions {
+pub(super) fn with_edits(edits: Vec<Edit>) -> MigrateOptions {
     MigrateOptions {
         edits,
         ..MigrateOptions::default()
@@ -255,15 +255,15 @@ fn with_ledger(entries: &[(&str, &str)]) -> MigrateOptions {
     }
 }
 
-fn kinds(m: &Migration) -> Vec<&'static str> {
+pub(super) fn kinds(m: &Migration) -> Vec<&'static str> {
     m.changes.iter().map(|c| c.kind.as_str()).collect()
 }
 
-fn codes(list: &[Diagnostic]) -> Vec<&'static str> {
+pub(super) fn codes(list: &[Diagnostic]) -> Vec<&'static str> {
     list.iter().map(|d| d.code).collect()
 }
 
-fn needs(m: &Migration) -> Vec<(String, &'static str)> {
+pub(super) fn needs(m: &Migration) -> Vec<(String, &'static str)> {
     m.needs
         .iter()
         .map(|n| (n.pointer.clone(), n.reason.as_str()))
@@ -1601,9 +1601,11 @@ fn vocabularies_are_listed() {
             "migrateNeedReasons",
             "migrateChangeKinds",
             "migrateOperationNames",
-            "migrateErrorKinds"
+            "migrateErrorKinds",
+            "migrateCompression"
         ]
     );
+    assert_eq!(all[6].1, ["plain", "gzip", "bgzf"]);
     assert_eq!(
         all[0].1,
         [
@@ -2020,7 +2022,7 @@ fn a_check_without_room_is_out_of_memory() {
     let result = migrate_record(&engine, &prepared, &options, &report);
     drop(room);
     assert!(
-        matches!(result, Err(MigrateError::OutOfMemory(_))),
+        matches!(result, Err(MigrateError::OutOfMemory { .. })),
         "{result:?}"
     );
 }
@@ -2031,7 +2033,7 @@ fn error_documents_for_io_internal_and_memory() {
     let document = |e: &MigrateError| -> serde_json::Value {
         serde_json::from_str(&e.to_json(&engine)).unwrap()
     };
-    let io = MigrateError::Engine(EngineError::io_at(
+    let io = MigrateError::engine(EngineError::io_at(
         std::path::Path::new("out.fa"),
         &std::io::Error::other("disk full"),
     ));
@@ -2045,11 +2047,11 @@ fn error_documents_for_io_internal_and_memory() {
             .unwrap()
             .contains("disk full")
     );
-    let internal = MigrateError::Engine(EngineError::Internal {
+    let internal = MigrateError::engine(EngineError::Internal {
         message: "boom".into(),
     });
     assert_eq!(document(&internal)["error"]["kind"], "internal");
-    let memory = MigrateError::OutOfMemory("no room".into());
+    let memory = MigrateError::out_of_memory("no room");
     assert_eq!(document(&memory)["error"]["kind"], "out-of-memory");
     // A usage error's message does not repeat its code.
     let usage = MigrateError::usage(

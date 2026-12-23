@@ -288,10 +288,7 @@ Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
   path helpers `check_paths`/`MigratePaths` and `AtomicOutput` (M13.1).
   Every public type is `#[non_exhaustive]`. Reading files and streams,
   writing the header or document (A5, A7, M5.1), restamping the checksum
-  (A6) and `Engine::migrate_bytes`/`migrate_path`/`migrate_stream` are P9
-  (T055): the record transform is not yet reachable from an `Engine`
-  method, so the module is `#[doc(hidden)]` and not yet part of the
-  documented API (STABILITY.md section 8 applies once P9 lands). Also:
+  (A6) and the `Engine` entry points are P9 (below). Also:
   `Ledger::entries`, `Ledger::lookup`, `Ledger::from_json_with` and
   `Ledger::from_sources_with` (an engine's `metadata_bytes` limit),
   `Ledger::rewrite_json` (a ledger read from a later minor
@@ -312,6 +309,80 @@ Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
   error kinds) in `diagnostics.snapshot.json` under their own keys, checked
   append-only by the registry test. No existing code, layer, report or
   output changes; the frozen profiles are untouched.
+
+Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
+- **`migrate` files and streams: `Engine::migrate_bytes`,
+  `Engine::migrate_path` and `Engine::migrate_stream`** (tasks T055, T056;
+  `contracts/migrate.md` M2, M5, M10, M12, M13.1). A FASTA, FHP FASTA, GFA
+  or GFF3 file (plain, gzip or BGZF; `Auto` sniffs) or a YAML or JSON
+  metadata document is migrated in two passes: pass 1 reads the source
+  with `Verify` (or `Validate` for metadata) and, once the header block
+  ends, hashes the migrated file's coverage through the `combine` stamp
+  path; pass 2 writes `lead + header + body` from a second read, and a
+  keyed digest of the stripped stream must equal pass 1's, else the result
+  is `refused` with `MIGRATE.input-changed`. The header is written by the
+  engine's PyYAML-identical writer (A5: FASTA markers escaped, block
+  scalars rewritten, comments dropped), the root checksum recomputed (A6),
+  and every byte outside the header kept (M5.3: lines before or among the
+  header lines follow the new header, as `combine` writes them). A
+  metadata document is rewritten by the YAML or JSON writer (A7). The
+  dropped spelling is listed in `changes[]` (`marker-escaped`,
+  `block-scalar-requoted`, `comment-removed` with its line and text,
+  `bom-removed`, `header-rewritten`, `document-rewritten`, `checksum`),
+  with one `MIGRATE.comment-removed` warning. A migrated file returns its
+  ledger entry once it is checked against the ledger (M3.1 step 9,
+  `ledger-conflict`), and the written output is verified again in full
+  under the target contract (M10.1): a failure there is an internal error
+  (`migrate bug [tag]`), never `migrated`. Lines before or among the header
+  lines count against `header_bytes` (`LIMIT.header-bytes`, exit 4; raise
+  the limit to migrate); lines after the last header line (GFF3
+  directives, say) are not held and do not count. A written header over the
+  header limits is refused by the limit (M3.1 step 7). `no-target` and
+  `reserved-pointer` (M3.1 step 2) are returned as soon as the header block
+  has ended, before the payload is read. `check_only` runs pass 1 only and reports the size,
+  checksum and ledger entry a real run would give. `migrate_path` calls
+  `check_paths`, re-checks the opened input's identity (Unix), reads both
+  passes through one handle, writes to an `AtomicOutput` beside the target
+  and returns a `PathMigration` whose `commit` renames it into place
+  (dropping it deletes the temporary file). An input replaced between the
+  passes is `refused` (`MIGRATE.input-changed`); an output target that has
+  become the input is `same-file`, checked before the output is created and
+  again at `commit`. `MigrateStream` is the push form (`hash`, `end_hash`
+  giving `MigratePhase::Write { output_bytes }` or `MigratePhase::Done`,
+  `write` with an output budget that may be set at any point, `finish`; a
+  metadata output is released whole by `finish`). New public items:
+  `MigratePhase`, `MigrateStream`, `PathMigration`, `Compression` (in the
+  vocabulary snapshot as `migrateCompression`), `ErrorContext`,
+  `MigrateError::engine_error` and the `Migration` fields `container`,
+  `compression` and `operations_applied`. `MigrateError`'s variants are
+  struct variants (`Usage`, `OutOfMemory { message, context }`,
+  `Engine { error, context }`, each `#[non_exhaustive]`) whose opaque
+  `ErrorContext` fills the M9.2 error document's `source`, `container` and
+  `compression` once selection has run. The
+  `migrate` module is no longer `#[doc(hidden)]`: STABILITY.md section 8
+  applies. Every entry point runs under the engine's panic guard; in Wasm
+  room is reserved for the working record and the record checks
+  (`SchemaRoom`) before the record is migrated (M12).
+- **Tests:** `tests/migrate_corpus.rs` sweeps every vector of C-FROZEN,
+  C-SOURCE and C-V100 (SC-003, M14.3), resolving `needs-input` with the
+  default suggestions, and pins every decision in
+  `tests/data/migrate/sweep.json`; a ledger chain FHR to FHP and FHGFF3
+  built from corpus shapes; unit tests for payload identity, idempotence,
+  determinism, tampered headers and payloads, gzip (multi-member,
+  truncated) and BGZF (several blocks), the M15.1 worked example, the
+  stream split every way (FASTA, CRLF, GFF3, metadata), the path variant
+  and the limits; and a `migrate` fuzz target that builds valid files and
+  compares the stream form with `migrate_bytes` (scheduled in CI). The
+  sweep's golden pins need, warning and diagnostic codes and the output
+  checksum, and every migrated output is checked against `changes[]`
+  (M10.5).
+- Internal, no behaviour change: `StripPump` can keep its header lines,
+  report where the header block ended and where the latest header line was,
+  and record a sniffed metadata container (it grows by about 40 bytes, also
+  on wasm32); `combine` gains a deferred restamp (`Restamp`) and a stream
+  that starts in its write pass; the YAML reader's block-scalar helpers
+  are shared with migrate's side scan. Every existing output, including
+  the frozen `python` and `test-narrow` profiles, is unchanged.
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**

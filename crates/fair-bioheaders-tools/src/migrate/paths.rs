@@ -95,7 +95,7 @@ impl std::fmt::Display for Role {
 /// path (see the module's gap note in tasks.md: the Windows volume serial
 /// number and file index are not reachable from stable `std`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Identity {
+pub(crate) enum Identity {
     #[cfg(unix)]
     Inode(u64, u64),
     #[cfg(not(unix))]
@@ -113,6 +113,28 @@ fn identity(path: &Path) -> Option<Identity> {
     {
         std::fs::canonicalize(path).ok().map(Identity::Canonical)
     }
+}
+
+/// The identity of an opened file, compared with [`identity`] of the path
+/// it was opened from (M13.1: the engine checks again with the open
+/// handles). `None` where no identity is reachable (non-Unix hosts).
+pub(crate) fn opened_identity(file: &File) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().ok()?;
+        Some(Identity::Inode(m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// [`identity`] of a path where the open-handle check applies (Unix).
+pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
+    if cfg!(unix) { identity(path) } else { None }
 }
 
 /// The most symbolic links followed in a row (as Linux's `MAXSYMLINKS`).
@@ -202,10 +224,17 @@ fn same(a: &Named, b: &Named) -> bool {
 /// each later commit (M13.1). A link loop is an I/O error. Runs under the
 /// engine's panic guard (M13.1).
 pub fn check_paths(paths: &MigratePaths) -> Result<(), MigrateError> {
+    crate::engine::guard(|| check_paths_unguarded(paths).map(|_| ()))
+}
+
+/// [`check_paths`], returning the input's identity as it saw it (Unix
+/// only: elsewhere an opened file has no comparable identity), for the
+/// file layer to compare with the file it opens.
+pub(crate) fn check_paths_identity(paths: &MigratePaths) -> Result<Option<Identity>, MigrateError> {
     crate::engine::guard(|| check_paths_unguarded(paths))
 }
 
-fn check_paths_unguarded(paths: &MigratePaths) -> Result<(), MigrateError> {
+fn check_paths_unguarded(paths: &MigratePaths) -> Result<Option<Identity>, MigrateError> {
     let all: Vec<Named> = paths
         .named()
         .into_iter()
@@ -249,7 +278,11 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<(), MigrateError> {
             }
         }
     }
-    Ok(())
+    let input = all
+        .iter()
+        .find(|n| n.role == Role::Input)
+        .and_then(|n| n.exists.clone());
+    Ok(if cfg!(unix) { input } else { None })
 }
 
 /// A file written beside its target and renamed into place (M10.6). Dropped
@@ -274,7 +307,7 @@ pub struct AtomicOutput {
 }
 
 fn io(path: &Path, error: &std::io::Error) -> MigrateError {
-    MigrateError::Engine(EngineError::io_at(path, error))
+    MigrateError::engine(EngineError::io_at(path, error))
 }
 
 /// Six characters for a temporary name, from the standard library's
@@ -362,6 +395,7 @@ impl AtomicOutput {
     }
 
     /// The temporary file's path (beside the target).
+    #[cfg(test)]
     pub(crate) fn temporary_path(&self) -> &Path {
         &self.temporary
     }
@@ -372,7 +406,7 @@ impl AtomicOutput {
         crate::engine::guard(|| {
             let Some(file) = self.file.as_mut() else {
                 // `commit` takes `self`: the file is open until then.
-                return Err(MigrateError::Engine(EngineError::Internal {
+                return Err(MigrateError::engine(EngineError::Internal {
                     message: "AtomicOutput: written after its file was closed".into(),
                 }));
             };
@@ -390,7 +424,7 @@ impl AtomicOutput {
 
     fn commit_unguarded(mut self) -> Result<(), MigrateError> {
         let Some(file) = self.file.take() else {
-            return Err(MigrateError::Engine(EngineError::Internal {
+            return Err(MigrateError::engine(EngineError::Internal {
                 message: "AtomicOutput: committed after its file was closed".into(),
             }));
         };
@@ -676,7 +710,7 @@ mod tests {
         paths.output = Some(dir.join("a"));
         let err = check_paths(&paths).unwrap_err();
         assert!(
-            matches!(err, MigrateError::Engine(EngineError::Io { .. })),
+            matches!(err.engine_error(), Some(EngineError::Io { .. })),
             "{err:?}"
         );
         assert!(err.to_string().contains("link loop"), "{err}");
@@ -729,7 +763,7 @@ mod tests {
         if !writable {
             let err = AtomicOutput::create(&target).unwrap_err();
             assert!(
-                matches!(err, MigrateError::Engine(EngineError::Io { .. })),
+                matches!(err.engine_error(), Some(EngineError::Io { .. })),
                 "{err:?}"
             );
             assert_eq!(std::fs::read(&target).unwrap(), b"old");
@@ -752,7 +786,10 @@ mod tests {
         std::fs::write(target.join("keep"), b"kept").unwrap();
         assert!(matches!(
             out.commit(),
-            Err(MigrateError::Engine(EngineError::Io { .. }))
+            Err(MigrateError::Engine {
+                error: EngineError::Io { .. },
+                ..
+            })
         ));
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");

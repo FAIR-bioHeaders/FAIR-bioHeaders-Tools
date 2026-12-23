@@ -351,7 +351,23 @@ impl Ledger {
         crate::engine::guard(|| self.insert_from(entry, Origin::default()))
     }
 
-    fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
+    /// Whether [`Ledger::insert`] of `entry` would succeed, without
+    /// changing the ledger or copying it (M3.1 step 9: a returned entry is
+    /// checked against the ledger before anything is written).
+    pub(crate) fn check_insert(&self, entry: &LedgerEntry) -> Result<(), MigrateError> {
+        let origin = Origin::default();
+        Ledger::check_canonical(entry, &origin)?;
+        let Some(&at) = self.by_old.get(&entry.old) else {
+            return Ok(());
+        };
+        let slot = &self.entries[at];
+        if slot.0.new == entry.new || entry.is_identity() || slot.0.is_identity() {
+            return Ok(());
+        }
+        Err(Ledger::conflict(slot, entry, &origin))
+    }
+
+    fn check_canonical(entry: &LedgerEntry, origin: &Origin) -> Result<(), MigrateError> {
         if !crate::checksum::is_canonical_base64_digest(entry.old.as_bytes())
             || !crate::checksum::is_canonical_base64_digest(entry.new.as_bytes())
         {
@@ -360,10 +376,34 @@ impl Ledger {
                 None,
                 format!(
                     "{}: old and new must be canonical checksums (FORMAT R4)",
-                    origin.describe(&entry)
+                    origin.describe(entry)
                 ),
             ));
         }
+        Ok(())
+    }
+
+    fn conflict(
+        slot: &(LedgerEntry, Origin),
+        entry: &LedgerEntry,
+        origin: &Origin,
+    ) -> MigrateError {
+        MigrateError::usage(
+            UsageCode::LedgerConflict,
+            None,
+            format!(
+                "ledger conflict for {}: {} and {} give different new checksums. \
+                 Decide which run is right (usually the later one), delete the other entry from its \
+                 ledger file, and rerun",
+                entry.old,
+                slot.1.describe(&slot.0),
+                origin.describe(entry)
+            ),
+        )
+    }
+
+    fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
+        Ledger::check_canonical(&entry, &origin)?;
         let Some(&at) = self.by_old.get(&entry.old) else {
             self.by_old.insert(entry.old.clone(), self.entries.len());
             *self.by_new.entry(entry.new.clone()).or_default() += 1;
@@ -385,18 +425,7 @@ impl Ledger {
             *slot = (entry, origin);
             return Ok(());
         }
-        Err(MigrateError::usage(
-            UsageCode::LedgerConflict,
-            None,
-            format!(
-                "ledger conflict for {}: {} and {} give different new checksums. \
-                 Decide which run is right (usually the later one), delete the other entry from its \
-                 ledger file, and rerun",
-                entry.old,
-                slot.1.describe(&slot.0),
-                origin.describe(&entry)
-            ),
-        ))
+        Err(Ledger::conflict(slot, &entry, &origin))
     }
 
     /// The entry whose `old` is exactly `old` (M8: exact strings).
@@ -435,7 +464,7 @@ impl Ledger {
                 text.push('\n');
                 Ok(text)
             }
-            Err(e) => Err(MigrateError::Engine(crate::engine::EngineError::Internal {
+            Err(e) => Err(MigrateError::engine(crate::engine::EngineError::Internal {
                 message: format!("the ledger did not serialise: {e}"),
             })),
         }

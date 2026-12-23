@@ -1,0 +1,17 @@
+{
+  "comment": "Test values the M14.3 sweep writes for a need's value_hint, keyed on the need's reason (the schema path is not part of the public Need; see specs/020 tasks.md T054a). author-id-name-type is keyed on the author's nameType.",
+  "values": {
+    "taxon-uri-missing": "https://identifiers.org/taxonomy:9606",
+    "taxon-uri-form": "https://identifiers.org/taxonomy:9606",
+    "empty-author-list": {"name": "Test author"},
+    "author-name-missing": "Test author",
+    "blank-value": "Test value",
+    "blank-item": "Test value",
+    "value-form": "test:1",
+    "link-form": "https://example.org/",
+    "author-id-name-type": {
+      "Personal": "https://orcid.org/0000-0002-1825-0097",
+      "Organizational": "https://ror.org/03yrm5c26"
+    }
+  }
+}

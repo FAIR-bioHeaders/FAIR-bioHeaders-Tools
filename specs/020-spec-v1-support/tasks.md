@@ -229,10 +229,14 @@ the merge command to a maintainer.
   working record's copy, the operation values copied into it and the `changes[]` vectors grow
   infallibly (`clone`, `Vec::with_capacity`), so under the Wasm room P9 reserves room for the
   working record (`check_room`) before `migrate_record`, or makes those copies fallible (M12).
-  The CLI (P9, Tools-Python H1) handles SIGINT by letting `AtomicOutput` drop; a process killed
-  outright leaves its `.NAME.fhmigrate-XXXXXX` file (documented on `AtomicOutput`). Not in the contract's struct but needed by the
-  M9 document, kept crate-private for P9 to settle: `container`, `compression`,
-  `operations_applied`, `source_schema`, `source_schema_version`.
+  **Settled in P9:** the file layer arms a `SchemaRoom` around every `migrate_record` call and
+  reserves twice the working record's `check_room` first (`file.rs` `reserve_record_room`);
+  the header lines it holds, the output buffer and the restamp grow fallibly (`try_reserve`),
+  and an allocation failure is `OutOfMemory`. SIGINT belongs to the CLI, which is Tools-Python
+  H1 (T070), not this crate: it lets `AtomicOutput` drop; a process killed outright leaves its
+  `.NAME.fhmigrate-XXXXXX` file (documented on `AtomicOutput`). `container`, `compression` and
+  `operations_applied` are public `Migration` fields since P9 (T054a item 9);
+  `source_schema` and `source_schema_version` stay crate-private (the M9 document writes them).
 - [x] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
   errors as usage errors; tests from RFC 6902 appendix A where applicable.
   Done: A.1 to A.5, A.8 to A.10, A.12 to A.16 as written; A.6/A.7 (`move`, `copy`) are
@@ -317,10 +321,86 @@ the merge command to a maintainer.
   decided against R0 (only there is `/a` known to be an array); an append with a removal of
   an index is allowed (M6.3), and an object's members `-` and `0` are two members. M6.3's
   validation list should name the append-and-index-set case.
-- [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
+  P9 additions (T055, T056), as the P9 review sorted them:
+  (21) **Amends M3.1 (for David to apply).** Step 7 (the written header over `header_bytes` or
+  the header limits) and step 8 (needs): when both apply the result is `needs-input`, since the
+  header that would be written is not final until the needs are resolved. The step-7 limit is
+  checked only when the result would otherwise be `migrated`. M3.1 should say so.
+  (22) **Decide (M12 wording).** What `header_bytes` counts besides the header: the lines before
+  or among the header lines (M5.3: comment or blank lines before or between `;`/`#~` lines, and
+  the GFF3 `##gff-version` lead) are held in pass 1 to be written after the new header, so they
+  count with the header (`LIMIT.header-bytes`, exit 4; raise the limit to migrate). Lines after
+  the last header line are not held and do not count: a valid FHGFF3 file with any number of
+  `##sequence-region` directives after its header migrates. While the header block is open
+  migrate cannot know which lines are after the last header line, so once the held lines pass
+  the limit it decides the provisional record from the header lines read so far and stops
+  holding; a header line after that is among lines over the limit, and refused. Gzip input is
+  fed to that check in pieces small enough that inflation reaches the limit, not memory.
+  M12 should state the rule (and that it is per-file, not a separate limit); the alternatives
+  were a separate held-lines limit or spooling, neither needed for directives after the header.
+  (23) **Needs David.** The SC-003 sweep resolves `needs-input` with values keyed by need reason
+  (`tests/data/migrate/sweep-values.json`), not by schema path: the schema path is not a field
+  of the public `Need` (M7 lists pointer, reason, code, message, suggestions, cli). Decide
+  whether `Need` should carry it, or M14.3 should key on the reason.
+  (24) **Needs David.** M14.3's ledger round trip lists "an FHT 1.0 child of the parent", but
+  FHT 1.0 fixes `derivedFrom[].headerType` to `FHT`, so it cannot cite an FHR parent as one.
+  The test's FHT child cites the parent's checksum with `headerType: FHT`; it is relinked
+  (`migrated`, M3.3) by the ledger, but verify-links is checked only for the FHP and FHGFF3
+  children. Decide whether M14.3 should drop the FHT child or FHT should allow other parent
+  types.
+  (25) *Informational.* The Rust `Container` has no JSON-LD or microdata, so
+  `unsupported-container` is never produced by this crate; the sweep counts those vectors
+  separately. It stays in the vocabulary for the bindings.
+  (26) **Needs David.** A `comment-removed` change's `line` is the 1-based line of the file (as
+  a diagnostic's `header_line`; lines end at LF, CRLF or a lone CR, not at U+0085, U+2028 or
+  U+2029), not of the header text. `marker-escaped` counts markers in member names as well as
+  values. M5.1 should say both.
+  (27) *Informational.* A metadata output is released only at `finish`, after the digest of the
+  second read matches, so the stream's output budget does not apply to it (it is at most
+  `metadata_bytes`); a file's output streams during pass 2 and is checked at `finish` (a
+  mismatch makes the whole result `refused`, so a streaming host must discard what it wrote).
+  P12 (Wasm, JS, Java): the stream binding must document that a metadata output arrives whole
+  from `finish`, whatever budget the host set.
+  (28) *Informational.* The provisional header (read once the header block ends, so pass 1 can
+  hash the new coverage) is checked against the full `Verify` result at the end of pass 1; a
+  difference is an internal error (`migrate bug [provisional-differs]`). The record checks
+  therefore run twice on a file input. A change to the header lines alone between the passes
+  is not seen by pass 2 (it writes pass 1's header and checks the payload), so the output is
+  still a correct migration of the file pass 1 read.
+- [x] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
-- [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;
+  Done as `src/migrate/file.rs` and `src/migrate/style.rs`: `Engine::migrate_bytes`,
+  `Engine::migrate_path` (returns `PathMigration`; `commit` renames the `AtomicOutput`; the
+  host writes the ledger after it) and `Engine::migrate_stream` (`MigrateStream`, `hash`,
+  `end_hash` giving `MigratePhase`, `write`, `finish`), all under `engine::guard`. Two passes
+  (M12): pass 1 verifies the source and hashes the new coverage through `combine::Restamp`
+  once the header block ends; pass 2 writes `lead + header + body` through a
+  `CombineStream` that starts in its write pass and checks a keyed digest and length of the
+  stripped stream (`MIGRATE.input-changed`). The written output is verified again in full
+  (M10.1). Gzip and BGZF input give a plain engine output (the CLI re-encodes it, M2 and M13.3), and
+  `compression` records the input's. `style.rs` scans the source header for block scalars and
+  comments (M5.1 `block-scalar-requoted`, `comment-removed`, one `MIGRATE.comment-removed`
+  warning). Every `MigrateError` variant (`Usage`, `OutOfMemory`, `Engine`, struct variants)
+  carries an opaque `ErrorContext`, so the M9.2 error document fills `source`, `container`
+  and `compression` once selection has run (T054a item 10). The module is no longer
+  `#[doc(hidden)]` (T054a item 19). After the P9 review: lines after the last header line are
+  not held (T054a item 22); M3.1 step 2 is returned from `hash` once the header block ends;
+  `migrate_path` reads both passes through one handle and refuses an input replaced or an
+  output target that has become the input (at `create` and at `commit`); every internal error
+  is tagged `migrate bug [tag]`; `MigratePhase::Write { output_bytes }`; `Compression` is in
+  the vocabulary snapshot (`migrateCompression`).
+- [x] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;
   tampered header and payload refused; ledger round trip FHR → FHP → FHGFF3; a fuzz target.
+  Done: `tests/migrate_corpus.rs` (every vector of C-FROZEN, C-SOURCE and C-V100, golden
+  `tests/data/migrate/sweep.json`, `FH_MIGRATE_SWEEP_BLESS=1` rewrites it; a ledger chain from
+  corpus shapes), `src/migrate/file_tests.rs` (M15.1 worked example, payload identity,
+  idempotence, tampering, gzip and BGZF, the stream split every way, the path variant, limits,
+  the ledger round trip FHR, FHP, FHGFF3 and FHT) and `fuzz/fuzz_targets/migrate.rs`. After
+  the P9 review the golden also pins need codes, warning codes and `checksum_after`, every
+  migrated output is checked against `changes[]` (M10.5), the golden is not rewritten with a
+  corpus missing, and the fuzz target builds valid files (so it reaches `migrated`), compares
+  the stream form with `migrate_bytes` and fails on any internal error; it is in the
+  scheduled `supplemental-fuzz` matrix with seeds in `fuzz/corpus/migrate/`.
 
 ## Phase 5: Bindings (P10–P12)
 
