@@ -835,4 +835,93 @@ mod tests {
         let text = "{\"entries\": [\n {\"a\": [1, {\"b\": 2}]},\n\n {\"c\": \"x,]\"}\n], \"ledger_version\": \"1.0\"}";
         assert_eq!(entry_lines(text), vec![2, 4]);
     }
+
+    /// The text of a ledger with `extra` as an unknown top-level member
+    /// (read, not rewritable), padded with spaces to exactly `len` bytes
+    /// (`len` 0: not padded).
+    fn padded(extra: &str, len: usize) -> String {
+        let mut text = format!("{{\"ledger_version\": \"1.0\", \"entries\": [], \"x\": {extra}}}");
+        if len > 0 {
+            assert!(text.len() <= len, "{} > {len}", text.len());
+            while text.len() < len {
+                text.push(' ');
+            }
+        }
+        text
+    }
+
+    fn limited(metadata_bytes: u64) -> crate::Engine {
+        crate::EngineBuilder::new()
+            .limit(crate::LimitKind::MetadataBytes, metadata_bytes)
+            .build()
+            .unwrap()
+    }
+
+    /// T054a item 7 (David, 2026-12-23): the ledger read limits, at and
+    /// over each (contracts/migrate.md M12): the document at most
+    /// `metadata_bytes`; at most `metadata_bytes / 22 + 16` nodes (every
+    /// JSON value is a node; member names are not); nesting below depth 8
+    /// (the top-level object is depth 0); strings up to `metadata_bytes`
+    /// (never binding: the document is no longer).
+    #[test]
+    fn ledger_read_limits_at_and_over_each() {
+        let cap = 2200u64;
+        let engine = limited(cap);
+        let read = |text: &str| Ledger::from_json_with(&engine, text.as_bytes(), "l.json");
+        // Bytes: a string padding the document to exactly the limit reads.
+        let base = padded("\"\"", 0).len();
+        let fill = "y".repeat(cap as usize - base);
+        let at = padded(&format!("\"{fill}\""), cap as usize);
+        assert_eq!(at.len() as u64, cap);
+        assert!(read(&at).is_ok());
+        let over = format!("{at} ");
+        assert_eq!(code(read(&over).unwrap_err()), UsageCode::BadLedger);
+        // Nodes: root, "1.0", entries, the array x, and k zeros.
+        let nodes = cap / 22 + 16;
+        let zeros = |k: u64| format!("[{}]", vec!["0"; k as usize].join(","));
+        assert!(read(&padded(&zeros(nodes - 4), 0)).is_ok());
+        let err = read(&padded(&zeros(nodes - 3), 0)).unwrap_err();
+        assert_eq!(err.usage_code(), Some(UsageCode::BadLedger));
+        assert!(err.to_string().contains("nodes"), "{err}");
+        // Depth: x is at depth 1; n brackets put the innermost 0 at 1 + n.
+        let nested = |n: usize| format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        assert!(read(&padded(&nested(6), 0)).is_ok());
+        assert_eq!(
+            code(read(&padded(&nested(7), 0)).unwrap_err()),
+            UsageCode::BadLedger
+        );
+        // A real ledger at its largest under the limit reads whole.
+        let entries: Vec<(String, String)> = (0..12u32)
+            .map(|i| {
+                let mut b = [0u8; 32];
+                b[..4].copy_from_slice(&i.to_be_bytes());
+                let o = data_encoding::BASE64.encode(&b);
+                b[4] = 1;
+                (o, data_encoding::BASE64.encode(&b))
+            })
+            .collect();
+        let items: Vec<(&str, &str, &str)> = entries
+            .iter()
+            .map(|(o, n)| ("f.fa", o.as_str(), n.as_str()))
+            .collect();
+        let text = doc(&items);
+        assert!(text.len() as u64 <= cap, "{}", text.len());
+        assert_eq!(read(&text).unwrap().entries().count(), 12);
+    }
+
+    /// T054a item 13: the limit arithmetic saturates (raised limits near
+    /// `u64::MAX` neither overflow nor panic in a debug build).
+    #[test]
+    fn ledger_limits_saturate() {
+        let limits = ledger_limits(u64::MAX);
+        assert_eq!(limits.nodes, u64::MAX / 22 + 16);
+        assert_eq!(limits.scalar_bytes, u64::MAX);
+        let engine = crate::EngineBuilder::new()
+            .raise_limit(crate::LimitKind::MetadataBytes, u64::MAX)
+            .build()
+            .unwrap();
+        let ledger =
+            Ledger::from_json_with(&engine, doc(&[("a.fa", A, B)]).as_bytes(), "l.json").unwrap();
+        assert_eq!(ledger.entries().count(), 1);
+    }
 }

@@ -795,4 +795,65 @@ mod tests {
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// T054a item 8 (David, 2026-12-23): platform collisions. Two new
+    /// names that differ only in case or normalisation are refused on
+    /// every OS (above, `same_files_are_refused`). On a file system that
+    /// folds case or normalisation itself (the macOS and Windows defaults),
+    /// an existing file named in another case or form is the same file by
+    /// identity; the probe decides whether this host's scratch directory
+    /// is such a file system, so the test runs wherever it applies.
+    #[test]
+    fn existing_files_on_a_folding_file_system_collide_by_identity() {
+        let dir = scratch("folding");
+        let input = dir.join("Case.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let folds_case = dir.join("case.fa").exists();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("case.fa"));
+        if folds_case {
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        } else {
+            // Case-sensitive: `case.fa` is a new path beside an existing
+            // file, which is a different file (M13.1).
+            assert!(check_paths(&paths).is_ok());
+        }
+        let composed = dir.join("caf\u{e9}.fa");
+        std::fs::write(&composed, b"x").unwrap();
+        let decomposed = dir.join("cafe\u{301}.fa");
+        let folds_form = decomposed.exists();
+        let mut paths = MigratePaths::new(&composed);
+        paths.output = Some(decomposed);
+        if folds_form {
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        } else {
+            assert!(check_paths(&paths).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T054a item 8: a read-only target on Windows is kept, not forced: the
+    /// rename over it fails as an I/O error and the target is unchanged.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_target_on_windows_is_kept() {
+        let dir = scratch("readonly-target");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        let mut permissions = std::fs::metadata(&target).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&target, permissions.clone()).unwrap();
+        let mut out = AtomicOutput::create(&target).unwrap();
+        out.write_all(b"new").unwrap();
+        let err = out.commit().unwrap_err();
+        assert!(
+            matches!(err.engine_error(), Some(EngineError::Io { .. })),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&target, permissions).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
