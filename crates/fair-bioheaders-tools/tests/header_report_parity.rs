@@ -505,7 +505,9 @@ fn header_report_guard_fails_on_tampered_expectations() {
     let mut checked = 0;
     // About one entry in seven, chosen by a digest of the entry's identity
     // (target, its digest and the genome's), not by position: adding
-    // entries does not reshuffle which existing ones are tampered.
+    // entries does not reshuffle which existing ones are tampered. The
+    // entries with an inexact schema verdict (SCHEMA_VERDICT_TARGETS) are
+    // always included, so their exception below stays exercised.
     let sampled = |entry: &Json| {
         let identity = format!(
             "{} {} {}",
@@ -515,7 +517,9 @@ fn header_report_guard_fails_on_tampered_expectations() {
         );
         let digest = corpus::sha256_hex(identity.as_bytes());
         u8::from_str_radix(&digest[..2], 16).unwrap() % 7 == 0
+            || SCHEMA_VERDICT_TARGETS.contains(&entry["target"].as_str().unwrap_or_default())
     };
+    let mut inexact_schema_verdicts = 0;
     for original in entries.iter().filter(|entry| sampled(entry)) {
         let mut tally = Tally::default();
         if check_entry(&engine, &manifest, original, &mut tally).is_err()
@@ -556,7 +560,9 @@ fn header_report_guard_fails_on_tampered_expectations() {
                 // An inexact schema verdict (`python-number`) may differ
                 // from the reference's, so such an entry accepts any `ok`;
                 // the totals pin those entries (SCHEMA_VERDICT_TARGETS).
-                if !(inexact && field == "schema") {
+                if inexact && field == "schema" {
+                    inexact_schema_verdicts += 1;
+                } else {
                     assert!(rejects(&tampered), "{field} ok");
                 }
             }
@@ -598,4 +604,8 @@ fn header_report_guard_fails_on_tampered_expectations() {
         checked += 1;
     }
     assert!(checked >= 250, "too few entries tampered: {checked}");
+    assert!(
+        inexact_schema_verdicts > 0,
+        "no entry with an inexact schema verdict was tampered"
+    );
 }
