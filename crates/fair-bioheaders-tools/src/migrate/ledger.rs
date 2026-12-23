@@ -7,7 +7,9 @@
 //! `ledger_version` on every surface.
 
 use super::{MigrateError, UsageCode};
+use crate::engine::Engine;
 use crate::value::Value;
+use std::collections::HashMap;
 
 /// The ledger document version this engine writes and reads (major 1).
 const LEDGER_VERSION: &str = "1.0";
@@ -106,10 +108,38 @@ impl Origin {
 #[non_exhaustive]
 pub struct Ledger {
     entries: Vec<(LedgerEntry, Origin)>,
+    /// `old` to its entry's position in `entries`.
+    by_old: HashMap<String, usize>,
+    /// How many entries have each `new`.
+    by_new: HashMap<String, usize>,
+    /// Why this ledger may be read but not rewritten: it was read from a
+    /// document this engine would not write back whole (a later minor
+    /// `ledger_version`, or keys it does not know). `None`: rewritable.
+    foreign: Option<String>,
 }
 
 fn bad_ledger(source: &str, message: impl std::fmt::Display) -> MigrateError {
     MigrateError::usage(UsageCode::BadLedger, None, format!("{source}: {message}"))
+}
+
+/// Whether `v` is a `ledger_version` this engine reads: `1.` and a minor
+/// of ASCII digits.
+fn version_minor(v: &str) -> Option<&str> {
+    let minor = v.strip_prefix("1.")?;
+    (!minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit())).then_some(minor)
+}
+
+/// The reader limits of a ledger document: at most `metadata_bytes`, its
+/// scalars too (a ledger is not a record; `scalar_bytes` does not apply,
+/// M12); its nodes at most one per 16 bytes (an entry is about 110 bytes
+/// and at most 5 nodes, so a well-formed ledger always fits, and a document
+/// of anything else stops early); depth 8 (a ledger is 4 levels).
+fn ledger_limits(metadata_bytes: u64) -> crate::yaml::YamlLimits {
+    crate::yaml::YamlLimits {
+        nodes: (metadata_bytes / 16).saturating_add(16),
+        depth: 8,
+        scalar_bytes: metadata_bytes,
+    }
 }
 
 impl Ledger {
@@ -119,29 +149,63 @@ impl Ledger {
     }
 
     /// Read and merge the `ledger` option's items (M2, M8.1); messages name
-    /// each `source` and the line where each entry starts.
+    /// each `source` and the line where each entry starts. The default
+    /// limits apply ([`Ledger::from_json`]); [`Ledger::from_sources_with`]
+    /// takes an engine's.
     pub fn from_sources(sources: &[LedgerSource]) -> Result<Ledger, MigrateError> {
-        let mut ledger = Ledger::new();
-        for source in sources {
-            ledger.merge(Ledger::from_json(
-                source.document.as_bytes(),
-                &source.source,
-            )?)?;
-        }
-        Ok(ledger)
+        Ledger::read_sources(sources, default_metadata_bytes())
+    }
+
+    /// [`Ledger::from_sources`] under `engine`'s `metadata_bytes` limit.
+    pub fn from_sources_with(
+        engine: &Engine,
+        sources: &[LedgerSource],
+    ) -> Result<Ledger, MigrateError> {
+        Ledger::read_sources(sources, engine_metadata_bytes(engine))
+    }
+
+    fn read_sources(sources: &[LedgerSource], cap: u64) -> Result<Ledger, MigrateError> {
+        crate::engine::guard(|| {
+            let mut ledger = Ledger::new();
+            for source in sources {
+                ledger.merge_unguarded(Ledger::read(
+                    source.document.as_bytes(),
+                    &source.source,
+                    cap,
+                )?)?;
+            }
+            Ok(ledger)
+        })
     }
 
     /// Read one ledger document; `source` names it in messages. A document
-    /// of only white space is an empty ledger (a new ledger file).
+    /// of only white space is an empty ledger (a new ledger file). The
+    /// default `metadata_bytes` limit applies (64 MiB);
+    /// [`Ledger::from_json_with`] takes an engine's.
+    ///
+    /// A `ledger_version` `1.N` with a later minor than this engine's, or
+    /// keys this engine does not know, reads; such a ledger cannot be
+    /// rewritten ([`Ledger::rewrite_json`]), so nothing is dropped.
     pub fn from_json(json: &[u8], source: &str) -> Result<Ledger, MigrateError> {
-        Ledger::from_json_within(json, source, default_limits())
+        crate::engine::guard(|| Ledger::read(json, source, default_metadata_bytes()))
     }
 
-    pub(crate) fn from_json_within(
+    /// [`Ledger::from_json`] under `engine`'s `metadata_bytes` limit.
+    pub fn from_json_with(
+        engine: &Engine,
         json: &[u8],
         source: &str,
-        limits: crate::yaml::YamlLimits,
     ) -> Result<Ledger, MigrateError> {
+        crate::engine::guard(|| Ledger::read(json, source, engine_metadata_bytes(engine)))
+    }
+
+    fn read(json: &[u8], source: &str, cap: u64) -> Result<Ledger, MigrateError> {
+        if json.len() as u64 > cap {
+            return Err(bad_ledger(
+                source,
+                format!("over the metadata_bytes limit ({cap} bytes)"),
+            ));
+        }
         let text = std::str::from_utf8(json).map_err(|_| bad_ledger(source, "not UTF-8"))?;
         if text
             .bytes()
@@ -149,7 +213,8 @@ impl Ledger {
         {
             return Ok(Ledger::new());
         }
-        let loaded = crate::json::load(text, limits).map_err(|e| bad_ledger(source, e.message))?;
+        let loaded = crate::json::load(text, ledger_limits(cap))
+            .map_err(|e| bad_ledger(source, e.message))?;
         if loaded.non_finite.is_some() {
             return Err(bad_ledger(source, "a number is not finite (R13)"));
         }
@@ -157,15 +222,31 @@ impl Ledger {
             return Err(bad_ledger(source, "a ledger is a JSON object"));
         };
         let member = |key: &str| top.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let mut foreign: Vec<String> = Vec::new();
         match member("ledger_version") {
-            Some(Value::String(v)) if v.split('.').next() == Some("1") => {}
-            Some(Value::String(v)) => {
-                return Err(bad_ledger(
-                    source,
-                    format!("ledger_version {v:?} is not supported (this engine reads 1.x)"),
-                ));
-            }
+            Some(Value::String(v)) => match version_minor(v) {
+                Some(minor) if minor.trim_start_matches('0').is_empty() => {}
+                Some(_) => foreign.push(format!(
+                    "its ledger_version {v:?} is later than this engine's {LEDGER_VERSION:?}"
+                )),
+                None => {
+                    return Err(bad_ledger(
+                        source,
+                        format!(
+                            "ledger_version {v:?} is not supported (this engine reads 1.N, N digits)"
+                        ),
+                    ));
+                }
+            },
             _ => return Err(bad_ledger(source, "ledger_version \"1.0\" is missing")),
+        }
+        if let Some((key, _)) = top
+            .iter()
+            .find(|(k, _)| k != "ledger_version" && k != "entries")
+        {
+            foreign.push(format!(
+                "it has the key {key:?}, which this engine does not know"
+            ));
         }
         let Some(Value::Array(items)) = member("entries") else {
             return Err(bad_ledger(source, "entries must be an array"));
@@ -191,6 +272,17 @@ impl Ledger {
                 Some(Value::String(s)) => Ok(s.clone()),
                 _ => Err(at(&format!("{key} must be a string"))),
             };
+            if foreign.len() < 4 {
+                if let Some((key, _)) = fields
+                    .iter()
+                    .find(|(k, _)| !matches!(k.as_str(), "file" | "header_type" | "old" | "new"))
+                {
+                    foreign.push(format!(
+                        "an entry{} has the key {key:?}, which this engine does not know",
+                        line.map_or_else(String::new, |l| format!(" at line {l}"))
+                    ));
+                }
+            }
             let file = match field("file") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) => Some(s.clone()),
@@ -219,12 +311,22 @@ impl Ledger {
                 },
             )?;
         }
+        if !foreign.is_empty() {
+            ledger.foreign = Some(format!("{source}: {}", foreign.join("; ")));
+        }
         Ok(ledger)
     }
 
     /// Merge another ledger (M8.1); `Err(ledger-conflict)` names both
-    /// entries.
+    /// entries. A ledger that cannot be rewritten stays so.
     pub fn merge(&mut self, other: Ledger) -> Result<(), MigrateError> {
+        crate::engine::guard(|| self.merge_unguarded(other))
+    }
+
+    fn merge_unguarded(&mut self, other: Ledger) -> Result<(), MigrateError> {
+        if self.foreign.is_none() {
+            self.foreign = other.foreign;
+        }
         for (entry, origin) in other.entries {
             self.insert_from(entry, origin)?;
         }
@@ -236,7 +338,7 @@ impl Ledger {
     /// non-identity entries with one `old` and different `new` are a
     /// `ledger-conflict`.
     pub fn insert(&mut self, entry: LedgerEntry) -> Result<(), MigrateError> {
-        self.insert_from(entry, Origin::default())
+        crate::engine::guard(|| self.insert_from(entry, Origin::default()))
     }
 
     fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
@@ -252,14 +354,24 @@ impl Ledger {
                 ),
             ));
         }
-        let Some(slot) = self.entries.iter_mut().find(|(e, _)| e.old == entry.old) else {
+        let Some(&at) = self.by_old.get(&entry.old) else {
+            self.by_old.insert(entry.old.clone(), self.entries.len());
+            *self.by_new.entry(entry.new.clone()).or_default() += 1;
             self.entries.push((entry, origin));
             return Ok(());
         };
+        let slot = &mut self.entries[at];
         if slot.0.new == entry.new || entry.is_identity() {
             return Ok(());
         }
         if slot.0.is_identity() {
+            if let Some(n) = self.by_new.get_mut(&slot.0.new) {
+                *n -= 1;
+                if *n == 0 {
+                    self.by_new.remove(&slot.0.new);
+                }
+            }
+            *self.by_new.entry(entry.new.clone()).or_default() += 1;
             *slot = (entry, origin);
             return Ok(());
         }
@@ -277,43 +389,66 @@ impl Ledger {
         ))
     }
 
-    /// The entry whose `old` is exactly `old`.
-    pub(crate) fn lookup(&self, old: &str) -> Option<&LedgerEntry> {
-        self.entries.iter().map(|(e, _)| e).find(|e| e.old == old)
+    /// The entry whose `old` is exactly `old` (M8: exact strings).
+    pub fn lookup(&self, old: &str) -> Option<&LedgerEntry> {
+        self.by_old.get(old).map(|&i| &self.entries[i].0)
     }
 
     /// Whether some entry's `new` is exactly `value`.
     pub(crate) fn is_new(&self, value: &str) -> bool {
-        self.entries.iter().any(|(e, _)| e.new == value)
+        self.by_new.contains_key(value)
     }
 
     /// The entries, in first-seen order.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &LedgerEntry> {
+    pub fn entries(&self) -> impl Iterator<Item = &LedgerEntry> {
         self.entries.iter().map(|(e, _)| e)
     }
 
     /// The `snake_case` ledger document (M8), on every surface: two-space
-    /// indentation, entries in first-seen order, a final line feed.
+    /// indentation, entries in first-seen order, a final line feed. Cannot
+    /// fail or panic (a JSON value of strings always serialises). To write
+    /// a ledger back over the file it was read from, use
+    /// [`Ledger::rewrite_json`].
     pub fn to_json(&self) -> String {
         let entries: Vec<serde_json::Value> = self.entries().map(LedgerEntry::to_json).collect();
         let document = serde_json::json!({
             "ledger_version": LEDGER_VERSION,
             "entries": entries,
         });
-        let mut text = serde_json::to_string_pretty(&document).expect("a ledger serialises");
+        let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
         text.push('\n');
         text
     }
+
+    /// The document to write back over the ledger file this ledger was
+    /// read from (M8.3). A ledger read from a later minor `ledger_version`,
+    /// or with keys this engine does not know, is a usage error
+    /// `bad-ledger`: rewriting it would drop what this engine cannot write.
+    pub fn rewrite_json(&self) -> Result<String, MigrateError> {
+        match &self.foreign {
+            Some(why) => Err(MigrateError::usage(
+                UsageCode::BadLedger,
+                None,
+                format!(
+                    "{why}: this engine reads that ledger but does not rewrite it, which would drop \
+                     data; upgrade the engine, or give a new ledger file first (--ledger NEW --ledger OLD)"
+                ),
+            )),
+            None => Ok(self.to_json()),
+        }
+    }
 }
 
-fn default_limits() -> crate::yaml::YamlLimits {
-    use crate::LimitKind;
-    let get = |kind: LimitKind| kind.default_value().unwrap_or(u64::MAX);
-    crate::yaml::YamlLimits {
-        nodes: get(LimitKind::YamlNodes),
-        depth: get(LimitKind::YamlDepth),
-        scalar_bytes: get(LimitKind::ScalarBytes),
-    }
+fn default_metadata_bytes() -> u64 {
+    crate::LimitKind::MetadataBytes
+        .default_value()
+        .unwrap_or(u64::MAX)
+}
+
+fn engine_metadata_bytes(engine: &Engine) -> u64 {
+    engine
+        .limit(crate::LimitKind::MetadataBytes)
+        .unwrap_or(u64::MAX)
 }
 
 /// The 1-based line where each item of the top-level `entries` array
@@ -532,6 +667,94 @@ mod tests {
         let text = written.to_json();
         assert!(text.contains("\"p.fa\"") && text.contains("\"a.fa\""));
         assert!(!text.contains("\"c.fa\""));
+    }
+
+    fn digest(i: u32) -> String {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&i.to_be_bytes());
+        data_encoding::BASE64.encode(&bytes)
+    }
+
+    #[test]
+    fn ten_thousand_entries_read_and_look_up_by_hash() {
+        let entries: Vec<(String, String)> = (0..10_000u32)
+            .map(|i| (digest(2 * i), digest(2 * i + 1)))
+            .collect();
+        let items: Vec<(&str, &str, &str)> = entries
+            .iter()
+            .map(|(o, n)| ("f.fa", o.as_str(), n.as_str()))
+            .collect();
+        let text = doc(&items);
+        assert!(text.len() > 1 << 20, "over scalar_bytes as one string");
+        let ledger = Ledger::from_json(text.as_bytes(), "big.json").unwrap();
+        assert_eq!(ledger.entries().count(), 10_000);
+        assert_eq!(ledger.lookup(&digest(19_998)).unwrap().new, digest(19_999));
+        assert!(ledger.is_new(&digest(1)) && !ledger.is_new(&digest(0)));
+        // Through the options document too (its scalar limit is
+        // `metadata_bytes`, not `scalar_bytes`).
+        let engine = crate::Engine::new().unwrap();
+        let options = serde_json::json!({"ledger": [{"source": "big.json", "document": text}]});
+        let options =
+            super::super::MigrateOptions::from_json(&engine, options.to_string().as_bytes())
+                .unwrap();
+        let prepared = super::super::prepare(&engine, &options).unwrap();
+        assert_eq!(prepared.ledger.entries().count(), 10_000);
+    }
+
+    #[test]
+    fn ledger_versions_are_1_dot_digits() {
+        let body = "\"entries\": []";
+        for v in ["1", "1.", "1.banana", "2.0", "01.0", "1.0.0", " 1.0"] {
+            let text = format!("{{\"ledger_version\": \"{v}\", {body}}}");
+            assert_eq!(
+                Ledger::from_json(text.as_bytes(), "l").map_err(code).err(),
+                Some(UsageCode::BadLedger),
+                "{v}"
+            );
+        }
+        for v in ["1.0", "1.00"] {
+            let text = format!("{{\"ledger_version\": \"{v}\", {body}}}");
+            let ledger = Ledger::from_json(text.as_bytes(), "l").unwrap();
+            assert!(ledger.rewrite_json().is_ok(), "{v}");
+        }
+        assert_eq!(
+            Ledger::from_json(
+                b"{\"ledger_version\": \"1.0\", \"entries\": [], \"x\": \xff}",
+                "l"
+            )
+            .map_err(code)
+            .err(),
+            Some(UsageCode::BadLedger)
+        );
+        assert_eq!(
+            Ledger::from_json(&[0xff, 0xfe], "l").map_err(code).err(),
+            Some(UsageCode::BadLedger)
+        );
+    }
+
+    #[test]
+    fn a_later_minor_or_unknown_keys_read_but_do_not_rewrite() {
+        let later = format!(
+            "{{\"ledger_version\": \"1.7\", \"entries\": [{{\"header_type\": \"FHR\", \"old\": \"{A}\", \"new\": \"{B}\"}}]}}"
+        );
+        let top_key = format!(
+            "{{\"ledger_version\": \"1.0\", \"signed_by\": \"x\", \"entries\": [{{\"header_type\": \"FHR\", \"old\": \"{A}\", \"new\": \"{B}\"}}]}}"
+        );
+        let entry_key = format!(
+            "{{\"ledger_version\": \"1.0\", \"entries\": [{{\"header_type\": \"FHR\", \"old\": \"{A}\", \"new\": \"{B}\", \"note\": \"n\"}}]}}"
+        );
+        for (text, says) in [(later, "1.7"), (top_key, "signed_by"), (entry_key, "note")] {
+            let ledger = Ledger::from_json(text.as_bytes(), "old.json").unwrap();
+            assert_eq!(ledger.lookup(A).unwrap().new, B);
+            let err = ledger.rewrite_json().unwrap_err();
+            assert_eq!(err.usage_code(), Some(UsageCode::BadLedger));
+            assert!(err.to_string().contains(says), "{err}");
+            assert!(err.to_string().contains("old.json"), "{err}");
+            // Merged into another ledger, it still does not rewrite.
+            let mut merged = Ledger::new();
+            merged.merge(ledger).unwrap();
+            assert!(merged.rewrite_json().is_err());
+        }
     }
 
     #[test]

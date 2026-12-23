@@ -6,7 +6,9 @@
 //! `test`) and the CLI's edits (`set`, `remove`) over [`Value`]
 //! (specs/020 contracts/migrate.md M1, M6).
 
+use super::limits::Budget;
 use super::{Change, ChangeKind, MigrateError, OperationName, UsageCode};
+use crate::report::Diagnostic;
 use crate::value::Value;
 use std::cmp::Ordering;
 
@@ -95,6 +97,16 @@ impl Pointer {
     fn split_last(&self) -> Option<(Pointer, &str)> {
         let (last, parent) = self.tokens.split_last()?;
         Some((Pointer::from_tokens(parent.to_vec()), last.as_str()))
+    }
+}
+
+/// Parsing with the error's detail: a malformed pointer is a usage error
+/// `bad-operation` whose message says what RFC 6901 requires.
+impl std::str::FromStr for Pointer {
+    type Err = MigrateError;
+
+    fn from_str(text: &str) -> Result<Pointer, MigrateError> {
+        Pointer::parse(text).ok_or_else(|| bad_pointer(text, false))
     }
 }
 
@@ -320,6 +332,27 @@ pub(crate) fn insert_member(items: &mut Vec<(String, Value)>, key: &str, value: 
     items.insert(at, (key.to_owned(), value));
 }
 
+/// Why an operation or edit did not apply: a usage error (M6.5), or the
+/// working record over a limit (M12: `refused` with the `LIMIT.*`
+/// diagnostic alone, M3.1 step 7).
+#[derive(Debug)]
+pub(crate) enum ApplyError {
+    Usage(MigrateError),
+    Limit(Box<Diagnostic>),
+}
+
+impl From<MigrateError> for ApplyError {
+    fn from(e: MigrateError) -> ApplyError {
+        ApplyError::Usage(e)
+    }
+}
+
+impl From<Box<Diagnostic>> for ApplyError {
+    fn from(d: Box<Diagnostic>) -> ApplyError {
+        ApplyError::Limit(d)
+    }
+}
+
 /// How `add` (and a `set` that does not resolve) may place a value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placement {
@@ -330,79 +363,93 @@ enum Placement {
 }
 
 /// RFC 6902 `add` (or `set`'s add half). Returns the value it replaced,
-/// when an existing member was overwritten.
+/// when an existing member was overwritten. `value` is measured against
+/// `budget` before it is copied in.
 fn add(
     record: &mut Value,
     pointer: &Pointer,
-    value: Value,
+    value: &Value,
     placement: Placement,
-) -> Result<Option<Value>, MigrateError> {
+    budget: &mut Budget,
+) -> Result<Option<Value>, ApplyError> {
     let Some((parent, last)) = pointer.split_last() else {
-        return Err(reserved_root());
+        return Err(reserved_root().into());
     };
     let root = parent.is_root();
     let Some(target) = get_mut(record, parent.tokens()) else {
-        return Err(not_found(pointer, "its parent does not resolve"));
+        return Err(not_found(pointer, "its parent does not resolve").into());
     };
     match target {
         Value::Object(items) => {
             if let Some((_, slot)) = items.iter_mut().find(|(k, _)| k == last) {
-                return Ok(Some(std::mem::replace(slot, value)));
+                budget.admit(pointer, value, None, Some(slot))?;
+                return Ok(Some(std::mem::replace(slot, value.clone())));
             }
-            insert_member(items, last, value, root);
+            budget.admit(pointer, value, Some(last), None)?;
+            insert_member(items, last, value.clone(), root);
             Ok(None)
         }
         Value::Array(items) => {
             if last == "-" {
-                items.push(value);
+                budget.admit(pointer, value, None, None)?;
+                items.push(value.clone());
                 return Ok(None);
             }
             let Some(i) = index(last) else {
-                return Err(not_found(pointer, "not an array index"));
+                return Err(not_found(pointer, "not an array index").into());
             };
             match placement {
                 Placement::Add if i <= items.len() => {
-                    items.insert(i, value);
+                    budget.admit(pointer, value, None, None)?;
+                    items.insert(i, value.clone());
                     Ok(None)
                 }
                 Placement::Set if i < items.len() => {
-                    Ok(Some(std::mem::replace(&mut items[i], value)))
+                    budget.admit(pointer, value, None, Some(&items[i]))?;
+                    Ok(Some(std::mem::replace(&mut items[i], value.clone())))
                 }
-                _ => Err(not_found(pointer, "the array index does not exist")),
+                _ => Err(not_found(pointer, "the array index does not exist").into()),
             }
         }
-        _ => Err(not_found(
-            pointer,
-            "its parent is not an object or an array",
-        )),
+        _ => Err(not_found(pointer, "its parent is not an object or an array").into()),
     }
 }
 
-fn remove(record: &mut Value, pointer: &Pointer) -> Result<Value, MigrateError> {
+fn remove(record: &mut Value, pointer: &Pointer, budget: &mut Budget) -> Result<Value, ApplyError> {
     let Some((parent, last)) = pointer.split_last() else {
-        return Err(reserved_root());
+        return Err(reserved_root().into());
     };
     let target = get_mut(record, parent.tokens());
-    match target {
+    let (removed, member) = match target {
         Some(Value::Object(items)) => match items.iter().position(|(k, _)| k == last) {
-            Some(i) => Ok(items.remove(i).1),
-            None => Err(not_found(pointer, "no such member")),
+            Some(i) => (items.remove(i).1, true),
+            None => return Err(not_found(pointer, "no such member").into()),
         },
         Some(Value::Array(items)) => match index(last) {
-            Some(i) if i < items.len() => Ok(items.remove(i)),
-            _ => Err(not_found(pointer, "the array index does not exist")),
+            Some(i) if i < items.len() => (items.remove(i), false),
+            _ => return Err(not_found(pointer, "the array index does not exist").into()),
         },
-        _ => Err(not_found(pointer, "it does not resolve")),
-    }
+        _ => return Err(not_found(pointer, "it does not resolve").into()),
+    };
+    budget.release(&removed, member);
+    Ok(removed)
 }
 
-fn replace(record: &mut Value, pointer: &Pointer, value: Value) -> Result<Value, MigrateError> {
+fn replace(
+    record: &mut Value,
+    pointer: &Pointer,
+    value: &Value,
+    budget: &mut Budget,
+) -> Result<Value, ApplyError> {
     if pointer.is_root() {
-        return Err(reserved_root());
+        return Err(reserved_root().into());
     }
     match get_mut(record, pointer.tokens()) {
-        Some(slot) => Ok(std::mem::replace(slot, value)),
-        None => Err(not_found(pointer, "it does not resolve")),
+        Some(slot) => {
+            budget.admit(pointer, value, None, Some(slot))?;
+            Ok(std::mem::replace(slot, value.clone()))
+        }
+        None => Err(not_found(pointer, "it does not resolve").into()),
     }
 }
 
@@ -416,7 +463,10 @@ fn reserved_root() -> MigrateError {
 
 /// RFC 6902 `test` equality (M6.1): objects by members (order ignored),
 /// arrays by order, numbers by exact value (`1` equals `1.0`), strings by
-/// code points.
+/// code points. Recursive: the values compared are within `yaml_depth`
+/// (the record, and an operation value measured on the way in is not
+/// compared; a `test` value is compared only against the record, so the
+/// recursion stops at the record's depth).
 pub(crate) fn equal_by_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
@@ -427,12 +477,15 @@ pub(crate) fn equal_by_value(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal_by_value(p, q))
         }
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter().all(|(k, v)| {
-                    y.iter()
-                        .find(|(l, _)| l == k)
-                        .is_some_and(|(_, w)| equal_by_value(v, w))
-                })
+            if x.len() != y.len() {
+                return false;
+            }
+            // Keys are unique (the readers refuse duplicates, R8): look
+            // each one up by hash rather than by a scan of the other object.
+            let other: std::collections::HashMap<&str, &Value> =
+                y.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            x.iter()
+                .all(|(k, v)| other.get(k.as_str()).is_some_and(|w| equal_by_value(v, w)))
         }
         _ => false,
     }
@@ -452,22 +505,24 @@ fn operation_change(
     change
 }
 
-/// Apply `operations` in order to `record` (M6.1). Atomic: on an error the
-/// record is untouched. Returns one `operation` change per operation.
+/// Apply `operations` in order to the working record (M6.1), in place.
+/// Returns one `operation` change per operation. On an error the working
+/// record is part-applied: the caller discards it (the source record is
+/// never touched), which makes the call atomic (M6.1, M6.3).
 pub(crate) fn apply_operations(
-    record: &mut Value,
+    working: &mut Value,
     operations: &[PatchOperation],
-) -> Result<Vec<Change>, MigrateError> {
-    let mut working = record.clone();
+    budget: &mut Budget,
+) -> Result<Vec<Change>, ApplyError> {
     let mut changes = Vec::with_capacity(operations.len());
     for operation in operations {
         let change = match operation {
             PatchOperation::Add { path, value } => {
-                let from = add(&mut working, path, value.clone(), Placement::Add)?;
+                let from = add(working, path, value, Placement::Add, budget)?;
                 operation_change(OperationName::Add, path, from, Some(value.clone()))
             }
             PatchOperation::Replace { path, value } => {
-                let from = replace(&mut working, path, value.clone())?;
+                let from = replace(working, path, value, budget)?;
                 operation_change(
                     OperationName::Replace,
                     path,
@@ -476,89 +531,132 @@ pub(crate) fn apply_operations(
                 )
             }
             PatchOperation::Remove { path } => {
-                let from = remove(&mut working, path)?;
+                let from = remove(working, path, budget)?;
                 operation_change(OperationName::Remove, path, Some(from), None)
             }
             PatchOperation::Test { path, value } => {
-                let Some(found) = get(&working, path) else {
-                    return Err(not_found(path, "it does not resolve"));
+                let Some(found) = get(working, path) else {
+                    return Err(not_found(path, "it does not resolve").into());
                 };
                 if !equal_by_value(found, value) {
                     return Err(MigrateError::usage(
                         UsageCode::TestFailed,
                         Some(path.as_str().to_owned()),
                         format!("test failed: the value at {} differs", path.as_str()),
-                    ));
+                    )
+                    .into());
                 }
                 operation_change(OperationName::Test, path, None, None)
             }
         };
         changes.push(change);
     }
-    *record = working;
     Ok(changes)
+}
+
+fn appends(p: &Pointer) -> bool {
+    p.tokens().last().is_some_and(|t| t == "-")
+}
+
+fn overlap(p: &Pointer, q: &Pointer) -> MigrateError {
+    MigrateError::usage(
+        UsageCode::BadOptions,
+        Some(q.as_str().to_owned()),
+        format!(
+            "edits {} and {} overlap: give each value one edit (contracts/migrate.md M6.3)",
+            p.as_str(),
+            q.as_str()
+        ),
+    )
 }
 
 /// Validate `edits` on their own (M6.3), before any input is read: two
 /// edits with one pointer (two appends `/a/-` excepted), a `set` whose
 /// pointer is an ancestor or a descendant of another edit's, and two
-/// removals where one is an ancestor of the other are `bad-options`.
+/// removals where one is an ancestor of the other are `bad-options`. An
+/// append `/a/-` and an index edit of the same array (`/a/3`) overlap too:
+/// the append moves no index, but the two name one array's items through
+/// two schemes. In `O(n log n)`: sorted by tokens, a pointer is followed by
+/// its descendants, so comparing neighbours finds every ancestor pair.
 pub(crate) fn validate_edits(edits: &[Edit]) -> Result<(), MigrateError> {
-    let appends = |p: &Pointer| p.tokens().last().is_some_and(|t| t == "-");
-    for (i, a) in edits.iter().enumerate() {
-        for b in &edits[i + 1..] {
-            let (p, q) = (a.path(), b.path());
-            let both_sets = matches!(a, Edit::Set { .. }) && matches!(b, Edit::Set { .. });
-            // A `set` may not overlap any edit, and a removal may not
-            // overlap another removal: either way, an ancestor relation.
-            let clash = if p == q {
-                !(both_sets && appends(p))
-            } else {
-                p.is_ancestor_of(q) || q.is_ancestor_of(p)
-            };
-            if clash {
-                return Err(MigrateError::usage(
-                    UsageCode::BadOptions,
-                    Some(q.as_str().to_owned()),
-                    format!(
-                        "edits {} and {} overlap: give each value one edit (contracts/migrate.md M6.3)",
-                        p.as_str(),
-                        q.as_str()
-                    ),
-                ));
-            }
+    let mut sorted: Vec<&Edit> = edits.iter().collect();
+    sorted.sort_by(|a, b| a.path().tokens().cmp(b.path().tokens()));
+    for pair in sorted.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (p, q) = (a.path(), b.path());
+        let both_sets = matches!(a, Edit::Set { .. }) && matches!(b, Edit::Set { .. });
+        let clash = if p.tokens() == q.tokens() {
+            !(both_sets && appends(p))
+        } else {
+            p.is_ancestor_of(q)
+        };
+        if clash {
+            return Err(overlap(p, q));
+        }
+    }
+    // An append and an index edit under one parent.
+    let mut parents: std::collections::HashMap<&[String], (Option<&Pointer>, Option<&Pointer>)> =
+        std::collections::HashMap::new();
+    for edit in edits {
+        let Some((last, parent)) = edit.path().tokens().split_last() else {
+            continue;
+        };
+        let slot = parents.entry(parent).or_default();
+        if last == "-" {
+            slot.0 = Some(edit.path());
+        } else if index(last).is_some() {
+            slot.1 = Some(edit.path());
+        }
+        if let (Some(p), Some(q)) = *slot {
+            return Err(overlap(p, q));
         }
     }
     Ok(())
 }
 
-/// Apply `edits` to `record` (the record the operations left, R0; M6.3):
-/// every `set` in order, then every `remove`, high to low. Atomic: on an
-/// error the record is untouched. The edits must have passed
-/// [`validate_edits`].
-pub(crate) fn apply_edits(record: &mut Value, edits: &[Edit]) -> Result<Vec<Change>, MigrateError> {
+/// Apply `edits` to the working record (the record the operations left,
+/// R0; M6.3), in place: every `set` in order, then every `remove`, high to
+/// low. On an error the caller discards the working record (as
+/// [`apply_operations`]). The edits must have passed [`validate_edits`].
+pub(crate) fn apply_edits(
+    working: &mut Value,
+    edits: &[Edit],
+    budget: &mut Budget,
+) -> Result<Vec<Change>, ApplyError> {
     // Each removal must resolve in R0, before any `set` runs.
     let mut removals: Vec<&Pointer> = Vec::new();
     for edit in edits {
         if let Edit::Remove { path } = edit {
             if path.is_root() {
-                return Err(reserved_root());
+                return Err(reserved_root().into());
             }
-            if get(record, path).is_none() {
-                return Err(not_found(path, "it does not resolve"));
+            if get(working, path).is_none() {
+                return Err(not_found(path, "it does not resolve").into());
             }
             removals.push(path);
         }
     }
-    let mut working = record.clone();
+    // Two `set`s of `/a/-` where `/a` is an object in R0 both write its
+    // member "-": they overlap (an append to an array is the exception).
+    let mut object_dashes = std::collections::HashSet::new();
+    for edit in edits {
+        if let Edit::Set { path, .. } = edit {
+            let Some((parent, _)) = path.split_last().filter(|_| appends(path)) else {
+                continue;
+            };
+            if matches!(get(working, &parent), Some(Value::Object(_)))
+                && !object_dashes.insert(path.tokens())
+            {
+                return Err(overlap(path, path).into());
+            }
+        }
+    }
     let mut changes = Vec::with_capacity(edits.len());
     for edit in edits {
         if let Edit::Set { path, value } = edit {
-            let from = match get(&working, path) {
-                Some(_) if !path.tokens().last().is_some_and(|t| t == "-") => {
-                    Some(replace(&mut working, path, value.clone())?)
-                }
-                _ => add(&mut working, path, value.clone(), Placement::Set)?,
+            let from = match get(working, path) {
+                Some(_) if !appends(path) => Some(replace(working, path, value, budget)?),
+                _ => add(working, path, value, Placement::Set, budget)?,
             };
             changes.push(operation_change(
                 OperationName::Set,
@@ -570,7 +668,7 @@ pub(crate) fn apply_edits(record: &mut Value, edits: &[Edit]) -> Result<Vec<Chan
     }
     removals.sort_by(|a, b| cmp_tokens(b.tokens(), a.tokens()));
     for path in removals {
-        let from = remove(&mut working, path)?;
+        let from = remove(working, path, budget)?;
         changes.push(operation_change(
             OperationName::Remove,
             path,
@@ -578,7 +676,6 @@ pub(crate) fn apply_edits(record: &mut Value, edits: &[Edit]) -> Result<Vec<Chan
             None,
         ));
     }
-    *record = working;
     Ok(changes)
 }
 
@@ -609,11 +706,25 @@ mod tests {
         super::super::parse_patch_value(&json(text)).unwrap()
     }
 
+    fn budget(record: &Value) -> Budget {
+        Budget::new(
+            record,
+            false,
+            crate::yaml::YamlLimits {
+                nodes: 10_000,
+                depth: 100,
+                scalar_bytes: 1 << 20,
+            },
+        )
+        .unwrap()
+    }
+
     /// Apply `patch` to `doc`; the error's usage code on failure.
     fn run(doc: &str, patch: &str) -> Result<Value, UsageCode> {
         let mut record = json(doc);
         let operations = super::super::parse_patch_value(&json(patch)).map_err(code)?;
-        apply_operations(&mut record, &operations).map_err(code)?;
+        let mut budget = budget(&record);
+        apply_operations(&mut record, &operations, &mut budget).map_err(applied)?;
         Ok(record)
     }
 
@@ -621,6 +732,13 @@ mod tests {
         match e {
             MigrateError::Usage { code, .. } => code,
             other => panic!("{other:?}"),
+        }
+    }
+
+    fn applied(e: ApplyError) -> UsageCode {
+        match e {
+            ApplyError::Usage(e) => code(e),
+            ApplyError::Limit(d) => panic!("{d:?}"),
         }
     }
 
@@ -841,15 +959,56 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_operation_leaves_the_record_untouched() {
+    fn a_failing_operation_fails_the_whole_document() {
+        // The working record is discarded on an error (`migrate_record`
+        // applies to its own copy), so a later failure undoes the earlier
+        // operations.
         let mut record = json(r#"{"a":1}"#);
         let operations =
             ops(r#"[{"op":"add","path":"/b","value":2},{"op":"remove","path":"/zzz"}]"#);
+        let mut budget = budget(&record);
         assert_eq!(
-            apply_operations(&mut record, &operations).map_err(code),
+            apply_operations(&mut record, &operations, &mut budget).map_err(applied),
             Err(UsageCode::PointerNotFound)
         );
-        assert_eq!(record, json(r#"{"a":1}"#));
+    }
+
+    #[test]
+    fn the_budget_follows_adds_replaces_and_removes() {
+        let limits = crate::yaml::YamlLimits {
+            nodes: 6,
+            depth: 3,
+            scalar_bytes: 8,
+        };
+        let mut record = json(r#"{"a":[1]}"#);
+        // 3 nodes (YAML count: the key too, 4).
+        let mut budget = Budget::new(&record, true, limits).unwrap();
+        let fits = ops(
+            r#"[{"op":"add","path":"/b","value":"x"},{"op":"remove","path":"/b"},
+                {"op":"replace","path":"/a","value":[1,2,3]}]"#,
+        );
+        apply_operations(&mut record, &fits, &mut budget).unwrap();
+        for (patch, code) in [
+            (
+                r#"[{"op":"add","path":"/c","value":1}]"#,
+                "LIMIT.yaml-nodes",
+            ),
+            (
+                r#"[{"op":"add","path":"/a/-","value":[[1]]}]"#,
+                "LIMIT.yaml-depth",
+            ),
+            (
+                r#"[{"op":"replace","path":"/a/0","value":"123456789"}]"#,
+                "LIMIT.scalar-bytes",
+            ),
+        ] {
+            let mut working = record.clone();
+            let mut b = Budget::new(&working, true, limits).unwrap();
+            match apply_operations(&mut working, &ops(patch), &mut b) {
+                Err(ApplyError::Limit(d)) => assert_eq!(d.code, code, "{patch}"),
+                other => panic!("{patch}: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -926,7 +1085,8 @@ mod tests {
     fn edit(doc: &str, edits: &[Edit]) -> Result<Value, UsageCode> {
         validate_edits(edits).map_err(code)?;
         let mut record = json(doc);
-        apply_edits(&mut record, edits).map_err(code)?;
+        let mut budget = budget(&record);
+        apply_edits(&mut record, edits, &mut budget).map_err(applied)?;
         Ok(record)
     }
 
@@ -994,13 +1154,18 @@ mod tests {
             edit(r#"{"a":1}"#, &[rm("/b")]),
             Err(UsageCode::PointerNotFound)
         );
-        // An append does not make a later removal index resolve.
+        // A removal past R0's end does not resolve; with an append to the
+        // same array it is an overlap first (validated before any input).
+        assert_eq!(
+            edit(r#"{"a":["x"],"b":["y"]}"#, &[rm("/b/1")]),
+            Err(UsageCode::PointerNotFound)
+        );
         assert_eq!(
             edit(
                 r#"{"a":["x"],"b":["y"]}"#,
                 &[set("/b/-", s("z")), rm("/b/1")]
             ),
-            Err(UsageCode::PointerNotFound)
+            Err(UsageCode::BadOptions)
         );
     }
 
@@ -1023,6 +1188,60 @@ mod tests {
         }
         assert!(validate_edits(&[set("/a/-", s("1")), set("/a/-", s("2"))]).is_ok());
         assert!(validate_edits(&[rm("/a/1"), rm("/a/3"), set("/b", s("x"))]).is_ok());
+    }
+
+    #[test]
+    fn an_append_overlaps_an_index_edit_of_its_array() {
+        for edits in [
+            vec![set("/a/-", s("1")), set("/a/0", s("2"))],
+            vec![rm("/a/3"), set("/a/-", s("2"))],
+            vec![set("/a/-", s("1")), set("/b", s("x")), rm("/a/0")],
+        ] {
+            assert_eq!(
+                validate_edits(&edits).map_err(code),
+                Err(UsageCode::BadOptions),
+                "{edits:?}"
+            );
+        }
+        // Appends to two arrays, and an index edit of another array.
+        assert!(validate_edits(&[set("/a/-", s("1")), set("/b/0", s("2"))]).is_ok());
+        // Two `-` sets on an object both write its member "-".
+        assert_eq!(
+            edit(r#"{"a":{}}"#, &[set("/a/-", s("1")), set("/a/-", s("2"))]),
+            Err(UsageCode::BadOptions)
+        );
+        assert_eq!(
+            edit(r#"{"a":{}}"#, &[set("/a/-", s("1"))]).unwrap(),
+            json(r#"{"a":{"-":"1"}}"#)
+        );
+    }
+
+    #[test]
+    fn many_edits_validate_quickly() {
+        // Sub-quadratic: 50,000 distinct edits and an overlap at the end.
+        let mut edits: Vec<Edit> = (0..50_000).map(|i| rm(&format!("/a/{i}"))).collect();
+        assert!(validate_edits(&edits).is_ok());
+        edits.push(rm("/a"));
+        assert_eq!(
+            validate_edits(&edits).map_err(code),
+            Err(UsageCode::BadOptions)
+        );
+        let wide: Vec<(String, Value)> = (0..20_000).map(|i| (format!("k{i}"), s("v"))).collect();
+        let mut reversed = wide.clone();
+        reversed.reverse();
+        assert!(equal_by_value(
+            &Value::Object(wide),
+            &Value::Object(reversed)
+        ));
+    }
+
+    #[test]
+    fn pointers_parse_with_from_str() {
+        let p: Pointer = "/a~1b".parse().unwrap();
+        assert_eq!(p.tokens(), ["a/b"]);
+        let e = "a".parse::<Pointer>().unwrap_err();
+        assert_eq!(e.usage_code(), Some(UsageCode::BadOperation));
+        assert!(e.to_string().contains("RFC 6901"), "{e}");
     }
 
     #[test]

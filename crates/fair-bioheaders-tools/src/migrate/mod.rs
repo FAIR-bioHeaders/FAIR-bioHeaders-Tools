@@ -35,6 +35,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod ledger;
+mod limits;
 mod needs;
 mod paths;
 mod pointer;
@@ -47,6 +48,8 @@ use crate::diagnostics::Code;
 use crate::engine::{Container, Engine, EngineError, LimitKind};
 use crate::report::{Diagnostic, Layer, LayerStatus, Outcome, Report, Selection, Severity};
 use crate::value::Value;
+use crate::yaml::YamlLimits;
+use pointer::ApplyError;
 
 /// The `report_version` of the M9 document.
 pub(crate) const REPORT_VERSION: &str = "1.0";
@@ -307,9 +310,13 @@ impl MigrateError {
     /// The M9.2 error document (`snake_case`): every top-level key of the
     /// M9 document, `status` `usage-error` or `error`, and `error`.
     pub fn to_json(&self, engine: &Engine) -> String {
-        let (code, pointer) = match self {
-            MigrateError::Usage { code, pointer, .. } => (Some(code.as_str()), pointer.clone()),
-            _ => (None, None),
+        let (code, pointer, message) = match self {
+            MigrateError::Usage {
+                code,
+                pointer,
+                message,
+            } => (Some(code.as_str()), pointer.clone(), message.clone()),
+            _ => (None, None, self.to_string()),
         };
         let status = if matches!(self, MigrateError::Usage { .. }) {
             "usage-error"
@@ -322,7 +329,8 @@ impl MigrateError {
             "kind": self.kind().as_str(),
             "code": code,
             "pointer": pointer,
-            "message": self.to_string(),
+            // The message alone: `code` already names the usage code.
+            "message": message,
         });
         document.to_string()
     }
@@ -375,9 +383,20 @@ impl MigrateOptions {
     /// Parse the bindings' options document (M2: `operations`, `edits`,
     /// `ledger`, `check_only`, `label`; `snake_case`). Errors are usage
     /// errors (`bad-options`; a malformed operation is `bad-operation`).
+    ///
+    /// The document is at most `metadata_bytes`. Its scalars are held to
+    /// `metadata_bytes` too, not `scalar_bytes`: a ledger's text is one
+    /// string of it (M12). The operation and edit values are held to the
+    /// record limits when they apply (`LIMIT.*`, M12). Runs under the
+    /// engine's panic guard (M13.1).
     pub fn from_json(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
+        crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json))
+    }
+
+    fn from_json_unguarded(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
-        let document = read_json(engine, json, "the options document").map_err(bad)?;
+        let document =
+            read_json(engine, json, "the options document").map_err(|e| bad(e.message))?;
         let Value::Object(members) = document else {
             return Err(bad("the options document is a JSON object".into()));
         };
@@ -423,30 +442,78 @@ impl MigrateOptions {
     }
 }
 
-/// Read one options, patch or ledger document with the engine's JSON reader
+/// A document that did not read.
+struct ReadError {
+    /// Over `metadata_bytes` or one of the reader's limits (M3.1 step 1:
+    /// "an options document over the limit", `bad-options`).
+    over_limit: bool,
+    message: String,
+}
+
+/// The reader limits of an options or patch document (M12): each document
+/// is at most `metadata_bytes`; its nodes at most five times `yaml_nodes`
+/// (operations plus edits are at most `yaml_nodes`, each a few nodes and
+/// its value); its depth the record's plus the three levels that wrap an
+/// operation value; its scalars at most `metadata_bytes` (a ledger's text
+/// is one string of the options document). Operation values are held to
+/// the record limits when they apply.
+fn document_limits(engine: &Engine) -> YamlLimits {
+    let record = engine.yaml_limits();
+    YamlLimits {
+        nodes: record.nodes.saturating_mul(5).saturating_add(16),
+        depth: record.depth.saturating_add(3),
+        scalar_bytes: engine.limit(LimitKind::MetadataBytes).unwrap_or(u64::MAX),
+    }
+}
+
+/// Read one options or patch document with the engine's JSON reader
 /// (exact numbers, duplicate keys refused, non-finite numbers refused).
-fn read_json(engine: &Engine, json: &[u8], what: &str) -> Result<Value, String> {
+fn read_json(engine: &Engine, json: &[u8], what: &str) -> Result<Value, ReadError> {
+    let malformed = |message: String| ReadError {
+        over_limit: false,
+        message,
+    };
     let cap = engine.limit(LimitKind::MetadataBytes).unwrap_or(u64::MAX);
     if json.len() as u64 > cap {
-        return Err(format!(
-            "{what} is over the metadata_bytes limit ({cap} bytes)"
-        ));
+        return Err(ReadError {
+            over_limit: true,
+            message: format!("{what} is over the metadata_bytes limit ({cap} bytes)"),
+        });
     }
-    let text = std::str::from_utf8(json).map_err(|_| format!("{what} is not UTF-8"))?;
-    let loaded = crate::json::load(text, engine.yaml_limits())
-        .map_err(|e| format!("{what}: {}", e.message))?;
+    let text = std::str::from_utf8(json).map_err(|_| malformed(format!("{what} is not UTF-8")))?;
+    let loaded = crate::json::load(text, document_limits(engine)).map_err(|e| ReadError {
+        over_limit: matches!(
+            e.code,
+            Code::LimitYamlNodes | Code::LimitYamlDepth | Code::LimitScalarBytes
+        ),
+        message: format!("{what}: {}", e.message),
+    })?;
     if let Some((path, _)) = loaded.non_finite {
-        return Err(format!("{what}: a number at {path} is not finite (R13)"));
+        return Err(malformed(format!(
+            "{what}: a number at {path} is not finite (R13)"
+        )));
     }
-    loaded.value.ok_or_else(|| format!("{what} is empty"))
+    loaded
+        .value
+        .ok_or_else(|| malformed(format!("{what} is empty")))
 }
 
 /// Parse an RFC 6902 document (the subset of M6.1). Errors are usage errors:
-/// `unsupported-operation` for `move` and `copy`, `bad-operation` otherwise.
+/// `unsupported-operation` for `move` and `copy`, `bad-options` for a
+/// document over the limits (M3.1 step 1), `bad-operation` otherwise. Runs
+/// under the engine's panic guard (M13.1).
 pub fn parse_patch(engine: &Engine, json: &[u8]) -> Result<Vec<PatchOperation>, MigrateError> {
-    let document = read_json(engine, json, "the patch document")
-        .map_err(|m| MigrateError::usage(UsageCode::BadOperation, None, m))?;
-    parse_patch_value(&document)
+    crate::engine::guard(|| {
+        let document = read_json(engine, json, "the patch document").map_err(|e| {
+            let code = if e.over_limit {
+                UsageCode::BadOptions
+            } else {
+                UsageCode::BadOperation
+            };
+            MigrateError::usage(code, None, e.message)
+        })?;
+        parse_patch_value(&document)
+    })
 }
 
 pub(crate) fn parse_patch_value(document: &Value) -> Result<Vec<PatchOperation>, MigrateError> {
@@ -557,8 +624,9 @@ pub struct Target {
     pub header_type: String,
     /// The release, `v1.0.0`.
     pub release: String,
-    /// The w3id URL A1 writes.
-    pub schema: String,
+    /// The w3id URL A1 writes; for an already-current record, the record's
+    /// own `schema` (`None` when it is not a string).
+    pub schema: Option<String>,
     /// The contract version A2 writes (`3.0` or `2.0`).
     pub schema_version: String,
 }
@@ -792,7 +860,8 @@ pub struct Migration {
     pub ledger_entry: Option<LedgerEntry>,
     /// Bytes of output (`Migrated`), else 0.
     pub output_bytes: u64,
-    /// The container read (the document's `container`).
+    /// The container read (the document's `container`); `None` when
+    /// sniffing did not decide it.
     pub(crate) container: Option<Container>,
     /// The input's compression (`plain`, `gzip`, `bgzf`; P9 sets it).
     pub(crate) compression: Option<&'static str>,
@@ -832,8 +901,9 @@ impl Migration {
         }
     }
 
-    /// Whether a `LIMIT.*` diagnostic decided a refusal (exit 4, M9.1).
-    pub(crate) fn refused_by_limit(&self) -> bool {
+    /// Whether a `LIMIT.*` diagnostic decided a refusal: exit 4, not 1
+    /// (M3, M9.1).
+    pub fn refused_by_limit(&self) -> bool {
         self.status == MigrateStatus::Refused
             && self
                 .diagnostics
@@ -972,10 +1042,10 @@ pub(crate) fn prepare(engine: &Engine, options: &MigrateOptions) -> Result<Prepa
                 ),
             ));
         }
-        ledger.merge(Ledger::from_json_within(
+        ledger.merge(Ledger::from_json_with(
+            engine,
             source.document.as_bytes(),
             &source.source,
-            engine.yaml_limits(),
         )?)?;
     }
     Ok(Prepared { ledger })
@@ -1125,7 +1195,7 @@ fn migrate_record_unguarded(
     let file_input = container.kind().is_some();
     let record = report.metadata.as_ref();
     let mut m = Migration::new(MigrateStatus::Refused);
-    m.container = Some(container);
+    m.container = (container != Container::Auto).then_some(container);
     m.source = report.selection.clone();
     m.source_warnings = report.warnings().cloned().collect();
     m.source_schema = record.and_then(|r| r.get("schema")).cloned();
@@ -1209,7 +1279,7 @@ fn migrate_record_unguarded(
             let (release, file) = target_release(engine, &header_type).expect("decided in step 2");
             (
                 Target {
-                    schema: w3id(&header_type, &release),
+                    schema: Some(w3id(&header_type, &release)),
                     release,
                     schema_version: target_version(&header_type).unwrap_or_default().to_owned(),
                     header_type: header_type.clone(),
@@ -1227,7 +1297,11 @@ fn migrate_record_unguarded(
                 .unwrap_or_default();
             (
                 Target {
-                    schema: w3id(&header_type, &selection.release),
+                    // Not rewritten (M3.3: no A1): the record's own.
+                    schema: record
+                        .get("schema")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     release: selection.release.clone(),
                     schema_version: version,
                     header_type: header_type.clone(),
@@ -1238,10 +1312,33 @@ fn migrate_record_unguarded(
     };
     m.target = Some(target.clone());
 
-    // M3.1 steps 4 and 5: the caller's operations and edits (M6).
+    // M3.1 steps 4 and 5: the caller's operations and edits (M6), on the
+    // working copy (discarded on an error: atomic). Their values count
+    // toward the record limits as they apply (M12), so no composition of
+    // operations can build a record deeper or larger than a reader would
+    // read: over a limit, the refusal is the `LIMIT.*` diagnostic alone
+    // (M3.1 step 7; see tasks.md T054a for the order against step 5).
+    let count_keys = container != Container::MetadataJson;
+    let limits = engine.yaml_limits();
     let mut working = record.clone();
-    let mut changes = pointer::apply_operations(&mut working, &options.operations)?;
-    changes.extend(pointer::apply_edits(&mut working, &options.edits)?);
+    let mut budget = match limits::Budget::new(record, count_keys, limits) {
+        Ok(budget) => budget,
+        Err(limit) => return Ok(refused(m, vec![*limit])),
+    };
+    let applied = pointer::apply_operations(&mut working, &options.operations, &mut budget)
+        .and_then(|mut changes| {
+            changes.extend(pointer::apply_edits(
+                &mut working,
+                &options.edits,
+                &mut budget,
+            )?);
+            Ok(changes)
+        });
+    let changes = match applied {
+        Ok(changes) => changes,
+        Err(ApplyError::Usage(e)) => return Err(e),
+        Err(ApplyError::Limit(limit)) => return Ok(refused(m, vec![*limit])),
+    };
     m.operations_applied = changes.len() as u64;
     let ledger = &prepared.ledger;
 
@@ -1259,6 +1356,8 @@ fn migrate_record_unguarded(
             ));
         }
         let relinked = relink(&mut working, ledger, false, &mut m.warnings);
+        // M9: the caller's operations (no-ops here) come first.
+        m.changes = changes;
         if relinked.is_empty() {
             m.status = MigrateStatus::Unchanged;
             if file_input && m.checksum_verified {
@@ -1273,7 +1372,7 @@ fn migrate_record_unguarded(
             }
             return Ok(m);
         }
-        m.changes = relinked;
+        m.changes.extend(relinked);
     } else {
         // M5: A1 to A4' after the operations and edits.
         m.changes = changes;
@@ -1304,11 +1403,20 @@ fn migrate_record_unguarded(
         return Ok(refused(m, vec![fhgm_refusal()]));
     }
     // M3.1 step 7: the working record over a limit.
-    if let Some(limit) = record_limit(engine, &working) {
+    if let Some(limit) = record_limit(engine, &working, count_keys) {
         return Ok(refused(m, vec![limit]));
     }
     // M3.1 step 8: the target contract (M7).
     let (needs, warnings) = needs::target_needs(engine, &check_file, &header_type, &working);
+    if crate::combine::room::schema_skipped() {
+        // Where memory only grows (Wasm), the check did not fit in the
+        // room the call armed (`combine::room::SchemaRoom`): its needs are
+        // incomplete, so the call is out of memory (M12), never a wrong
+        // status.
+        return Err(MigrateError::OutOfMemory(
+            "migrate: no room to check the working record against the target contract".into(),
+        ));
+    }
     m.warnings.extend(warnings);
     if !needs.is_empty() {
         m.status = MigrateStatus::NeedsInput;
@@ -1375,7 +1483,14 @@ fn refusal(
     if report.outcome == Outcome::Limit {
         return Some(errors.into_iter().cloned().collect());
     }
-    let checksum_failed = file_input && report.layer(Layer::Checksum).status == LayerStatus::Fail;
+    // A file input whose record read must have a verified checksum: a
+    // checksum layer that failed, or did not run (a report from another
+    // pipeline than `Verify`), is not verified (M4: never restamp bytes
+    // that were not verified). A file whose record did not read is
+    // `source-invalid` (the checksum layer cannot run without its header).
+    let verified = report.layer(Layer::Checksum).status == LayerStatus::Pass
+        && report.checksum.as_ref().and_then(|c| c.matches) == Some(true);
+    let checksum_failed = file_input && record.is_some() && !verified;
     let fhgm = header_type == Some("FHGFF3")
         && record.is_some_and(|r| r.get(crate::fhgm::MODELS).is_some());
     let others: Vec<&Diagnostic> = errors
@@ -1403,7 +1518,10 @@ fn refusal(
                     .as_deref()
                     .is_some_and(is_parent_checksum)
         });
-        let excepted = only_parents
+        // A checksum failure is another error: the exception does not
+        // hold, and every R4 is listed.
+        let excepted = !checksum_failed
+            && only_parents
             && all.iter().all(|d| {
                 let pointer = d.location.json_pointer.as_deref().unwrap_or_default();
                 is_parent_checksum(pointer)
@@ -1448,7 +1566,11 @@ fn refusal(
         )
     } else if fhgm {
         fhgm_refusal()
-    } else if invalid || report.selection.is_none() || record.is_none() {
+    } else if invalid
+        || report.selection.is_none()
+        || record.is_none()
+        || kind == SourceKind::Unselected
+    {
         Diagnostic::new(
             Code::MigrateSourceInvalid,
             source_invalid_message(engine, report, record, file_input),
@@ -1527,18 +1649,19 @@ fn automatic_changes(
         return changes;
     };
     // A1: a FAIR-bioHeaders citation of the source's header type.
+    let url = target.schema.clone().unwrap_or_default();
     if let Some((_, Value::String(schema))) = members.iter_mut().find(|(k, _)| k == "schema") {
         let cites = engine
             .selector()
             .parse(schema)
             .is_some_and(|(kind, _, _)| kind == target.header_type);
-        if cites && *schema != target.schema {
-            let from = std::mem::replace(schema, target.schema.clone());
+        if cites && *schema != url {
+            let from = std::mem::replace(schema, url.clone());
             changes.push(Change::value_change(
                 ChangeKind::Schema,
                 "/schema",
                 Some(Value::String(from)),
-                Some(Value::String(target.schema.clone())),
+                Some(Value::String(url)),
             ));
         }
     }
@@ -1674,49 +1797,14 @@ fn relink(
 }
 
 /// M3.1 step 7: the working record against the engine's record limits
-/// (`yaml_nodes`, `yaml_depth`, `scalar_bytes`), counted as the readers
-/// count them.
-fn record_limit(engine: &Engine, record: &Value) -> Option<Diagnostic> {
+/// (`yaml_nodes`, `yaml_depth`, `scalar_bytes`), counted as the reader of
+/// its container counts them: in a YAML-family container (`count_keys`)
+/// every mapping key is a node too.
+fn record_limit(engine: &Engine, record: &Value, count_keys: bool) -> Option<Diagnostic> {
     let limits = engine.yaml_limits();
-    let mut nodes = 0u64;
-    fn walk(
-        value: &Value,
-        depth: u64,
-        nodes: &mut u64,
-        limits: &crate::yaml::YamlLimits,
-    ) -> Option<Diagnostic> {
-        *nodes += 1;
-        if *nodes > limits.nodes {
-            return Some(Diagnostic::new(
-                Code::LimitYamlNodes,
-                format!("the migrated record exceeds {} YAML nodes", limits.nodes),
-            ));
-        }
-        if depth >= limits.depth {
-            return Some(Diagnostic::new(
-                Code::LimitYamlDepth,
-                "the migrated record is nested too deeply",
-            ));
-        }
-        let scalar = |len: usize| {
-            (len as u64 > limits.scalar_bytes).then(|| {
-                Diagnostic::new(
-                    Code::LimitScalarBytes,
-                    "a value of the migrated record exceeds the scalar size limit",
-                )
-            })
-        };
-        match value {
-            Value::String(s) => scalar(s.len()),
-            Value::Number(n) => scalar(n.lexeme().len()),
-            Value::Array(items) => items.iter().find_map(|v| walk(v, depth + 1, nodes, limits)),
-            Value::Object(items) => items
-                .iter()
-                .find_map(|(k, v)| scalar(k.len()).or_else(|| walk(v, depth + 1, nodes, limits))),
-            _ => None,
-        }
-    }
-    walk(record, 0, &mut nodes, &limits)
+    limits::tally(record, 0, count_keys, &limits)
+        .err()
+        .map(|over| limits::diagnostic(over, &limits, None))
 }
 
 #[cfg(test)]
