@@ -61,6 +61,16 @@ class MigrateAtomicTest {
         }
     }
 
+    /** {@code tampered.fhr.fa} in {@code dir}: the corpus file with one sequence byte changed (refused). */
+    private Path tampered() throws Exception {
+        byte[] tampered = corpus("valid/fasta-lf.fhr.fasta");
+        int last = tampered.length - 2;
+        tampered[last] = (byte) (tampered[last] == 'A' ? 'C' : 'A');
+        Path bad = dir.resolve("tampered.fhr.fa");
+        Files.write(bad, tampered);
+        return bad;
+    }
+
     private static String status(String json) {
         return FhStripStream.stringOf(json, "status");
     }
@@ -92,6 +102,7 @@ class MigrateAtomicTest {
         Assumptions.assumeTrue(POSIX, "POSIX permissions");
         Assumptions.assumeTrue(!"root".equals(System.getProperty("user.name")), "root ignores permissions");
         files();
+        Path bad = tampered();
         FhEngine engine = FhCore.load().engine();
         Set<PosixFilePermission> mode = Files.getPosixFilePermissions(dir);
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-x------"));
@@ -100,12 +111,17 @@ class MigrateAtomicTest {
                     () -> engine.migrateFile(input, output, FhCore.C_AUTO, null, 65536)).code());
             assertEquals(6, assertThrows(FhException.class,
                     () -> engine.migrateFile(input, dir.resolve("new.fhr.fa"), FhCore.C_AUTO, null, 65536)).code());
+            // An input that does not migrate makes no temporary file, so needs no writable
+            // directory (the temporary file is created once pass 1 says there is output).
+            assertEquals("refused", status(engine.migrateFile(bad, output, FhCore.C_AUTO, null, 65536)));
+            assertEquals("needs-input", status(engine.migrateFile(input, output, FhCore.C_AUTO,
+                    "{\"edits\":[{\"op\":\"remove\",\"path\":\"/taxon/uri\"}]}", 65536)));
         } finally {
             Files.setPosixFilePermissions(dir, mode);
         }
         assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
         try (Stream<Path> s = Files.list(dir)) {
-            assertEquals(List.of("input.fhr.fa", "output.fhr.fa"),
+            assertEquals(List.of("input.fhr.fa", "output.fhr.fa", "tampered.fhr.fa"),
                     s.map(p -> p.getFileName().toString()).sorted().toList());
         }
     }
@@ -114,16 +130,19 @@ class MigrateAtomicTest {
     void refusedNeedsInputACheckAndAUsageErrorLeaveTheTargetAsItWas() throws Exception {
         files();
         FhEngine engine = FhCore.load().engine();
-        byte[] tampered = corpus("valid/fasta-lf.fhr.fasta");
-        int last = tampered.length - 2;
-        tampered[last] = (byte) (tampered[last] == 'A' ? 'C' : 'A');
-        Path bad = dir.resolve("tampered.fhr.fa");
-        Files.write(bad, tampered);
+        Path bad = tampered();
         assertEquals("refused", status(engine.migrateFile(bad, output, FhCore.C_AUTO, null, 65536)));
+        assertEquals("refused", status(engine.migrateFile(bad, null, FhCore.C_AUTO, null, 65536)));
         assertEquals("needs-input", status(engine.migrateFile(input, output, FhCore.C_AUTO,
                 "{\"edits\":[{\"op\":\"remove\",\"path\":\"/taxon/uri\"}]}", 65536)));
-        assertEquals("migrated", status(engine.migrateFile(input, output, FhCore.C_AUTO, "{\"check_only\":true}", 65536)));
+        // A check takes a null output: given one, it is bad-options (it writes nothing); an input
+        // that migrates without check_only needs an output (review of P12, M1 and M2).
+        assertEquals("bad-options", assertThrows(FhException.class, () -> engine.migrateFile(input, output,
+                FhCore.C_AUTO, "{\"check_only\":true}", 65536)).reason());
         assertEquals("migrated", status(engine.migrateFile(input, null, FhCore.C_AUTO, "{\"check_only\":true}", 65536)));
+        FhException noOutput = assertThrows(FhException.class, () -> engine.migrateFile(input, null, FhCore.C_AUTO, null, 65536));
+        assertEquals(3, noOutput.code());
+        assertEquals("bad-options", noOutput.reason());
         FhException e = assertThrows(FhException.class, () -> engine.migrateFile(input, output, FhCore.C_AUTO,
                 "{\"edits\":[{\"op\":\"remove\",\"path\":\"/nope\"}]}", 65536));
         assertEquals("pointer-not-found", e.reason());
@@ -156,7 +175,9 @@ class MigrateAtomicTest {
         Files.createDirectory(target);
         Files.write(target.resolve("inside"), PREVIOUS);
         assertEquals(6, assertThrows(FhException.class, b::commit).code());
-        assertEquals(5, assertThrows(FhException.class, b::commit).code());
+        FhException again = assertThrows(FhException.class, b::commit);
+        assertEquals(5, again.code());
+        assertTrue(again.getMessage().contains("commit failed"), again.getMessage());
         b.close();
         assertArrayEquals(PREVIOUS, Files.readAllBytes(target.resolve("inside")));
         noStray();
@@ -218,6 +239,51 @@ class MigrateAtomicTest {
         FhMigratePaths.check(input, output, dir.resolve("report.json"), List.of(dir.resolve("ledger.json")), null);
         assertArrayEquals(before, Files.readAllBytes(input));
         assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        noStray();
+    }
+
+    @Test
+    void sameFileThroughASymbolicDirectoryAndDotDotIsRefused() throws Exception {
+        // Review of P12 (H2): other/l is a link to ../real/sub, so other/l/.. is real (the kernel
+        // reads ".." after the link), not other. A path collapsed lexically would miss that
+        // other/l/../in.fa is real/in.fa, or put a new output in other/ instead of real/.
+        Assumptions.assumeTrue(POSIX, "symbolic links");
+        Path real = Files.createDirectories(dir.resolve("real").resolve("sub")).getParent();
+        Path other = Files.createDirectory(dir.resolve("other"));
+        Files.createSymbolicLink(other.resolve("l"), Path.of("..", "real", "sub"));
+        Path in = real.resolve("in.fa");
+        Files.write(in, corpus("valid/fasta-lf.fhr.fasta"));
+        Path via = other.resolve("l").resolve("..").resolve("in.fa");
+        FhEngine engine = FhCore.load().engine();
+        for (Path[] pair : new Path[][] {{in, via}, {via, in}}) {
+            FhException e = assertThrows(FhException.class,
+                    () -> engine.migrateFile(pair[0], pair[1], FhCore.C_AUTO, null, 65536), pair[1].toString());
+            assertEquals("same-file", e.reason());
+            assertEquals("same-file", assertThrows(FhException.class,
+                    () -> FhMigratePaths.check(pair[0], pair[1])).reason());
+        }
+        // A new output through the link lands where the kernel puts it, real/out.fa.
+        Path out = other.resolve("l").resolve("..").resolve("out.fa");
+        assertEquals("migrated", status(engine.migrateFile(in, out, FhCore.C_AUTO, null, 65536)));
+        assertTrue(Files.isRegularFile(real.resolve("out.fa")));
+        assertTrue(Files.notExists(other.resolve("out.fa")));
+        // Two new names through it fold together.
+        assertEquals("same-file", assertThrows(FhException.class, () -> FhMigratePaths.check(in,
+                other.resolve("l").resolve("..").resolve("New.fa"), real.resolve("new.fa"), List.of(), null)).reason());
+    }
+
+    @Test
+    void aMissingInputIsCodeSixAndADirectoryInputBadOptions() throws Exception {
+        files();
+        FhEngine engine = FhCore.load().engine();
+        assertEquals(6, assertThrows(FhException.class,
+                () -> engine.migrateFile(dir.resolve("missing.fa"), output, FhCore.C_AUTO, null, 65536)).code());
+        FhException e = assertThrows(FhException.class,
+                () -> engine.migrateFile(dir, dir.resolve("new.fa"), FhCore.C_AUTO, null, 65536));
+        assertEquals(3, e.code());
+        assertEquals("bad-options", e.reason());
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        assertTrue(Files.notExists(dir.resolve("new.fa")));
         noStray();
     }
 }

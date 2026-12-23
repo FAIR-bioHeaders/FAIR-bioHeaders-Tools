@@ -81,15 +81,23 @@ test("migrateFile: the output put in place with the target's mode, the input unt
 test("migrateFile: a read-only directory is FhError 6 and nothing is touched", { skip: skip || !posix || root }, async () => {
   await inDir(async (dir, { input, output }) => {
     const e = engine();
+    const tampered = corpus("valid/fasta-lf.fhr.fasta");
+    tampered[tampered.length - 2] = tampered[tampered.length - 2] === 0x41 ? 0x43 : 0x41;
+    const bad = join(dir, "tampered.fhr.fa");
+    writeFileSync(bad, tampered);
     chmodSync(dir, 0o500);
     try {
       await assert.rejects(e.migrateFile(input, output), code(6));
       await assert.rejects(e.migrateFile(input, join(dir, "new.fhr.fa")), code(6));
+      // An input that does not migrate needs no temporary file: no writable
+      // directory either (the temporary file is made after pass 1).
+      assert.equal((await e.migrateFile(bad, output)).status, "refused");
+      assert.equal((await e.migrateFile(input, output, { edits: [{ op: "remove", path: "/taxon/uri" }] })).status, "needs-input");
     } finally {
       chmodSync(dir, 0o700);
     }
     assert.equal(readFileSync(output, "utf8"), "the previous output\n");
-    assert.deepEqual(readdirSync(dir).sort(), ["input.fhr.fa", "output.fhr.fa"]);
+    assert.deepEqual(readdirSync(dir).sort(), ["input.fhr.fa", "output.fhr.fa", "tampered.fhr.fa"]);
   });
 });
 
@@ -103,9 +111,13 @@ test("migrateFile: refused, needs-input, a check and a usage error leave the tar
     writeFileSync(bad, tampered);
     assert.equal((await e.migrateFile(bad, output)).status, "refused");
     assert.equal((await e.migrateFile(input, output, { edits: [{ op: "remove", path: "/taxon/uri" }] })).status, "needs-input");
-    assert.equal((await e.migrateFile(input, output, { check: true })).status, "migrated");
-    // A check needs no output; one that does not exist is not created.
+    // A check takes no output (it writes nothing); with one it is refused.
+    await assert.rejects(e.migrateFile(input, output, { check: true }), code(3, "bad-options"));
     assert.equal((await e.migrateFile(input, null, { check: true })).status, "migrated");
+    // An inherited `check` is not an option (own keys only).
+    await assert.rejects(e.migrateFile(input, null, Object.create({ check: true })), code(3, "bad-options"));
+    assert.equal((await e.migrateFile(input, output, Object.create({ check: true }))).status, "migrated");
+    writeFileSync(output, "the previous output\n");
     await assert.rejects(e.migrateFile(input, output, { edits: [{ op: "remove", path: "/nope" }] }), (x) => code(3, "pointer-not-found")(x) && x.document !== null);
     // Unknown options are refused before any file is touched.
     await assert.rejects(e.migrateFile(input, output, { nope: 1 }), code(3));
@@ -137,7 +149,7 @@ test("AtomicOutput: close without commit deletes the temporary file; a failed re
     mkdirSync(target);
     writeFileSync(join(target, "inside"), "kept");
     await assert.rejects(b.commit(), code(6));
-    await assert.rejects(b.commit(), code(5));
+    await assert.rejects(b.commit(), (x) => code(5)(x) && /commit failed/.test(x.message));
     await b.close();
     assert.equal(readFileSync(join(target, "inside"), "utf8"), "kept");
     noStray(dir);
@@ -194,6 +206,41 @@ test("same-file: the input as output, a hard link, a symbolic link, a case-folde
     await assert.rejects(e.migrateFile(input, dir), code(3, "bad-options"));
     await checkPaths({ input, output, report: join(dir, "report.json"), ledgers: [join(dir, "ledger.json")] });
     assert.deepEqual(readFileSync(input), before);
+    assert.equal(readFileSync(output, "utf8"), "the previous output\n");
+    noStray(dir);
+  });
+});
+
+test("same-file through `symlinked-dir/..`: the system's `..`, never a lexical one (review of P12, H2)", { skip: skip || !posix }, async () => {
+  await inDir(async (dir) => {
+    const e = engine();
+    // real/in.fa, real/sub/, other/l -> ../real/sub: other/l/.. is real/.
+    mkdirSync(join(dir, "real", "sub"), { recursive: true });
+    mkdirSync(join(dir, "other"));
+    symlinkSync(join("..", "real", "sub"), join(dir, "other", "l"));
+    const input = join(dir, "real", "in.fa");
+    writeFileSync(input, corpus("valid/fasta-lf.fhr.fasta"));
+    const before = readFileSync(input);
+    const via = `${join(dir, "other", "l")}/../in.fa`;
+    await assert.rejects(e.migrateFile(via, input), code(3, "same-file"));
+    await assert.rejects(e.migrateFile(input, via), code(3, "same-file"));
+    await assert.rejects(checkPaths({ input, output: via }), code(3, "same-file"));
+    assert.deepEqual(readFileSync(input), before);
+    // A new output through it lands where the system puts it: real/out.fa.
+    assert.equal((await e.migrateFile(input, `${join(dir, "other", "l")}/../out.fa`)).status, "migrated");
+    assert.ok(statSync(join(dir, "real", "out.fa")).isFile());
+    assert.throws(() => statSync(join(dir, "other", "out.fa")), /ENOENT/);
+    // So does a new name compared with another new one.
+    await assert.rejects(checkPaths({ input, output: `${join(dir, "other", "l")}/../new.fa`, report: join(dir, "real", "NEW.fa") }), code(3, "same-file"));
+  });
+});
+
+test("migrateFile: a missing input is FhError 6, a directory bad-options, both before anything is written", { skip }, async () => {
+  await inDir(async (dir, { output }) => {
+    const e = engine();
+    await assert.rejects(e.migrateFile(join(dir, "missing.fa"), output), code(6));
+    await assert.rejects(e.migrateFile(dir, output), code(3, "bad-options"));
+    await assert.rejects(e.migrateFile(join(dir, "missing", "in.fa"), output), code(6));
     assert.equal(readFileSync(output, "utf8"), "the previous output\n");
     noStray(dir);
   });

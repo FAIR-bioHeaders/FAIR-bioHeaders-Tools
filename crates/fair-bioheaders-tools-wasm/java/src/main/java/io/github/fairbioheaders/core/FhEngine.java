@@ -577,16 +577,20 @@ public final class FhEngine implements AutoCloseable {
      * is {@link FhException} code 3 with reason {@code "same-file"}, an output that exists and is
      * not a regular file reason {@code "bad-options"}); call {@link FhMigratePaths#check(
      * java.nio.file.Path, java.nio.file.Path, java.nio.file.Path, java.util.List,
-     * java.nio.file.Path)} first when a report, ledgers or a patch are named too. The output is written through
+     * java.nio.file.Path)} first when a report, ledgers or a patch are named too. The input is
+     * opened once (a regular file, the one the path named: a directory is code 3 {@code
+     * "bad-options"}, a missing or unreadable file code 6) and read twice through that one
+     * channel, never written. Once pass 1 says the input migrates, the output is written through
      * an {@link FhAtomicOutput} beside {@code output} (a temporary file that cannot be created
      * there, in a read-only directory say, is code 6 and nothing is touched) and renamed into
      * place only when the status is {@code migrated}, after the paths are checked again; any
-     * other status, a second read that differs from the first, or a failure deletes the temporary
-     * file and leaves {@code output} as it was, as does a check ({@code {"check_only":true}}), whose
-     * temporary file is deleted unused: pass a null {@code output} for a check, which then names
-     * and creates nothing. {@code input} is read twice and never
-     * written. Returns the document. Write the ledger ({@link #ledgerMerge}) only after this
-     * returns {@code migrated} (M8.3).
+     * other status, a second read that differs from the first, or a failure deletes the
+     * temporary file and leaves {@code output} as it was. An input that does not migrate creates
+     * nothing. A check ({@code {"check_only":true}}) takes a null {@code output}: given one, a
+     * check that would migrate is code 3 {@code "bad-options"} (it writes nothing), and so is a
+     * null {@code output} for an input that migrates without {@code check_only}. Returns the
+     * document. Write the ledger ({@link #ledgerMerge}) only after this returns {@code
+     * migrated} (M8.3).
      *
      * @throws NullPointerException if {@code input} is null
      * @throws IllegalArgumentException when {@code chunkSize} is not positive.
@@ -596,20 +600,91 @@ public final class FhEngine implements AutoCloseable {
         java.util.Objects.requireNonNull(input, "input");
         checkChunkSize(chunkSize);
         FhMigratePaths.check(input, output);
-        SequenceSource source = () -> java.nio.file.Files.newInputStream(input);
-        if (output == null) {
-            return migrate(container, source, java.io.OutputStream.nullOutputStream(), options, chunkSize);
-        }
-        try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
-            boolean[] wrote = new boolean[1];
-            String json = migrateInto(container, source, out, options, chunkSize, wrote);
-            // A check is "migrated" too, with no output: commit only what pass 2 wrote.
-            if (wrote[0] && "migrated".equals(FhStripStream.stringOf(json, "status"))) {
-                // The output target, as it is now, must not have become the input.
-                FhMigratePaths.check(input, output);
-                out.commit();
+        try (java.nio.channels.FileChannel in = openInput(input);
+                FhMigrateStream s = migrateStream(container, options)) {
+            byte[] buffer = new byte[chunkSize];
+            readInput(in, buffer, input, (b, n) -> s.hash(n == b.length ? b : java.util.Arrays.copyOf(b, n)));
+            if (!s.endHash()) {
+                FhCore.Result r = s.finish();
+                // Pass 1 decided the status. "migrated" with no pass 2 is a check, which writes
+                // nothing: it takes no output.
+                if (output != null && "migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
+                    throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
+                }
+                return r.json();
             }
-            return json;
+            if (output == null) {
+                throw new FhException(3, "the input migrates: an output is required unless the options set "
+                        + "check_only", "bad-options");
+            }
+            // The temporary file is made only now, when there is output (as the engine's
+            // migrate_path): an input that does not migrate needs no writable directory.
+            try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
+                readInput(in, buffer, input, (b, n) -> s.write(b, 0, n, out::write));
+                FhCore.Result r = s.finish();
+                out.write(r.data());
+                if ("migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
+                    // The output target, as it is now, must not have become the input.
+                    FhMigratePaths.check(input, output);
+                    out.commit();
+                }
+                return r.json();
+            }
+        }
+    }
+
+    /**
+     * The migrate input opened once for both passes (M13.1): a regular file, the one the path
+     * named when it was checked. The JDK gives no {@code fstat} of an open channel, so the file is
+     * compared by the path's attributes before and after the open (its {@code fileKey}): a
+     * replacement in that window is refused; one after it is read through the channel, which
+     * keeps the file that was opened.
+     */
+    private static java.nio.channels.FileChannel openInput(java.nio.file.Path input) {
+        try {
+            var before = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
+            if (!before.isRegularFile()) {
+                throw new FhException(3, "the input " + input + " is not a regular file", "bad-options");
+            }
+            var channel = java.nio.channels.FileChannel.open(input, java.nio.file.StandardOpenOption.READ);
+            var after = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
+            if (before.fileKey() != null && !before.fileKey().equals(after.fileKey())) {
+                channel.close();
+                throw new FhException(3, "the input " + input + " was replaced while it was opened", "bad-options");
+            }
+            return channel;
+        } catch (IOException e) {
+            throw new FhException(6, "cannot read the input " + input + ": " + e, e);
+        }
+    }
+
+    private interface Chunk {
+        void accept(byte[] buffer, int n) throws IOException;
+    }
+
+    /** One pass over the open input, from its start. */
+    private static void readInput(java.nio.channels.FileChannel in, byte[] buffer, java.nio.file.Path input,
+            Chunk chunk) throws IOException {
+        long at = 0;
+        while (true) {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(buffer);
+            int n;
+            try {
+                while (b.hasRemaining()) {
+                    int r = in.read(b, at + b.position());
+                    if (r < 0) {
+                        break;
+                    }
+                }
+                n = b.position();
+            } catch (IOException e) {
+                throw new FhException(6, "cannot read the input " + input + ": " + e, e);
+            }
+            if (n == 0) {
+                return;
+            }
+            at += n;
+            chunk.accept(buffer, n);
         }
     }
 

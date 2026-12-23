@@ -49,7 +49,8 @@ export declare class FhError extends Error {
   /**
    * A failed migrate call's M9.2 error document (interface 0.12, `snake_case`: `status`
    * `"error"`, `error`, ...), else null (and for host misuse, code 5, and the host's own path
-   * checks).
+   * checks). It may be null when memory runs out, even for a usage error: `reason` is
+   * authoritative.
    */
   readonly document: Record<string, unknown> | null;
 }
@@ -317,7 +318,11 @@ export declare class Engine {
    * Migrate the file `input` into `output` (Node only; M10.6): the named paths checked
    * (`checkPaths`), the output written beside its target and renamed into place only when
    * `migrated`; otherwise, and on any failure, `output` is left as it was and no temporary file
-   * stays. A temporary file that cannot be created (a read-only directory) is `FhError` 6.
+   * stays. The input is opened once (a directory is `FhError` 3 `"bad-options"`, a missing
+   * file `FhError` 6). The temporary file is created only once pass 1 says there is output; one
+   * that cannot be created (a read-only directory) is `FhError` 6. A check (`check: true`)
+   * takes a null `output`; a check with an output, or a null `output` without a check, is
+   * `FhError` 3 `"bad-options"`.
    */
   migrateFile(
     input: string,

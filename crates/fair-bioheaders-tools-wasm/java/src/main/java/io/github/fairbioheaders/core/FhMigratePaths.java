@@ -77,31 +77,69 @@ public final class FhMigratePaths {
         if (p == null) {
             return;
         }
-        Path at = finalTarget(p);
-        if (Files.exists(at)) {
-            Object key = Files.readAttributes(at, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
-            named.add(new Named(role, p, at.toRealPath(), true, key, Files.isRegularFile(at), null, null));
+        // An existing file by the attributes of the path as given (the system follows its links
+        // and reads its "..", so other/link/../in.fa is the file the kernel opens), never a path
+        // rewritten first.
+        java.nio.file.attribute.BasicFileAttributes attrs = null;
+        try {
+            attrs = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class);
+        } catch (NoSuchFileException | NotDirectoryException e) {
+            attrs = null;
+        } catch (IOException e) {
+            throw new FhException(6, "cannot read " + p + ": " + e, e);
+        }
+        if (attrs != null) {
+            named.add(new Named(role, p, p, true, attrs.fileKey(), attrs.isRegularFile(), null, null));
             return;
         }
+        Path at = finalTarget(p);
         Path parent = at.getParent();
         Object parentKey = null;
         if (parent != null && Files.isDirectory(parent)) {
-            parentKey = parent.toRealPath();
+            Object key = Files.readAttributes(parent, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+            parentKey = key != null ? key : parent.toRealPath();
         }
         Path file = at.getFileName();
         named.add(new Named(role, p, at, false, null, false, parentKey, fold(file == null ? "" : file.toString())));
     }
 
-    /** {@code p} absolute, its final component resolved while it is a symbolic link (even a dangling one). */
+    /**
+     * {@code p} absolute, its final component resolved while it is a symbolic link (even a
+     * dangling one: it names the file a write would create), in a directory the system resolved
+     * ({@link Path#toRealPath}). A {@code ..} is never collapsed lexically: {@code link/..} is the
+     * link target's parent, as the kernel reads it. A directory that does not exist is left as
+     * written: nothing can be created there.
+     */
     static Path finalTarget(Path p) throws IOException {
-        Path at = p.toAbsolutePath().normalize();
-        for (int hops = 0; hops < 40; hops++) {
-            if (!Files.isSymbolicLink(at)) {
-                return at;
+        Path at = p.toAbsolutePath();
+        try {
+            for (int hops = 0; hops < 40; hops++) {
+                Path name = at.getFileName();
+                Path parent = at.getParent();
+                if (name == null || parent == null || name.toString().equals(".") || name.toString().equals("..")) {
+                    try {
+                        return at.toRealPath();
+                    } catch (NoSuchFileException | NotDirectoryException e) {
+                        return at.normalize();
+                    }
+                }
+                Path dir;
+                try {
+                    dir = parent.toRealPath();
+                } catch (NoSuchFileException | NotDirectoryException e) {
+                    return at.normalize();
+                }
+                at = dir.resolve(name);
+                if (!Files.isSymbolicLink(at)) {
+                    return at;
+                }
+                // Path.resolve keeps a ".." of the link's text for the next round's toRealPath.
+                at = dir.resolve(Files.readSymbolicLink(at));
             }
-            Path to = Files.readSymbolicLink(at);
-            Path dir = at.getParent();
-            at = (dir == null ? to : dir.resolve(to)).toAbsolutePath().normalize();
+        } catch (FhException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new FhException(6, "cannot read " + p + ": " + e, e);
         }
         throw new FhException(6, p + ": too many levels of symbolic links");
     }

@@ -1311,47 +1311,83 @@ export class Engine {
    * (`checkPaths`: two that are the same file are `FhError` 3, reason
    * "same-file"; an output, report or ledger that exists and is not a
    * regular file is reason "bad-options"); `report`, `ledgers` and `patch`
-   * are for that check only and are never opened. Unless `check`, the
-   * output is written through an `AtomicOutput` beside `output` (a
-   * temporary file that cannot be created there, in a read-only directory
-   * say, is `FhError` 6 and nothing is touched), and renamed into place
-   * only when the status is `migrated`, after the output target is checked
-   * again; any other status, a second read that differs from the first, or
-   * a failure deletes the temporary file and leaves `output` as it was.
-   * `input` is read twice in `chunkSize` pieces (default 1 MiB) and never
-   * written. Returns `migrate`'s document without `output`. Write the
-   * ledger (`ledgerMerge`) only after this returns `migrated` (M8.3).
+   * are for that check only and are never opened. A `check` takes a null
+   * `output`, anything else an `output` (else `FhError` 3, "bad-options").
+   * `input` is opened once (a regular file, the one the paths named: a
+   * directory is "bad-options", a missing or unreadable file `FhError` 6)
+   * and read twice through that handle in `chunkSize` pieces (default
+   * 1 MiB), never written. Once pass 1 says the input migrates, the output
+   * is written through an `AtomicOutput` beside `output` (a temporary file
+   * that cannot be created there, in a read-only directory say, is
+   * `FhError` 6 and nothing is touched), and renamed into place only when
+   * the status is `migrated`, after the output target is checked again;
+   * any other status, a second read that differs from the first, or a
+   * failure deletes the temporary file and leaves `output` as it was. An
+   * input that does not migrate creates nothing. Returns `migrate`'s
+   * document without `output`. Write the ledger (`ledgerMerge`) only after
+   * this returns `migrated` (M8.3).
    */
   async migrateFile(input, output, opts) {
-    const settings = options(opts, "migrateFile");
+    const settings = ownOptions(options(opts, "migrateFile"));
     const { report, ledgers = [], patch, chunkSize = 2 ** 20, ...rest } = settings;
     if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new FhError(3, "migrateFile: chunkSize must be a positive integer");
     // The options are checked before any file is touched.
     migrateOptions(rest, "migrateFile");
     const check = rest.check === true;
-    if ((output === undefined || output === null) && !check) {
-      throw new FhError(3, "migrateFile: output is required unless check is true", "bad-options");
-    }
-    const named = { input, output: output ?? undefined, report, ledgers, patch };
-    await checkPaths(named);
-    const { createReadStream } = await import("node:fs");
-    const out = check ? null : await AtomicOutput.create(output);
-    try {
-      const result = await this.migrateChunks(
-        () => createReadStream(input, { highWaterMark: chunkSize }),
-        async (piece) => {
-          if (out !== null) await out.write(piece);
-        },
-        rest,
+    const named = output !== undefined && output !== null;
+    if (named === check) {
+      throw new FhError(
+        3,
+        check ? "migrateFile: a check writes nothing: pass a null output" : "migrateFile: output is required unless check is true",
+        "bad-options",
       );
-      if (out !== null && result.status === "migrated") {
-        // The output target, as it is now, must not have become the input.
-        await checkPaths({ input, output });
-        await out.commit();
+    }
+    await checkPaths({ input, output: output ?? undefined, report, ledgers, patch });
+    const { fs } = await nodeFs();
+    // The input is opened once, checked to be the regular file the paths
+    // named (M13.1), and read twice through that one handle.
+    let handle;
+    try {
+      handle = await fs.open(input, "r");
+    } catch (e) {
+      throw inputError(input, e);
+    }
+    try {
+      const [opened, named_] = await Promise.all([handle.stat({ bigint: true }), fs.stat(input, { bigint: true })]).catch((e) => {
+        throw inputError(input, e);
+      });
+      if (!opened.isFile()) throw new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+      if (opened.dev !== named_.dev || opened.ino !== named_.ino) {
+        throw new FhError(3, `the input ${input} was replaced while it was opened`, "bad-options");
       }
-      return result;
+      const stream = this.migrateStream(rest);
+      let out = null;
+      try {
+        for await (const chunk of readHandle(handle, chunkSize, input)) stream.hash(chunk);
+        if (stream.endHash() === "write") {
+          // The temporary file is made only now, when there is output
+          // (as the engine's `migrate_path`): an input that does not
+          // migrate needs no writable directory and touches nothing.
+          out = await AtomicOutput.create(output);
+          for await (const chunk of readHandle(handle, chunkSize, input)) {
+            for (const piece of stream.pieces(chunk)) await out.write(piece);
+          }
+        }
+        const result = stream.finish();
+        if (out !== null && result.output !== null && result.output.length > 0) await out.write(result.output);
+        delete result.output;
+        if (out !== null && result.status === "migrated") {
+          // The output target, as it is now, must not have become the input.
+          await checkPaths({ input, output });
+          await out.commit();
+        }
+        return result;
+      } finally {
+        stream.free();
+        if (out !== null) await out.close();
+      }
     } finally {
-      if (out !== null) await out.close();
+      await handle.close().catch(() => {});
     }
   }
 
@@ -1585,6 +1621,38 @@ function migrated(out) {
   return value;
 }
 
+// A call's options as a plain object of their own enumerable string keys:
+// an inherited `check` (`Object.create({ check: true })`) is not an option.
+function ownOptions(value) {
+  const own = {};
+  for (const key of Object.keys(value)) own[key] = value[key];
+  return own;
+}
+
+// A failure opening or reading a migrate input: a directory is
+// `bad-options` (as the C ABI's), anything else `FhError` 6 (`io`).
+function inputError(input, e) {
+  if (e instanceof FhError) return e;
+  if (e.code === "EISDIR") return new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+  return new FhError(6, `cannot read the input ${input}: ${e.code ?? e.message}`);
+}
+
+// The bytes of an open file, from its start, in pieces of `size`.
+async function* readHandle(handle, size, input) {
+  for (let at = 0; ; ) {
+    const buffer = new Uint8Array(size);
+    let read;
+    try {
+      ({ bytesRead: read } = await handle.read(buffer, 0, size, at));
+    } catch (e) {
+      throw inputError(input, e);
+    }
+    if (read === 0) return;
+    at += read;
+    yield buffer.subarray(0, read);
+  }
+}
+
 const MIGRATE_OPTIONS = new Set(["container", "operations", "edits", "ledger", "check", "label"]);
 
 // The options document of a migrate call (M2) from `migrate`'s options:
@@ -1592,10 +1660,11 @@ const MIGRATE_OPTIONS = new Set(["container", "operations", "edits", "ledger", "
 // JSON value (so it cannot set another option) and passed on as written,
 // keeping exact numbers; a value is `JSON.stringify`d.
 function migrateOptions(opts, where) {
-  const settings = options(opts, where);
-  for (const key of Reflect.ownKeys(settings)) {
+  const given = options(opts, where);
+  for (const key of Reflect.ownKeys(given)) {
     if (!MIGRATE_OPTIONS.has(key)) throw new FhError(3, `${where}: unknown option ${String(key)}`);
   }
+  const settings = ownOptions(given);
   const parts = [];
   for (const key of ["operations", "edits", "ledger"]) {
     const value = settings[key];
@@ -1899,19 +1968,43 @@ async function nodeFs() {
 }
 
 // A path's final component resolved while it is a symbolic link, even a
-// dangling one (a dangling link names the file a write would create).
+// dangling one (a dangling link names the file a write would create), as
+// an absolute path whose directory is real. `..` is never collapsed
+// lexically: the directory part is resolved by the file system
+// (`realpath`), so `link/..` is the link target's parent, as the kernel
+// reads it. A directory that does not exist stays as written (resolved
+// against the working directory): nothing can be created there.
 async function finalTarget(fs, path, p) {
-  let at = path.resolve(p);
+  let at = p;
   for (let hops = 0; hops < 40; hops++) {
+    const base = path.basename(at);
+    if (base === "" || base === "." || base === "..") {
+      // A name that is a directory's own: the whole path, by the system.
+      try {
+        return await fs.realpath(at);
+      } catch {
+        return path.resolve(at);
+      }
+    }
+    let dir;
+    try {
+      dir = await fs.realpath(path.dirname(at));
+    } catch (e) {
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return path.resolve(at);
+      throw new FhError(6, `cannot read ${path.dirname(at)}: ${e.code ?? e.message}`);
+    }
+    at = path.join(dir, base);
     let st;
     try {
       st = await fs.lstat(at);
     } catch (e) {
       if (e.code === "ENOENT" || e.code === "ENOTDIR") return at;
-      throw e;
+      throw new FhError(6, `cannot read ${at}: ${e.code ?? e.message}`);
     }
     if (!st.isSymbolicLink()) return at;
-    at = path.resolve(path.dirname(at), await fs.readlink(at));
+    const to = await fs.readlink(at);
+    // Not `path.join`, which would collapse a `..` of the link's text.
+    at = path.isAbsolute(to) ? to : `${dir}${path.sep}${to}`;
   }
   throw new FhError(6, `${p}: too many levels of symbolic links`);
 }
@@ -1922,13 +2015,15 @@ const foldName = (name) => name.normalize("NFC").toUpperCase().toLowerCase().nor
 // What `checkPaths` compares: an existing file's identity (device and
 // inode), or a new path's resolved parent and folded name.
 async function pathIdentity(fs, path, p) {
-  const at = await finalTarget(fs, path, p);
+  // An existing file by `stat` of the path as given (the system follows
+  // its links and reads its `..`), never a path rewritten first.
   try {
-    const st = await fs.stat(at, { bigint: true });
-    return { exists: true, at, dev: st.dev, ino: st.ino, regular: st.isFile() };
+    const st = await fs.stat(p, { bigint: true });
+    return { exists: true, at: p, dev: st.dev, ino: st.ino, regular: st.isFile() };
   } catch (e) {
-    if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
+    if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw new FhError(6, `cannot read ${p}: ${e.code ?? e.message}`);
   }
+  const at = await finalTarget(fs, path, p);
   let parent = null;
   try {
     const st = await fs.stat(path.dirname(at), { bigint: true });
@@ -2012,6 +2107,13 @@ export async function checkPaths(paths) {
  * leaves the target as it was. A write or commit after a commit or close
  * is `FhError` 5.
  */
+// Why an atomic output takes no more writes or commits.
+const ATOMIC_STATE = {
+  committed: "the atomic output is already committed",
+  closed: "the atomic output is closed",
+  failed: "the atomic output's commit failed: its temporary file is deleted and the target unchanged",
+};
+
 export class AtomicOutput {
   static async create(target) {
     if (typeof target !== "string" || target.length === 0 || target.includes("\0")) {
@@ -2069,7 +2171,7 @@ export class AtomicOutput {
 
   /** Append `bytes` to the temporary file. */
   async write(bytes) {
-    if (this.#state !== "open") throw new FhError(5, `the atomic output is ${this.#state}`);
+    if (this.#state !== "open") throw new FhError(5, ATOMIC_STATE[this.#state]);
     const b = chunkBytes(bytes, "AtomicOutput.write");
     try {
       let off = 0;
@@ -2084,8 +2186,8 @@ export class AtomicOutput {
 
   /** Sync the file, rename it over the target, sync the directory. */
   async commit() {
-    if (this.#state !== "open") throw new FhError(5, `the atomic output is ${this.#state}`);
-    this.#state = "committed";
+    if (this.#state !== "open") throw new FhError(5, ATOMIC_STATE[this.#state]);
+    this.#state = "failed";
     const fs = this.#fs;
     try {
       await this.#handle.sync();
@@ -2098,6 +2200,7 @@ export class AtomicOutput {
       await fs.unlink(this.temporary).catch(() => {});
       throw new FhError(6, `cannot put the output in place at ${this.target} (${e.code ?? e.message}); it is unchanged`);
     }
+    this.#state = "committed";
     // The rename is durable once the directory is synced, where it can be.
     try {
       const dir = await fs.open(this.#path.dirname(this.#at), "r");

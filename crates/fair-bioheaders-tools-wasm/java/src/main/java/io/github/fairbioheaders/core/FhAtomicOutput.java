@@ -119,7 +119,7 @@ public final class FhAtomicOutput extends OutputStream {
     public void write(byte[] b, int off, int len) throws IOException {
         Objects.checkFromIndexSize(off, len, b.length);
         if (!state.equals("open")) {
-            throw new FhException(5, "the atomic output is " + state);
+            throw new FhException(5, stateMessage());
         }
         ByteBuffer buffer = ByteBuffer.wrap(b, off, len);
         try {
@@ -134,15 +134,17 @@ public final class FhAtomicOutput extends OutputStream {
     /** Sync the file, rename it over the target, sync the directory. */
     public void commit() throws IOException {
         if (!state.equals("open")) {
-            throw new FhException(5, "the atomic output is " + state);
+            throw new FhException(5, stateMessage());
         }
-        state = "committed";
+        state = "failed";
         try {
             channel.force(true);
             channel.close();
             channel = null;
             Files.move(temporary, at, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
+        } catch (Throwable e) {
+            // Any failure (an I/O error, a runtime or JVM error): the temporary file goes, the
+            // target stays.
             if (channel != null) {
                 try {
                     channel.close();
@@ -151,15 +153,32 @@ public final class FhAtomicOutput extends OutputStream {
                 }
                 channel = null;
             }
-            Files.deleteIfExists(temporary);
-            throw new FhException(6, "cannot put the output in place at " + target + " (" + e + "); it is unchanged", e);
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+                // Reported below.
+            }
+            if (e instanceof IOException) {
+                throw new FhException(6, "cannot put the output in place at " + target + " (" + e
+                        + "); it is unchanged", e);
+            }
+            throw e;
         }
+        state = "committed";
         // The rename is durable once the directory is synced, where it can be.
         try (FileChannel d = FileChannel.open(at.getParent(), StandardOpenOption.READ)) {
             d.force(true);
         } catch (IOException | UnsupportedOperationException e) {
             // Not every platform syncs a directory.
         }
+    }
+
+    private String stateMessage() {
+        return switch (state) {
+            case "committed" -> "the atomic output is already committed";
+            case "failed" -> "the atomic output's commit failed: its temporary file is deleted and the target unchanged";
+            default -> "the atomic output is closed";
+        };
     }
 
     /** Delete the temporary file of an uncommitted output (idempotent). */
