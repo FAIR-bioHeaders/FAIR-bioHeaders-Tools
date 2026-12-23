@@ -3721,4 +3721,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 43683;
+const CASES: u64 = 43692;

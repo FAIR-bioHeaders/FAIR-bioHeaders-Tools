@@ -589,7 +589,8 @@ Changed (specs/020 T022b, T022c):
   (`_engine.PROFILE`). The binding's tests that compare with the
   toolkit 0.13 reference run `python` explicitly.
 - **The GFF3 header-report parity manifest gains nine `##species` /
-  `taxon.uri` OBO and ITIS entries** (2437 entries; T022c). Under the
+  `taxon.uri` OBO and ITIS entries** (2437 entries, one Wasm parity
+  case each: 43,692 cases; T022c). Under the
   FHGFF3 1.x contracts neither form is read; their results reproduce
   exactly with the pinned Tools-Python `3380f95`. The matching
   `cross_check` change (OBO PURL and exact ITIS TSN comparison under an

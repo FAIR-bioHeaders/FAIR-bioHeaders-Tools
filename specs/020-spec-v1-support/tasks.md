@@ -98,7 +98,7 @@ the merge command to a maintainer.
   earlier contracts keep `_TAXON_ID` unchanged; its `tests/fhgff3_test.py` ports the engine's
   `species_cross_check_v100_forms` and `species_cross_check_itis` cases. Here, the manifest
   gains nine OBO/ITIS `##species` and `taxon.uri` entries (2437; Rust, PyO3 and Wasm pins
-  updated), built by the generator's own steps; their reference results were produced from
+  updated, the Wasm parity total 43,692), built by the generator's own steps; their reference results were produced from
   this checkout's `bioheaders` and reproduce exactly with the pinned Tools-Python `3380f95`
   `header_report` (they pin the FHGFF3 1.x branch).
 - [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
