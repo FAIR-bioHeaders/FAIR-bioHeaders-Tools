@@ -50,7 +50,10 @@ document's.
 - A status is `FH_OK` with an `fh_migrated` result:
   `fh_migrated_status` gives `FH_MIGRATE_MIGRATED`, `FH_MIGRATE_UNCHANGED`,
   `FH_MIGRATE_NEEDS_INPUT` or `FH_MIGRATE_REFUSED` (M3; exit codes 0, 0, 3,
-  and 1, or 4 when a `LIMIT.*` diagnostic decided the refusal).
+  and 1, or 4 when a `LIMIT.*` diagnostic decided the refusal:
+  `fh_migrated_refused_by_limit` gives 1 then, else 0, and -1 for an invalid
+  handle). `FH_MIGRATE_UNCHANGED` writes nothing, also with an `out_path`:
+  the host copies the input to the output itself (M3.2).
   - `fh_migrated_output` is the migrated bytes, for `FH_MIGRATE_MIGRATED`
     from `fh_engine_migrate_bytes` without `check_only` (`FH_E_RANGE`
     otherwise).
@@ -60,8 +63,10 @@ document's.
     the same document as the Python and Wasm bindings' `snake_case` one,
     modulo key style (M9, M14.4). Only the keys the document defines are
     converted: record content (`source.schema`, `changes[].from` and `to`,
-    a suggestion's `value`) and vocabulary values (`schemaVersion`,
-    `needs-input`) are never re-cased.
+    a suggestion's `value`, a need's `default`) and vocabulary values
+    (`schemaVersion`, `needs-input`) are never re-cased. The conversion
+    works on the engine's JSON value, never on re-parsed text, so a record
+    as deep as the engine's limits allow keeps its `camelCase` document.
   - `fh_migrated_diagnostic_count(r, list)`, `fh_migrated_diag_text` and
     `fh_migrated_diag_int` read the three diagnostic lists, chosen by
     `FH_MIGRATE_DIAGNOSTICS` (errors: the refusal, or one
@@ -72,18 +77,24 @@ document's.
     the `snake_case` ledger document (M8) with the result's entry merged
     into `ledger_in` (NULL with length 0, or white space, is an empty
     ledger). The ledger is `snake_case` on every surface. It is borrowed
-    until the next `fh_migrated_ledger_json` on `r` or `fh_migrated_free`. A
-    conflicting entry is `ledger-conflict`. A `check_only` result is
-    `FH_E_STATE`: a check writes no ledger, and its would-be entry is in
-    the report only (M8.3).
+    until the next `fh_migrated_ledger_json` on `r` or `fh_migrated_free`;
+    on failure `*p` is NULL and `*n` 0. A conflicting entry is
+    `ledger-conflict`. A ledger this engine reads but cannot write back
+    without dropping data (a later minor `ledger_version`, or keys it does
+    not know) is `bad-ledger`, never silently downgraded: give a new ledger
+    file instead (M8.3). `FH_E_STATE` (plain text): a `check_only` result
+    (a check writes no ledger; its would-be entry is in the report only,
+    M8.3), and a migrated file result before a successful
+    `fh_migrated_commit` (the entry would name an output that is not in
+    place).
   - `fh_migrated_commit(r, &err)` renames a file result's output into place
     (M10.6). For `FH_MIGRATE_MIGRATED` the output was written and synced to
     `.NAME.fhmigrate-XXXXXX` beside `out_path`. The target is checked
     again first: a target that has become the input is `same-file` and
     nothing is renamed. A result with no output commits nothing (`FH_OK`),
-    so a host may always call it. A second commit, and a commit of a
-    result from `fh_engine_migrate_bytes`, is `FH_E_STATE` and changes
-    nothing. `fh_migrated_free` without a commit deletes the temporary
+    so a host may always call it. A second commit (also after a failed
+    one), and a commit of a result from `fh_engine_migrate_bytes`, is
+    `FH_E_STATE` and changes nothing. `fh_migrated_free` without a commit deletes the temporary
     file.
 - `fh_migrate_check_paths(e, in_path, ..., patch_n, &err)` takes
   `fh_engine_migrate_file`'s path arguments. Named paths that are the same
@@ -97,19 +108,33 @@ document's.
   file beside its target and rename it into place (M13.1): for the report,
   the ledger, or an output the host compresses. A failed commit deletes the
   temporary file and leaves the target as it was; freeing without a commit
-  deletes it; a write or a commit after a commit is `FH_E_STATE`.
+  deletes it; a write or a commit after a commit, or after a failed commit,
+  is `FH_E_STATE`.
 
 **Errors.** A failed call returns its code and sets `*err`:
 `FH_E_INVALID_ARGUMENT` for a usage error (M6.5: `bad-options`,
-`pointer-not-found`, `same-file`, `ledger-conflict`, ...) or an argument the
-engine never saw (an unknown container, an empty path), `FH_E_IO`,
-`FH_E_RANGE` when memory runs out (never an abort, M12), `FH_E_STATE` for a
-second commit, `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
-document in `camelCase`: every top-level key of the result document,
-`status` `usage-error` or `error`, and `error`
-(`{"kind", "code", "pointer", "message"}`). The two exceptions are
-`FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`, which keep the plain-text message
-of every other call. No new return code is added.
+`pointer-not-found`, `same-file`, `ledger-conflict`, `bad-ledger`, ...;
+an argument the engine never sees as a value, such as an unknown container,
+a path that is empty, holds NUL or, off Unix, is not UTF-8, or an
+impossible `ledger_count`, is `bad-options` with a null `pointer`),
+`FH_E_IO`, `FH_E_RANGE` when memory runs out (never an abort, M12; also
+when the output, the report or the ledger cannot be copied for the C
+caller), `FH_E_STATE` for host misuse of a handle's state, and
+`FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error document in
+`camelCase`: every top-level key of the result document, `status`
+`usage-error` or `error`, and `error` (`{"kind", "code", "pointer",
+"message"}`). Plain text instead, as in every other call:
+
+- `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`;
+- `FH_E_STATE` (a second commit, a commit of an in-memory result, a write
+  or commit after an atomic commit, the ledger of a `check_only` result or
+  of an uncommitted file result): host misuse, which says nothing about the
+  input;
+- an `FH_E_INTERNAL` from a panic in the C layer itself. A panic inside the
+  engine, and an unknown engine status, give the document (`kind`
+  `internal`).
+
+No new return code is added.
 
 **Ownership and threads.** `fh_migrated` and `fh_atomic_output` own
 everything they expose, so the input buffers and the options may be released
@@ -360,7 +385,8 @@ the panic message in an owned `fh_error`; a stream that panicked returns
 panic in `Drop` during unwinding; allocation failure (Rust aborts), except
 the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
 result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload,
-the in-memory migrate output and its copy for the C caller,
+the in-memory migrate output and the output, report and ledger copies for
+the C caller,
 a gzip decoder's 64 KiB output buffer); a gzip decoder's inflater state
 (zlib-rs asserts that it is allocated: a contained panic, `FH_E_INTERNAL`);
 stack

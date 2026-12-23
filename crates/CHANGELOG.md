@@ -391,26 +391,31 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `fh_engine_migrate_file` (paths as pointer plus length; the ledger paths
   as arrays of pointers and lengths; no in-place output) take the M2
   options as one `snake_case` JSON document (NULL with length 0 is the
-  defaults) and return an `fh_migrated`: `fh_migrated_status`
-  (`FH_MIGRATE_MIGRATED`, `_UNCHANGED`, `_NEEDS_INPUT`, `_REFUSED`),
-  `fh_migrated_output`, `fh_migrated_report_json` (the M9 document with
+  defaults; a NULL `out_path` needs `check_only`) and return an
+  `fh_migrated`: `fh_migrated_status` (`FH_MIGRATE_MIGRATED`,
+  `_UNCHANGED`, `_NEEDS_INPUT`, `_REFUSED`), `fh_migrated_refused_by_limit`
+  (exit 4), `fh_migrated_output`, `fh_migrated_report_json` (the M9 document with
   its keys in `camelCase`, as `fh_result_json` writes a report:
   `reportVersion`, `ledgerEntry`, `headerLine`; record content and
-  vocabulary values are not re-cased), `fh_migrated_diagnostic_count`,
+  vocabulary values are not re-cased; built from the engine's JSON value,
+  never from re-parsed text), `fh_migrated_diagnostic_count`,
   `fh_migrated_diag_text` and `fh_migrated_diag_int` over three lists
   (`FH_MIGRATE_DIAGNOSTICS`, `_WARNINGS`, `_SOURCE_WARNINGS`),
   `fh_migrated_ledger_json` (the `snake_case` ledger with the result's
-  entry merged into the caller's; `FH_E_STATE` for a `check_only`
-  result), `fh_migrated_commit` (renames a file result's output into
+  entry merged into the caller's, written by `Ledger::rewrite_json`: a
+  later minor `ledger_version` or an unknown key is `bad-ledger`, never
+  downgraded; `FH_E_STATE` for a `check_only` result and for a migrated
+  file result before a successful commit), `fh_migrated_commit` (renames a file result's output into
   place; `FH_E_STATE` for a second commit or an in-memory result) and
   `fh_migrated_free` (deletes an uncommitted temporary file). Also
   `fh_migrate_check_paths` with the file call's path arguments, and
   `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
-  call returns `FH_E_INVALID_ARGUMENT` (usage error), `FH_E_IO`,
-  `FH_E_RANGE` (out of memory, never an abort), `FH_E_STATE` or
+  call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container
+  or an unreadable path is `bad-options`), `FH_E_IO`, `FH_E_RANGE` (out
+  of memory, never an abort), `FH_E_STATE` (host misuse) or
   `FH_E_INTERNAL`, and `fh_error_message` is the M9.2 error document in
-  `camelCase` (plain text only for `FH_E_NULL_ARG` and
-  `FH_E_INVALID_HANDLE`, as in every call). No return code is added. The
+  `camelCase` (plain text for `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE`,
+  `FH_E_STATE` and a panic in the C layer itself). No return code is added. The
   check-paths and atomic-output calls take the engine only to give their
   error document its provenance. Every entry point runs under the
   boundary's panic guard. `fh_abi_minor` is 8 (`ABI_VERSION` 0.8, so
@@ -419,7 +424,14 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python requires ABI 0.8
   (release/ENGINE-RELEASE.md, "Changing the ABI"). The capi README
   documents the binding and the behaviour changes the C ABI took under
-  0.7 (the `family-1` default profile, V8, R11).
+  0.7 (the `family-1` default profile, V8, R11); `contracts/migrate.md`
+  M13.2 lists the shipped signatures.
+- **Engine additions for the bindings:** `MigrateError::bad_options`,
+  `MigrateError::out_of_memory` and `MigrateError::out_of_memory_after`
+  (with what the call had read) are public, and `Migration::to_json_value`
+  and `MigrateError::to_json_value` (`#[doc(hidden)]`) give the documents
+  as JSON values. `migrate_bytes` reserves one spare byte past the
+  output, so a binding that appends a NUL does not copy it.
 - **Tests:** `tests/migrate_abi.rs` (output byte-identical to
   `Engine::migrate_bytes` for plain and gzip input, the document equal to
   `Migration::to_json` modulo key style, needs-input resolved by edits,
@@ -429,6 +441,15 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   unit test of the key conversion, a fault-injection test (the result's
   conversion running out of memory is `FH_E_RANGE` with the M9.2
   document, and the engine works afterwards) and the C header smoke test.
+  After the review: a ledger the engine cannot rewrite, a record value
+  200 deep under a raised `yaml_depth`, every document position of real
+  migrated, needs-input, refused and error documents walked for
+  `snake_case` keys (record keys with `_` and upper case kept), the
+  ledger refused until a commit succeeds (and after one fails),
+  `fh_migrated_refused_by_limit`, wrong-type and freed handles for every
+  call, failed commits of both handles, a non-NULL empty path, a NULL
+  ledger-path entry; the fault test covers metadata and FASTA input, and
+  the tests that combine there share a lock (the hook is process-wide).
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**

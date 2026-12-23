@@ -338,6 +338,14 @@ the merge command to a maintainer.
   fed to that check in pieces small enough that inflation reaches the limit, not memory.
   M12 should state the rule (and that it is per-file, not a separate limit); the alternatives
   were a separate held-lines limit or spooling, neither needed for directives after the header.
+  (23) **Decide (bindings' host-misuse errors; from the P10 review).** The C ABI gives
+  `FH_E_STATE` (a second commit, a commit of an in-memory result, a write after an atomic
+  commit, the ledger of a `check_only` result or of an uncommitted file result) as plain text,
+  not an M9.2 document: host misuse says nothing about the input, and `error.kind` has no value
+  for it (`internal` would misreport it). An argument the engine never sees as a value (an
+  unknown container, an unreadable path) is the usage error `bad-options`, pointer null
+  (`MigrateError::bad_options`). PyO3 (P11, `RuntimeError`) and Wasm (P12) will copy this; M9.2
+  and M6.5 should say so, or name a `state` kind instead.
   (23) **Needs David.** The SC-003 sweep resolves `needs-input` with values keyed by need reason
   (`tests/data/migrate/sweep-values.json`), not by schema path: the schema path is not a field
   of the public `Need` (M7 lists pointer, reason, code, message, suggestions, cli). Decide
@@ -410,15 +418,23 @@ the merge command to a maintainer.
   `fh_migrated_free`, `fh_migrate_check_paths`, `fh_atomic_output_*`; `fh_abi_minor` 8;
   cbindgen header; README (behaviour changes: V8, R11, default profile); fault injection; smoke.
   Done in `crates/fair-bioheaders-tools-capi` (the capi README's "Migrate (ABI 0.8)" is the
-  binding's contract). Choices where M13.2 left the signature open: `fh_migrated_ledger_json`,
+  binding's contract). Choices where M13.2 left the signature open (M13.2 now lists them): `fh_migrated_ledger_json`,
   `fh_migrated_commit` and the atomic-output calls take `fh_error **err`;
   `fh_migrate_check_paths` and `fh_atomic_output_create` take the engine (for the error
   document's provenance); `fh_migrated_diagnostic_count`/`_diag_text`/`_diag_int` take a list
   (`FH_MIGRATE_DIAGNOSTICS`, `_WARNINGS`, `_SOURCE_WARNINGS`); NULL options are the
   defaults; `out_path` NULL needs `check_only` in the options (as `migrate_path`);
   `fh_migrated_ledger_json` on a `check_only` result is `FH_E_STATE` (M8.3, decision 51); every
-  error but `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE` carries the `camelCase` M9.2 document.
+  error but `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE`, `FH_E_STATE` and a panic in the C layer
+  carries the `camelCase` M9.2 document.
   `TOOLKIT_ABI_TRANSITION: '0.8'` is set until Tools-Python requires ABI 0.8.
+  After the P10 review: the ledger goes through `Ledger::rewrite_json` (a ledger this engine
+  cannot write back is `bad-ledger`); `fh_migrated_ledger_json` waits for a successful commit
+  of a migrated file; `FH_E_STATE` is plain text and unreadable arguments are `bad-options`
+  (T054a item 23); the `camelCase` document is built from the engine's JSON value
+  (`Migration::to_json_value`, `MigrateError::to_json_value`, hidden), never re-parsed;
+  `fh_migrated_refused_by_limit`; `MigrateError::bad_options`, `out_of_memory` and
+  `out_of_memory_after` are public; M13.2 now lists the shipped signatures.
 - [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
   ledger=None, ...)`, `Engine.migrate_path(...)` with `.commit()`, `Engine.ledger_merge`,
   `migrate_check_paths`, `AtomicOutput`; tests.
