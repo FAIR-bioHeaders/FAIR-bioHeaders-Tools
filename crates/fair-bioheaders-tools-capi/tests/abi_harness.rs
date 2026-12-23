@@ -52,7 +52,7 @@ const FHR: &[u8] = b"schema: https://w3id.org/fair-bioheaders/fhr/v0.6.0\nschema
 
 #[test]
 fn versions_and_capabilities() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 7));
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 8));
     let (mut p, mut n) = (ptr::null(), 0);
     assert_eq!(unsafe { fh_engine_version(&mut p, &mut n) }, FH_OK);
     assert_eq!(bytes_of(p, n), Engine::version().as_bytes());
@@ -73,7 +73,8 @@ fn versions_and_capabilities() {
         FH_E_RANGE
     );
     // The default profile is family-1 (specs/020), listed first; a C host
-    // detects it through the result provenance (ABI stays 0.7).
+    // detects it through the result provenance (the default changed under
+    // ABI 0.7).
     assert_eq!(
         unsafe { fh_engine_capability_at(e, FH_CAP_PROFILES, 0, &mut p, &mut n) },
         FH_OK

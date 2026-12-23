@@ -125,7 +125,7 @@ int main(void) {
     fh_error_free(err);
     fh_parent_set_free(set);
     /* ABI 0.7: the SeqCol collection's own limit kind; over it, LIMIT.seqcol-memory-bytes. */
-    if (fh_abi_minor() != 7 || FH_LIMIT_SEQCOL_MEMORY_BYTES != 10) return 67;
+    if (FH_LIMIT_SEQCOL_MEMORY_BYTES != 10) return 67;
     fh_options *small = NULL;
     if (fh_options_new(&small) != FH_OK) return 68;
     if (fh_options_set_limit(small, FH_LIMIT_SEQCOL_MEMORY_BYTES, 1024) != FH_OK) return 69;
@@ -137,6 +137,42 @@ int main(void) {
     if (fh_seqcol_diag_text(seqcol, FH_DIAG_CODE, &p, &n) != FH_OK || n != 25 || memcmp(p, "LIMIT.seqcol-memory-bytes", 26) != 0) return 73;
     fh_seqcol_free(seqcol);
     fh_engine_free(limited);
+    /* ABI 0.8: migrate (contracts/migrate.md M13.2); an FHR 2.1 metadata record. */
+    if (fh_abi_minor() != 8) return 74;
+    const char *record = "{\"schema\": \"https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json\", "
+        "\"schemaVersion\": \"2.1\", \"genome\": \"Synthetic genome\", "
+        "\"taxon\": {\"name\": \"Homo sapiens\", \"uri\": \"https://identifiers.org/taxonomy:9606\"}, "
+        "\"version\": \"1.0.0\", \"metadataAuthor\": [{\"name\": \"A. Person\"}], "
+        "\"assemblyAuthor\": [{\"name\": \"A. Person\"}], \"dateCreated\": \"2026-12-20\", "
+        "\"masking\": \"not-masked\", \"checksum\": \"caPY59m/5GoHrL9jOutg0Il2fM0uDvhKgWBB6iWE6aE=\"}";
+    fh_migrated *migrated = NULL;
+    if (fh_engine_migrate_bytes(engine, FH_C_METADATA_JSON, (const uint8_t *)record, strlen(record), NULL, 0, &migrated, &err) != FH_OK) return 75;
+    if (fh_migrated_status(migrated) != FH_MIGRATE_MIGRATED) return 76;
+    if (fh_migrated_output(migrated, &p, &n) != FH_OK || n == 0 || p[n] != 0) return 77;
+    if (fh_migrated_report_json(migrated, &p, &n) != FH_OK || n < 22 || memcmp(p, "{\"reportVersion\":\"1.0\"", 22) != 0) return 78;
+    if (fh_migrated_diagnostic_count(migrated, FH_MIGRATE_DIAGNOSTICS) != 0) return 79;
+    /* An in-memory result has nothing to commit: FH_E_STATE with the M9.2 document. */
+    err = NULL;
+    if (fh_migrated_commit(migrated, &err) != FH_E_STATE || fh_error_code(err) != FH_E_STATE) return 80;
+    if (fh_error_message(err, &p, &n) != FH_OK || n == 0 || p[0] != '{') return 81;
+    fh_error_free(err);
+    err = NULL;
+    /* Its ledger: no entry for metadata (M15.6), so the empty ledger, snake_case. */
+    if (fh_migrated_ledger_json(migrated, NULL, 0, &p, &n, &err) != FH_OK || n == 0 || strstr((const char *)p, "ledger_version") == NULL) return 82;
+    fh_migrated_free(migrated);
+    fh_migrated_free(NULL);
+    /* A usage error: FH_E_INVALID_ARGUMENT and the document. */
+    const char *bad = "{\"unknown\": 1}";
+    if (fh_engine_migrate_bytes(engine, FH_C_METADATA_JSON, (const uint8_t *)record, strlen(record), (const uint8_t *)bad, strlen(bad), &migrated, &err) != FH_E_INVALID_ARGUMENT || migrated != NULL) return 83;
+    if (fh_error_message(err, &p, &n) != FH_OK || strstr((const char *)p, "\"bad-options\"") == NULL) return 84;
+    fh_error_free(err);
+    err = NULL;
+    /* Paths: the output named as the input is same-file; nothing is opened. */
+    const char *same = "fhcore-smoke-in.fa";
+    if (fh_migrate_check_paths(engine, (const uint8_t *)same, strlen(same), (const uint8_t *)same, strlen(same), NULL, 0, NULL, NULL, 0, NULL, 0, &err) != FH_E_INVALID_ARGUMENT) return 85;
+    fh_error_free(err);
+    err = NULL;
+    fh_atomic_output_free(NULL);
     fh_engine_free(engine);
     fh_engine_free(NULL);
     return 0;

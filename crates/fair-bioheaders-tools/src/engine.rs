@@ -32,7 +32,7 @@ pub(crate) const FEED_CHUNK: usize = 64 << 10;
 const READ_CHUNK: usize = 1 << 20;
 
 /// The C ABI version this engine implements.
-pub const ABI_VERSION: (u32, u32) = (0, 7);
+pub const ABI_VERSION: (u32, u32) = (0, 8);
 
 /// Where an input's bytes come from: a caller's buffer, or a file the engine
 /// opens and reads to its end in chunks, never holding it whole (ABI 0.6).

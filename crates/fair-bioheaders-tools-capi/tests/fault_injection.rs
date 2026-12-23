@@ -332,3 +332,84 @@ fn seqcol_result_conversion_out_of_memory_is_range() {
     unsafe { fh_seqcol_free(r) };
     unsafe { fh_engine_free(e) };
 }
+
+// The migrate conversion hook (`test_fail_migrated_conversion`) is
+// process-wide: while it is set, every migrate result with an output in
+// this test binary fails. No other test here migrates.
+#[test]
+fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
+    // An FHR 2.1 FASTA (raw-main, read by V8 under the default profile).
+    let record = format!(
+        r#"{{"schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json",
+            "schemaVersion": "2.1", "genome": "Synthetic genome",
+            "taxon": {{"name": "Homo sapiens", "uri": "https://identifiers.org/taxonomy:9606"}},
+            "version": "1.0.0", "metadataAuthor": [{{"name": "A. Person"}}],
+            "assemblyAuthor": [{{"name": "A. Person"}}], "dateCreated": "2026-12-20",
+            "masking": "not-masked", "checksum": "{}"}}"#,
+        "caPY59m/5GoHrL9jOutg0Il2fM0uDvhKgWBB6iWE6aE="
+    );
+    let input = fair_bioheaders_tools::Engine::new()
+        .unwrap()
+        .combine_bytes(
+            record.as_bytes(),
+            fair_bioheaders_tools::Container::MetadataJson,
+            b">c1\nACGT\n",
+            fair_bioheaders_tools::Container::Fasta,
+        )
+        .unwrap()
+        .output;
+    let mut e = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
+        FH_OK
+    );
+    let migrate = |out: &mut *mut fh_migrated, err: &mut *mut fh_error| unsafe {
+        fh_engine_migrate_bytes(
+            e,
+            FH_C_FASTA,
+            input.as_ptr(),
+            input.len(),
+            ptr::null(),
+            0,
+            out,
+            err,
+        )
+    };
+    fhcore::test_fail_migrated_conversion(true);
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = migrate(&mut r, &mut err);
+    fhcore::test_fail_migrated_conversion(false);
+    // A call failure (FH_E_RANGE), never an abort, with the M9.2 document.
+    assert_eq!(rc, FH_E_RANGE);
+    assert!(r.is_null());
+    assert_eq!(unsafe { fh_error_code(err) }, FH_E_RANGE);
+    let (mut p, mut n) = (ptr::null(), 0);
+    unsafe { fh_error_message(err, &mut p, &mut n) };
+    let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["reportVersion"], "1.0");
+    assert_eq!(document["status"], "error");
+    assert_eq!(document["error"]["kind"], "out-of-memory");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("memory ran out handing the migrated output to the C caller"),
+        "{text}"
+    );
+    // What the call had read stays; what it decided does not.
+    assert_eq!(document["container"], "fasta");
+    assert_eq!(document["source"]["headerType"], "FHR");
+    assert_eq!(document["outputBytes"], 0);
+    assert_eq!(document["changes"], serde_json::json!([]));
+    unsafe { fh_error_free(err) };
+    // The engine works afterwards.
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    assert_eq!(migrate(&mut r, &mut err), FH_OK);
+    assert_eq!(unsafe { fh_migrated_status(r) }, FH_MIGRATE_MIGRATED);
+    let (mut p, mut n) = (ptr::null(), 0);
+    assert_eq!(unsafe { fh_migrated_output(r, &mut p, &mut n) }, FH_OK);
+    assert!(n > 0);
+    unsafe { fh_migrated_free(r) };
+    unsafe { fh_engine_free(e) };
+}

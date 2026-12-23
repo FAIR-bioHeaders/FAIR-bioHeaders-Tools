@@ -22,6 +22,10 @@
 #![allow(clippy::missing_safety_doc)]
 
 use fair_bioheaders_tools::header_report::container_for_name;
+use fair_bioheaders_tools::migrate::{
+    AtomicOutput, Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePaths, MigrateStatus,
+    Migration, PathMigration, check_paths,
+};
 use fair_bioheaders_tools::{
     ClaimVerdict, CombineError, Combined, Container, Diagnostic, Engine, EngineBuilder,
     EngineError, FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
@@ -185,6 +189,8 @@ const TAG_HEADER_REPORT: u64 = 0x6668_6864_7272_7074;
 const TAG_SEQCOL: u64 = 0x6668_7365_7163_6f6c;
 const TAG_GENOME_REFERENCE: u64 = 0x6668_6765_6e72_6566;
 const TAG_FHGM: u64 = 0x6668_6667_6d72_7074;
+const TAG_MIGRATED: u64 = 0x6668_6d69_6772_6174;
+const TAG_ATOMIC: u64 = 0x6668_6174_6f6d_6963;
 const TAG_DEAD: u64 = 0xdead_dead_dead_dead;
 
 /// Owned bytes with a trailing NUL that is not part of the length.
@@ -5490,6 +5496,852 @@ pub unsafe extern "C" fn fh_fhgm_free(r: *mut fh_fhgm) {
     });
 }
 
+// ---------------------------------------------------------------- migrate (ABI 0.8)
+
+/// Migrate status (ABI 0.8; contracts/migrate.md M3): valid under the
+/// target contract and written (in memory, or to a temporary file that
+/// `fh_migrated_commit` renames into place). Exit 0.
+pub const FH_MIGRATE_MIGRATED: i32 = 0;
+/// Already current: nothing applies (M3.3). Exit 0.
+pub const FH_MIGRATE_UNCHANGED: i32 = 1;
+/// The working record still violates the target contract (M7). Exit 3.
+pub const FH_MIGRATE_NEEDS_INPUT: i32 = 2;
+/// The input cannot be migrated as given (M4). Exit 1, or 4 when a
+/// `LIMIT.*` diagnostic decided it.
+pub const FH_MIGRATE_REFUSED: i32 = 3;
+
+/// Diagnostic lists of an `fh_migrated` (ABI 0.8; M9): `diagnostics[]`
+/// (errors: the refusal, or one `MIGRATE.needs-input` per need).
+pub const FH_MIGRATE_DIAGNOSTICS: i32 = 0;
+/// `warnings[]`: migrate's own and the target check's.
+pub const FH_MIGRATE_WARNINGS: i32 = 1;
+/// `source_warnings[]`: the warnings the source carried.
+pub const FH_MIGRATE_SOURCE_WARNINGS: i32 = 2;
+
+/// A migrate result (ABI 0.8; `Engine::migrate_bytes` or
+/// `Engine::migrate_path`). Not thread-safe: `fh_migrated_commit` and
+/// `fh_migrated_ledger_json` change it, so use it from one thread at a time.
+pub struct fh_migrated {
+    tag: u64,
+    engine: Engine,
+    status: i32,
+    output: Option<Bytes>,
+    report: Bytes,
+    /// `FH_MIGRATE_DIAGNOSTICS`, `_WARNINGS`, `_SOURCE_WARNINGS`.
+    lists: [Vec<Diag>; 3],
+    entry: Option<LedgerEntry>,
+    check_only: bool,
+    /// A file result (`fh_engine_migrate_file`): commit applies.
+    file: bool,
+    /// A file result not yet committed (the pending output, if any).
+    pending: Option<PathMigration>,
+    committed: bool,
+    /// The latest `fh_migrated_ledger_json` document.
+    ledger: Option<Bytes>,
+}
+
+/// A file written beside its target and renamed into place (ABI 0.8;
+/// `AtomicOutput`, contracts/migrate.md M10.6, M13.1). Not thread-safe.
+pub struct fh_atomic_output {
+    tag: u64,
+    engine: Engine,
+    /// `None` once committed (or once a commit failed).
+    output: Option<AtomicOutput>,
+}
+
+/// Test-only fault injection: make the next migrate result's conversion
+/// fail as when memory runs out (process-wide; see
+/// `tests/fault_injection.rs`).
+#[cfg(feature = "fault-injection")]
+#[doc(hidden)]
+pub fn test_fail_migrated_conversion(fail: bool) {
+    FAIL_MIGRATED_CONVERSION.store(fail, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "fault-injection")]
+static FAIL_MIGRATED_CONVERSION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `snake_case` to `camelCase` (`report_version` is `reportVersion`).
+fn camel_key(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper = false;
+    for c in key.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The keys of `value`, when it is an object, in `camelCase`; its values
+/// are kept as they are (record content is never re-cased, M9).
+fn camel_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(members) => serde_json::Value::Object(
+            members
+                .into_iter()
+                .map(|(key, value)| (camel_key(&key), value))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Each item of an array through `f`.
+fn each_item(
+    value: serde_json::Value,
+    f: impl Fn(serde_json::Value) -> serde_json::Value,
+) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(f).collect())
+        }
+        other => other,
+    }
+}
+
+/// A `needs[]` item in `camelCase`: its keys, its suggestions' keys and
+/// their operations' keys (never a `value`'s content).
+fn camel_need(need: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(members) = camel_keys(need) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::Value::Object(
+        members
+            .into_iter()
+            .map(|(key, value)| {
+                let value = if key == "suggestions" {
+                    each_item(value, |suggestion| {
+                        let serde_json::Value::Object(s) = camel_keys(suggestion) else {
+                            return serde_json::Value::Null;
+                        };
+                        serde_json::Value::Object(
+                            s.into_iter()
+                                .map(|(k, v)| {
+                                    let v = if k == "operations" {
+                                        each_item(v, camel_keys)
+                                    } else {
+                                        v
+                                    };
+                                    (k, v)
+                                })
+                                .collect(),
+                        )
+                    })
+                } else {
+                    value
+                };
+                (key, value)
+            })
+            .collect(),
+    )
+}
+
+/// The M9 (or M9.2) document with the keys the document defines in
+/// `camelCase`, as `Report::to_json` writes them (`reportVersion`,
+/// `headerLine`, `ledgerEntry`): the C ABI's key style (contracts/migrate.md
+/// M9, Tools#364). Record content (`source.schema`, `changes[].from` and
+/// `to`, a suggestion's `value`) and vocabulary values are kept.
+fn camel_document(snake: &str) -> String {
+    let Ok(serde_json::Value::Object(top)) = serde_json::from_str::<serde_json::Value>(snake)
+    else {
+        return snake.to_owned();
+    };
+    let top: serde_json::Map<String, serde_json::Value> = top
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match key.as_str() {
+                "source" | "target" | "checksum" | "ledger_entry" | "error" | "provenance" => {
+                    camel_keys(value)
+                }
+                "changes" | "source_warnings" | "warnings" | "diagnostics" => {
+                    each_item(value, camel_keys)
+                }
+                "needs" => each_item(value, camel_need),
+                _ => value,
+            };
+            (camel_key(&key), value)
+        })
+        .collect();
+    serde_json::Value::Object(top).to_string()
+}
+
+/// A failed migrate call: its return code and the M9.2 error document
+/// (`camelCase`).
+fn migrate_failure(engine: &Engine, e: &MigrateError) -> (fh_rc, String) {
+    let rc = match e {
+        MigrateError::Usage { .. } => FH_E_INVALID_ARGUMENT,
+        MigrateError::OutOfMemory { .. } => FH_E_RANGE,
+        MigrateError::Engine { error, .. } => engine_error_code(error),
+        _ => FH_E_INTERNAL,
+    };
+    (rc, camel_document(&e.to_json(engine)))
+}
+
+/// An argument the engine never saw (an unknown container, a path that is
+/// empty, holds NUL or, off Unix, is not UTF-8; a second commit), as an
+/// M9.2 document with return code `rc`.
+fn migrate_misuse(engine: &Engine, rc: fh_rc, message: String) -> (fh_rc, String) {
+    let error = if rc == FH_E_STATE {
+        EngineError::State { message }
+    } else {
+        EngineError::InvalidArgument { message }
+    };
+    let (_, document) = migrate_failure(engine, &MigrateError::from(error));
+    (rc, document)
+}
+
+/// Memory ran out converting a result for the C caller (M12): the M9.2
+/// document of an out-of-memory error, with what the call had read.
+fn migrate_conversion_failure(engine: &Engine, m: &Migration, message: &str) -> (fh_rc, String) {
+    use serde_json::json;
+    let Ok(mut document) = serde_json::from_str::<serde_json::Value>(&m.to_json(engine)) else {
+        return (FH_E_RANGE, message.to_owned());
+    };
+    for (key, value) in [
+        ("status", json!("error")),
+        ("target", json!(null)),
+        (
+            "checksum",
+            json!({"before": null, "verified": false, "after": null}),
+        ),
+        ("changes", json!([])),
+        ("operations_applied", json!(0)),
+        ("needs", json!([])),
+        ("source_warnings", json!([])),
+        ("warnings", json!([])),
+        ("diagnostics", json!([])),
+        ("ledger_entry", json!(null)),
+        ("output_bytes", json!(0)),
+        (
+            "error",
+            json!({"kind": "out-of-memory", "code": null, "pointer": null, "message": message}),
+        ),
+    ] {
+        document[key] = value;
+    }
+    (FH_E_RANGE, camel_document(&document.to_string()))
+}
+
+fn migrate_container(engine: &Engine, c: i32) -> Result<Container, (fh_rc, String)> {
+    container(c).ok_or_else(|| {
+        migrate_misuse(
+            engine,
+            FH_E_INVALID_ARGUMENT,
+            format!("container {c} is not an FH_C_* value"),
+        )
+    })
+}
+
+/// The options document (M2); none (NULL, 0) is the defaults.
+fn migrate_options(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, (fh_rc, String)> {
+    if json.is_empty() {
+        return Ok(MigrateOptions::default());
+    }
+    MigrateOptions::from_json(engine, json).map_err(|e| migrate_failure(engine, &e))
+}
+
+/// `data` as NUL-terminated `Bytes`, moved and grown fallibly: `None` when
+/// memory runs out.
+fn owned_bytes(mut data: Vec<u8>) -> Option<Bytes> {
+    #[cfg(feature = "fault-injection")]
+    if FAIL_MIGRATED_CONVERSION.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    data.try_reserve_exact(1).ok()?;
+    data.push(0);
+    Some(Bytes(data))
+}
+
+/// Project a migration for the C caller. `output` is the migrated bytes
+/// (in-memory results only).
+fn migrated_result(
+    engine: &Engine,
+    m: &Migration,
+    output: Option<Vec<u8>>,
+    check_only: bool,
+    file: bool,
+) -> Result<fh_migrated, (fh_rc, String)> {
+    let status = match m.status {
+        MigrateStatus::Migrated => FH_MIGRATE_MIGRATED,
+        MigrateStatus::Unchanged => FH_MIGRATE_UNCHANGED,
+        MigrateStatus::NeedsInput => FH_MIGRATE_NEEDS_INPUT,
+        MigrateStatus::Refused => FH_MIGRATE_REFUSED,
+        other => {
+            return Err((
+                FH_E_INTERNAL,
+                format!("migrate status {other} has no FH_MIGRATE_* value in this ABI"),
+            ));
+        }
+    };
+    let output = match output {
+        Some(data) => Some(owned_bytes(data).ok_or_else(|| {
+            migrate_conversion_failure(
+                engine,
+                m,
+                "memory ran out handing the migrated output to the C caller; use a host with \
+                 more memory, or migrate file to file",
+            )
+        })?),
+        None => None,
+    };
+    let project = |list: &[Diagnostic]| list.iter().map(project_diag).collect::<Vec<_>>();
+    Ok(fh_migrated {
+        tag: TAG_MIGRATED,
+        engine: engine.clone(),
+        status,
+        output,
+        report: Bytes::of(&camel_document(&m.to_json(engine))),
+        lists: [
+            project(&m.diagnostics),
+            project(&m.warnings),
+            project(&m.source_warnings),
+        ],
+        entry: m.ledger_entry.clone(),
+        check_only,
+        file,
+        pending: None,
+        committed: false,
+        ledger: None,
+    })
+}
+
+/// An optional path argument: NULL (with length 0) is none.
+unsafe fn migrate_path_arg(
+    engine: &Engine,
+    p: *const u8,
+    n: usize,
+    what: &str,
+) -> Result<Option<std::path::PathBuf>, (fh_rc, String)> {
+    if p.is_null() {
+        if n != 0 {
+            return Err((FH_E_NULL_ARG, format!("{what} is NULL with nonzero length")));
+        }
+        return Ok(None);
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(p, n) };
+    os_path(bytes, what)
+        .map(Some)
+        .map_err(|(rc, message)| migrate_misuse(engine, rc, message))
+}
+
+/// The named paths of one call (M1, M13.1) from the C arguments.
+#[allow(clippy::too_many_arguments)]
+unsafe fn migrate_paths(
+    engine: &Engine,
+    in_path: *const u8,
+    in_n: usize,
+    out_path: *const u8,
+    out_n: usize,
+    report_path: *const u8,
+    report_n: usize,
+    ledger_paths: *const *const u8,
+    ledger_lens: *const usize,
+    ledger_count: usize,
+    patch_path: *const u8,
+    patch_n: usize,
+) -> Result<MigratePaths, (fh_rc, String)> {
+    let input = unsafe { migrate_path_arg(engine, in_path, in_n, "in_path")? }
+        .ok_or((FH_E_NULL_ARG, "in_path is NULL".to_owned()))?;
+    let mut paths = MigratePaths::new(input);
+    paths.output = unsafe { migrate_path_arg(engine, out_path, out_n, "out_path")? };
+    paths.report = unsafe { migrate_path_arg(engine, report_path, report_n, "report_path")? };
+    paths.patch = unsafe { migrate_path_arg(engine, patch_path, patch_n, "patch_path")? };
+    if ledger_count > 0 {
+        if ledger_paths.is_null() || ledger_lens.is_null() {
+            return Err((
+                FH_E_NULL_ARG,
+                "ledger_paths or ledger_lens is NULL with a nonzero ledger_count".to_owned(),
+            ));
+        }
+        let pointers = unsafe { std::slice::from_raw_parts(ledger_paths, ledger_count) };
+        let lengths = unsafe { std::slice::from_raw_parts(ledger_lens, ledger_count) };
+        for (i, (&p, &len)) in pointers.iter().zip(lengths).enumerate() {
+            let what = format!("ledger path {i}");
+            let path = unsafe { migrate_path_arg(engine, p, len, &what)? }
+                .ok_or((FH_E_NULL_ARG, format!("{what} is NULL")))?;
+            paths.ledgers.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// Migrate an input held in memory (ABI 0.8; `Engine::migrate_bytes`,
+/// contracts/migrate.md M2, M3). `container` is any `FH_C_*` value
+/// (`FH_C_AUTO` sniffs a file from its content). A file input may be
+/// plain, gzip or BGZF; the output is plain. `options_json` is the M2
+/// options document (`snake_case`: `operations`, `edits`, `ledger`,
+/// `check_only`, `label`); NULL with length 0 is the defaults. A status
+/// (`FH_MIGRATE_*`) is `FH_OK` with a result; for `FH_MIGRATE_MIGRATED`
+/// without `check_only`, `fh_migrated_output` holds the migrated bytes.
+/// A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
+/// for a usage error (M6.5) or an unknown container, `FH_E_IO`,
+/// `FH_E_RANGE` when memory runs out (never an abort, M12),
+/// `FH_E_INTERNAL`. Except for `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`
+/// (plain text, as in every call), `fh_error_message` is then the M9.2
+/// error document in `camelCase`. Engine limits are the engine's options
+/// (`fh_options_set_limit`, `fh_options_raise_limit`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_migrate_bytes(
+    e: *const fh_engine,
+    container: i32,
+    input: *const u8,
+    n: usize,
+    options_json: *const u8,
+    options_n: usize,
+    out: *mut *mut fh_migrated,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = &engine_of(e)?.engine;
+            let input = bytes_in(input, n).ok_or((
+                FH_E_NULL_ARG,
+                "input is NULL with nonzero length".to_owned(),
+            ))?;
+            let options_json = bytes_in(options_json, options_n).ok_or((
+                FH_E_NULL_ARG,
+                "options_json is NULL with nonzero length".to_owned(),
+            ))?;
+            let container = migrate_container(engine, container)?;
+            let options = migrate_options(engine, options_json)?;
+            let mut m = engine
+                .migrate_bytes(container, input, &options)
+                .map_err(|e| migrate_failure(engine, &e))?;
+            let output = m.output.take();
+            let result = migrated_result(engine, &m, output, options.check_only, false)?;
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+/// Migrate a file (ABI 0.8; `Engine::migrate_path`, contracts/migrate.md
+/// M13.1). Paths are OS bytes (UTF-8 off Unix) as pointer plus length; an
+/// optional path is NULL with length 0. `in_path` is read twice in bounded
+/// memory and never written. `out_path` is NULL exactly when the options
+/// set `check_only` (otherwise a usage error, `bad-options`). The report,
+/// ledger and patch paths are for the same-file check only: the engine
+/// never opens them. `fh_migrate_check_paths` runs first, then the opened
+/// input is checked again. For `FH_MIGRATE_MIGRATED` the output is written
+/// and synced to a temporary file beside `out_path`; `fh_migrated_commit`
+/// renames it into place, and `fh_migrated_free` without a commit deletes
+/// it. Errors as `fh_engine_migrate_bytes`; a file that cannot be read or
+/// written is `FH_E_IO`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_engine_migrate_file(
+    e: *const fh_engine,
+    container: i32,
+    in_path: *const u8,
+    in_n: usize,
+    out_path: *const u8,
+    out_n: usize,
+    report_path: *const u8,
+    report_n: usize,
+    ledger_paths: *const *const u8,
+    ledger_lens: *const usize,
+    ledger_count: usize,
+    patch_path: *const u8,
+    patch_n: usize,
+    options_json: *const u8,
+    options_n: usize,
+    out: *mut *mut fh_migrated,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = &engine_of(e)?.engine;
+            let options_json = bytes_in(options_json, options_n).ok_or((
+                FH_E_NULL_ARG,
+                "options_json is NULL with nonzero length".to_owned(),
+            ))?;
+            let paths = migrate_paths(
+                engine,
+                in_path,
+                in_n,
+                out_path,
+                out_n,
+                report_path,
+                report_n,
+                ledger_paths,
+                ledger_lens,
+                ledger_count,
+                patch_path,
+                patch_n,
+            )?;
+            let container = migrate_container(engine, container)?;
+            let options = migrate_options(engine, options_json)?;
+            let pm = engine
+                .migrate_path(container, &paths, &options)
+                .map_err(|e| migrate_failure(engine, &e))?;
+            let mut result =
+                migrated_result(engine, &pm.migration, None, options.check_only, true)?;
+            result.pending = Some(pm);
+            *out = Box::into_raw(Box::new(result));
+            Ok(())
+        })
+    }
+}
+
+fn migrated_of<'a>(r: *const fh_migrated) -> Result<&'a fh_migrated, fh_rc> {
+    unsafe { handle(r, TAG_MIGRATED, |x| x.tag) }
+}
+
+/// The migrate status (`FH_MIGRATE_*`; -1 for an invalid handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_status(r: *const fh_migrated) -> i32 {
+    plain(|| migrated_of(r).map_or(-1, |x| x.status))
+}
+
+/// The migrated bytes (borrowed): `FH_MIGRATE_MIGRATED` from
+/// `fh_engine_migrate_bytes` without `check_only`; FH_E_RANGE otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_output(
+    r: *const fh_migrated,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match migrated_of(r) {
+        Ok(x) => unsafe { out_opt(x.output.as_ref(), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// The M9 result document (borrowed; `reportVersion` 1.0), with the keys
+/// the document defines in `camelCase` (`reportVersion`, `ledgerEntry`,
+/// `headerLine`), as `fh_result_json` writes a report. Record content and
+/// vocabulary values are never re-cased. Equal to the PyO3 and Wasm
+/// documents modulo key style (contracts/migrate.md M9, M14.4).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_report_json(
+    r: *const fh_migrated,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match migrated_of(r) {
+        Ok(x) => unsafe { out_opt(Some(&x.report), p, n) },
+        Err(rc) => rc,
+    })
+}
+
+/// Number of diagnostics in `list` (`FH_MIGRATE_DIAGNOSTICS`,
+/// `FH_MIGRATE_WARNINGS`, `FH_MIGRATE_SOURCE_WARNINGS`; 0 for an invalid
+/// handle or list).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_diagnostic_count(r: *const fh_migrated, list: i32) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        migrated_of(r)
+            .ok()
+            .and_then(|x| usize::try_from(list).ok().and_then(|l| x.lists.get(l)))
+            .map_or(0, Vec::len)
+    }))
+    .unwrap_or(0)
+}
+
+fn migrated_diag<'a>(
+    r: *const fh_migrated,
+    list: i32,
+    i: usize,
+) -> Result<Option<&'a Diag>, fh_rc> {
+    let x = migrated_of(r)?;
+    let list = usize::try_from(list)
+        .ok()
+        .and_then(|l| x.lists.get(l))
+        .ok_or(FH_E_INVALID_ARGUMENT)?;
+    Ok(list.get(i))
+}
+
+/// A diagnostic's text fields (FH_DIAG_CODE..FH_DIAG_JSON_POINTER) in
+/// `list`; FH_E_RANGE if absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_diag_text(
+    r: *const fh_migrated,
+    list: i32,
+    i: usize,
+    field: i32,
+    p: *mut *const u8,
+    n: *mut usize,
+) -> fh_rc {
+    plain(|| match migrated_diag(r, list, i) {
+        Ok(d) => diag_text_of(d, field, p, n),
+        Err(rc) => rc,
+    })
+}
+
+/// A diagnostic's integer fields (FH_DIAG_SEVERITY..FH_DIAG_BYTE_LEN; -1
+/// absent) in `list`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_diag_int(
+    r: *const fh_migrated,
+    list: i32,
+    i: usize,
+    field: i32,
+    v: *mut i64,
+) -> fh_rc {
+    plain(|| match migrated_diag(r, list, i) {
+        Ok(d) => diag_int_of(d, field, v),
+        Err(rc) => rc,
+    })
+}
+
+/// The ledger (M8) with this result's entry merged (borrowed until the
+/// next `fh_migrated_ledger_json` on `r` or `fh_migrated_free`): the
+/// `snake_case` ledger document, as every surface writes it. `ledger_in` is the current
+/// ledger's text (NULL with length 0, or only white space, is an empty
+/// ledger); it is read under the engine's `metadata_bytes` limit and named
+/// `ledger_in` in messages. A result without a ledger entry gives
+/// `ledger_in` normalised. A ledger that does not parse, or an entry that
+/// conflicts with it (`ledger-conflict`, M8.1), is FH_E_INVALID_ARGUMENT
+/// with the M9.2 document. A `check_only` result is FH_E_STATE: a check
+/// writes no ledger, and its would-be entry is in the report only (M8.3).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_ledger_json(
+    r: *mut fh_migrated,
+    ledger_in: *const u8,
+    ledger_in_n: usize,
+    p: *mut *const u8,
+    n: *mut usize,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            if p.is_null() || n.is_null() {
+                return Err((FH_E_NULL_ARG, "p or n is NULL".to_owned()));
+            }
+            let x = handle_mut(r, TAG_MIGRATED, |x| x.tag)
+                .map_err(|rc| (rc, "invalid migrate result handle".to_owned()))?;
+            let input = bytes_in(ledger_in, ledger_in_n).ok_or((
+                FH_E_NULL_ARG,
+                "ledger_in is NULL with nonzero length".to_owned(),
+            ))?;
+            if x.check_only {
+                return Err(migrate_misuse(
+                    &x.engine,
+                    FH_E_STATE,
+                    "a check_only result writes no ledger: its would-be entry is in the report \
+                     (ledgerEntry)"
+                        .to_owned(),
+                ));
+            }
+            let fail = |e: MigrateError| migrate_failure(&x.engine, &e);
+            let mut ledger = Ledger::from_json_with(&x.engine, input, "ledger_in").map_err(fail)?;
+            if let Some(entry) = &x.entry {
+                ledger.insert(entry.clone()).map_err(fail)?;
+            }
+            let text = Bytes::of(&ledger.to_json());
+            text.out(p, n);
+            x.ledger = Some(text);
+            Ok(())
+        })
+    }
+}
+
+/// Rename a file result's output into place (M10.6). A result that is not
+/// `FH_MIGRATE_MIGRATED`, or a `check_only` one, has no output: the commit
+/// does nothing and returns FH_OK, so a host may always call it. The
+/// output target is checked again first: one that has become the input
+/// is the usage error `same-file` (FH_E_INVALID_ARGUMENT) and nothing is
+/// renamed. A failure deletes the temporary file and leaves the target as
+/// it was. A second commit, and a commit of a result from
+/// `fh_engine_migrate_bytes`, is FH_E_STATE and changes nothing. Errors
+/// carry the M9.2 document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_commit(r: *mut fh_migrated, err: *mut *mut fh_error) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            let x = handle_mut(r, TAG_MIGRATED, |x| x.tag)
+                .map_err(|rc| (rc, "invalid migrate result handle".to_owned()))?;
+            if !x.file {
+                return Err(migrate_misuse(
+                    &x.engine,
+                    FH_E_STATE,
+                    "a result of fh_engine_migrate_bytes has no file to commit".to_owned(),
+                ));
+            }
+            if x.committed {
+                return Err(migrate_misuse(
+                    &x.engine,
+                    FH_E_STATE,
+                    "the result was already committed".to_owned(),
+                ));
+            }
+            x.committed = true;
+            if let Some(pm) = x.pending.take() {
+                pm.commit().map_err(|e| migrate_failure(&x.engine, &e))?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Release a migrate result (NULL is a no-op). An uncommitted output's
+/// temporary file is deleted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrated_free(r: *mut fh_migrated) {
+    let _ = plain(|| {
+        if !r.is_null() && unsafe { (*r).tag } == TAG_MIGRATED {
+            unsafe { (*r).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(r) });
+        }
+        FH_OK
+    });
+}
+
+/// Check the named paths of a call (ABI 0.8; `check_paths`,
+/// contracts/migrate.md M13.1), with `fh_engine_migrate_file`'s path
+/// arguments: paths that are the same file are the usage error
+/// `same-file`, and output, ledger or report targets that are not regular
+/// files or new paths are `bad-options` (both FH_E_INVALID_ARGUMENT with
+/// the M9.2 document); a link loop is FH_E_IO. Nothing is opened for
+/// writing. Hosts call it before anything else and again before each later
+/// commit (the ledger, then the report). The engine only gives the error
+/// document its provenance.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_check_paths(
+    e: *const fh_engine,
+    in_path: *const u8,
+    in_n: usize,
+    out_path: *const u8,
+    out_n: usize,
+    report_path: *const u8,
+    report_n: usize,
+    ledger_paths: *const *const u8,
+    ledger_lens: *const usize,
+    ledger_count: usize,
+    patch_path: *const u8,
+    patch_n: usize,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            let engine = &engine_of(e)?.engine;
+            let paths = migrate_paths(
+                engine,
+                in_path,
+                in_n,
+                out_path,
+                out_n,
+                report_path,
+                report_n,
+                ledger_paths,
+                ledger_lens,
+                ledger_count,
+                patch_path,
+                patch_n,
+            )?;
+            check_paths(&paths).map_err(|e| migrate_failure(engine, &e))
+        })
+    }
+}
+
+/// Create a temporary file beside `target` (ABI 0.8; `AtomicOutput`,
+/// contracts/migrate.md M13.1): symbolic links in `target` are resolved,
+/// then `.NAME.fhmigrate-XXXXXX` is created with exclusive create and the
+/// target's permission bits. A target that exists and is not a regular
+/// file is `bad-options` (FH_E_INVALID_ARGUMENT); a temporary file that
+/// cannot be created is FH_E_IO, and nothing is touched. Errors carry the
+/// M9.2 document. `fh_atomic_output_free` without a commit deletes the
+/// temporary file. Hosts write a report, a ledger or a compressed output
+/// through it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_atomic_output_create(
+    e: *const fh_engine,
+    target: *const u8,
+    target_n: usize,
+    out: *mut *mut fh_atomic_output,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            clear_out(out)?;
+            let engine = &engine_of(e)?.engine;
+            let target = migrate_path_arg(engine, target, target_n, "target")?
+                .ok_or((FH_E_NULL_ARG, "target is NULL".to_owned()))?;
+            let output = AtomicOutput::create(&target).map_err(|e| migrate_failure(engine, &e))?;
+            *out = Box::into_raw(Box::new(fh_atomic_output {
+                tag: TAG_ATOMIC,
+                engine: engine.clone(),
+                output: Some(output),
+            }));
+            Ok(())
+        })
+    }
+}
+
+/// Append `n` bytes to the temporary file. FH_E_STATE after a commit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_atomic_output_write(
+    a: *mut fh_atomic_output,
+    data: *const u8,
+    n: usize,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            let x = handle_mut(a, TAG_ATOMIC, |x| x.tag)
+                .map_err(|rc| (rc, "invalid atomic output handle".to_owned()))?;
+            let data = bytes_in(data, n)
+                .ok_or((FH_E_NULL_ARG, "data is NULL with nonzero length".to_owned()))?;
+            let Some(output) = x.output.as_mut() else {
+                return Err(migrate_misuse(
+                    &x.engine,
+                    FH_E_STATE,
+                    "the atomic output was already committed".to_owned(),
+                ));
+            };
+            output
+                .write_all(data)
+                .map_err(|e| migrate_failure(&x.engine, &e))
+        })
+    }
+}
+
+/// Flush and sync the file, rename it over the target, then sync the
+/// directory (Unix). A failure deletes the temporary file and leaves the
+/// target as it was. A second commit (also after a failed one) is
+/// FH_E_STATE and changes nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_atomic_output_commit(
+    a: *mut fh_atomic_output,
+    err: *mut *mut fh_error,
+) -> fh_rc {
+    unsafe {
+        guarded(err, || {
+            let x = handle_mut(a, TAG_ATOMIC, |x| x.tag)
+                .map_err(|rc| (rc, "invalid atomic output handle".to_owned()))?;
+            let Some(output) = x.output.take() else {
+                return Err(migrate_misuse(
+                    &x.engine,
+                    FH_E_STATE,
+                    "the atomic output was already committed".to_owned(),
+                ));
+            };
+            output.commit().map_err(|e| migrate_failure(&x.engine, &e))
+        })
+    }
+}
+
+/// Release an atomic output (NULL is a no-op); without a commit its
+/// temporary file is deleted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_atomic_output_free(a: *mut fh_atomic_output) {
+    let _ = plain(|| {
+        if !a.is_null() && unsafe { (*a).tag } == TAG_ATOMIC {
+            unsafe { (*a).tag = TAG_DEAD };
+            drop(unsafe { Box::from_raw(a) });
+        }
+        FH_OK
+    });
+}
+
 // ---------------------------------------------------------------- errors
 
 /// An error's return code (-1 for NULL).
@@ -5537,5 +6389,67 @@ pub unsafe extern "C" fn fh_test_panic(err: *mut *mut fh_error) -> fh_rc {
         guarded(err, || {
             panic!("fault-injection: deliberate panic inside the C ABI")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camel_keys_only_where_the_document_defines_them() {
+        // Record content (`source.schema`, `changes[].from`/`to`, a
+        // suggestion's `value`) and vocabulary values are never re-cased.
+        let snake = r#"{"report_version":"1.0","operation":"migrate","status":"needs-input",
+            "source":{"header_type":"FHR","schema":{"a_b":1},"schema_version":"2.1"},
+            "checksum":{"before":null,"verified":false,"after":null},
+            "changes":[{"kind":"operation","op":"add","pointer":"/x_y","from":{"c_d":[{"e_f":2}]},"to":"g_h"},
+                       {"kind":"header-rewritten","lines_before":1,"lines_after":2,"bytes_before":3,"bytes_after":4}],
+            "operations_applied":1,
+            "needs":[{"pointer":"/taxon/uri","reason":"taxon-uri-missing","suggestions":[{"operations":[
+                {"op":"add","path":"/i_j","value":{"k_l":1},"value_hint":"x_y"}],"mechanical":false}],
+                "default":null,"cli":["--set /i_j=x"]}],
+            "source_warnings":[{"code":"V8.earlier-major","header_line":1,"byte_offset":0,"json_pointer":"/schema"}],
+            "warnings":[],"diagnostics":[],
+            "ledger_entry":{"file":"a_b.fa","header_type":"FHR","old":"x","new":"y"},
+            "output_bytes":0,"error":{"kind":"out-of-memory","code":null,"pointer":null,"message":"m_n"},
+            "provenance":{"engine_version":"0","abi_version":"0.8","bundle_manifest_sha256":"z","profile_sha256":"w"}}"#;
+        let camel: serde_json::Value = serde_json::from_str(&camel_document(snake)).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(
+            r#"{"reportVersion":"1.0","operation":"migrate","status":"needs-input",
+            "source":{"headerType":"FHR","schema":{"a_b":1},"schemaVersion":"2.1"},
+            "checksum":{"before":null,"verified":false,"after":null},
+            "changes":[{"kind":"operation","op":"add","pointer":"/x_y","from":{"c_d":[{"e_f":2}]},"to":"g_h"},
+                       {"kind":"header-rewritten","linesBefore":1,"linesAfter":2,"bytesBefore":3,"bytesAfter":4}],
+            "operationsApplied":1,
+            "needs":[{"pointer":"/taxon/uri","reason":"taxon-uri-missing","suggestions":[{"operations":[
+                {"op":"add","path":"/i_j","value":{"k_l":1},"valueHint":"x_y"}],"mechanical":false}],
+                "default":null,"cli":["--set /i_j=x"]}],
+            "sourceWarnings":[{"code":"V8.earlier-major","headerLine":1,"byteOffset":0,"jsonPointer":"/schema"}],
+            "warnings":[],"diagnostics":[],
+            "ledgerEntry":{"file":"a_b.fa","headerType":"FHR","old":"x","new":"y"},
+            "outputBytes":0,"error":{"kind":"out-of-memory","code":null,"pointer":null,"message":"m_n"},
+            "provenance":{"engineVersion":"0","abiVersion":"0.8","bundleManifestSha256":"z","profileSha256":"w"}}"#,
+        )
+        .unwrap();
+        assert_eq!(camel, expected);
+        // The key order is kept.
+        let keys: Vec<&String> = camel.as_object().unwrap().keys().collect();
+        assert_eq!(keys[0], "reportVersion");
+        assert_eq!(keys[keys.len() - 1], "provenance");
+        // Text that is not a JSON object is returned as it is.
+        assert_eq!(camel_document("not json"), "not json");
+    }
+
+    #[test]
+    fn camel_key_spellings() {
+        for (snake, camel) in [
+            ("report_version", "reportVersion"),
+            ("bundle_manifest_sha256", "bundleManifestSha256"),
+            ("ledger_entry", "ledgerEntry"),
+            ("status", "status"),
+        ] {
+            assert_eq!(camel_key(snake), camel);
+        }
     }
 }
