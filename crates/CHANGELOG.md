@@ -26,7 +26,8 @@ Wasm Maven files of a `core-v*` release for a maintainer to publish;
 `engine_release.py maven-bundle` builds the bundle; CI still does not
 publish to npm). The Wasm interface moves to 0.11 for the separate FHGM
 evidence report (Tools#326), which is breaking for JavaScript callers of
-`fhgmCheckModels`; see below.
+`fhgmCheckModels`; see below. The C ABI moves to 0.8 for `migrate`
+(additive: every 0.7 symbol is unchanged); see below.
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -383,6 +384,51 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   that starts in its write pass; the YAML reader's block-scalar helpers
   are shared with migrate's side scan. Every existing output, including
   the frozen `python` and `test-narrow` profiles, is unchanged.
+
+Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
+- **C ABI 0.8: `migrate` through the C API** (task T060;
+  `contracts/migrate.md` M13.2). `fh_engine_migrate_bytes` and
+  `fh_engine_migrate_file` (paths as pointer plus length; the ledger paths
+  as arrays of pointers and lengths; no in-place output) take the M2
+  options as one `snake_case` JSON document (NULL with length 0 is the
+  defaults) and return an `fh_migrated`: `fh_migrated_status`
+  (`FH_MIGRATE_MIGRATED`, `_UNCHANGED`, `_NEEDS_INPUT`, `_REFUSED`),
+  `fh_migrated_output`, `fh_migrated_report_json` (the M9 document with
+  its keys in `camelCase`, as `fh_result_json` writes a report:
+  `reportVersion`, `ledgerEntry`, `headerLine`; record content and
+  vocabulary values are not re-cased), `fh_migrated_diagnostic_count`,
+  `fh_migrated_diag_text` and `fh_migrated_diag_int` over three lists
+  (`FH_MIGRATE_DIAGNOSTICS`, `_WARNINGS`, `_SOURCE_WARNINGS`),
+  `fh_migrated_ledger_json` (the `snake_case` ledger with the result's
+  entry merged into the caller's; `FH_E_STATE` for a `check_only`
+  result), `fh_migrated_commit` (renames a file result's output into
+  place; `FH_E_STATE` for a second commit or an in-memory result) and
+  `fh_migrated_free` (deletes an uncommitted temporary file). Also
+  `fh_migrate_check_paths` with the file call's path arguments, and
+  `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
+  call returns `FH_E_INVALID_ARGUMENT` (usage error), `FH_E_IO`,
+  `FH_E_RANGE` (out of memory, never an abort), `FH_E_STATE` or
+  `FH_E_INTERNAL`, and `fh_error_message` is the M9.2 error document in
+  `camelCase` (plain text only for `FH_E_NULL_ARG` and
+  `FH_E_INVALID_HANDLE`, as in every call). No return code is added. The
+  check-paths and atomic-output calls take the engine only to give their
+  error document its provenance. Every entry point runs under the
+  boundary's panic guard. `fh_abi_minor` is 8 (`ABI_VERSION` 0.8, so
+  `fair_bioheaders_tools.ABI_VERSION` and every result's `abi_version`
+  are `"0.8"`); `fhcore.h` is regenerated. `engine-python.yml` sets
+  `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python requires ABI 0.8
+  (release/ENGINE-RELEASE.md, "Changing the ABI"). The capi README
+  documents the binding and the behaviour changes the C ABI took under
+  0.7 (the `family-1` default profile, V8, R11).
+- **Tests:** `tests/migrate_abi.rs` (output byte-identical to
+  `Engine::migrate_bytes` for plain and gzip input, the document equal to
+  `Migration::to_json` modulo key style, needs-input resolved by edits,
+  refused, unchanged, `check_only`, ledger merge and conflict, usage
+  errors as documents, the file call with commit, free, same-file, I/O
+  and argument errors, `fh_migrate_check_paths`, the atomic output), a
+  unit test of the key conversion, a fault-injection test (the result's
+  conversion running out of memory is `FH_E_RANGE` with the M9.2
+  document, and the engine works afterwards) and the C header smoke test.
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**

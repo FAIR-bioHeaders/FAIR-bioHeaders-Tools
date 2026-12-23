@@ -2,8 +2,10 @@
 
 The C ABI of the FAIR-bioHeaders engine for the Julia (`@ccall`) and Perl
 (FFI::Platypus) wrappers (Tools#207 section 3, decisions 7, 8 and 14).
-ABI version 0.7: while the ABI is `0.x`, wrappers require an exact
-major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.7 adds the limit kind
+ABI version 0.8: while the ABI is `0.x`, wrappers require an exact
+major.minor match (`fh_abi_major`, `fh_abi_minor`). 0.8 adds `migrate`
+(specs/020, below) and carries the behaviour changes of the Specification
+v1.0.0 support (below); every 0.7 symbol is unchanged. 0.7 added the limit kind
 `FH_LIMIT_SEQCOL_MEMORY_BYTES` (10; default 2 GiB), which now bounds the SeqCol
 collection instead of `FH_LIMIT_IN_MEMORY_DECOMPRESSED_BYTES` (below);
 every 0.6 symbol is unchanged. 0.6 added file inputs to
@@ -17,6 +19,123 @@ parent-link export (`fh_parent_set_*`, `fh_engine_verify_parent_links`,
 `fh_parentlinks_*`, the `FH_PL_*`, `FH_CLAIM_*`, `FH_NC_*` and `FH_PARENT_*`
 constants, `FH_DIAG_PARENT_INDEX` and two limit kinds); every 0.1 symbol is
 unchanged.
+
+## Migrate (ABI 0.8)
+
+`migrate` moves an FHR 2.x, FHP 1.x or FHGFF3 1.x record to FHR 3.0, FHP 2.0
+or FHGFF3 2.0 (Specification v1.0.0), as
+`specs/020-spec-v1-support/contracts/migrate.md` defines it. This section is
+the C binding's contract (M13.2); section numbers (M3, M9, ...) are that
+document's.
+
+- `fh_engine_migrate_bytes(e, container, input, n, options_json, options_n,
+  &out, &err)` migrates an input held in memory. `container` is any `FH_C_*`
+  value; `FH_C_AUTO` sniffs a file from its content. A file input may be
+  plain, gzip or BGZF; the output is always plain.
+- `fh_engine_migrate_file(e, container, in_path, in_n, out_path, out_n,
+  report_path, report_n, ledger_paths, ledger_lens, ledger_count, patch_path,
+  patch_n, options_json, options_n, &out, &err)` migrates a file in two
+  passes, in bounded memory. Paths are OS bytes (UTF-8 off Unix) as pointer
+  plus length; an optional path is NULL with length 0; the ledger paths are
+  an array of pointers and an array of lengths, as the FHGM predecessors are.
+  `out_path` is NULL exactly when the options set `check_only` (otherwise
+  the usage error `bad-options`). The report, ledger and patch paths are for
+  the same-file check only: the engine never opens them. The input is never
+  written.
+- The options are one JSON document with `snake_case` keys (M2):
+  `operations` (RFC 6902, M6.1), `edits` (M6.3), `ledger` (an array of
+  `{"source": NAME, "document": TEXT}`, M8), `check_only` and `label`.
+  NULL with length 0 is the defaults. Limits are engine options
+  (`fh_options_set_limit`, `fh_options_raise_limit`), as for every call.
+- A status is `FH_OK` with an `fh_migrated` result:
+  `fh_migrated_status` gives `FH_MIGRATE_MIGRATED`, `FH_MIGRATE_UNCHANGED`,
+  `FH_MIGRATE_NEEDS_INPUT` or `FH_MIGRATE_REFUSED` (M3; exit codes 0, 0, 3,
+  and 1, or 4 when a `LIMIT.*` diagnostic decided the refusal).
+  - `fh_migrated_output` is the migrated bytes, for `FH_MIGRATE_MIGRATED`
+    from `fh_engine_migrate_bytes` without `check_only` (`FH_E_RANGE`
+    otherwise).
+  - `fh_migrated_report_json` is the M9 document (`reportVersion` 1.0). Its
+    keys are `camelCase`, as `fh_result_json` writes a report
+    (`reportVersion`, `ledgerEntry`, `sourceWarnings`, `headerLine`):
+    the same document as the Python and Wasm bindings' `snake_case` one,
+    modulo key style (M9, M14.4). Only the keys the document defines are
+    converted: record content (`source.schema`, `changes[].from` and `to`,
+    a suggestion's `value`) and vocabulary values (`schemaVersion`,
+    `needs-input`) are never re-cased.
+  - `fh_migrated_diagnostic_count(r, list)`, `fh_migrated_diag_text` and
+    `fh_migrated_diag_int` read the three diagnostic lists, chosen by
+    `FH_MIGRATE_DIAGNOSTICS` (errors: the refusal, or one
+    `MIGRATE.needs-input` per need), `FH_MIGRATE_WARNINGS` (migrate's own)
+    and `FH_MIGRATE_SOURCE_WARNINGS` (what the source carried), with the
+    `FH_DIAG_*` fields.
+  - `fh_migrated_ledger_json(r, ledger_in, ledger_in_n, &p, &n, &err)` is
+    the `snake_case` ledger document (M8) with the result's entry merged
+    into `ledger_in` (NULL with length 0, or white space, is an empty
+    ledger). The ledger is `snake_case` on every surface. It is borrowed
+    until the next `fh_migrated_ledger_json` on `r` or `fh_migrated_free`. A
+    conflicting entry is `ledger-conflict`. A `check_only` result is
+    `FH_E_STATE`: a check writes no ledger, and its would-be entry is in
+    the report only (M8.3).
+  - `fh_migrated_commit(r, &err)` renames a file result's output into place
+    (M10.6). For `FH_MIGRATE_MIGRATED` the output was written and synced to
+    `.NAME.fhmigrate-XXXXXX` beside `out_path`. The target is checked
+    again first: a target that has become the input is `same-file` and
+    nothing is renamed. A result with no output commits nothing (`FH_OK`),
+    so a host may always call it. A second commit, and a commit of a
+    result from `fh_engine_migrate_bytes`, is `FH_E_STATE` and changes
+    nothing. `fh_migrated_free` without a commit deletes the temporary
+    file.
+- `fh_migrate_check_paths(e, in_path, ..., patch_n, &err)` takes
+  `fh_engine_migrate_file`'s path arguments. Named paths that are the same
+  file are `same-file`; output, ledger or report targets that are not
+  regular files or new paths are `bad-options` (M13.1). Hosts call it
+  before anything else and again before each later commit: the ledger,
+  then the report. `fh_engine_migrate_file` calls it too.
+- `fh_atomic_output_create(e, target, n, &a, &err)`,
+  `fh_atomic_output_write(a, data, n, &err)`,
+  `fh_atomic_output_commit(a, &err)` and `fh_atomic_output_free(a)` write a
+  file beside its target and rename it into place (M13.1): for the report,
+  the ledger, or an output the host compresses. A failed commit deletes the
+  temporary file and leaves the target as it was; freeing without a commit
+  deletes it; a write or a commit after a commit is `FH_E_STATE`.
+
+**Errors.** A failed call returns its code and sets `*err`:
+`FH_E_INVALID_ARGUMENT` for a usage error (M6.5: `bad-options`,
+`pointer-not-found`, `same-file`, `ledger-conflict`, ...) or an argument the
+engine never saw (an unknown container, an empty path), `FH_E_IO`,
+`FH_E_RANGE` when memory runs out (never an abort, M12), `FH_E_STATE` for a
+second commit, `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
+document in `camelCase`: every top-level key of the result document,
+`status` `usage-error` or `error`, and `error`
+(`{"kind", "code", "pointer", "message"}`). The two exceptions are
+`FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`, which keep the plain-text message
+of every other call. No new return code is added.
+
+**Ownership and threads.** `fh_migrated` and `fh_atomic_output` own
+everything they expose, so the input buffers and the options may be released
+when the call returns. Each keeps a reference to the engine's shared state,
+so the engine may be freed first. Unlike other results, both change:
+`fh_migrated_commit` and `fh_migrated_ledger_json` take a mutable handle, and
+so do the atomic output's write and commit. Use each from one thread at a
+time.
+
+## Behaviour changes since ABI 0.7 (specs/020)
+
+These came with the engine's Specification v1.0.0 support while the ABI
+stayed 0.7; they apply to every call.
+
+- **Default profile.** `fh_engine_new` without options and `fh_options_new`
+  use `family-1`: raw-main reads as Specification v1.0.0 (FHR 3.0, FHP 2.0,
+  FHGFF3 2.0). Select `python` with `fh_options_set_profile` to keep reading
+  raw-main as v0.8.0. A host detects the profile through
+  `FH_PROV_PROFILE_ID` or `FH_CAP_PROFILES` (`family-1` is listed first).
+- **Rule V8.** Under `family-1`, a raw-main citation whose `schemaVersion`
+  states an earlier major (FHR `"2.0"`/`"2.1"`, FHP and FHGFF3
+  `"1.0"`-`"1.2"`) reads against v0.8.0, with selection rule `V8` and the
+  warning `V8.earlier-major`. Such files stay valid.
+- **Rule R11.** Under `family-1`, a raw `>` or `@` on a FASTA header line is
+  the error `R11.raw-record-marker` for a record that states FHR 3.0 or FHP 2.0 (or
+  later); every other record keeps the `R11.record-marker` warning.
 
 ## Parents and genomes read from files (ABI 0.6)
 
@@ -226,9 +345,10 @@ on any difference. The Linux shared library has SONAME `libfhcore.so.0`.
   copies a byte) at header byte M / 3 + 1 (rounded down before adding),
   `LIMIT.header-bytes` when one byte crosses both (Tools#319). A metadata
   input likewise reports the first of `FH_LIMIT_METADATA_BYTES` and M.
-- Engines and results are immutable and may be shared across threads. A
-  stream may move between threads but must not be fed concurrently;
-  `fh_stream_cancel` is safe from any thread.
+- Engines and results are immutable and may be shared across threads, except
+  `fh_migrated` and `fh_atomic_output` (ABI 0.8), which change and are used
+  from one thread at a time. A stream may move between threads but must not
+  be fed concurrently; `fh_stream_cancel` is safe from any thread.
 
 ## Panic containment and its limits
 
@@ -240,6 +360,7 @@ the panic message in an owned `fh_error`; a stream that panicked returns
 panic in `Drop` during unwinding; allocation failure (Rust aborts), except
 the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
 result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload,
+the in-memory migrate output and its copy for the C caller,
 a gzip decoder's 64 KiB output buffer); a gzip decoder's inflater state
 (zlib-rs asserts that it is allocated: a contained panic, `FH_E_INTERNAL`);
 stack

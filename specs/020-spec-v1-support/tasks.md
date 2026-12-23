@@ -404,11 +404,21 @@ the merge command to a maintainer.
 
 ## Phase 5: Bindings (P10–P12)
 
-- [ ] T060 [P] P10 C ABI 0.8 (contracts/migrate.md M13.2): `fh_engine_migrate_bytes`,
+- [x] T060 [P] P10 C ABI 0.8 (contracts/migrate.md M13.2): `fh_engine_migrate_bytes`,
   `fh_engine_migrate_file` (paths as pointer plus length; no in-place field),
   `fh_migrated_status/output/report_json/ledger_json/diag_*`, `fh_migrated_commit`,
   `fh_migrated_free`, `fh_migrate_check_paths`, `fh_atomic_output_*`; `fh_abi_minor` 8;
   cbindgen header; README (behaviour changes: V8, R11, default profile); fault injection; smoke.
+  Done in `crates/fair-bioheaders-tools-capi` (the capi README's "Migrate (ABI 0.8)" is the
+  binding's contract). Choices where M13.2 left the signature open: `fh_migrated_ledger_json`,
+  `fh_migrated_commit` and the atomic-output calls take `fh_error **err`;
+  `fh_migrate_check_paths` and `fh_atomic_output_create` take the engine (for the error
+  document's provenance); `fh_migrated_diagnostic_count`/`_diag_text`/`_diag_int` take a list
+  (`FH_MIGRATE_DIAGNOSTICS`, `_WARNINGS`, `_SOURCE_WARNINGS`); NULL options are the
+  defaults; `out_path` NULL needs `check_only` in the options (as `migrate_path`);
+  `fh_migrated_ledger_json` on a `check_only` result is `FH_E_STATE` (M8.3, decision 51); every
+  error but `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE` carries the `camelCase` M9.2 document.
+  `TOOLKIT_ABI_TRANSITION: '0.8'` is set until Tools-Python requires ABI 0.8.
 - [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
   ledger=None, ...)`, `Engine.migrate_path(...)` with `.commit()`, `Engine.ledger_merge`,
   `migrate_check_paths`, `AtomicOutput`; tests.

@@ -256,8 +256,9 @@ Engine:
   CI gate.
 - C ABI 1.0: `fh_abi_major()` 1. SONAME `libfhcore.so.1` in
   `crates/fair-bioheaders-tools-capi/build.rs` and in the capi README. Update the tests that
-  assert `(0, 7)` (`strip_abi.rs`, `abi_harness.rs`, `writers_abi.rs`, `w6_abi.rs`, the
-  container acceptance `main.rs`). Set the macOS install name; decide the Windows name.
+  assert `(0, 8)` (`strip_abi.rs`, `abi_harness.rs`, `writers_abi.rs`, `w6_abi.rs`,
+  `migrate_abi.rs`, the container acceptance `main.rs`, and `fh_abi_minor` in
+  `tests/c/smoke.c`). Set the macOS install name; decide the Windows name.
 - Wasm interface 1.0.
 - `reportVersion` in the C ABI result document. `report_version` in the Wasm results, the
   PyO3 dicts and the `export-dcmi` report. The Wasm info document keeps `wasm_interface`.
