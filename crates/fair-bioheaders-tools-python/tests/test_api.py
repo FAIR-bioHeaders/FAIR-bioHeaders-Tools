@@ -43,7 +43,7 @@ def fasta(metadata=FHR, body=b">s\nACGT\n"):
 
 def test_versions_and_provenance():
     engine = fht.Engine()
-    assert fht.ABI_VERSION == "0.7"
+    assert fht.ABI_VERSION == "0.8"
     assert fht.ENGINE_VERSION
     provenance = engine.provenance
     # The binding keeps the toolkit's python profile as its default; the
