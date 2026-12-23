@@ -57,3 +57,9 @@ name = "verify_paths"
 path = "fuzz_targets/verify_paths.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "migrate"
+path = "fuzz_targets/migrate.rs"
+test = false
+doc = false
