@@ -88,8 +88,8 @@ the merge command to a maintainer.
   FHGFF3 2.0 contract, as the engine does; and the
   header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
   `##species` entries.
-  Done (P11 and Tools-Python PR, pending): the toolkit change lives in Tools-Python, branch
-  `fhgff3/v1-taxon-forms` (P11 review: `bioheaders/` and `tests/` are Python-owned paths,
+  Done (P11 and FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python#58, merged as `5b2ad42`): the
+  toolkit change lives in Tools-Python (P11 review: `bioheaders/` and `tests/` are Python-owned paths,
   `check_python_owned_paths.py`, so the first P11 edits here were reverted).
   `cross_check(metadata, directives, *, v1_forms=None)` reads both forms under an FHGFF3 2.0
   contract (`v1_taxon_forms(metadata)`: the record selects an FHGFF3 contract whose
@@ -546,7 +546,7 @@ the merge command to a maintainer.
   header-report reference until the toolkit reads v1.0.0. The nine new manifest entries
   exercise the FHGFF3 1.x branch; their results were produced from this checkout's toolkit
   copy and reproduce exactly with the pinned Tools-Python `3380f95`. The toolkit change
-  itself is a Tools-Python PR (pending), not this repository's `bioheaders/`.
+  itself is Tools-Python #58 (merged, `5b2ad42`), not this repository's `bioheaders/`.
 
   **P11 review follow-up (not P11's; not fixed here).** Deep nesting crashes the process:
   with `raise_limits={"yaml_depth": 10**7}`, a record nested 20 000 levels deep crashes
