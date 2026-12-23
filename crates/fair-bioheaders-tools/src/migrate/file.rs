@@ -1661,13 +1661,19 @@ impl Engine {
             let input = paths.input.as_path();
             // One handle serves both passes (rewound for pass 2): the
             // second read is of the file the first read.
-            let mut file = std::fs::File::open(input)
-                .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
+            let directory =
+                || MigrateError::bad_options(format!("input {} is a directory", input.display()));
+            let mut file = std::fs::File::open(input).map_err(|e| {
+                // Windows refuses to open a directory as a file (access
+                // denied): the input is still the caller's argument.
+                if std::fs::metadata(input).is_ok_and(|m| m.is_dir()) {
+                    directory()
+                } else {
+                    MigrateError::engine(EngineError::io_at(input, &e))
+                }
+            })?;
             if file.metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(MigrateError::bad_options(format!(
-                    "input {} is a directory",
-                    input.display()
-                )));
+                return Err(directory());
             }
             let opened = paths::opened_identity(&file);
             if seen.is_some() && opened != seen {

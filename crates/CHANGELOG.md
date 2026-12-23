@@ -492,7 +492,8 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `fh_migrate_check_paths` with the file call's path arguments, and
   `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
   call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container,
-  an unreadable path or an input that is a directory is `bad-options`),
+  an unreadable path or an input that is a directory is `bad-options`, also
+  on Windows, which refuses to open a directory as a file),
   `FH_E_IO`, `FH_E_RANGE` (out of memory where the engine reports it, or
   copying the output, report or ledger for the C caller; building the
   documents themselves is not fallible), `FH_E_STATE` (host misuse) or
