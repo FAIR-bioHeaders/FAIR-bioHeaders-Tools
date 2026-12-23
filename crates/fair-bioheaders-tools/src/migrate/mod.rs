@@ -598,6 +598,31 @@ impl MigrateOptions {
         crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json))
     }
 
+    /// One member of the options document (`operations`, `edits` or
+    /// `ledger`) given as its own JSON text, as a binding's argument (the
+    /// PyO3 `Engine.migrate`). The text is read on its own, under the same
+    /// limits as a whole options document (M12: each part at most
+    /// `metadata_bytes`, five times `yaml_nodes`, `yaml_depth` plus three),
+    /// so text that is not exactly one JSON value is refused and cannot set
+    /// another option. A message names the part (`key`) and counts
+    /// positions from the start of its text. Errors as
+    /// [`MigrateOptions::from_json`]. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn from_part_json(
+        engine: &Engine,
+        key: &str,
+        json: &[u8],
+    ) -> Result<MigrateOptions, MigrateError> {
+        crate::engine::guard(|| {
+            let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
+            if !matches!(key, "operations" | "edits" | "ledger") {
+                return Err(bad(format!("{key:?} is not a JSON-text option")));
+            }
+            let value = read_json(engine, json, key).map_err(|e| bad(e.message))?;
+            MigrateOptions::from_members(vec![(key.to_owned(), value)])
+        })
+    }
+
     fn from_json_unguarded(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let document =
@@ -605,6 +630,12 @@ impl MigrateOptions {
         let Value::Object(members) = document else {
             return Err(bad("the options document is a JSON object".into()));
         };
+        MigrateOptions::from_members(members)
+    }
+
+    /// The options of an options document's members.
+    fn from_members(members: Vec<(String, Value)>) -> Result<MigrateOptions, MigrateError> {
+        let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let mut options = MigrateOptions::default();
         for (key, value) in members {
             match (key.as_str(), value) {
