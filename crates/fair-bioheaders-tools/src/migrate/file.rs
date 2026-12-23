@@ -32,7 +32,7 @@
 use super::style;
 use super::{
     Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
-    MigrateStatus, Migration, Prepared, UsageCode, check_paths, paths, pointer,
+    MigrateStatus, Migration, Prepared, UsageCode, paths,
 };
 use crate::combine::{self, CombineError, CombineStream, FirstPass, Restamp};
 use crate::diagnostics::Code;
@@ -45,9 +45,21 @@ use std::borrow::Cow;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 
-/// The size of the pieces pass 1 is fed in: what the held buffer can hold
-/// beyond the header block at most.
+/// The size of the pieces pass 1 feeds the source read and the strip
+/// pipeline (the engine's feed chunk). While the header block is open, the
+/// strip pipeline is fed in smaller pieces ([`header_piece`]).
 const PIECE: usize = crate::engine::FEED_CHUNK;
+
+/// The piece the strip pipeline is fed in while the header block is open:
+/// small enough that what one piece inflates to (deflate expands at most
+/// about 1032 times) stays under `header_bytes`, so the held lines are
+/// checked against their limit between pieces, never only after a piece
+/// that inflated far past it.
+fn header_piece(header_bytes: u64) -> usize {
+    usize::try_from(header_bytes / 1100)
+        .unwrap_or(PIECE)
+        .clamp(16, PIECE)
+}
 
 /// Room reserved (Wasm only) before a record is migrated: its working
 /// copy, the operation values copied into it and its `changes[]` grow
@@ -63,28 +75,75 @@ fn reserve_record_room(record: &Value) -> Result<(), MigrateError> {
 
 fn from_combine(error: CombineError) -> MigrateError {
     match error {
-        CombineError::OutOfMemory(message) => MigrateError::OutOfMemory(message),
+        CombineError::OutOfMemory(message) => MigrateError::out_of_memory(message),
         CombineError::Engine(e) => MigrateError::from(e),
-        CombineError::Rejected(d) => internal(format!(
-            "migrate: the written output was rejected ({}: {}); this is a migrate bug",
-            d.code, d.message
-        )),
+        CombineError::Rejected(d) => bug(
+            Bug::OutputRejected,
+            format_args!(
+                "the written output was rejected ({}: {})",
+                d.code, d.message
+            ),
+        ),
     }
 }
 
 fn from_verify(error: VerifyError) -> MigrateError {
     match error {
-        VerifyError::OutOfMemory(message) => MigrateError::OutOfMemory(message),
+        VerifyError::OutOfMemory(message) => MigrateError::out_of_memory(message),
         VerifyError::Engine(e) => MigrateError::from(e),
     }
 }
 
 fn internal(message: String) -> MigrateError {
-    MigrateError::Engine(EngineError::Internal { message })
+    MigrateError::engine(EngineError::Internal { message })
+}
+
+/// The internal errors that only a migrate bug can give, each with a tag
+/// (`migrate bug [tag]`) a test or fuzz target can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bug {
+    /// A file input migrated, but its report names no sequence container.
+    NoSequenceContainer,
+    /// The source verified and migrates, but the strip pipeline of the new
+    /// side failed.
+    StripFailed,
+    /// The whole input migrates, but its header block alone did not.
+    NoProvisional,
+    /// The working record differs between the header block and the whole
+    /// input.
+    ProvisionalDiffers,
+    /// The written output does not verify, select the target, carry the
+    /// stamped checksum or read back as the working record (M10.1).
+    OutputCheck,
+    /// A metadata input read but does not decompress or decode again.
+    MetadataReread,
+    /// The written output was rejected by the combine checks.
+    OutputRejected,
+}
+
+impl Bug {
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Bug::NoSequenceContainer => "no-sequence-container",
+            Bug::StripFailed => "strip-failed",
+            Bug::NoProvisional => "no-provisional",
+            Bug::ProvisionalDiffers => "provisional-differs",
+            Bug::OutputCheck => "output-check",
+            Bug::MetadataReread => "metadata-reread",
+            Bug::OutputRejected => "output-rejected",
+        }
+    }
+}
+
+fn bug(which: Bug, message: impl std::fmt::Display) -> MigrateError {
+    internal(format!(
+        "migrate bug [{}]: {message}; nothing was written",
+        which.tag()
+    ))
 }
 
 fn state(message: &str) -> MigrateError {
-    MigrateError::Engine(EngineError::State {
+    MigrateError::engine(EngineError::State {
         message: message.to_owned(),
     })
 }
@@ -107,6 +166,11 @@ fn compression_of(head: &[u8]) -> Compression {
 #[derive(Default)]
 struct Held {
     buffer: Vec<u8>,
+    /// The most the buffer holds: past it the bytes are dropped and
+    /// `overflow` set (the file is then refused `LIMIT.header-bytes`), so a
+    /// piece that inflates is never held whole.
+    cap: usize,
+    overflow: bool,
     restamp: Option<Restamp>,
     /// No new header will be needed (the provisional record does not
     /// migrate, or the new side failed): bytes are dropped.
@@ -117,13 +181,18 @@ struct Held {
 
 impl Write for Held {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.off || self.error.is_some() {
+        if self.off || self.error.is_some() || self.overflow {
             return Ok(data.len());
         }
         if let Some(restamp) = &mut self.restamp {
             if let Err(e) = restamp.push(data) {
                 self.error = Some(e);
             }
+            return Ok(data.len());
+        }
+        if self.buffer.len().saturating_add(data.len()) > self.cap {
+            self.overflow = true;
+            self.buffer = Vec::new();
             return Ok(data.len());
         }
         if self.buffer.try_reserve(data.len()).is_err() {
@@ -152,13 +221,24 @@ struct Hashing {
     provisional_done: bool,
     /// The provisional working record, when it migrates.
     provisional: Option<Value>,
+    /// The header lines read when the provisional record was decided
+    /// before the header block ended (the lines after the last header line
+    /// grew past `header_bytes`): a later header line is then among them.
+    speculated: Option<usize>,
+    /// Memory ran out deciding the provisional record: an `OutOfMemory`
+    /// if the input turns out to migrate (M3.1: it never hides an answer
+    /// the input decides).
+    provisional_oom: Option<String>,
     /// The first bytes of the input (compression).
     head: Vec<u8>,
     /// A metadata input (or one not yet sniffed): its bytes; `None` once
     /// it is known to be a sequence file.
     raw: Option<Vec<u8>>,
     /// The keyed digest and length of the raw input (a metadata input's
-    /// pass 2 compares them).
+    /// pass 2 compares them; updated only while `raw` is held, since a
+    /// sequence file's pass 2 compares its stripped stream instead).
+    /// SipHash's `write` is concatenative (it buffers partial words), so
+    /// the digest does not depend on how the input is split.
     digest: std::collections::hash_map::DefaultHasher,
     length: u64,
     /// `LIMIT.header-bytes` for body bytes among the header lines (M12).
@@ -196,6 +276,8 @@ struct Core<'o> {
     prepared: Prepared,
     keys: std::collections::hash_map::RandomState,
     budget: usize,
+    /// `header_piece` of the engine's `header_bytes`.
+    header_piece: usize,
     phase: Phase,
 }
 
@@ -205,8 +287,13 @@ struct Core<'o> {
 pub enum MigratePhase {
     /// `migrated` and not `check_only`: feed the input again to
     /// [`MigrateStream::write`], then call [`MigrateStream::finish`].
-    Write,
-    /// Every other result: the migration (no pass 2).
+    #[non_exhaustive]
+    Write {
+        /// The size of the output pass 2 writes.
+        output_bytes: u64,
+    },
+    /// Every other result: the migration (no pass 2). Boxed: a
+    /// `Migration` is large.
     Done(Box<Migration>),
 }
 
@@ -228,11 +315,23 @@ impl<'o> Core<'o> {
             Operation::Verify
         };
         let verifier = Some(engine.stream(op, container).bounded());
+        let header_bytes = engine.limit(LimitKind::HeaderBytes).unwrap_or(u64::MAX);
+        // The held lines are checked against `header_bytes` between
+        // pieces (`push_pump`); one piece adds at most about `header_bytes`
+        // more, so twice the limit plus a piece is never reached by a file
+        // the checks accept.
+        let held = Held {
+            cap: usize::try_from(header_bytes)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(2)
+                .saturating_add(PIECE),
+            ..Held::default()
+        };
         let pump = if metadata {
             None
         } else {
             Some(
-                StripPump::new(engine, container, Held::default())
+                StripPump::new(engine, container, held)
                     .map_err(strip_error)?
                     .fallible()
                     .keeping_header()
@@ -243,8 +342,11 @@ impl<'o> Core<'o> {
             verifier,
             verifier_done: false,
             pump,
-            provisional_done: false,
+            // A metadata input has no header block to hold.
+            provisional_done: metadata,
             provisional: None,
+            speculated: None,
+            provisional_oom: None,
             head: Vec::new(),
             raw: (metadata || container == Container::Auto).then(Vec::new),
             digest: keys.build_hasher(),
@@ -258,6 +360,7 @@ impl<'o> Core<'o> {
             prepared,
             keys,
             budget: CombineStream::DEFAULT_OUTPUT_BUDGET,
+            header_piece: header_piece(header_bytes),
             phase: Phase::Hashing(Box::new(hashing)),
         })
     }
@@ -279,15 +382,17 @@ impl<'o> Core<'o> {
                 let take = (16 - h.head.len()).min(piece.len());
                 h.head.extend_from_slice(&piece[..take]);
             }
-            h.digest.write(piece);
+            if h.raw.is_some() {
+                h.digest.write(piece);
+            }
             h.length += piece.len() as u64;
             if let Some(raw) = &mut h.raw {
                 if raw.len() as u64 + piece.len() as u64 > metadata_cap {
                     // Past the limit: the source read refuses it.
                     h.raw = None;
                 } else if raw.try_reserve(piece.len()).is_err() {
-                    return Err(MigrateError::OutOfMemory(
-                        "memory ran out holding the metadata input".into(),
+                    return Err(MigrateError::out_of_memory(
+                        "memory ran out holding the metadata input",
                     ));
                 } else {
                     raw.extend_from_slice(piece);
@@ -296,16 +401,30 @@ impl<'o> Core<'o> {
             if let (Some(verifier), false) = (&mut h.verifier, h.verifier_done) {
                 // A Verify stream is Complete only once it has failed.
                 if verifier.try_feed(piece).map_err(from_verify)? == Progress::Complete {
+                    // The source is refused: the new side is not needed.
                     h.verifier_done = true;
+                    h.pump = None;
+                    h.provisional_done = true;
                 }
             }
-            self.push_pump(Some(piece))?;
+            let size = if h.provisional_done {
+                PIECE
+            } else {
+                self.header_piece
+            };
+            for part in piece.chunks(size) {
+                self.push_pump(Some(part))?;
+            }
         }
         Ok(())
     }
 
     /// Feed the strip pipeline of the new side (`None`: the end).
     fn push_pump(&mut self, piece: Option<&[u8]>) -> Result<(), MigrateError> {
+        let cap = self
+            .engine
+            .limit(LimitKind::HeaderBytes)
+            .unwrap_or(u64::MAX);
         let Phase::Hashing(h) = &mut self.phase else {
             return Ok(());
         };
@@ -315,9 +434,11 @@ impl<'o> Core<'o> {
         if let Err(e) = pump.push_input(piece) {
             let out_of_memory = pump.out_of_memory() || pump.writer_mut().out_of_memory;
             h.pump = None;
+            // A sequence file (or no file at all): no metadata copy.
+            h.raw = None;
             if out_of_memory {
-                return Err(MigrateError::OutOfMemory(
-                    "memory ran out holding the header block and the lines among it".into(),
+                return Err(MigrateError::out_of_memory(
+                    "memory ran out holding the header block and the lines among it",
                 ));
             }
             // A framing failure: the source read reports it.
@@ -335,23 +456,30 @@ impl<'o> Core<'o> {
         if pump.container().is_some_and(|c| c.kind().is_none()) {
             // Metadata (sniffed): no strip pipeline.
             h.pump = None;
+            h.provisional_done = true;
             return Ok(());
         }
-        // M12: body bytes among the header lines count with them against
-        // `header_bytes`.
+        // M5.3, M12: the lines before or among the header lines (the GFF3
+        // lead too) are held, to be written after the new header, so they
+        // count with the header against `header_bytes`. Lines after the
+        // last header line are not among them: once the held bytes grow past
+        // the limit, the provisional record is decided from the header lines
+        // read so far and the held bytes go to the restamp (`speculated`).
+        // A header line after that is among lines over the limit.
         let summary = pump.summary();
-        let before_end = pump.ended_at().unwrap_or(summary.payload_bytes);
-        let cap = self
-            .engine
-            .limit(LimitKind::HeaderBytes)
-            .unwrap_or(u64::MAX);
-        if h.limit.is_none() && summary.header_bytes.saturating_add(before_end) > cap {
+        let lines = pump.header_lines().len();
+        let among = pump.payload_at_header();
+        let late = h.speculated.is_some_and(|n| lines > n);
+        let overflow = pump.writer_mut().overflow;
+        if h.limit.is_none()
+            && (summary.header_bytes.saturating_add(among) > cap || late || overflow)
+        {
             h.limit = Some(
                 Diagnostic::new(
                     Code::LimitHeaderBytes,
                     format!(
-                        "the header lines and the comment or blank lines among them exceed {cap} bytes \
-                         (migrate holds the lines among the header lines until the header block ends; \
+                        "the header lines and the comment or blank lines before or among them exceed \
+                         {cap} bytes (migrate holds those lines to write them after the new header; \
                          raise the header_bytes limit to migrate this file)"
                     ),
                 )
@@ -361,9 +489,21 @@ impl<'o> Core<'o> {
             pump.writer_mut().buffer = Vec::new();
             h.provisional_done = true;
         }
+        if h.provisional_done {
+            return Ok(());
+        }
+        let held = pump.writer_mut().buffer.len() as u64;
+        if pump.ended_at().is_none()
+            && piece.is_some()
+            && summary.header_bytes.saturating_add(held) > cap
+        {
+            h.speculated = Some(lines);
+            h.provisional_done = true;
+            return self.start_restamp();
+        }
         // The block ends at the first record, or with the input (a file
         // that is only a header).
-        if (pump.ended_at().is_some() || piece.is_none()) && !h.provisional_done {
+        if pump.ended_at().is_some() || piece.is_none() {
             h.provisional_done = true;
             self.start_restamp()?;
         }
@@ -396,32 +536,20 @@ impl<'o> Core<'o> {
         } else {
             0
         };
-        let lines = pump.header_lines();
-        let size = lines.iter().map(|(l, _)| l.len()).sum::<usize>() + lead_len;
-        let mut block = Vec::new();
-        if block.try_reserve_exact(size).is_err() {
-            return Err(MigrateError::OutOfMemory(
-                "memory ran out reading the header block".into(),
-            ));
-        }
-        block.extend_from_slice(&held[..lead_len]);
-        for (line, _) in lines {
-            block.extend_from_slice(line);
-        }
-        let report = self
-            .engine
-            .try_verify_bytes(Operation::Validate, container, &block)
-            .map_err(from_verify)?;
-        drop(block);
-        let provisional = match &report.metadata {
-            Some(record) => {
-                reserve_record_room(record)?;
-                super::migrate_header_record(&self.engine, &self.prepared, &self.options, &report)
-                    .ok()
-                    .filter(|m| m.status == MigrateStatus::Migrated)
-                    .and_then(|m| m.record)
+        let provisional = match provisional_record(
+            &self.engine,
+            &self.prepared,
+            &self.options,
+            container,
+            &held[..lead_len],
+            pump.header_lines(),
+        ) {
+            Ok(record) => record,
+            Err(MigrateError::OutOfMemory { message, .. }) => {
+                h.provisional_oom = Some(message);
+                None
             }
-            None => None,
+            Err(e) => return Err(e.with_compression(Some(compression_of(&h.head)))),
         };
         let held_sink = pump.writer_mut();
         match provisional {
@@ -458,22 +586,31 @@ impl<'o> Core<'o> {
         let mut h = *h;
         let compression = compression_of(&h.head);
         let schema = combine::room::SchemaRoom::arm();
+        let mut seen: Option<Migration> = None;
         let decided = (|| {
             let verifier = h.verifier.take().expect("pass 1 reads the source");
             let report = verifier.try_finish().map_err(from_verify)?;
+            seen = Some(Migration::read_from(&report));
             if report.container.kind().is_none() {
                 self.end_metadata(&mut h, report, compression)
             } else {
                 self.end_sequence(&mut h, report, compression)
             }
         })();
-        if let Some(bytes) = schema.fault() {
-            return Err(MigrateError::OutOfMemory(format!(
+        let decided = match schema.fault() {
+            Some(bytes) => Err(MigrateError::out_of_memory(format!(
                 "memory ran out reserving room to check the record ({bytes} bytes); use a host \
                  with more memory"
-            )));
-        }
-        decided.map_err(|e| e.with_compression(Some(compression)))
+            ))),
+            None => decided,
+        };
+        decided.map_err(|e| {
+            let e = match &seen {
+                Some(seen) => e.with_context(seen),
+                None => e,
+            };
+            e.with_compression(Some(compression))
+        })
     }
 
     /// The source report of a sequence input, decided; A5, A6.
@@ -492,8 +629,9 @@ impl<'o> Core<'o> {
             return Ok(MigratePhase::Done(Box::new(m)));
         }
         let Some(container) = m.container.filter(|c| c.kind().is_some()) else {
-            return Err(internal(
-                "migrate: a file input migrated without a sequence container".into(),
+            return Err(bug(
+                Bug::NoSequenceContainer,
+                "a file input migrated without a sequence container",
             ));
         };
         let kind = container.kind().expect("a sequence container");
@@ -501,8 +639,9 @@ impl<'o> Core<'o> {
             return Ok(MigratePhase::Done(Box::new(refused(m, vec![limit]))));
         }
         let Some(mut pump) = h.pump.take() else {
-            return Err(internal(
-                "migrate: the source verified but its strip pipeline failed".into(),
+            return Err(bug(
+                Bug::StripFailed,
+                "the source verified but its strip pipeline failed",
             ));
         };
         let held = std::mem::take(pump.writer_mut());
@@ -515,14 +654,18 @@ impl<'o> Core<'o> {
             };
         }
         let (Some(restamp), Some(provisional)) = (held.restamp, h.provisional.as_ref()) else {
-            return Err(internal(
-                "migrate: the source migrates but its header block alone did not".into(),
+            if let Some(message) = h.provisional_oom.take() {
+                return Err(MigrateError::out_of_memory(message));
+            }
+            return Err(bug(
+                Bug::NoProvisional,
+                "the source migrates but its header block alone did not",
             ));
         };
         if m.record.as_ref() != Some(provisional) {
-            return Err(internal(
-                "migrate: the working record differs between the header block and the whole input"
-                    .into(),
+            return Err(bug(
+                Bug::ProvisionalDiffers,
+                "the working record differs between the header block and the whole input",
             ));
         }
         // A5, A6: the final header, checked as combine checks it.
@@ -535,7 +678,7 @@ impl<'o> Core<'o> {
             Err(e) => return Err(from_combine(e)),
         };
         let source_record = report.metadata.as_ref();
-        self.file_changes(&mut m, kind, pump.header_lines(), source_record, &first);
+        self.file_changes(&mut m, kind, pump.header_lines(), source_record, &first)?;
         m.checksum_after = Some(first.checksum().to_owned());
         m.output_bytes = first.output_bytes();
         // M3.1 step 9: the returned entry against the ledger.
@@ -547,6 +690,7 @@ impl<'o> Core<'o> {
             .map_err(from_combine)?
             .with_output_budget(self.budget);
         let check = self.engine.stream(Operation::Verify, container).bounded();
+        let output_bytes = m.output_bytes;
         self.phase = Phase::Writing(
             Box::new(Writing::Sequence {
                 stream: Box::new(stream),
@@ -555,7 +699,7 @@ impl<'o> Core<'o> {
             }),
             Box::new(m),
         );
-        Ok(MigratePhase::Write)
+        Ok(MigratePhase::Write { output_bytes })
     }
 
     /// M3.1 step 9 and M8.3: the entry of a migrated file, merged into a
@@ -572,10 +716,8 @@ impl<'o> Core<'o> {
             old.clone(),
             new.clone(),
         );
-        let mut ledger: Ledger = self.prepared.ledger.clone();
-        ledger
-            .insert(entry.clone())
-            .map_err(|e| e.with_context(m))?;
+        let ledger: &Ledger = &self.prepared.ledger;
+        ledger.check_insert(&entry).map_err(|e| e.with_context(m))?;
         m.ledger_entry = Some(entry);
         Ok(())
     }
@@ -589,7 +731,7 @@ impl<'o> Core<'o> {
         lines: &[(Vec<u8>, u64)],
         source: Option<&Value>,
         first: &FirstPass,
-    ) {
+    ) -> Result<(), MigrateError> {
         let record = m.record.as_ref().expect("a migrated record");
         let mut changes = Vec::new();
         if kind == Kind::Fasta {
@@ -607,7 +749,7 @@ impl<'o> Core<'o> {
             })
             .collect();
         if let Some(texts) = texts {
-            let styles = style::scan(&texts.join("\n"));
+            let styles = style::scan(&texts.join("\n")).map_err(style_memory)?;
             let comments = styles.comments.len();
             block_changes(&styles, source, record, &mut changes);
             for (line, text) in styles.comments {
@@ -636,15 +778,17 @@ impl<'o> Core<'o> {
         m.changes.extend(changes);
         // Warnings of checking the written header that the working
         // record's check did not already give.
+        let mut known: std::collections::HashSet<(String, Option<String>)> = m
+            .warnings
+            .iter()
+            .map(|k| (k.code.to_string(), k.location.json_pointer.clone()))
+            .collect();
         for w in first.warnings() {
-            let known = m
-                .warnings
-                .iter()
-                .any(|k| k.code == w.code && k.location.json_pointer == w.location.json_pointer);
-            if !known {
+            if known.insert((w.code.to_string(), w.location.json_pointer.clone())) {
                 m.warnings.push(w.clone());
             }
         }
+        Ok(())
     }
 
     /// The source report of a metadata input, decided; A7.
@@ -673,8 +817,9 @@ impl<'o> Core<'o> {
             return Ok(MigratePhase::Done(Box::new(m)));
         }
         let Some(raw) = raw else {
-            return Err(internal(
-                "migrate: a metadata input over the metadata_bytes limit read".into(),
+            return Err(bug(
+                Bug::MetadataReread,
+                "a metadata input over the metadata_bytes limit read",
             ));
         };
         let text = decompressed(&self.engine, &raw)?;
@@ -709,7 +854,7 @@ impl<'o> Core<'o> {
         let bom = text.starts_with("\u{feff}");
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         if !json {
-            let styles = style::scan(body);
+            let styles = style::scan(body).map_err(style_memory)?;
             let comments = styles.comments.len();
             block_changes(&styles, report.metadata.as_ref(), record, &mut changes);
             for (line, text) in styles.comments {
@@ -736,6 +881,7 @@ impl<'o> Core<'o> {
         if self.options.check_only {
             return Ok(MigratePhase::Done(Box::new(m)));
         }
+        let output_bytes = m.output_bytes;
         self.phase = Phase::Writing(
             Box::new(Writing::Metadata {
                 output,
@@ -745,16 +891,17 @@ impl<'o> Core<'o> {
             }),
             Box::new(m),
         );
-        Ok(MigratePhase::Write)
+        Ok(MigratePhase::Write { output_bytes })
     }
 
     /// Pass 2: feed `chunk`; returns the bytes consumed (at least one
     /// step of a non-empty chunk).
     fn write(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<usize, MigrateError> {
-        let Phase::Writing(writing, _) = &mut self.phase else {
+        let Phase::Writing(writing, m) = &mut self.phase else {
             return Err(state("the stream is not in its second pass"));
         };
-        match &mut **writing {
+        let m: &Migration = m;
+        let written = (|| match &mut **writing {
             Writing::Sequence {
                 stream,
                 check,
@@ -786,7 +933,8 @@ impl<'o> Core<'o> {
                 *length += chunk.len() as u64;
                 Ok(chunk.len())
             }
-        }
+        })();
+        written.map_err(|e| e.with_context(m))
     }
 
     /// End of pass 2.
@@ -798,7 +946,8 @@ impl<'o> Core<'o> {
             unreachable!("checked above")
         };
         let m = *m;
-        match *writing {
+        let context = m.seen();
+        let finished = (|| match *writing {
             Writing::Sequence {
                 mut stream,
                 check,
@@ -831,14 +980,15 @@ impl<'o> Core<'o> {
                     return Ok(input_changed(m));
                 }
                 if out.try_reserve(output.len()).is_err() {
-                    return Err(MigrateError::OutOfMemory(
-                        "memory ran out releasing the migrated document".into(),
+                    return Err(MigrateError::out_of_memory(
+                        "memory ran out releasing the migrated document",
                     ));
                 }
                 out.extend_from_slice(&output);
                 Ok(m)
             }
-        }
+        })();
+        finished.map_err(|e| e.with_context(&context))
     }
 }
 
@@ -851,11 +1001,7 @@ fn check_output(
     record: &Value,
     file: bool,
 ) -> Result<(), MigrateError> {
-    let bug = |what: String| {
-        internal(format!(
-            "migrate: the written output {what}; this is a migrate bug, nothing was written"
-        ))
-    };
+    let bug = |what: String| bug(Bug::OutputCheck, format_args!("the written output {what}"));
     if let Some(d) = report
         .diagnostics
         .iter()
@@ -984,20 +1130,36 @@ fn marker_changes(value: &Value, at: &mut String, changes: &mut Vec<Change>) {
 }
 
 /// M5.1 `block-scalar-requoted`: each block scalar of the source whose
-/// value is still the working record's at its pointer.
+/// value is still the working record's at its pointer. Both records are
+/// walked once for the pointers wanted (a lookup per block would scan
+/// each object's members again).
 fn block_changes(
     styles: &style::Styles,
     source: Option<&Value>,
     working: &Value,
     changes: &mut Vec<Change>,
 ) {
+    if styles.blocks.is_empty() {
+        return;
+    }
+    // Every pointer wanted and each of its ancestors: the walk enters only
+    // those.
+    let mut wanted: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (at, _) in &styles.blocks {
+        wanted.insert(at.as_str());
+        for (i, _) in at.match_indices('/').skip(1) {
+            wanted.insert(&at[..i]);
+        }
+    }
+    let mut before = std::collections::HashMap::new();
+    if let Some(source) = source {
+        values_at(source, &wanted, &mut String::new(), &mut before);
+    }
+    let mut after = std::collections::HashMap::new();
+    values_at(working, &wanted, &mut String::new(), &mut after);
     for (at, indicator) in &styles.blocks {
-        let Some(path) = super::Pointer::parse(at) else {
-            continue;
-        };
-        let before = source.and_then(|s| pointer::get(s, &path));
-        let after = pointer::get(working, &path);
-        if before.is_some() && before == after {
+        let before = before.get(at.as_str());
+        if before.is_some() && before == after.get(at.as_str()) {
             let mut change = Change::new(ChangeKind::BlockScalarRequoted);
             change.pointer = Some(at.clone());
             change.indicator = Some(indicator.clone());
@@ -1006,13 +1168,63 @@ fn block_changes(
     }
 }
 
+/// The values of `value` at the `wanted` pointers (RFC 6901 escaped; the
+/// set holds each pointer's ancestors too, and the walk enters only
+/// those), by one walk. Depth is bounded by `yaml_depth` (the record
+/// passed it). Ancestors are found too; the caller looks up only the
+/// pointers it wants.
+fn values_at<'v>(
+    value: &'v Value,
+    wanted: &std::collections::HashSet<&str>,
+    at: &mut String,
+    found: &mut std::collections::HashMap<String, &'v Value>,
+) {
+    if wanted.contains(at.as_str()) {
+        found.insert(at.clone(), value);
+    }
+    let prefix = |at: &str| wanted.contains(at);
+    match value {
+        Value::Object(members) => {
+            for (key, member) in members {
+                let len = at.len();
+                at.push('/');
+                at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                if prefix(at) {
+                    values_at(member, wanted, at, found);
+                }
+                at.truncate(len);
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                let len = at.len();
+                at.push('/');
+                at.push_str(&i.to_string());
+                if prefix(at) {
+                    values_at(item, wanted, at, found);
+                }
+                at.truncate(len);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A metadata input's text, decompressed when it is gzip (it read, so it is
-/// within `metadata_bytes` and valid UTF-8).
-fn decompressed(engine: &Engine, raw: &[u8]) -> Result<String, MigrateError> {
-    let bytes = if raw.starts_with(&crate::gzip::MAGIC) {
+/// within `metadata_bytes` and valid UTF-8). A plain input is borrowed.
+fn decompressed<'r>(engine: &Engine, raw: &'r [u8]) -> Result<Cow<'r, str>, MigrateError> {
+    if !raw.starts_with(&crate::gzip::MAGIC) {
+        return std::str::from_utf8(raw).map(Cow::Borrowed).map_err(|_| {
+            bug(
+                Bug::MetadataReread,
+                "the metadata input read but is not UTF-8",
+            )
+        });
+    }
+    let bytes = {
         let cap = engine.limit(LimitKind::MetadataBytes).unwrap_or(u64::MAX);
         let mut decoder = crate::gzip::Decoder::try_new()
-            .map_err(|e| MigrateError::OutOfMemory(e.out_of_memory_message()))?;
+            .map_err(|e| MigrateError::out_of_memory(e.out_of_memory_message()))?;
         let mut out: Vec<u8> = Vec::new();
         let pushed = decoder.push(raw, &mut |piece: &[u8]| {
             if out.len() as u64 + piece.len() as u64 > cap || out.try_reserve(piece.len()).is_err()
@@ -1023,16 +1235,83 @@ fn decompressed(engine: &Engine, raw: &[u8]) -> Result<String, MigrateError> {
             Ok(())
         });
         if pushed.is_err() || decoder.finish().is_err() {
-            return Err(internal(
-                "migrate: the metadata input read but does not decompress again".into(),
+            return Err(bug(
+                Bug::MetadataReread,
+                "the metadata input read but does not decompress again",
             ));
         }
         out
-    } else {
-        raw.to_vec()
     };
-    String::from_utf8(bytes)
-        .map_err(|_| internal("migrate: the metadata input read but is not UTF-8".into()))
+    String::from_utf8(bytes).map(Cow::Owned).map_err(|_| {
+        bug(
+            Bug::MetadataReread,
+            "the metadata input read but is not UTF-8",
+        )
+    })
+}
+
+/// The provisional working record of a file input: its header block alone
+/// (`lead` and the header `lines`), read with `Validate` and migrated with
+/// its checksum taken as verified ([`super::migrate_header_record`]),
+/// under the Wasm room as the whole input's record is. `None` when it does
+/// not migrate. M3.1 step 2 (`no-target`, `reserved-pointer`) is decided
+/// here, from the header, before the payload is read; every other answer
+/// is decided again from the whole input. Memory that runs out is
+/// `OutOfMemory`, which the caller holds until the input is decided.
+fn provisional_record(
+    engine: &Engine,
+    prepared: &Prepared,
+    options: &MigrateOptions,
+    container: Container,
+    lead: &[u8],
+    lines: &[(Vec<u8>, u64)],
+) -> Result<Option<Value>, MigrateError> {
+    let size = lines.iter().map(|(l, _)| l.len()).sum::<usize>() + lead.len();
+    let mut block = Vec::new();
+    if block.try_reserve_exact(size).is_err() {
+        return Err(MigrateError::out_of_memory(
+            "memory ran out reading the header block",
+        ));
+    }
+    block.extend_from_slice(lead);
+    for (line, _) in lines {
+        block.extend_from_slice(line);
+    }
+    let report = engine
+        .try_verify_bytes(Operation::Validate, container, &block)
+        .map_err(from_verify)?;
+    drop(block);
+    let Some(record) = &report.metadata else {
+        return Ok(None);
+    };
+    reserve_record_room(record)?;
+    let schema = combine::room::SchemaRoom::arm();
+    let result = super::migrate_header_record(engine, prepared, options, &report);
+    if let Some(bytes) = schema.fault() {
+        return Err(MigrateError::out_of_memory(format!(
+            "memory ran out reserving room to check the header block ({bytes} bytes)"
+        )));
+    }
+    drop(schema);
+    match result {
+        Ok(m) if m.status == MigrateStatus::Migrated => Ok(m.record),
+        Ok(_) => Ok(None),
+        Err(e)
+            if matches!(
+                e.usage_code(),
+                Some(UsageCode::NoTarget | UsageCode::ReservedPointer)
+            ) =>
+        {
+            Err(e)
+        }
+        Err(e @ MigrateError::OutOfMemory { .. }) => Err(e),
+        // Decided again from the whole input's report.
+        Err(_) => Ok(None),
+    }
+}
+
+fn style_memory(_: style::OutOfMemory) -> MigrateError {
+    MigrateError::out_of_memory("memory ran out listing the comments and block scalars")
 }
 
 fn strip_error(error: StripError) -> MigrateError {
@@ -1052,18 +1331,45 @@ fn strip_error(error: StripError) -> MigrateError {
 /// [`Engine::migrate_bytes`]'s for the same input, however either pass is
 /// split. Pass 2 must feed the bytes pass 1 did: when it does not, `finish`
 /// returns a `refused` migration with `MIGRATE.input-changed`, and the
-/// output already released is wrong (discard it). After an error every
-/// call is [`EngineError::State`]. Every call runs under the engine's panic
-/// guard.
+/// output already released is wrong (discard it). A change to the header
+/// lines alone between the passes is not seen: pass 2 writes the header of
+/// pass 1, and the payload is checked, so the output is still a correct
+/// migration of the input pass 1 read. After an error every call is
+/// [`EngineError::State`]. Every call runs under the engine's panic guard.
 pub struct MigrateStream {
     core: Core<'static>,
+}
+
+impl std::fmt::Debug for MigrateStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let phase = match self.core.phase {
+            Phase::Hashing(_) => "hashing",
+            Phase::Writing(..) => "writing",
+            Phase::Finished => "finished",
+        };
+        f.debug_struct("MigrateStream")
+            .field("container", &self.core.container)
+            .field("phase", &phase)
+            .field("output_budget", &self.core.budget)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MigrateStream {
     /// The same stream, stopping each write once it has released `bytes`
     /// (at least 1) of output (as [`CombineStream::with_output_budget`]).
+    /// It may be set at any point and applies from the next
+    /// [`MigrateStream::write`]. A metadata output is released whole by
+    /// [`MigrateStream::finish`] (it is held, at most `metadata_bytes`, until
+    /// the second read is checked), so the budget does not apply to it.
+    #[must_use]
     pub fn with_output_budget(mut self, bytes: usize) -> MigrateStream {
         self.core.budget = bytes.max(1);
+        if let Phase::Writing(writing, _) = &mut self.core.phase {
+            if let Writing::Sequence { stream, .. } = &mut **writing {
+                stream.set_output_budget(self.core.budget);
+            }
+        }
         self
     }
 
@@ -1089,7 +1395,9 @@ impl MigrateStream {
 
     /// End of pass 1: the status is decided. [`MigratePhase::Write`] when
     /// the input migrates and the options are not `check_only`; otherwise
-    /// [`MigratePhase::Done`] with the migration.
+    /// [`MigratePhase::Done`] with the migration. (`no-target` and
+    /// `reserved-pointer`, M3.1 step 2, are returned by [`MigrateStream::hash`]
+    /// as soon as the header block has ended.)
     pub fn end_hash(&mut self) -> Result<MigratePhase, MigrateError> {
         self.run(|core| core.end_hash())
     }
@@ -1120,26 +1428,61 @@ impl MigrateStream {
 pub struct PathMigration {
     /// The result (M9).
     pub migration: Migration,
-    pending: Option<super::AtomicOutput>,
+    pending: Option<Pending>,
+}
+
+/// A written output not yet renamed, with what `commit` checks again.
+#[derive(Debug)]
+struct Pending {
+    output: super::AtomicOutput,
+    target: std::path::PathBuf,
+    /// The identity of the input as opened (Unix).
+    input: Option<paths::Identity>,
 }
 
 impl PathMigration {
     /// Rename the output into place (M10.6) and return the migration. On a
     /// result that is not `migrated` (or a `check_only` run) there is no
-    /// output, and this only returns the migration. Runs under the engine's
-    /// panic guard.
+    /// output, and this only returns the migration. The output target is
+    /// checked again first: when it has become the input (a symbolic link
+    /// swapped in, say), the result is `same-file` and nothing is renamed.
+    /// Runs under the engine's panic guard.
     pub fn commit(self) -> Result<Migration, MigrateError> {
         let PathMigration { migration, pending } = self;
-        if let Some(output) = pending {
-            output.commit()?;
+        if let Some(pending) = pending {
+            crate::engine::guard(|| target_is_not_input(&pending.target, pending.input.as_ref()))
+                .map_err(|e| e.with_context(&migration))?;
+            pending
+                .output
+                .commit()
+                .map_err(|e| e.with_context(&migration))?;
         }
         Ok(migration)
     }
 }
 
+/// M13.1: the output target, as it is now, is not the input that was read.
+fn target_is_not_input(
+    target: &std::path::Path,
+    input: Option<&paths::Identity>,
+) -> Result<(), MigrateError> {
+    if input.is_some() && paths::path_identity(target).as_ref() == input {
+        return Err(MigrateError::usage(
+            UsageCode::SameFile,
+            None,
+            format!(
+                "the output {} has become the input since the paths were checked: nothing was \
+                 written; migrate never replaces its input",
+                target.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Read `file` to its end in 64 KiB reads.
 fn read_all(
-    mut file: std::fs::File,
+    file: &mut std::fs::File,
     path: &std::path::Path,
     mut each: impl FnMut(&[u8]) -> Result<(), MigrateError>,
 ) -> Result<(), MigrateError> {
@@ -1149,7 +1492,7 @@ fn read_all(
             Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(MigrateError::Engine(EngineError::io_at(path, &e))),
+            Err(e) => return Err(MigrateError::engine(EngineError::io_at(path, &e))),
         };
         each(&buffer[..n])?;
     }
@@ -1173,17 +1516,13 @@ impl Engine {
             core.hash(input)?;
             match core.end_hash()? {
                 MigratePhase::Done(m) => Ok(*m),
-                MigratePhase::Write => {
-                    let size = match &core.phase {
-                        Phase::Writing(_, m) => m.output_bytes,
-                        _ => 0,
-                    };
+                MigratePhase::Write { output_bytes: size } => {
                     let mut output = Vec::new();
                     if output
                         .try_reserve_exact(usize::try_from(size).unwrap_or(usize::MAX))
                         .is_err()
                     {
-                        return Err(MigrateError::OutOfMemory(format!(
+                        return Err(MigrateError::out_of_memory(format!(
                             "memory ran out holding the migrated output in memory ({size} bytes); \
                              use a host with more memory, or migrate file to file"
                         )));
@@ -1237,43 +1576,61 @@ impl Engine {
                 }
                 _ => {}
             }
-            check_paths(paths)?;
+            let seen = paths::check_paths_identity(paths)?;
             let input = paths.input.as_path();
-            let seen = paths::path_identity(input);
-            let open = || -> Result<std::fs::File, MigrateError> {
-                let file = std::fs::File::open(input)
-                    .map_err(|e| MigrateError::Engine(EngineError::io_at(input, &e)))?;
-                if file.metadata().is_ok_and(|m| m.is_dir()) {
-                    return Err(MigrateError::Engine(EngineError::InvalidArgument {
-                        message: format!("input {} is a directory", input.display()),
-                    }));
-                }
-                if seen.is_some() && paths::opened_identity(&file) != seen {
-                    return Err(MigrateError::usage(
-                        UsageCode::SameFile,
-                        None,
-                        format!(
-                            "the input {} changed identity between the path check and its opening",
-                            input.display()
-                        ),
-                    ));
-                }
-                Ok(file)
-            };
+            // One handle serves both passes (rewound for pass 2): the
+            // second read is of the file the first read.
+            let mut file = std::fs::File::open(input)
+                .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
+            if file.metadata().is_ok_and(|m| m.is_dir()) {
+                return Err(MigrateError::engine(EngineError::InvalidArgument {
+                    message: format!("input {} is a directory", input.display()),
+                }));
+            }
+            let opened = paths::opened_identity(&file);
+            if seen.is_some() && opened != seen {
+                return Err(MigrateError::usage(
+                    UsageCode::SameFile,
+                    None,
+                    format!(
+                        "the input {} changed identity between the path check and its opening",
+                        input.display()
+                    ),
+                ));
+            }
             let mut core = Core::new(self, container, Cow::Borrowed(options))?;
-            read_all(open()?, input, |chunk| core.hash(chunk))?;
+            read_all(&mut file, input, |chunk| core.hash(chunk))?;
             #[cfg(test)]
-            tests_hook::between_passes(input);
-            if let MigratePhase::Done(m) = core.end_hash()? {
+            tests_hook::between_passes(input, paths.output.as_deref());
+            let phase = core.end_hash()?;
+            let MigratePhase::Write { .. } = phase else {
+                let MigratePhase::Done(m) = phase else {
+                    unreachable!("two phases")
+                };
                 return Ok(PathMigration {
                     migration: *m,
                     pending: None,
                 });
+            };
+            let Phase::Writing(_, decided) = &core.phase else {
+                unreachable!("end_hash said Write")
+            };
+            let decided: Migration = (**decided).clone();
+            // The input path now names another file (replaced by a rename):
+            // the input changed (M12), whatever the handle still reads.
+            if opened.is_some() && paths::path_identity(input) != opened {
+                return Ok(PathMigration {
+                    migration: input_changed(decided),
+                    pending: None,
+                });
             }
             let target = paths.output.as_deref().expect("checked above");
+            target_is_not_input(target, opened.as_ref()).map_err(|e| e.with_context(&decided))?;
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
-            read_all(open()?, input, |chunk| {
+            std::io::Seek::rewind(&mut file)
+                .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
+            read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;
                 while !rest.is_empty() {
                     let consumed = core.write(rest, &mut piece)?;
@@ -1283,9 +1640,19 @@ impl Engine {
                 }
                 Ok(())
             })?;
-            let migration = core.finish(&mut piece)?;
+            let mut migration = core.finish(&mut piece)?;
             output.write_all(&piece)?;
-            let pending = (migration.status == MigrateStatus::Migrated).then_some(output);
+            if migration.status == MigrateStatus::Migrated
+                && opened.is_some()
+                && paths::path_identity(input) != opened
+            {
+                migration = input_changed(migration);
+            }
+            let pending = (migration.status == MigrateStatus::Migrated).then(|| Pending {
+                output,
+                target: target.to_path_buf(),
+                input: opened,
+            });
             Ok(PathMigration { migration, pending })
         })
     }
@@ -1309,8 +1676,8 @@ impl Engine {
 /// clear it.
 fn extend(output: &mut Vec<u8>, piece: &mut Vec<u8>) -> Result<(), MigrateError> {
     if output.try_reserve(piece.len()).is_err() {
-        return Err(MigrateError::OutOfMemory(
-            "memory ran out holding the migrated output in memory".into(),
+        return Err(MigrateError::out_of_memory(
+            "memory ran out holding the migrated output in memory",
         ));
     }
     output.extend_from_slice(piece);
@@ -1324,21 +1691,54 @@ pub(crate) mod tests_hook {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
+    /// What happens between the passes.
+    pub(crate) enum Between {
+        /// The input's bytes are rewritten in place.
+        Rewrite(Vec<u8>),
+        /// The input is replaced by a new file, renamed over it.
+        Replace(Vec<u8>),
+        /// The output target becomes a symbolic link to the input.
+        LinkOutputToInput,
+    }
+
     thread_local! {
-        static BETWEEN: RefCell<Option<(PathBuf, Vec<u8>)>> = const { RefCell::new(None) };
+        static BETWEEN: RefCell<Option<(PathBuf, Between)>> = const { RefCell::new(None) };
     }
 
     /// Replace `path`'s bytes with `bytes` between the two passes of the
     /// next `migrate_path` of `path` on this thread.
     pub(crate) fn change_between_passes(path: &Path, bytes: Vec<u8>) {
-        BETWEEN.with(|b| *b.borrow_mut() = Some((path.to_path_buf(), bytes)));
+        set_between(path, Between::Rewrite(bytes));
     }
 
-    pub(super) fn between_passes(path: &Path) {
+    /// Do `what` between the two passes of the next `migrate_path` of
+    /// `path` on this thread.
+    pub(crate) fn set_between(path: &Path, what: Between) {
+        BETWEEN.with(|b| *b.borrow_mut() = Some((path.to_path_buf(), what)));
+    }
+
+    pub(super) fn between_passes(path: &Path, output: Option<&Path>) {
         BETWEEN.with(|b| {
-            if let Some((target, bytes)) = b.borrow_mut().take() {
-                if target == path {
-                    std::fs::write(path, bytes).unwrap();
+            let Some((input, what)) = b.borrow_mut().take() else {
+                return;
+            };
+            if input != path {
+                return;
+            }
+            match what {
+                Between::Rewrite(bytes) => std::fs::write(path, bytes).unwrap(),
+                Between::Replace(bytes) => {
+                    let new = path.with_extension("replacement");
+                    std::fs::write(&new, bytes).unwrap();
+                    std::fs::rename(&new, path).unwrap();
+                }
+                Between::LinkOutputToInput =>
+                {
+                    #[cfg(unix)]
+                    if let Some(output) = output {
+                        let _ = std::fs::remove_file(output);
+                        std::os::unix::fs::symlink(path, output).unwrap();
+                    }
                 }
             }
         });

@@ -523,5 +523,10 @@
     "io",
     "out-of-memory",
     "internal"
+  ],
+  "migrateCompression": [
+    "plain",
+    "gzip",
+    "bgzf"
   ]
 }

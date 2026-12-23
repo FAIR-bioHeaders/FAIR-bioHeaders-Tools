@@ -114,6 +114,25 @@ fn assert_migrated(engine: &Engine, container: Container, input: &[u8], m: &Migr
     );
     assert_eq!(report.checksum.as_ref().unwrap().computed, m.checksum_after);
     assert_eq!(strip(container, &output), strip(container, input), "M10.2");
+    // M10.5: every difference between the source record and the output's
+    // is listed in changes[].
+    let source = verify_bytes(engine, container, input).metadata.unwrap();
+    let written = report.metadata.as_ref().unwrap();
+    let mut found = Vec::new();
+    differences(&source.to_json(), &written.to_json(), "", &mut found);
+    for d in &found {
+        assert!(
+            m.changes
+                .iter()
+                .filter_map(|c| c.pointer.as_deref())
+                .any(|p| {
+                    d == p
+                        || (d.starts_with(p) && d.as_bytes().get(p.len()) == Some(&b'/'))
+                        || (p.starts_with(d.as_str()) && p.as_bytes().get(d.len()) == Some(&b'/'))
+                }),
+            "M10.5: {d} differs but is not in changes[]"
+        );
+    }
     let again = migrate(engine, container, &output, &MigrateOptions::default());
     assert_eq!(again.status, MigrateStatus::Unchanged, "M10.3");
     assert!(again.warnings.is_empty(), "{:?}", again.warnings);
@@ -122,6 +141,33 @@ fn assert_migrated(engine: &Engine, container: Container, input: &[u8], m: &Migr
     assert_eq!(identity.old, identity.new);
     assert_eq!(Some(identity.new), m.checksum_after);
     output
+}
+
+/// The pointers where `a` and `b` differ (member order aside).
+fn differences(a: &serde_json::Value, b: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+    use serde_json::Value as Json;
+    let token = |k: &str| k.replace('~', "~0").replace('/', "~1");
+    match (a, b) {
+        (Json::Object(x), Json::Object(y)) => {
+            for (k, v) in x {
+                let p = format!("{at}/{}", token(k));
+                match y.get(k) {
+                    Some(w) => differences(v, w, &p, out),
+                    None => out.push(p),
+                }
+            }
+            for k in y.keys().filter(|k| !x.contains_key(*k)) {
+                out.push(format!("{at}/{}", token(k)));
+            }
+        }
+        (Json::Array(x), Json::Array(y)) if x.len() == y.len() => {
+            for (i, (v, w)) in x.iter().zip(y).enumerate() {
+                differences(v, w, &format!("{at}/{i}"), out);
+            }
+        }
+        _ if a == b => {}
+        _ => out.push(at.to_owned()),
+    }
 }
 
 // ---- The happy path, payload identity, idempotence, determinism ----
@@ -804,13 +850,14 @@ fn lines_among_the_header_lines_count_against_header_bytes() {
 
 fn run_stream(
     engine: &Engine,
+    container: Container,
     input: &[u8],
     hash_chunk: usize,
     write_chunk: usize,
     budget: usize,
 ) -> (Migration, Vec<u8>) {
     let mut stream = engine
-        .migrate_stream(Container::Fasta, MigrateOptions::default())
+        .migrate_stream(container, MigrateOptions::default())
         .unwrap()
         .with_output_budget(budget);
     for piece in input.chunks(hash_chunk) {
@@ -818,7 +865,7 @@ fn run_stream(
     }
     match stream.end_hash().unwrap() {
         MigratePhase::Done(m) => (*m, Vec::new()),
-        MigratePhase::Write => {
+        MigratePhase::Write { .. } => {
             let mut out = Vec::new();
             for piece in input.chunks(write_chunk) {
                 let mut rest = piece;
@@ -856,13 +903,13 @@ fn the_stream_gives_migrate_bytes_output_however_split() {
         (64 << 10, 64 << 10, 1),
         (input.len(), input.len(), 64 << 10),
     ] {
-        let (m, out) = run_stream(&engine, &input, hash, write, budget);
+        let (m, out) = run_stream(&engine, Container::Fasta, &input, hash, write, budget);
         assert_eq!(out, expected, "{hash} {write} {budget}");
         assert_eq!(m.to_json(&engine), bytes.to_json(&engine));
     }
     // Gzip pushed in pieces.
     let packed = gzip(&input);
-    let (m, out) = run_stream(&engine, &packed, 1000, 333, 4096);
+    let (m, out) = run_stream(&engine, Container::Fasta, &packed, 1000, 333, 4096);
     assert_eq!(out, expected);
     assert_eq!(m.compression, Some(Compression::Gzip));
 }
@@ -875,7 +922,10 @@ fn a_second_pass_that_differs_is_input_changed() {
         .migrate_stream(Container::Fasta, MigrateOptions::default())
         .unwrap();
     stream.hash(&input).unwrap();
-    assert!(matches!(stream.end_hash().unwrap(), MigratePhase::Write));
+    assert!(matches!(
+        stream.end_hash().unwrap(),
+        MigratePhase::Write { .. }
+    ));
     let changed = String::from_utf8(input).unwrap().replace("ACGT", "ACGA");
     let mut out = Vec::new();
     let mut rest = changed.as_bytes();
@@ -893,11 +943,46 @@ fn a_second_pass_that_differs_is_input_changed() {
 
 // ---- The path form ----
 
-fn scratch(name: &str) -> std::path::PathBuf {
+/// A scratch directory, deleted when dropped (a failed test too).
+struct Scratch(std::path::PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A read-only subdirectory left by a failed test is made writable.
+        #[cfg(unix)]
+        if let Ok(entries) = std::fs::read_dir(&self.0) {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    let _ = std::fs::set_permissions(
+                        entry.path(),
+                        std::fs::Permissions::from_mode(0o755),
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("fh-migrate-p9-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
 }
 
 fn strays(dir: &std::path::Path) -> Vec<String> {
@@ -961,7 +1046,6 @@ fn migrate_path_writes_only_on_commit() {
         .unwrap();
     assert_eq!(m.status, MigrateStatus::NeedsInput);
     assert!(!out.exists() && strays(&dir).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -998,7 +1082,6 @@ fn migrate_path_options_and_paths() {
         .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
         .unwrap_err();
     assert_eq!(e.usage_code(), Some(UsageCode::SameFile));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1023,7 +1106,6 @@ fn an_input_that_changes_between_the_passes_is_refused() {
     );
     pending.commit().unwrap();
     assert!(!out.exists() && strays(&dir).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -1059,13 +1141,11 @@ fn a_symbolic_link_output_has_its_target_replaced() {
     );
     assert_eq!(std::fs::read(&real).unwrap(), expected.output.unwrap());
     // A directory as the output is refused before anything is written.
-    paths.output = Some(dir.clone());
-    assert!(
-        engine
-            .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
-            .is_err()
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    paths.output = Some(dir.to_path_buf());
+    let e = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
 }
 
 #[test]
@@ -1116,12 +1196,11 @@ fn a_read_only_directory_is_an_io_error_and_the_output_is_untouched() {
     if !root {
         let e = result.unwrap_err();
         assert!(
-            matches!(e, MigrateError::Engine(EngineError::Io { .. })),
+            matches!(e.engine_error(), Some(EngineError::Io { .. })),
             "{e}"
         );
         assert_eq!(std::fs::read(&out).unwrap(), b"before");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- Usage errors keep their place; operations on files ----
@@ -1187,4 +1266,431 @@ fn operations_on_a_file_and_their_errors() {
         &MigrateOptions::default(),
     );
     assert_eq!(target.target.unwrap().schema.as_deref(), Some(TARGET));
+}
+
+// ---- Review of P9: held lines, Wasm room, paths, streams ----
+
+/// `text` with its stated root checksum replaced by the computed one.
+fn restamped(container: Container, text: &str) -> Vec<u8> {
+    let report = verify_bytes(&engine(), container, text.as_bytes());
+    let c = report.checksum.unwrap();
+    text.replace(&c.stated.unwrap(), &c.computed.unwrap())
+        .into_bytes()
+}
+
+fn tight(extra: u64, input: &[u8], container: Container) -> Engine {
+    let header = engine()
+        .strip_bytes(container, input)
+        .unwrap()
+        .1
+        .header_bytes;
+    EngineBuilder::new()
+        .limit(LimitKind::HeaderBytes, header + extra)
+        .build()
+        .unwrap()
+}
+
+/// An FHGFF3 1.2 file whose header lines are followed by `directives`
+/// `##sequence-region` lines, then one feature.
+fn gff3_with_directives(directives: usize) -> Vec<u8> {
+    let mut body = String::from("##gff-version 3\n");
+    for i in 0..directives {
+        body.push_str(&format!("##sequence-region ctg{i} 1 1000000\n"));
+    }
+    body.push_str("ctg1\t.\tgene\t1\t4\t.\t+\t.\tID=g1\n");
+    stamped(&fhgff3_12(), Container::Gff3, body.as_bytes())
+}
+
+#[test]
+fn gff3_directives_after_the_header_lines_are_not_held() {
+    // M5.3, M12: directives after the last header line stay where they
+    // are; only lines before or among the header lines count against
+    // `header_bytes`. Here the directives are far over it.
+    let input = gff3_with_directives(2000);
+    let engine = tight(1000, &input, Container::Gff3);
+    let m = migrate(&engine, Container::Gff3, &input, &MigrateOptions::default());
+    let output = assert_migrated(&engine, Container::Gff3, &input, &m);
+    assert!(output.starts_with(b"##gff-version 3\n#~"));
+    // Gzip too, and pushed in small pieces.
+    let packed = gzip(&input);
+    let z = migrate(
+        &engine,
+        Container::Gff3,
+        &packed,
+        &MigrateOptions::default(),
+    );
+    assert_eq!(z.output.as_deref(), Some(&output[..]));
+    let (s, out) = run_stream(&engine, Container::Gff3, &packed, 97, 31, 1);
+    assert_eq!(out, output);
+    assert_eq!(s.status, MigrateStatus::Migrated);
+    // The same for a FASTA with comment lines after its header lines.
+    let fasta = String::from_utf8(fasta_of(&fhr21())).unwrap();
+    let (header, records) = fasta.split_at(fasta.find(">c1").unwrap());
+    let text = format!(
+        "{header}{}{records}",
+        "; a comment after the header\n".repeat(500)
+    );
+    let input = restamped(Container::Fasta, &text);
+    let engine = tight(200, &input, Container::Fasta);
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        &input,
+        &MigrateOptions::default(),
+    );
+    assert_migrated(&engine, Container::Fasta, &input, &m);
+}
+
+#[test]
+fn gff3_directives_among_the_header_lines_over_the_limit_are_refused() {
+    // A header line after directives over the limit: those directives
+    // are among the header lines, and held (LIMIT.header-bytes, exit 4).
+    let text = String::from_utf8(gff3_with_directives(0)).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let directives = "##sequence-region ctg 1 1000000\n".repeat(2000);
+    let last_header = lines.iter().rposition(|l| l.starts_with("#~")).unwrap();
+    let moved = lines.remove(last_header);
+    let at = lines.iter().position(|l| l.starts_with("ctg1")).unwrap();
+    lines.insert(at, moved);
+    let mut rebuilt = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i == at {
+            rebuilt.push_str(&directives);
+        }
+        rebuilt.push_str(line);
+        rebuilt.push('\n');
+    }
+    // The checksum line moved after the directives.
+    let input = restamped(Container::Gff3, &rebuilt);
+    let header = engine()
+        .strip_bytes(Container::Gff3, &input)
+        .unwrap()
+        .1
+        .header_bytes;
+    let engine = tight(1000, &input, Container::Gff3);
+    assert!(verify_bytes(&engine, Container::Gff3, &input).is_valid());
+    let m = migrate(&engine, Container::Gff3, &input, &MigrateOptions::default());
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.refused_by_limit());
+    // Raised to hold them: migrated, the directives after the new header.
+    let raised = EngineBuilder::new()
+        .limit(
+            LimitKind::HeaderBytes,
+            header + directives.len() as u64 + 1000,
+        )
+        .build()
+        .unwrap();
+    let m = migrate(&raised, Container::Gff3, &input, &MigrateOptions::default());
+    assert_migrated(&raised, Container::Gff3, &input, &m);
+    // Gzip: the inflated directives reach the limit, not OutOfMemory.
+    let packed = gzip(&input);
+    let m = migrate(
+        &engine,
+        Container::Gff3,
+        &packed,
+        &MigrateOptions::default(),
+    );
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+}
+
+#[test]
+fn gzip_comment_lines_among_the_header_lines_reach_the_limit_not_memory() {
+    // Megabytes of comment lines between two header lines, gzip-packed
+    // into a few kilobytes: the held lines stop at the limit (M12).
+    let fasta = String::from_utf8(fasta_of(&fhr21())).unwrap();
+    let (first, rest) = fasta.split_once('\n').unwrap();
+    let text = format!("{first}\n{}{rest}", ";\n".repeat(3 << 20));
+    let input = restamped(Container::Fasta, &text);
+    let packed = gzip(&input);
+    assert!(packed.len() < 64 << 10);
+    let engine = tight(200, &input, Container::Fasta);
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        &packed,
+        &MigrateOptions::default(),
+    );
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.refused_by_limit());
+}
+
+#[test]
+fn a_reserved_pointer_under_auto_is_returned_before_the_payload() {
+    // M3.1 step 2: decided from the header, before the payload is read.
+    let engine = engine();
+    let input = fasta_of(&fhr21());
+    let at = input.windows(3).position(|w| w == b">c1").unwrap();
+    let options = with_edits(vec![Edit::parse_set(&format!("/checksum={A}")).unwrap()]);
+    let mut stream = engine.migrate_stream(Container::Auto, options).unwrap();
+    let e = stream.hash(&input[..at + 3]).unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::ReservedPointer), "{e}");
+    let doc: serde_json::Value = serde_json::from_str(&e.to_json(&engine)).unwrap();
+    assert_eq!(doc["container"], "fasta");
+}
+
+#[test]
+fn every_error_document_names_the_source_once_selection_ran() {
+    // M9.2: an out-of-memory or internal error carries the source too.
+    let engine = engine();
+    let input = fasta_of(&fhr21());
+    let report = verify_bytes(&engine, Container::Fasta, &input);
+    let seen = Migration::read_from(&report);
+    for e in [
+        MigrateError::out_of_memory("no room").with_context(&seen),
+        MigrateError::engine(EngineError::Internal {
+            message: "x".into(),
+        })
+        .with_context(&seen),
+    ] {
+        let doc: serde_json::Value = serde_json::from_str(&e.to_json(&engine)).unwrap();
+        assert_eq!(doc["source"]["header_type"], "FHR", "{doc}");
+        assert_eq!(doc["container"], "fasta");
+    }
+}
+
+#[test]
+fn bgzf_with_several_blocks_and_multi_member_gzip() {
+    let engine = engine();
+    let sequence: Vec<u8> = (0..20000)
+        .flat_map(|i| format!(">c{i}\nACGTTGCA{i}\n").into_bytes())
+        .collect();
+    let input = stamped(&fhr21(), Container::Fasta, &sequence);
+    let plain = migrate(
+        &engine,
+        Container::Fasta,
+        &input,
+        &MigrateOptions::default(),
+    );
+    // Real BGZF: blocks of at most 64 KiB, BSIZE set, then the EOF block.
+    let mut blocks = Vec::new();
+    for piece in input.chunks(60_000) {
+        let mut block = bgzf(piece);
+        let size = u16::try_from(block.len() - 1).unwrap();
+        block[16..18].copy_from_slice(&size.to_le_bytes());
+        blocks.extend_from_slice(&block);
+    }
+    blocks.extend_from_slice(&[
+        0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    assert!(input.len() > 3 * 60_000);
+    let multi = {
+        let (a, b) = input.split_at(input.len() / 3);
+        let mut m = gzip(a);
+        m.extend_from_slice(&gzip(b));
+        m
+    };
+    for (packed, compression) in [(blocks, Compression::Bgzf), (multi, Compression::Gzip)] {
+        let m = migrate(
+            &engine,
+            Container::Fasta,
+            &packed,
+            &MigrateOptions::default(),
+        );
+        assert_eq!(m.status, MigrateStatus::Migrated, "{:?}", m.diagnostics);
+        assert_eq!(m.compression, Some(compression));
+        assert_eq!(m.output, plain.output);
+        let (s, out) = run_stream(&engine, Container::Fasta, &packed, 4093, 65536, 1 << 20);
+        assert_eq!(Some(out), plain.output);
+        assert_eq!(s.to_json(&engine), m.to_json(&engine));
+    }
+}
+
+#[test]
+fn gzip_truncated_anywhere_is_never_migrated() {
+    let engine = engine();
+    let packed = gzip(&fasta_of(&fhr21()));
+    for cut in [
+        1,
+        2,
+        10,
+        11,
+        20,
+        packed.len() / 2,
+        packed.len() - 8,
+        packed.len() - 1,
+    ] {
+        match engine.migrate_bytes(Container::Fasta, &packed[..cut], &MigrateOptions::default()) {
+            Ok(m) => {
+                assert_eq!(m.status, MigrateStatus::Refused, "cut {cut}");
+                assert!(m.output.is_none());
+            }
+            Err(e) => assert!(
+                e.engine_error()
+                    .is_none_or(|e| !matches!(e, EngineError::Internal { .. })),
+                "cut {cut}: {e}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn gff3_and_crlf_streams_split_across_the_held_lines() {
+    let engine = engine();
+    let gff3 = gff3_with_directives(300);
+    let crlf = String::from_utf8(fasta_of(&fhr21()))
+        .unwrap()
+        .replace('\n', "\r\n");
+    let crlf = restamped(Container::Fasta, &crlf);
+    for (container, input) in [(Container::Gff3, gff3), (Container::Fasta, crlf)] {
+        let expected = migrate(&engine, container, &input, &MigrateOptions::default());
+        assert_eq!(
+            expected.status,
+            MigrateStatus::Migrated,
+            "{:?}",
+            expected.diagnostics
+        );
+        for (hash, write, budget) in [(1, 1, 1), (2, 3, 5), (7, 13, 64), (333, 1, 1 << 16)] {
+            let (m, out) = run_stream(&engine, container, &input, hash, write, budget);
+            assert_eq!(Some(out), expected.output, "{container:?} {hash} {write}");
+            assert_eq!(m.to_json(&engine), expected.to_json(&engine));
+        }
+    }
+}
+
+#[test]
+fn metadata_streams_and_a_changed_second_read() {
+    let engine = engine();
+    let text = "# a comment\nschema: https://w3id.org/fair-bioheaders/fhr/v0.8.0\n";
+    let mut record = fhr21();
+    set(
+        &mut record,
+        "/schema",
+        s("https://w3id.org/fair-bioheaders/fhr/v0.8.0"),
+    );
+    let yaml = format!(
+        "{text}{}",
+        crate::serialize::yaml(&record)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("schema:"))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    );
+    let input = yaml.into_bytes();
+    let expected = migrate(
+        &engine,
+        Container::MetadataYaml,
+        &input,
+        &MigrateOptions::default(),
+    );
+    assert_eq!(
+        expected.status,
+        MigrateStatus::Migrated,
+        "{:?}",
+        expected.diagnostics
+    );
+    for (hash, write, budget) in [(1, 1, 1), (17, 5, 3), (input.len(), input.len(), 1 << 16)] {
+        let (m, out) = run_stream(
+            &engine,
+            Container::MetadataYaml,
+            &input,
+            hash,
+            write,
+            budget,
+        );
+        assert_eq!(Some(out), expected.output);
+        assert_eq!(m.to_json(&engine), expected.to_json(&engine));
+    }
+    // A second read that differs: refused, nothing released.
+    let mut stream = engine
+        .migrate_stream(Container::MetadataYaml, MigrateOptions::default())
+        .unwrap();
+    stream.hash(&input).unwrap();
+    assert!(matches!(
+        stream.end_hash().unwrap(),
+        MigratePhase::Write { .. }
+    ));
+    let mut changed = input.clone();
+    *changed.last_mut().unwrap() = b' ';
+    let mut out = Vec::new();
+    stream.write(&changed, &mut out).unwrap();
+    let m = stream.finish(&mut out).unwrap();
+    assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"]);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn the_output_budget_applies_after_the_first_pass_too() {
+    let engine = engine();
+    let sequence: Vec<u8> = (0..30000)
+        .flat_map(|i| format!(">c{i}\nACGTACGTACGT\n").into_bytes())
+        .collect();
+    let input = stamped(&fhr21(), Container::Fasta, &sequence);
+    let mut stream = engine
+        .migrate_stream(Container::Fasta, MigrateOptions::default())
+        .unwrap();
+    stream.hash(&input).unwrap();
+    let MigratePhase::Write { output_bytes } = stream.end_hash().unwrap() else {
+        panic!("migrates")
+    };
+    let mut stream = stream.with_output_budget(1);
+    assert!(format!("{stream:?}").contains("writing"));
+    let mut out = Vec::new();
+    let n = stream.write(&input, &mut out).unwrap();
+    assert!(n < input.len(), "a budget of one byte stops early");
+    let mut rest = &input[n..];
+    while !rest.is_empty() {
+        let n = stream.write(rest, &mut out).unwrap();
+        rest = &rest[n..];
+    }
+    let m = stream.finish(&mut out).unwrap();
+    assert_eq!(out.len() as u64, output_bytes);
+    assert_eq!(m.output_bytes, output_bytes);
+}
+
+#[test]
+fn an_input_replaced_by_a_rename_between_the_passes_is_input_changed() {
+    let engine = engine();
+    let dir = scratch("replaced");
+    let input = dir.join("in.fa");
+    std::fs::write(&input, fasta_of(&fhr21())).unwrap();
+    let mut paths = MigratePaths::new(&input);
+    paths.output = Some(dir.join("out.fa"));
+    // The same bytes: only the file is another.
+    super::file::tests_hook::set_between(
+        &input,
+        super::file::tests_hook::Between::Replace(std::fs::read(&input).unwrap()),
+    );
+    let m = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"]);
+    assert!(!dir.join("out.fa").exists() && strays(&dir).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_that_becomes_the_input_is_same_file() {
+    let engine = engine();
+    let dir = scratch("swapped");
+    let input = dir.join("in.fa");
+    let original = fasta_of(&fhr21());
+    std::fs::write(&input, &original).unwrap();
+    let out = dir.join("out.fa");
+    let mut paths = MigratePaths::new(&input);
+    paths.output = Some(out.clone());
+    // Swapped in between the passes: refused before anything is written.
+    super::file::tests_hook::set_between(
+        &input,
+        super::file::tests_hook::Between::LinkOutputToInput,
+    );
+    let e = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert!(strays(&dir).is_empty());
+    // Swapped in after the passes, before commit: nothing is renamed.
+    std::fs::remove_file(&out).unwrap();
+    let pending = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap();
+    std::os::unix::fs::symlink(&input, &out).unwrap();
+    let e = pending.commit().unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::SameFile), "{e}");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert!(strays(&dir).is_empty());
 }

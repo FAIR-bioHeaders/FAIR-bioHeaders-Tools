@@ -2702,6 +2702,12 @@ impl CombineStream {
         self
     }
 
+    /// [`CombineStream::with_output_budget`] in place (specs/020 P9: a
+    /// migrate stream's budget may be set after its first pass).
+    pub(crate) fn set_output_budget(&mut self, bytes: usize) {
+        self.budget = bytes.max(1);
+    }
+
     /// A stream already in pass 2, from a pass 1 run elsewhere
     /// ([`Restamp`]): [`CombineStream::write`] and
     /// [`CombineStream::finish`] write `lead + header + body` and check

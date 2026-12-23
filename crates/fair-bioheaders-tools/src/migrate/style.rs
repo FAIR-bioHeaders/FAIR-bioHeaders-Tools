@@ -86,10 +86,19 @@ fn advance(frames: &mut [(Frame, String)]) {
     }
 }
 
+/// Memory ran out holding the text's characters (M12: never an abort).
+#[derive(Debug)]
+pub(crate) struct OutOfMemory;
+
 /// Scan `text` (a YAML document the engine's reader has read). A parse
-/// error ends the scan with what was found before it.
-pub(crate) fn scan(text: &str) -> Styles {
-    let chars: Vec<char> = text.chars().collect();
+/// error ends the scan with what was found before it. The character table
+/// (four bytes a character) is reserved fallibly.
+pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
+    let mut chars: Vec<char> = Vec::new();
+    chars
+        .try_reserve_exact(text.chars().count())
+        .map_err(|_| OutOfMemory)?;
+    chars.extend(text.chars());
     let mut styles = Styles::default();
     let mut regions: Vec<Region> = Vec::new();
     let mut frames: Vec<(Frame, String)> = Vec::new();
@@ -160,11 +169,14 @@ pub(crate) fn scan(text: &str) -> Styles {
         }
     }
     styles.comments = comments(&chars, &mut regions);
-    styles
+    Ok(styles)
 }
 
 /// The comments of `chars`: a `#` outside every scalar, at the start of a
-/// line or after a space or tab, to the end of its line.
+/// line or after a space or tab, to the end of its line. Lines are counted
+/// as the framer counts them (LF, CRLF or a lone CR ends one), not at
+/// U+0085, U+2028 or U+2029, which YAML 1.1 also breaks at but which do not
+/// end a line of the file: a comment's `line` is a line of the file.
 fn comments(chars: &[char], regions: &mut [Region]) -> Vec<(usize, String)> {
     regions.sort_by_key(|r| r.start());
     let mut out = Vec::new();
@@ -175,7 +187,7 @@ fn comments(chars: &[char], regions: &mut [Region]) -> Vec<(usize, String)> {
     while i < chars.len() {
         let c = chars[i];
         if is_break(c) {
-            if !(c == '\r' && chars.get(i + 1) == Some(&'\n')) {
+            if c == '\n' || (c == '\r' && chars.get(i + 1) != Some(&'\n')) {
                 line += 1;
             }
             previous = Some(c);
@@ -218,11 +230,11 @@ mod tests {
     use super::*;
 
     fn blocks(text: &str) -> Vec<(String, String)> {
-        scan(text).blocks
+        scan(text).unwrap().blocks
     }
 
     fn comments(text: &str) -> Vec<(usize, String)> {
-        scan(text).comments
+        scan(text).unwrap().comments
     }
 
     #[test]
@@ -264,6 +276,23 @@ mod tests {
 
     #[test]
     fn a_text_without_either_has_neither() {
-        assert_eq!(scan("schema: x\nlist:\n- a\n- {b: c}\n"), Styles::default());
+        assert_eq!(
+            scan("schema: x\nlist:\n- a\n- {b: c}\n").unwrap(),
+            Styles::default()
+        );
+    }
+
+    #[test]
+    fn lines_are_the_framers_lines() {
+        // U+0085, U+2028 and U+2029 inside a value do not end a line of
+        // the file; a lone CR does (as the framer splits).
+        assert_eq!(
+            comments("a: 'x\u{2028}y\u{85}z\u{2029}w'\n# two\n"),
+            [(2, "# two".to_owned())]
+        );
+        assert_eq!(
+            comments("a: 1\r# two\rb: 2 # three\r"),
+            [(2, "# two".to_owned()), (3, "# three".to_owned())]
+        );
     }
 }

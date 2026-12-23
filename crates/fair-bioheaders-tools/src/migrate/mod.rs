@@ -64,7 +64,6 @@ macro_rules! vocabulary {
 
         impl $name {
             /// Every value, in declaration order (append-only, M11.2).
-            #[allow(dead_code)] // not every vocabulary is snapshotted
             pub(crate) const ALL: &'static [$name] = &[ $( $name::$variant ),* ];
 
             /// The value as the documents write it.
@@ -264,6 +263,10 @@ pub fn vocabularies() -> Vec<(&'static str, Vec<&'static str>)> {
             "migrateErrorKinds",
             ErrorKind::ALL.iter().map(|c| c.as_str()).collect(),
         ),
+        (
+            "migrateCompression",
+            Compression::ALL.iter().map(|c| c.as_str()).collect(),
+        ),
     ]
 }
 
@@ -285,9 +288,21 @@ pub enum MigrateError {
         context: ErrorContext,
     },
     /// M12; never an abort; exit 1.
-    OutOfMemory(String),
+    #[non_exhaustive]
+    OutOfMemory {
+        /// Informative message.
+        message: String,
+        /// Where the call had got to (M9.2), as for a usage error.
+        context: ErrorContext,
+    },
     /// I/O, invalid argument, internal; exit 1.
-    Engine(EngineError),
+    #[non_exhaustive]
+    Engine {
+        /// The engine's error.
+        error: EngineError,
+        /// Where the call had got to (M9.2), as for a usage error.
+        context: ErrorContext,
+    },
 }
 
 impl MigrateError {
@@ -304,30 +319,60 @@ impl MigrateError {
         }
     }
 
+    /// Memory ran out (M12).
+    pub(crate) fn out_of_memory(message: impl Into<String>) -> MigrateError {
+        MigrateError::OutOfMemory {
+            message: message.into(),
+            context: ErrorContext::default(),
+        }
+    }
+
+    /// An engine error (I/O, invalid argument, state, internal).
+    pub(crate) fn engine(error: EngineError) -> MigrateError {
+        MigrateError::from(error)
+    }
+
+    /// The engine error, for an I/O, invalid-argument, state or internal
+    /// error.
+    pub fn engine_error(&self) -> Option<&EngineError> {
+        match self {
+            MigrateError::Engine { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+
+    fn context_mut(&mut self) -> &mut ErrorContext {
+        match self {
+            MigrateError::Usage { context, .. }
+            | MigrateError::OutOfMemory { context, .. }
+            | MigrateError::Engine { context, .. } => context,
+        }
+    }
+
+    fn context(&self) -> &ErrorContext {
+        match self {
+            MigrateError::Usage { context, .. }
+            | MigrateError::OutOfMemory { context, .. }
+            | MigrateError::Engine { context, .. } => context,
+        }
+    }
+
     /// The same error with the source the call had read (M9.2: `source`
-    /// is filled when selection had run).
+    /// is filled when selection had run), whatever its kind.
     pub(crate) fn with_context(mut self, m: &Migration) -> MigrateError {
-        if let MigrateError::Usage { context, .. } = &mut self {
+        {
+            let context = self.context_mut();
             if context.0.is_none() {
-                let mut seen = Migration::new(MigrateStatus::Refused);
-                seen.container = m.container;
-                seen.compression = m.compression;
-                seen.source = m.source.clone();
-                seen.source_schema = m.source_schema.clone();
-                seen.source_schema_version = m.source_schema_version.clone();
-                context.0 = Some(Box::new(seen));
+                context.0 = Some(Box::new(m.seen()));
             }
         }
         self
     }
 
-    /// Record the input's compression in a usage error's context.
+    /// Record the input's compression in the error's context (when it
+    /// has one: selection had run).
     pub(crate) fn with_compression(mut self, compression: Option<Compression>) -> MigrateError {
-        if let MigrateError::Usage {
-            context: ErrorContext(Some(seen)),
-            ..
-        } = &mut self
-        {
+        if let ErrorContext(Some(seen)) = self.context_mut() {
             seen.compression = compression;
         }
         self
@@ -344,10 +389,16 @@ impl MigrateError {
     fn kind(&self) -> ErrorKind {
         match self {
             MigrateError::Usage { .. } => ErrorKind::Usage,
-            MigrateError::OutOfMemory(_) => ErrorKind::OutOfMemory,
-            MigrateError::Engine(EngineError::Io { .. }) => ErrorKind::Io,
-            MigrateError::Engine(EngineError::DecoderMemory(_)) => ErrorKind::OutOfMemory,
-            MigrateError::Engine(_) => ErrorKind::Internal,
+            MigrateError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
+            MigrateError::Engine {
+                error: EngineError::Io { .. },
+                ..
+            } => ErrorKind::Io,
+            MigrateError::Engine {
+                error: EngineError::DecoderMemory(_),
+                ..
+            } => ErrorKind::OutOfMemory,
+            MigrateError::Engine { .. } => ErrorKind::Internal,
         }
     }
 
@@ -368,12 +419,9 @@ impl MigrateError {
         } else {
             "error"
         };
-        let mut document = match self {
-            MigrateError::Usage {
-                context: ErrorContext(Some(seen)),
-                ..
-            } => seen.document(engine),
-            _ => Migration::new(MigrateStatus::Refused).document(engine),
+        let mut document = match self.context() {
+            ErrorContext(Some(seen)) => seen.document(engine),
+            ErrorContext(None) => Migration::new(MigrateStatus::Refused).document(engine),
         };
         document["status"] = status.into();
         document["error"] = serde_json::json!({
@@ -391,25 +439,28 @@ impl std::fmt::Display for MigrateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MigrateError::Usage { code, message, .. } => write!(f, "{code}: {message}"),
-            MigrateError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
-            MigrateError::Engine(e) => e.fmt(f),
+            MigrateError::OutOfMemory { message, .. } => write!(f, "out of memory: {message}"),
+            MigrateError::Engine { error, .. } => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for MigrateError {}
 
-/// Where a call that failed with a usage error had got to: the source it
-/// had read, for the error document (M9.2). Opaque; written by
-/// [`MigrateError::to_json`].
+/// Where a call that failed had got to: the source it had read, for the
+/// error document (M9.2; empty when the call failed before selection).
+/// Opaque; written by [`MigrateError::to_json`].
 #[derive(Clone, Debug, Default)]
 pub struct ErrorContext(Option<Box<Migration>>);
 
 impl From<EngineError> for MigrateError {
     fn from(error: EngineError) -> MigrateError {
         match error {
-            EngineError::DecoderMemory(m) => MigrateError::OutOfMemory(m.to_string()),
-            other => MigrateError::Engine(other),
+            EngineError::DecoderMemory(m) => MigrateError::out_of_memory(m.to_string()),
+            other => MigrateError::Engine {
+                error: other,
+                context: ErrorContext::default(),
+            },
         }
     }
 }
@@ -962,6 +1013,17 @@ impl Migration {
 
     /// What a source's report says before anything is decided: its
     /// container, selection, `schema` and `schemaVersion` (M9.2 context).
+    /// What an error document keeps of `self` (M9.2): the source read.
+    pub(crate) fn seen(&self) -> Migration {
+        let mut seen = Migration::new(MigrateStatus::Refused);
+        seen.container = self.container;
+        seen.compression = self.compression;
+        seen.source = self.source.clone();
+        seen.source_schema = self.source_schema.clone();
+        seen.source_schema_version = self.source_schema_version.clone();
+        seen
+    }
+
     fn read_from(report: &Report) -> Migration {
         let record = report.metadata.as_ref();
         let mut m = Migration::new(MigrateStatus::Refused);
@@ -1270,6 +1332,7 @@ pub(crate) fn migrate_header_record(
     report: &Report,
 ) -> Result<Migration, MigrateError> {
     crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, true))
+        .map_err(|e| e.with_context(&Migration::read_from(report)))
 }
 
 fn migrate_record_unguarded(
@@ -1358,7 +1421,7 @@ fn migrate_record_unguarded(
         (record, header_type, report.selection.as_ref())
     else {
         // `refusal` refuses every source without a record or a selection.
-        return Err(MigrateError::Engine(EngineError::Internal {
+        return Err(MigrateError::engine(EngineError::Internal {
             message: "migrate: a source passed the precondition without a selected record".into(),
         }));
     };
@@ -1503,8 +1566,8 @@ fn migrate_record_unguarded(
         // room the call armed (`combine::room::SchemaRoom`): its needs are
         // incomplete, so the call is out of memory (M12), never a wrong
         // status.
-        return Err(MigrateError::OutOfMemory(
-            "migrate: no room to check the working record against the target contract".into(),
+        return Err(MigrateError::out_of_memory(
+            "migrate: no room to check the working record against the target contract",
         ));
     }
     m.warnings.extend(warnings);

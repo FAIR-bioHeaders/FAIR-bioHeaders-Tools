@@ -176,6 +176,9 @@ pub(crate) struct StripPump<W> {
     kept: Option<Vec<(Vec<u8>, u64)>>,
     /// Payload bytes delivered before the header block ended, once it has.
     ended_at: Option<u64>,
+    /// Payload bytes delivered before the latest header line (the lines
+    /// before or among the header lines, specs/020 P9).
+    payload_at_header: u64,
     /// A sniffed metadata container is recorded, not refused
     /// (`tolerating_metadata`): nothing is framed or written.
     tolerate_metadata: bool,
@@ -218,6 +221,7 @@ impl<W: Write> StripPump<W> {
             out_of_memory: false,
             kept: None,
             ended_at: None,
+            payload_at_header: 0,
             tolerate_metadata: false,
             decided: explicit.is_some(),
             writer,
@@ -248,6 +252,11 @@ impl<W: Write> StripPump<W> {
     /// has ended.
     pub(crate) fn ended_at(&self) -> Option<u64> {
         self.ended_at
+    }
+
+    /// The payload bytes delivered before the latest header line.
+    pub(crate) fn payload_at_header(&self) -> u64 {
+        self.payload_at_header
     }
 
     /// The container, once sniffing has decided it.
@@ -496,12 +505,14 @@ impl<W: Write> StripPump<W> {
         let io_error = &mut self.io_error;
         let kept = &mut self.kept;
         let ended_at = &mut self.ended_at;
+        let payload_at_header = &mut self.payload_at_header;
         let fallible = self.fallible;
         let mut kept_out_of_memory = false;
         let push = framer.push(chunk, &mut |part| match part {
             Part::Header(line, number) => {
                 summary.header_lines += 1;
                 summary.header_bytes += line.len() as u64;
+                *payload_at_header = summary.payload_bytes;
                 if let Some(lines) = kept {
                     let mut copy = Vec::new();
                     if fallible

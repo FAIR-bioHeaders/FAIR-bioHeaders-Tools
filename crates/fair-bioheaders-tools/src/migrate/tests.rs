@@ -1601,9 +1601,11 @@ fn vocabularies_are_listed() {
             "migrateNeedReasons",
             "migrateChangeKinds",
             "migrateOperationNames",
-            "migrateErrorKinds"
+            "migrateErrorKinds",
+            "migrateCompression"
         ]
     );
+    assert_eq!(all[6].1, ["plain", "gzip", "bgzf"]);
     assert_eq!(
         all[0].1,
         [
@@ -2020,7 +2022,7 @@ fn a_check_without_room_is_out_of_memory() {
     let result = migrate_record(&engine, &prepared, &options, &report);
     drop(room);
     assert!(
-        matches!(result, Err(MigrateError::OutOfMemory(_))),
+        matches!(result, Err(MigrateError::OutOfMemory { .. })),
         "{result:?}"
     );
 }
@@ -2031,7 +2033,7 @@ fn error_documents_for_io_internal_and_memory() {
     let document = |e: &MigrateError| -> serde_json::Value {
         serde_json::from_str(&e.to_json(&engine)).unwrap()
     };
-    let io = MigrateError::Engine(EngineError::io_at(
+    let io = MigrateError::engine(EngineError::io_at(
         std::path::Path::new("out.fa"),
         &std::io::Error::other("disk full"),
     ));
@@ -2045,11 +2047,11 @@ fn error_documents_for_io_internal_and_memory() {
             .unwrap()
             .contains("disk full")
     );
-    let internal = MigrateError::Engine(EngineError::Internal {
+    let internal = MigrateError::engine(EngineError::Internal {
         message: "boom".into(),
     });
     assert_eq!(document(&internal)["error"]["kind"], "internal");
-    let memory = MigrateError::OutOfMemory("no room".into());
+    let memory = MigrateError::out_of_memory("no room");
     assert_eq!(document(&memory)["error"]["kind"], "out-of-memory");
     // A usage error's message does not repeat its code.
     let usage = MigrateError::usage(

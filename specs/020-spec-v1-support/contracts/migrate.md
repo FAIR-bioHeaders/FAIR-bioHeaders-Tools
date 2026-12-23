@@ -812,7 +812,8 @@ this contract adds the other six.
 
 Kept as `&'static str` enums with `as_str()`, snapshotted in `diagnostics.snapshot.json` under
 their own keys, and never renamed: `status` values (M3), usage error codes (M6.5),
-`needs[].reason` (M7.1), `changes[].kind` (M5, M5.1, `operation`), `error.kind` (M9.2). A
+`needs[].reason` (M7.1), `changes[].kind` (M5, M5.1, `operation`), `error.kind` (M9.2), `compression`
+(M9: `plain`, `gzip`, `bgzf`). A
 consumer must treat an unknown value as "something else" (the Rust enums are
 `#[non_exhaustive]`). The snapshot's `registryVersion` stays `1`: it versions the snapshot's
 format, and new keys are additions, which the registry test already allows.
@@ -1004,12 +1005,13 @@ impl PathMigration {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum MigrateError {
-    /// M6.5; exit 2.
-    Usage { code: UsageCode, pointer: Option<String>, message: String },
+    /// M6.5; exit 2. Each variant is `#[non_exhaustive]`; `context` is opaque and holds
+    /// what the call had read (the M9.2 document's `source`, `container`, `compression`).
+    Usage { code: UsageCode, pointer: Option<String>, message: String, context: ErrorContext },
     /// M12; never an abort; exit 1.
-    OutOfMemory(String),
+    OutOfMemory { message: String, context: ErrorContext },
     /// I/O, invalid argument, internal; exit 1.
-    Engine(EngineError),
+    Engine { error: EngineError, context: ErrorContext },
 }
 impl MigrateError {
     /// The M9.2 error document.
@@ -1027,11 +1029,21 @@ impl Engine {
         -> Result<MigrateStream, MigrateError>;
 }
 
+#[non_exhaustive]
+pub enum MigratePhase {
+    /// Feed the input again to `write`; `output_bytes` is the output's size.
+    #[non_exhaustive]
+    Write { output_bytes: u64 },
+    /// Every other result (boxed: a `Migration` is large).
+    Done(Box<Migration>),
+}
+
 impl MigrateStream {
+    /// At any point; it applies from the next `write`.
     pub fn with_output_budget(self, bytes: usize) -> MigrateStream;
     /// First feed of the whole input.
     pub fn hash(&mut self, chunk: &[u8]) -> Result<(), MigrateError>;
-    /// `Write` when the status is `Migrated` and not `check_only`; otherwise `Done(Migration)`.
+    /// `Write` when the status is `Migrated` and not `check_only`; otherwise `Done`.
     pub fn end_hash(&mut self) -> Result<MigratePhase, MigrateError>;
     /// Second feed of the whole input.
     pub fn write(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> Result<usize, MigrateError>;
