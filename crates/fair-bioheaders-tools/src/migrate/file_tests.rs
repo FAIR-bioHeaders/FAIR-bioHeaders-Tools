@@ -1043,6 +1043,86 @@ fn a_header_only_change_between_the_passes_is_input_changed() {
     assert!(!out.exists() && strays(&dir).is_empty());
 }
 
+/// Pass 1 fed `first`, pass 2 `second`, through the stream form.
+fn two_feeds(engine: &Engine, container: Container, first: &[u8], second: &[u8]) -> Migration {
+    let mut stream = engine
+        .migrate_stream(container, MigrateOptions::default())
+        .unwrap();
+    stream.hash(first).unwrap();
+    assert!(matches!(
+        stream.end_hash().unwrap(),
+        MigratePhase::Write { .. }
+    ));
+    let mut out = Vec::new();
+    let mut rest = second;
+    while !rest.is_empty() {
+        let n = stream.write(rest, &mut out).unwrap();
+        rest = &rest[n..];
+    }
+    stream.finish(&mut out).unwrap()
+}
+
+/// T054a item 28, after review: the whole-input digest is of the raw bytes
+/// as fed, so a header-only change is caught under gzip and BGZF, a change
+/// of length on a header line and a change to the GFF3 lead are caught,
+/// and the same input under another compression in pass 2 is a change too.
+#[test]
+fn header_only_changes_are_caught_in_every_form() {
+    let engine = engine();
+    let input = fasta_of(&fhr21());
+    let text = String::from_utf8(input.clone()).unwrap();
+    let same_length = text
+        .replace("genome: Synthetic genome", "genome: Synthetic genomf")
+        .into_bytes();
+    let longer = text
+        .replace("genome: Synthetic genome", "genome: Synthetic genome two")
+        .into_bytes();
+    assert_ne!(longer.len(), input.len());
+    for changed in [&same_length, &longer] {
+        assert_eq!(
+            strip(Container::Fasta, changed),
+            strip(Container::Fasta, &input)
+        );
+    }
+    let refused = |m: &Migration, what: &str| {
+        assert_eq!(m.status, MigrateStatus::Refused, "{what}");
+        assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"], "{what}");
+        assert!(m.ledger_entry.is_none() && m.checksum_after.is_none(), "{what}");
+    };
+    refused(
+        &two_feeds(&engine, Container::Fasta, &input, &longer),
+        "a longer header line",
+    );
+    for (pack, name) in [(gzip as fn(&[u8]) -> Vec<u8>, "gzip"), (bgzf, "BGZF")] {
+        for changed in [&same_length, &longer] {
+            refused(
+                &two_feeds(&engine, Container::Fasta, &pack(&input), &pack(changed)),
+                name,
+            );
+        }
+        // The same records under another compression in pass 2.
+        refused(
+            &two_feeds(&engine, Container::Fasta, &pack(&input), &input),
+            name,
+        );
+        // The same packed bytes: migrated, as the plain input.
+        let m = two_feeds(&engine, Container::Fasta, &pack(&input), &pack(&input));
+        assert_eq!(m.status, MigrateStatus::Migrated, "{name}");
+    }
+    // GFF3: a change to the lead line before the header lines.
+    let gff3 = gff3_with_directives(0);
+    let gff3_text = String::from_utf8(gff3.clone()).unwrap();
+    let lead_end = gff3_text.find("#~").unwrap();
+    assert!(lead_end > 0, "a GFF3 lead: {gff3_text}");
+    let mut changed = gff3_text[..lead_end].replace("3", "3.1.26");
+    changed.push_str(&gff3_text[lead_end..]);
+    assert_ne!(changed, gff3_text);
+    refused(
+        &two_feeds(&engine, Container::Gff3, &gff3, changed.as_bytes()),
+        "a GFF3 lead line",
+    );
+}
+
 /// T054a item 26 (David, 2026-12-23): `comment-removed` gives the physical
 /// file line (LF, CRLF and a lone CR each end a line; U+0085, U+2028 and
 /// U+2029 are content), and `marker-escaped` counts markers in member
