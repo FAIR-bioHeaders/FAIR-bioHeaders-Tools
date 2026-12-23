@@ -2465,6 +2465,11 @@ impl HashPass {
 pub(crate) struct Restamp {
     pass: Pass<std::io::Sink>,
     keys: std::collections::hash_map::RandomState,
+    /// The stream's header working room (see `Engine::stream_header_room`
+    /// and [`CombineStream::hash`], whose per-call reservation this mirrors):
+    /// reserved before a push while the lead is still held, `STREAM_ROOM`
+    /// once it is not.
+    header_room: usize,
 }
 
 impl Restamp {
@@ -2476,16 +2481,32 @@ impl Restamp {
     ) -> Result<Restamp, CombineError> {
         let stamp = Stamp::new(engine, record, container)?;
         engine.reserve_header_room(&stamp)?;
+        let header_room = engine.stream_header_room(&stamp);
         let keys = std::collections::hash_map::RandomState::new();
         let placeholder = stamp.header(PLACEHOLDER);
         let pass = Pass::new(Arc::new(stamp), Some(placeholder), None, &keys, true);
-        Ok(Restamp { pass, keys })
+        Ok(Restamp {
+            pass,
+            keys,
+            header_room,
+        })
     }
 
-    /// The next stripped bytes.
+    /// The next stripped bytes. Like [`CombineStream::hash`], each call
+    /// reserves its working room first (on Wasm only, see [`room`]), so a
+    /// memory-exhausted migration fails with the documented clean
+    /// [`CombineError::OutOfMemory`] instead of trapping inside the pass.
     pub(crate) fn push(&mut self, data: &[u8]) -> Result<(), CombineError> {
         if self.pass.out_of_memory {
             return Err(stream_out_of_memory());
+        }
+        if !data.is_empty() {
+            let room = if self.pass.lead_done {
+                STREAM_ROOM
+            } else {
+                self.header_room
+            };
+            reserve_room(room, "restamp in chunks")?;
         }
         self.pass.push(data)
     }
