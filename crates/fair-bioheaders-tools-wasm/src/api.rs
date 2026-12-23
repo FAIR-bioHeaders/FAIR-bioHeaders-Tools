@@ -20,6 +20,10 @@ use fair_bioheaders_tools::ConvertStream as EngineConvertStream;
 use fair_bioheaders_tools::VitalStatsStream as EngineVitalStatsStream;
 use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
+use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
+use fair_bioheaders_tools::migrate::{
+    Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePhase, MigrateStatus, Migration,
+};
 use fair_bioheaders_tools::{
     ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
     Engine, EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
@@ -34,7 +38,7 @@ use serde_json::{Map, Value as Json, json};
 
 /// Version of this Wasm interface, `major.minor`. It is separate from the C
 /// ABI's version: the module's exports are not the C ABI's symbols.
-pub const WASM_INTERFACE: (u32, u32) = (0, 11);
+pub const WASM_INTERFACE: (u32, u32) = (0, 12);
 
 /// `FH_E_*` codes, as in `fhcore.h`.
 pub mod rc {
@@ -70,8 +74,15 @@ pub struct Failure {
     /// A machine-readable reason, for the few failures a host may want to
     /// tell apart from others of their code (interface 0.9:
     /// `"sequence-changed"`, a combine stream's second pass that differs
-    /// from its first).
+    /// from its first; interface 0.12: a migrate usage error's code, M6.5,
+    /// such as `"pointer-not-found"`).
     pub reason: Option<&'static str>,
+    /// The M9.2 error document of a failed migrate call (interface 0.12,
+    /// specs/020 contracts/migrate.md M9.2, `snake_case`), as the C ABI's
+    /// `fh_error_message` carries it in `camelCase`; `None` for every
+    /// other failure, and for host misuse of a migrate stream's state
+    /// (`FH_E_STATE`, plain text: T054a item 29).
+    pub document: Option<Box<Json>>,
 }
 
 impl Failure {
@@ -81,11 +92,13 @@ impl Failure {
             code,
             message: message.into(),
             reason: None,
+            document: None,
         }
     }
 
     /// The failure as JSON: `{"error": name, "code": n, "message": text}`,
-    /// with `"reason"` when it has one.
+    /// with `"reason"` when it has one, and last `"document"` (a migrate
+    /// call's M9.2 error document, interface 0.12) when it has one.
     pub fn to_json(&self) -> String {
         let mut doc = json!({
             "error": rc_name(self.code),
@@ -95,7 +108,18 @@ impl Failure {
         if let Some(reason) = self.reason {
             doc["reason"] = json!(reason);
         }
-        doc.to_string()
+        let text = doc.to_string();
+        let Some(document) = &self.document else {
+            return text;
+        };
+        // Written after the head, not cloned into its tree: the document is
+        // the failure's largest part.
+        let mut out = text.into_bytes();
+        out.pop();
+        out.extend_from_slice(b",\"document\":");
+        serde_json::to_writer(&mut out, document).expect("a Vec takes the bytes");
+        out.push(b'}');
+        String::from_utf8(out).expect("JSON is UTF-8")
     }
 }
 
@@ -1694,6 +1718,430 @@ pub fn convert_stream_feed(stream: &mut ConvertStream, chunk: &[u8]) -> Result<S
 /// the concatenated chunks.
 pub fn convert_stream_finish(stream: ConvertStream) -> Result<(String, Vec<u8>), Failure> {
     converted(stream.stream.finish())
+}
+
+// ------------------------------------------------------- migrate (0.12)
+
+/// A failed migrate call (interface 0.12; contracts/migrate.md M9.2,
+/// M13.2): the C ABI's code (`fh_engine_migrate_bytes`) and its message,
+/// with the M9.2 error document (`snake_case`, the Wasm key style) as the
+/// failure's `document` and, for a usage error, its code (M6.5) as the
+/// failure's `reason`. A usage error is `FH_E_INVALID_ARGUMENT`, memory
+/// that runs out `FH_E_RANGE`, an engine error its own code.
+///
+/// In Wasm, room for the document is reserved and released first (it is
+/// built infallibly): when even that does not fit, the failure is the same
+/// code and message without a document, never a trap.
+fn migrate_failure(engine: &Engine, e: &MigrateError) -> Failure {
+    let code = match e {
+        MigrateError::Usage { .. } => rc::INVALID_ARGUMENT,
+        MigrateError::OutOfMemory { .. } => rc::RANGE,
+        MigrateError::Engine { error, .. } => Failure::from(error.clone()).code,
+        _ => rc::INTERNAL,
+    };
+    let mut failure = Failure::new(code, e.to_string());
+    // A usage error's code (M6.5) is its machine-readable reason, as
+    // `"sequence-changed"` is a combine stream's.
+    failure.reason = e.usage_code().map(|c| c.as_str());
+    if reserve_room(ERROR_DOCUMENT_ROOM, "write the migrate error document").is_ok() {
+        failure.document = Some(Box::new(e.to_json_value(engine)));
+    }
+    failure
+}
+
+/// Room for an M9.2 error document (Wasm only): its keys, the source the
+/// call had read and the engine's provenance, a few KiB, with margin.
+const ERROR_DOCUMENT_ROOM: usize = 64 << 10;
+
+/// The `bad-options` usage error (M6.5) for an argument the engine never
+/// sees as a value: an unknown container, an entry that is not a
+/// `ledger_entry` (T054a item 29).
+fn migrate_bad_options(engine: &Engine, message: String) -> Failure {
+    migrate_failure(engine, &MigrateError::bad_options(message))
+}
+
+/// Host misuse of a migrate stream's state: `FH_E_STATE`, plain text, no
+/// document (T054a item 29: it says nothing about the input).
+fn migrate_state(message: &str) -> Failure {
+    Failure::new(rc::STATE, message)
+}
+
+/// `FH_C_*` for migrate: an unknown value is `bad-options`, as in the C ABI.
+fn migrate_container(engine: &Engine, c: i32) -> Result<Container, Failure> {
+    container(c)
+        .map_err(|_| migrate_bad_options(engine, format!("container {c} is not an FH_C_* value")))
+}
+
+/// The options document (M2): `operations`, `edits`, `ledger`,
+/// `check_only`, `label`; empty is the defaults.
+fn migrate_options(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, Failure> {
+    if json.is_empty() {
+        return Ok(MigrateOptions::default());
+    }
+    MigrateOptions::from_json(engine, json).map_err(|e| migrate_failure(engine, &e))
+}
+
+/// An upper estimate of the M9 document's JSON tree (`Migration::to_json`),
+/// for the room reserved before it is built.
+fn migration_tree(m: &Migration) -> usize {
+    let text = |s: Option<&String>| s.map_or(0, |s| 2 * s.len());
+    let value = |v: Option<&Value>| v.map_or(TREE_NODE, value_tree);
+    let mut tree: usize = 96 * TREE_NODE + 8192;
+    for c in &m.changes {
+        tree = tree
+            .saturating_add(16 * TREE_NODE)
+            .saturating_add(text(c.pointer.as_ref()))
+            .saturating_add(text(c.indicator.as_ref()))
+            .saturating_add(text(c.text.as_ref()))
+            .saturating_add(value(c.from.as_ref()))
+            .saturating_add(value(c.to.as_ref()));
+    }
+    for n in &m.needs {
+        tree = tree
+            .saturating_add(16 * TREE_NODE)
+            .saturating_add(2 * (n.pointer.len() + n.message.len()));
+        for s in &n.suggestions {
+            tree = tree.saturating_add(8 * TREE_NODE);
+            for op in &s.operations {
+                tree = tree
+                    .saturating_add(8 * TREE_NODE)
+                    .saturating_add(2 * op.path.len())
+                    .saturating_add(text(op.value_hint.as_ref()))
+                    .saturating_add(value(op.value.as_ref()));
+            }
+        }
+        for line in &n.cli {
+            tree = tree.saturating_add(TREE_NODE + 2 * line.len());
+        }
+    }
+    for d in m
+        .diagnostics
+        .iter()
+        .chain(&m.warnings)
+        .chain(&m.source_warnings)
+    {
+        tree = tree.saturating_add(diagnostic_tree(d));
+    }
+    tree
+}
+
+/// The M9 document of `m` (`snake_case`, `Migration::to_json`'s bytes):
+/// room for its tree reserved first (Wasm only), then written into one
+/// buffer of its exact size, so a document that does not fit is
+/// `FH_E_RANGE` (with the out-of-memory error document when that fits),
+/// never a trap.
+fn migration_document(engine: &Engine, m: &Migration) -> Result<String, Failure> {
+    let built = reserve_room(
+        DOCUMENT_FIXED.saturating_add(migration_tree(m)),
+        "write the migrate document",
+    )
+    .and_then(|()| exact_document(&m.to_json_value(engine)));
+    built.map_err(|f| {
+        migrate_failure(
+            engine,
+            &MigrateError::out_of_memory_after(
+                format!("{}: handing the migrate document to the host", f.message),
+                m,
+            ),
+        )
+    })
+}
+
+/// `fh_migrate_bytes` (interface 0.12; `Engine::migrate_bytes`,
+/// contracts/migrate.md M2, M13.2): the input held whole, `c` any `FH_C_*`
+/// value, `options` the options document (empty: the defaults). The JSON
+/// is the M9 document (`snake_case`); the output (`migrated` without
+/// `check_only`) is returned beside it, empty otherwise. A failure carries
+/// the M9.2 document.
+pub fn migrate_bytes(
+    engine: &Engine,
+    c: i32,
+    input: &[u8],
+    options: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let container = migrate_container(engine, c)?;
+    let options = migrate_options(engine, options)?;
+    let mut m = engine
+        .migrate_bytes(container, input, &options)
+        .map_err(|e| migrate_failure(engine, &e))?;
+    let output = m.output.take().unwrap_or_default();
+    let json = migration_document(engine, &m)?;
+    Ok((json, output))
+}
+
+/// A chunked migrate (`fh_migrate_stream_*`, interface 0.12): the engine's
+/// push form, [`EngineMigrateStream`], fed the input twice; the pass the
+/// host is in; the document once pass 1 decided the input does not
+/// migrate (`done`); and the engine, for the documents' provenance.
+pub struct MigrateStream {
+    stream: Option<EngineMigrateStream>,
+    engine: Engine,
+    pass: MigratePass,
+    done: Option<String>,
+}
+
+/// The pass a chunked migrate is in, as the host sees it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MigratePass {
+    Hash,
+    Write,
+    /// Pass 1 ended with every status but `migrated` (or a `check_only`
+    /// run): no pass 2, `finish` returns the document.
+    Done,
+}
+
+/// A call on a chunked migrate, for its order check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MigrateCall {
+    Hash,
+    HashEnd,
+    Write,
+    Finish,
+}
+
+impl MigrateStream {
+    /// The order check, before the call's arguments (`FH_E_STATE`, plain
+    /// text): `hash` and its end in pass 1, `write` in pass 2, `finish` in
+    /// pass 2 or once pass 1 said `done`.
+    pub fn expect(&self, call: MigrateCall) -> Result<(), Failure> {
+        match (call, self.pass) {
+            (MigrateCall::Hash | MigrateCall::HashEnd, MigratePass::Hash)
+            | (MigrateCall::Write, MigratePass::Write)
+            | (MigrateCall::Finish, MigratePass::Write | MigratePass::Done) => Ok(()),
+            (MigrateCall::Write | MigrateCall::Finish, MigratePass::Hash) => Err(migrate_state(
+                "the first pass is not over (fh_migrate_stream_hash_end comes first)",
+            )),
+            (MigrateCall::Write, MigratePass::Done) => Err(migrate_state(
+                "the input does not migrate: there is no second pass \
+                 (fh_migrate_stream_finish returns the document)",
+            )),
+            (MigrateCall::Hash | MigrateCall::HashEnd, _) => {
+                Err(migrate_state("the first pass is over"))
+            }
+        }
+    }
+
+    fn live(&mut self) -> Result<&mut EngineMigrateStream, Failure> {
+        self.stream
+            .as_mut()
+            .ok_or_else(|| migrate_state("the migrate stream is finished"))
+    }
+}
+
+/// `fh_migrate_stream_new`: a chunked migrate of `c` (any `FH_C_*` value)
+/// with `options` (the options document; empty: the defaults). M3.1 step 1
+/// (the options alone) is decided here: a usage error is a call failure
+/// with the M9.2 document.
+pub fn migrate_stream_new(
+    engine: &Engine,
+    c: i32,
+    options: &[u8],
+) -> Result<MigrateStream, Failure> {
+    let container = migrate_container(engine, c)?;
+    let options = migrate_options(engine, options)?;
+    let stream = engine
+        .migrate_stream(container, options)
+        .map_err(|e| migrate_failure(engine, &e))?;
+    Ok(MigrateStream {
+        stream: Some(stream),
+        engine: engine.clone(),
+        pass: MigratePass::Hash,
+        done: None,
+    })
+}
+
+/// `fh_migrate_stream_hash`: pass 1, `{"progress": "need-more"}`. The whole
+/// chunk is consumed; nothing is released. A refusal is decided at the end
+/// of the pass, so there is no `rejected` here; a usage error found once
+/// the header block has ended (M3.1 step 2: `no-target`,
+/// `reserved-pointer`) is a call failure with the M9.2 document.
+pub fn migrate_stream_hash(stream: &mut MigrateStream, chunk: &[u8]) -> Result<String, Failure> {
+    let engine = stream.engine.clone();
+    stream
+        .live()?
+        .hash(chunk)
+        .map_err(|e| migrate_failure(&engine, &e))?;
+    Ok(progress_json("need-more"))
+}
+
+/// `fh_migrate_stream_hash_end`: the end of pass 1. `{"progress":
+/// "write", "output_bytes": n}` when the input migrates (not
+/// `check_only`): feed it again to `write`, then `finish`. Otherwise
+/// `{"progress": "done", "document": {...}}` with the M9 document, which
+/// `finish` returns again (no pass 2).
+pub fn migrate_stream_hash_end(stream: &mut MigrateStream) -> Result<String, Failure> {
+    let engine = stream.engine.clone();
+    let phase = stream
+        .live()?
+        .end_hash()
+        .map_err(|e| migrate_failure(&engine, &e))?;
+    match phase {
+        MigratePhase::Write { output_bytes, .. } => {
+            stream.pass = MigratePass::Write;
+            Ok(json!({ "progress": "write", "output_bytes": output_bytes }).to_string())
+        }
+        MigratePhase::Done(m) => {
+            stream.stream = None;
+            let document = migration_document(&engine, &m)?;
+            drop(m);
+            let head = br#"{"progress":"done","document":"#;
+            let mut out = Vec::new();
+            if out
+                .try_reserve_exact(head.len() + document.len() + 1)
+                .is_err()
+            {
+                return Err(migrate_failure(
+                    &engine,
+                    &MigrateError::out_of_memory(
+                        "memory ran out handing the migrate document to the host",
+                    ),
+                ));
+            }
+            out.extend_from_slice(head);
+            out.extend_from_slice(document.as_bytes());
+            out.push(b'}');
+            stream.done = Some(document);
+            stream.pass = MigratePass::Done;
+            Ok(String::from_utf8(out).expect("JSON is UTF-8"))
+        }
+        _ => Err(migrate_failure(
+            &engine,
+            &MigrateError::from(EngineError::Internal {
+                message: "a migrate phase this interface does not know".into(),
+            }),
+        )),
+    }
+}
+
+/// `fh_migrate_stream_write`: pass 2, `{"progress": "need-more",
+/// "consumed": k}` and the output this call released (the header first).
+/// A call stops once it has released its output budget (about 1 MiB), so
+/// `consumed` may be less than the chunk: the host feeds the rest again.
+/// The output is provisional until `finish` returns `migrated` (T054a item
+/// 27): a metadata input's output comes whole from `finish`.
+pub fn migrate_stream_write(
+    stream: &mut MigrateStream,
+    chunk: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let engine = stream.engine.clone();
+    let mut out = Vec::new();
+    let consumed = stream
+        .live()?
+        .write(chunk, &mut out)
+        .map_err(|e| migrate_failure(&engine, &e))?;
+    Ok((
+        json!({ "progress": "need-more", "consumed": consumed }).to_string(),
+        out,
+    ))
+}
+
+/// `fh_migrate_stream_finish`: the M9 document and the last output bytes
+/// (a metadata output whole). When the second pass differed from the
+/// first the status is `refused` (`MIGRATE.input-changed`, M12) and the
+/// data is empty: the output already released is wrong, discard it. After
+/// `done` it is that document, with no data.
+pub fn migrate_stream_finish(stream: MigrateStream) -> Result<(String, Vec<u8>), Failure> {
+    let MigrateStream {
+        stream,
+        engine,
+        pass: _,
+        done,
+    } = stream;
+    let Some(mut live) = stream else {
+        return Ok((
+            done.expect("a stream without its engine stream is done"),
+            Vec::new(),
+        ));
+    };
+    let mut out = Vec::new();
+    let m = live
+        .finish(&mut out)
+        .map_err(|e| migrate_failure(&engine, &e))?;
+    drop(live);
+    if m.status != MigrateStatus::Migrated {
+        out = Vec::new();
+    }
+    let json = migration_document(&engine, &m)?;
+    Ok((json, out))
+}
+
+/// A `ledger_entry` (M8.3) as the host passes it: empty or `null` for none,
+/// else an object with exactly the keys `file` (a string or null; may be
+/// absent), `header_type`, `old` and `new` (strings). Anything else is
+/// `bad-options`, as PyO3 refuses a dict with other keys.
+fn ledger_entry(engine: &Engine, entry: &[u8]) -> Result<Option<LedgerEntry>, Failure> {
+    let bad = |m: &str| migrate_bad_options(engine, format!("entry: {m}"));
+    if entry.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let cap = engine
+        .provenance()
+        .limits_applied
+        .iter()
+        .find(|(kind, _, _)| kind == LimitKind::MetadataBytes.as_str())
+        .map_or(u64::MAX, |&(_, value, _)| value);
+    if entry.len() as u64 > cap {
+        return Err(bad(&format!(
+            "over the metadata_bytes limit of {cap} bytes"
+        )));
+    }
+    let parsed: Json = serde_json::from_slice(entry).map_err(|e| bad(&format!("not JSON: {e}")))?;
+    let Json::Object(map) = parsed else {
+        if parsed.is_null() {
+            return Ok(None);
+        }
+        return Err(bad("must be a ledger_entry object or null"));
+    };
+    for key in map.keys() {
+        if !matches!(key.as_str(), "file" | "header_type" | "old" | "new") {
+            return Err(bad(&format!("unknown key {key:?}")));
+        }
+    }
+    let string = |key: &str| match map.get(key) {
+        Some(Json::String(s)) => Ok(s.clone()),
+        _ => Err(bad(&format!("{key} must be a string"))),
+    };
+    let file = match map.get("file") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(s)) => Some(s.clone()),
+        Some(_) => return Err(bad("file must be a string or null")),
+    };
+    Ok(Some(LedgerEntry::new(
+        file,
+        string("header_type")?,
+        string("old")?,
+        string("new")?,
+    )))
+}
+
+/// `fh_migrate_ledger_merge` (interface 0.12; M8): the ledger document
+/// (`snake_case`, `Ledger::rewrite_json`) with `entry` (a report's
+/// `ledger_entry`, or empty/`null` to normalise) merged into `ledger` (the
+/// current ledger's text; empty or only white space is an empty ledger,
+/// named `ledger` in messages). The JSON is `{"ledger_bytes": n}` and the
+/// ledger is the result's data. A ledger that does not read, or that this
+/// engine cannot write back without dropping data, is `bad-ledger`; a
+/// conflicting entry `ledger-conflict` (M8.1); both `FH_E_INVALID_ARGUMENT`
+/// with the M9.2 document. This call cannot know whether the output the
+/// entry names is in place: the host writes the ledger only after it
+/// committed that output (M8.3).
+pub fn ledger_merge(
+    engine: &Engine,
+    ledger: &[u8],
+    entry: &[u8],
+) -> Result<(String, Vec<u8>), Failure> {
+    let entry = ledger_entry(engine, entry)?;
+    let fail = |e: MigrateError| migrate_failure(engine, &e);
+    let mut merged = Ledger::from_json_with(engine, ledger, "ledger").map_err(fail)?;
+    if let Some(entry) = entry {
+        merged.insert(entry).map_err(fail)?;
+    }
+    let text = merged.rewrite_json().map_err(fail)?;
+    drop(merged);
+    Ok((
+        json!({ "ledger_bytes": text.len() }).to_string(),
+        text.into_bytes(),
+    ))
 }
 
 /// `FH_PL_REQUIRE_ALL`: promote every unchecked claim to a failure.

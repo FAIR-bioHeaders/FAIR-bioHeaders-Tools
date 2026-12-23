@@ -259,6 +259,62 @@ function run(core, engines, c) {
         core.rawVoid("fh_stream_free", s.handle);
       }
     }
+    case "migrate":
+      // Interface 0.12.
+      return core.raw("fh_migrate_bytes", engine(), c.container, input(c.data), utf8(c.migrate_options));
+    case "migrate_stream": {
+      // Interface 0.12. New; pass 1 (the input in `hash_chunk` pieces or the
+      // listed `hash_chunks`); its end; when it says "write", pass 2 (the
+      // `second` input or the input again, each piece fed again from what it
+      // consumed); finish. The data is every output byte released,
+      // concatenated.
+      const s = core.raw("fh_migrate_stream_new", engine(), c.container, utf8(c.migrate_options));
+      if (s.rc !== 0) return s;
+      try {
+        const sizes = (pass, len) => {
+          if (c[`${pass}_chunks`]) return c[`${pass}_chunks`];
+          const out = [];
+          for (let i = 0; i < len; i += c[`${pass}_chunk`]) out.push(Math.min(c[`${pass}_chunk`], len - i));
+          return out;
+        };
+        const data = input(c.data);
+        let at = 0;
+        for (const n of sizes("hash", data.length)) {
+          const f = core.raw("fh_migrate_stream_hash", s.handle, data.subarray(at, at + n));
+          at += n;
+          if (f.rc !== 0) return f;
+        }
+        const end = core.raw("fh_migrate_stream_hash_end", s.handle);
+        if (end.rc !== 0) return end;
+        const pieces = [];
+        if (JSON.parse(end.json).progress === "write") {
+          const again = c.second ? input(c.second) : data;
+          let at = 0;
+          for (const n of sizes("write", again.length)) {
+            let rest = again.subarray(at, at + n);
+            at += n;
+            for (;;) {
+              const f = core.raw("fh_migrate_stream_write", s.handle, rest);
+              if (f.rc !== 0) return f;
+              if (f.data.length >= 2 ** 21 + 1032 * 1024 + 64 * 1024) throw new Error(`${c.id}: one write released ${f.data.length} bytes`);
+              pieces.push(f.data);
+              const progress = JSON.parse(f.json);
+              if (rest.length > 0 && !(progress.consumed > 0)) throw new Error(`${c.id}: no progress`);
+              rest = rest.subarray(progress.consumed);
+              if (rest.length === 0) break;
+            }
+          }
+        }
+        const fin = core.raw("fh_migrate_stream_finish", s.handle);
+        if (fin.rc !== 0) return fin;
+        pieces.push(fin.data);
+        return { ...fin, data: Buffer.concat(pieces) };
+      } finally {
+        core.rawVoid("fh_stream_free", s.handle);
+      }
+    }
+    case "ledger_merge":
+      return core.raw("fh_migrate_ledger_merge", engine(), input(c.ledger), input(c.entry));
     case "parent_links": {
       // A file named by several parents is read and copied in once.
       const files = new Map();
