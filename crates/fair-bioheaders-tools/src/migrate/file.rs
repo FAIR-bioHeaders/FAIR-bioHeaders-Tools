@@ -19,8 +19,10 @@
 //! (the returned ledger entry) is decided. **Pass 2** (only `migrated`,
 //! not `check_only`) is `combine`'s write pass ([`CombineStream`]): it
 //! writes `lead + header + body` from a second read, and a keyed digest and
-//! the length of the stripped stream must equal pass 1's, else the input
-//! changed (`MIGRATE.input-changed`). Every byte written is fed to a second
+//! the length of the stripped stream must equal pass 1's, and so must a
+//! keyed digest and the length of the whole raw input (header lines
+//! included: T054a item 28), else the input changed
+//! (`MIGRATE.input-changed`). Every byte written is fed to a second
 //! `Verify` stream: the output must verify under the target contract
 //! (M10.1), or the call is an internal error.
 //!
@@ -234,11 +236,12 @@ struct Hashing {
     /// A metadata input (or one not yet sniffed): its bytes; `None` once
     /// it is known to be a sequence file.
     raw: Option<Vec<u8>>,
-    /// The keyed digest and length of the raw input (a metadata input's
-    /// pass 2 compares them; updated only while `raw` is held, since a
-    /// sequence file's pass 2 compares its stripped stream instead).
-    /// SipHash's `write` is concatenative (it buffers partial words), so
-    /// the digest does not depend on how the input is split.
+    /// The keyed digest and length of the whole raw input, header lines
+    /// included: pass 2 compares them, so a change anywhere in the input
+    /// between the passes, a header-only change too, is
+    /// `MIGRATE.input-changed` (T054a item 28, David 2026-12-23). SipHash's
+    /// `write` is concatenative (it buffers partial words), so the digest
+    /// does not depend on how the input is split.
     digest: std::collections::hash_map::DefaultHasher,
     length: u64,
     /// `LIMIT.header-bytes` for body bytes among the header lines (M12).
@@ -252,6 +255,12 @@ enum Writing {
         check: Box<crate::engine::Verifier>,
         /// The input changed: everything else is ignored until `finish`.
         changed: bool,
+        /// The keyed digest and length of the raw input read so far, and
+        /// pass 1's (the whole input: a header-only change is caught here,
+        /// the stripped stream's check catches the rest).
+        digest: std::collections::hash_map::DefaultHasher,
+        length: u64,
+        expected: (u64, u64),
     },
     Metadata {
         output: Vec<u8>,
@@ -382,9 +391,7 @@ impl<'o> Core<'o> {
                 let take = (16 - h.head.len()).min(piece.len());
                 h.head.extend_from_slice(&piece[..take]);
             }
-            if h.raw.is_some() {
-                h.digest.write(piece);
-            }
+            h.digest.write(piece);
             h.length += piece.len() as u64;
             if let Some(raw) = &mut h.raw {
                 if raw.len() as u64 + piece.len() as u64 > metadata_cap {
@@ -700,6 +707,9 @@ impl<'o> Core<'o> {
                 stream: Box::new(stream),
                 check: Box::new(check),
                 changed: false,
+                digest: self.keys.build_hasher(),
+                length: 0,
+                expected: (h.digest.finish(), h.length),
             }),
             Box::new(m),
         );
@@ -910,6 +920,9 @@ impl<'o> Core<'o> {
                 stream,
                 check,
                 changed,
+                digest,
+                length,
+                ..
             } => {
                 if *changed {
                     return Ok(chunk.len());
@@ -917,6 +930,8 @@ impl<'o> Core<'o> {
                 let before = out.len();
                 match stream.write(chunk, out) {
                     Ok(consumed) => {
+                        digest.write(&chunk[..consumed]);
+                        *length += consumed as u64;
                         check.try_feed(&out[before..]).map_err(from_verify)?;
                         Ok(consumed)
                     }
@@ -956,6 +971,9 @@ impl<'o> Core<'o> {
                 mut stream,
                 check,
                 changed,
+                digest,
+                length,
+                expected,
             } => {
                 if changed {
                     return Ok(input_changed(m));
@@ -967,6 +985,10 @@ impl<'o> Core<'o> {
                     Err(CombineError::Rejected(_)) => return Ok(input_changed(m)),
                     Err(e) if e.is_sequence_changed() => return Ok(input_changed(m)),
                     Err(e) => return Err(from_combine(e)),
+                }
+                // The whole input, header lines included (T054a item 28).
+                if (digest.finish(), length) != expected {
+                    return Ok(input_changed(m));
                 }
                 check.try_feed(&out[before..]).map_err(from_verify)?;
                 let report = check.try_finish().map_err(from_verify)?;
@@ -1335,10 +1357,11 @@ fn strip_error(error: StripError) -> MigrateError {
 /// [`Engine::migrate_bytes`]'s for the same input, however either pass is
 /// split. Pass 2 must feed the bytes pass 1 did: when it does not, `finish`
 /// returns a `refused` migration with `MIGRATE.input-changed`, and the
-/// output already released is wrong (discard it). A change to the header
-/// lines alone between the passes is not seen: pass 2 writes the header of
-/// pass 1, and the payload is checked, so the output is still a correct
-/// migration of the input pass 1 read. After an error every call is
+/// output already released is wrong (discard it). The whole input is
+/// compared, header lines included, so a change to the header lines alone
+/// is `MIGRATE.input-changed` too (T054a item 28). A file's output is
+/// provisional until `finish` succeeds; a metadata output is released
+/// whole by `finish` (T054a item 27). After an error every call is
 /// [`EngineError::State`]. Every call runs under the engine's panic guard.
 pub struct MigrateStream {
     core: Core<'static>,

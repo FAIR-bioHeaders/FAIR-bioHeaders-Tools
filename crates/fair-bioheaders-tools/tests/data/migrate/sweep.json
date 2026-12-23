@@ -558,118 +558,6 @@
       "warnings": [],
       "checksum_after": "NJGyJxUOrqPTyfzf4znxqVRpUH4gGpg7NuqI2T0kl8I="
     },
-    "microdata-canonical": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-first-attribute-wins": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-implied-end-tags": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-nested-unrelated-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes-elsewhere-ignored": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-html-escaping": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-non-ascii": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-utf8-bom": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-typed-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-untyped-schema-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-embedded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-keys-reordered": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-legacy-software-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-versioned-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-author-name-type": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-export-terms": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-other-scheme": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-script-escaped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-link-scheme-warning": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-expanded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-graph-single-node": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-url-array": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-iri-as-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fhp-fasta-lf": {
       "status": "needs-input",
       "needs": [
@@ -1620,14 +1508,6 @@
       ],
       "supplied_checksum_after": "Pr8ltLa99rjLqvlf6O3OyXXmTDT/rw54rc1KUDDgZ4c="
     },
-    "microdata-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fasta-extension-fields": {
       "status": "migrated",
       "needs": [],
@@ -1737,14 +1617,6 @@
         "checksum"
       ],
       "supplied_checksum_after": "1+RsoLdcouSh8j5sFh/l9YUYNWO5Ygs5ZQdNyNu8f0I="
-    },
-    "jsonld-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fasta-tab-on-checksum-line": {
       "status": "refused",
@@ -2486,118 +2358,6 @@
       "warnings": [],
       "checksum_after": null
     },
-    "microdata-no-fhr-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-two-fhr-scopes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-genome-only-in-nested-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch-value-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attribute-applies": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-repeated-single-valued": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-schema-invalid": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nested-extra-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-duplicate-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-missing-checksum": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-type-object": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-and-subjectof": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-remapped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-schemaorg-vocab": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-extended": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-import": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-nested": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nest": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-remote-context": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-unknown-term": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-nodes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-genome-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-flattened": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-datetime-datecreated": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-root-id": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fhp-fasta-sequence-tampered": {
       "status": "refused",
       "needs": [],
@@ -3267,18 +3027,6 @@
       ],
       "warnings": [],
       "checksum_after": null
-    },
-    "jsonld-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-extension-field-general": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     }
   },
   "C-SOURCE": {
@@ -3839,118 +3587,6 @@
       "diagnostics": [],
       "warnings": [],
       "checksum_after": "NJGyJxUOrqPTyfzf4znxqVRpUH4gGpg7NuqI2T0kl8I="
-    },
-    "microdata-canonical": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-first-attribute-wins": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-implied-end-tags": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-nested-unrelated-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes-elsewhere-ignored": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-html-escaping": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-non-ascii": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-utf8-bom": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-typed-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-untyped-schema-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-embedded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-keys-reordered": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-legacy-software-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-versioned-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-author-name-type": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-export-terms": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-other-scheme": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-script-escaped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-link-scheme-warning": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-expanded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-graph-single-node": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-url-array": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-iri-as-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fhp-fasta-lf-canonical-parent": {
       "status": "migrated",
@@ -4532,14 +4168,6 @@
       ],
       "checksum_after": "Ijs7d1pJQ2xFOHp8cPTrSeSYtSCspdLZm7bsMB3iS20="
     },
-    "microdata-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fasta-extension-fields": {
       "status": "migrated",
       "needs": [],
@@ -4623,14 +4251,6 @@
         "MIGRATE.parent-unmapped"
       ],
       "checksum_after": "SPR39L/WVW24BWcYCCLBu3NBF5n8rl0GFI7E5Z7IGVg="
-    },
-    "jsonld-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fasta-extension-flow-mapping": {
       "status": "migrated",
@@ -5483,126 +5103,6 @@
       ],
       "warnings": [],
       "checksum_after": null
-    },
-    "microdata-no-fhr-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-two-fhr-scopes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-genome-only-in-nested-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemref": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch-value-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attribute-applies": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-repeated-single-valued": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-schema-invalid": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nested-extra-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-duplicate-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-missing-checksum": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-type-object": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-and-subjectof": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-remapped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-schemaorg-vocab": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-extended": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-import": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-nested": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nest": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-remote-context": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-unknown-term": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-nodes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-genome-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-flattened": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-datetime-datecreated": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-direction-value": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-root-id": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fhp-fasta-busco-lineage-dotted-version-1-0-canonical-parent": {
       "status": "refused",
@@ -6324,18 +5824,6 @@
       "warnings": [],
       "checksum_after": null
     },
-    "jsonld-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-extension-field-general": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fasta-fhgff3-header-canonical-parent": {
       "status": "refused",
       "needs": [],
@@ -7026,118 +6514,6 @@
       "warnings": [],
       "checksum_after": "NJGyJxUOrqPTyfzf4znxqVRpUH4gGpg7NuqI2T0kl8I="
     },
-    "microdata-canonical": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-first-attribute-wins": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-token-list": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-implied-end-tags": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-nested-unrelated-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attributes-elsewhere-ignored": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-html-escaping": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-non-ascii": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-utf8-bom": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-typed-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-untyped-schema-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-embedded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-canonical-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-keys-reordered": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-legacy-software-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-versioned-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-url": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-author-name-type": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-export-terms": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-other-scheme": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-script-escaped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-link-scheme-warning": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-expanded": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-graph-single-node": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-url-array": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-iri-as-string": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fhp-fasta-lf-canonical-parent": {
       "status": "migrated",
       "needs": [],
@@ -7718,14 +7094,6 @@
       ],
       "checksum_after": "Ijs7d1pJQ2xFOHp8cPTrSeSYtSCspdLZm7bsMB3iS20="
     },
-    "microdata-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-schema-raw-main-version-1": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fasta-extension-fields": {
       "status": "migrated",
       "needs": [],
@@ -7835,14 +7203,6 @@
       "diagnostics": [],
       "warnings": [],
       "checksum_after": "POg6o65q0o0uVhvhLMs1aPv8wCZQFBxtJZCFrMl+glI="
-    },
-    "jsonld-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-fields-left-out": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fasta-extension-flow-mapping": {
       "status": "migrated",
@@ -8315,14 +7675,6 @@
         "MIGRATE.parent-unmapped"
       ],
       "checksum_after": "Ijs7d1pJQ2xFOHp8cPTrSeSYtSCspdLZm7bsMB3iS20="
-    },
-    "jsonld-fhr3-canonical": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-fhr3": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fhp-fasta-cr": {
       "status": "migrated",
@@ -9123,126 +8475,6 @@
       ],
       "warnings": [],
       "checksum_after": null
-    },
-    "microdata-no-fhr-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-two-fhr-scopes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-genome-only-in-nested-scope": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemref": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemtype-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-itemprop-repeated-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-type-mismatch-value-attribute": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-value-attribute-applies": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-repeated-single-valued": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-schema-invalid": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nested-extra-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-duplicate-key": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-missing-checksum": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-type-object": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-documentation-and-subjectof": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-remapped": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-schemaorg-vocab": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-extended": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-import": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-context-nested": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-nest": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-remote-context": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-unknown-term": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-nodes": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-two-genome-values": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-flattened": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-datetime-datecreated": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-direction-value": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-root-id": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fhp-fasta-busco-lineage-dotted-version-1-0-canonical-parent": {
       "status": "refused",
@@ -9983,18 +9215,6 @@
       ],
       "warnings": [],
       "checksum_after": null
-    },
-    "jsonld-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "jsonld-extension-field-general": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-extension-field": {
-      "status": "usage-error",
-      "code": "unsupported-container"
     },
     "fasta-fhgff3-header-canonical-parent": {
       "status": "refused",
@@ -11186,14 +10406,6 @@
       "warnings": [],
       "checksum_after": null
     },
-    "jsonld-fhr3-ror-personal": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
-    "microdata-fhr3-empty-author": {
-      "status": "usage-error",
-      "code": "unsupported-container"
-    },
     "fhp-fasta-cr-normalized-checksum": {
       "status": "refused",
       "needs": [],
@@ -11234,5 +10446,210 @@
       "warnings": [],
       "checksum_after": null
     }
+  },
+  "excluded": {
+    "C-FROZEN": [
+      "microdata-canonical",
+      "microdata-first-attribute-wins",
+      "microdata-itemtype-token-list",
+      "microdata-itemprop-token-list",
+      "microdata-implied-end-tags",
+      "microdata-nested-unrelated-scope",
+      "microdata-value-attributes",
+      "microdata-value-attributes-elsewhere-ignored",
+      "microdata-html-escaping",
+      "microdata-non-ascii",
+      "microdata-utf8-bom",
+      "microdata-typed-values",
+      "microdata-untyped-schema-values",
+      "jsonld-canonical-embedded",
+      "jsonld-canonical-url",
+      "jsonld-keys-reordered",
+      "jsonld-legacy-software-string",
+      "jsonld-schema-versioned-url",
+      "jsonld-documentation-url",
+      "jsonld-author-name-type",
+      "jsonld-export-terms",
+      "jsonld-documentation-other-scheme",
+      "jsonld-script-escaped",
+      "jsonld-link-scheme-warning",
+      "jsonld-expanded",
+      "jsonld-graph-single-node",
+      "jsonld-context-url-array",
+      "jsonld-iri-as-string",
+      "microdata-schema-raw-main-version-1",
+      "jsonld-schema-raw-main-version-1",
+      "jsonld-extension-fields-left-out",
+      "microdata-extension-fields-left-out",
+      "microdata-no-fhr-scope",
+      "microdata-two-fhr-scopes",
+      "microdata-genome-only-in-nested-scope",
+      "microdata-itemtype-repeated-attribute",
+      "microdata-itemprop-repeated-attribute",
+      "microdata-type-mismatch",
+      "microdata-type-mismatch-value-attribute",
+      "microdata-value-attribute-applies",
+      "microdata-repeated-single-valued",
+      "microdata-schema-invalid",
+      "jsonld-nested-extra-key",
+      "jsonld-duplicate-key",
+      "jsonld-missing-checksum",
+      "jsonld-type-object",
+      "jsonld-documentation-and-subjectof",
+      "jsonld-context-remapped",
+      "jsonld-context-schemaorg-vocab",
+      "jsonld-context-extended",
+      "jsonld-context-import",
+      "jsonld-context-nested",
+      "jsonld-nest",
+      "jsonld-remote-context",
+      "jsonld-unknown-term",
+      "jsonld-two-nodes",
+      "jsonld-two-genome-values",
+      "jsonld-flattened",
+      "jsonld-datetime-datecreated",
+      "jsonld-root-id",
+      "jsonld-extension-field",
+      "jsonld-extension-field-general",
+      "microdata-extension-field"
+    ],
+    "C-SOURCE": [
+      "microdata-canonical",
+      "microdata-first-attribute-wins",
+      "microdata-itemtype-token-list",
+      "microdata-itemprop-token-list",
+      "microdata-implied-end-tags",
+      "microdata-nested-unrelated-scope",
+      "microdata-value-attributes",
+      "microdata-value-attributes-elsewhere-ignored",
+      "microdata-html-escaping",
+      "microdata-non-ascii",
+      "microdata-utf8-bom",
+      "microdata-typed-values",
+      "microdata-untyped-schema-values",
+      "jsonld-canonical-embedded",
+      "jsonld-canonical-url",
+      "jsonld-keys-reordered",
+      "jsonld-legacy-software-string",
+      "jsonld-schema-versioned-url",
+      "jsonld-documentation-url",
+      "jsonld-author-name-type",
+      "jsonld-export-terms",
+      "jsonld-documentation-other-scheme",
+      "jsonld-script-escaped",
+      "jsonld-link-scheme-warning",
+      "jsonld-expanded",
+      "jsonld-graph-single-node",
+      "jsonld-context-url-array",
+      "jsonld-iri-as-string",
+      "microdata-schema-raw-main-version-1",
+      "jsonld-schema-raw-main-version-1",
+      "jsonld-extension-fields-left-out",
+      "microdata-extension-fields-left-out",
+      "microdata-no-fhr-scope",
+      "microdata-two-fhr-scopes",
+      "microdata-genome-only-in-nested-scope",
+      "microdata-itemref",
+      "microdata-itemtype-repeated-attribute",
+      "microdata-itemprop-repeated-attribute",
+      "microdata-type-mismatch",
+      "microdata-type-mismatch-value-attribute",
+      "microdata-value-attribute-applies",
+      "microdata-repeated-single-valued",
+      "microdata-schema-invalid",
+      "jsonld-nested-extra-key",
+      "jsonld-duplicate-key",
+      "jsonld-missing-checksum",
+      "jsonld-type-object",
+      "jsonld-documentation-and-subjectof",
+      "jsonld-context-remapped",
+      "jsonld-context-schemaorg-vocab",
+      "jsonld-context-extended",
+      "jsonld-context-import",
+      "jsonld-context-nested",
+      "jsonld-nest",
+      "jsonld-remote-context",
+      "jsonld-unknown-term",
+      "jsonld-two-nodes",
+      "jsonld-two-genome-values",
+      "jsonld-flattened",
+      "jsonld-datetime-datecreated",
+      "jsonld-direction-value",
+      "jsonld-root-id",
+      "jsonld-extension-field",
+      "jsonld-extension-field-general",
+      "microdata-extension-field"
+    ],
+    "C-V100": [
+      "microdata-canonical",
+      "microdata-first-attribute-wins",
+      "microdata-itemtype-token-list",
+      "microdata-itemprop-token-list",
+      "microdata-implied-end-tags",
+      "microdata-nested-unrelated-scope",
+      "microdata-value-attributes",
+      "microdata-value-attributes-elsewhere-ignored",
+      "microdata-html-escaping",
+      "microdata-non-ascii",
+      "microdata-utf8-bom",
+      "microdata-typed-values",
+      "microdata-untyped-schema-values",
+      "jsonld-canonical-embedded",
+      "jsonld-canonical-url",
+      "jsonld-keys-reordered",
+      "jsonld-legacy-software-string",
+      "jsonld-schema-versioned-url",
+      "jsonld-documentation-url",
+      "jsonld-author-name-type",
+      "jsonld-export-terms",
+      "jsonld-documentation-other-scheme",
+      "jsonld-script-escaped",
+      "jsonld-link-scheme-warning",
+      "jsonld-expanded",
+      "jsonld-graph-single-node",
+      "jsonld-context-url-array",
+      "jsonld-iri-as-string",
+      "microdata-schema-raw-main-version-1",
+      "jsonld-schema-raw-main-version-1",
+      "jsonld-extension-fields-left-out",
+      "microdata-extension-fields-left-out",
+      "jsonld-fhr3-canonical",
+      "microdata-fhr3",
+      "microdata-no-fhr-scope",
+      "microdata-two-fhr-scopes",
+      "microdata-genome-only-in-nested-scope",
+      "microdata-itemref",
+      "microdata-itemtype-repeated-attribute",
+      "microdata-itemprop-repeated-attribute",
+      "microdata-type-mismatch",
+      "microdata-type-mismatch-value-attribute",
+      "microdata-value-attribute-applies",
+      "microdata-repeated-single-valued",
+      "microdata-schema-invalid",
+      "jsonld-nested-extra-key",
+      "jsonld-duplicate-key",
+      "jsonld-missing-checksum",
+      "jsonld-type-object",
+      "jsonld-documentation-and-subjectof",
+      "jsonld-context-remapped",
+      "jsonld-context-schemaorg-vocab",
+      "jsonld-context-extended",
+      "jsonld-context-import",
+      "jsonld-context-nested",
+      "jsonld-nest",
+      "jsonld-remote-context",
+      "jsonld-unknown-term",
+      "jsonld-two-nodes",
+      "jsonld-two-genome-values",
+      "jsonld-flattened",
+      "jsonld-datetime-datecreated",
+      "jsonld-direction-value",
+      "jsonld-root-id",
+      "jsonld-extension-field",
+      "jsonld-extension-field-general",
+      "microdata-extension-field",
+      "jsonld-fhr3-ror-personal",
+      "microdata-fhr3-empty-author"
+    ]
   }
 }
