@@ -448,7 +448,7 @@ public final class FhEngine implements AutoCloseable {
      * divergences} is empty.
      *
      * <p>This Java method retains the historical report (enabled flag 1 alone) on Wasm
-     * interface 0.11. The JavaScript method also requests D4 evidence with flag 4.
+     * interface 0.11 and later. The JavaScript method also requests D4 evidence with flag 4.
      *
      * <p>The module holds the carrier and every predecessor at once (one copy of an array given
      * twice) and reserves working room before each step that grows with them; memory that runs
@@ -481,6 +481,156 @@ public final class FhEngine implements AutoCloseable {
     /** {@code fhgmCheckModels(data, predecessors, enabled, "native")}. */
     public String fhgmCheckModels(byte[] data, java.util.List<byte[]> predecessors, boolean enabled) {
         return fhgmCheckModels(data, predecessors, enabled, "native");
+    }
+
+    /**
+     * Migrate a file or metadata document held whole to FAIR-bioHeaders v1.0.0 (interface 0.12;
+     * specs/020 contracts/migrate.md), as the C ABI's {@code fh_engine_migrate_bytes} and PyO3
+     * {@code migrate_bytes}. {@code container} is any container ({@link FhCore#C_AUTO} sniffs);
+     * {@code options} is the M2 options document (JSON: {@code operations}, {@code edits}, {@code
+     * ledger} as {@code [{"source", "document"}]}, {@code check_only}, {@code label}), or null or
+     * empty for the defaults.
+     *
+     * <p>The result's {@code json} is the M9 document ({@code snake_case}: {@code status} {@code
+     * migrated}, {@code unchanged}, {@code needs-input} or {@code refused}, {@code changes}, {@code
+     * needs}, {@code ledger_entry}, ...) and its {@code data} the migrated bytes (plain, whatever
+     * the input's compression) for {@code migrated} without {@code check_only}, else empty. A
+     * usage error (M6.5) is {@link FhException} code 3 whose {@link FhException#reason()} is its
+     * code and whose {@link FhException#document()} is the M9.2 document; memory that runs out is
+     * code 4 (with the document), and the instance stays usable.
+     *
+     * @throws NullPointerException if {@code data} is null
+     */
+    public FhCore.Result migrate(int container, byte[] data, String options) {
+        java.util.Objects.requireNonNull(data, "data");
+        return core.checked("fh_migrate_bytes", handle, container, data, optionsBytes(options));
+    }
+
+    /** {@code migrate(C_AUTO, data, null)}. */
+    public FhCore.Result migrate(byte[] data) {
+        return migrate(FhCore.C_AUTO, data, null);
+    }
+
+    /**
+     * A chunked migrate (interface 0.12; see {@link FhMigrateStream}): the input fed twice, the
+     * document and output {@link #migrate(int, byte[], String)}'s however either pass is split.
+     * The options are decided when the stream is made (a usage error there is {@link
+     * FhException} code 3 with the M9.2 document).
+     */
+    public FhMigrateStream migrateStream(int container, String options) {
+        FhCore.Result r = core.checked("fh_migrate_stream_new", handle, container, optionsBytes(options));
+        return new FhMigrateStream(core, r.handle());
+    }
+
+    /**
+     * Migrate an input read twice in chunks of {@code chunkSize} bytes ({@code input.open()} once
+     * a pass; each stream is closed), writing the output to {@code out} in pieces of about 1 MiB
+     * (a metadata output whole at the end). Returns the document ({@link
+     * #migrate(int, byte[], String)}'s JSON). The output is provisional until the end (T054a item
+     * 27): a second read that differs from the first ends {@code refused} with {@code
+     * MIGRATE.input-changed} after output went to {@code out}, so write to an {@link
+     * FhAtomicOutput} and commit it only when the status is {@code migrated} ({@link
+     * #migrateFile} does).
+     *
+     * @throws NullPointerException if {@code input} or {@code out} is null, or {@code
+     *     input.open()} returns null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String migrate(int container, SequenceSource input, java.io.OutputStream out, String options,
+            int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(input, "input");
+        java.util.Objects.requireNonNull(out, "out");
+        checkChunkSize(chunkSize);
+        return migrateInto(container, input, out, options, chunkSize, new boolean[1]);
+    }
+
+    // The chunked migrate; {@code wrote[0]} is set when pass 2 ran (the input migrates and the
+    // call is not a check), the only case whose output may be committed.
+    private String migrateInto(int container, SequenceSource input, java.io.OutputStream out, String options,
+            int chunkSize, boolean[] wrote) throws IOException {
+        try (FhMigrateStream s = migrateStream(container, options)) {
+            byte[] buffer = new byte[chunkSize];
+            try (InputStream in = java.util.Objects.requireNonNull(input.open(), "input.open()")) {
+                int n;
+                while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                    s.hash(n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n));
+                }
+            }
+            if (s.endHash()) {
+                wrote[0] = true;
+                try (InputStream in = java.util.Objects.requireNonNull(input.open(), "input.open()")) {
+                    int n;
+                    while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        s.write(buffer, 0, n, out::write);
+                    }
+                }
+            }
+            FhCore.Result result = s.finish();
+            out.write(result.data());
+            return result.json();
+        }
+    }
+
+    /**
+     * Migrate the file {@code input} into {@code output} (M10.6). The two paths are checked
+     * first ({@link FhMigratePaths#check(java.nio.file.Path, java.nio.file.Path)}: the same file
+     * is {@link FhException} code 3 with reason {@code "same-file"}, an output that exists and is
+     * not a regular file reason {@code "bad-options"}); call {@link FhMigratePaths#check(
+     * java.nio.file.Path, java.nio.file.Path, java.nio.file.Path, java.util.List,
+     * java.nio.file.Path)} first when a report, ledgers or a patch are named too. The output is written through
+     * an {@link FhAtomicOutput} beside {@code output} (a temporary file that cannot be created
+     * there, in a read-only directory say, is code 6 and nothing is touched) and renamed into
+     * place only when the status is {@code migrated}, after the paths are checked again; any
+     * other status, a second read that differs from the first, or a failure deletes the temporary
+     * file and leaves {@code output} as it was, as does a check ({@code {"check_only":true}}), whose
+     * temporary file is deleted unused: pass a null {@code output} for a check, which then names
+     * and creates nothing. {@code input} is read twice and never
+     * written. Returns the document. Write the ledger ({@link #ledgerMerge}) only after this
+     * returns {@code migrated} (M8.3).
+     *
+     * @throws NullPointerException if {@code input} is null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String migrateFile(java.nio.file.Path input, java.nio.file.Path output, int container,
+            String options, int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(input, "input");
+        checkChunkSize(chunkSize);
+        FhMigratePaths.check(input, output);
+        SequenceSource source = () -> java.nio.file.Files.newInputStream(input);
+        if (output == null) {
+            return migrate(container, source, java.io.OutputStream.nullOutputStream(), options, chunkSize);
+        }
+        try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
+            boolean[] wrote = new boolean[1];
+            String json = migrateInto(container, source, out, options, chunkSize, wrote);
+            // A check is "migrated" too, with no output: commit only what pass 2 wrote.
+            if (wrote[0] && "migrated".equals(FhStripStream.stringOf(json, "status"))) {
+                // The output target, as it is now, must not have become the input.
+                FhMigratePaths.check(input, output);
+                out.commit();
+            }
+            return json;
+        }
+    }
+
+    /**
+     * The ledger document (M8, {@code snake_case}, {@code ledger_version} "1.0") with {@code
+     * entry} (a migrate document's {@code ledger_entry} as JSON, or null to normalise) merged into
+     * {@code ledger} (the current ledger's text; null or empty is an empty ledger). A ledger that
+     * does not read, or that this engine reads but cannot write back without dropping data, is
+     * {@link FhException} code 3 with reason {@code "bad-ledger"}; a conflicting entry {@code
+     * "ledger-conflict"}; an entry that is not a ledger entry {@code "bad-options"}. This call
+     * cannot know whether the output the entry names is in place: write the ledger (through an
+     * {@link FhAtomicOutput}) only after that output is committed (M8.3).
+     */
+    public String ledgerMerge(String ledger, String entry) {
+        byte[] l = ledger == null ? new byte[0] : ledger.getBytes(StandardCharsets.UTF_8);
+        byte[] e = entry == null ? new byte[0] : entry.getBytes(StandardCharsets.UTF_8);
+        return new String(core.checked("fh_migrate_ledger_merge", handle, l, e).data(), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] optionsBytes(String options) {
+        return options == null ? new byte[0] : options.getBytes(StandardCharsets.UTF_8);
     }
 
     private static void checkChunkSize(int chunkSize) {

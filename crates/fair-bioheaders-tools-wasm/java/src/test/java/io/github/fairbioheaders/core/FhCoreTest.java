@@ -3065,4 +3065,218 @@ class FhCoreTest {
         assertEquals(1L, core.call("fh_test_inflater")[0]);
         assertFalse(core.poisoned());
     }
+
+    // ----------------------------------------------------------------- migrate (0.12)
+
+    /**
+     * A migratable FHR FASTA: the corpus record combined with a one-record body of {@code size}
+     * bytes of pseudo-random bases (its gzip about a quarter of its size), the checksum stamped.
+     */
+    static byte[] migratable(FhEngine engine, byte[] file, int size) {
+        byte[] body = fastaBody(size);
+        int x = 12345;
+        byte[] bases = {'A', 'C', 'G', 'T'};
+        for (int i = 3; i < size - 1; i++) {
+            if (body[i] != '\n') {
+                x = x * 1103515245 + 12345;
+                body[i] = bases[x >>> 30];
+            }
+        }
+        return engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, body).data();
+    }
+
+    /** Migrate {@code data} through a migrate stream: pass 1 in {@code hash}-byte chunks, pass 2 in {@code write}. */
+    private static FhCore.Result migrateStreamed(FhEngine engine, byte[] data, String options, int hash, int write,
+            byte[] second) throws Exception {
+        try (FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, options)) {
+            for (byte[] part : piecesOf(data, hash)) {
+                s.hash(part);
+            }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (s.endHash()) {
+                for (byte[] part : piecesOf(second, write)) {
+                    s.write(part, 0, part.length, out::write);
+                }
+            }
+            FhCore.Result r = s.finish();
+            out.write(r.data());
+            return new FhCore.Result(r.rc(), r.json(), out.toByteArray(), r.handle());
+        }
+    }
+
+    @Test
+    void migrateWholeChunkedAndTheLedger() throws Exception {
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        FhCore core = FhCore.load();
+        try (FhEngine engine = core.engine()) {
+            FhCore.Result r = engine.migrate(FhCore.C_FASTA, file, null);
+            JsonNode doc = JSON.readTree(r.json());
+            assertEquals("migrated", doc.get("status").asText());
+            assertEquals("v1.0.0", doc.get("target").get("release").asText());
+            assertEquals(doc.get("output_bytes").asLong(), r.data().length);
+            assertEquals("unchanged", JSON.readTree(engine.migrate(r.data()).json()).get("status").asText());
+            FhCore.Result check = engine.migrate(FhCore.C_AUTO, file, "{\"check_only\":true}");
+            assertEquals("migrated", JSON.readTree(check.json()).get("status").asText());
+            assertEquals(0, check.data().length);
+            FhCore.Result needs = engine.migrate(FhCore.C_AUTO, file,
+                    "{\"edits\":[{\"op\":\"remove\",\"path\":\"/taxon/uri\"}]}");
+            assertEquals("needs-input", JSON.readTree(needs.json()).get("status").asText());
+            assertEquals(0, needs.data().length);
+            // A usage error: code 3, its code the reason, the M9.2 document.
+            FhException e = assertThrows(FhException.class, () -> engine.migrate(FhCore.C_AUTO, file,
+                    "{\"edits\":[{\"op\":\"remove\",\"path\":\"/nope\"}]}"));
+            assertEquals(3, e.code());
+            assertEquals("pointer-not-found", e.reason());
+            JsonNode error = JSON.readTree(e.document());
+            assertEquals("usage-error", error.get("status").asText());
+            assertEquals("pointer-not-found", error.get("error").get("code").asText());
+            e = assertThrows(FhException.class, () -> engine.migrate(42, file, null));
+            assertEquals("bad-options", e.reason());
+            assertEquals(3, assertThrows(FhException.class, () -> engine.migrate(FhCore.C_AUTO, file, "{")).code());
+            // Other calls' failures have no document.
+            assertNull(assertThrows(FhException.class, () -> engine.verify(file, 7, FhCore.C_AUTO)).document());
+
+            // Chunked: the same document and output however the passes are split, plain or gzip.
+            byte[] big = migratable(engine, file, 1 << 20);
+            FhCore.Result reference = engine.migrate(big);
+            for (byte[] data : new byte[][] {big, gzip(big, 6), gzipMembers(big, 65280)}) {
+                FhCore.Result whole = engine.migrate(data);
+                assertArrayEquals(reference.data(), whole.data());
+                for (int[] sizes : new int[][] {{1 << 20, 1 << 20}, {4093, 65536}, {65536, 7}}) {
+                    if (sizes[1] == 7 && data != big) {
+                        continue;
+                    }
+                    FhCore.Result streamed = migrateStreamed(engine, data, null, sizes[0], sizes[1], data);
+                    assertEquals(whole.json(), streamed.json());
+                    assertArrayEquals(reference.data(), streamed.data());
+                }
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                String json = engine.migrate(FhCore.C_AUTO, () -> new ByteArrayInputStream(data), out, null, 65536);
+                assertEquals(whole.json(), json);
+                assertArrayEquals(reference.data(), out.toByteArray());
+            }
+            // Pass 1 decides every status but migrated: no pass 2.
+            try (FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, "{\"check_only\":true}")) {
+                s.hash(big);
+                assertFalse(s.endHash());
+                assertEquals(-1, s.outputBytes());
+                assertEquals("migrated", JSON.readTree(s.finish().json()).get("status").asText());
+            }
+            // A second pass that differs is refused (MIGRATE.input-changed), the output dropped.
+            byte[] changed = big.clone();
+            changed[changed.length - 2] = (byte) (changed[changed.length - 2] == 'A' ? 'C' : 'A');
+            FhCore.Result refused = migrateStreamed(engine, big, null, 65536, 65536, changed);
+            assertEquals("refused", JSON.readTree(refused.json()).get("status").asText());
+            assertTrue(refused.json().contains("MIGRATE.input-changed"), refused.json());
+            // Calls out of order are code 5 and finish the stream.
+            try (FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, null)) {
+                assertEquals(5, assertThrows(FhException.class, () -> s.write(file)).code());
+                assertEquals(5, assertThrows(FhException.class, s::finish).code());
+            }
+            try (FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, null)) {
+                s.hash(file);
+                assertTrue(s.endHash());
+                assertEquals(5, assertThrows(FhException.class, () -> s.hash(file)).code());
+            }
+
+            // The ledger: an entry merged, the same again no change, a conflict, a bad ledger.
+            String entry = JSON.readTree(engine.migrate(FhCore.C_AUTO, file, "{\"label\":\"genome.fhr.fa\"}").json())
+                    .get("ledger_entry").toString();
+            String ledger = engine.ledgerMerge(null, entry);
+            assertEquals("genome.fhr.fa", JSON.readTree(ledger).get("entries").get(0).get("file").asText());
+            assertEquals(ledger, engine.ledgerMerge(ledger, entry));
+            assertEquals(ledger, engine.ledgerMerge(ledger, null));
+            String conflict = entry.replaceAll("\"new\":\"[^\"]*\"", "\"new\":\"" + "B".repeat(42) + "A=\"");
+            assertEquals("ledger-conflict", assertThrows(FhException.class, () -> engine.ledgerMerge(ledger, conflict)).reason());
+            assertEquals("bad-ledger", assertThrows(FhException.class, () -> engine.ledgerMerge("{", null)).reason());
+            assertEquals(3, assertThrows(FhException.class, () -> engine.ledgerMerge(ledger, "{\"file\":\"x\"}")).code());
+        }
+        assertFalse(core.poisoned());
+    }
+
+    @Test
+    void aChunkedMigrateAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
+        // As the JS host's sweep (api.test.js, memory-10): free memory beside the engine (and a
+        // migrate stream made before) swept upward until the chunked migrate gives its result,
+        // then finer: every step is FH_E_RANGE (from whichever call ran out: making the stream,
+        // pass 1, its end, pass 2 or the finish) or the reference document and output byte for
+        // byte, never a trap; past the first result plus BAND, always the result. Each hash and
+        // write call reserves its working room first; pass 1 of a gzip input holds two decoders
+        // and the restamp at once. A call that runs out finishes only its stream, the stream made
+        // before is unharmed and the instance stays usable. No exact edge (BAND, Tools#371).
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] big = migratable(FhCore.load().engine(), file, 1 << 20);
+        java.util.Set<String> ranOut = new java.util.TreeSet<>();
+        Object[][] cases = {
+            {"plain", big},
+            {"gzip (two decoders and the restamp in pass 1)", gzip(big, 9)},
+        };
+        for (Object[] c : cases) {
+            String what = (String) c[0];
+            byte[] data = (byte[]) c[1];
+            FhCore.Result reference = FhCore.load().engine().migrate(data);
+            long[] swept = sweepFree(what, 0, 1 << 16, BAND, free -> {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                FhMigrateStream before = engine.migrateStream(FhCore.C_AUTO, null);
+                List<long[]> held = holdAllBut(core, free, what);
+                String where = what + ", " + free + " bytes free";
+                String phase = "new";
+                boolean result;
+                FhMigrateStream s = null;
+                try {
+                    s = engine.migrateStream(FhCore.C_AUTO, null);
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    phase = "hash";
+                    for (byte[] part : piecesOf(data, 65536)) {
+                        s.hash(part);
+                    }
+                    phase = "endHash";
+                    assertTrue(s.endHash(), where);
+                    phase = "write";
+                    for (byte[] part : piecesOf(data, 65536)) {
+                        s.write(part, 0, part.length, out::write);
+                    }
+                    phase = "finish";
+                    FhCore.Result r = s.finish();
+                    out.write(r.data());
+                    assertEquals(reference.json(), r.json(), where);
+                    assertArrayEquals(reference.data(), out.toByteArray(), where);
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + " (" + phase + "): " + e.getMessage());
+                    assertTrue(e.getMessage().contains("memory ran out") || e.getMessage().contains("cannot allocate")
+                            || e.getMessage().contains("does not fit"), e.getMessage());
+                    if (!e.getMessage().contains("cannot allocate")) {
+                        ranOut.add(phase);
+                        if (s != null) {
+                            assertEquals(5, assertThrows(FhException.class, s::finish).code(), where);
+                        }
+                    }
+                    result = false;
+                } finally {
+                    if (s != null) {
+                        s.close();
+                    }
+                }
+                assertFalse(core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                // The stream made before, and the instance, still work.
+                before.hash(file);
+                assertTrue(before.endHash(), where);
+                before.write(file);
+                assertEquals("migrated", readJson(before.finish().json()).get("status").asText(), where);
+                before.close();
+                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                return result;
+            });
+            System.out.println("migrate stream " + what + ": first result with " + swept[0] + " bytes free ("
+                    + swept[1] + " range steps); ran out in " + ranOut);
+        }
+        // The module itself ran out in both passes, each call's working room reserved first.
+        assertTrue(ranOut.contains("hash"), ranOut.toString());
+        assertTrue(ranOut.contains("write"), ranOut.toString());
+    }
 }

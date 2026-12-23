@@ -1,0 +1,223 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package io.github.fairbioheaders.core;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The JVM host's atomic write and same-file checks for migrate (specs/020 contracts/migrate.md
+ * M10.6, M13.1; interface 0.12): the module has no file system, so {@link FhEngine#migrateFile},
+ * {@link FhMigratePaths} and {@link FhAtomicOutput} are this host's own. A read-only directory, a
+ * failure before the rename, a status that writes nothing: the target is left as it was and no
+ * temporary file stays.
+ */
+class MigrateAtomicTest {
+    private static final byte[] PREVIOUS = "the previous output\n".getBytes(StandardCharsets.UTF_8);
+    private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+
+    private static byte[] corpus(String rel) throws Exception {
+        String spec = System.getenv("FH_SPEC_34BBE21A");
+        FhCoreTest.need(spec != null, "set FH_SPEC_34BBE21A");
+        return Files.readAllBytes(Path.of(spec, "conformance", rel));
+    }
+
+    @TempDir
+    Path dir;
+
+    private Path input;
+    private Path output;
+
+    private void files() throws Exception {
+        input = dir.resolve("input.fhr.fa");
+        output = dir.resolve("output.fhr.fa");
+        Files.write(input, corpus("valid/fasta-lf.fhr.fasta"));
+        Files.write(output, PREVIOUS);
+    }
+
+    /** No temporary file of ours is left in {@code dir}. */
+    private void noStray() throws IOException {
+        try (Stream<Path> s = Files.list(dir)) {
+            assertEquals(List.of(), s.map(p -> p.getFileName().toString()).filter(n -> n.contains(".fhmigrate-")).toList());
+        }
+    }
+
+    private static String status(String json) {
+        return FhStripStream.stringOf(json, "status");
+    }
+
+    @Test
+    void theOutputIsPutInPlaceWithTheTargetsModeAndNoTemporaryFile() throws Exception {
+        files();
+        FhEngine engine = FhCore.load().engine();
+        if (POSIX) {
+            Files.setPosixFilePermissions(output, PosixFilePermissions.fromString("rw-r-----"));
+        }
+        byte[] before = Files.readAllBytes(input);
+        assertEquals("migrated", status(engine.migrateFile(input, output, FhCore.C_AUTO, null, 4096)));
+        assertArrayEquals(engine.migrate(before).data(), Files.readAllBytes(output));
+        assertArrayEquals(before, Files.readAllBytes(input));
+        if (POSIX) {
+            assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(output)));
+        }
+        Path fresh = dir.resolve("fresh.fhr.fa");
+        assertEquals("migrated", status(engine.migrateFile(input, fresh, FhCore.C_AUTO, null, 65536)));
+        Path again = dir.resolve("again.fhr.fa");
+        assertEquals("unchanged", status(engine.migrateFile(fresh, again, FhCore.C_AUTO, null, 65536)));
+        assertTrue(Files.notExists(again));
+        noStray();
+    }
+
+    @Test
+    void aReadOnlyDirectoryIsAnIoErrorAndNothingIsTouched() throws Exception {
+        Assumptions.assumeTrue(POSIX, "POSIX permissions");
+        Assumptions.assumeTrue(!"root".equals(System.getProperty("user.name")), "root ignores permissions");
+        files();
+        FhEngine engine = FhCore.load().engine();
+        Set<PosixFilePermission> mode = Files.getPosixFilePermissions(dir);
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-x------"));
+        try {
+            assertEquals(6, assertThrows(FhException.class,
+                    () -> engine.migrateFile(input, output, FhCore.C_AUTO, null, 65536)).code());
+            assertEquals(6, assertThrows(FhException.class,
+                    () -> engine.migrateFile(input, dir.resolve("new.fhr.fa"), FhCore.C_AUTO, null, 65536)).code());
+        } finally {
+            Files.setPosixFilePermissions(dir, mode);
+        }
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        try (Stream<Path> s = Files.list(dir)) {
+            assertEquals(List.of("input.fhr.fa", "output.fhr.fa"),
+                    s.map(p -> p.getFileName().toString()).sorted().toList());
+        }
+    }
+
+    @Test
+    void refusedNeedsInputACheckAndAUsageErrorLeaveTheTargetAsItWas() throws Exception {
+        files();
+        FhEngine engine = FhCore.load().engine();
+        byte[] tampered = corpus("valid/fasta-lf.fhr.fasta");
+        int last = tampered.length - 2;
+        tampered[last] = (byte) (tampered[last] == 'A' ? 'C' : 'A');
+        Path bad = dir.resolve("tampered.fhr.fa");
+        Files.write(bad, tampered);
+        assertEquals("refused", status(engine.migrateFile(bad, output, FhCore.C_AUTO, null, 65536)));
+        assertEquals("needs-input", status(engine.migrateFile(input, output, FhCore.C_AUTO,
+                "{\"edits\":[{\"op\":\"remove\",\"path\":\"/taxon/uri\"}]}", 65536)));
+        assertEquals("migrated", status(engine.migrateFile(input, output, FhCore.C_AUTO, "{\"check_only\":true}", 65536)));
+        assertEquals("migrated", status(engine.migrateFile(input, null, FhCore.C_AUTO, "{\"check_only\":true}", 65536)));
+        FhException e = assertThrows(FhException.class, () -> engine.migrateFile(input, output, FhCore.C_AUTO,
+                "{\"edits\":[{\"op\":\"remove\",\"path\":\"/nope\"}]}", 65536));
+        assertEquals("pointer-not-found", e.reason());
+        assertTrue(e.document() != null);
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        noStray();
+    }
+
+    @Test
+    void closeWithoutCommitDeletesTheTemporaryFileAndAFailedRenameKeepsTheTarget() throws Exception {
+        Assumptions.assumeTrue(POSIX, "POSIX rename semantics");
+        files();
+        FhAtomicOutput a = FhAtomicOutput.create(output);
+        a.write("new bytes".getBytes(StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(a.temporary()));
+        assertTrue(a.temporary().getFileName().toString().matches("\\.output\\.fhr\\.fa\\.fhmigrate-[A-Za-z0-9]{6}"));
+        a.close();
+        a.close();
+        noStray();
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        assertEquals(5, assertThrows(FhException.class, () -> a.write(new byte[1])).code());
+
+        // The rename fails (the target became a directory after the output was created): code 6,
+        // the temporary file deleted, the target kept.
+        Path target = dir.resolve("becomes-a-directory");
+        Files.write(target, new byte[] {'x'});
+        FhAtomicOutput b = FhAtomicOutput.create(target);
+        b.write("new bytes".getBytes(StandardCharsets.UTF_8));
+        Files.delete(target);
+        Files.createDirectory(target);
+        Files.write(target.resolve("inside"), PREVIOUS);
+        assertEquals(6, assertThrows(FhException.class, b::commit).code());
+        assertEquals(5, assertThrows(FhException.class, b::commit).code());
+        b.close();
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(target.resolve("inside")));
+        noStray();
+
+        try (FhAtomicOutput c = FhAtomicOutput.create(output)) {
+            c.write("new bytes".getBytes(StandardCharsets.UTF_8));
+            c.commit();
+        }
+        assertEquals("new bytes", Files.readString(output));
+        noStray();
+        assertEquals("bad-options", assertThrows(FhException.class, () -> FhAtomicOutput.create(dir)).reason());
+    }
+
+    @Test
+    void aSymbolicOutputKeepsTheLinkAndReplacesItsTarget() throws Exception {
+        Assumptions.assumeTrue(POSIX, "symbolic links");
+        files();
+        Path link = dir.resolve("link.fhr.fa");
+        Files.createSymbolicLink(link, Path.of("output.fhr.fa"));
+        assertEquals("migrated", status(FhCore.load().engine().migrateFile(input, link, FhCore.C_AUTO, null, 65536)));
+        assertTrue(Files.isSymbolicLink(link));
+        assertTrue(Files.readString(output).contains("v1.0.0"));
+        noStray();
+    }
+
+    @Test
+    void sameFileIsRefusedWithoutADocument() throws Exception {
+        Assumptions.assumeTrue(POSIX, "hard and symbolic links");
+        files();
+        FhEngine engine = FhCore.load().engine();
+        byte[] before = Files.readAllBytes(input);
+        Path hard = Files.createLink(dir.resolve("hard.fhr.fa"), input);
+        Path soft = Files.createSymbolicLink(dir.resolve("soft.fhr.fa"), Path.of("input.fhr.fa"));
+        Path dangling = Files.createSymbolicLink(dir.resolve("dangling.fhr.fa"), Path.of("New.fa"));
+        for (Path out : new Path[] {input, hard, soft, dir.resolve(".").resolve("input.fhr.fa")}) {
+            FhException e = assertThrows(FhException.class, () -> engine.migrateFile(input, out, FhCore.C_AUTO, null, 65536),
+                    out.toString());
+            assertEquals(3, e.code());
+            assertEquals("same-file", e.reason());
+            assertNull(e.document());
+        }
+        for (Object[] c : new Object[][] {
+            {dir.resolve("New.fa"), dir.resolve("new.fa"), List.of()},
+            {dangling, dir.resolve("NEW.FA"), List.of()},
+            {output, null, List.of(dir.resolve("ledger.json"), output)},
+        }) {
+            @SuppressWarnings("unchecked")
+            List<Path> ledgers = (List<Path>) c[2];
+            FhException e = assertThrows(FhException.class,
+                    () -> FhMigratePaths.check(input, (Path) c[0], (Path) c[1], ledgers, null), c[0].toString());
+            assertEquals("same-file", e.reason());
+        }
+        assertEquals("same-file", assertThrows(FhException.class,
+                () -> FhMigratePaths.check(input, dir.resolve("a"), null, List.of(), dir.resolve("A"))).reason());
+        assertEquals("bad-options", assertThrows(FhException.class,
+                () -> FhMigratePaths.check(input, output, null, List.of(dir), null)).reason());
+        assertEquals("bad-options", assertThrows(FhException.class,
+                () -> engine.migrateFile(input, dir, FhCore.C_AUTO, null, 65536)).reason());
+        FhMigratePaths.check(input, output, dir.resolve("report.json"), List.of(dir.resolve("ledger.json")), null);
+        assertArrayEquals(before, Files.readAllBytes(input));
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        noStray();
+    }
+}
