@@ -213,8 +213,8 @@ the merge command to a maintainer.
   `check_paths`, `AtomicOutput`; precondition via the normal validate path; `unchanged` for
   already-current records and FHT, but a ledger match relinks them (`migrated`, M3.3);
   `refused` for FHR 1, V7 drafts and FHGFF3 FHGM carriers.
-  P8 done as `src/migrate/` (`mod.rs`, `pointer.rs`, `ledger.rs`, `needs.rs`, `paths.rs`,
-  `tests.rs`). **P9 boundary:** the record transform is `pub(crate)`
+  P8 done as `src/migrate/` (`mod.rs`, `pointer.rs`, `limits.rs`, `ledger.rs`, `needs.rs`,
+  `paths.rs`, `tests.rs`). **P9 boundary:** the record transform is `pub(crate)`
   `migrate::prepare` (M3.1 step 1, before the input is opened) and `migrate::migrate_record`
   (steps 2 to 8 over the source's engine `Report`: `Verify` for a file, `Validate` for
   metadata). It returns `Migration` with the working record in the crate-private `record`
@@ -223,7 +223,14 @@ the merge command to a maintainer.
   copy), checks the written output (M10.1) and the written header's limits, and sets
   `output`, `output_bytes` and `compression`. Until then the module carries
   `#![cfg_attr(not(test), allow(dead_code))]`. `check_paths` and `AtomicOutput` are done
-  (M13.1, Unix identity by device and inode). Not in the contract's struct but needed by the
+  (M13.1, Unix identity by device and inode). Also for P9: the needs check reserves its
+  room through `combine::room` (`schema_fits`) and `migrate_record` returns `OutOfMemory` when
+  a check was skipped, so P9 arms a `SchemaRoom` around the call as the engine's reads do; the
+  working record's copy, the operation values copied into it and the `changes[]` vectors grow
+  infallibly (`clone`, `Vec::with_capacity`), so under the Wasm room P9 reserves room for the
+  working record (`check_room`) before `migrate_record`, or makes those copies fallible (M12).
+  The CLI (P9, Tools-Python H1) handles SIGINT by letting `AtomicOutput` drop; a process killed
+  outright leaves its `.NAME.fhmigrate-XXXXXX` file (documented on `AtomicOutput`). Not in the contract's struct but needed by the
   M9 document, kept crate-private for P9 to settle: `container`, `compression`,
   `operations_applied`, `source_schema`, `source_schema_version`.
 - [x] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
@@ -250,7 +257,8 @@ the merge command to a maintainer.
   Done: the vocabularies are snapshotted under `migrateStatus`, `migrateUsageCodes`,
   `migrateNeedReasons`, `migrateChangeKinds`, `migrateOperationNames` and `migrateErrorKinds`,
   and the registry test checks them append-only.
-- [ ] T054a Follow-ups from P8 for David (contract gaps; decide or amend migrate.md):
+- [ ] T054a Follow-ups from P8 for David (contract gaps; decide or amend migrate.md). P8
+  implements the conservative default named in each item:
   (1) M4.1 says a non-canonical root checksum line fails R3; the engine's checksum layer
   reports `R5.checksum-line-content` (a checksum line must hold a canonical value), so the
   refusal lists R4 and R5. The summary is `MIGRATE.checksum-mismatch` as specified.
@@ -261,17 +269,44 @@ the merge command to a maintainer.
   field cannot resolve the need. (5) A caller-written `derivedFrom[].checksum` that does not
   have the M4.1 shape is `value-form`, not `parent-checksum-non-canonical` (no canonical
   value exists). (6) `no-target` is not decided for FHT (it has no target; it is already
-  current), and the `target` of an already-current record is its own contract. (7) The
-  ledger reader accepts any `ledger_version` `1.x`, ignores unknown keys, and reads an empty
-  document as an empty ledger (a new ledger file). (8) `check_paths` case-folds with
-  `to_lowercase`, not full Unicode case folding, and on non-Unix hosts compares canonical
-  paths: the Windows volume serial number and file index are not in stable `std` (a
-  `windows-sys` dependency or a later `std` is needed). (9) The `Migration` struct of M13.1
-  lacks `container`, `compression` and `operations_applied`, which M9 writes; P8 keeps them
-  crate-private for P9 to settle. (10) The M9.2 error document's `source` stays null:
-  `MigrateError::Usage` carries no selection (its variant is `#[non_exhaustive]`, so P9 can
-  add one). (11) C-V100 has no migrate vectors; the M14.3 sweep and the corpus-built ledger
-  chain are T056.
+  current). The `target` of an already-current record is its own contract, and its
+  `target.schema` is the record's own `schema` value (null when not a string), not a
+  synthesised w3id URL. (7) Ledgers: `ledger_version` must match `^1\.[0-9]+$`; a later minor
+  (`1.7`) or keys the engine does not know are read, but such a ledger is not rewritten
+  (`Ledger::rewrite_json` is `bad-ledger`: rewriting would drop data); an empty document reads
+  as an empty ledger. Read limits: at most `metadata_bytes`, one node per 16 bytes, depth 8,
+  scalars up to `metadata_bytes` (a ledger is exempt from `scalar_bytes`, M12); 10,000 entries
+  read. The exact limits are David's to set. (8) `check_paths` folds case by NFC, then
+  `to_uppercase().to_lowercase()` (`std` has no full Unicode case folding; this covers `ß`/`SS`
+  and the final sigma), and on non-Unix hosts compares canonical paths: the Windows volume
+  serial number and file index are not in stable `std` (a `windows-sys` dependency or a later
+  `std` is needed). (9) The `Migration` struct of M13.1 lacks `container`, `compression` and
+  `operations_applied`, which M9 writes; P8 keeps them crate-private for P9 to settle.
+  (10) The M9.2 error document's `source` stays null: `MigrateError::Usage` carries no
+  selection (its variant is `#[non_exhaustive]`, so P9 can add one). (11) C-V100 has no migrate
+  vectors; the M14.3 sweep and the corpus-built ledger chain are T056. (12) Operation and edit
+  values count toward `yaml_nodes`, `yaml_depth` and `scalar_bytes` as they apply (M12); the
+  first one over the limit refuses with the `LIMIT.*` diagnostic alone (exit 4), even when a
+  later operation would have been a step-5 usage error (`pointer-not-found`): M3.1 orders step
+  5 before step 7, but the composed record cannot be held to find out (the never-trap rule).
+  Values built in Rust are held to the same limits, measured without recursion. (13) Options
+  and patch documents: at most `metadata_bytes`; nodes at most five times `yaml_nodes`; depth
+  `yaml_depth` plus 3; scalars up to `metadata_bytes` (a ledger's text is one string). Over
+  any of these: `bad-options` (M3.1 step 1, also for `parse_patch`); a malformed patch stays
+  `bad-operation`. A single value over `scalar_bytes` reads and is `LIMIT.scalar-bytes` when it
+  applies. (14) A file input is refused `checksum-mismatch` unless its checksum layer passed and
+  matched; a report from another pipeline than `Verify` (the layer did not run) is refused too.
+  A file whose record did not read stays `source-invalid`. (15) A migratable source whose only
+  schema errors are M4.1 parent checksums but whose file checksum fails is refused
+  `checksum-mismatch` with every R4 listed: a checksum failure is "another error". (16) On an
+  already-current record, `remove` then `add` of the same value is judged by the result (M3.3's
+  structural comparison): restored at the same array index it is `unchanged`; re-added as an
+  object member it moves last (before `checksum` at the root), so the order differs and it is
+  `already-current`. M3.3 says a `remove` is never a no-op; decide whether the pair is.
+  (17) A blank value that also fails a `not` or `format` keyword is one need (`blank-value` or
+  `blank-item`), not also `value-form`. (18) A suggestion whose pointer holds `=` is given in
+  `cli` as a `--patch` document (M6.4: `--set` splits at the first `=`). (19) The migrate
+  module is `#[doc(hidden)]` until P9 adds its `Engine` entry points.
 - [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
 - [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;

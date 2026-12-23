@@ -277,7 +277,18 @@ Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
   writing the header or document (A5, A7, M5.1), restamping the checksum
   (A6) and `Engine::migrate_bytes`/`migrate_path`/`migrate_stream` are P9
   (T055): the record transform is not yet reachable from an `Engine`
-  method.
+  method, so the module is `#[doc(hidden)]` and not yet part of the
+  documented API (STABILITY.md section 8 applies once P9 lands). Also:
+  `Ledger::entries`, `Ledger::lookup`, `Ledger::from_json_with` and
+  `Ledger::from_sources_with` (an engine's `metadata_bytes` limit),
+  `Ledger::rewrite_json` (a ledger read from a later minor
+  `ledger_version` or with unknown keys is read but not rewritten),
+  `Migration::refused_by_limit` (exit 4 against 1) and `FromStr` for
+  `Pointer`. Operation and edit values count toward the record limits as
+  they apply, measured without recursion (M12), so no composition of
+  operations and no value built in Rust can overflow the stack; over a
+  limit the migration is `refused` with the `LIMIT.*` diagnostic alone.
+  Every public function runs under the engine's panic guard.
 - **Ten `MIGRATE.*` diagnostic codes** (rule none; layers as M11.1:
   `source-invalid` Schema, `checksum-mismatch` Checksum,
   `unsupported-source` Selection, `fhgm-carrier` Model, `needs-input`
