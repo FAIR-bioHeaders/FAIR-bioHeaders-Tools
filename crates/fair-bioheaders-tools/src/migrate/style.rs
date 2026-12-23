@@ -164,6 +164,20 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
                 frames.pop();
                 advance(&mut frames);
             }
+            // An alias is a node like a scalar: as a value it moves the
+            // frame on, as a key it is the key (review thread #381,
+            // style.rs:168: `a: &x 1\nb: *x\nc: |` put `c`'s block under
+            // the wrong pointer).
+            Event::Alias(_) => {
+                let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));
+                if is_key {
+                    if let Some((Frame::Map { key }, _)) = frames.last_mut() {
+                        *key = Some(String::new());
+                    }
+                } else {
+                    advance(&mut frames);
+                }
+            }
             Event::StreamEnd => break,
             _ => {}
         }
@@ -293,6 +307,19 @@ mod tests {
         assert_eq!(
             comments("a: 1\r# two\rb: 2 # three\r"),
             [(2, "# two".to_owned()), (3, "# three".to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_alias_is_a_node() {
+        // Review thread #381 (style.rs:168).
+        assert_eq!(
+            blocks("a: &x 1\nb: *x\nc: |\n  z\n"),
+            [("/c".to_owned(), "|".to_owned())]
+        );
+        assert_eq!(
+            blocks("a: &x [1]\nl:\n- *x\n- >\n  z\n"),
+            [("/l/1".to_owned(), ">".to_owned())]
         );
     }
 }
