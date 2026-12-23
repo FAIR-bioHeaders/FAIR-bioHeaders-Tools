@@ -110,7 +110,14 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
         match event {
             Event::Scalar(value, style, anchor, _) => {
                 if anchor != 0 {
-                    anchors.insert(anchor, value.to_string());
+                    // Fallible, as the character table: a document of many
+                    // anchored scalars is bounded by the text, not by us.
+                    let mut copy = String::new();
+                    copy.try_reserve_exact(value.len())
+                        .map_err(|_| OutOfMemory)?;
+                    copy.push_str(&value);
+                    anchors.try_reserve(1).map_err(|_| OutOfMemory)?;
+                    anchors.insert(anchor, copy);
                 }
                 let start = span.start.index();
                 let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));

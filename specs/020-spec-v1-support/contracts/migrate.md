@@ -102,12 +102,15 @@ Decided in this order; the first that applies is the answer:
 2. Usage errors that need the container or the header type: `no-target` (the profile has no
    target for this header type) and `reserved-pointer` for `/checksum` on a file input (under
    `Auto` the container is known only after sniffing). Decided from the header, before the
-   payload is read. Usage error (2).
+   payload is read. Usage error (2), whatever else applies later, the held-lines limit (M12)
+   included and at any size of the held lines.
 3. The input does not read, does not select, or is invalid under its own contract (except the
    M4.1 exception); or (file input) its checksum does not verify; or the source contract is not
    migratable; or the source carries FHGM models: `refused` (1; 4 when a `LIMIT.*` diagnostic
    decided it). For a file input the whole input is read before this is decided (the checksum
-   covers it).
+   covers it). An M4 refusal also comes before the held-lines limit (M12): a tampered file
+   whose held lines are over `header_bytes` is refused as tampered (1), not by the limit (4).
+   The held-lines limit is decided right after this step, before step 4.
 4. The record is already current: M3.3 decides `unchanged` (0), `already-current` (2), or a
    relink that continues at step 5.
 5. Operations or edits that do not apply to this record (a pointer that does not resolve, a
@@ -126,9 +129,9 @@ Decided in this order; the first that applies is the answer:
    final until the needs are resolved, so the limits of the **written header** (`header_bytes`,
    `header_lines`) are checked only when the result would otherwise be `migrated`; a record that
    has needs and whose header would also be over a header limit is `needs-input`. The hard
-   resource limits stay in force throughout: the source read (step 3), the held lines (M12) and
-   the working record's limits while operations apply (step 5) and after the automatic changes
-   (step 7) refuse whatever else applies.
+   resource limits stay in force throughout: the source read (step 3), the held lines (M12,
+   decided after step 3) and the working record's limits while operations apply (step 5) and
+   after the automatic changes (step 7) refuse whatever else applies after them.
 9. The returned ledger entry conflicts with the ledger (M8): usage error `ledger-conflict` (2).
    Decided at the end of pass 1, before anything is written. A `--check` run reports it too.
 10. Otherwise `migrated` (0).
@@ -980,9 +983,13 @@ header lines are body bytes (R10 allows the mix). The new hasher needs them afte
 header, and the new header is known only when the header block ends. So pass 1 buffers them.
 The lead and the lines before or among the header lines count with the header lines against
 `header_bytes` (per file; not a separate budget). Past that, the input is refused with
-`LIMIT.header-bytes` (exit 4), unless the limit was raised. This is a hard resource limit, so it
-refuses whatever else applies: needs, an unchanged or already-current record, or an operation
-that would be a usage error (T054a item 21; unlike the written-header limit, M3.1 steps 7-8). Lines after the last header line
+`LIMIT.header-bytes` (exit 4), unless the limit was raised. This is a hard resource limit,
+decided right after the precondition (M3.1 step 3): it refuses whatever comes later (an
+unchanged or already-current record, an operation that would be a step-5 usage error, needs),
+unlike the written-header limit (M3.1 steps 7-8), and the result carries the checksum, source
+and target fields as any other (T054a item 21). What comes earlier wins: a step-2 usage error
+(`no-target`, `reserved-pointer`) at any size of the held lines, and an M4 refusal (a tampered
+file stays `MIGRATE.checksum-mismatch`, exit 1; a note for David in tasks.md T054a). Lines after the last header line
 (payload, GFF3 directives) are streamed, not held, and do not count. While the header block is
 open migrate cannot know which lines come after the last header line, so once the held lines
 pass the budget it decides from the header lines read so far and stops holding; a header line

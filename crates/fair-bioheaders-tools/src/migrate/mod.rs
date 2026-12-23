@@ -1425,8 +1425,31 @@ pub(crate) fn migrate_record(
     options: &MigrateOptions,
     report: &Report,
 ) -> Result<Migration, MigrateError> {
-    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, false))
-        .map_err(|e| e.with_context(&Migration::read_from(report)))
+    crate::engine::guard(|| {
+        migrate_record_unguarded(engine, prepared, options, report, false, None)
+    })
+    .map_err(|e| e.with_context(&Migration::read_from(report)))
+}
+
+/// [`migrate_record`] of a file input whose held lines passed
+/// `header_bytes` (M12, `held` the `LIMIT.header-bytes` diagnostic). The
+/// limit is decided where M3.1 places a hard limit: a step-2 usage error
+/// (`no-target`, `reserved-pointer`) and an M4 refusal (step 3) come first
+/// and are returned as they are; anything later (M3.3, a step-5 usage
+/// error, needs) is refused with the limit alone, with the checksum,
+/// source and target fields filled as for any other result (T054a item 21;
+/// the order against M4 is a note for David in tasks.md).
+pub(crate) fn migrate_record_held(
+    engine: &Engine,
+    prepared: &Prepared,
+    options: &MigrateOptions,
+    report: &Report,
+    held: Diagnostic,
+) -> Result<Migration, MigrateError> {
+    crate::engine::guard(|| {
+        migrate_record_unguarded(engine, prepared, options, report, false, Some(held))
+    })
+    .map_err(|e| e.with_context(&Migration::read_from(report)))
 }
 
 /// [`migrate_record`] of a file input's header block alone, read with
@@ -1441,7 +1464,7 @@ pub(crate) fn migrate_header_record(
     options: &MigrateOptions,
     report: &Report,
 ) -> Result<Migration, MigrateError> {
-    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, true))
+    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, true, None))
         .map_err(|e| e.with_context(&Migration::read_from(report)))
 }
 
@@ -1451,6 +1474,7 @@ fn migrate_record_unguarded(
     options: &MigrateOptions,
     report: &Report,
     trust_checksum: bool,
+    held: Option<Diagnostic>,
 ) -> Result<Migration, MigrateError> {
     let container = report.container;
     let file_input = container.kind().is_some();
@@ -1574,6 +1598,11 @@ fn migrate_record_unguarded(
         }
     };
     m.target = Some(target.clone());
+    // M12, T054a item 21: held lines over `header_bytes` refuse whatever
+    // comes after the precondition.
+    if let Some(held) = held {
+        return Ok(refused(m, vec![held]));
+    }
 
     // M3.1 steps 4 and 5: the caller's operations and edits (M6), on the
     // working copy (discarded on an error: atomic). Their values count

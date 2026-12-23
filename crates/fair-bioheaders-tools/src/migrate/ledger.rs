@@ -118,6 +118,20 @@ pub struct Ledger {
     foreign: Option<String>,
 }
 
+fn merge_oom(n: usize) -> MigrateError {
+    MigrateError::out_of_memory(format!(
+        "memory ran out reserving room to merge {n} ledger entries; use a host with more memory"
+    ))
+}
+
+/// `s` copied, or `None` when memory runs out.
+fn try_clone(s: &str) -> Option<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(s.len()).ok()?;
+    out.push_str(s);
+    Some(out)
+}
+
 fn bad_ledger(source: &str, message: impl std::fmt::Display) -> MigrateError {
     MigrateError::usage(UsageCode::BadLedger, None, format!("{source}: {message}"))
 }
@@ -356,17 +370,21 @@ impl Ledger {
             .try_reserve(n)
             .and_then(|()| self.by_old.try_reserve(n))
             .and_then(|()| self.by_new.try_reserve(n))
-            .map_err(|_| {
-                MigrateError::out_of_memory(format!(
-                    "memory ran out reserving room to merge {n} ledger entries; use a host with \
-                     more memory"
-                ))
-            })?;
+            .map_err(|_| merge_oom(n))?;
+        // The map keys too, so no allocation is left inside the loop.
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(n).map_err(|_| merge_oom(n))?;
+        for (entry, _) in &other.entries {
+            keys.push((
+                try_clone(&entry.old).ok_or_else(|| merge_oom(n))?,
+                try_clone(&entry.new).ok_or_else(|| merge_oom(n))?,
+            ));
+        }
         if self.foreign.is_none() {
             self.foreign = other.foreign;
         }
-        for (entry, origin) in other.entries {
-            self.insert_from(entry, origin)?;
+        for ((entry, origin), keys) in other.entries.into_iter().zip(keys) {
+            self.insert_keyed(entry, origin, keys)?;
         }
         Ok(())
     }
@@ -431,10 +449,22 @@ impl Ledger {
     }
 
     fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
+        let keys = (entry.old.clone(), entry.new.clone());
+        self.insert_keyed(entry, origin, keys)
+    }
+
+    /// [`Ledger::insert_from`] with the map keys (`old`, `new`) already
+    /// made, so that a merge allocates nothing while it changes `self`.
+    fn insert_keyed(
+        &mut self,
+        entry: LedgerEntry,
+        origin: Origin,
+        (old_key, new_key): (String, String),
+    ) -> Result<(), MigrateError> {
         Ledger::check_canonical(&entry, &origin)?;
         let Some(&at) = self.by_old.get(&entry.old) else {
-            self.by_old.insert(entry.old.clone(), self.entries.len());
-            *self.by_new.entry(entry.new.clone()).or_default() += 1;
+            self.by_old.insert(old_key, self.entries.len());
+            *self.by_new.entry(new_key).or_default() += 1;
             self.entries.push((entry, origin));
             return Ok(());
         };
@@ -449,7 +479,7 @@ impl Ledger {
                     self.by_new.remove(&slot.0.new);
                 }
             }
-            *self.by_new.entry(entry.new.clone()).or_default() += 1;
+            *self.by_new.entry(new_key).or_default() += 1;
             *slot = (entry, origin);
             return Ok(());
         }

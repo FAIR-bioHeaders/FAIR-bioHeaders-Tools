@@ -643,21 +643,23 @@ impl<'o> Core<'o> {
         if let Some(record) = &report.metadata {
             reserve_record_room(record)?;
         }
-        let decided = super::migrate_record(&self.engine, &self.prepared, &self.options, &report);
-        // M3.1 steps 7-8, M12 (T054a item 21): the held lines are a hard
-        // resource limit, so they refuse whatever else applies (needs, an
-        // unchanged or already-current record, a usage error), unlike the
-        // limits of the written header, which apply to a migrated result only.
+        // M3.1, M12 (T054a item 21): the held lines are a hard resource
+        // limit. They refuse whatever comes after the precondition (needs,
+        // an unchanged or already-current record, a step-5 usage error),
+        // unlike the written header's limits, which apply to a migrated
+        // result only; a step-2 usage error and an M4 refusal come first.
         if let Some(limit) = h.limit.take() {
-            let mut m = match decided {
-                Ok(m) => m,
-                Err(MigrateError::Usage { .. }) => Migration::read_from(&report),
-                Err(e) => return Err(e),
-            };
+            let mut m = super::migrate_record_held(
+                &self.engine,
+                &self.prepared,
+                &self.options,
+                &report,
+                limit,
+            )?;
             m.compression = Some(compression);
-            return Ok(MigratePhase::Done(Box::new(refused(m, vec![limit]))));
+            return Ok(MigratePhase::Done(Box::new(refused_file(m))));
         }
-        let mut m = decided?;
+        let mut m = super::migrate_record(&self.engine, &self.prepared, &self.options, &report)?;
         m.compression = Some(compression);
         if m.status != MigrateStatus::Migrated {
             return Ok(MigratePhase::Done(Box::new(m)));
@@ -1096,6 +1098,18 @@ fn check_output(
 
 fn refused(mut m: Migration, diagnostics: Vec<Diagnostic>) -> Migration {
     m = super::refused(m, diagnostics);
+    m.needs.clear();
+    m.record = None;
+    m.ledger_entry = None;
+    m.checksum_after = None;
+    m.output_bytes = 0;
+    m.output = None;
+    m
+}
+
+/// A refused file result, its diagnostics kept: no record, entry or output.
+fn refused_file(mut m: Migration) -> Migration {
+    debug_assert_eq!(m.status, MigrateStatus::Refused);
     m.needs.clear();
     m.record = None;
     m.ledger_entry = None;
