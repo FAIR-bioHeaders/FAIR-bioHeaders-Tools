@@ -295,7 +295,8 @@ pub enum MigrateError {
         /// Where the call had got to (M9.2), as for a usage error.
         context: ErrorContext,
     },
-    /// I/O, invalid argument, internal; exit 1.
+    /// I/O, state, internal; exit 1. (An engine `InvalidArgument` is the
+    /// usage error `bad-options` instead.)
     #[non_exhaustive]
     Engine {
         /// The engine's error.
@@ -319,21 +320,39 @@ impl MigrateError {
         }
     }
 
-    /// Memory ran out (M12).
-    pub(crate) fn out_of_memory(message: impl Into<String>) -> MigrateError {
+    /// Memory ran out (M12), before anything was read (no context): for a
+    /// binding that runs out handing a result on.
+    pub fn out_of_memory(message: impl Into<String>) -> MigrateError {
         MigrateError::OutOfMemory {
             message: message.into(),
             context: ErrorContext::default(),
         }
     }
 
-    /// An engine error (I/O, invalid argument, state, internal).
+    /// The usage error `bad-options` with no pointer (M6.5): for a
+    /// binding's argument that never reaches the engine as a value (an
+    /// unknown container number, a path that is empty, holds NUL or is not
+    /// a path on this OS).
+    pub fn bad_options(message: impl Into<String>) -> MigrateError {
+        MigrateError::usage(UsageCode::BadOptions, None, message)
+    }
+
+    /// Memory ran out (M12) after `migration` was decided, while a binding
+    /// was handing it to its caller. The error document keeps what the
+    /// call had read (`source`, `container`, `compression`; M9.2), like
+    /// every other error of the call.
+    pub fn out_of_memory_after(message: impl Into<String>, migration: &Migration) -> MigrateError {
+        MigrateError::out_of_memory(message).with_context(migration)
+    }
+
+    /// An engine error (I/O, state, internal; an invalid argument becomes
+    /// `bad-options`).
     pub(crate) fn engine(error: EngineError) -> MigrateError {
         MigrateError::from(error)
     }
 
-    /// The engine error, for an I/O, invalid-argument, state or internal
-    /// error.
+    /// The engine error, for an I/O, state or internal error (an invalid
+    /// argument is `bad-options`, not an engine error).
     pub fn engine_error(&self) -> Option<&EngineError> {
         match self {
             MigrateError::Engine { error, .. } => Some(error),
@@ -405,6 +424,14 @@ impl MigrateError {
     /// The M9.2 error document (`snake_case`): every top-level key of the
     /// M9 document, `status` `usage-error` or `error`, and `error`.
     pub fn to_json(&self, engine: &Engine) -> String {
+        self.to_json_value(engine).to_string()
+    }
+
+    /// [`MigrateError::to_json`] as a JSON value, for a binding that
+    /// re-keys the document (the C ABI's `camelCase`) without a text round
+    /// trip. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
         let (code, pointer, message) = match self {
             MigrateError::Usage {
                 code,
@@ -431,7 +458,7 @@ impl MigrateError {
             // The message alone: `code` already names the usage code.
             "message": message,
         });
-        document.to_string()
+        document
     }
 }
 
@@ -453,10 +480,16 @@ impl std::error::Error for MigrateError {}
 #[derive(Clone, Debug, Default)]
 pub struct ErrorContext(Option<Box<Migration>>);
 
+/// An engine error as a migrate error. An invalid argument is the
+/// caller's input (an input that is a directory, not a regular file, not
+/// seekable, or replaced during the call), so it is the usage error
+/// `bad-options` (exit 2), never an internal error: the bindings' return
+/// code (C `FH_E_INVALID_ARGUMENT`), the document and the CLI's exit agree.
 impl From<EngineError> for MigrateError {
     fn from(error: EngineError) -> MigrateError {
         match error {
             EngineError::DecoderMemory(m) => MigrateError::out_of_memory(m.to_string()),
+            EngineError::InvalidArgument { message } => MigrateError::bad_options(message),
             other => MigrateError::Engine {
                 error: other,
                 context: ErrorContext::default(),
@@ -1047,6 +1080,14 @@ impl Migration {
     /// The M9 document, `snake_case` (the file form).
     pub fn to_json(&self, engine: &Engine) -> String {
         self.document(engine).to_string()
+    }
+
+    /// [`Migration::to_json`] as a JSON value, for a binding that re-keys
+    /// the document (the C ABI's `camelCase`) without a text round trip.
+    /// Not part of the stable API.
+    #[doc(hidden)]
+    pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
+        self.document(engine)
     }
 
     fn document(&self, engine: &Engine) -> serde_json::Value {

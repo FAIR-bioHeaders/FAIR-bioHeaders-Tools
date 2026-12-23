@@ -1626,8 +1626,8 @@ fn fhgm_arguments_and_handles() {
 }
 
 #[test]
-fn abi_is_0_7() {
-    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 7));
+fn abi_is_0_8() {
+    assert_eq!((fh_abi_major(), fh_abi_minor()), (0, 8));
 }
 
 /// `fh_fhgm_bundle` (ABI 0.5) is the Rust API's text for each contract: the

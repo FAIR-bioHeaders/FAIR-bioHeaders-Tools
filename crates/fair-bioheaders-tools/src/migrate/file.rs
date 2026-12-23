@@ -1527,9 +1527,15 @@ impl Engine {
             match core.end_hash()? {
                 MigratePhase::Done(m) => Ok(*m),
                 MigratePhase::Write { output_bytes: size } => {
+                    // One spare byte: a binding that hands the output on
+                    // with a trailing NUL (the C ABI) does not copy it.
                     let mut output = Vec::new();
                     if output
-                        .try_reserve_exact(usize::try_from(size).unwrap_or(usize::MAX))
+                        .try_reserve_exact(
+                            usize::try_from(size)
+                                .unwrap_or(usize::MAX)
+                                .saturating_add(1),
+                        )
                         .is_err()
                     {
                         return Err(MigrateError::out_of_memory(format!(
@@ -1593,9 +1599,10 @@ impl Engine {
             let mut file = std::fs::File::open(input)
                 .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
             if file.metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(MigrateError::engine(EngineError::InvalidArgument {
-                    message: format!("input {} is a directory", input.display()),
-                }));
+                return Err(MigrateError::bad_options(format!(
+                    "input {} is a directory",
+                    input.display()
+                )));
             }
             let opened = paths::opened_identity(&file);
             if seen.is_some() && opened != seen {
@@ -1645,13 +1652,11 @@ impl Engine {
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
             std::io::Seek::rewind(&mut file).map_err(|e| {
-                MigrateError::engine(EngineError::InvalidArgument {
-                    message: format!(
-                        "input {} is not seekable ({e}): migrate reads it twice; spool standard \
-                         input or a pipe to a file first, or use migrate_stream",
-                        input.display()
-                    ),
-                })
+                MigrateError::bad_options(format!(
+                    "input {} is not seekable ({e}): migrate reads it twice; spool standard \
+                     input or a pipe to a file first, or use migrate_stream",
+                    input.display()
+                ))
             })?;
             read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;

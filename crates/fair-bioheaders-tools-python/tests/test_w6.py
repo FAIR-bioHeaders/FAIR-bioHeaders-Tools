@@ -773,8 +773,8 @@ def test_parent_reference_views(engine):
     assert checked >= 30 and refused >= 12
 
 
-def test_abi_is_0_7():
-    assert fht.ABI_VERSION == "0.7"
+def test_abi_is_0_8():
+    assert fht.ABI_VERSION == "0.8"
 
 
 def test_seqcol_memory_bytes_limit_default_boundary_and_raise():
