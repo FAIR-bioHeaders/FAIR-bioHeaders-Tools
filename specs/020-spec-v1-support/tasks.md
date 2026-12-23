@@ -636,7 +636,8 @@ the merge command to a maintainer.
   `fh_migrated_ledger_json` on a `check_only` result is `FH_E_STATE` (M8.3, decision 51); every
   error but `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE`, `FH_E_STATE` and a panic in the C layer
   carries the `camelCase` M9.2 document.
-  `TOOLKIT_ABI_TRANSITION: '0.8'` is set until Tools-Python requires ABI 0.8.
+  `TOOLKIT_ABI_TRANSITION: '0.8'` was set until Tools-Python required ABI 0.8
+  (Tools-Python #57, `ce1f609`); cleared by the follow-up CI PR.
   After the P10 review: the ledger goes through `Ledger::rewrite_json` (a ledger this engine
   cannot write back is `bad-ledger`); `fh_migrated_ledger_json` waits for a successful commit
   of a migrated file; `FH_E_STATE` is plain text and unreadable arguments are `bad-options`
