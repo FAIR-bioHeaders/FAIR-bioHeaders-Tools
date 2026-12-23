@@ -175,57 +175,9 @@ struct Gap {
 
 /// The known gaps. The suite fails when a listed vector passes or fails
 /// differently, so each PR removes its own entries, and engine 0.11.0 (P13)
-/// requires the list to be empty.
-const V100_GAPS: &[Gap] = &[
-    Gap {
-        id: "fasta-schema-raw-main-version-3-0-raw-record-markers",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fasta-fhr3-raw-record-markers",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fasta-fhr3-raw-greater-than",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fasta-fhr3-raw-at-sign",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fasta-fhr3-folded-scalar-indicator",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fasta-fhr3-comment-at-sign",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fhp-fasta-fhp2-raw-record-markers",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-    Gap {
-        id: "fhp-fasta-fhp2-comment-at-sign",
-        owner: "P7",
-        reason: "R11 is an error for a record that states FHR 3.0 or FHP 2.0 (FORMAT.md R11); the engine still warns",
-        observed: "expected invalid (R11), got valid []",
-    },
-];
+/// requires the list to be empty. Empty since P7 (R11 keyed to the stated
+/// version): every in-scope C-V100 vector passes.
+const V100_GAPS: &[Gap] = &[];
 
 /// specs/020: the prepared v1.0.0 suite at the pinned #331 head, read by
 /// the default `family-1` profile (raw-main reads as v1.0.0, V8 reads
