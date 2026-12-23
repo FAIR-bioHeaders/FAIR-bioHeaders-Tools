@@ -647,6 +647,31 @@ fn check_only_reports_what_a_real_run_would() {
     assert_eq!(check.checksum_after, real.checksum_after);
     assert_eq!(check.ledger_entry, real.ledger_entry);
     assert_eq!(kinds(&check), kinds(&real));
+    // Review thread #381 (fuzz migrate.rs:210): the stream form of a
+    // check gives no pass 2 and no output (`None`, never `Some(empty)`),
+    // as `migrate_bytes` does, for a file and for metadata.
+    for (container, bytes) in [
+        (Container::Fasta, input.clone()),
+        (
+            Container::MetadataJson,
+            fhr21().to_json().to_string().into_bytes(),
+        ),
+    ] {
+        let options = MigrateOptions {
+            check_only: true,
+            ..MigrateOptions::default()
+        };
+        let mut stream = engine.migrate_stream(container, options.clone()).unwrap();
+        stream.hash(&bytes).unwrap();
+        let MigratePhase::Done(m) = stream.end_hash().unwrap() else {
+            panic!("a check has no second pass")
+        };
+        assert_eq!(m.status, MigrateStatus::Migrated);
+        assert!(m.output.is_none());
+        let bytes_form = migrate(&engine, container, &bytes, &options);
+        assert!(bytes_form.output.is_none());
+        assert_eq!(m.to_json(&engine), bytes_form.to_json(&engine));
+    }
 }
 
 // ---- Step 9, the ledger, and the FHR -> FHP -> FHGFF3 round trip ----
