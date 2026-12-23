@@ -120,6 +120,10 @@ registry! {
     // A raw-main or V5 record that states an earlier major, read against
     // that major's last release (SCHEMA-VERSIONS V8, specs/020).
     V8EarlierMajor => ("V8.earlier-major", Some("V8"), Selection, Warning),
+    // A raw `>` or `@` on a FASTA header line of a record that states FHR
+    // 3.0 or later, or FHP 2.0 or later (FORMAT.md R11, specs/020 R-06);
+    // `R11.record-marker` stays the warning for every other record.
+    R11RawRecordMarker => ("R11.raw-record-marker", Some("R11"), Family, Error),
 }
 
 #[cfg(test)]
