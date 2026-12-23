@@ -7,6 +7,13 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
+  `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `ce1f609`: main after its #57, with `REQUIRED_ABI`
+  0.8 and its engine pin at Tools main `3f4103b` (#385). The engine-mode
+  toolkit suite runs again, and `preflight` allows a `core-v*` release again
+  (release/ENGINE-RELEASE.md, "Changing the ABI").
+
 **Breaking for hosts that do not choose a profile:** the engine's default
 profile is now `family-1`, which reads raw-main as the prepared
 Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
@@ -422,9 +429,10 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   error document its provenance. Every entry point runs under the
   boundary's panic guard. `fh_abi_minor` is 8 (`ABI_VERSION` 0.8, so
   `fair_bioheaders_tools.ABI_VERSION` and every result's `abi_version`
-  are `"0.8"`); `fhcore.h` is regenerated. `engine-python.yml` sets
-  `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python requires ABI 0.8
-  (release/ENGINE-RELEASE.md, "Changing the ABI"). The capi README
+  are `"0.8"`); `fhcore.h` is regenerated. `engine-python.yml` set
+  `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python required ABI 0.8
+  (release/ENGINE-RELEASE.md, "Changing the ABI"); the first Unreleased
+  entry records that it is cleared. The capi README
   documents the binding and the behaviour changes the C ABI took under
   0.7 (the `family-1` default profile, V8, R11); `contracts/migrate.md`
   M13.2 lists the shipped signatures.
