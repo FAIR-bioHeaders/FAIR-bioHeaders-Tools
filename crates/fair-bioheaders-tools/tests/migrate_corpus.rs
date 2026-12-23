@@ -583,8 +583,9 @@ fn sweep_values_distinguish_fields_with_one_reason() {
     let link = |path: &str, source: &Json| sweep_value(&values, "link-form", path, source);
     assert_eq!(link("/metadataAuthor/0/uri", &personal).unwrap(), orcid);
     assert_eq!(link("/assemblyAuthor/0/uri", &organization).unwrap(), ror);
+    // A taxon URI's need is `taxon-uri-form`, never `link-form`.
     assert_eq!(
-        link("/taxon/uri", &Json::Null).unwrap(),
+        sweep_value(&values, "taxon-uri-form", "/taxon/uri", &Json::Null).unwrap(),
         json!("https://identifiers.org/taxonomy:9606")
     );
     assert_eq!(
@@ -621,4 +622,117 @@ fn sweep_values_distinguish_fields_with_one_reason() {
     assert!(err.contains("no sweep value"), "{err}");
     assert!(pointer_matches("/a/*/b", "/a/12/b"));
     assert!(!pointer_matches("/a/*/b", "/a/x/b") && !pointer_matches("/a/*", "/a/1/b"));
+}
+
+/// T054a item 23, after review: the pointer-keyed sweep values clear the
+/// needs they are keyed for. The corpus reaches only `link-form` at
+/// `/relatedLink/*` (every source contract fixes an author `uri` to an
+/// ORCID iD, and a taxon URI's need is `taxon-uri-form`, not `link-form`),
+/// so the other keys are reached here: a synthetic FHR 2.1 FASTA with a
+/// taxon URI the target refuses (`taxonomy:0`, `taxon-uri-form`), and a
+/// first operation that writes an author `uri` that is no link (`link-form`,
+/// no `nameType`: the ORCID value), an organization with an ORCID iD
+/// (`author-id-name-type`: the ROR value) and a link that is no URL
+/// (`link-form`: the default). The sweep's defaults, after those
+/// operations, clear every need: the result is `migrated`.
+#[test]
+fn the_pointer_keyed_sweep_values_clear_real_needs() {
+    let engine = Engine::new().unwrap();
+    let values = values();
+    let record = json!({
+        "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json",
+        "schemaVersion": "2.1",
+        "genome": "Synthetic genome",
+        "taxon": {"name": "Homo sapiens", "uri": "https://identifiers.org/taxonomy:0"},
+        "version": "1.0.0",
+        "metadataAuthor": [{"name": "A. Person"}],
+        "assemblyAuthor": [{"name": "A. Person"}],
+        "dateCreated": "2026-12-20",
+        "masking": "not-masked",
+        "checksum": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    });
+    let value = engine
+        .read_metadata(Container::MetadataJson, record.to_string().as_bytes())
+        .unwrap();
+    let bytes = engine
+        .combine_value(&value, b">c1\nACGT\n", Container::Fasta)
+        .unwrap()
+        .output;
+    let mut operations = vec![
+        json!({"op": "add", "path": "/metadataAuthor/0/uri", "value": "javascript:void(0)"}),
+        json!({"op": "add", "path": "/assemblyAuthor/-", "value": {
+            "name": "An Institute", "nameType": "Organizational",
+            "uri": "https://orcid.org/0000-0002-1825-0097"
+        }}),
+        json!({"op": "add", "path": "/relatedLink", "value": ["https://exa mple.org/"]}),
+    ];
+    // The record the sweep sees, for `nameType`.
+    let mut working = record.clone();
+    working["metadataAuthor"][0]["uri"] = json!("javascript:void(0)");
+    working["assemblyAuthor"]
+        .as_array_mut()
+        .unwrap()
+        .push(operations[1]["value"].clone());
+    working["relatedLink"] = json!(["https://exa mple.org/"]);
+    let run = |operations: &[Json]| {
+        let mut options = MigrateOptions::default();
+        options.operations =
+            parse_patch(&engine, Json::Array(operations.to_vec()).to_string().as_bytes()).unwrap();
+        engine
+            .migrate_bytes(Container::Fasta, &bytes, &options)
+            .unwrap()
+    };
+    let m = run(&operations);
+    assert_eq!(m.status, MigrateStatus::NeedsInput, "{:?}", m.diagnostics);
+    let found: HashSet<(String, &str)> = m
+        .needs
+        .iter()
+        .map(|n| (n.pointer.clone(), n.reason.as_str()))
+        .collect();
+    for expected in [
+        ("/metadataAuthor/0/uri", "link-form"),
+        ("/assemblyAuthor/1/uri", "author-id-name-type"),
+        ("/taxon/uri", "taxon-uri-form"),
+        ("/relatedLink/0", "link-form"),
+    ] {
+        assert!(
+            found.contains(&(expected.0.to_owned(), expected.1)),
+            "{expected:?} not in {found:?}"
+        );
+    }
+    let (supplied, _) = defaults(&m.needs, &working, &values).unwrap();
+    let supplied_value = |path: &str| {
+        supplied
+            .iter()
+            .find(|o| o["path"] == path)
+            .map(|o| o["value"].clone())
+    };
+    assert_eq!(
+        supplied_value("/metadataAuthor/0/uri"),
+        Some(json!("https://orcid.org/0000-0002-1825-0097"))
+    );
+    assert_eq!(
+        supplied_value("/assemblyAuthor/1/uri"),
+        Some(json!("https://ror.org/03yrm5c26"))
+    );
+    assert_eq!(
+        supplied_value("/taxon/uri"),
+        Some(json!("https://identifiers.org/taxonomy:9606"))
+    );
+    assert_eq!(
+        supplied_value("/relatedLink/0"),
+        Some(json!("https://example.org/"))
+    );
+    operations.extend(supplied);
+    let m = run(&operations);
+    assert_eq!(
+        m.status,
+        MigrateStatus::Migrated,
+        "{:?}",
+        m.needs
+            .iter()
+            .map(|n| (&n.pointer, n.reason))
+            .collect::<Vec<_>>()
+    );
+    check_migrated(&engine, Container::Fasta, &bytes, &m).unwrap();
 }
