@@ -1806,11 +1806,11 @@ class Engine:
         itself (M3.2)."""
         native = self._native.migrate_path(
             container,
-            _migrate_path(input, "input"),
-            _optional_path(output, "output"),
-            _optional_path(report, "report"),
-            _ledger_paths(ledgers),
-            _optional_path(patch, "patch"),
+            _migrate_path(self, input, "input"),
+            _optional_path(self, output, "output"),
+            _optional_path(self, report, "report"),
+            _ledger_paths(self, ledgers),
+            _optional_path(self, patch, "patch"),
             *_migrate_options(self, operations, edits, ledger, check, label),
         )
         return PathMigration(native, self)
@@ -1901,7 +1901,12 @@ def _exact_json(value) -> str:
         elif item is False:
             out.append("false")
         elif isinstance(item, int):
-            out.append(int.__repr__(item))
+            try:
+                out.append(int.__repr__(item))
+            except ValueError:
+                # Over CPython's integer string-conversion limit (4300
+                # digits by default): Decimal converts exactly, unbounded.
+                out.append(str(decimal.Decimal(item)))
         elif isinstance(item, float):
             if not math.isfinite(item):
                 raise ValueError(f"a non-finite float ({item!r}) has no JSON form")
@@ -1950,7 +1955,10 @@ class MigrateResult(dict):
     unless the engine has ``exact_decimals=True``. ``report_json`` keeps
     the engine's digits: write it for a report file (the CLI's ``--report
     FILE``). A negative zero is ``0.0`` in both: the engine's document
-    gives it so, though the migrated output keeps ``-0.0``."""
+    gives it so, though the migrated output keeps ``-0.0``.
+
+    ``report_json`` is an attribute of this object only: ``result.copy()``,
+    ``dict(result)`` and other copies are plain dicts without it."""
 
     report_json: str
 
@@ -2011,27 +2019,42 @@ def _migrate_options(engine, operations, edits, ledger, check, label):
     )
 
 
-def _migrate_path(value, what: str) -> str:
+def _migrate_path(engine, value, what: str) -> str:
     """A named path (``str``, ``bytes`` or ``PathLike``) as ``str``;
     undecodable bytes are kept (surrogate escapes), so the engine sees the
-    OS name exactly."""
+    OS name exactly. A wrong type is ``TypeError``; a ``str`` the OS
+    cannot encode (a lone surrogate other than a surrogate escape on POSIX)
+    is ``bad-options``, a ``ValueError`` with the document."""
     try:
         path = os.fspath(value)
     except TypeError:
         raise TypeError(
             f"{what} must be a str, bytes or os.PathLike path, not {type(value).__name__}"
         ) from None
-    return os.fsdecode(path) if isinstance(path, bytes) else path
+    if isinstance(path, bytes):
+        return os.fsdecode(path)
+    try:
+        os.fsencode(path)
+    except UnicodeEncodeError as error:
+        raise _bad_options(
+            engine,
+            f"{what} holds U+{ord(error.object[error.start]):04X}, which the file "
+            "system encoding cannot represent",
+        ) from None
+    return path
 
 
-def _optional_path(value, what: str) -> Optional[str]:
-    return None if value is None else _migrate_path(value, what)
+def _optional_path(engine, value, what: str) -> Optional[str]:
+    return None if value is None else _migrate_path(engine, value, what)
 
 
-def _ledger_paths(ledgers) -> list:
+def _ledger_paths(engine, ledgers) -> list:
     if isinstance(ledgers, (str, bytes, os.PathLike)):
         raise TypeError("ledgers is a sequence of paths, not one path")
-    return [_migrate_path(item, f"ledger path {i}") for i, item in enumerate(ledgers)]
+    return [
+        _migrate_path(engine, item, f"ledger path {i}")
+        for i, item in enumerate(ledgers)
+    ]
 
 
 def _ledger_text(engine, ledger, what: str) -> bytes:
@@ -2094,13 +2117,13 @@ def migrate_check_paths(
     (the ledger, then the report); :meth:`Engine.migrate_path` calls it
     too. ``engine`` gives the error document its provenance; by default
     that of ``Engine()``, a ``family-1`` engine with the default limits."""
-    native = (engine if engine is not None else _default_engine())._native
-    native.migrate_check_paths(
-        _migrate_path(input, "input"),
-        _optional_path(output, "output"),
-        _optional_path(report, "report"),
-        _ledger_paths(ledgers),
-        _optional_path(patch, "patch"),
+    engine = engine if engine is not None else _default_engine()
+    engine._native.migrate_check_paths(
+        _migrate_path(engine, input, "input"),
+        _optional_path(engine, output, "output"),
+        _optional_path(engine, report, "report"),
+        _ledger_paths(engine, ledgers),
+        _optional_path(engine, patch, "patch"),
     )
 
 
@@ -2187,8 +2210,10 @@ class AtomicOutput:
     with the default limits."""
 
     def __init__(self, target, *, engine=None):
-        native = (engine if engine is not None else _default_engine())._native
-        self._native = native.atomic_output(_migrate_path(target, "target"))
+        engine = engine if engine is not None else _default_engine()
+        self._native = engine._native.atomic_output(
+            _migrate_path(engine, target, "target")
+        )
 
     def write(self, data) -> int:
         """Append ``data`` (``bytes`` or another C-contiguous buffer);
@@ -2203,7 +2228,11 @@ class AtomicOutput:
         self._native.commit()
 
     def close(self) -> None:
-        """Delete the temporary file of an uncommitted output (idempotent)."""
+        """Delete the temporary file of an uncommitted output (idempotent).
+        During another thread's write it wins: that write deletes the file
+        and raises ``RuntimeError``. A :meth:`commit` already running in
+        another thread is not cancelled: it completes (or fails) as if
+        ``close()`` had come after it."""
         self._native.close()
 
     def __enter__(self):

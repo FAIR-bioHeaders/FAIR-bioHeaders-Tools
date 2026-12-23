@@ -245,13 +245,16 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   always present) plus `output`: the migrated bytes for `migrated` without
   `check`, else None. The result is a `MigrateResult`, a `dict` with one
   attribute, `report_json`: the document's JSON text exactly as the engine
-  wrote it. Exit codes, for a CLI: `migrated` and `unchanged` 0,
+  wrote it. Copies (`result.copy()`, `dict(result)`) are plain dicts without
+  it. Exit codes, for a CLI: `migrated` and `unchanged` 0,
   `needs-input` 3, `refused` 1, or 4 when a `LIMIT.*` diagnostic decided it.
 - `operations` (RFC 6902 `add`, `replace`, `remove`, `test`; M6.1), `edits`
   (`{"op": "set" | "remove", "path", "value"}`, the CLI's `--set`/`--remove`;
   M6.3) and `ledger` (`{"source": NAME, "document": TEXT}` items; M8) are each
   a list or JSON text (`str` or bytes). Values are passed exactly: `int` of any
-  size, finite `float` by its `repr`, `decimal.Decimal` by its digits. Each
+  size (also past CPython's 4300-digit string-conversion limit, through
+  `Decimal`; the engine's `scalar_bytes` still applies), finite `float` by its
+  `repr`, `decimal.Decimal` by its digits. Each
   part is read as its own member of the engine's options document, so text
   that is not exactly one JSON value is `bad-options` and cannot set another
   option; each part has its own M12 limits (at most `metadata_bytes`, five
@@ -298,7 +301,8 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   (commits are explicit). `write` takes `bytes` or another C-contiguous
   buffer; another type is `TypeError` and the file is kept. A `close()` from
   another thread during a write wins: that write deletes the file and raises
-  `RuntimeError`, as does every later call. Use it for the
+  `RuntimeError`, as does every later call; a `commit()` already running is
+  not cancelled. Use it for the
   report, the ledger and an output you compress (`.gz`/`.bgz` gives BGZF in
   the CLI, M13.3).
 
@@ -324,7 +328,7 @@ the engine's document gives it so, although the migrated output keeps
 | Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
 | Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
 | A Python argument of the wrong type (not a list or JSON text, an object with no JSON form, `check` not a `bool`) | `TypeError` | no |
-| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file system encoding cannot represent (any path of `migrate_path`, `migrate_check_paths` or `AtomicOutput`), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
 
 `document` is the M9.2 error document: every top-level key of the result
 document, `status` `usage-error` or `error`, and `error` (`{"kind", "code",

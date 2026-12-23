@@ -589,7 +589,8 @@ impl NativeAtomicOutput {
 
     /// Delete the temporary file of an uncommitted output (idempotent).
     /// During another thread's write it marks the output closed: that
-    /// write deletes the file and raises, and later calls raise.
+    /// write deletes the file and raises, and later calls raise. A commit
+    /// in flight is not cancelled: it holds the handle and completes.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let mut slot = self.slot()?;
         if slot.closed {

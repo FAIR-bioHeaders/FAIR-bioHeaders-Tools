@@ -421,6 +421,57 @@ def test_unencodable_arguments_are_bad_options(engine, parent):
         engine.migrate(parent, "fasta", operations=42)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows paths carry lone surrogates (WTF-16)"
+)
+def test_unencodable_paths_are_bad_options(engine, parent, tmp_path):
+    """A ``str`` path the file system encoding cannot represent (a lone
+    surrogate that is not a surrogate escape) is bad-options with the
+    document, for every named path; surrogate escapes stay valid."""
+    source = tmp_path / "genome.fa"
+    source.write_bytes(parent)
+    bad = str(tmp_path / "x\ud800.fa")
+    output = tmp_path / "out.fa"
+    calls = [
+        lambda: engine.migrate_path(bad, output),
+        lambda: engine.migrate_path(source, bad),
+        lambda: engine.migrate_path(source, output, report=bad),
+        lambda: engine.migrate_path(source, output, ledgers=[bad]),
+        lambda: engine.migrate_path(source, output, patch=bad),
+        lambda: fht.migrate_check_paths(bad),
+        lambda: fht.migrate_check_paths(source, output, ledgers=[bad]),
+        lambda: fht.AtomicOutput(bad),
+        lambda: fht.AtomicOutput(bad, engine=fht.Engine("python")),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError) as error:
+            call()
+        assert isinstance(error.value, fht.MigrateUsageError)
+        assert error.value.code == "bad-options" and error.value.pointer is None
+        assert "U+D800" in str(error.value)
+        assert error.value.document["error"]["code"] == "bad-options"
+    assert os.listdir(tmp_path) == ["genome.fa"]
+    # A surrogate escape (undecodable bytes) is a valid name.
+    escaped = tmp_path / os.fsdecode(b"out\xff.fa")
+    with fht.AtomicOutput(escaped) as out:
+        out.write(b"x")
+        out.commit()
+    assert escaped.read_bytes() == b"x"
+
+
+def test_integers_past_the_string_limit_are_exact(engine):
+    """An ``int`` over CPython's 4300-digit string-conversion limit reaches
+    the engine exactly and comes back exactly."""
+    text = json.dumps(fhr21()).encode()
+    big = -(10**5000 + 7)
+    report = engine.migrate(
+        text, "metadata-json", [{"op": "add", "path": "/x-big", "value": big}]
+    )
+    assert report["status"] == "migrated"
+    assert report["changes"][0]["to"] == big
+    assert b'"x-big": -1' + b"0" * 4999 + b"7" in report["output"]
+
+
 def test_io_errors_carry_the_document(engine, tmp_path):
     with pytest.raises(FileNotFoundError) as error:
         engine.migrate_path(tmp_path / "missing.fa", tmp_path / "out.fa")
