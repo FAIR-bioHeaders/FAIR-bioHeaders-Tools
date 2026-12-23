@@ -19,10 +19,12 @@
 //!   the Rust `Container` has no variant for them (the bindings refuse them
 //!   when they map a container name).
 //!
-//! Every decision (status, needs and change kinds, per vector) equals the
-//! committed golden `tests/data/migrate/sweep.json`, so a change in what
-//! migrate decides is a reviewed diff. `FH_MIGRATE_SWEEP_BLESS=1` rewrites
-//! it. A missing corpus fails, as in the conformance harness.
+//! Every decision (per vector: status, needs with their reasons and codes,
+//! change kinds, diagnostic and warning codes, and the output's checksum)
+//! equals the committed golden `tests/data/migrate/sweep.json`, so a change
+//! in what migrate decides is a reviewed diff. `FH_MIGRATE_SWEEP_BLESS=1`
+//! rewrites it, only when every corpus is present. A missing corpus fails,
+//! as in the conformance harness.
 
 mod corpus;
 
@@ -51,6 +53,61 @@ fn strip(engine: &Engine, container: Container, bytes: &[u8]) -> Vec<u8> {
     engine.strip_bytes(container, bytes).unwrap().0
 }
 
+/// The pointers where `a` and `b` differ (member order aside): a member
+/// only one has, a scalar that differs, an array whose length differs.
+fn differences(a: &Json, b: &Json, at: &str, out: &mut Vec<String>) {
+    match (a, b) {
+        (Json::Object(x), Json::Object(y)) => {
+            for (k, v) in x {
+                let p = format!("{at}/{}", k.replace('~', "~0").replace('/', "~1"));
+                match y.get(k) {
+                    Some(w) => differences(v, w, &p, out),
+                    None => out.push(p),
+                }
+            }
+            for k in y.keys().filter(|k| !x.contains_key(*k)) {
+                out.push(format!("{at}/{}", k.replace('~', "~0").replace('/', "~1")));
+            }
+        }
+        (Json::Array(x), Json::Array(y)) if x.len() == y.len() => {
+            for (i, (v, w)) in x.iter().zip(y).enumerate() {
+                differences(v, w, &format!("{at}/{i}"), out);
+            }
+        }
+        _ if a == b => {}
+        _ => out.push(at.to_owned()),
+    }
+}
+
+/// M10.5: every difference between the source record and the output's is
+/// listed in `changes[]` (a change at the pointer, an ancestor or a
+/// descendant of it).
+fn check_listed(source: &Json, output: &Json, m: &Migration) -> Result<(), String> {
+    let mut found = Vec::new();
+    differences(source, output, "", &mut found);
+    let pointers: Vec<&str> = m
+        .changes
+        .iter()
+        .filter_map(|c| c.pointer.as_deref())
+        .collect();
+    let covers = |d: &str, p: &str| {
+        d == p
+            || (d.starts_with(p) && d.as_bytes().get(p.len()) == Some(&b'/'))
+            || (p.starts_with(d) && p.as_bytes().get(d.len()) == Some(&b'/'))
+    };
+    let missing: Vec<&String> = found
+        .iter()
+        .filter(|d| !pointers.iter().any(|p| covers(d, p)))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "record differences not in changes[] (M10.5): {missing:?}"
+        ))
+    }
+}
+
 /// The invariants of a `migrated` file (M10.1 to M10.3, M10.5).
 fn check_migrated(
     engine: &Engine,
@@ -72,9 +129,15 @@ fn check_migrated(
     {
         return Err(format!("output selects {}", selection.release));
     }
-    if report.checksum.and_then(|c| c.computed) != m.checksum_after {
+    if report.checksum.as_ref().and_then(|c| c.computed.clone()) != m.checksum_after {
         return Err("checksum_after is not the output's checksum".into());
     }
+    let source = engine
+        .verify_bytes(Operation::Verify, container, input)
+        .map_err(|e| e.to_string())?;
+    let json =
+        |r: &fair_bioheaders_tools::Report| r.metadata.as_ref().map_or(Json::Null, Value::to_json);
+    check_listed(&json(&source), &json(&report), m)?;
     if strip(engine, container, output) != strip(engine, container, input) {
         return Err("payload changed (M10.2)".into());
     }
@@ -93,12 +156,7 @@ fn check_migrated(
 
 /// The default of every need that has one, in order, each `value_hint`
 /// filled from the sweep values: one RFC 6902 document (M7).
-fn defaults(
-    engine: &Engine,
-    needs: &[Need],
-    source: &Json,
-    values: &Json,
-) -> Result<Vec<Json>, String> {
+fn defaults(needs: &[Need], source: &Json, values: &Json) -> Result<Vec<Json>, String> {
     let mut operations = Vec::new();
     for need in needs {
         let Some(d) = need.default else { continue };
@@ -131,7 +189,6 @@ fn defaults(
             operations.push(op);
         }
     }
-    let _ = engine;
     Ok(operations)
 }
 
@@ -169,9 +226,11 @@ fn sweep_vector(
     let decision = |m: &Migration| {
         json!({
             "status": m.status.as_str(),
-            "needs": m.needs.iter().map(|n| json!([n.pointer, n.reason.as_str()])).collect::<Vec<_>>(),
+            "needs": m.needs.iter().map(|n| json!([n.pointer, n.reason.as_str(), n.code])).collect::<Vec<_>>(),
             "changes": m.changes.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(),
             "diagnostics": m.diagnostics.iter().map(|d| d.code).filter(|c| c.starts_with("MIGRATE.") || c.starts_with("LIMIT.")).collect::<Vec<_>>(),
+            "warnings": m.warnings.iter().map(|d| d.code).collect::<Vec<_>>(),
+            "checksum_after": m.checksum_after,
         })
     };
     let mut out = decision(&m);
@@ -218,7 +277,7 @@ fn sweep_vector(
                             .collect::<Vec<_>>()
                     ));
                 }
-                let more = defaults(engine, &current.needs, &source_json, values)?;
+                let more = defaults(&current.needs, &source_json, values)?;
                 if more.is_empty() {
                     return Err(format!(
                         "a need has no default and none covers it: {:?}",
@@ -243,7 +302,9 @@ fn sweep_vector(
             }
             check_migrated(engine, container, &bytes, &current)?;
             out["rounds"] = json!(rounds);
-            out["supplied"] = decision(&current)["changes"].clone();
+            let supplied = decision(&current);
+            out["supplied"] = supplied["changes"].clone();
+            out["supplied_checksum_after"] = supplied["checksum_after"].clone();
         }
         _ => return Err(format!("unknown status {}", m.status)),
     }
@@ -290,11 +351,18 @@ fn every_vector_through_migrate() {
     );
     let path = data("sweep.json");
     let text = serde_json::to_string_pretty(&golden).unwrap() + "\n";
-    if std::env::var("FH_MIGRATE_SWEEP_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&path, &text).unwrap();
-    }
+    let bless = std::env::var("FH_MIGRATE_SWEEP_BLESS").as_deref() == Ok("1");
     if golden.len() < 3 {
-        return; // a corpus allowed missing (FH_ALLOW_MISSING_CORPUS=1)
+        // A corpus allowed missing (FH_ALLOW_MISSING_CORPUS=1): the golden
+        // cannot be compared, nor rewritten without that corpus's part.
+        assert!(
+            !bless,
+            "FH_MIGRATE_SWEEP_BLESS=1 with a corpus missing would drop its decisions: refused"
+        );
+        return;
+    }
+    if bless {
+        std::fs::write(&path, &text).unwrap();
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
