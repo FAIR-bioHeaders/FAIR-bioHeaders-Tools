@@ -335,11 +335,14 @@ fn seqcol_result_conversion_out_of_memory_is_range() {
 
 // The migrate conversion hook (`test_fail_migrated_conversion`) is
 // process-wide: while it is set, every migrate result with an output in
-// this test binary fails. No other test here migrates.
+// this test binary fails. No other test here migrates, and this one does
+// not combine (the combine hook is process-wide too).
 #[test]
 fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
-    // An FHR 2.1 FASTA (raw-main, read by V8 under the default profile).
-    let record = format!(
+    // An FHR 2.1 metadata record (raw-main, read by V8 under the default
+    // profile). Not a FASTA: building one would combine, and the combine
+    // hook above is process-wide.
+    let input = format!(
         r#"{{"schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json",
             "schemaVersion": "2.1", "genome": "Synthetic genome",
             "taxon": {{"name": "Homo sapiens", "uri": "https://identifiers.org/taxonomy:9606"}},
@@ -347,17 +350,8 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
             "assemblyAuthor": [{{"name": "A. Person"}}], "dateCreated": "2026-12-20",
             "masking": "not-masked", "checksum": "{}"}}"#,
         "caPY59m/5GoHrL9jOutg0Il2fM0uDvhKgWBB6iWE6aE="
-    );
-    let input = fair_bioheaders_tools::Engine::new()
-        .unwrap()
-        .combine_bytes(
-            record.as_bytes(),
-            fair_bioheaders_tools::Container::MetadataJson,
-            b">c1\nACGT\n",
-            fair_bioheaders_tools::Container::Fasta,
-        )
-        .unwrap()
-        .output;
+    )
+    .into_bytes();
     let mut e = ptr::null_mut();
     assert_eq!(
         unsafe { fh_engine_new(ptr::null(), &mut e, ptr::null_mut()) },
@@ -366,7 +360,7 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
     let migrate = |out: &mut *mut fh_migrated, err: &mut *mut fh_error| unsafe {
         fh_engine_migrate_bytes(
             e,
-            FH_C_FASTA,
+            FH_C_METADATA_JSON,
             input.as_ptr(),
             input.len(),
             ptr::null(),
@@ -398,7 +392,7 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
         "{text}"
     );
     // What the call had read stays; what it decided does not.
-    assert_eq!(document["container"], "fasta");
+    assert_eq!(document["container"], "metadata-json");
     assert_eq!(document["source"]["headerType"], "FHR");
     assert_eq!(document["outputBytes"], 0);
     assert_eq!(document["changes"], serde_json::json!([]));
