@@ -397,7 +397,7 @@ impl Schemas {
 /// counted whole, and every other field is its key. A schema with any
 /// other root keyword (an `anyOf` or `not` at the root quotes, and may
 /// copy, the whole record) counts the whole record.
-fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
+pub(crate) fn checked_size(schema: &Json, record: &Value) -> (usize, usize) {
     let whole = || crate::combine::record_size(record);
     let (Value::Object(entries), Some(properties)) =
         (record, schema.get("properties").and_then(Json::as_object))

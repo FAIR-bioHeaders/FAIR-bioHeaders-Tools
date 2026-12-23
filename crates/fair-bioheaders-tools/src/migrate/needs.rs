@@ -90,6 +90,22 @@ pub(crate) fn target_needs(
         r4_pointers.push(pointer);
     }
     let instance = record.to_json();
+    // Where memory only grows (Wasm), the call arms room for its checks
+    // (`combine::room::SchemaRoom`), as the engine's own record check does:
+    // the room for checking this record, and more when it fails its
+    // schema. When it does not fit the check is skipped, and
+    // `migrate_record` returns the call's out-of-memory error (M12).
+    let fits = !crate::combine::room::schema_skipped()
+        && crate::combine::room::schema_fits(|| Some(crate::combine::check_room(record)))
+        && crate::combine::room::schema_fits(|| {
+            (!validator.is_valid(&instance)).then(|| {
+                let (nodes, text) = crate::schema::checked_size(root, record);
+                crate::combine::schema_room(nodes, text)
+            })
+        });
+    if !fits {
+        return (Vec::new(), Vec::new());
+    }
     for error in validator.iter_errors(&instance) {
         classify(&error, root, header_type, record, &r4_pointers, &mut raw);
     }
@@ -643,7 +659,37 @@ fn compact_json(value: &Value) -> String {
 }
 
 /// The `bioheaders migrate` options of one alternative (M6.4, M7 `cli`).
+/// A pointer that holds `=` cannot be named by `--set` or `--set-json`,
+/// which split at the first `=` (M6.4): such an alternative is given as a
+/// `--patch` document instead.
 fn cli(reason: NeedReason, suggestion: &Suggestion) -> String {
+    if suggestion
+        .operations
+        .iter()
+        .any(|o| o.op != OperationName::Remove && o.path.contains('='))
+    {
+        let operations: Vec<serde_json::Value> = suggestion
+            .operations
+            .iter()
+            .map(|o| {
+                let mut m = serde_json::Map::new();
+                m.insert("op".into(), o.op.as_str().into());
+                m.insert("path".into(), o.path.clone().into());
+                if o.op != OperationName::Remove {
+                    let value = o.value.as_ref().map_or_else(
+                        || serde_json::Value::String(placeholder(reason).to_owned()),
+                        Value::to_json,
+                    );
+                    m.insert("value".into(), value);
+                }
+                serde_json::Value::Object(m)
+            })
+            .collect();
+        return format!(
+            "--patch FILE (FILE holding {}: --set cannot name a pointer that holds \"=\")",
+            serde_json::Value::Array(operations)
+        );
+    }
     let parts: Vec<String> = suggestion
         .operations
         .iter()
@@ -689,10 +735,22 @@ fn order(a: &Need, b: &Need) -> std::cmp::Ordering {
 
 /// Dedupe by (pointer, reason), build the suggestions, order, and assign
 /// defaults (M7).
+///
+/// A blank value is one need, `blank-value` or `blank-item`: a `value-form`
+/// at the same pointer (a `not` or `format` keyword on the same blank
+/// string) is the same problem and is dropped.
 fn finish(engine: &Engine, root: &Json, raw: Vec<Raw>, record: &Value) -> Vec<Need> {
+    let blank: std::collections::HashSet<String> = raw
+        .iter()
+        .filter(|r| matches!(r.reason, NeedReason::BlankValue | NeedReason::BlankItem))
+        .map(|r| r.pointer.clone())
+        .collect();
     let mut needs: Vec<Need> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for r in raw {
+        if r.reason == NeedReason::ValueForm && blank.contains(&r.pointer) {
+            continue;
+        }
         if !seen.insert((r.pointer.clone(), r.reason)) {
             continue;
         }
@@ -733,5 +791,58 @@ pub(super) fn assign_defaults(needs: &mut [Need]) {
                 touched.push(p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn suggestion(op: OperationName, path: &str, value: Option<Value>) -> Suggestion {
+        alt(
+            vec![SuggestedOperation {
+                op,
+                path: path.into(),
+                value,
+                value_hint: None,
+            }],
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn shell_quotes_what_a_posix_shell_would_split_or_expand() {
+        assert_eq!(shell("/taxon/uri"), "/taxon/uri");
+        assert_eq!(shell("a b"), "'a b'");
+        assert_eq!(shell("it's"), "'it'\\''s'");
+        assert_eq!(shell("$HOME"), "'$HOME'");
+        assert_eq!(shell(""), "''");
+        let s = suggestion(
+            OperationName::Replace,
+            "/genome",
+            Some(Value::String("A. Person's genome".into())),
+        );
+        assert_eq!(
+            cli(NeedReason::BlankValue, &s),
+            "--set /genome='A. Person'\\''s genome'"
+        );
+        let s = suggestion(OperationName::Remove, "/my key/0", None);
+        assert_eq!(cli(NeedReason::BlankItem, &s), "--remove '/my key/0'");
+    }
+
+    #[test]
+    fn a_pointer_with_an_equals_sign_is_given_as_a_patch() {
+        let s = suggestion(
+            OperationName::Replace,
+            "/x-a=b",
+            Some(Value::String("v".into())),
+        );
+        let line = cli(NeedReason::ValueForm, &s);
+        assert!(line.starts_with("--patch FILE"), "{line}");
+        assert!(line.contains(r#""path":"/x-a=b""#), "{line}");
+        // `--remove` takes the whole argument: an `=` is fine there.
+        let s = suggestion(OperationName::Remove, "/x-a=b", None);
+        assert_eq!(cli(NeedReason::ValueForm, &s), "--remove /x-a=b");
     }
 }
