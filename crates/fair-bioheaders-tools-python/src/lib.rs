@@ -1974,9 +1974,9 @@ impl NativeEngine {
     }
 
     /// Migrate an input held in memory (`Engine::migrate_bytes`,
-    /// contracts/migrate.md M2, M3): `(report, output)`, the M9 document
-    /// (`snake_case`) and the migrated bytes (`migrated` without
-    /// `check_only`) or None. `operations`, `edits` and `ledger` are each
+    /// contracts/migrate.md M2, M3): `(report, output, report_json)`, the
+    /// M9 document (`snake_case`), the migrated bytes (`migrated` without
+    /// `check_only`) or None, and the document's JSON text unchanged. `operations`, `edits` and `ledger` are each
     /// JSON text or None (M2).
     #[pyo3(signature = (container_name, data, operations, edits, ledger, check_only, label))]
     #[allow(clippy::too_many_arguments)]
@@ -2076,6 +2076,17 @@ impl NativeEngine {
         let paths = migrate::paths(input, output, report, ledgers, patch).map_err(fail)?;
         py.detach(|| fair_bioheaders_tools::migrate::check_paths(&paths))
             .map_err(fail)
+    }
+
+    /// The `bad-options` usage error (`MigrateUsageError`, with its M9.2
+    /// document and a null pointer) for an argument the binding cannot hand
+    /// the engine as a value: a string with a lone surrogate, a non-finite
+    /// number. Returned, not raised: the caller raises it.
+    fn migrate_bad_options(&self, py: Python<'_>, message: &str) -> Py<PyAny> {
+        let e = fair_bioheaders_tools::migrate::MigrateError::bad_options(message.to_owned());
+        migrate::migrate_err(py, &self.engine, &e, self.exact_decimals)
+            .into_value(py)
+            .into_any()
     }
 
     /// An `AtomicOutput` for `target` (M13.1).

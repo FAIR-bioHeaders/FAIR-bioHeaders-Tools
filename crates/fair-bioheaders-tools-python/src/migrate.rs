@@ -21,7 +21,9 @@
 //!   `RuntimeError` with plain text and no document: it says nothing about
 //!   the input, and M9.2's `error.kind` has no value for it.
 //!
-//! Engine work runs with the interpreter detached.
+//! Engine work (reading, migrating, writing, committing) runs with the
+//! interpreter detached. Converting arguments and building the Python
+//! report, output and error objects hold it.
 
 use crate::{InternalError, MigrateUsageError, py_bytes, py_decimal, py_text, to_py_err};
 use fair_bioheaders_tools::migrate::{
@@ -38,7 +40,9 @@ use std::sync::Mutex;
 /// A JSON value of an engine document as Python objects: numbers are
 /// `int` (exact, any size) or, for a decimal, `float` or, with
 /// `exact_decimals`, `decimal.Decimal` (as every other result converts
-/// them). Fallible throughout: memory that runs out raises `MemoryError`.
+/// them). A Python allocation that fails raises `MemoryError`; one that
+/// PyO3 cannot report as an error panics, which Python sees as
+/// `pyo3_runtime.PanicException`.
 pub(crate) fn json_to_py<'py>(
     py: Python<'py>,
     value: &serde_json::Value,
@@ -68,6 +72,9 @@ pub(crate) fn json_to_py<'py>(
 }
 
 /// A number's JSON text (the engine's exact text, `arbitrary_precision`).
+/// An integer is exact; a decimal is the nearest `float` (`1e-400` is
+/// `0.0`) unless `exact_decimals`. `report_json` keeps the engine's text
+/// unchanged.
 fn number_to_py<'py>(
     py: Python<'py>,
     text: &str,
@@ -181,39 +188,20 @@ pub(crate) fn paths(
 }
 
 /// One part of the options (M2), given as JSON text: `operations`, `edits`
-/// or `ledger`. Each part is read as the first member of its own options
-/// document, so the engine's reader, limits and messages apply, followed
-/// by every other option at its default: text that is not exactly one
-/// JSON value cannot add a member, because any member it adds repeats a
-/// key (refused, R8) or is unknown (refused). Only that member is taken.
+/// or `ledger`. Each part is read on its own
+/// (`MigrateOptions::from_part_json`): it is one JSON value at most
+/// `metadata_bytes` long under the options document's limits (M12, per
+/// part), so it cannot set another option, and a message names the part
+/// and counts positions from the start of its text.
 fn options_part(
     engine: &Engine,
     key: &str,
     text: Option<&[u8]>,
 ) -> Result<MigrateOptions, MigrateError> {
-    const DEFAULTS: [(&str, &str); 5] = [
-        ("operations", "[]"),
-        ("edits", "[]"),
-        ("ledger", "[]"),
-        ("check_only", "false"),
-        ("label", "null"),
-    ];
-    let Some(text) = text else {
-        return Ok(MigrateOptions::default());
-    };
-    let mut document = Vec::new();
-    document
-        .try_reserve_exact(text.len().saturating_add(128))
-        .map_err(|_| MigrateError::out_of_memory("memory ran out reading the options"))?;
-    document.extend_from_slice(b"{\"");
-    document.extend_from_slice(key.as_bytes());
-    document.extend_from_slice(b"\": ");
-    document.extend_from_slice(text);
-    for (other, value) in DEFAULTS.iter().filter(|(other, _)| *other != key) {
-        document.extend_from_slice(format!(", \"{other}\": {value}").as_bytes());
+    match text {
+        None => Ok(MigrateOptions::default()),
+        Some(text) => MigrateOptions::from_part_json(engine, key, text),
     }
-    document.extend_from_slice(b"}");
-    MigrateOptions::from_json(engine, &document)
 }
 
 /// The options of one call (M2) from the binding's arguments.
@@ -259,8 +247,9 @@ pub(crate) fn report_to_py<'py>(
     })
 }
 
-/// `Engine.migrate`: the report and the output (`migrated` without
-/// `check_only`), or None.
+/// `Engine.migrate`: the report, the output (`migrated` without
+/// `check_only`) or None, and the report's JSON text (`report_json`: the
+/// engine's M9 document unchanged, the text for `--report FILE`).
 pub(crate) fn migrated_to_py<'py>(
     py: Python<'py>,
     engine: &Engine,
@@ -269,6 +258,7 @@ pub(crate) fn migrated_to_py<'py>(
 ) -> PyResult<Bound<'py, PyTuple>> {
     let output = m.output.take();
     let report = report_to_py(py, engine, &m, exact_decimals)?;
+    let report_json = report_text(py, engine, &m, exact_decimals)?;
     let output = match output {
         Some(bytes) => py_bytes(py, &bytes).map_err(|_| {
             migrate_err(
@@ -284,7 +274,32 @@ pub(crate) fn migrated_to_py<'py>(
         })?,
         None => py.None().into_bound(py),
     };
-    PyTuple::new(py, [report, output])
+    PyTuple::new(py, [report, output, report_json])
+}
+
+/// The M9 document's JSON text (`Migration::to_json`, `snake_case`, numbers
+/// exactly as the engine wrote them) as a `str`.
+pub(crate) fn report_text<'py>(
+    py: Python<'py>,
+    engine: &Engine,
+    m: &Migration,
+    exact_decimals: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    py_text(py, &m.to_json(engine)).map_err(|e| {
+        if e.is_instance_of::<PyMemoryError>(py) {
+            migrate_err(
+                py,
+                engine,
+                &MigrateError::out_of_memory_after(
+                    "memory ran out handing the migrate report to Python",
+                    m,
+                ),
+                exact_decimals,
+            )
+        } else {
+            e
+        }
+    })
 }
 
 /// The ledger (M8) with `entry` merged: `Ledger::rewrite_json`, so a ledger
@@ -326,6 +341,7 @@ pub(crate) struct NativePathMigration {
     engine: Engine,
     exact_decimals: bool,
     report: Py<PyAny>,
+    report_json: Py<PyAny>,
     migrated: bool,
     check_only: bool,
     entry: Option<LedgerEntry>,
@@ -341,10 +357,12 @@ impl NativePathMigration {
         exact_decimals: bool,
     ) -> PyResult<NativePathMigration> {
         let report = report_to_py(py, engine, &pm.migration, exact_decimals)?.unbind();
+        let report_json = report_text(py, engine, &pm.migration, exact_decimals)?.unbind();
         Ok(NativePathMigration {
             engine: engine.clone(),
             exact_decimals,
             report,
+            report_json,
             migrated: pm.migration.status
                 == fair_bioheaders_tools::migrate::MigrateStatus::Migrated,
             check_only,
@@ -371,6 +389,12 @@ impl NativePathMigration {
     #[getter]
     fn report(&self, py: Python<'_>) -> Py<PyAny> {
         self.report.clone_ref(py)
+    }
+
+    /// The M9 document's JSON text, unchanged (`report_json`).
+    #[getter]
+    fn report_json(&self, py: Python<'_>) -> Py<PyAny> {
+        self.report_json.clone_ref(py)
     }
 
     /// Rename a `migrated` output into place (M10.6) and return the
@@ -447,8 +471,19 @@ impl NativePathMigration {
 )]
 pub(crate) struct NativeAtomicOutput {
     engine: Engine,
-    /// `None` once committed (or once a commit failed) or closed.
-    output: Mutex<(Option<AtomicOutput>, &'static str)>,
+    slot: Mutex<Slot>,
+}
+
+/// The handle of an `AtomicOutput` and why it is absent.
+struct Slot {
+    /// `None` while a write or commit holds it, once committed (or once a
+    /// commit failed) and once closed.
+    output: Option<AtomicOutput>,
+    /// Why `output` is `None`: the `RuntimeError` text.
+    why: &'static str,
+    /// `close` ran. A write in flight then discards the handle (deleting
+    /// the temporary file) instead of putting it back.
+    closed: bool,
 }
 
 impl NativeAtomicOutput {
@@ -465,30 +500,42 @@ impl NativeAtomicOutput {
             .map_err(|e| migrate_err(py, engine, &e, false))?;
         Ok(NativeAtomicOutput {
             engine: engine.clone(),
-            output: Mutex::new((Some(output), "")),
+            slot: Mutex::new(Slot {
+                output: Some(output),
+                why: "",
+                closed: false,
+            }),
         })
     }
 
-    fn take(&self, why: &'static str) -> PyResult<AtomicOutput> {
-        let mut slot = self
-            .output
+    fn slot(&self) -> PyResult<std::sync::MutexGuard<'_, Slot>> {
+        self.slot
             .lock()
-            .map_err(|_| misuse("the atomic output is poisoned by an earlier failure"))?;
-        match slot.0.take() {
+            .map_err(|_| misuse("the atomic output is poisoned by an earlier failure"))
+    }
+
+    fn take(&self, why: &'static str) -> PyResult<AtomicOutput> {
+        let mut slot = self.slot()?;
+        match slot.output.take() {
             Some(output) => {
-                slot.1 = why;
+                slot.why = why;
                 Ok(output)
             }
-            None => Err(misuse(slot.1)),
+            None => Err(misuse(slot.why)),
         }
     }
 
-    fn put_back(&self, output: AtomicOutput) -> PyResult<()> {
-        let mut slot = self
-            .output
-            .lock()
-            .map_err(|_| misuse("the atomic output is poisoned by an earlier failure"))?;
-        slot.0 = Some(output);
+    /// Return the handle after a write; once `close` has run meanwhile,
+    /// discard it (deleting the temporary file) and say so.
+    fn put_back(&self, py: Python<'_>, output: AtomicOutput) -> PyResult<()> {
+        let mut slot = self.slot()?;
+        if slot.closed {
+            drop(slot);
+            py.detach(|| drop(output));
+            return Err(misuse(CLOSED));
+        }
+        slot.output = Some(output);
+        slot.why = "";
         Ok(())
     }
 }
@@ -499,18 +546,34 @@ const CLOSED: &str = "the atomic output is closed: its temporary file was delete
 
 #[pymethods]
 impl NativeAtomicOutput {
-    /// Append bytes to the temporary file. `RuntimeError` after a commit
-    /// (also a failed one) or `close`.
+    /// Append bytes (`bytes`, `bytearray` or `memoryview`) to the temporary
+    /// file. A wrong type is `TypeError` and leaves the file as it was.
+    /// `RuntimeError` after a commit (also a failed one) or `close`, also
+    /// a `close` while this write ran (the file is then deleted).
     fn write(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let mut output = self.take(IN_USE)?;
-        let result = if let Ok(bytes) = data.cast::<PyBytes>() {
-            let slice: &[u8] = bytes.as_bytes();
-            py.detach(|| output.write_all(slice).map(|()| slice.len()))
+        // The argument first, so a bad one never costs the handle.
+        let owned: Option<Vec<u8>> = if data.cast::<PyBytes>().is_ok() {
+            None
+        } else if data.cast::<pyo3::types::PyByteArray>().is_ok()
+            || data.cast::<pyo3::types::PyMemoryView>().is_ok()
+        {
+            let copy = py.import("builtins")?.getattr("bytes")?.call1((data,))?;
+            Some(copy.cast::<PyBytes>()?.as_bytes().to_vec())
         } else {
-            let owned: Vec<u8> = data.extract()?;
-            py.detach(|| output.write_all(&owned).map(|()| owned.len()))
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "data must be bytes, bytearray or memoryview, not {}",
+                data.get_type().name()?
+            )));
         };
-        self.put_back(output)?;
+        let mut output = self.take(IN_USE)?;
+        let result = match &owned {
+            Some(bytes) => py.detach(|| output.write_all(bytes).map(|()| bytes.len())),
+            None => {
+                let slice: &[u8] = data.cast::<PyBytes>()?.as_bytes();
+                py.detach(|| output.write_all(slice).map(|()| slice.len()))
+            }
+        };
+        self.put_back(py, output)?;
         result.map_err(|e| migrate_err(py, &self.engine, &e, false))
     }
 
@@ -525,14 +588,20 @@ impl NativeAtomicOutput {
     }
 
     /// Delete the temporary file of an uncommitted output (idempotent).
+    /// During another thread's write it marks the output closed: that
+    /// write deletes the file and raises, and later calls raise.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let mut slot = self
-            .output
-            .lock()
-            .map_err(|_| misuse("the atomic output is poisoned by an earlier failure"))?;
-        if let Some(output) = slot.0.take() {
-            slot.1 = CLOSED;
-            drop(slot);
+        let mut slot = self.slot()?;
+        if slot.closed {
+            return Ok(());
+        }
+        let output = slot.output.take();
+        if output.is_some() || slot.why == IN_USE {
+            slot.closed = true;
+            slot.why = CLOSED;
+        }
+        drop(slot);
+        if let Some(output) = output {
             py.detach(|| drop(output));
         }
         Ok(())

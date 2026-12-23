@@ -58,6 +58,7 @@ __all__ = [
     "PY_UNICODE_VERSION",
     "InternalError",
     "LayerResult",
+    "MigrateResult",
     "MigrateUsageError",
     "OPERATIONS",
     "ParentClaim",
@@ -1049,7 +1050,7 @@ class Engine:
     ``profile`` defaults to ``"family-1"``, the Rust, C and Wasm default:
     raw-main reads as Specification v1.0.0 and earlier-major records by rule
     V8 with a warning, and :meth:`migrate` has its v1.0.0 targets (specs/020
-    T022b; before 0.11 the default was ``"python"``). ``"python"`` is the
+    T022b; earlier releases defaulted to ``"python"``). ``"python"`` is the
     profile of the ``fair-bioheaders`` toolkit 0.13 and later, which names it
     explicitly (raw-main read as Specification v0.8.0).
     ``limits`` lowers bounds (names as in ``provenance["limits_applied"]``,
@@ -1747,21 +1748,28 @@ class Engine:
         or JSON text. ``check=True`` is a dry run. ``label`` is written as
         ``file`` in the returned ledger entry.
 
-        Returns the M9 document (``snake_case`` keys, ``report_version``
-        ``"1.0"``; ``status`` ``migrated``, ``unchanged``, ``needs-input``
-        or ``refused``) plus ``output``: the migrated bytes, always plain,
-        for ``migrated`` without ``check``, else None. A failed call raises
+        Returns a :class:`MigrateResult`: the M9 document as a dict
+        (``snake_case`` keys, ``report_version`` ``"1.0"``; ``status``
+        ``migrated``, ``unchanged``, ``needs-input`` or ``refused``) plus
+        ``output``: the migrated bytes, always plain, for ``migrated``
+        without ``check``, else None. Its ``report_json`` attribute is the
+        engine's document text, unchanged: write that for a report file.
+        In the dict a decimal number is the nearest ``float`` unless the
+        engine has ``exact_decimals=True`` (:class:`decimal.Decimal`). A
+        failed call raises
         (:class:`MigrateUsageError`, ``MemoryError``, ``OSError``, ...; each
         with ``document``, the M9.2 error document). Migrating needs a
         profile with the v1.0.0 targets (the default ``"family-1"``); the
         ``"python"`` profile gives the usage error ``no-target``."""
-        report, output = self._native.migrate_bytes(
+        report, output, report_json = self._native.migrate_bytes(
             container,
             _buffer(data, "data"),
-            *_migrate_options(operations, edits, ledger, check, label),
+            *_migrate_options(self, operations, edits, ledger, check, label),
         )
-        report["output"] = output
-        return report
+        result = MigrateResult(report)
+        result["output"] = output
+        result.report_json = report_json
+        return result
 
     def migrate_path(
         self,
@@ -1788,7 +1796,9 @@ class Engine:
         opens them, so pass the ledgers' text in ``ledger``. The other
         arguments are :meth:`migrate`'s.
 
-        Returns a :class:`PathMigration`: ``report`` is the M9 document;
+        Returns a :class:`PathMigration`: ``report`` is the M9 document
+        and ``report_json`` its text, unchanged (write that for a report
+        file);
         for ``migrated`` the output waits in a temporary file beside
         ``output`` until :meth:`PathMigration.commit`. Use it as a context
         manager: leaving the block without a commit deletes the temporary
@@ -1801,9 +1811,9 @@ class Engine:
             _optional_path(report, "report"),
             _ledger_paths(ledgers),
             _optional_path(patch, "patch"),
-            *_migrate_options(operations, edits, ledger, check, label),
+            *_migrate_options(self, operations, edits, ledger, check, label),
         )
-        return PathMigration(native)
+        return PathMigration(native, self)
 
     def ledger_merge(self, ledger_json, entry, *, source: str = "ledger") -> str:
         """The ledger document (M8: ``snake_case``, ``ledger_version``
@@ -1816,12 +1826,15 @@ class Engine:
         later minor ``ledger_version``, unknown keys), is ``bad-ledger``; a
         conflicting entry is ``ledger-conflict`` (M8.1). The host writes the
         result through :class:`AtomicOutput`, and only after the output it
-        names is committed (M8.3; :meth:`PathMigration.ledger_merge`
-        enforces that order)."""
+        names is committed (M8.3). This call cannot know whether that output
+        is committed: :meth:`PathMigration.ledger_merge`, which enforces
+        the order, is the safe route for a file."""
         if not isinstance(source, str):
             raise TypeError(f"source must be a str, not {type(source).__name__}")
         return self._native.ledger_merge(
-            _ledger_text(ledger_json, "ledger_json"), _ledger_entry(entry), source
+            _ledger_text(self, ledger_json, "ledger_json"),
+            _ledger_entry(self, entry),
+            _migrate_text(self, source, "source"),
         )
 
     def _run(self, operation: str, source, container: str) -> Report:
@@ -1927,35 +1940,74 @@ def _exact_json(value) -> str:
     return "".join(out)
 
 
-def _json_part(value, what: str) -> Optional[bytes]:
+class MigrateResult(dict):
+    """An :meth:`Engine.migrate` result: the M9 document as a dict (plus
+    ``output``) and ``report_json``, the engine's document text unchanged.
+
+    The dict converts numbers as every result does: an integer exactly, a
+    decimal as the nearest ``float`` (so a number the engine reports as not
+    representable reads as its nearest float, and ``1e-400`` as ``0.0``)
+    unless the engine has ``exact_decimals=True``. ``report_json`` keeps
+    the engine's digits: write it for a report file (the CLI's ``--report
+    FILE``). A negative zero is ``0.0`` in both: the engine's document
+    gives it so, though the migrated output keeps ``-0.0``."""
+
+    report_json: str
+
+
+def _bad_options(engine, message: str) -> Exception:
+    """The ``bad-options`` :class:`MigrateUsageError`, with its document."""
+    return engine._native.migrate_bad_options(message)
+
+
+def _migrate_text(engine, text: str, what: str) -> str:
+    """``text`` checked to encode as UTF-8: a lone surrogate is
+    ``bad-options`` (a ``ValueError`` with a document)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise _bad_options(
+            engine,
+            f"{what} holds a lone surrogate (U+{ord(error.object[error.start]):04X}), "
+            "which has no UTF-8 form",
+        ) from None
+    return text
+
+
+def _json_part(engine, value, what: str) -> Optional[bytes]:
     """An ``operations``, ``edits`` or ``ledger`` argument as JSON text for
     the engine: None (none), JSON text (``str`` or a buffer, passed as it
-    is) or a list (serialised exactly)."""
+    is) or a list (serialised exactly). A wrong type is ``TypeError``; a
+    lone surrogate or a non-finite number is ``bad-options``."""
     if value is None:
         return None
     if isinstance(value, str):
-        return value.encode("utf-8")
+        return _migrate_text(engine, value, what).encode("utf-8")
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value)
     if isinstance(value, (list, tuple)):
-        return _exact_json(value).encode("utf-8")
+        try:
+            text = _exact_json(value)
+        except ValueError as error:
+            raise _bad_options(engine, f"{what}: {error}") from None
+        return _migrate_text(engine, text, what).encode("utf-8")
     raise TypeError(
         f"{what} must be a list, JSON text or None, not {type(value).__name__}"
     )
 
 
-def _migrate_options(operations, edits, ledger, check, label):
+def _migrate_options(engine, operations, edits, ledger, check, label):
     if not isinstance(check, bool):
         # "0" or 0 must never decide a dry run by truthiness.
         raise TypeError(f"check must be a bool, not {type(check).__name__}")
     if label is not None and not isinstance(label, str):
         raise TypeError(f"label must be a str or None, not {type(label).__name__}")
     return (
-        _json_part(operations, "operations"),
-        _json_part(edits, "edits"),
-        _json_part(ledger, "ledger"),
+        _json_part(engine, operations, "operations"),
+        _json_part(engine, edits, "edits"),
+        _json_part(engine, ledger, "ledger"),
         check,
-        label,
+        None if label is None else _migrate_text(engine, label, "label"),
     )
 
 
@@ -1982,11 +2034,11 @@ def _ledger_paths(ledgers) -> list:
     return [_migrate_path(item, f"ledger path {i}") for i, item in enumerate(ledgers)]
 
 
-def _ledger_text(ledger, what: str) -> bytes:
+def _ledger_text(engine, ledger, what: str) -> bytes:
     if ledger is None:
         return b""
     if isinstance(ledger, str):
-        return ledger.encode("utf-8")
+        return _migrate_text(engine, ledger, what).encode("utf-8")
     if isinstance(ledger, (bytes, bytearray, memoryview)):
         return bytes(ledger)
     raise TypeError(f"{what} must be JSON text or None, not {type(ledger).__name__}")
@@ -1995,7 +2047,7 @@ def _ledger_text(ledger, what: str) -> bytes:
 _LEDGER_ENTRY_KEYS = ("file", "header_type", "old", "new")
 
 
-def _ledger_entry(entry):
+def _ledger_entry(engine, entry):
     """A report's ``ledger_entry`` (or None) as the native tuple."""
     if entry is None:
         return None
@@ -2011,6 +2063,9 @@ def _ledger_entry(entry):
             raise TypeError(f"entry[{key!r}] must be a str")
     if entry.get("file") is not None and not isinstance(entry["file"], str):
         raise TypeError("entry['file'] must be a str or None")
+    for key in _LEDGER_ENTRY_KEYS:
+        if entry.get(key) is not None:
+            _migrate_text(engine, entry[key], f"entry[{key!r}]")
     return (entry.get("file"), entry["header_type"], entry["old"], entry["new"])
 
 
@@ -2019,7 +2074,8 @@ _DEFAULT_ENGINE = None
 
 def _default_engine() -> "Engine":
     """The engine that gives an error document its provenance when a
-    path-level call is given none (built once)."""
+    path-level call is given none (built once): ``Engine()``, the
+    ``family-1`` profile with the default limits."""
     global _DEFAULT_ENGINE
     if _DEFAULT_ENGINE is None:
         _DEFAULT_ENGINE = Engine()
@@ -2036,8 +2092,8 @@ def migrate_check_paths(
     symbolic-link loop is an ``OSError``. Nothing is opened for writing.
     Hosts call it before anything else and again before each later commit
     (the ledger, then the report); :meth:`Engine.migrate_path` calls it
-    too. ``engine`` (default: ``Engine()``, profile ``family-1``) gives the
-    error document its provenance."""
+    too. ``engine`` gives the error document its provenance; by default
+    that of ``Engine()``, a ``family-1`` engine with the default limits."""
     native = (engine if engine is not None else _default_engine())._native
     native.migrate_check_paths(
         _migrate_path(input, "input"),
@@ -2051,7 +2107,10 @@ def migrate_check_paths(
 class PathMigration:
     """A :meth:`Engine.migrate_path` result (M13.1 ``PathMigration``).
 
-    ``report`` is the M9 document (``snake_case``). For ``migrated`` (not a
+    ``report`` is the M9 document (``snake_case``; numbers as
+    :class:`MigrateResult` converts them) and ``report_json`` its text,
+    unchanged: write that for a report file. ``report`` and
+    :meth:`commit` return the same dict object. For ``migrated`` (not a
     check) the output is written and synced to a temporary file
     ``.NAME.fhmigrate-XXXXXX`` beside the target; :meth:`commit` renames it
     into place. Leaving a ``with`` block, or :meth:`close`, without a
@@ -2059,13 +2118,19 @@ class PathMigration:
     :meth:`close`, the ledger before a successful commit) raises
     ``RuntimeError``."""
 
-    def __init__(self, native):
+    def __init__(self, native, engine):
         self._native = native
+        self._engine = engine
 
     @property
     def report(self) -> Dict[str, Any]:
         """The M9 document."""
         return self._native.report
+
+    @property
+    def report_json(self) -> str:
+        """The M9 document's JSON text, as the engine wrote it."""
+        return self._native.report_json
 
     def commit(self) -> Dict[str, Any]:
         """Rename a ``migrated`` output into place (M10.6) and return the
@@ -2085,8 +2150,12 @@ class PathMigration:
         ledger in messages. ``RuntimeError``: a check (its would-be entry is
         in the report only) and a ``migrated`` result before a successful
         :meth:`commit`."""
+        if not isinstance(source, str):
+            raise TypeError(f"source must be a str, not {type(source).__name__}")
+        engine = self._engine
         return self._native.ledger_merge(
-            _ledger_text(ledger_json, "ledger_json"), source
+            _ledger_text(engine, ledger_json, "ledger_json"),
+            _migrate_text(engine, source, "source"),
         )
 
     def close(self) -> None:
@@ -2112,15 +2181,19 @@ class AtomicOutput:
     is an ``OSError``. :meth:`commit` renames it; leaving a ``with`` block,
     or :meth:`close`, without a commit deletes it. A write or a commit
     after a commit (also a failed one) or after :meth:`close` raises
-    ``RuntimeError``. ``engine`` (default: ``Engine()``) gives an error
-    document its provenance."""
+    ``RuntimeError``, as does a :meth:`close` from another thread during a
+    write (that write's file is deleted). ``engine`` gives an error document
+    its provenance; by default that of ``Engine()``, a ``family-1`` engine
+    with the default limits."""
 
     def __init__(self, target, *, engine=None):
         native = (engine if engine is not None else _default_engine())._native
         self._native = native.atomic_output(_migrate_path(target, "target"))
 
     def write(self, data) -> int:
-        """Append ``data`` (a buffer); returns its length."""
+        """Append ``data`` (``bytes`` or another C-contiguous buffer);
+        returns its length. Another type is ``TypeError`` and the file is
+        kept as it was."""
         return self._native.write(_buffer(data, "data"))
 
     def commit(self) -> None:

@@ -205,8 +205,8 @@ Each `ParentRow` of `Engine.verify_parent_links` has a `reference` (ABI 0.5), a 
 `Engine()` uses the `family-1` profile, the Rust, C and Wasm default: raw-main
 `schema` URLs read as Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and
 a record that states an earlier major is read by rule V8 against its own
-contract, with a warning. Before 0.11 the binding's default was `python`, the
-profile of the `fair-bioheaders` toolkit (raw-main read as v0.8.0); pass it
+contract, with a warning. Earlier releases of the binding defaulted to
+`python`, the profile of the `fair-bioheaders` toolkit (raw-main read as v0.8.0); pass it
 explicitly, `Engine("python")`, to keep that reading (the toolkit does, as
 `_engine.PROFILE`).
 
@@ -225,6 +225,7 @@ report = engine.migrate(data, "auto", operations=[
 ])
 report["status"]   # "migrated", "unchanged", "needs-input" or "refused"
 report["output"]   # the migrated bytes (always plain), or None
+report.report_json # the engine's document text, unchanged: write this for --report
 
 with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
                          ledger=[{"source": "ledger.json", "document": text}],
@@ -242,7 +243,9 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   `status`, `source`, `target`, `checksum`, `changes`, `needs`, `warnings`,
   `diagnostics`, `ledger_entry`, `output_bytes`, ...; every top-level key is
   always present) plus `output`: the migrated bytes for `migrated` without
-  `check`, else None. Exit codes, for a CLI: `migrated` and `unchanged` 0,
+  `check`, else None. The result is a `MigrateResult`, a `dict` with one
+  attribute, `report_json`: the document's JSON text exactly as the engine
+  wrote it. Exit codes, for a CLI: `migrated` and `unchanged` 0,
   `needs-input` 3, `refused` 1, or 4 when a `LIMIT.*` diagnostic decided it.
 - `operations` (RFC 6902 `add`, `replace`, `remove`, `test`; M6.1), `edits`
   (`{"op": "set" | "remove", "path", "value"}`, the CLI's `--set`/`--remove`;
@@ -251,7 +254,10 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   size, finite `float` by its `repr`, `decimal.Decimal` by its digits. Each
   part is read as its own member of the engine's options document, so text
   that is not exactly one JSON value is `bad-options` and cannot set another
-  option. `check=True` (a `bool`) is a dry run: the document is what a real
+  option; each part has its own M12 limits (at most `metadata_bytes`, five
+  times `yaml_nodes` nodes, `yaml_depth` + 3 deep), and a message names the
+  part and counts positions from the start of its text. `check=True` (a
+  `bool`) is a dry run: the document is what a real
   run would give, with no output. `label` is the ledger entry's `file`.
 - `Engine.migrate_path(input, output=None, container="auto", report=None,
   ledgers=(), patch=None, *, operations=None, edits=None, ledger=None,
@@ -260,7 +266,8 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   `report`, `ledgers` and `patch` name the host's other files for the
   same-file check only: the engine never opens them, so pass the ledgers'
   text in `ledger`. Paths are `str`, `bytes` or `PathLike`. It returns a
-  `PathMigration`: `report` (the document), `commit()` (renames a `migrated`
+  `PathMigration`: `report` (the document; `commit()` returns the same dict
+  object), `report_json` (its text, unchanged), `commit()` (renames a `migrated`
   output from its temporary file `.NAME.fhmigrate-XXXXXX` into place, checking
   first that the target has not become the input; a result with no output
   commits nothing, so it may always be called), `ledger_merge(ledger_json=None,
@@ -273,19 +280,38 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
   white space is a new ledger). A conflicting entry is `ledger-conflict`; a
   ledger this engine reads but cannot rewrite without dropping data (a later
   minor `ledger_version`, unknown keys) is `bad-ledger`. Write the ledger only
-  after the output it names is committed (M8.3):
-  `PathMigration.ledger_merge` enforces that order.
+  after the output it names is committed (M8.3). This call cannot know
+  whether that output is committed: `PathMigration.ledger_merge`, which
+  raises `RuntimeError` before a successful commit and for a check, is the
+  safe route for a file. `source` names the ledger in messages.
 - `migrate_check_paths(input, output=None, report=None, ledgers=(),
   patch=None, *, engine=None)` refuses named paths that are the same file
   (`same-file`: by device and inode, or for new names by NFC and case
   folding) and report or ledger targets that are not regular files or new
   paths (`bad-options`). Call it before anything else and again before each
-  later commit; `migrate_path` calls it too.
+  later commit; `migrate_path` calls it too. `engine` gives an error
+  document its provenance; by default that of `Engine()`, a `family-1`
+  engine with the default limits (the same for `AtomicOutput`).
 - `AtomicOutput(target, *, engine=None)` writes a file beside `target`
   (`write(data)`, then `commit()` renames it into place); `close()`, or
-  leaving its `with` block, without a commit deletes it. Use it for the
+  leaving its `with` block, without a commit deletes it, also on a clean exit
+  (commits are explicit). `write` takes `bytes` or another C-contiguous
+  buffer; another type is `TypeError` and the file is kept. A `close()` from
+  another thread during a write wins: that write deletes the file and raises
+  `RuntimeError`, as does every later call. Use it for the
   report, the ledger and an output you compress (`.gz`/`.bgz` gives BGZF in
   the CLI, M13.3).
+
+**Numbers in the document.** The `dict` converts numbers as every result
+does: an integer exactly (any size), a decimal as the nearest `float` unless
+the engine was built with `exact_decimals=True`, which gives
+`decimal.Decimal`. A `float` loses what the engine kept: a value reported as
+`number-not-representable` reads as its nearest float, and `1e-400` as `0.0`.
+`report_json` keeps the engine's text unchanged (`1e-400` written out in
+full); write it, not `json.dumps(report)`, for a report file (the CLI's
+`--report FILE`), through `AtomicOutput`. A negative zero is `0.0` in both:
+the engine's document gives it so, although the migrated output keeps
+`-0.0`.
 
 **Errors** (the C ABI's choices, T054a item 29):
 
@@ -298,11 +324,16 @@ with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
 | Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
 | Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
 | A Python argument of the wrong type (not a list or JSON text, an object with no JSON form, `check` not a `bool`) | `TypeError` | no |
+| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
 
 `document` is the M9.2 error document: every top-level key of the result
 document, `status` `usage-error` or `error`, and `error` (`{"kind", "code",
 "pointer", "message"}`); `source`, `container` and `compression` are kept when
-selection had run. Engine work runs with the interpreter detached.
+selection had run. Engine work (reading, migrating, writing, committing)
+runs with the interpreter detached; converting arguments and building the
+result, output and error objects hold the GIL. A Python allocation that fails
+there raises `MemoryError`, or, where PyO3 cannot report it as an error,
+`pyo3_runtime.PanicException`.
 
 ## Installation
 

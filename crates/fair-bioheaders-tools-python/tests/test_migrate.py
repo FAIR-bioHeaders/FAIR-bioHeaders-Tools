@@ -223,6 +223,14 @@ def test_metadata_and_exact_numbers(engine):
     assert [n["reason"] for n in plain["needs"]] == ["number-not-representable"]
     assert "0.1000000000000000000001" in plain["needs"][0]["message"]
     assert plain["changes"][0]["to"] == 0.1
+    # report_json keeps the engine's text: the digits are all there.
+    assert isinstance(plain, fht.MigrateResult) and isinstance(plain, dict)
+    document = json.loads(plain.report_json, parse_float=Decimal)
+    assert document["changes"][0]["to"] == exact_value
+    assert "output" not in document
+    assert {k: v for k, v in plain.items() if k != "output"} == json.loads(
+        plain.report_json
+    )
     exact = fht.Engine(exact_decimals=True)
     assert exact.migrate(text, "metadata-json", operations)["changes"][0]["to"] == (
         exact_value
@@ -238,6 +246,31 @@ def test_metadata_and_exact_numbers(engine):
         text, "metadata-json", [{"op": "add", "path": "/x-big", "value": big}]
     )
     assert report["changes"][0]["to"] == big
+
+
+def test_report_json_is_the_engine_text(engine, parent, tmp_path):
+    """``report_json`` is the M9 document text, unchanged (the text for a
+    report file); the dict rounds decimals to float."""
+    text = json.dumps(fhr21()).encode()
+    tiny = engine.migrate(
+        text, "metadata-json", '[{"op": "add", "path": "/x-tiny", "value": 1e-400}]'
+    )
+    assert tiny["status"] == "needs-input"
+    assert tiny["changes"][0]["to"] == 0.0
+    exact = json.loads(tiny.report_json, parse_float=Decimal)
+    assert exact["changes"][0]["to"] == Decimal("1e-400")
+    # A negative zero: the output keeps it, the engine's document gives 0.0
+    # (both forms), the dict too.
+    zero = engine.migrate(
+        text, "metadata-json", '[{"op": "add", "path": "/x-zero", "value": -0.0}]'
+    )
+    assert b'"x-zero": -0.0' in zero["output"]
+    assert json.loads(zero.report_json)["changes"][0]["to"] == 0.0
+    source = tmp_path / "genome.fa"
+    source.write_bytes(parent)
+    with engine.migrate_path(source, tmp_path / "out.fa") as result:
+        assert json.loads(result.report_json) == result.report
+        assert result.commit() is result.report
 
 
 def test_gzip_input(engine, parent, tmp_path):
@@ -345,6 +378,47 @@ def test_usage_errors(engine, parent):
         engine.migrate(
             parent, "fasta", [{"op": "add", "path": "/x", "value": float("nan")}]
         )
+
+
+def test_option_parts_are_read_on_their_own(engine, parent):
+    """Each JSON-text part is read alone: messages name the part and count
+    positions from its start, and each part has the metadata_bytes cap."""
+    for key in ("operations", "edits", "ledger"):
+        with pytest.raises(fht.MigrateUsageError) as error:
+            engine.migrate(parent, "fasta", **{key: "[,]"})
+        message = str(error.value)
+        assert error.value.code == "bad-options"
+        assert f"{key}: " in message and "line 1 column 2" in message, message
+        assert "options document" not in message
+    tight = fht.Engine(limits={"metadata_bytes": 4096})
+    text = json.dumps(fhr21()).encode()
+    long = '[{"op": "add", "path": "/x-a", "value": "' + "y" * 5000 + '"}]'
+    with pytest.raises(fht.MigrateUsageError) as error:
+        tight.migrate(text, "metadata-json", long)
+    assert "operations is over the metadata_bytes limit" in str(error.value)
+
+
+def test_unencodable_arguments_are_bad_options(engine, parent):
+    """A lone surrogate or a non-finite number cannot reach the engine as a
+    value: bad-options, a ValueError with the document."""
+    cases = [
+        {"operations": [{"op": "add", "path": "/x-a", "value": "\ud800"}]},
+        {"operations": '[{"op": "add", "path": "/x-a", "value": "\ud800"}]'},
+        {"edits": [{"op": "set", "path": "/x-a", "value": float("nan")}]},
+        {"operations": [{"op": "add", "path": "/x-a", "value": Decimal("NaN")}]},
+        {"label": "genome\udcff.fa"},
+    ]
+    for kwargs in cases:
+        with pytest.raises(ValueError) as error:
+            engine.migrate(parent, "fasta", **kwargs)
+        assert isinstance(error.value, fht.MigrateUsageError), kwargs
+        assert error.value.code == "bad-options"
+        assert error.value.document["error"]["code"] == "bad-options"
+    with pytest.raises(fht.MigrateUsageError):
+        engine.ledger_merge("\ud800", None)
+    # A wrong type stays TypeError.
+    with pytest.raises(TypeError):
+        engine.migrate(parent, "fasta", operations=42)
 
 
 def test_io_errors_carry_the_document(engine, tmp_path):
@@ -604,6 +678,56 @@ def test_atomic_output(tmp_path):
             out.commit()
         assert os.path.islink(tmp_path / "link.json")
         assert target.read_bytes() == b"[]"
+
+
+def test_atomic_output_write_types(tmp_path):
+    target = tmp_path / "out.bin"
+    native = fht._default_engine()._native.atomic_output(str(target))
+    # A wrong type is TypeError and costs nothing: the file is kept.
+    for bad in ("text", [1, 2], 3, None):
+        with pytest.raises(TypeError):
+            native.write(bad)
+    assert native.write(b"a") == 1
+    assert native.write(bytearray(b"b")) == 1
+    assert native.write(memoryview(b"cd")) == 2
+    native.commit()
+    assert target.read_bytes() == b"abcd"
+    with fht.AtomicOutput(tmp_path / "x") as out:
+        with pytest.raises(TypeError):
+            out.write("text")
+        out.write(b"kept")
+        out.commit()
+    assert (tmp_path / "x").read_bytes() == b"kept"
+
+
+def test_atomic_output_close_during_a_write(tmp_path):
+    """A close from another thread wins over a write in flight, whatever the
+    interleaving: the write either ran first (then close deletes the file)
+    or raises RuntimeError; a later commit always raises and nothing
+    reaches the target."""
+    data = b"x" * (64 << 20)
+    for _ in range(3):
+        target = tmp_path / "big.bin"
+        out = fht.AtomicOutput(target)
+        errors = []
+
+        def write():
+            try:
+                out.write(data)
+            except RuntimeError as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=write)
+        thread.start()
+        out.close()
+        thread.join()
+        for error in errors:
+            assert "closed" in str(error) or "in use" in str(error)
+        with pytest.raises(RuntimeError, match="closed"):
+            out.commit()
+        with pytest.raises(RuntimeError, match="closed"):
+            out.write(b"y")
+        assert os.listdir(tmp_path) == []
 
 
 def test_engine_work_runs_detached(engine, parent):
