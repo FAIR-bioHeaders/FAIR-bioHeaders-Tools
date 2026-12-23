@@ -319,12 +319,29 @@ impl MigrateError {
         }
     }
 
-    /// Memory ran out (M12).
-    pub(crate) fn out_of_memory(message: impl Into<String>) -> MigrateError {
+    /// Memory ran out (M12), before anything was read (no context): for a
+    /// binding that runs out handing a result on.
+    pub fn out_of_memory(message: impl Into<String>) -> MigrateError {
         MigrateError::OutOfMemory {
             message: message.into(),
             context: ErrorContext::default(),
         }
+    }
+
+    /// The usage error `bad-options` with no pointer (M6.5): for a
+    /// binding's argument that never reaches the engine as a value (an
+    /// unknown container number, a path that is empty, holds NUL or is not
+    /// a path on this OS).
+    pub fn bad_options(message: impl Into<String>) -> MigrateError {
+        MigrateError::usage(UsageCode::BadOptions, None, message)
+    }
+
+    /// Memory ran out (M12) after `migration` was decided, while a binding
+    /// was handing it to its caller. The error document keeps what the
+    /// call had read (`source`, `container`, `compression`; M9.2), like
+    /// every other error of the call.
+    pub fn out_of_memory_after(message: impl Into<String>, migration: &Migration) -> MigrateError {
+        MigrateError::out_of_memory(message).with_context(migration)
     }
 
     /// An engine error (I/O, invalid argument, state, internal).
@@ -405,6 +422,14 @@ impl MigrateError {
     /// The M9.2 error document (`snake_case`): every top-level key of the
     /// M9 document, `status` `usage-error` or `error`, and `error`.
     pub fn to_json(&self, engine: &Engine) -> String {
+        self.to_json_value(engine).to_string()
+    }
+
+    /// [`MigrateError::to_json`] as a JSON value, for a binding that
+    /// re-keys the document (the C ABI's `camelCase`) without a text round
+    /// trip. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
         let (code, pointer, message) = match self {
             MigrateError::Usage {
                 code,
@@ -431,7 +456,7 @@ impl MigrateError {
             // The message alone: `code` already names the usage code.
             "message": message,
         });
-        document.to_string()
+        document
     }
 }
 
@@ -1047,6 +1072,14 @@ impl Migration {
     /// The M9 document, `snake_case` (the file form).
     pub fn to_json(&self, engine: &Engine) -> String {
         self.document(engine).to_string()
+    }
+
+    /// [`Migration::to_json`] as a JSON value, for a binding that re-keys
+    /// the document (the C ABI's `camelCase`) without a text round trip.
+    /// Not part of the stable API.
+    #[doc(hidden)]
+    pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
+        self.document(engine)
     }
 
     fn document(&self, engine: &Engine) -> serde_json::Value {

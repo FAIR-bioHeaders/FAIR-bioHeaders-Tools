@@ -1527,9 +1527,15 @@ impl Engine {
             match core.end_hash()? {
                 MigratePhase::Done(m) => Ok(*m),
                 MigratePhase::Write { output_bytes: size } => {
+                    // One spare byte: a binding that hands the output on
+                    // with a trailing NUL (the C ABI) does not copy it.
                     let mut output = Vec::new();
                     if output
-                        .try_reserve_exact(usize::try_from(size).unwrap_or(usize::MAX))
+                        .try_reserve_exact(
+                            usize::try_from(size)
+                                .unwrap_or(usize::MAX)
+                                .saturating_add(1),
+                        )
                         .is_err()
                     {
                         return Err(MigrateError::out_of_memory(format!(
