@@ -30,12 +30,6 @@ REQUIRED_ABI = "0.1"
 #: Bytes of a non-seekable input kept for replaying a failure's message.
 REPLAY_LIMIT = 64 * 2**20
 BACKENDS = ("python", "rust")
-#: The engine support profile the toolkit reads with: ``python``, the
-#: released contracts v0.3.0-v0.8.0 that ``bioheaders/schemas`` carries.
-#: Named explicitly so the binding's default, ``family-1`` since specs/020
-#: T022b (raw-main read as v1.0.0), cannot change what the toolkit reads
-#: (as Tools-Python's ``_engine.PROFILE``).
-PROFILE = "python"
 
 _backend = "python"
 _engines: dict = {}
@@ -102,7 +96,7 @@ def _native_engine():
         lower = {name: value for name, value in limits if value <= defaults[name]}
         higher = {name: value for name, value in limits if value > defaults[name]}
         _engines[key] = _check_installed().Engine(
-            PROFILE, draft_lanes=lanes, limits=lower, raise_limits=higher
+            draft_lanes=lanes, limits=lower, raise_limits=higher
         )
     return _engines[key]
 
