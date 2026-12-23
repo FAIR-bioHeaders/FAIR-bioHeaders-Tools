@@ -164,6 +164,7 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
                 frames.pop();
                 advance(&mut frames);
             }
+            Event::Alias(_) => advance(&mut frames),
             Event::StreamEnd => break,
             _ => {}
         }
@@ -246,6 +247,18 @@ mod tests {
                 ("/a".to_owned(), ">-".to_owned()),
                 ("/b/0".to_owned(), "|".to_owned()),
                 ("/c/d~1e".to_owned(), "|2+".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_alias_consumes_one_mapping_value_or_sequence_item() {
+        let text = "a: &x 1\nb: *x\nc: |\n  text\nd:\n- *x\n- >-\n  more\n";
+        assert_eq!(
+            blocks(text),
+            [
+                ("/c".to_owned(), "|".to_owned()),
+                ("/d/1".to_owned(), ">-".to_owned()),
             ]
         );
     }
