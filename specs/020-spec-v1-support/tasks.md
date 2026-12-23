@@ -548,6 +548,43 @@ the merge command to a maintainer.
   copy and reproduce exactly with the pinned Tools-Python `3380f95`. The toolkit change
   itself is a Tools-Python PR (pending), not this repository's `bioheaders/`.
 
+  **P12 (Wasm 0.12, JS, Java) questions for David** (T062; the binding copies the C ABI where
+  M13.2 is silent). Each has a proposed answer from the P12 review (Fable, coordinator),
+  implemented, for David to confirm:
+  (38) **Confirm.** The M9.2 document is a trailing `"document"` key of the Wasm failure JSON
+  (`{"error","code","message"[,"reason"],"document"}`), `"reason"` the usage code.
+  *Proposed:* yes; the document may be absent on `FH_E_RANGE` (and on a usage error built
+  with memory nearly full), `reason` is then still there and authoritative.
+  (39) **Confirm.** `hash_end`'s `done` embeds the document and `finish` returns it again;
+  `write` carries `output_bytes`. *Proposed:* yes, both.
+  (40) **Confirm.** `fh_migrate_ledger_merge` takes no source name: the ledger's source in
+  messages is fixed as `ledger`, its JSON `{"ledger_bytes": n}`. *Proposed:* keep the fixed
+  `ledger` for 0.12 (a source argument can come in a later minor).
+  (41) **Confirm.** `finish` releases no data unless the status is `migrated`. *Proposed:* yes.
+  (42) **Confirm.** Host path errors (`same-file`, `bad-options` from JS `checkPaths`,
+  `AtomicOutput`, `migrateFile`, Java `FhMigratePaths`, `FhAtomicOutput`, `migrateFile`)
+  carry `code`, `reason` and `message` and no document. *Proposed:* no document; M13.2 states
+  it as a difference from the C ABI (whose path errors carry one).
+  (43) **Confirm.** A ledger entry with keys beyond `file`, `header_type`, `old`, `new` is
+  `bad-options` (as PyO3). *Proposed:* yes, and an entry with a duplicate key is
+  `bad-options` too (the entry is read by the engine's bounded JSON reader).
+  (44) **Confirm.** The M10.6 test keeps its contract name `migrate-atomic.test.mjs`, so CI
+  and `npm test` also run `test/*.test.mjs`. *Proposed:* keep `.mjs` and the widened glob.
+  (45) **Confirm.** The error document is omitted when the room for it cannot be reserved.
+  *Proposed:* acceptable, with that room sized from the real error (its message, pointer and
+  source values), so a document may be null near full memory; `reason` is authoritative.
+  (46) **Confirm.** JS splices `operations`/`edits`/`ledger` into one options document and
+  Java passes one options string, so M12's options limits apply to the whole document, where
+  PyO3 reads each part on its own. *Proposed:* keep one options document at the Wasm
+  boundary; M12 says the C ABI, Wasm, JS and Java apply the options limits to the whole
+  document, PyO3 per part.
+  (47) **Confirm.** `migrateFile` with a check. *Proposed (implemented):* the temporary file is
+  created only once pass 1 says there is output, so an input that does not migrate (and a
+  check) needs no writable directory; a check takes a null output: JS refuses `check` with an
+  output up front, Java (which does not parse the options) refuses an output once pass 1
+  returns `migrated` with no pass 2, and both refuse a null output for an input that
+  migrates without a check, all `bad-options`, before anything is written.
+
   **P11 review follow-up (not P11's; not fixed here).** Deep nesting crashes the process:
   with `raise_limits={"yaml_depth": 10**7}`, a record nested 20 000 levels deep crashes
   `validate` and `migrate` (signal 11, exit 139) instead of reporting `LIMIT.yaml-depth` or a
@@ -672,7 +709,7 @@ the merge command to a maintainer.
   the interface contract's migrate section and 0.12 entry are the binding's contract).
   Choices where M13.2 left the shape open: the failure JSON gains a trailing `"document"`
   (the `snake_case` M9.2 document of every failed migrate call but host misuse, built in
-  64 KiB reserved first, omitted when even that does not fit) beside `"reason"` (the usage
+  room sized from the error and reserved first, omitted when that does not fit) beside `"reason"` (the usage
   code); `hash_end` answers `{"progress": "write", "output_bytes": n}` or `{"progress":
   "done", "document": {...}}` and `finish` returns the document again; `finish` drops the
   data unless the status is `migrated`; the ledger merge's JSON is `{"ledger_bytes": n}` and
@@ -687,7 +724,20 @@ the merge command to a maintainer.
   `npm test` also run `test/*.test.mjs`. Memory sweeps: `api-memory-10.test.js` (plain, gzip,
   gzip members; ran out inside `hash` and `write`) and `FhCoreTest` (plain, gzip), BAND
   256 KiB, no exact edge. 924 parity cases (44,607 in all). Open points: T054a items 38 to
-  47 (proposed answers recorded in the P12 PR).
+  47 (proposed answers recorded there).
+  P12 review fixes: every migrate export reserves room in proportion to its options, ledger
+  and entry text before parsing them, and the error document's room is sized from the real
+  error (a document may be null near full memory, `reason` stays), with sweeps of
+  `fh_migrate_bytes`, `fh_migrate_stream_new` and `fh_migrate_ledger_merge`
+  (`api-memory-11.test.js`, `FhCoreTest`); the entry is read with the engine's bounded JSON
+  reader (duplicate or unknown keys `bad-options`); the hosts' same-file check reads the path
+  as given and resolves the parent with the system (`symlinked-dir/..` is never collapsed
+  lexically); `migrateFile` opens the input once, makes its temporary file only when there is
+  output, refuses a check with an output and a migrating input without one.
+  Follow-up: an output name near the file system's name limit (about 250 bytes) gives a
+  temporary name `.NAME.fhmigrate-XXXXXX` that is too long (code 6, nothing touched); the
+  engine's `migrate/paths.rs` names it the same way, so a shorter name is an engine-wide
+  change.
 - [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
   style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md
   M14.4).

@@ -235,8 +235,11 @@ moved the SeqCol collection onto its own engine limit,
   `check_only`, the output (plain bytes) as the result's data. A usage
   error (M6.5) is `FH_E_INVALID_ARGUMENT` with `reason` its code and
   `document` the M9.2 error document (JS `FhError.document`, Java
-  `FhException.document()`); memory that runs out is `FH_E_RANGE`, never a
-  trap. The chunked form takes the input twice, as `migrate_path` reads
+  `FhException.document()`; it may be null when memory runs out, even for
+  a usage error built with memory nearly full: `reason` is authoritative);
+  memory that runs out is `FH_E_RANGE`, never a trap, also for a large
+  options document, ledger or entry (room in proportion to them is
+  reserved before they are read). The chunked form takes the input twice, as `migrate_path` reads
   its file twice: pass 1 (`hash`, then `hash_end`: `write` with the
   output's size, or `done` with the document for every other status and
   for a check) and pass 2 (`write`, pieces of about 1 MiB, then `finish`).
@@ -248,8 +251,12 @@ moved the SeqCol collection onto its own engine limit,
   pass 1) from about 2.7 MiB. The ledger merge returns the M8 ledger with
   one entry merged (data), `bad-ledger` for a ledger this engine cannot
   write back without dropping data. The module has no file system: the
-  hosts check named paths (`same-file`) and write outputs through a
-  temporary file and a rename (M10.6). JS `engine.migrate(data, {
+  hosts check named paths (`same-file`; an existing path as given, a new
+  one by its system-resolved parent, never `..` collapsed as text) and
+  write outputs through a temporary file, created only when there is
+  output, and a rename (M10.6). A check takes a null output (a check with
+  an output, or a null output for an input that migrates, is
+  `bad-options`). JS `engine.migrate(data, {
   container, operations, edits, ledger, check, label })`,
   `engine.migrateStream(opts)` (`hash`, `endHash`, `pieces`/`write`,
   `finish`, `free`), `engine.migrateChunks(() => chunks, onOutput, opts)`,

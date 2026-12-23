@@ -809,6 +809,9 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
     // style and the ledger byte-identical on every surface. This crate
     // cannot link PyO3 or the C ABI, so they are compared through their
     // sources; a runtime comparison of all three is a follow-up.
+    // The source-substring asserts below are a stopgap until T063's runtime
+    // comparison: they catch a binding that stops calling the engine's
+    // builders, not one that changes what it does with their values.
     use fair_bioheaders_tools::Container;
     use fair_bioheaders_tools::migrate::{Ledger, LedgerEntry, MigrateOptions};
 

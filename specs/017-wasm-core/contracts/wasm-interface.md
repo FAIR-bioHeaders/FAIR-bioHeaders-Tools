@@ -125,8 +125,11 @@ After instantiation the host calls `_initialize()` once.
   `FH_E_STATE`) also carries `"document"`, last: the M9.2 error document
   (`snake_case`, as the migrate document), which hosts expose as
   `FhError.document` (JS, parsed) and `FhException.document()` (Java, its
-  JSON text), null otherwise. It is built in 64 KiB reserved first; when
-  even that does not fit, the failure has no document.
+  JSON text), null otherwise. It is built in room sized from the error (its
+  message, pointer and source values) reserved first; when that does not
+  fit, the failure has no document (`FH_E_RANGE`, or a usage error built
+  with memory nearly full, whose message may then be cut): `"reason"` is
+  always there and authoritative.
 - `FH_E_*`: 1 null-arg, 2 invalid-handle, 3 invalid-argument, 4 range,
   5 state, 6 io, 7 cancelled, 8 incompatible, 9 internal.
 - Handles are never reused. A dead or wrong-kind handle is
@@ -964,6 +967,13 @@ input twice:
   at every step, and always the result past the first result plus 256 KiB.
   A 2 MiB FASTA migrates in chunks of 64 KiB from about 1.2 MiB free
   beside the engine under Node, its gzip from about 2.7 MiB.
+- **Options, ledgers and entries.** `fh_migrate_bytes`,
+  `fh_migrate_stream_new` (and every later call of its stream) and
+  `fh_migrate_ledger_merge` reserve room in proportion to the options
+  document, the ledger and the entry (their bytes and their JSON nodes,
+  within the M12 read limits) before the engine reads them, so a large
+  label, operation, ledger option, ledger or entry runs out as
+  `FH_E_RANGE`, never a trap (`api.test.js` memory-11, `FhCoreTest`).
 
 Argument checks, in order, as the combine stream's: at
 `fh_migrate_stream_new` the engine handle, the options (`FH_E_NULL_ARG`
@@ -984,7 +994,8 @@ read with `Ledger::from_json_with` (source name `ledger`), so a ledger
 this engine reads but cannot write back without dropping data is
 `bad-ledger`, and a conflicting entry `ledger-conflict`; an entry that is
 not an object of exactly `file`, `header_type`, `old` and `new` (strings,
-`file` may be null), or over `metadata_bytes`, is `bad-options`. Each is
+`file` may be null; read by the engine's bounded JSON reader, so a
+duplicate key is refused too), or over `metadata_bytes`, is `bad-options`. Each is
 `FH_E_INVALID_ARGUMENT` with its code and the error document. The JSON is
 `{"ledger_bytes": n}`. The call cannot know whether the output the entry
 names is in place: a host writes the ledger only after that output is
@@ -998,11 +1009,21 @@ name: JS `migrateFile`, `checkPaths` and `AtomicOutput`
 that are the same file (by identity, or a new path's parent and folded
 name) are `FH_E_INVALID_ARGUMENT` with reason `same-file`, an output that
 exists and is not a regular file reason `bad-options` (no document: the
-module never sees them); the output is written to `.NAME.fhmigrate-XXXXXX`
-beside the target (a temporary file that cannot be created, in a
-read-only directory say, is `FH_E_IO` and nothing is touched) and renamed
-into place only when the status is `migrated`; any other status, a
-failure, or a failed rename deletes it and leaves the target as it was.
+module never sees them; a code, a reason and a message, unlike the C
+ABI's). An existing path is identified as given (the system follows its
+links and reads its `..`); a new one by its parent resolved by the system
+and its name, never with `..` collapsed as text, so `link/..` is the link
+target's parent. The input is opened once and read twice through that
+handle; a directory is `bad-options`, a missing input `FH_E_IO`. The
+output is written to `.NAME.fhmigrate-XXXXXX` beside the target, created
+only once pass 1 says there is output (so an input that does not migrate
+needs no writable directory; a temporary file that cannot be created, in
+a read-only directory say, is `FH_E_IO` and nothing is touched), and
+renamed into place only when the status is `migrated`; any other status,
+a failure, or a failed rename deletes it and leaves the target as it was.
+A check takes a null output: a check with an output, and a null output
+for an input that migrates without a check, are `bad-options`, before
+anything is written.
 
 Parent links (0.6) are `fh_engine_verify_parent_links` of the C ABI on
 bytes: the target's `derivedFrom` claims checked against candidate parents

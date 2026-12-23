@@ -590,9 +590,13 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   with one entry merged). Errors copy the C ABI's codes: a usage error is
   `FH_E_INVALID_ARGUMENT` with `"reason"` its code, memory that runs out
   `FH_E_RANGE` (never a trap: each `hash` and `write` reserves 256 KiB
-  first), and every failed migrate call but host misuse (`FH_E_STATE`,
-  plain) carries the M9.2 error document as a new trailing `"document"`
-  key of the failure JSON. `fh_stream_free` frees a migrate stream. Hosts
+  first, and every call reserves room in proportion to its options
+  document, ledger and entry before reading them), and every failed
+  migrate call but host misuse (`FH_E_STATE`, plain) carries the M9.2
+  error document as a new trailing `"document"` key of the failure JSON
+  (built in room sized from the error; absent when that does not fit,
+  `"reason"` authoritative). An entry is read with the engine's bounded
+  JSON reader: a duplicate or unknown key is `bad-options`. `fh_stream_free` frees a migrate stream. Hosts
   accept only 0.12. JS: `engine.migrate`, `migrateStream`
   (`MigrateStream`), `migrateChunks`, `ledgerMerge`, and on Node
   `migrateFile`, `checkPaths` and `AtomicOutput` (the module has no file
@@ -600,7 +604,14 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   host's); `FhError.document`. Java: `FhEngine.migrate` (whole and from a
   `SequenceSource` read twice), `migrateStream` (`FhMigrateStream`),
   `ledgerMerge`, `migrateFile`, `FhMigratePaths`, `FhAtomicOutput`;
-  `FhException.document()`. The C ABI is unchanged.
+  `FhException.document()`. Both hosts' `migrateFile` opens the input
+  once, makes the temporary file only when there is output, and refuses
+  a check with an output and a migrating input without one
+  (`bad-options`); their same-file check reads an existing path as given
+  and a new one by its system-resolved parent (`link/..` is never
+  collapsed as text). The C ABI is unchanged; the engine gains two hidden
+  accessors for the module's room estimates
+  (`MigrateError::context_migration`, `Migration::source_record_values`).
 - **Tests:** 924 parity cases (`migrate`, `migrate_stream`,
   `ledger_merge`; 44,607 in all) replayed byte for byte in Node and
   Chicory; `tests/shapes.rs` checks the M14.4 parity set's documents,
@@ -611,8 +622,9 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   file, same-file by identity, link and folded name, a symbolic output);
   API tests in both hosts; memory sweeps of the chunked migrate
   (`api-memory-10.test.js`, `FhCoreTest`): `FH_E_RANGE` or the result at
-  every step, in `hash` and `write`, plain and gzip. CI runs
-  `test/*.test.mjs` too.
+  every step from 0 bytes free, in `hash` and `write`, plain and gzip, and
+  of large options, ledgers and entries (`api-memory-11.test.js`,
+  `FhCoreTest`). CI runs `test/*.test.mjs` too.
 
 Changed (specs/020 T022b, T022c):
 - **Behaviour change: the Python binding's `Engine()` default profile is
