@@ -1669,6 +1669,26 @@ fn gzip_comment_lines_among_the_header_lines_reach_the_limit_not_memory() {
     );
     assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
     assert!(m.refused_by_limit());
+    // T054a item 21: the held lines are a hard resource limit, so they
+    // refuse a record with needs too (unlike the written-header limit)...
+    let options = MigrateOptions {
+        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/taxon/uri"}]"#).unwrap(),
+        ..MigrateOptions::default()
+    };
+    let m = migrate(&engine, Container::Fasta, &packed, &options);
+    assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.needs);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.needs.is_empty());
+    assert!(m.refused_by_limit());
+    // ... and win over an operation that would be a usage error.
+    let options = MigrateOptions {
+        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/no-such-field"}]"#)
+            .unwrap(),
+        ..MigrateOptions::default()
+    };
+    let m = migrate(&engine, Container::Fasta, &packed, &options);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.refused_by_limit());
 }
 
 #[test]

@@ -643,7 +643,21 @@ impl<'o> Core<'o> {
         if let Some(record) = &report.metadata {
             reserve_record_room(record)?;
         }
-        let mut m = super::migrate_record(&self.engine, &self.prepared, &self.options, &report)?;
+        let decided = super::migrate_record(&self.engine, &self.prepared, &self.options, &report);
+        // M3.1 steps 7-8, M12 (T054a item 21): the held lines are a hard
+        // resource limit, so they refuse whatever else applies (needs, an
+        // unchanged or already-current record, a usage error), unlike the
+        // limits of the written header, which apply to a migrated result only.
+        if let Some(limit) = h.limit.take() {
+            let mut m = match decided {
+                Ok(m) => m,
+                Err(MigrateError::Usage { .. }) => Migration::read_from(&report),
+                Err(e) => return Err(e),
+            };
+            m.compression = Some(compression);
+            return Ok(MigratePhase::Done(Box::new(refused(m, vec![limit]))));
+        }
+        let mut m = decided?;
         m.compression = Some(compression);
         if m.status != MigrateStatus::Migrated {
             return Ok(MigratePhase::Done(Box::new(m)));
@@ -655,9 +669,6 @@ impl<'o> Core<'o> {
             ));
         };
         let kind = container.kind().expect("a sequence container");
-        if let Some(limit) = h.limit.take() {
-            return Ok(MigratePhase::Done(Box::new(refused(m, vec![limit]))));
-        }
         let Some(mut pump) = h.pump.take() else {
             return Err(bug(
                 Bug::StripFailed,
@@ -1085,6 +1096,7 @@ fn check_output(
 
 fn refused(mut m: Migration, diagnostics: Vec<Diagnostic>) -> Migration {
     m = super::refused(m, diagnostics);
+    m.needs.clear();
     m.record = None;
     m.ledger_entry = None;
     m.checksum_after = None;
