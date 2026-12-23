@@ -1,6 +1,10 @@
 # Contract: `migrate` (specs/020 P8, P9)
 
-**Status**: design for review; nothing here is implemented. **Feature**: 020-spec-v1-support
+**Status**: P8 and P9 (the Rust engine) and P10 (C ABI 0.8) are implemented; P11 and P12 are
+not. Reconciled with David's decisions on T054a items 1 to 28 (2026-12-23, M16.1). Migration
+conformance is **not** claimed: C-V100 has no dedicated migration vectors yet (T054a item 11;
+spec-repository work), and the M14.3 sweep is this repository's test, not a conformance
+claim. **Feature**: 020-spec-v1-support
 (planning PR Tools#357: [spec.md](../spec.md) FR-014 to FR-018, SC-003, SC-004;
 [research.md](../research.md) R-09, R-10; [plan.md](../plan.md) P8 to P12; [tasks.md](../tasks.md)
 T050 to T063). **Specification**: FAIR-bioHeaders-Specification#331 at `6c89838` (schemas) /
@@ -90,7 +94,8 @@ Decided in this order; the first that applies is the answer:
 
 1. Options that are wrong on their own: malformed patch, edit or ledger JSON; an unsupported
    operation; the root pointer or `/schemaVersion`; edits that collide (M6.3); a conflict
-   between ledger entries (M8); too many operations (M12); an options document over the limit;
+   between ledger entries (M8); too many operations (M12); an options, patch or ledger document
+   over its read limits (M12; `bad-options`, `bad-ledger` for a ledger);
    `check_only` with an output, or no output without `check_only`; two named paths that are the
    same file, or a ledger or report target that is not a regular file or a new path
    (`check_paths`, M13.1). Usage error (2). The input is not opened.
@@ -106,11 +111,24 @@ Decided in this order; the first that applies is the answer:
 4. The record is already current: M3.3 decides `unchanged` (0), `already-current` (2), or a
    relink that continues at step 5.
 5. Operations or edits that do not apply to this record (a pointer that does not resolve, a
-   failed `test`): usage error (2).
+   failed `test`): usage error (2). The operations and edits apply in order to the running
+   record, and the record limits (`yaml_nodes`, `yaml_depth`, `scalar_bytes`) are checked as
+   each applies. **The first limit passed while they apply refuses** (`refused`, exit 4, the
+   `LIMIT.*` diagnostic alone; step 7's outcome), even when a later operation or edit would have
+   been a usage error here: the composed record cannot be held to find out (M12, the never-trap
+   rule). The check is of the running record, so a transient peak counts: `set` edits run
+   before removals (M6.3), and `--remove /big --set /x=<big>` can pass a limit the final record
+   would fit (T054a item 12, decided 2026-12-23).
 6. The working record carries FHGM models: `refused` (1), `MIGRATE.fhgm-carrier`.
-7. The working record or the written header is over a limit: `refused` (4), with the `LIMIT.*`
-   diagnostic alone.
+7. The working record is over a limit: `refused` (4), with the `LIMIT.*` diagnostic alone.
 8. The working record violates the target contract: `needs-input` (3).
+   **Steps 7 and 8 together** (T054a item 21, decided 2026-12-23): the written header is not
+   final until the needs are resolved, so the limits of the **written header** (`header_bytes`,
+   `header_lines`) are checked only when the result would otherwise be `migrated`; a record that
+   has needs and whose header would also be over a header limit is `needs-input`. The hard
+   resource limits stay in force throughout: the source read (step 3), the held lines (M12) and
+   the working record's limits while operations apply (step 5) and after the automatic changes
+   (step 7) refuse whatever else applies.
 9. The returned ledger entry conflicts with the ledger (M8): usage error `ledger-conflict` (2).
    Decided at the end of pass 1, before anything is written. A `--check` run reports it too.
 10. Otherwise `migrated` (0).
@@ -141,9 +159,21 @@ An already-current file or metadata input is read and verified as in step 3. The
   order, equal strings, and numbers equal in value and kind (`1` and `1.0` differ). `test` is
   always a no-op when it passes. `replace`, `set` and member `add` are no-ops when they write an
   equal value. An `add` with `-` (an append) or at an array index (an insert) is never a no-op.
-  A `remove` of an existing value is never a no-op; on an absent pointer it is
-  `pointer-not-found` (exit 2). No change: `unchanged` (0). Any change: usage error
+  A `remove` of an existing value is not a no-op on its own; on an absent pointer it is
+  `pointer-not-found` (exit 2). A sequence is **judged by the record it leaves** (T054a item
+  16, decided 2026-12-23): `remove` then `add` of an equal value at the same array index leaves
+  an equal record and is `unchanged`; re-added as an object member it goes last (before
+  `checksum` at the root), so the member order differs and it is `already-current`. The
+  integrity and reserved-field rules apply first, whatever the result: a reserved pointer (M6.2)
+  is `reserved-pointer` even in a pair that restores it, and a source that fails step 3 (its
+  checksum, say) is refused. No change: `unchanged` (0). Any change: usage error
   `already-current` (2). Migrate is not an editor; use `combine`.
+- **Target.** The `target` of an already-current record is its own contract (header type,
+  release, version), and `target.schema` is the record's own `schema` value (null when it is
+  not a string), never a synthesised w3id URL (T054a item 6, decided 2026-12-23). A valid FHT
+  1.0 record the profile supports is `unchanged` when no operation, edit or relink applies;
+  FHT has no migration target, so `no-target` is never given for it. `no-target` means only
+  that the profile lacks the v1.0.0 contract for a header type that has one (FHR, FHP, FHGFF3).
 - **Identity ledger entry.** An `unchanged` file input returns `ledger_entry` with `old` and
   `new` both equal to its verified checksum. Children that cite it then match a ledger entry
   and get no `MIGRATE.parent-unmapped` warning (M8).
@@ -161,7 +191,7 @@ profile. Then:
 | --- | --- | --- | --- |
 | The engine's profile has no release whose contract for the header type is the target contract (`python`, `test-narrow`) | usage error `no-target` | 2 | M3.1 step 2 |
 | Framing, YAML, selection, schema or family layer fails | `MIGRATE.source-invalid` | 1 | the source's own error diagnostics are returned with it; M4.1 is the one exception |
-| The checksum layer fails (R2, R3, R5) | `MIGRATE.checksum-mismatch` | 1 | the R3 (or R2/R5) diagnostic is returned with it. Never restamped. |
+| The checksum layer did not pass (R2, R3, R5), or did not run | `MIGRATE.checksum-mismatch` | 1 | the R3 (or R2/R5) diagnostic is returned with it. Never restamped. R3 is reserved for an actual mismatch of the digest; R5 is a malformed physical checksum line, including one that does not hold a canonical value; R4 (Schema layer) is a non-canonical encoding (T054a item 1, decided 2026-12-23). A file input whose checksum verification did not succeed, including a report from a pipeline whose checksum layer did not run, is refused (T054a item 14). |
 | A limit stops a layer (`LIMIT.*`) | the `LIMIT.*` code alone | 4 | `MIGRATE.source-invalid` is not added (as M12) |
 | The source contract is FHR 1 (rule V6, or any selection of an FHR 1 contract) | `MIGRATE.unsupported-source` | 1 | FHR 1 → 2 is out of scope (plan decision 12) |
 | An FHGFF3 source or working record carries FHGM models (`x-fhgm-models`) | `MIGRATE.fhgm-carrier` | 1 | no published FHGM contract covers an FHGFF3 2.0 carrier until C1 is decided on #330; the migration note says to keep carriers on FHGFF3 1.2. The working record is checked too, so an operation cannot add a carrier (M3.1 step 6). |
@@ -205,12 +235,22 @@ unused bits** in the 43rd character (a strict decoder, such as `data_encoding::B
 default, rejects them). That value decodes to a 32-byte digest, and its canonical encoding (the
 unused bits set to zero) is the same digest, so re-encoding loses nothing. Any other value
 (the URL-safe alphabet, missing padding, a wrong length) is refused as usual. A source with any
-other error is refused, with every R4 diagnostic listed.
+other error is refused, with every R4 diagnostic listed; a file checksum that does not verify is
+such an error, so a source whose only schema errors are M4.1 parent checksums but whose checksum
+fails is refused `MIGRATE.checksum-mismatch`, with every R4 listed (T054a item 15, decided
+2026-12-23).
+
+The exception is restricted to eligible migratable sources (T054a item 5, decided 2026-12-23):
+it never applies to an already-current record or to an invalid one. A `derivedFrom[].checksum`
+outside the narrow shape that reaches the needs check (a value the caller's operations wrote)
+has no canonical value: it is the need `value-form`, never `parent-checksum-non-canonical`.
 
 A non-canonical **root** `checksum` stays refused. For a file input, R4 fails on the Schema layer
-and R3 fails on the Checksum layer, because R3 compares exact strings (`engine.rs`,
-`computed == stated`). The summary is `MIGRATE.checksum-mismatch` (M4, one summary code), with
-both diagnostics. Restamping it would put a new checksum over bytes migrate could not verify.
+and the Checksum layer reports `R5.checksum-line-content` (the checksum line must hold a
+canonical value); R3 is not reported, because the digest itself matches (T054a item 1, decided
+2026-12-23: R5 for a malformed physical checksum line, R4 for the non-canonical encoding, R3
+only for an actual mismatch). The summary is `MIGRATE.checksum-mismatch` (M4, one summary
+code), with both diagnostics. Restamping it would put a new checksum over bytes migrate could not verify.
 For a metadata input migrate cannot recompute it (A6'), so it is `MIGRATE.source-invalid` and
 the message says to write the canonical spelling by hand or to run `combine`. There is no
 `root-checksum-non-canonical` need.
@@ -249,7 +289,8 @@ collections, with PyYAML's width-80 folding. For FASTA (FHR, FHP) it double-quot
 holding `>` or `@` and then writes each as `\x3E`/`\x40`. So, with no special-casing in migrate:
 
 - **R11 markers in values** are escaped. Listed once per value: `changes[]` kind
-  `marker-escaped` with the pointer and the `count` of markers.
+  `marker-escaped` with the pointer and the `count` of markers. Markers in a member name are
+  escaped too and counted at that member's pointer with its value's (T054a item 26).
 - **Block scalar indicators** (`>`, `>-`, `>+`, `|`, `|-`, `|+`) do not survive. The value the
   block scalar denotes (after YAML folding and chomping) is written by the writer's ordinary
   rules. The value is unchanged; only its spelling changes. Listed per value: kind
@@ -272,7 +313,9 @@ holding `>` or `@` and then writes each as `\x3E`/`\x40`. So, with no special-ca
     PyYAML: `"a > b\nc\n"` dumps as `"a > b\nc\n"`), then the markers are escaped.
 - **YAML comments** in the header (`;~# ...`, or a trailing `# ...` on a `;~` line) are not
   kept: the writer has no comments. Each removed comment is listed: kind `comment-removed`
-  with its 1-based header `line` and the comment `text`, and one warning
+  with its 1-based **physical file** `line` (as a diagnostic's `header_line`: LF, CRLF and a
+  lone CR each end a line; U+0085, U+2028 and U+2029 are content, not line ends; T054a item 26,
+  decided 2026-12-23) and the comment `text`, and one warning
   `MIGRATE.comment-removed` per input. Comments are not part of the record (they are not in the
   metadata value and not in any JSON form), so this is not a metadata change; it is reported
   because a reader may care. A comment that held `>` or `@` would be an R11 error under 3.0 if
@@ -302,7 +345,9 @@ source text does not survive that (`0.1000000000000000055511151231257827`, a 20-
 would change value when written. Migrate compares every number of the working record with the
 number its written form reads back as; any difference is not written: `needs` reason
 `number-not-representable` at that pointer, with the written value as the suggested `replace`.
-Integers are written exactly and never hit this.
+The need's `code` is `MIGRATE.needs-input` (no registry code is closer), and the number is never
+silently rounded: the status is `needs-input` and nothing is written (T054a item 2, decided
+2026-12-23). Integers are written exactly and never hit this.
 
 ### M5.3 Bytes outside the header
 
@@ -359,6 +404,16 @@ An array of `{"op": "set", "path", "value"}` and `{"op": "remove", "path"}`. Edi
 - Two removals where one pointer is an ancestor of the other.
 
 (`/a/-` counts as its own pointer; two appends to one array are allowed.)
+
+**Validation against R0** (T054a item 20, decided 2026-12-23; also `bad-options`, decided once
+the record the operations left is known, because only there is `/a` known to be an array):
+
+- An append `/a/-` and a `set` of an index `/a/N` of the same array.
+- Two `set`s of `/a/-` where `/a` is an object (both write its member `-`).
+
+An append with a removal of an index of the same array is allowed: the removal resolves in R0
+and the append shifts nothing, so the result is the same in any command-line order. An object's
+members `-` and `0` are two members.
 
 **Application:**
 
@@ -439,7 +494,12 @@ A need:
 - `default` is the index of the default alternative (the first listed), or null. At most one
   need per pointer has a default. A need gets none when another need's default already covers
   its pointer, or removes the pointer or an ancestor of it.
-- `cli` gives the same alternatives as `bioheaders migrate` options.
+- `cli` gives the same alternatives as `bioheaders migrate` options. An alternative whose
+  `add` or `replace` pointer holds `=` cannot be written with `--set` (M6.4: it splits at the
+  first `=`): its `cli` entry is **explanatory prose**, a note naming the `--patch` document to
+  write (`--patch FILE (FILE holding [...]: --set cannot name a pointer that holds "=")`), not
+  options to run as written (T054a item 18, decided 2026-12-23). `--remove` takes the whole
+  argument, so a removal is given as options.
 - **Order.** Entries are ordered by pointer, token by token: names by code point, array indices
   by number, **highest index first**. So the needs of one array come from its last item to its
   first. Needs at the same pointer are ordered by `reason` (code point order).
@@ -467,26 +527,31 @@ diagnostic descend the same way. The two must pick the same branch and report th
 **Dedupe.** Errors are grouped by (pointer, reason). Each group gives one need. Its `code` and
 `message` come from the first error in this order: `R4.*` before schema codes, then the
 validator's order. Examples: `format` and `pattern` on one link give one `link-form`; an empty
-string that fails both `minLength` and the non-blank class gives one `blank-value`; a 3.0
+string that fails both `minLength` and the non-blank class gives one `blank-value`; a blank
+value that also fails a `not` or `format` keyword is one `blank-value` or `blank-item`, not also
+`value-form` or `link-form` (T054a item 17, decided 2026-12-23; `link-form` is the link field's
+`value-form`); a 3.0
 pattern error and `R4.non-canonical-checksum` on one parent checksum give one
 `parent-checksum-non-canonical`. Different reasons at one pointer stay separate needs; only
 the first has a default.
 
 Reasons (append-only, M11.2). Anything not in the table is `schema-error`. The first listed
-alternative is the default.
+alternative is the default. A `remove` alternative is offered only for an optional field or a
+list item: removing a required field cannot resolve the need (T054a item 4, decided
+2026-12-23).
 
 | Reason | Target-contract error | Suggestions (flags: m = mechanical, l = lossy, r = review) |
 | --- | --- | --- |
 | `blank-value` | `minLength` or the non-blank class on a string that is blank (all schema space): required (`/genome`, `/proteome`, `/annotation`, `/version`, a software or source `name`) or optional (`/taxon/name`, the legacy FHR `assemblySoftware` string) | `replace` with `value_hint` (r); for an optional field also `remove` (m) |
 | `blank-item` | the same on a blank string list item (`/genomeSynonym/N`, `/instrument/N`, `.../commandLineOption/N`, `/identifier/N` blank after its prefix) | `remove` the item (m); or `replace` with `value_hint` (r) |
-| `value-form` | a pattern on a string or list item that is not blank and not covered below (`identifier: ["doi:a\rb"]`, a control character) | `replace` with `value_hint` (l, r); for an optional field or a list item also `remove` (m, l) |
+| `value-form` | a pattern on a string or list item that is not blank and not covered below (`identifier: ["doi:a\rb"]`, a control character); a `derivedFrom[].checksum` outside M4.1's narrow shape (T054a item 5) | `replace` with `value_hint` (l, r); for an optional field or a list item also `remove` (m, l) |
 | `empty-author-list` | `minItems` on `/metadataAuthor` or `/assemblyAuthor` | `add` at `<list>/-` of `{"name": ...}` (`value_hint`, r) |
 | `author-name-missing` | `required: name` on an author | `add` at `<author>/name` (`value_hint`, r) |
 | `taxon-uri-missing` | `required: uri` on `/taxon` | `add /taxon/uri` (`value_hint`, r) |
 | `taxon-uri-form` | the `taxon.uri` pattern (an unlisted form, `taxonomy:0`) | `replace /taxon/uri` (`value_hint` listing the accepted forms; l, r) |
 | `author-id-name-type` | the `nameType` `if`/`then` (ORCID on `Organizational`, ROR on `Personal`) | `replace <author>/uri` with the right kind of identifier (`value_hint`; l, r); or `remove <author>/uri` (m, l); or `replace <author>/nameType` with the other value (m, l, r: it states whether the author is a person) |
-| `link-form` | the R14 link pattern or `format: uri` on a link field (including an author `uri` under `properties/uri`) | `replace` (`value_hint`: ASCII, percent-encoded, punycode host; l, r); or `remove` (m, l) |
-| `schema-not-fair-bioheaders` | FHR `schema` pattern (a V5 value that A1 does not rewrite) | (a) keep the old value as a link: `add /relatedLink/-` (or `add /relatedLink` with a one-item array when absent) with `value` = the old value, and `replace /schema` with `value` = the v1.0.0 URL (m). Offered only when the old value passes the target `relatedLink` item pattern and `format`, so it cannot create a new need. (b) drop it: `replace /schema` with the v1.0.0 URL (m, l). Never applied by migrate (plan decision 6). |
+| `link-form` | the R14 link pattern or `format: uri` on a link field (including an author `uri` under `properties/uri`) | `replace` (`value_hint`: ASCII, percent-encoded, punycode host; l, r); for an optional field or a list item also `remove` (m, l) |
+| `schema-not-fair-bioheaders` | FHR `schema` pattern (a V5 value that A1 does not rewrite). An **absent** `schema` (removed by an operation) is `schema-error` (a `required` error; T054a item 3, decided 2026-12-23) | (a) keep the old value as a link: `add /relatedLink/-` (or `add /relatedLink` with a one-item array when absent) with `value` = the old value, and `replace /schema` with `value` = the v1.0.0 URL (m). Offered only when the old value passes the target `relatedLink` item pattern and `format`, so it cannot create a new need. (b) drop it: `replace /schema` with the v1.0.0 URL (m, l). Never applied by migrate (plan decision 6). |
 | `parent-checksum-non-canonical` | M4.1: a non-canonical `/derivedFrom/N/checksum` with no ledger match | `replace` with `value` = the canonical encoding of the same digest (m, r). The message says the parent may since have been migrated; then its new checksum is the right value, and a ledger match does it (M8). |
 | `number-not-representable` | M5.2 | `replace` with `value` = the written value (m, l) |
 | `schema-error` | any other target-contract error | none; the message explains |
@@ -523,6 +588,13 @@ PyO3, the Wasm ledger export), so no host converts keys:
   them). The one decoding step is M4.1: a non-canonical `derivedFrom` value is re-encoded
   canonically (the same digest), and that string is looked up (A4').
 - An entry with `old` equal to `new` is an **identity entry** (M3.3).
+- **Versions** (T054a item 7, decided 2026-12-23). `ledger_version` must match `^1\.[0-9]+$`
+  (else `bad-ledger`); this engine writes `"1.0"`. A later minor (`"1.7"`) or keys this engine
+  does not know (at the top level or in an entry) are read compatibly, and their content is
+  kept as read, but such a ledger is never rewritten (`Ledger::rewrite_json`, the C ABI's
+  `fh_migrated_ledger_json`: `bad-ledger`), because rewriting would drop what this engine cannot
+  write. A document of only white space reads as an empty ledger (a new file). The read limits
+  are in M12.
 
 ### M8.1 Merging entries and conflicts
 
@@ -675,7 +747,7 @@ fields (`severity`, `code`, `rule`, `layer`, `message`, `header_line`, `byte_off
 | `target` | null unless the source is migratable or already current |
 | `checksum` | `before`: the stated checksum; `verified`: the checksum layer passed (always false for metadata); `after`: the stamped checksum (`migrated` file input only) |
 | `changes[]` | in application order: caller operations and edits (`kind: "operation"`), then M5 A1 to A7 and the M5.1 items. `from`/`to` are JSON values. |
-| `operations_applied` | the number of operations and edits applied |
+| `operations_applied` | the number of operations and edits applied (a document key only; see below the table) |
 | `needs[]` | M7 |
 | `source_warnings[]` | warnings the source carried (not repeated in `warnings`) |
 | `warnings[]` | migrate's own (`MIGRATE.parent-unmapped`, `MIGRATE.parent-checksum-recoded`, `MIGRATE.comment-removed`, `MIGRATE.checksum-not-recomputed`) and any warning of checking the output under the target contract |
@@ -684,6 +756,10 @@ fields (`severity`, `code`, `rule`, `layer`, `message`, `header_line`, `byte_off
 | `output_bytes` | bytes of output (`migrated`), else 0 |
 | `error` | null, except in the error document (M9.2) |
 | `provenance` | the engine's provenance, as in every engine result (`engine_version`, `profile_id`, `bundle_id`, `spec_commit`, ...) |
+
+`container`, `compression` and `operations_applied` are document keys only. They are not
+fields of the Rust `Migration` (M13.1) or of any binding's typed API: David's T054a item 9
+(2026-12-23) keeps them private until a consumer shows a need. Read them from the document.
 
 Keys of a `changes[]` item depend on its `kind`. Every item has `kind`.
 
@@ -722,7 +798,9 @@ keys are the same. `status` is `usage-error` or `error`. `error` is:
 ```
 
 `kind` is `usage`, `io`, `out-of-memory` or `internal`. `code` is the usage code (M6.5), or null.
-Keys the call did not reach are null or empty; `source` is filled when selection had run.
+Keys the call did not reach are null or empty. `source` is null when it is unavailable (the call
+failed before selection); when selection had run, the known source identity (`source`,
+`container`, `compression`) is kept (T054a item 10, decided 2026-12-23).
 
 ### M9.3 Where the CLI puts the report
 
@@ -832,7 +910,24 @@ major after 1.0 (STABILITY.md, Tools#364).
 | `migrate_bytes` (metadata) | the input, the record, the output | `metadata_bytes` (64 MiB) and the YAML limits |
 | `migrate_path` | the header, the record, the options, the body bytes among the header lines, buffers | the header limits; independent of the payload's size (two streaming passes) |
 | `migrate_stream` | the same; plus one call's output | the output budget, as `CombineStream::with_output_budget` |
-| options | the patch, edit and ledger documents | each ≤ `metadata_bytes`; operations plus edits ≤ `yaml_nodes` in number (else `bad-options`); operation values count toward the working record's `yaml_nodes` |
+| options | the patch, edit and ledger documents | the read limits below; operations plus edits ≤ `yaml_nodes` in number (else `bad-options`); operation values count toward the working record's limits as they apply |
+
+**Read limits of the option documents** (T054a items 7 and 13, decided 2026-12-23; the
+options and patch limits are provisional). Every JSON value is a node and member names are not;
+the top-level value is at depth 0, and a node at the depth limit is refused (as the record
+readers count). All arithmetic saturates, so a limit raised to `u64::MAX` cannot overflow.
+
+| Document | Bytes | Nodes | Depth | Strings | Over a limit |
+| --- | --- | --- | --- | --- | --- |
+| options (`MigrateOptions::from_json`, the bindings' options) and patch (`parse_patch`, `--patch`) | ≤ `metadata_bytes` | ≤ 5 × `yaml_nodes` | < `yaml_depth` + 3 | ≤ `metadata_bytes` (a ledger's text is one string of the options document) | `bad-options` (M3.1 step 1); a malformed patch stays `bad-operation` |
+| ledger (`Ledger::from_json_with`, `from_sources_with`; the `ledger` option's documents) | ≤ `metadata_bytes` | ≤ `metadata_bytes` / 22 + 16 (an entry is at least 110 bytes and 5 nodes, so a well-formed ledger always fits) | < 8 (a ledger is 4 levels) | ≤ `metadata_bytes` (a ledger is exempt from `scalar_bytes`) | `bad-ledger`; a top level that is not an object is refused before it is read |
+
+The string limits never bind before the byte limit (a document holds no longer string). A
+value under these limits but over `scalar_bytes`, `yaml_depth` or `yaml_nodes` reads, and is
+refused by the record limit when it applies (`LIMIT.*`, exit 4, M3.1 step 5). `Ledger::from_json`
+and `from_sources` (no engine) use the default `metadata_bytes`. The boundaries (at and over
+each) are tested: `options_and_patch_limits_at_and_over_each`, `options_limits_saturate`,
+`ledger_read_limits_at_and_over_each`, `ledger_limits_saturate`.
 
 Each operation walks one pointer and touches at most one array, so the work is bounded by the
 operation count times `yaml_nodes`.
@@ -850,14 +945,32 @@ checksum) and the new (`lead + new header + body`). At the end of pass 1 the sta
 (M3.1). Only `migrated` has a pass 2, which writes `lead + new header (with the new checksum) +
 body` from a second read of the input, and checks that a keyed digest and the length of the
 stripped stream equal pass 1's (else `refused`, `MIGRATE.input-changed`), as `combine_path`
-does. `migrate_bytes` runs both passes over the buffer; `check_only` runs pass 1 only.
+does. Pass 2 also compares a keyed digest and the length of the **whole** input, header
+lines included, with pass 1's: a change to the complete logical input, a header-only change
+too, is `MIGRATE.input-changed` (T054a item 28, decided 2026-12-23: detection was preferred to
+first-pass snapshot semantics; its cost is one SipHash pass over the raw input in each pass).
+`migrate_bytes` runs both passes over the buffer; `check_only` runs pass 1 only.
+
+**Output commitment** (T054a item 27, decided 2026-12-23; for P12). A file's output streams
+during pass 2 and stays provisional until `finish` succeeds: when `finish` returns `refused`
+(`MIGRATE.input-changed`) or an error, a consumer must discard what it received. Named
+destinations are written through a temporary file and an atomic rename where the platform
+supports it (`AtomicOutput`, M10.6). A metadata output is emitted whole by `finish`, after the
+second read's digest matches, so the stream's output budget does not apply to it; it is
+accounted separately, by `metadata_bytes`. The Wasm stream binding (P12) must document both.
 
 **Body bytes among the header lines.** Ordinary comment and blank lines before or between the
 header lines are body bytes (R10 allows the mix). The new hasher needs them after the new
 header, and the new header is known only when the header block ends. So pass 1 buffers them.
-They count with the header lines against `header_bytes`. Past that, the input is refused with
-`LIMIT.header-bytes` (exit 4), unless the limit was raised. There is no third pass, and the
-stream form keeps two feeds.
+The lead and the lines before or among the header lines count with the header lines against
+`header_bytes` (per file; not a separate budget). Past that, the input is refused with
+`LIMIT.header-bytes` (exit 4), unless the limit was raised. Lines after the last header line
+(payload, GFF3 directives) are streamed, not held, and do not count. While the header block is
+open migrate cannot know which lines come after the last header line, so once the held lines
+pass the budget it decides from the header lines read so far and stops holding; a header line
+after that is refused with `LIMIT.header-bytes`. No spool and no new budget is needed without
+evidence (T054a item 22, decided 2026-12-23). There is no third pass, and the stream form keeps
+two feeds.
 
 **Wasm and the bindings never trap on input.** As for every engine operation since Wasm
 interface 0.10: every allocation that scales with the input or the result is fallible; running
@@ -1059,12 +1172,23 @@ even a dangling one: a dangling link names the file that writing would create. T
 every pair of named paths that are given:
 
 - Two paths that exist are the same file when their file identities are equal: device and inode
-  on Unix (`stat`, after symbolic links are followed, so hard links and links are caught), and
-  on Windows the volume serial number plus the file index from `GetFileInformationByHandle`.
+  on Unix (`stat`, after symbolic links are followed, so hard links and links are caught). On
+  other hosts (Windows) the identity is the canonical path (`std::fs::canonicalize`): the volume
+  serial number and file index of `GetFileInformationByHandle` are not reachable from stable
+  `std` (an open gap: it needs a `windows-sys` dependency or a later `std`). On a file system
+  that folds case or normalisation itself (the macOS and Windows defaults), an existing file
+  named in another case or form is the same file by identity.
 - Two paths that do not exist yet are the same when their parent directories resolve to the same
-  directory (by the same identity) and their final names are equal after Unicode NFC
-  normalisation and case folding. This is refused on every OS, case-sensitive or not: it is
-  conservative and costs little.
+  directory (by the same identity) and their final names are equal after folding, on every OS,
+  case-sensitive or not: it is conservative and costs little (T054a item 8, decided 2026-12-23).
+  **Folding, exactly**: the name is normalised to NFC, upper-cased (`str::to_uppercase`, full
+  Unicode case mapping, so `ß` becomes `SS`), lower-cased (`str::to_lowercase`, which maps a
+  final capital sigma to `ς`), and normalised to NFC again. This is not Unicode full case
+  folding (`CaseFolding.txt`, which `std` lacks): it equates every pair that full case folding
+  equates through upper case (`ß`/`SS`/`ss`, `σ`/`ς`/`Σ`, Kelvin sign and `k`), and may equate a
+  few more; being conservative, an extra equality only refuses a pair of distinct new names. A
+  name that is not valid Unicode (Unix bytes that are not UTF-8, unpaired surrogates on Windows)
+  is compared exactly as given, never through replacement characters.
 - When a parent directory does not resolve, two paths whose strings are equal are the same.
 - A path that exists and one that does not are different.
 
@@ -1084,6 +1208,13 @@ output's directory. A mismatch is `same-file`. The host runs the pairwise identi
 right before each later commit: before the ledger is written, then before the report is
 written. What stays racy: another process replacing a path between a check and the open or
 rename that follows it.
+
+**Platform tests** (T054a item 8): new names differing in case or normalisation are refused on
+every OS (`same_files_are_refused`); existing files on a folding file system collide by identity
+(`existing_files_on_a_folding_file_system_collide_by_identity`, which probes the host's file
+system and asserts whichever rule applies); distinct non-UTF-8 names are different files
+(`distinct_names_that_are_not_utf8_are_different_files`, Unix); a read-only target on Windows is
+kept (`a_read_only_target_on_windows_is_kept`, `cfg(windows)`).
 
 **`AtomicOutput` and `commit`.**
 
@@ -1106,10 +1237,43 @@ rename that follows it.
   `commit()` deletes the temporary file.
 - Ownership: the new file belongs to the user running migrate, with the target's permission
   bits. The owner, group, ACLs and extended attributes of an existing target are not copied.
+- A read-only target on Windows is preserved (T054a item 8): its read-only attribute is not
+  cleared, so the rename over it fails as an I/O error and the target is left as it was.
 
 `Change`, `Need`, `Target`, `UsageCode` and `MigratePhase` carry the M5, M7, M6.5 and M12
 fields. All public enums and structs are `#[non_exhaustive]` from the start (STABILITY.md);
 every call runs under `engine::guard` (panic containment) like `combine`.
+
+**Public items** (T054a item 19, decided 2026-12-23: the module was hidden through P9; its
+public surface is documented before it is relied on). This list is exhaustive and is the same as
+the module's rustdoc ("Public surface"); anything else is crate-private, or `#[doc(hidden)]` and
+not part of the API.
+
+- `Engine::migrate_bytes`, `Engine::migrate_path`, `Engine::migrate_stream`.
+- `MigrateOptions` (fields `operations`, `edits`, `ledger`, `check_only`, `label`;
+  `from_json`), `PatchOperation`, `Edit`, `Pointer` (`parse`, `as_str`, `tokens`, `is_root`,
+  `FromStr`, `Display`), `parse_patch`.
+- `Ledger` (`from_sources`, `from_sources_with`, `from_json`, `from_json_with`, `merge`,
+  `insert`, `lookup`, `entries`, `to_json`, `rewrite_json`), `LedgerEntry` (fields `file`,
+  `header_type`, `old`, `new`; `new`, `is_identity`), `LedgerSource` (fields `source`,
+  `document`; `new`).
+- `Migration` (the fields listed above; `refused_by_limit`, `to_json`), `Target`, `Change`,
+  `Need`, `Suggestion`, `SuggestedOperation` (all fields public), and the vocabularies
+  `MigrateStatus`, `UsageCode`, `NeedReason`, `ChangeKind`, `OperationName` (`as_str`,
+  `Display`).
+- `PathMigration` (field `migration`; `commit`), `MigrateStream` (`with_output_budget`,
+  `hash`, `end_hash`, `write`, `finish`), `MigratePhase` (`Write { output_bytes }`, `Done`).
+- `MigratePaths` (fields `input`, `output`, `report`, `ledgers`, `patch`; `new`),
+  `check_paths`, `AtomicOutput` (`create`, `write_all`, `commit`).
+- `MigrateError` (`Usage`, `OutOfMemory`, `Engine`; `usage_code`, `engine_error`, `to_json`;
+  for bindings `bad_options`, `out_of_memory`, `out_of_memory_after`) and the opaque
+  `ErrorContext`.
+
+Not API (`#[doc(hidden)]`, public only for sibling crates and tests): `Migration::to_json_value`
+and `MigrateError::to_json_value` (the C ABI's `camelCase` document) and `migrate::vocabularies`
+(the registry snapshot). Crate-private since 2026-12-23: the `Migration` fields `container`,
+`compression` and `operations_applied`, and the `Compression` vocabulary type (T054a item 9; the
+document keys and the snapshot's `migrateCompression` are unchanged).
 
 ### M13.2 Bindings (P10 to P12; summarised, each binding's contract doc is normative)
 
@@ -1230,18 +1394,22 @@ Over the pinned corpora C-FROZEN (v0.6.0), C-SOURCE (`34bbe21a`) and C-V100 (#33
     change kinds), so any change in what migrate decides is a reviewed diff.
   - Then the sweep supplies values. It takes the default of every need that has one, in the
     listed order, and fills each `value_hint` with a fixed test value. The test values are keyed
-    on the need's schema path (the M7.1 key), in `tests/data/migrate/sweep-values.json`: for
-    example the `taxon.uri` path gets `https://identifiers.org/taxonomy:9606`; an author list
-    `{"name": "Test author"}`; a non-blank string `"Test value"`; an `identifier` item
-    `"test:1"`; a link `https://example.org/`; an author `uri` under the Personal rule
-    `https://orcid.org/0000-0002-1825-0097`, under the Organizational rule
-    `https://ror.org/03yrm5c26`. A mechanical default is used as given; for
+    on the need's **reason and instance pointer**, the public `Need`'s fields, in
+    `tests/data/migrate/sweep-values.json` (T054a item 23, decided 2026-12-23: the public `Need`
+    is unchanged; the schema-path-aware classification of M7.1 stays internal). Where fields
+    with one reason need different replacements, the entry is keyed by pointer pattern (`*`
+    matches an array index), and an author `uri` by the author's `nameType`: for example a
+    `link-form` at an author `uri` gets `https://orcid.org/0000-0002-1825-0097` (Personal) or
+    `https://ror.org/03yrm5c26` (Organizational), at `/taxon/uri`
+    `https://identifiers.org/taxonomy:9606`, and at any other link `https://example.org/`; the
+    `taxon-uri-*` reasons get the taxonomy URL; an author list `{"name": "Test author"}`; a
+    non-blank string `"Test value"`; an `identifier` item `"test:1"`. A mechanical default is used as given; for
     `number-not-representable` that is the suggested written value. It applies them as one
     RFC 6902 patch (M7: jointly applicable over defaults) and reruns. A need left without a
     default only because another default covers its pointer is checked again in the next
     round; at most three rounds. The sweep **fails, naming the vector id**, when a need has no
-    default and nothing covers it, when a schema path has no test value, or when a test value
-    does not clear its need. Otherwise the status must end `migrated`, with the invariants
+    default and nothing covers it, when a need's reason and pointer have no test value, or when
+    a supplied value leaves its need (the same pointer and reason) in the next round. Otherwise the status must end `migrated`, with the invariants
     above.
 - **C-FROZEN vectors with a non-canonical parent checksum** (such as `fhp-fasta-lf` and
   `fhp-fasta-crlf`, citing `BBBB…BBB=`): `needs-input`, with `parent-checksum-non-canonical`
@@ -1253,20 +1421,32 @@ Over the pinned corpora C-FROZEN (v0.6.0), C-SOURCE (`34bbe21a`) and C-V100 (#33
 - **invalid vector**: `refused` (`MIGRATE.source-invalid` or `MIGRATE.checksum-mismatch`, or
   `unsupported-source`, or a `LIMIT.*` code), never `migrated` or `needs-input` (no laundering).
   The M4.1 exception does not apply to an invalid vector, because each has another error.
-- **JSON-LD and microdata vectors**: usage error `unsupported-container` from the API's
-  container mapping (counted, not skipped).
+- **JSON-LD and microdata vectors**: outside this surface (the Rust `Container` has no variant
+  for them; a binding refuses them as `unsupported-container`). They are counted separately as
+  **excluded**, never as passes, and listed under `excluded` in the golden (T054a item 25,
+  decided 2026-12-23).
 
-Every vector is accounted for in the receipt, as the corpus harness requires (a missing corpus
-fails, never skips).
+Every vector is accounted for in the receipt (decided, excluded or failed), as the corpus
+harness requires (a missing corpus fails, never skips). The sweep is this repository's
+regression test of migrate over the existing vectors; it is not a migration conformance claim,
+which needs dedicated C-V100 migration vectors (T054a item 11, spec-repository work, open).
 
 **Ledger chain.** The corpus's canonical-parent vectors cite the placeholder
 `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`, which no real parent hashes to. So the test
 generates the whole chain: an FHR 2.1 parent, then an FHP and an FHGFF3 child built from the
 shapes of `fhp-fasta-schema-canonical-raw-main-canonical-parent` and
-`fhgff3-schema-raw-main-canonical-parent`, each stamped against the parent's real checksum, and
-an FHT 1.0 child of the parent. It migrates the FHR with a ledger, then each child. Each child's
-`derivedFrom/0/checksum` is the parent's new checksum, and `verify-links` with the migrated
-parent reports a match. The FHT child is `migrated` by M3.3.
+`fhgff3-schema-raw-main-canonical-parent`, each stamped against the parent's real checksum. It
+migrates the FHR with a ledger, then each child. Each child's `derivedFrom/0/checksum` is the
+parent's new checksum, and `verify-links` with the migrated parent reports a match.
+
+There is no FHT child of the FHR parent: FHT 1.0 fixes `derivedFrom[].headerType` to `FHT`, so
+such a child is not contract-valid (T054a item 24, decided 2026-12-23; FHT 1.0 is preserved, and
+broader genome parentage would need a separately reviewed revision). The FHT relationship is
+tested as an FHT 1.0 parent and its FHT 1.0 child (`file_tests.rs`,
+`a_ledger_round_trip_fhr_fhp_fhgff3_and_an_fht_pair`): both are already current, the parent is
+`unchanged` with its identity entry, the child with that entry in the ledger is `unchanged`
+with no parent warning, and `verify-links` matches the child to the parent. M3.3's relink of an
+FHT record by a ledger match stays tested on its own (`a_ledger_match_relinks_a_current_child_and_fht`).
 
 ### M14.4 Parity (SC-004, P10 to P12)
 
@@ -1567,6 +1747,17 @@ revisit it.
     (default chosen 2026-12-21, maintainers may revisit)
 52. When no report can be produced, `--report FILE` is replaced atomically with an empty file
     (M9.3). (default chosen 2026-12-21, maintainers may revisit)
+
+### M16.1 Maintainer decisions on T054a (David Molik, 2026-12-23)
+
+David accepted the P8 defaults with refinements (items 1 to 20) and decided the P9 items (21 to
+28). They are contract decisions; review findings are kept apart from them (tasks.md T054a).
+Where each is stated: (1) M4, M4.1; (2) M5.2; (3) M7.1; (4) M7.1; (5) M4.1, M7.1; (6) M3.3;
+(7) M8, M12; (8) M13.1 `check_paths`, `AtomicOutput`; (9) M9, M13.1; (10) M9.2; (11) Status,
+M14.3 (open: C-V100 migration vectors, spec repository); (12) M3.1 step 5; (13) M12; (14) M4;
+(15) M4.1; (16) M3.3; (17) M7.1; (18) M7; (19) M13.1 "Public items"; (20) M6.3; (21) M3.1
+steps 7 and 8; (22) M12; (23) M14.3; (24) M14.3; (25) M14.3; (26) M5.1; (27) M12; (28) M12.
+Decision 48 above is superseded by item 23 (the sweep keys on reason and pointer).
 
 ## M17 Out of scope for P8/P9
 

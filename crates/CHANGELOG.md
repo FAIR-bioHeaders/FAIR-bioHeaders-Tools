@@ -266,6 +266,37 @@ Changed (specs/020 P7, FAIR-bioHeaders-Specification#330):
   empty: all 409 vectors in the engine's scope pass.
   `tests/v100_raw_markers.rs`.
 
+Changed (specs/020 T054a, David Molik's decisions of 2026-12-23):
+- **`Migration::container`, `Migration::compression`,
+  `Migration::operations_applied` and the `Compression` type are
+  crate-private** (item 9: private until a consumer shows a need). The M9
+  document still writes `container`, `compression` and
+  `operations_applied`, and the snapshot keeps `migrateCompression`; read
+  them from `Migration::to_json`. Breaking only against the unreleased P9
+  API. The module's public surface is now documented, exhaustively, in its
+  rustdoc and in `contracts/migrate.md` M13.1 (item 19).
+- **The options and patch documents may hold at most five times
+  `yaml_nodes` nodes** (item 13), not five times plus 16; their limits
+  saturate. Over it: `bad-options`.
+- **A blank value is one need** (item 17): a blank link that also fails
+  `format: uri` is `blank-value` or `blank-item` only, no longer also
+  `link-form`.
+- **Pass 2 compares the whole input** (item 28): a change to the header
+  lines alone between the two passes is now `refused`
+  (`MIGRATE.input-changed`), as a changed payload already was.
+- Tests for every decision: ledger and options read limits at and over each
+  (and with limits raised to `u64::MAX`), a limit before a step-5 usage
+  error and a transient peak, append and index edits against the record,
+  platform path collisions (a folding-file-system probe; a Windows
+  read-only target), needs before the written-header limit, physical file
+  lines of removed comments, and a header-only change. The SC-003 sweep keys
+  its test values on reason and instance pointer and fails on a value that
+  does not clear its need (item 23); JSON-LD and microdata vectors are
+  counted as excluded, not passes (item 25); the FHT round trip is an FHT
+  parent and child (item 24). `contracts/migrate.md` states every decision
+  (M16.1). Migration conformance is not claimed: C-V100 has no migration
+  vectors yet (item 11).
+
 Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
 - **`migrate` record transform (new module `fair_bioheaders_tools::migrate`,
   tasks T050 to T054; `specs/020-spec-v1-support/contracts/migrate.md`).**
@@ -352,10 +383,11 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   giving `MigratePhase::Write { output_bytes }` or `MigratePhase::Done`,
   `write` with an output budget that may be set at any point, `finish`; a
   metadata output is released whole by `finish`). New public items:
-  `MigratePhase`, `MigrateStream`, `PathMigration`, `Compression` (in the
-  vocabulary snapshot as `migrateCompression`), `ErrorContext`,
-  `MigrateError::engine_error` and the `Migration` fields `container`,
-  `compression` and `operations_applied`. `MigrateError`'s variants are
+  `MigratePhase`, `MigrateStream`, `PathMigration`, `ErrorContext` and
+  `MigrateError::engine_error` (the `Migration` fields `container`,
+  `compression` and `operations_applied` and the `Compression` type were
+  public here too, and are crate-private again: see "Changed (T054a)"
+  below). `MigrateError`'s variants are
   struct variants (`Usage`, `OutOfMemory { message, context }`,
   `Engine { error, context }`, each `#[non_exhaustive]`) whose opaque
   `ErrorContext` fills the M9.2 error document's `source`, `container` and
