@@ -389,14 +389,6 @@ the merge command to a maintainer.
   fed to that check in pieces small enough that inflation reaches the limit, not memory.
   M12 should state the rule (and that it is per-file, not a separate limit); the alternatives
   were a separate held-lines limit or spooling, neither needed for directives after the header.
-  (23) **Decide (bindings' host-misuse errors; from the P10 review).** The C ABI gives
-  `FH_E_STATE` (a second commit, a commit of an in-memory result, a write after an atomic
-  commit, the ledger of a `check_only` result or of an uncommitted file result) as plain text,
-  not an M9.2 document: host misuse says nothing about the input, and `error.kind` has no value
-  for it (`internal` would misreport it). An argument the engine never sees as a value (an
-  unknown container, an unreadable path) is the usage error `bad-options`, pointer null
-  (`MigrateError::bad_options`). PyO3 (P11, `RuntimeError`) and Wasm (P12) will copy this; M9.2
-  and M6.5 should say so, or name a `state` kind instead.
   (23) **Needs David.** The SC-003 sweep resolves `needs-input` with values keyed by need reason
   (`tests/data/migrate/sweep-values.json`), not by schema path: the schema path is not a field
   of the public `Need` (M7 lists pointer, reason, code, message, suggestions, cli). Decide
@@ -427,10 +419,19 @@ the merge command to a maintainer.
   is not seen by pass 2 (it writes pass 1's header and checks the payload), so the output is
   still a correct migration of the file pass 1 read. (Superseded by David's item 28 below:
   pass 2 now compares the whole input.)
+  (29) **Decide (bindings' host-misuse errors; from the P10 review).** The C ABI gives
+  `FH_E_STATE` (a second commit, a commit of an in-memory result, a write after an atomic
+  commit, the ledger of a `check_only` result or of an uncommitted file result) as plain text,
+  not an M9.2 document: host misuse says nothing about the input, and `error.kind` has no value
+  for it (`internal` would misreport it). An argument the engine never sees as a value (an
+  unknown container, an unreadable path) is the usage error `bad-options`, pointer null
+  (`MigrateError::bad_options`); so is an engine `InvalidArgument` (an input that is a
+  directory or not seekable), so the return code, the document and the CLI exit code (2) agree. PyO3 (P11, `RuntimeError`) and Wasm (P12) will copy this; M9.2
+  and M6.5 should say so, or name a `state` kind instead.
   **David's decisions on items 21 to 28 (2026-12-23)**, recorded on his instruction
   (`notes/david-t054a-21-28-decisions-2026-12-23.md`; contract M16.1). Item 23 is the SC-003
-  sweep-keys item above; the P10 host-misuse item also numbered (23) (`FH_E_STATE` plain text,
-  to be renumbered (29) on the P10 branch) is not decided and stays open.
+  sweep-keys item above; the P10 host-misuse item (29) (`FH_E_STATE` plain text) is not
+  decided and stays open.
   - [x] (21) `needs-input` when unresolved metadata prevents a final migration; the written
     header limit is checked only when the result would otherwise be `migrated`; hard limits stay
     in force. Code matched; M3.1 steps 7 and 8 amended; test
@@ -514,7 +515,7 @@ the merge command to a maintainer.
   After the P10 review: the ledger goes through `Ledger::rewrite_json` (a ledger this engine
   cannot write back is `bad-ledger`); `fh_migrated_ledger_json` waits for a successful commit
   of a migrated file; `FH_E_STATE` is plain text and unreadable arguments are `bad-options`
-  (T054a item 23); the `camelCase` document is built from the engine's JSON value
+  (T054a item 29); the `camelCase` document is built from the engine's JSON value
   (`Migration::to_json_value`, `MigrateError::to_json_value`, hidden), never re-parsed;
   `fh_migrated_refused_by_limit`; `MigrateError::bad_options`, `out_of_memory` and
   `out_of_memory_after` are public; M13.2 now lists the shipped signatures.

@@ -886,6 +886,23 @@ fn file_commit_and_free() {
         r#"{"check_only": true}"#,
     );
     assert_eq!(both.rc, FH_E_INVALID_ARGUMENT);
+    // An input that is a directory is the usage error bad-options (exit 2),
+    // and the return code agrees with the document.
+    let dir_input = migrate_file(
+        e,
+        input.parent().unwrap(),
+        &Paths {
+            output: Some(&out2),
+            ..Paths::default()
+        },
+        "",
+    );
+    assert_eq!(dir_input.rc, FH_E_INVALID_ARGUMENT);
+    let document = dir_input.document();
+    assert_eq!(document["status"], "usage-error");
+    assert_eq!(document["error"]["kind"], "usage");
+    assert_eq!(document["error"]["code"], "bad-options");
+    assert!(!out2.exists());
 
     // The output is the input: same-file, and nothing is written.
     let same = migrate_file(
@@ -1267,14 +1284,15 @@ fn a_deep_value_keeps_the_camel_case_document() {
 }
 
 /// Every key the M9 document defines is `camelCase`; record values
-/// (`from`, `to`, `value`, `default`, `source.schema`) are skipped and
-/// kept as they are.
+/// (`changes[].from` and `to`, an operation's `value`, `source.schema`)
+/// are skipped and kept as they are. A need's `default` is an index, not
+/// record content, so it is walked like any other key.
 fn assert_camel(value: &Json, at: &str) {
     match value {
         Json::Object(members) => {
             for (key, v) in members {
                 assert!(!key.contains('_'), "{at}/{key} is not camelCase");
-                let record = matches!(key.as_str(), "from" | "to" | "value" | "default")
+                let record = matches!(key.as_str(), "from" | "to" | "value")
                     || (at == "/source" && key == "schema");
                 if !record {
                     assert_camel(v, &format!("{at}/{key}"));
@@ -1358,6 +1376,22 @@ fn every_document_position_is_camel_case_and_record_keys_are_kept() {
     let usage = migrate_bytes(e, FH_C_FASTA, &input, r#"{"unknown": 1}"#);
     let document = usage.document();
     assert_eq!(document["status"], "usage-error");
+    assert_camel(&document, "");
+    // An error document with a filled `source`: a ledger in the options
+    // that conflicts with this input's entry fails after the record is read.
+    let old = report(migrated.result)["ledgerEntry"]["old"].clone();
+    let conflicting = format!(
+        r#"{{"ledger_version": "1.0", "entries": [{{"file": null, "header_type": "FHR", "old": {old}, "new": "{OTHER}"}}]}}"#
+    );
+    let options =
+        serde_json::json!({"ledger": [{"source": "prior", "document": conflicting}]}).to_string();
+    let conflict = migrate_bytes(e, FH_C_FASTA, &input, &options);
+    assert_eq!(conflict.rc, FH_E_INVALID_ARGUMENT);
+    let document = conflict.document();
+    assert_eq!(document["status"], "usage-error");
+    assert_eq!(document["error"]["code"], "ledger-conflict");
+    assert_eq!(document["source"]["headerType"], "FHR");
+    assert!(document["source"]["schema"].is_string());
     assert_camel(&document, "");
     unsafe { fh_engine_free(e) };
 }
@@ -1491,10 +1525,10 @@ fn refuses_atomic(a: *mut fh_atomic_output) {
     unsafe { fh_error_free(err) };
 }
 
-/// L5: wrong-type and freed handles, a failed atomic commit, a non-NULL
+/// L5: wrong-type handles, a failed atomic commit, a non-NULL
 /// path of length 0 and a NULL entry in the ledger array.
 #[test]
-fn wrong_and_freed_handles_and_path_arguments() {
+fn wrong_type_handles_and_path_arguments() {
     let e = engine();
     // Wrong type: an engine passed as each handle; freeing it is a no-op.
     refuses_migrated(e as *mut fh_migrated);
@@ -1505,19 +1539,16 @@ fn wrong_and_freed_handles_and_path_arguments() {
     }
     // A migrate result passed as an atomic output, and back.
     let input = fasta(&fhr21(true));
-    let mut call = migrate_bytes(e, FH_C_FASTA, &input, "");
+    let call = migrate_bytes(e, FH_C_FASTA, &input, "");
     refuses_atomic(call.result as *mut fh_atomic_output);
-    // Freed: marked dead before its memory is released.
-    unsafe { fh_migrated_free(call.result) };
-    refuses_migrated(call.result);
-    call.result = ptr::null_mut();
+    // (A freed handle is not tested: reading freed memory is undefined.)
+    drop(call);
     let dir = scratch("handles");
     let target = dir.join("t.json");
     let (rc, a, _) = atomic(e, &target);
     assert_eq!(rc, FH_OK);
     refuses_migrated(a as *mut fh_migrated);
     unsafe { fh_atomic_output_free(a) };
-    refuses_atomic(a);
     // A failed atomic commit: its directory is gone; then FH_E_STATE.
     let sub = dir.join("sub");
     std::fs::create_dir(&sub).unwrap();
@@ -1631,7 +1662,6 @@ fn wrong_and_freed_handles_and_path_arguments() {
     let huge = Call { rc, result, err };
     assert_eq!(huge.rc, FH_E_INVALID_ARGUMENT);
     assert_eq!(huge.document()["error"]["code"], "bad-options");
-    drop(call);
     unsafe { fh_engine_free(e) };
     let _ = std::fs::remove_dir_all(&dir);
 }

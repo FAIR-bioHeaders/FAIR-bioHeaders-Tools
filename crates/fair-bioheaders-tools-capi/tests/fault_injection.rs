@@ -426,5 +426,88 @@ fn migrate_out_of_memory_is_range_with_a_document_and_engine_survives() {
         assert!(n > 0);
         unsafe { fh_migrated_free(r) };
     }
+    // The report branch: a check_only result has no output, so the first
+    // copy for the C caller is the report.
+    let message_of = |err: *mut fh_error| {
+        let (mut p, mut n) = (ptr::null(), 0);
+        unsafe { fh_error_message(err, &mut p, &mut n) };
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned()
+    };
+    let check_only = br#"{"check_only": true}"#;
+    fhcore::test_fail_migrated_conversion(true);
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe {
+        fh_engine_migrate_bytes(
+            e,
+            FH_C_METADATA_JSON,
+            record.as_ptr(),
+            record.len(),
+            check_only.as_ptr(),
+            check_only.len(),
+            &mut r,
+            &mut err,
+        )
+    };
+    fhcore::test_fail_migrated_conversion(false);
+    assert_eq!(rc, FH_E_RANGE);
+    assert!(r.is_null());
+    let text = message_of(err);
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["status"], "error");
+    assert_eq!(document["error"]["kind"], "out-of-memory");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("memory ran out handing the migrate report to the C caller"),
+        "{text}"
+    );
+    assert_eq!(document["source"]["headerType"], "FHR");
+    unsafe { fh_error_free(err) };
+    // The ledger branch: the result exists; the hook fails the ledger copy.
+    let (mut r, mut err) = (ptr::null_mut(), ptr::null_mut());
+    assert_eq!(
+        unsafe {
+            fh_engine_migrate_bytes(
+                e,
+                FH_C_METADATA_JSON,
+                record.as_ptr(),
+                record.len(),
+                ptr::null(),
+                0,
+                &mut r,
+                &mut err,
+            )
+        },
+        FH_OK
+    );
+    assert_eq!(unsafe { fh_migrated_status(r) }, FH_MIGRATE_MIGRATED);
+    fhcore::test_fail_migrated_conversion(true);
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    let rc = unsafe { fh_migrated_ledger_json(r, ptr::null(), 0, &mut p, &mut n, &mut err) };
+    fhcore::test_fail_migrated_conversion(false);
+    assert_eq!(rc, FH_E_RANGE);
+    assert!(p.is_null());
+    assert_eq!(n, 0);
+    let text = message_of(err);
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["status"], "error");
+    assert_eq!(document["error"]["kind"], "out-of-memory");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("memory ran out handing the ledger to the C caller"),
+        "{text}"
+    );
+    unsafe { fh_error_free(err) };
+    // The result still hands its ledger afterwards.
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_migrated_ledger_json(r, ptr::null(), 0, &mut p, &mut n, &mut err) },
+        FH_OK
+    );
+    assert!(n > 0);
+    unsafe { fh_migrated_free(r) };
     unsafe { fh_engine_free(e) };
 }

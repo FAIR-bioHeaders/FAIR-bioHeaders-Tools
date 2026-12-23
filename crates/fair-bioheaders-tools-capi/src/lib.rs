@@ -5614,8 +5614,10 @@ fn each_item(
 /// A `needs[]` item in `camelCase`: its keys, its suggestions' keys and
 /// their operations' keys (never a `value`'s content).
 fn camel_need(need: serde_json::Value) -> serde_json::Value {
-    let serde_json::Value::Object(members) = camel_keys(need) else {
-        return serde_json::Value::Null;
+    let need = camel_keys(need);
+    let serde_json::Value::Object(members) = need else {
+        // Not an object: kept as it is, as `camel_keys` keeps it.
+        return need;
     };
     serde_json::Value::Object(
         members
@@ -5623,8 +5625,9 @@ fn camel_need(need: serde_json::Value) -> serde_json::Value {
             .map(|(key, value)| {
                 let value = if key == "suggestions" {
                     each_item(value, |suggestion| {
-                        let serde_json::Value::Object(s) = camel_keys(suggestion) else {
-                            return serde_json::Value::Null;
+                        let suggestion = camel_keys(suggestion);
+                        let serde_json::Value::Object(s) = suggestion else {
+                            return suggestion;
                         };
                         serde_json::Value::Object(
                             s.into_iter()
@@ -5652,8 +5655,8 @@ fn camel_need(need: serde_json::Value) -> serde_json::Value {
 /// `camelCase`, as `Report::to_json` writes them (`reportVersion`,
 /// `headerLine`, `ledgerEntry`): the C ABI's key style (contracts/migrate.md
 /// M9, Tools#364). Record content (`source.schema`, `changes[].from` and
-/// `to`, a suggestion's `value`, a need's `default`) and vocabulary values
-/// are kept. It works on the engine's JSON value: no text round trip, so a
+/// `to`, a suggestion's `value`), vocabulary values and any item that is
+/// not an object are kept. It works on the engine's JSON value: no text round trip, so a
 /// record as deep as the engine's limits allow is never re-parsed, and no
 /// `snake_case` document can come back.
 fn camel_document(snake: serde_json::Value) -> serde_json::Value {
@@ -5707,8 +5710,10 @@ fn migrate_state(message: &str) -> (fh_rc, String) {
     (FH_E_STATE, message.to_owned())
 }
 
-/// Memory ran out converting a result for the C caller (M12): the M9.2
-/// document of an out-of-memory error, keeping what the call had read.
+/// Memory ran out copying the output, report or ledger for the C caller
+/// (M12): the M9.2 document of an out-of-memory error, keeping what the
+/// call had read. Only that final copy is fallible; building the documents
+/// before it is not, and exhaustion there aborts.
 fn migrate_conversion_failure(engine: &Engine, m: &Migration, message: &str) -> (fh_rc, String) {
     migrate_failure(engine, &MigrateError::out_of_memory_after(message, m))
 }
@@ -5885,13 +5890,15 @@ unsafe fn migrate_paths(
 /// (`FH_MIGRATE_*`) is `FH_OK` with a result; for `FH_MIGRATE_MIGRATED`
 /// without `check_only`, `fh_migrated_output` holds the migrated bytes.
 /// A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
-/// for a usage error (M6.5; an unknown container or an unreadable path is
-/// `bad-options`), `FH_E_IO`, `FH_E_RANGE` when memory runs out (never an
-/// abort, M12), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
-/// document in `camelCase`, except in three cases, which are plain text as
-/// in every other call: `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE` and
-/// `FH_E_STATE` (host misuse), and an `FH_E_INTERNAL` from a panic in the
-/// C layer itself (outside the engine). Engine limits are the engine's
+/// for a usage error (M6.5; an unknown container, an unreadable path or an
+/// input that is a directory is `bad-options`), `FH_E_IO`, `FH_E_RANGE`
+/// when memory runs out where the engine reports it (M12) or copying the
+/// output or report for the C caller (building the report itself is not
+/// fallible), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
+/// document in `camelCase`, except that `FH_E_NULL_ARG`,
+/// `FH_E_INVALID_HANDLE` and an `FH_E_INTERNAL` from a panic in the C
+/// layer itself (outside the engine) are plain text, as in every other
+/// call. This call never returns `FH_E_STATE`. Engine limits are the engine's
 /// options (`fh_options_set_limit`, `fh_options_raise_limit`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_migrate_bytes(
@@ -6182,7 +6189,8 @@ pub unsafe extern "C" fn fh_migrated_ledger_json(
 /// renamed. A failure deletes the temporary file and leaves the target as
 /// it was. A second commit (also after a failed one), and a commit of a
 /// result from `fh_engine_migrate_bytes`, is FH_E_STATE with plain text and
-/// changes nothing. Other errors carry the M9.2 document.
+/// changes nothing. FH_E_NULL_ARG and FH_E_INVALID_HANDLE are plain text
+/// too; every other error carries the M9.2 document.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrated_commit(r: *mut fh_migrated, err: *mut *mut fh_error) -> fh_rc {
     unsafe {

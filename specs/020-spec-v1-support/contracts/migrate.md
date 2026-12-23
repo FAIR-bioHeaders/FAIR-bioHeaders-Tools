@@ -1125,7 +1125,8 @@ pub enum MigrateError {
     Usage { code: UsageCode, pointer: Option<String>, message: String, context: ErrorContext },
     /// M12; never an abort; exit 1.
     OutOfMemory { message: String, context: ErrorContext },
-    /// I/O, invalid argument, internal; exit 1.
+    /// I/O, state, internal; exit 1. (An engine invalid argument, such as an
+    /// input that is a directory or not seekable, is `bad-options`; exit 2.)
     Engine { error: EngineError, context: ErrorContext },
 }
 impl MigrateError {

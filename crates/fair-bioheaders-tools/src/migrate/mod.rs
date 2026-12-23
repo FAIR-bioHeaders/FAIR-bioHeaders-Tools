@@ -357,7 +357,8 @@ pub enum MigrateError {
         /// Where the call had got to (M9.2), as for a usage error.
         context: ErrorContext,
     },
-    /// I/O, invalid argument, internal; exit 1.
+    /// I/O, state, internal; exit 1. (An engine `InvalidArgument` is the
+    /// usage error `bad-options` instead.)
     #[non_exhaustive]
     Engine {
         /// The engine's error.
@@ -406,13 +407,14 @@ impl MigrateError {
         MigrateError::out_of_memory(message).with_context(migration)
     }
 
-    /// An engine error (I/O, invalid argument, state, internal).
+    /// An engine error (I/O, state, internal; an invalid argument becomes
+    /// `bad-options`).
     pub(crate) fn engine(error: EngineError) -> MigrateError {
         MigrateError::from(error)
     }
 
-    /// The engine error, for an I/O, invalid-argument, state or internal
-    /// error.
+    /// The engine error, for an I/O, state or internal error (an invalid
+    /// argument is `bad-options`, not an engine error).
     pub fn engine_error(&self) -> Option<&EngineError> {
         match self {
             MigrateError::Engine { error, .. } => Some(error),
@@ -540,10 +542,16 @@ impl std::error::Error for MigrateError {}
 #[derive(Clone, Debug, Default)]
 pub struct ErrorContext(Option<Box<Migration>>);
 
+/// An engine error as a migrate error. An invalid argument is the
+/// caller's input (an input that is a directory, not a regular file, not
+/// seekable, or replaced during the call), so it is the usage error
+/// `bad-options` (exit 2), never an internal error: the bindings' return
+/// code (C `FH_E_INVALID_ARGUMENT`), the document and the CLI's exit agree.
 impl From<EngineError> for MigrateError {
     fn from(error: EngineError) -> MigrateError {
         match error {
             EngineError::DecoderMemory(m) => MigrateError::out_of_memory(m.to_string()),
+            EngineError::InvalidArgument { message } => MigrateError::bad_options(message),
             other => MigrateError::Engine {
                 error: other,
                 context: ErrorContext::default(),

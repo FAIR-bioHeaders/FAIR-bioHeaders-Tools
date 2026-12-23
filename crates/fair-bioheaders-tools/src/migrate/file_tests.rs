@@ -1375,6 +1375,36 @@ fn a_symbolic_link_output_has_its_target_replaced() {
     assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
 }
 
+/// An input that is a directory is the usage error `bad-options` (exit 2),
+/// not an engine error, and nothing is written.
+#[test]
+fn a_directory_input_is_bad_options() {
+    let engine = engine();
+    let dir = scratch("dir-input");
+    let out = dir.join("out.fa");
+    let mut paths = MigratePaths::new(dir.to_path_buf());
+    paths.output = Some(out.clone());
+    let e = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
+    assert!(e.engine_error().is_none());
+    let document: serde_json::Value = serde_json::from_str(&e.to_json(&engine)).unwrap();
+    assert_eq!(document["status"], "usage-error");
+    assert_eq!(document["error"]["kind"], "usage");
+    assert!(!out.exists());
+}
+
+/// An engine invalid argument becomes `bad-options`.
+#[test]
+fn an_engine_invalid_argument_is_bad_options() {
+    let e = MigrateError::from(EngineError::InvalidArgument {
+        message: "x: replaced during the call".into(),
+    });
+    assert_eq!(e.usage_code(), Some(UsageCode::BadOptions));
+    assert!(e.engine_error().is_none());
+}
+
 #[test]
 fn current_files_are_unchanged_with_their_identity_entry() {
     let engine = engine();

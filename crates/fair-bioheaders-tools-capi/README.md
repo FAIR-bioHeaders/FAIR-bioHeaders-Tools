@@ -41,7 +41,15 @@ document's.
   `out_path` is NULL exactly when the options set `check_only` (otherwise
   the usage error `bad-options`). The report, ledger and patch paths are for
   the same-file check only: the engine never opens them. The input is never
-  written.
+  written. The arguments are checked in a fixed order, and a call with
+  several faults reports the first: `out`, the engine handle,
+  `options_json`'s pointer, `in_path` (NULL is `FH_E_NULL_ARG`),
+  `out_path`, `report_path`, `patch_path`, then `ledger_count` against its
+  bound (more than `isize::MAX / 8` is `bad-options` before the arrays are
+  looked at, so `SIZE_MAX` with NULL arrays is `bad-options`, not
+  `FH_E_NULL_ARG`), then the two ledger arrays (NULL with a nonzero count
+  is `FH_E_NULL_ARG`) and each ledger path, then `container`, then the
+  options document.
 - The options are one JSON document with `snake_case` keys (M2):
   `operations` (RFC 6902, M6.1), `edits` (M6.3), `ledger` (an array of
   `{"source": NAME, "document": TEXT}`, M8), `check_only` and `label`.
@@ -117,9 +125,11 @@ document's.
 an argument the engine never sees as a value, such as an unknown container,
 a path that is empty, holds NUL or, off Unix, is not UTF-8, or an
 impossible `ledger_count`, is `bad-options` with a null `pointer`),
-`FH_E_IO`, `FH_E_RANGE` when memory runs out (never an abort, M12; also
-when the output, the report or the ledger cannot be copied for the C
-caller), `FH_E_STATE` for host misuse of a handle's state, and
+`FH_E_IO`, `FH_E_RANGE` when memory runs out where the engine reports it
+(M12) and when the output, the report or the ledger cannot be copied for
+the C caller (building the report and error documents themselves is not
+fallible: exhaustion there aborts, see "Not contained" below),
+`FH_E_STATE` for host misuse of a handle's state, and
 `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error document in
 `camelCase`: every top-level key of the result document, `status`
 `usage-error` or `error`, and `error` (`{"kind", "code", "pointer",
@@ -375,6 +385,16 @@ on any difference. The Linux shared library has SONAME `libfhcore.so.0`.
   from one thread at a time. A stream may move between threads but must not
   be fed concurrently; `fh_stream_cancel` is safe from any thread.
 
+## Tests
+
+`tests/header_smoke.rs` compiles `fhcore.h` with a C compiler and links
+`libfhcore.a`. `cargo test` does not build its own crate's staticlib, so on
+a fresh target dir run `cargo build -p fair-bioheaders-tools-capi` (with the
+same `CARGO_TARGET_DIR`) first, as CI does in `rust.yml`; otherwise the test
+fails and says so. The fault-injection tests run as
+`cargo test -p fair-bioheaders-tools-capi --features fault-injection --test
+fault_injection`.
+
 ## Panic containment and its limits
 
 Every entry point runs inside `catch_unwind` and returns `FH_E_INTERNAL` with
@@ -386,7 +406,8 @@ panic in `Drop` during unwinding; allocation failure (Rust aborts), except
 the buffers that report it as `FH_E_RANGE` (the SeqCol collection and
 result, the in-memory combine's output, `fh_engine_strip_bytes`'s payload,
 the in-memory migrate output and the output, report and ledger copies for
-the C caller,
+the C caller, but not the building of the migrate report and error
+documents that precede those copies,
 a gzip decoder's 64 KiB output buffer); a gzip decoder's inflater state
 (zlib-rs asserts that it is allocated: a contained panic, `FH_E_INTERNAL`);
 stack

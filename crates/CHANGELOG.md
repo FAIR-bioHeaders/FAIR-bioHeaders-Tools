@@ -459,12 +459,14 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `fh_migrated_free` (deletes an uncommitted temporary file). Also
   `fh_migrate_check_paths` with the file call's path arguments, and
   `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
-  call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container
-  or an unreadable path is `bad-options`), `FH_E_IO`, `FH_E_RANGE` (out
-  of memory, never an abort), `FH_E_STATE` (host misuse) or
+  call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container,
+  an unreadable path or an input that is a directory is `bad-options`),
+  `FH_E_IO`, `FH_E_RANGE` (out of memory where the engine reports it, or
+  copying the output, report or ledger for the C caller; building the
+  documents themselves is not fallible), `FH_E_STATE` (host misuse) or
   `FH_E_INTERNAL`, and `fh_error_message` is the M9.2 error document in
   `camelCase` (plain text for `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE`,
-  `FH_E_STATE` and a panic in the C layer itself). No return code is added. The
+  `FH_E_STATE` and a panic in the C layer itself; T054a item 29). No return code is added. The
   check-paths and atomic-output calls take the engine only to give their
   error document its provenance. Every entry point runs under the
   boundary's panic guard. `fh_abi_minor` is 8 (`ABI_VERSION` 0.8, so
@@ -480,7 +482,11 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   (with what the call had read) are public, and `Migration::to_json_value`
   and `MigrateError::to_json_value` (`#[doc(hidden)]`) give the documents
   as JSON values. `migrate_bytes` reserves one spare byte past the
-  output, so a binding that appends a NUL does not copy it.
+  output, so a binding that appends a NUL does not copy it. An engine
+  `InvalidArgument` (an input that is a directory, not a regular file,
+  not seekable or replaced during the call) is now the usage error
+  `bad-options` (exit 2), not an `Engine` error (exit 1), so the C return
+  code, the document and the CLI exit code agree.
 - **Tests:** `tests/migrate_abi.rs` (output byte-identical to
   `Engine::migrate_bytes` for plain and gzip input, the document equal to
   `Migration::to_json` modulo key style, needs-input resolved by edits,

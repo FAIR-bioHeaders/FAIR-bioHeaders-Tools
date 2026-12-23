@@ -2019,13 +2019,15 @@ void fh_fhgm_free(fh_fhgm *r);
  (`FH_MIGRATE_*`) is `FH_OK` with a result; for `FH_MIGRATE_MIGRATED`
  without `check_only`, `fh_migrated_output` holds the migrated bytes.
  A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
- for a usage error (M6.5; an unknown container or an unreadable path is
- `bad-options`), `FH_E_IO`, `FH_E_RANGE` when memory runs out (never an
- abort, M12), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
- document in `camelCase`, except in three cases, which are plain text as
- in every other call: `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE` and
- `FH_E_STATE` (host misuse), and an `FH_E_INTERNAL` from a panic in the
- C layer itself (outside the engine). Engine limits are the engine's
+ for a usage error (M6.5; an unknown container, an unreadable path or an
+ input that is a directory is `bad-options`), `FH_E_IO`, `FH_E_RANGE`
+ when memory runs out where the engine reports it (M12) or copying the
+ output or report for the C caller (building the report itself is not
+ fallible), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
+ document in `camelCase`, except that `FH_E_NULL_ARG`,
+ `FH_E_INVALID_HANDLE` and an `FH_E_INTERNAL` from a panic in the C
+ layer itself (outside the engine) are plain text, as in every other
+ call. This call never returns `FH_E_STATE`. Engine limits are the engine's
  options (`fh_options_set_limit`, `fh_options_raise_limit`).
  */
 fh_rc fh_engine_migrate_bytes(const fh_engine *e,
@@ -2154,7 +2156,8 @@ fh_rc fh_migrated_ledger_json(fh_migrated *r,
  renamed. A failure deletes the temporary file and leaves the target as
  it was. A second commit (also after a failed one), and a commit of a
  result from `fh_engine_migrate_bytes`, is FH_E_STATE with plain text and
- changes nothing. Other errors carry the M9.2 document.
+ changes nothing. FH_E_NULL_ARG and FH_E_INVALID_HANDLE are plain text
+ too; every other error carries the M9.2 document.
  */
 fh_rc fh_migrated_commit(fh_migrated *r, fh_error **err);
 

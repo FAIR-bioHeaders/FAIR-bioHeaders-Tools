@@ -1636,9 +1636,10 @@ impl Engine {
             let mut file = std::fs::File::open(input)
                 .map_err(|e| MigrateError::engine(EngineError::io_at(input, &e)))?;
             if file.metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(MigrateError::engine(EngineError::InvalidArgument {
-                    message: format!("input {} is a directory", input.display()),
-                }));
+                return Err(MigrateError::bad_options(format!(
+                    "input {} is a directory",
+                    input.display()
+                )));
             }
             let opened = paths::opened_identity(&file);
             if seen.is_some() && opened != seen {
@@ -1688,13 +1689,11 @@ impl Engine {
             let mut output = super::AtomicOutput::create(target)?;
             let mut piece = Vec::new();
             std::io::Seek::rewind(&mut file).map_err(|e| {
-                MigrateError::engine(EngineError::InvalidArgument {
-                    message: format!(
-                        "input {} is not seekable ({e}): migrate reads it twice; spool standard \
-                         input or a pipe to a file first, or use migrate_stream",
-                        input.display()
-                    ),
-                })
+                MigrateError::bad_options(format!(
+                    "input {} is not seekable ({e}): migrate reads it twice; spool standard \
+                     input or a pipe to a file first, or use migrate_stream",
+                    input.display()
+                ))
             })?;
             read_all(&mut file, input, |chunk| {
                 let mut rest = chunk;
