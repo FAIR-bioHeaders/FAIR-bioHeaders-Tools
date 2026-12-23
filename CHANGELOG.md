@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- `yaml::portable_plain_tag` and `yaml::Tag` (with `Tag::as_str`) are now
-  public, purely additively and with no behaviour change: language wrappers
-  (FAIR-bioHeaders-Tools-R #28 slice 5) delegate the R12 plain-scalar
-  portability decision to this single source instead of keeping resolver
-  copies. The loader's enforcement path is untouched; a new unit test pins the
-  public surface's classifications, including the non-portable
-  `yes/on/y/n/1e5/1_000/0o17/012/=/<<` set. No release is implied — packaging
-  stays with the core's release owners.
 ### Galaxy metadata wrapper migrated to the published `--json` interface (2026-12-16, #197)
 
 - `galaxy/tools/fair_bioheaders/fair_bioheaders_metadata.xml` now carries the

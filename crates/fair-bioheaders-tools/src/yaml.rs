@@ -91,7 +91,13 @@ pub struct Loaded {
     pub non_finite: Option<(String, String)>,
 }
 
+/// The type a YAML resolver gives a plain scalar.
+///
+/// Non-exhaustive: a later release may add a tag, for example one of the
+/// YAML 1.1 types (`timestamp`, `binary`, `set`, `omap`) that now read as
+/// [`Tag::Str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Tag {
     Null,
     Bool,
@@ -99,15 +105,26 @@ pub enum Tag {
     Float,
     Str,
     /// The YAML 1.1 merge key `<<` as a plain scalar.
+    ///
+    /// [`portable_plain_tag`] never returns `Some(Tag::Merge)`: YAML 1.2 has
+    /// no merge key, so the two resolvers always disagree on `<<`. The
+    /// variant exists to name the YAML 1.1 resolution.
     Merge,
     /// The YAML 1.1 value key `=` as a plain scalar.
+    ///
+    /// [`portable_plain_tag`] never returns `Some(Tag::Value)`: YAML 1.2 has
+    /// no value key, so the two resolvers always disagree on `=`. The variant
+    /// exists to name the YAML 1.1 resolution.
     Value,
 }
 
 impl Tag {
-    /// Stable short name of the tag, for portable-scalar decisions across the
-    /// language wrappers (the R reader maps these 1:1; the spelling is the
-    /// interface, the variants above stay the single source).
+    /// Short name of the tag: `null`, `bool`, `int`, `float`, `str`, `merge`
+    /// or `value`.
+    ///
+    /// Language wrappers map these names to their own types (the R reader
+    /// does), so the spellings are part of the 1.x stability promise: an
+    /// existing tag keeps its name, and a tag added later gets a new one.
     pub const fn as_str(self) -> &'static str {
         match self {
             Tag::Null => "null",
@@ -224,8 +241,8 @@ fn yaml11_tag(value: &str) -> Tag {
 }
 
 /// The tag of a plain scalar, or `None` if YAML 1.1 and 1.2 disagree (R12).
-/// Public so language wrappers delegate R12 to this single source instead of
-/// keeping resolver copies (FAIR-bioHeaders-Tools-R #28 slice 5).
+/// Public so language wrappers can ask the engine for the R12 decision instead
+/// of keeping their own copies of the two resolvers.
 pub fn portable_plain_tag(value: &str) -> Option<Tag> {
     let tag = yaml12_tag(value);
     if tag != yaml11_tag(value) {
@@ -234,7 +251,10 @@ pub fn portable_plain_tag(value: &str) -> Option<Tag> {
     if tag == Tag::Int {
         let digits = value.trim_start_matches(['+', '-']);
         let bytes = digits.as_bytes();
-        if bytes.len() > 1 && bytes[0] == b'0' && !matches!(bytes[1], b'x' | b'X') {
+        // Only `0x` needs exempting. `tag` is `Int` only if the YAML 1.2
+        // `int12` pattern matched, so the second byte is a digit, `o` or `x`
+        // (`0X…` is not an int under 1.2, so it never reaches this check).
+        if bytes.len() > 1 && bytes[0] == b'0' && bytes[1] != b'x' {
             return None; // YAML 1.1 reads a leading zero as octal.
         }
     }
@@ -1694,9 +1714,9 @@ mod tests {
         }
     }
 
-    // The public portable-classification API for language wrappers
-    // (FAIR-bioHeaders-Tools-R #28 slice 5): the SAME decisions the loader
-    // enforces, reachable per scalar without parsing a document.
+    // The public portable-classification API for language wrappers: the same
+    // decisions the loader enforces, reachable per scalar without parsing a
+    // document.
     #[test]
     fn portable_plain_tag_public_surface() {
         let tag = |t: &str| portable_plain_tag(t).map(|g| g.as_str());
@@ -1723,8 +1743,19 @@ mod tests {
         // leading-zero integers: 1.1 reads octal -> None though 1.2 reads int
         assert_eq!(tag("012"), None);
         assert_eq!(tag("017"), None);
+        assert_eq!(tag("-012"), None); // signed: the guard skips the sign
+        assert_eq!(tag("+007"), None);
+        assert_eq!(tag("00"), None);
+        assert_eq!(tag("0"), Some("int")); // a lone zero is not octal
+        // 0b is binary under 1.1 and a string under 1.2
+        assert_eq!(tag("0b1"), None);
+        // floats without a leading digit, and infinity, agree as float
+        assert_eq!(tag(".5"), Some("float"));
+        assert_eq!(tag(".inf"), Some("float"));
         // a hex scalar resolves the same under both versions (stays portable)
-        assert!(tag("0x1f").is_some());
+        assert_eq!(tag("0x1f"), Some("int"));
+        // an upper-case 0X is not hex under either version: a string in both
+        assert_eq!(tag("0X1f"), Some("str"));
     }
 
     #[test]
