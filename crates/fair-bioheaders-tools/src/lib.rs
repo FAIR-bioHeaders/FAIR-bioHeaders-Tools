@@ -42,6 +42,7 @@ mod html_entities;
 pub mod json;
 pub mod jsonld;
 pub mod microdata;
+pub mod migrate;
 pub mod parentlink;
 mod pyrepr_table;
 mod radix;

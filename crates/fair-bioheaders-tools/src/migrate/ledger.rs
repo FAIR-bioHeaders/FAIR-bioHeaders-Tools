@@ -1,0 +1,542 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The parent-checksum ledger (specs/020 contracts/migrate.md M8): read,
+//! merged by `old` (M8.1) and written as the `snake_case` document with
+//! `ledger_version` on every surface.
+
+use super::{MigrateError, UsageCode};
+use crate::value::Value;
+
+/// The ledger document version this engine writes and reads (major 1).
+const LEDGER_VERSION: &str = "1.0";
+
+/// One ledger file: its name for messages, and its text (M2 `ledger`).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct LedgerSource {
+    /// The name messages use for the file (never opened by the engine).
+    pub source: String,
+    /// The file's text.
+    pub document: String,
+}
+
+impl LedgerSource {
+    /// A ledger source.
+    pub fn new(source: impl Into<String>, document: impl Into<String>) -> LedgerSource {
+        LedgerSource {
+            source: source.into(),
+            document: document.into(),
+        }
+    }
+}
+
+/// One ledger entry (M8): `old` and `new` are canonical checksums; `file`
+/// and `header_type` are informational.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LedgerEntry {
+    /// The file's label (`label` option), never opened.
+    pub file: Option<String>,
+    /// FHR, FHP, FHGFF3 or FHT.
+    pub header_type: String,
+    /// The checksum before migration.
+    pub old: String,
+    /// The checksum after migration.
+    pub new: String,
+}
+
+impl LedgerEntry {
+    /// An entry.
+    pub fn new(
+        file: Option<String>,
+        header_type: impl Into<String>,
+        old: impl Into<String>,
+        new: impl Into<String>,
+    ) -> LedgerEntry {
+        LedgerEntry {
+            file,
+            header_type: header_type.into(),
+            old: old.into(),
+            new: new.into(),
+        }
+    }
+
+    /// Whether `old` equals `new` (an identity entry, M3.3).
+    pub fn is_identity(&self) -> bool {
+        self.old == self.new
+    }
+
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "file": self.file,
+            "header_type": self.header_type,
+            "old": self.old,
+            "new": self.new,
+        })
+    }
+}
+
+/// Where an entry came from, for conflict messages.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Origin {
+    source: Option<String>,
+    line: Option<usize>,
+}
+
+impl Origin {
+    fn describe(&self, entry: &LedgerEntry) -> String {
+        let place = match (&self.source, self.line) {
+            (Some(source), Some(line)) => format!("{source} line {line}"),
+            (Some(source), None) => source.clone(),
+            (None, _) => "the new entry".to_owned(),
+        };
+        let file = entry
+            .file
+            .as_deref()
+            .map_or_else(|| "no file label".to_owned(), |f| format!("file {f:?}"));
+        format!("{place} ({file}, {} -> {})", entry.old, entry.new)
+    }
+}
+
+/// The merged ledger (M8.1): entries keyed by the exact `old` string, in
+/// first-seen order.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Ledger {
+    entries: Vec<(LedgerEntry, Origin)>,
+}
+
+fn bad_ledger(source: &str, message: impl std::fmt::Display) -> MigrateError {
+    MigrateError::usage(UsageCode::BadLedger, None, format!("{source}: {message}"))
+}
+
+impl Ledger {
+    /// An empty ledger.
+    pub(crate) fn new() -> Ledger {
+        Ledger::default()
+    }
+
+    /// Read and merge the `ledger` option's items (M2, M8.1); messages name
+    /// each `source` and the line where each entry starts.
+    pub fn from_sources(sources: &[LedgerSource]) -> Result<Ledger, MigrateError> {
+        let mut ledger = Ledger::new();
+        for source in sources {
+            ledger.merge(Ledger::from_json(
+                source.document.as_bytes(),
+                &source.source,
+            )?)?;
+        }
+        Ok(ledger)
+    }
+
+    /// Read one ledger document; `source` names it in messages. A document
+    /// of only white space is an empty ledger (a new ledger file).
+    pub fn from_json(json: &[u8], source: &str) -> Result<Ledger, MigrateError> {
+        Ledger::from_json_within(json, source, default_limits())
+    }
+
+    pub(crate) fn from_json_within(
+        json: &[u8],
+        source: &str,
+        limits: crate::yaml::YamlLimits,
+    ) -> Result<Ledger, MigrateError> {
+        let text = std::str::from_utf8(json).map_err(|_| bad_ledger(source, "not UTF-8"))?;
+        if text
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
+            return Ok(Ledger::new());
+        }
+        let loaded = crate::json::load(text, limits).map_err(|e| bad_ledger(source, e.message))?;
+        if loaded.non_finite.is_some() {
+            return Err(bad_ledger(source, "a number is not finite (R13)"));
+        }
+        let Some(Value::Object(top)) = loaded.value else {
+            return Err(bad_ledger(source, "a ledger is a JSON object"));
+        };
+        let member = |key: &str| top.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        match member("ledger_version") {
+            Some(Value::String(v)) if v.split('.').next() == Some("1") => {}
+            Some(Value::String(v)) => {
+                return Err(bad_ledger(
+                    source,
+                    format!("ledger_version {v:?} is not supported (this engine reads 1.x)"),
+                ));
+            }
+            _ => return Err(bad_ledger(source, "ledger_version \"1.0\" is missing")),
+        }
+        let Some(Value::Array(items)) = member("entries") else {
+            return Err(bad_ledger(source, "entries must be an array"));
+        };
+        let lines = entry_lines(text);
+        let mut ledger = Ledger::new();
+        for (i, item) in items.iter().enumerate() {
+            let line = lines.get(i).copied();
+            let at = |what: &str| {
+                bad_ledger(
+                    source,
+                    match line {
+                        Some(line) => format!("entry at line {line}: {what}"),
+                        None => format!("entry {i}: {what}"),
+                    },
+                )
+            };
+            let Value::Object(fields) = item else {
+                return Err(at("an entry is an object"));
+            };
+            let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            let text_field = |key: &str| match field(key) {
+                Some(Value::String(s)) => Ok(s.clone()),
+                _ => Err(at(&format!("{key} must be a string"))),
+            };
+            let file = match field("file") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(_) => return Err(at("file must be a string or null")),
+            };
+            let header_type = text_field("header_type")?;
+            let old = text_field("old")?;
+            let new = text_field("new")?;
+            for (key, value) in [("old", &old), ("new", &new)] {
+                if !crate::checksum::is_canonical_base64_digest(value.as_bytes()) {
+                    return Err(at(&format!(
+                        "{key} {value:?} is not a canonical checksum (FORMAT R4)"
+                    )));
+                }
+            }
+            ledger.insert_from(
+                LedgerEntry {
+                    file,
+                    header_type,
+                    old,
+                    new,
+                },
+                Origin {
+                    source: Some(source.to_owned()),
+                    line,
+                },
+            )?;
+        }
+        Ok(ledger)
+    }
+
+    /// Merge another ledger (M8.1); `Err(ledger-conflict)` names both
+    /// entries.
+    pub fn merge(&mut self, other: Ledger) -> Result<(), MigrateError> {
+        for (entry, origin) in other.entries {
+            self.insert_from(entry, origin)?;
+        }
+        Ok(())
+    }
+
+    /// Add an entry (M8.1): equal `old` and `new` are one entry (the first
+    /// `file` is kept); `X → Y` supersedes an identity `X → X`; two
+    /// non-identity entries with one `old` and different `new` are a
+    /// `ledger-conflict`.
+    pub fn insert(&mut self, entry: LedgerEntry) -> Result<(), MigrateError> {
+        self.insert_from(entry, Origin::default())
+    }
+
+    fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
+        if !crate::checksum::is_canonical_base64_digest(entry.old.as_bytes())
+            || !crate::checksum::is_canonical_base64_digest(entry.new.as_bytes())
+        {
+            return Err(MigrateError::usage(
+                UsageCode::BadLedger,
+                None,
+                format!(
+                    "{}: old and new must be canonical checksums (FORMAT R4)",
+                    origin.describe(&entry)
+                ),
+            ));
+        }
+        let Some(slot) = self.entries.iter_mut().find(|(e, _)| e.old == entry.old) else {
+            self.entries.push((entry, origin));
+            return Ok(());
+        };
+        if slot.0.new == entry.new || entry.is_identity() {
+            return Ok(());
+        }
+        if slot.0.is_identity() {
+            *slot = (entry, origin);
+            return Ok(());
+        }
+        Err(MigrateError::usage(
+            UsageCode::LedgerConflict,
+            None,
+            format!(
+                "ledger conflict for {}: {} and {} give different new checksums. \
+                 Decide which run is right (usually the later one), delete the other entry from its \
+                 ledger file, and rerun",
+                entry.old,
+                slot.1.describe(&slot.0),
+                origin.describe(&entry)
+            ),
+        ))
+    }
+
+    /// The entry whose `old` is exactly `old`.
+    pub(crate) fn lookup(&self, old: &str) -> Option<&LedgerEntry> {
+        self.entries.iter().map(|(e, _)| e).find(|e| e.old == old)
+    }
+
+    /// Whether some entry's `new` is exactly `value`.
+    pub(crate) fn is_new(&self, value: &str) -> bool {
+        self.entries.iter().any(|(e, _)| e.new == value)
+    }
+
+    /// The entries, in first-seen order.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &LedgerEntry> {
+        self.entries.iter().map(|(e, _)| e)
+    }
+
+    /// The `snake_case` ledger document (M8), on every surface: two-space
+    /// indentation, entries in first-seen order, a final line feed.
+    pub fn to_json(&self) -> String {
+        let entries: Vec<serde_json::Value> = self.entries().map(LedgerEntry::to_json).collect();
+        let document = serde_json::json!({
+            "ledger_version": LEDGER_VERSION,
+            "entries": entries,
+        });
+        let mut text = serde_json::to_string_pretty(&document).expect("a ledger serialises");
+        text.push('\n');
+        text
+    }
+}
+
+fn default_limits() -> crate::yaml::YamlLimits {
+    use crate::LimitKind;
+    let get = |kind: LimitKind| kind.default_value().unwrap_or(u64::MAX);
+    crate::yaml::YamlLimits {
+        nodes: get(LimitKind::YamlNodes),
+        depth: get(LimitKind::YamlDepth),
+        scalar_bytes: get(LimitKind::ScalarBytes),
+    }
+}
+
+/// The 1-based line where each item of the top-level `entries` array
+/// starts, by a lexical scan of `text` (already read as valid JSON).
+fn entry_lines(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut line = 1usize;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    // The key just read at depth 1, and whether the array at depth 2 is
+    // `entries`.
+    let mut last_key: Option<String> = None;
+    let mut in_entries = false;
+    let mut expect_item = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\n' => line += 1,
+            b' ' | b'\t' | b'\r' => {}
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if in_entries && depth == 2 && expect_item {
+                    lines.push(line);
+                    expect_item = false;
+                }
+                if depth == 1 {
+                    last_key =
+                        serde_json::from_str::<String>(&text[start..=i.min(bytes.len() - 1)]).ok();
+                }
+            }
+            b'{' | b'[' => {
+                if in_entries && depth == 2 && expect_item {
+                    lines.push(line);
+                    expect_item = false;
+                }
+                depth += 1;
+                if b == b'[' && depth == 2 && last_key.as_deref() == Some("entries") {
+                    in_entries = true;
+                    expect_item = true;
+                }
+            }
+            b'}' | b']' => {
+                if depth == 2 && in_entries {
+                    in_entries = false;
+                    expect_item = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            b',' => {
+                if in_entries && depth == 2 {
+                    expect_item = true;
+                }
+            }
+            b':' => {}
+            _ => {
+                // A literal or a number item.
+                if in_entries && depth == 2 && expect_item {
+                    lines.push(line);
+                    expect_item = false;
+                }
+            }
+        }
+        i += 1;
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const B: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+    const C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
+
+    fn doc(entries: &[(&str, &str, &str)]) -> String {
+        let items: Vec<String> = entries
+            .iter()
+            .map(|(file, old, new)| {
+                format!(
+                    "    {{\"file\": \"{file}\", \"header_type\": \"FHR\", \"old\": \"{old}\", \"new\": \"{new}\"}}"
+                )
+            })
+            .collect();
+        format!(
+            "{{\n  \"ledger_version\": \"1.0\",\n  \"entries\": [\n{}\n  ]\n}}\n",
+            items.join(",\n")
+        )
+    }
+
+    fn code(e: MigrateError) -> UsageCode {
+        match e {
+            MigrateError::Usage { code, .. } => code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn identical_entries_with_different_files_are_one() {
+        let ledger =
+            Ledger::from_json(doc(&[("a.fa", A, B), ("b.fa", A, B)]).as_bytes(), "l.json").unwrap();
+        assert_eq!(ledger.entries().count(), 1);
+        assert_eq!(ledger.lookup(A).unwrap().file.as_deref(), Some("a.fa"));
+    }
+
+    #[test]
+    fn identity_then_migrated_is_not_a_conflict_in_either_order() {
+        for entries in [[("a", A, A), ("a", A, B)], [("a", A, B), ("a", A, A)]] {
+            let ledger = Ledger::from_json(doc(&entries).as_bytes(), "l.json").unwrap();
+            assert_eq!(ledger.entries().count(), 1);
+            assert_eq!(ledger.lookup(A).unwrap().new, B);
+        }
+    }
+
+    #[test]
+    fn a_conflict_names_the_file_both_lines_and_both_labels() {
+        let text = doc(&[("a.fa", A, B), ("b.fa", A, C)]);
+        let err = Ledger::from_json(text.as_bytes(), "ledger.json").unwrap_err();
+        let MigrateError::Usage { code, message, .. } = err else {
+            panic!()
+        };
+        assert_eq!(code, UsageCode::LedgerConflict);
+        assert!(message.contains("ledger.json line 4"), "{message}");
+        assert!(message.contains("ledger.json line 5"), "{message}");
+        assert!(
+            message.contains("\"a.fa\"") && message.contains("\"b.fa\""),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_conflict_across_two_ledgers_names_both_sources() {
+        let sources = [
+            LedgerSource::new("ledger-a.json", doc(&[("a.fa", A, B)])),
+            LedgerSource::new("ledger-b.json", doc(&[("x.fa", C, C), ("a.fa", A, C)])),
+        ];
+        let err = Ledger::from_sources(&sources).unwrap_err();
+        let MigrateError::Usage { code, message, .. } = err else {
+            panic!()
+        };
+        assert_eq!(code, UsageCode::LedgerConflict);
+        assert!(message.contains("ledger-a.json line 4"), "{message}");
+        assert!(message.contains("ledger-b.json line 5"), "{message}");
+    }
+
+    #[test]
+    fn non_canonical_and_malformed_ledgers_are_bad_ledger() {
+        let non_canonical = doc(&[("a", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", B)]);
+        for text in [
+            non_canonical.as_str(),
+            "[]",
+            "{\"entries\": []}",
+            "{\"ledger_version\": \"2.0\", \"entries\": []}",
+            "{\"ledger_version\": \"1.0\", \"entries\": {}}",
+            "{\"ledger_version\": \"1.0\", \"entries\": [1]}",
+            "{\"ledger_version\": \"1.0\", \"ledger_version\": \"1.0\", \"entries\": []}",
+            "{",
+        ] {
+            assert_eq!(
+                Ledger::from_json(text.as_bytes(), "l").map_err(code).err(),
+                Some(UsageCode::BadLedger),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Ledger::from_json(b"  \n", "l").unwrap().entries().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn to_json_is_snake_case_and_round_trips() {
+        let mut ledger = Ledger::new();
+        ledger
+            .insert(LedgerEntry::new(Some("g.fa".into()), "FHR", A, B))
+            .unwrap();
+        ledger.insert(LedgerEntry::new(None, "FHP", C, C)).unwrap();
+        let text = ledger.to_json();
+        assert!(
+            text.starts_with("{\n  \"ledger_version\": \"1.0\",\n  \"entries\": ["),
+            "{text}"
+        );
+        assert!(text.contains("\"header_type\": \"FHR\"") && text.contains("\"file\": null"));
+        assert!(text.ends_with("}\n"));
+        let back = Ledger::from_json(text.as_bytes(), "l").unwrap();
+        assert_eq!(
+            back.entries().cloned().collect::<Vec<_>>(),
+            ledger.entries().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(back.to_json(), text);
+    }
+
+    #[test]
+    fn the_first_ledger_is_rewritten_with_its_own_entries_and_the_new_one() {
+        // M8.3: the host reads every ledger (merged, for lookups) but
+        // rewrites the first from its own entries plus the new entry.
+        let first = doc(&[("a.fa", A, B)]);
+        let later = doc(&[("c.fa", C, C)]);
+        let merged = Ledger::from_sources(&[
+            LedgerSource::new("first.json", first.clone()),
+            LedgerSource::new("later.json", later),
+        ])
+        .unwrap();
+        assert_eq!(merged.entries().count(), 2);
+        let mut written = Ledger::from_json(first.as_bytes(), "first.json").unwrap();
+        let new = LedgerEntry::new(Some("p.fa".into()), "FHP", B, C);
+        written.insert(new.clone()).unwrap();
+        let text = written.to_json();
+        assert!(text.contains("\"p.fa\"") && text.contains("\"a.fa\""));
+        assert!(!text.contains("\"c.fa\""));
+    }
+
+    #[test]
+    fn entry_lines_follow_the_text() {
+        let text = "{\"entries\": [\n {\"a\": [1, {\"b\": 2}]},\n\n {\"c\": \"x,]\"}\n], \"ledger_version\": \"1.0\"}";
+        assert_eq!(entry_lines(text), vec![2, 4]);
+    }
+}
