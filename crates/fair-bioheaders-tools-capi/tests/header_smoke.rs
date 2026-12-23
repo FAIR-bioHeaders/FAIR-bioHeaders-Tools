@@ -21,7 +21,9 @@ fn c_caller_compiles_links_and_runs() {
         .unwrap_or_else(|| exe.join("libfhcore.a"));
     assert!(
         lib.exists(),
-        "static library not built at {}",
+        "static library not built at {}: `cargo test` does not build a test's \
+         own crate's staticlib, so run `cargo build -p fair-bioheaders-tools-capi` \
+         with the same target dir first (CI does, in rust.yml)",
         lib.display()
     );
     let out = std::env::temp_dir().join(format!("fhcore-smoke-{}", std::process::id()));
