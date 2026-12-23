@@ -174,18 +174,26 @@ struct Named {
     /// The file's identity when it exists.
     exists: Option<Identity>,
     /// For a new path: its parent directory's identity and its NFC,
-    /// case-folded name.
-    new: Option<(Option<Identity>, String)>,
+    /// case-folded name (the name as given when it is not Unicode).
+    new: Option<(Option<Identity>, OsString)>,
 }
 
 /// A new path's name for comparison (M13.1): NFC, then case folded. Rust's
 /// `std` has no full Unicode case folding; upper-casing first, then
 /// lower-casing, folds the cases that differ from simple lower-casing
-/// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form.
-fn fold(name: &std::ffi::OsStr) -> String {
+/// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form. A
+/// name that is not Unicode (Unix bytes that are not UTF-8, unpaired
+/// surrogates on Windows) is compared exactly as given: replacing its
+/// invalid parts would make distinct names equal. A folded name is always
+/// valid Unicode, so it never equals a name that is not.
+fn fold(name: &std::ffi::OsStr) -> OsString {
     use unicode_normalization::UnicodeNormalization;
-    let nfc: String = name.to_string_lossy().nfc().collect();
-    nfc.to_uppercase().to_lowercase().nfc().collect()
+    let Some(text) = name.to_str() else {
+        return name.to_os_string();
+    };
+    let nfc: String = text.nfc().collect();
+    let folded: String = nfc.to_uppercase().to_lowercase().nfc().collect();
+    OsString::from(folded)
 }
 
 fn named(role: Role, path: &Path) -> Result<Named, MigrateError> {
@@ -793,6 +801,25 @@ mod tests {
         ));
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review thread #380 (paths.rs:165): two distinct names that are not
+    /// UTF-8 were folded through U+FFFD and reported as the same file.
+    #[cfg(unix)]
+    #[test]
+    fn distinct_names_that_are_not_utf8_are_different_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("nonutf8");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join(std::ffi::OsStr::from_bytes(b"out\xff.fa")));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"out\xfe.fa")));
+        assert!(check_paths(&paths).is_ok());
+        // The same bytes are still the same new file.
+        paths.report = paths.output.clone();
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
