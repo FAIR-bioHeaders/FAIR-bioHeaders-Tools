@@ -124,6 +124,18 @@ registry! {
     // 3.0 or later, or FHP 2.0 or later (FORMAT.md R11, specs/020 R-06);
     // `R11.record-marker` stays the warning for every other record.
     R11RawRecordMarker => ("R11.raw-record-marker", Some("R11"), Family, Error),
+    // `migrate` (specs/020 contracts/migrate.md M11.1). Summaries and
+    // migrate's own warnings; engine-local, on existing layers.
+    MigrateSourceInvalid => ("MIGRATE.source-invalid", None, Schema, Error),
+    MigrateChecksumMismatch => ("MIGRATE.checksum-mismatch", None, Checksum, Error),
+    MigrateUnsupportedSource => ("MIGRATE.unsupported-source", None, Selection, Error),
+    MigrateFhgmCarrier => ("MIGRATE.fhgm-carrier", None, Model, Error),
+    MigrateNeedsInput => ("MIGRATE.needs-input", None, Schema, Error),
+    MigrateInputChanged => ("MIGRATE.input-changed", None, Checksum, Error),
+    MigrateParentUnmapped => ("MIGRATE.parent-unmapped", None, Model, Warning),
+    MigrateParentChecksumRecoded => ("MIGRATE.parent-checksum-recoded", None, Model, Warning),
+    MigrateCommentRemoved => ("MIGRATE.comment-removed", None, Yaml, Warning),
+    MigrateChecksumNotRecomputed => ("MIGRATE.checksum-not-recomputed", None, Checksum, Warning),
 }
 
 #[cfg(test)]
@@ -141,7 +153,8 @@ mod tests {
                 Some(rule) => assert_eq!(prefix, rule, "{} must start with its rule", entry.code),
                 None => assert!(
                     [
-                        "INPUT", "LIMIT", "NOTRUN", "YAML", "JSON", "SCHEMA", "FHGFF3", "IO"
+                        "INPUT", "LIMIT", "NOTRUN", "YAML", "JSON", "SCHEMA", "FHGFF3", "IO",
+                        "MIGRATE"
                     ]
                     .contains(&prefix),
                     "{} has no rule and no engine-local prefix",

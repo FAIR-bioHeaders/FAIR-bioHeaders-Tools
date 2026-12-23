@@ -65,7 +65,13 @@ fn snapshot() -> Json {
         .iter()
         .map(|e| json!({"code": e.code, "rule": e.rule, "layer": e.layer.as_str(), "severity": e.severity.as_str()}))
         .collect();
-    json!({"registryVersion": 1, "codes": entries})
+    let mut snapshot = json!({"registryVersion": 1, "codes": entries});
+    // The migrate vocabularies (specs/020 contracts/migrate.md M11.2), each
+    // under its own key; `registryVersion` stays 1 (new keys are additions).
+    for (key, values) in fair_bioheaders_tools::migrate::vocabularies() {
+        snapshot[key] = json!(values);
+    }
+    snapshot
 }
 
 #[test]
@@ -86,6 +92,21 @@ fn codes_are_append_only() {
             "code {} was removed or changed; codes are append-only",
             old["code"]
         );
+    }
+    // Every other key is a closed vocabulary: values are append-only too.
+    for (key, old) in committed.as_object().unwrap() {
+        if key == "codes" || key == "registryVersion" {
+            continue;
+        }
+        let current_values = current[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("vocabulary {key} was removed"));
+        for value in old.as_array().unwrap() {
+            assert!(
+                current_values.contains(value),
+                "{key}: {value} was removed or renamed; vocabularies are append-only"
+            );
+        }
     }
     if std::env::var("FH_UPDATE_SNAPSHOT").as_deref() == Ok("1") {
         std::fs::write(
