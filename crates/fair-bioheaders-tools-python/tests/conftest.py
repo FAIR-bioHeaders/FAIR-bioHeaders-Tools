@@ -67,7 +67,7 @@ def pytest_configure(config):
 
 @pytest.fixture(scope="session")
 def engine():
-    return fht.Engine()
+    return fht.Engine("python")
 
 
 #: Skip reason marking a corpus omission allowed by FH_ALLOW_MISSING_CORPUS=1.
@@ -119,7 +119,7 @@ def write_receipt(label, tally, extra=None):
         "packageVersion": fht.__version__,
         "python": sys.version.split()[0],
         "platform": f"{platform.machine()}-{sys.platform}",
-        "bundleId": fht.Engine().provenance["bundle_id"],
+        "bundleId": fht.Engine("python").provenance["bundle_id"],
         "profileId": "python",
         "totals": totals,
         "perFormat": tally,

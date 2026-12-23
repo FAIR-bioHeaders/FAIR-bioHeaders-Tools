@@ -20,3 +20,4 @@ fault-injection = ["fair-bioheaders-tools/fault-injection"]
 [dependencies]
 fair-bioheaders-tools = { path = "../fair-bioheaders-tools" }
 pyo3.workspace = true
+serde_json.workspace = true

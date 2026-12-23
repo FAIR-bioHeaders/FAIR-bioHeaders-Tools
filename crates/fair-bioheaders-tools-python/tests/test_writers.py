@@ -265,7 +265,7 @@ example, headroom = sys.argv[1], int(sys.argv[2])
 meta = open(example, "rb").read()
 line = b"A" * 80 + b"\n"
 seq = b">s\n" + line * ((512 << 20) // len(line))
-engine = fht.Engine()
+engine = fht.Engine("python")
 args = dict(metadata_container="fasta", container="fasta")
 assert engine.combine(meta, b">s\nACGT\n", **args).written
 if headroom >= 0:
@@ -355,7 +355,7 @@ cases = [
     ("gzip header over its limit", fasta, "fasta", lambda: gz(b";~a: " + b"x" * 1100000 + b"\n>s\n" + body)),
     ("gzip GFF3 without a version line", gff3, "gff3", lambda: gz(b"chr1\t.\tgene\n" + body)),
 ]
-engine = fht.Engine()
+engine = fht.Engine("python")
 outcomes = {}
 for what, meta, container, make in cases:
     seq = make()
@@ -753,7 +753,7 @@ def test_read_only_directory_writes_in_place(engine, tmp_path, sequence_form):
 CHILD = """
 import sys
 import fair_bioheaders_tools as fht
-engine = fht.Engine()
+engine = fht.Engine("python")
 example, seq = sys.argv[1], sys.argv[2]
 sys.stdout.write("before\\n"); sys.stdout.flush()
 engine.combine(example, seq, metadata_container="fasta", container="fasta", output="/dev/stdout")

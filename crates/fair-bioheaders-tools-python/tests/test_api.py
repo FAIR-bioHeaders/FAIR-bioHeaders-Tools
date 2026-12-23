@@ -42,13 +42,14 @@ def fasta(metadata=FHR, body=b">s\nACGT\n"):
 
 
 def test_versions_and_provenance():
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     assert fht.ABI_VERSION == "0.8"
     assert fht.ENGINE_VERSION
     provenance = engine.provenance
-    # The binding keeps the toolkit's python profile as its default; the
-    # engine default family-1 (specs/020) is selectable.
+    # The binding's default is the engine default family-1 (specs/020
+    # T022b); the toolkit names its python profile explicitly.
     assert provenance["profile_id"] == "python"
+    assert fht.Engine().provenance["profile_id"] == "family-1"
     assert fht.Engine("family-1").provenance["profile_id"] == "family-1"
     assert provenance["limits_applied"]["in_memory_decompressed_bytes"] == (
         1 << 30,
@@ -74,7 +75,7 @@ def test_versions_and_provenance():
     ],
 )
 def test_integers_are_exact_python_ints(lexeme, value):
-    report = fht.Engine().validate(
+    report = fht.Engine("python").validate(
         (FHR + PLACEHOLDER + f"x-n: {lexeme}\n").encode(), container="metadata-yaml"
     )
     assert report.valid, report.first_error()
@@ -86,10 +87,12 @@ def test_integers_are_exact_python_ints(lexeme, value):
 
 def test_decimals_float_by_default_and_decimal_when_exact():
     data = (FHR + PLACEHOLDER + "x-a: 1.10\nx-b: 0.1\n").encode()
-    default = fht.Engine().validate(data, container="metadata-yaml")
+    default = fht.Engine("python").validate(data, container="metadata-yaml")
     assert default.metadata["x-a"] == 1.1 and isinstance(default.metadata["x-a"], float)
     assert default.metadata["x-b"] == 0.1
-    exact = fht.Engine(exact_decimals=True).validate(data, container="metadata-yaml")
+    exact = fht.Engine("python", exact_decimals=True).validate(
+        data, container="metadata-yaml"
+    )
     assert exact.metadata["x-a"] == Decimal("1.1") and isinstance(
         exact.metadata["x-a"], Decimal
     )
@@ -126,7 +129,7 @@ def fhr_json(extra):
     ids=["1000-digits", "1001-digits", "negative-1001", "1001-nonround", "5001-digits"],
 )
 def test_integers_past_1000_digits_are_exact_ints(text, value, exact_decimals):
-    engine = fht.Engine(exact_decimals=exact_decimals)
+    engine = fht.Engine("python", exact_decimals=exact_decimals)
     for data, container in (
         (fhr_json(f'"x-value": {text}'), "metadata-json"),
         ((FHR + PLACEHOLDER + f"x-value: {text}\n").encode(), "metadata-yaml"),
@@ -181,7 +184,7 @@ def decimal_parts(text):
     ],
 )
 def test_exact_decimals_are_the_canonical_text(text, expected, decimal_module):
-    report = fht.Engine(exact_decimals=True).validate(
+    report = fht.Engine("python", exact_decimals=True).validate(
         fhr_json(f'"x-value": {text}'), container="metadata-json"
     )
     got = report.metadata["x-value"]
@@ -206,7 +209,7 @@ def test_exact_decimals_are_the_canonical_text(text, expected, decimal_module):
     ids=["one", "negative-exponent", "below-overflow", "overflow"],
 )
 def test_long_fractions_are_finite(text, finite, exact_decimals, decimal_module):
-    engine = fht.Engine(exact_decimals=exact_decimals)
+    engine = fht.Engine("python", exact_decimals=exact_decimals)
     for data, container in (
         (fhr_json(f'"x-value": {text}'), "metadata-json"),
         ((FHR + PLACEHOLDER + f"x-value: {text}\n").encode(), "metadata-yaml"),
@@ -226,7 +229,7 @@ def test_long_fractions_are_finite(text, finite, exact_decimals, decimal_module)
 # as the equivalent YAML scalar does.
 @pytest.mark.parametrize("digits,within", [(100, True), (101, False), (200, False)])
 def test_json_number_tokens_obey_scalar_bytes_like_yaml(digits, within):
-    engine = fht.Engine(limits={"scalar_bytes": 100})
+    engine = fht.Engine("python", limits={"scalar_bytes": 100})
     number = "7" * digits
     for data, container in (
         (fhr_json(f'"x-value": {number}'), "metadata-json"),
@@ -252,7 +255,7 @@ def test_memory_limit_bounds_sequence_headers():
         (3 * header - 1, "limit"),
         (3 * header, "valid"),
     ):
-        engine = fht.Engine(limits={"in_memory_decompressed_bytes": limit})
+        engine = fht.Engine("python", limits={"in_memory_decompressed_bytes": limit})
         for source in (data, big):
             for op in (engine.verify, engine.validate):
                 report = op(source, container="fasta")
@@ -289,7 +292,8 @@ def test_the_first_limit_crossed_is_reported(
     path = tmp_path / "x.fa"
     path.write_bytes(data)
     engine = fht.Engine(
-        limits={"header_bytes": header_bytes, "in_memory_decompressed_bytes": memory}
+        "python",
+        limits={"header_bytes": header_bytes, "in_memory_decompressed_bytes": memory},
     )
     for op in (engine.verify, engine.validate):
         for source in (data, str(path), io.BytesIO(data)):
@@ -326,7 +330,8 @@ def test_metadata_reports_the_first_limit_crossed(metadata, memory, code, tmp_pa
     path = tmp_path / "m.yaml"
     path.write_bytes(data)
     engine = fht.Engine(
-        limits={"metadata_bytes": metadata, "in_memory_decompressed_bytes": memory}
+        "python",
+        limits={"metadata_bytes": metadata, "in_memory_decompressed_bytes": memory},
     )
     for op in (engine.verify, engine.validate):
         for source in (data, str(path)):
@@ -368,7 +373,7 @@ def test_validate_pull_read_stops_at_header(transport):
     first = data[:split]
     if transport == "gzip":
         first = gzip.compress(first)  # one member: header block + body start
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     reader = HeaderThenRaise(first)
     report = engine.validate(reader, container="fasta")
     assert report.valid, report.first_error()
@@ -391,7 +396,7 @@ def test_validate_does_not_wait_on_an_open_buffered_pipe():
 
     def run():
         try:
-            result["report"] = fht.Engine().validate(reader, container="fasta")
+            result["report"] = fht.Engine("python").validate(reader, container="fasta")
         except BaseException as error:  # reported below
             result["error"] = error
 
@@ -409,7 +414,7 @@ def test_validate_does_not_wait_on_an_open_buffered_pipe():
 
 @pytest.mark.parametrize("bad", ["1.8e+308", ".inf", ".nan"])
 def test_r13_float_path(bad):
-    report = fht.Engine().validate(
+    report = fht.Engine("python").validate(
         (FHR + PLACEHOLDER + f"x-a: {bad}\n").encode(), container="metadata-yaml"
     )
     assert report.outcome == "invalid"
@@ -420,7 +425,7 @@ def test_verify_paths_streams_and_file_objects(tmp_path):
     data = fasta()
     path = tmp_path / "x.fhr.fasta"
     path.write_bytes(data)
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     for source in (
         data,
         bytearray(data),
@@ -439,7 +444,7 @@ def test_verify_paths_streams_and_file_objects(tmp_path):
 
 
 def test_validate_skips_checksum_layer():
-    report = fht.Engine().validate(fasta(), container="fasta")
+    report = fht.Engine("python").validate(fasta(), container="fasta")
     assert report.valid
     assert report.layers["checksum"].status == "not-run"
     assert report.layers["checksum"].not_run_reason == "not-requested"
@@ -447,25 +452,25 @@ def test_validate_skips_checksum_layer():
 
 def test_diagnostics_carry_codes_rules_and_locations():
     data = fasta(FHR.replace("soft-masked", "maybe"))
-    report = fht.Engine().verify(data, container="fasta")
+    report = fht.Engine("python").verify(data, container="fasta")
     first = report.first_error()
     assert report.outcome == "invalid"
     assert first.code == "SCHEMA.fhr" and first.layer == "schema"
     assert first.json_pointer == "/masking"
     late = fasta() + b";~late: 1\n"
-    report = fht.Engine().verify(late, container="fasta")
+    report = fht.Engine("python").verify(late, container="fasta")
     assert report.first_error().rule == "R10"
     assert report.first_error().header_line == 17
 
 
 def test_unsupported_and_limit_are_distinct_outcomes():
-    unsupported = fht.Engine().validate(
+    unsupported = fht.Engine("python").validate(
         (FHR.replace("v0.6.0", "v9.9.9") + PLACEHOLDER).encode(),
         container="metadata-yaml",
     )
     assert unsupported.outcome == "unsupported"
     assert unsupported.layers["schema"].not_run_reason == "blocked-by:selection"
-    limited = fht.Engine(limits={"yaml_nodes": 5}).validate(
+    limited = fht.Engine("python", limits={"yaml_nodes": 5}).validate(
         (FHR + PLACEHOLDER).encode(), container="metadata-yaml"
     )
     assert limited.outcome == "limit"
@@ -474,8 +479,8 @@ def test_unsupported_and_limit_are_distinct_outcomes():
 
 def test_limits_cannot_be_raised_implicitly():
     with pytest.raises(ValueError):
-        fht.Engine(limits={"header_bytes": 2 << 20})
-    raised = fht.Engine(raise_limits={"header_bytes": 2 << 20})
+        fht.Engine("python", limits={"header_bytes": 2 << 20})
+    raised = fht.Engine("python", raise_limits={"header_bytes": 2 << 20})
     assert raised.provenance["limits_applied"]["header_bytes"] == (2 << 20, True)
 
 
@@ -488,18 +493,18 @@ def test_profile_errors():
 
 def test_bytes_nul_and_empty_inputs():
     body = b">s\nAC\x00\xffGT\n"
-    assert fht.Engine().verify(fasta(body=body), container="fasta").valid
-    assert fht.Engine().verify(b"", container="fasta").outcome == "invalid"
-    report = fht.Engine().validate(b";~genome: \xff\n>s\n", container="fasta")
+    assert fht.Engine("python").verify(fasta(body=body), container="fasta").valid
+    assert fht.Engine("python").verify(b"", container="fasta").outcome == "invalid"
+    report = fht.Engine("python").validate(b";~genome: \xff\n>s\n", container="fasta")
     assert report.first_error().rule == "R6"
-    nul = fht.Engine().validate(
+    nul = fht.Engine("python").validate(
         (FHR + PLACEHOLDER + 'x-s: "a\\0b"\n').encode(), container="metadata-yaml"
     )
     assert nul.metadata["x-s"] == "a\x00b"
 
 
 def test_threads_share_one_engine():
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     data = fasta()
     results = []
 
@@ -516,7 +521,7 @@ def test_threads_share_one_engine():
 
 
 def test_cancel_from_another_thread():
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     stream = engine.stream("verify", container="fasta")
     stream.feed(b";~a: 1\n")
     threading.Thread(target=stream.cancel).start()
@@ -529,7 +534,7 @@ def test_cancel_from_another_thread():
 
 
 def test_finished_stream_refuses_use():
-    stream = fht.Engine().stream("validate", container="metadata-yaml")
+    stream = fht.Engine("python").stream("validate", container="metadata-yaml")
     stream.feed((FHR + PLACEHOLDER).encode())
     stream.finish()
     with pytest.raises(fht.StateError):
@@ -539,7 +544,7 @@ def test_finished_stream_refuses_use():
 def test_internal_failures_are_contained():
     from fair_bioheaders_tools import _native
 
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     if _native.FAULT_INJECTION:
         with pytest.raises(fht.InternalError):
             engine._native._test_panic()
@@ -565,7 +570,7 @@ class NoRead1(io.BufferedIOBase):
 
 
 def test_validate_falls_back_to_read_without_read1():
-    report = fht.Engine().validate(NoRead1(fasta()), container="fasta")
+    report = fht.Engine("python").validate(NoRead1(fasta()), container="fasta")
     assert report.valid, report.first_error()
 
 
@@ -581,7 +586,7 @@ def test_validate_is_header_only_verify_catches_late_header(transport, tmp_path)
         data = gzip.compress(data)
     path = tmp_path / "x.fhr.fasta"
     path.write_bytes(data)
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     sources = {
         "bytes": lambda: data,
         "bytearray": lambda: bytearray(data),
@@ -638,7 +643,7 @@ def _outside_checksum(report):
 def test_validate_whole_operation_names():
     assert fht.OPERATIONS == ("validate", "validate-whole", "verify")
     with pytest.raises(ValueError, match="'validate-whole'"):
-        fht.Engine().stream("frame", container="fasta")
+        fht.Engine("python").stream("frame", container="fasta")
 
 
 @pytest.mark.parametrize(
@@ -670,7 +675,7 @@ def test_validate_whole_is_verify_without_the_checksum(case, tmp_path):
     }[case]
     path = tmp_path / "x"
     path.write_bytes(data)
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     verify = engine.verify(data, container="fasta")
     expected = _outside_checksum(verify)
     reports = {
@@ -705,7 +710,7 @@ def _outcome(call):
 def test_validate_whole_reads_a_path_as_verify_does(tmp_path):
     """A path is opened and read as verify reads it: a directory's error, a
     missing file's, and a FIFO or device read to its end."""
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     for path in (tmp_path, tmp_path / "missing", "/dev/null"):
         if path == "/dev/null" and not os.path.exists(path):
             continue
@@ -750,7 +755,7 @@ def test_validate_whole_file_object_stops_at_the_first_failure():
             raise AssertionError("read after the failure")
 
     source = Source()
-    report = fht.Engine().validate_whole(source, container="fasta")
+    report = fht.Engine("python").validate_whole(source, container="fasta")
     assert source.reads == 1
     assert report.first_error().code == "R10.late-header"
 
@@ -760,7 +765,7 @@ def test_validate_whole_file_object_stops_at_the_first_failure():
 def test_negative_zero_keeps_its_sign():
     import math
 
-    engine = fht.Engine()
+    engine = fht.Engine("python")
     for data, container in (
         (fhr_json('"x-value": -0.0'), "metadata-json"),
         ((FHR + PLACEHOLDER + "x-value: -0.0\n").encode(), "metadata-yaml"),

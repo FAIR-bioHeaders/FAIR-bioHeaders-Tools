@@ -174,7 +174,7 @@ def test_reader_policy_cases(engine):
             container = (
                 "metadata-json" if case["file"].endswith(".json") else "metadata-yaml"
             )
-            report = fht.Engine().validate(data, container=container)
+            report = fht.Engine("python").validate(data, container=container)
         else:
             report = engine.verify(data, container=CONTAINERS[case["format"]])
         want = {"valid": "valid", "unsupported-version": "unsupported"}.get(

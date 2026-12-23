@@ -178,8 +178,8 @@ def test_seqcol_stops_at_the_seqcol_memory_bytes_limit():
     """A small gzip of one huge name or of many records is a limit rejection
     (not memory exhaustion), as in the C ABI and the Wasm module. The limit
     is seqcol_memory_bytes (ABI 0.7, specs/019), not in_memory_decompressed_bytes."""
-    engine = fht.Engine(limits={"seqcol_memory_bytes": 1 << 20})
-    memory = fht.Engine(limits={"in_memory_decompressed_bytes": 1 << 20})
+    engine = fht.Engine("python", limits={"seqcol_memory_bytes": 1 << 20})
+    memory = fht.Engine("python", limits={"in_memory_decompressed_bytes": 1 << 20})
     for data in (
         b">" + b"a" * (64 << 20) + b"\nACGT\n",
         b">r\nA\n" * 20_000,
@@ -195,7 +195,9 @@ def test_seqcol_stops_at_the_seqcol_memory_bytes_limit():
     # Within the limit, and a whitespace run inside a sequence line (hashed
     # as read, not held) under the default limit.
     assert engine.seqcol(b">s\nACGT\n").status == "computed"
-    spaced = fht.Engine().seqcol(gzip.compress(b">r\nA" + b" " * (64 << 20) + b"C\n"))
+    spaced = fht.Engine("python").seqcol(
+        gzip.compress(b">r\nA" + b" " * (64 << 20) + b"C\n")
+    )
     assert spaced.status == "computed"
     assert spaced.lengths == ((64 << 20) + 2,)
 
@@ -215,7 +217,7 @@ if shape == "records":
     data = b">aaaaaaaaaaaaaaaaaaaa\nACGT\n" * 3_500_000
 else:
     data = (b">" + b"a" * (1 << 20) + b"\nACGT\n") * 400
-engine = fht.Engine()
+engine = fht.Engine("python")
 assert engine.seqcol(b">s\nACGT\n").status == "computed"
 if headroom >= 0:
     import resource
@@ -782,28 +784,30 @@ def test_seqcol_memory_bytes_limit_default_boundary_and_raise():
     ``limits`` and raised with ``raise_limits``; at the boundary of 1,000
     one-byte names (1,024 + 1,000 x 258 + 8 bytes) computed, one byte less
     rejected. It bounds nothing but the collection."""
-    default = fht.Engine()
+    default = fht.Engine("python")
     assert default.provenance["limits_applied"]["seqcol_memory_bytes"] == (
         1 << 31,
         False,
     )
     with pytest.raises(ValueError, match="seqcol_memory_bytes"):
-        fht.Engine(limits={"seqcol_memory_bytes": (1 << 31) + 1})
-    raised = fht.Engine(raise_limits={"seqcol_memory_bytes": 3 << 30})
+        fht.Engine("python", limits={"seqcol_memory_bytes": (1 << 31) + 1})
+    raised = fht.Engine("python", raise_limits={"seqcol_memory_bytes": 3 << 30})
     assert raised.provenance["limits_applied"]["seqcol_memory_bytes"] == (3 << 30, True)
     records = b">r\nA\n" * 1_000
     fits = 1024 + 1_000 * (256 + 2) + 8
     for data in (records, gzip.compress(records)):
-        at = fht.Engine(limits={"seqcol_memory_bytes": fits}).seqcol(data)
+        at = fht.Engine("python", limits={"seqcol_memory_bytes": fits}).seqcol(data)
         assert at.status == "computed" and len(at.names) == 1_000
-        below = fht.Engine(limits={"seqcol_memory_bytes": fits - 1}).seqcol(data)
+        below = fht.Engine("python", limits={"seqcol_memory_bytes": fits - 1}).seqcol(
+            data
+        )
         assert below.status == "rejected"
         assert below.diagnostic.code == "LIMIT.seqcol-memory-bytes"
         assert f"seqcol_memory_bytes limit of {fits - 1} bytes at record 1000" in (
             below.diagnostic.message
         )
     # A tiny seqcol_memory_bytes changes no verify report.
-    tiny = fht.Engine(limits={"seqcol_memory_bytes": 1})
+    tiny = fht.Engine("python", limits={"seqcol_memory_bytes": 1})
     fasta = b";~a: 1\n>s\nACGT\n"
     a = tiny.verify(fasta, container="fasta")
     b = default.verify(fasta, container="fasta")
@@ -812,7 +816,7 @@ def test_seqcol_memory_bytes_limit_default_boundary_and_raise():
     # in_memory_decompressed_bytes still bounds the FHR header lines the
     # strip stage holds before the collection starts.
     header = b"".join(b";~key%d: %s\n" % (i, b"v" * 40) for i in range(600))
-    small = fht.Engine(limits={"in_memory_decompressed_bytes": 64 << 10})
+    small = fht.Engine("python", limits={"in_memory_decompressed_bytes": 64 << 10})
     result = small.seqcol(header + b">s\nACGT\n")
     assert result.status == "rejected"
     assert result.diagnostic.code == "LIMIT.in-memory-decompressed-bytes"
