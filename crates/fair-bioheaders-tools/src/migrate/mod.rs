@@ -28,6 +28,66 @@
 //! JSON writer (A7), decide step 9 (the returned ledger entry), and check
 //! the written output (M10.1). `style.rs` is the side scan that lists the
 //! comments and block scalars a rewrite drops (M5.1).
+//!
+//! # Public surface
+//!
+//! The module was `#[doc(hidden)]` through P8 and became visible in P9.
+//! David's decision on T054a item 19 (2026-12-23): its public surface is
+//! documented before it is relied on. The list below is exhaustive and is
+//! the same as `contracts/migrate.md` M13.1 "Public items"; anything not
+//! listed is crate-private, or `#[doc(hidden)]` and not part of the API.
+//! Every public struct and enum is `#[non_exhaustive]` (STABILITY.md
+//! section 8), and every public function runs under the engine's panic
+//! guard.
+//!
+//! - Entry points on [`Engine`]: [`Engine::migrate_bytes`],
+//!   [`Engine::migrate_path`], [`Engine::migrate_stream`].
+//! - Options: [`MigrateOptions`] (fields `operations`, `edits`, `ledger`,
+//!   `check_only`, `label`; [`MigrateOptions::from_json`]),
+//!   [`PatchOperation`], [`Edit`], [`Pointer`] ([`Pointer::parse`],
+//!   [`Pointer::as_str`], [`Pointer::tokens`], [`Pointer::is_root`],
+//!   `FromStr`, `Display`) and [`parse_patch`].
+//! - Ledger: [`Ledger`] ([`Ledger::from_sources`],
+//!   [`Ledger::from_sources_with`], [`Ledger::from_json`],
+//!   [`Ledger::from_json_with`], [`Ledger::merge`], [`Ledger::insert`],
+//!   [`Ledger::lookup`], [`Ledger::entries`], [`Ledger::to_json`],
+//!   [`Ledger::rewrite_json`]), [`LedgerEntry`] (fields `file`,
+//!   `header_type`, `old`, `new`; [`LedgerEntry::new`],
+//!   [`LedgerEntry::is_identity`]) and [`LedgerSource`] (fields `source`,
+//!   `document`; [`LedgerSource::new`]).
+//! - Result: [`Migration`] (fields `status`, `output`, `source`, `target`,
+//!   `checksum_before`, `checksum_verified`, `checksum_after`, `changes`,
+//!   `needs`, `source_warnings`, `warnings`, `diagnostics`,
+//!   `ledger_entry`, `output_bytes`; [`Migration::refused_by_limit`],
+//!   [`Migration::to_json`]); with all their fields public, [`Target`],
+//!   [`Change`], [`Need`], [`Suggestion`] and [`SuggestedOperation`]; and
+//!   the vocabularies
+//!   [`MigrateStatus`], [`UsageCode`], [`NeedReason`], [`ChangeKind`] and
+//!   [`OperationName`] (each with `as_str` and `Display`).
+//! - Files and streams: [`PathMigration`] (field `migration`;
+//!   [`PathMigration::commit`]), [`MigrateStream`]
+//!   ([`MigrateStream::with_output_budget`], [`MigrateStream::hash`],
+//!   [`MigrateStream::end_hash`], [`MigrateStream::write`],
+//!   [`MigrateStream::finish`]) and [`MigratePhase`] (`Write {
+//!   output_bytes }`, `Done`).
+//! - Paths: [`MigratePaths`] (fields `input`, `output`, `report`,
+//!   `ledgers`, `patch`; [`MigratePaths::new`]), [`check_paths`] and
+//!   [`AtomicOutput`] ([`AtomicOutput::create`],
+//!   [`AtomicOutput::write_all`], [`AtomicOutput::commit`]).
+//! - Errors: [`MigrateError`] (variants `Usage`, `OutOfMemory`, `Engine`;
+//!   [`MigrateError::usage_code`], [`MigrateError::engine_error`],
+//!   [`MigrateError::to_json`], and for bindings
+//!   [`MigrateError::bad_options`], [`MigrateError::out_of_memory`],
+//!   [`MigrateError::out_of_memory_after`]) and the opaque
+//!   [`ErrorContext`].
+//!
+//! Not API: `Migration::to_json_value`, `MigrateError::to_json_value`
+//! (for the C ABI's `camelCase` document) and `vocabularies` (for the
+//! registry snapshot) are public only so that sibling crates and tests can
+//! reach them, and are `#[doc(hidden)]`. The M9 document's `container`,
+//! `compression` and `operations_applied` are not `Migration` fields in
+//! the API (T054a item 9: private until a consumer needs them); read them
+//! from [`Migration::to_json`].
 
 mod file;
 mod ledger;
@@ -211,7 +271,9 @@ vocabulary! {
 
 vocabulary! {
     /// The input's compression (the document's `compression`, M9).
-    pub Compression {
+    /// Crate-private with the `Migration` field it types (T054a item 9);
+    /// its values are in the vocabulary snapshot (`migrateCompression`).
+    pub(crate) Compression {
         /// Not compressed.
         Plain => "plain",
         /// gzip.
@@ -584,17 +646,19 @@ struct ReadError {
     message: String,
 }
 
-/// The reader limits of an options or patch document (M12): each document
-/// is at most `metadata_bytes`; its nodes at most five times `yaml_nodes`
+/// The reader limits of an options or patch document (M12, provisionally
+/// accepted by David on T054a item 13, 2026-12-23): each document is at
+/// most `metadata_bytes`; its nodes at most five times `yaml_nodes`
 /// (operations plus edits are at most `yaml_nodes`, each a few nodes and
-/// its value); its depth the record's plus the three levels that wrap an
+/// its value); its depth `yaml_depth` plus the three levels that wrap an
 /// operation value; its scalars at most `metadata_bytes` (a ledger's text
-/// is one string of the options document). Operation values are held to
-/// the record limits when they apply.
-fn document_limits(engine: &Engine) -> YamlLimits {
+/// is one string of the options document). The arithmetic saturates, so
+/// a raised limit near `u64::MAX` cannot overflow. Operation values are
+/// held to the record limits when they apply.
+pub(crate) fn document_limits(engine: &Engine) -> YamlLimits {
     let record = engine.yaml_limits();
     YamlLimits {
-        nodes: record.nodes.saturating_mul(5).saturating_add(16),
+        nodes: record.nodes.saturating_mul(5),
         depth: record.depth.saturating_add(3),
         scalar_bytes: engine.limit(LimitKind::MetadataBytes).unwrap_or(u64::MAX),
     }
@@ -995,13 +1059,17 @@ pub struct Migration {
     pub ledger_entry: Option<LedgerEntry>,
     /// Bytes of output (`Migrated`), else 0.
     pub output_bytes: u64,
+    // The next three are written to the M9 document (`container`,
+    // `compression`, `operations_applied`) but are not Rust API: David's
+    // T054a item 9 (2026-12-23) keeps them crate-private until a consumer
+    // needs them. Read them from `to_json`.
     /// The container read (the document's `container`); `None` when
     /// sniffing did not decide it.
-    pub container: Option<Container>,
+    pub(crate) container: Option<Container>,
     /// The input's compression; `None` before it was read.
-    pub compression: Option<Compression>,
+    pub(crate) compression: Option<Compression>,
     /// Operations and edits applied.
-    pub operations_applied: u64,
+    pub(crate) operations_applied: u64,
     /// The source record's `schema` and `schemaVersion` (the document's
     /// `source.schema`, `source.schema_version`).
     pub(crate) source_schema: Option<Value>,

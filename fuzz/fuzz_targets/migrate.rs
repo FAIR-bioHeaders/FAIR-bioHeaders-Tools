@@ -291,7 +291,16 @@ fuzz_target!(|data: &[u8]| {
         assert!(options.check_only);
         return;
     };
-    let read = migration.container.expect("a migrated container");
+    // `Migration::container` is crate-private (T054a item 9): under
+    // `Auto` the output's own sniff names the container read.
+    let read = if container == Container::Auto {
+        engine
+            .verify_bytes(Operation::Verify, Container::Auto, output)
+            .unwrap()
+            .container
+    } else {
+        container
+    };
     let report = engine
         .verify_bytes(Operation::Verify, read, output)
         .unwrap();
