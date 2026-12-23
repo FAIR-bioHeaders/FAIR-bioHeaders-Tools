@@ -27,7 +27,9 @@ Wasm Maven files of a `core-v*` release for a maintainer to publish;
 publish to npm). The Wasm interface moves to 0.11 for the separate FHGM
 evidence report (Tools#326), which is breaking for JavaScript callers of
 `fhgmCheckModels`; see below. The C ABI moves to 0.8 for `migrate`
-(additive: every 0.7 symbol is unchanged); see below.
+(additive: every 0.7 symbol is unchanged); see below. The Python binding gains
+`migrate`, and its `Engine()` default profile moves from `python` to
+`family-1` (behaviour change for callers that pass no profile); see below.
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -525,6 +527,54 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   call, failed commits of both handles, a non-NULL empty path, a NULL
   ledger-path entry; the fault test covers metadata and FASTA input, and
   the tests that combine there share a lock (the hook is process-wide).
+
+Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
+- **`migrate` in the Python binding** (task T061;
+  `specs/020-spec-v1-support/contracts/migrate.md` M13.2; the binding copies
+  the C ABI 0.8 choices). `Engine.migrate(data, container, operations=None,
+  edits=None, ledger=None, check=False, label=None)` returns the M9
+  document (`snake_case`, `report_version` 1.0) plus `output` (the migrated
+  bytes, always plain, or None). `Engine.migrate_path(input, output=None,
+  container="auto", report=None, ledgers=(), patch=None, *, operations,
+  edits, ledger, check, label)` returns a `PathMigration`: `report`,
+  `commit()` (renames the temporary output into place), `ledger_merge()`
+  (only after a successful commit of a migrated file, never for a check),
+  `close()`, and a context manager that deletes an uncommitted output.
+  `Engine.ledger_merge(ledger_json, entry, *, source="ledger")` writes the
+  `snake_case` ledger through `Ledger::rewrite_json`;
+  `fair_bioheaders_tools.migrate_check_paths(...)` and
+  `AtomicOutput(target)` (`write`, `commit`, `close`, context manager) are
+  the path checks and atomic writes for the host's report, ledger and
+  compressed output. `operations`, `edits` and `ledger` take lists (Decimal
+  values kept exactly) or JSON text; each part is read as its own options
+  member, so text cannot set another option. Errors: a usage error is
+  `MigrateUsageError` (a `ValueError`, with `code`, `pointer` and
+  `document`, the M9.2 error document), including `bad-options` for an
+  unknown container or an empty or NUL path; out of memory is `MemoryError`,
+  I/O an `OSError` errno subclass, and engine failures the binding's usual
+  exceptions, each with `document`; host misuse of a result's state (a
+  second commit, a commit after `close`, a write after a commit, the ledger
+  of a check or of an uncommitted migrated file) is `RuntimeError` with
+  plain text (T054a item 29). Engine work runs with the interpreter
+  detached.
+
+Changed (specs/020 T022b, T022c):
+- **Behaviour change: the Python binding's `Engine()` default profile is
+  now `family-1`**, the Rust, C and Wasm default (raw-main read as v1.0.0,
+  rule V8, and the v1.0.0 targets `migrate` needs). Pass `"python"` to keep
+  the previous reading; Tools-Python names it explicitly
+  (`_engine.PROFILE`), and so does this repository's copy of the toolkit
+  (`bioheaders/_engine.py`). The binding's tests that compare with the
+  toolkit 0.13 reference run `python` explicitly.
+- **The toolkit's `cross_check` reads the v1.0.0 taxon forms under an
+  FHGFF3 2.0 contract** (T022c, the precondition for T022b): the anchored
+  OBO PURL `http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>` and exact
+  ITIS TSN comparison, with the engine's mismatch, mixed-authority and "not
+  compared" wording (T026b). `cross_check(metadata, directives, *,
+  v1_forms=None)` decides from the record's selected contract
+  (`v1_taxon_forms`); earlier contracts are unchanged. The header-report
+  parity manifest gains nine `##species`/`taxon.uri` OBO and ITIS entries
+  (2437 entries; under the FHGFF3 1.x contracts neither form is read).
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**

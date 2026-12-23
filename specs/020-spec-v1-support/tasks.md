@@ -69,15 +69,32 @@ the merge command to a maintainer.
   and C-SOURCE pass unchanged under `family-1`; parity tests against the toolkit 0.13 reference
   run `python` explicitly. Default engine start-up 5.2 ms / 3.11 MB live heap (`python` 3.9 ms
   / 2.38 MB).
-- [ ] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
+- [x] T022b P11 (or with Tools-Python's v1.0.0 schemas, decision 7): move the PyO3 `Engine()`
   default to `family-1` once Tools-Python passes a profile or reads v1.0.0.
-- [ ] T022c P11 precondition for T022b (P4 review, Tools#362): before PyO3 flips to `family-1`,
+  Done in P11: the condition is met (Tools-Python `main` names the `python` profile,
+  `_engine.PROFILE`; its CHANGELOG "Unreleased"), and T022c is done. `Engine()` and
+  `NativeEngine` default to `family-1` (a behaviour change in `crates/CHANGELOG.md`); this
+  repository's toolkit copy (`bioheaders/_engine.py`) now passes `PROFILE = "python"` as
+  Tools-Python does; the binding's tests that compare with the toolkit 0.13 reference
+  (conformance, header report, writers, strip, parent links, W6) pass `"python"`
+  explicitly, and `test_versions_and_provenance` pins the new default.
+- [x] T022c P11 precondition for T022b (P4 review, Tools#362): before PyO3 flips to `family-1`,
   Python `cross_check` / `_TAXON_ID` (`bioheaders/__init__.py`) reads the OBO PURL
   (`http(s)://purl.obolibrary.org/obo/NCBITaxon_<id>`, anchored) and compares exact ITIS TSNs
   as T026b does (mismatch, mixed-authority and "not compared" wording), both only under an
   FHGFF3 2.0 contract, as the engine does; and the
   header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
   `##species` entries.
+  Done in P11: `cross_check(metadata, directives, *, v1_forms=None)` reads both forms under an
+  FHGFF3 2.0 contract (`v1_taxon_forms(metadata)`: the record selects an FHGFF3 contract whose
+  `schemaVersion` enum is major 2 or later; this toolkit bundles no v1.0.0, so today that is
+  never true outside tests), with the engine's wording and its `str::trim` and ASCII-digit
+  rules; earlier contracts keep `_TAXON_ID` unchanged. `tests/fhgff3_test.py` ports the
+  engine's `species_cross_check_v100_forms` and `species_cross_check_itis` cases. The manifest
+  gains nine OBO/ITIS `##species` and `taxon.uri` entries (2437; Rust, Python and Wasm pins
+  updated), built by the generator's own steps; their reference results came from this
+  checkout's `bioheaders` (no FHGFF3 2.0 reference exists in the toolkit 0.13), which the
+  generator's comment says.
 - [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
   over U+0000–U+FFFF against the compiled pattern; documented difference from `char::is_whitespace`.
 - [x] T024 [P] P3 Tests: blank `genome`/`proteome`/`annotation`/`version`, blank author and
@@ -474,6 +491,50 @@ the merge command to a maintainer.
     makes such engines impractical anyway), or add a small constant for the wrapper? M12 notes
     it.
 
+  **P11 (PyO3) questions for David** (T061, T022b, T022c; the binding copies the C ABI where
+  M13.2 is silent):
+  (30) **Decide.** `AtomicOutput` as a context manager: M13.1 says dropping without a commit
+  deletes the file and names "Python: leaving the `with` block on an exception". P11 deletes
+  the temporary file on *any* exit without `commit()` (no commit on a clean exit), as the
+  `migrate_path` result does and as the C ABI's free does. Keep explicit commits, or commit
+  on a clean exit?
+  (31) **Decide.** `migrate_check_paths(...)` and `AtomicOutput(target)` have no engine in
+  M13.2, but their M9.2 error documents carry provenance (the C ABI passes an engine for
+  that). P11 adds a keyword `engine=None`, defaulting to one cached `Engine()` (`family-1`).
+  Keep, or drop the provenance from these documents?
+  (32) **Decide.** M13.2 lists only `Engine.ledger_merge(ledger_json, entry)`, which cannot
+  know whether the entry's output is committed. P11 adds `PathMigration.ledger_merge(
+  ledger_json=None, *, source="ledger")`, which, like `fh_migrated_ledger_json`, raises
+  `RuntimeError` for a check and for a migrated result before a successful commit, and gives
+  both calls a keyword `source` (the ledger's name in line-numbered messages; default
+  `"ledger"`). `entry` is the report's `ledger_entry` dict or None; another shape is
+  `TypeError`. Add these to M13.2?
+  (33) **Decide.** A Python argument of the wrong type (`operations=42`, an `object()` value,
+  `check=1`, a non-`str` label) raises `TypeError` with no document, before the engine runs;
+  wrong *values* (unknown container, empty or NUL path, malformed JSON text) are
+  `MigrateUsageError` `bad-options` with the document, as the C ABI's unreadable arguments.
+  Should type errors be `bad-options` too?
+  (34) **Decide.** As in the C ABI, `migrate_path`'s `ledgers` are paths for the same-file check
+  only; the ledgers' text goes in `ledger` (`{"source", "document"}` items), so a host reads
+  them itself. Should the Python binding read the `ledgers` files when `ledger` is not given?
+  (35) *Informational.* `operations`, `edits` and `ledger` given as JSON text are each read as
+  the first member of their own options document, followed by every other option at its
+  default, so text that is not exactly one JSON value is refused (a repeated or unknown key)
+  and cannot set another option. The M12 options limits (`metadata_bytes`, 5 × `yaml_nodes`,
+  `yaml_depth` + 3) therefore apply per part, not to the three together, and a message's
+  position counts from the start of that document. M12 could say so for the bindings.
+  (36) **Decide.** Signature details M13.2 leaves open: `migrate_path`'s arguments after
+  `patch` are keyword-only (the `...`); `migrate`'s follow M13.2 positionally. The usage error
+  is `MigrateUsageError`, a `ValueError` subclass (M6.5) but not an `EngineError` subclass;
+  `check` must be a `bool`. `PathMigration.report` and `commit()` return the same dict
+  object. Confirm, or name the exception and classes in M13.2.
+  (37) *Informational (T022c).* The toolkit bundles no v1.0.0, so `cross_check` reads the new
+  taxon forms only when a record selects an FHGFF3 2.0 contract, which today happens only in
+  tests (a monkeypatched selection); the engine's FHGFF3 2.0 branch therefore has no
+  header-report reference to compare with until the toolkit reads v1.0.0. The nine new
+  manifest entries exercise the FHGFF3 1.x branch, with reference results from this
+  checkout's toolkit rather than the pinned Tools-Python commit.
+
   **Review-thread fixes (graphify-labs bot, PRs #378 to #381)**, kept apart from David's
   decisions above. Each is a separate commit on `v1-t054a-decisions`; CHANGELOG "Fixed
   (automated review threads)".
@@ -558,9 +619,21 @@ the merge command to a maintainer.
   (`Migration::to_json_value`, `MigrateError::to_json_value`, hidden), never re-parsed;
   `fh_migrated_refused_by_limit`; `MigrateError::bad_options`, `out_of_memory` and
   `out_of_memory_after` are public; M13.2 now lists the shipped signatures.
-- [ ] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
+- [x] T061 [P] P11 PyO3: `Engine.migrate(data, container, operations=None, edits=None,
   ledger=None, ...)`, `Engine.migrate_path(...)` with `.commit()`, `Engine.ledger_merge`,
   `migrate_check_paths`, `AtomicOutput`; tests.
+  Done in `crates/fair-bioheaders-tools-python` (`src/migrate.rs`, the package's
+  `__init__.py`, `tests/test_migrate.py`, README "Migrate (ABI 0.8)"): the M13.2 signatures,
+  the M9 document as a `snake_case` dict plus `output`; `PathMigration` (`report`, `commit`,
+  `ledger_merge`, `close`, context manager); `migrate_check_paths` and `AtomicOutput` take an
+  optional `engine` for the error document's provenance (default `Engine()`). Errors copy the
+  C ABI (T054a item 29): usage errors are `MigrateUsageError` (a `ValueError`; `code`,
+  `pointer`, `document`), `bad-options` for an unknown container or an empty or NUL path;
+  `MemoryError`, `OSError` and the engine exceptions carry `document`; host misuse is
+  `RuntimeError` with plain text; wrong Python types are `TypeError`. `operations`, `edits`
+  and `ledger` take lists (exact `int`, `float` repr, `Decimal`) or JSON text, each read as
+  its own options member followed by every other option's default, so text that is not one
+  JSON value is refused. Engine work runs detached. Open points: T054a items 30 to 37.
 - [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
   `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
   `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
