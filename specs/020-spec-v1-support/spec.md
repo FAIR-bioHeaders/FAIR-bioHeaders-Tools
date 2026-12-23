@@ -84,7 +84,9 @@ Rulings (Adam, 2026-12-20) after a review of #331, carried by its revised head `
   error; the warning code stays for earlier and unreadable versions (research R-06).
 - Q: `taxon.uri` forms? → A: Whatever the bundled v1.0.0 bytes say; the engine has no list of
   its own for validation. The only native use is the FHGFF3 `##species` comparison, which takes
-  the NCBI taxid from every NCBI form and skips ITIS (research R-07).
+  the NCBI taxid from every NCBI form and skips ITIS (research R-07). Superseded for ITIS by
+  T026b (Tools#362): ITIS TSNs are compared with each other, and ITIS next to NCBI is reported
+  as not directly comparable.
 - Q: Migrate? → A: An engine operation `migrate` (FHR 2.x → 3.0, FHP/FHGFF3 1.x → 2.0) with a
   host CLI `bioheaders migrate`. It changes only what it can decide from the record (schema URL,
   `schemaVersion`, R11 escaping, the checksum, listed normalizations, and parent checksums from
@@ -250,8 +252,12 @@ and agrees with the manifest's outcome and warning expectation, with no known ga
 - **FR-010**: R15: the minor gate (`R15.extension-not-in-version`) is not reported for contracts
   that accept a single minor; extension fields are allowed in every 3.0/2.0 record.
 - **FR-011**: FHGFF3 `##species`: the NCBI taxid is read from the identifiers.org, OBO PURL
-  (`http` and `https`), NCBI browser and NCBI Datasets forms; an ITIS `taxon.uri` skips the
-  comparison without a warning.
+  (`http` and `https`), NCBI browser and NCBI Datasets forms, and the ITIS TSN from the one
+  ITIS form the v1.0.0 contracts accept
+  (`https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=<TSN>`).
+  Two TSNs are compared as two taxids are (a mismatch is a warning of the same kind); an ITIS
+  TSN next to an NCBI taxid is reported as not directly comparable, even when the numbers
+  coincide, and no ITIS-NCBI mapping is inferred (T026b; Tools#362). All are warnings.
 - **FR-012**: Diagnostic codes are append-only: new `R11.raw-record-marker` (error),
   `V8.earlier-major` (warning) and the `MIGRATE.*` family; `diagnostics.snapshot.json` updated.
 - **FR-013**: Any native whitespace or non-blank test uses one shared predicate equal to the

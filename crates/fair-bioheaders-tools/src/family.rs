@@ -315,15 +315,69 @@ const OBO_TAXON: [&str; 2] = [
 const ITIS_TAXON: &str =
     "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value=";
 
-/// Whether a taxon URL is the ITIS form exactly: the prefix, then a TSN
-/// `[1-9][0-9]*` to the end of the trimmed value. Anything else is not ITIS.
-fn is_itis(value: &str) -> bool {
-    value.trim().strip_prefix(ITIS_TAXON).is_some_and(|tsn| {
+/// The ITIS TSN in a taxon URL of the ITIS form exactly: the prefix, then a
+/// TSN `[1-9][0-9]*` to the end of the trimmed value. Anything else is not
+/// ITIS. The v1.0.0 contracts accept this one ITIS form only.
+fn itis_tsn(value: &str) -> Option<&str> {
+    value.trim().strip_prefix(ITIS_TAXON).filter(|tsn| {
         tsn.bytes()
             .next()
             .is_some_and(|b| (b'1'..=b'9').contains(&b))
             && tsn.bytes().all(|b| b.is_ascii_digit())
     })
+}
+
+/// The taxonomy authority of an identifier read under the v1.0.0 forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authority {
+    Ncbi,
+    Itis,
+}
+
+impl Authority {
+    /// The identifier's name in the same-authority mismatch warning (the
+    /// NCBI wording is the toolkit's `cross_check` unchanged).
+    fn id_label(self) -> &'static str {
+        match self {
+            Authority::Ncbi => "taxonomy ID",
+            Authority::Itis => "ITIS TSN",
+        }
+    }
+
+    /// The identifier's full name in the mixed-authority warning. This one
+    /// says "NCBI Taxonomy ID" where `id_label` says "taxonomy ID": the
+    /// same-authority NCBI message is the Python toolkit's `cross_check`
+    /// text, kept byte-identical for parity, while the mixed message is new
+    /// and must name both authorities to be understood.
+    fn id_name(self) -> &'static str {
+        match self {
+            Authority::Ncbi => "NCBI Taxonomy ID",
+            Authority::Itis => "ITIS TSN",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Authority::Ncbi => "NCBI Taxonomy",
+            Authority::Itis => "ITIS",
+        }
+    }
+}
+
+/// The authority and identifier of a taxon URL or `##species` value under
+/// the v1.0.0 forms: an exact ITIS URL gives its TSN, any NCBI form its
+/// taxid. A value that starts with the ITIS prefix but is not exactly the
+/// ITIS form (`...search_value=1&id=9606`) is neither: it is not read as an
+/// NCBI taxid. ITIS and NCBI numbers are never mapped onto each other.
+fn v1_taxon(value: Option<&str>) -> Option<(Authority, String)> {
+    let value = value?;
+    if let Some(tsn) = itis_tsn(value) {
+        return Some((Authority::Itis, tsn.to_owned()));
+    }
+    if value.trim().starts_with(ITIS_TAXON) {
+        return None;
+    }
+    taxon_id(Some(value), true).map(|id| (Authority::Ncbi, id))
 }
 
 /// Whether the selected contract file is FHGFF3 2.0 or a later major, under
@@ -341,10 +395,12 @@ pub fn v1_taxon_forms(schema_file: &str) -> bool {
 ///
 /// `v1_forms` is true only when the selected contract is FHGFF3 2.0
 /// ([`v1_taxon_forms`]). Then the OBO PURL yields its taxid, and an ITIS
-/// `taxon.uri` has no NCBI taxid, so `##species` is not compared with it
-/// and no warning is given (docs/FHGFF3.md, Native directives; specs/020
-/// FR-011). Otherwise the comparison is the toolkit's `cross_check`
-/// unchanged: earlier contracts do not allow these forms.
+/// URL its TSN: two ITIS TSNs are compared as two NCBI taxids are, while an
+/// ITIS TSN next to an NCBI taxid is reported as not directly comparable,
+/// even when the digits coincide; no ITIS-NCBI mapping is inferred
+/// (specs/020 FR-011, T026b; Tools#362). Otherwise the comparison is the
+/// toolkit's `cross_check` unchanged: earlier contracts do not allow these
+/// forms.
 pub fn directive_warnings(
     record: &Value,
     directives: &[(String, String)],
@@ -360,17 +416,39 @@ pub fn directive_warnings(
     if let (Some(taxon @ Value::Object(_)), Some(species)) = (record.get("taxon"), get("##species"))
     {
         let uri = taxon.get("uri").and_then(Value::as_str);
-        let itis = v1_forms && uri.is_some_and(is_itis);
-        match (taxon_id(uri, v1_forms), taxon_id(Some(species), v1_forms)) {
-            _ if itis => {}
-            (Some(header), Some(native)) if header != native => messages.push(format!(
-                "taxon {} (taxonomy ID {header}) differs from ##species {species} (taxonomy ID {native})",
-                uri.unwrap_or("None")
-            )),
-            (Some(_), Some(_)) => {}
-            _ => messages.push(format!(
-                "taxon not compared with ##species {species} (no NCBI Taxonomy ID found in one of them)"
-            )),
+        let shown = uri.unwrap_or("None");
+        if v1_forms {
+            match (v1_taxon(uri), v1_taxon(Some(species))) {
+                (Some((a, header)), Some((b, native))) if a == b => {
+                    if header != native {
+                        let label = a.id_label();
+                        messages.push(format!(
+                            "taxon {shown} ({label} {header}) differs from ##species {species} ({label} {native})"
+                        ));
+                    }
+                }
+                (Some((a, header)), Some((b, native))) => messages.push(format!(
+                    "taxon {shown} ({} {header}) and ##species {species} ({} {native}) are not directly \
+                     comparable: {} and {} are separate authorities and no mapping between them is inferred",
+                    a.id_name(),
+                    b.id_name(),
+                    a.name(),
+                    b.name()
+                )),
+                _ => messages.push(format!(
+                    "taxon not compared with ##species {species} (no NCBI Taxonomy ID or ITIS TSN found in one of them)"
+                )),
+            }
+        } else {
+            match (taxon_id(uri, false), taxon_id(Some(species), false)) {
+                (Some(header), Some(native)) if header != native => messages.push(format!(
+                    "taxon {shown} (taxonomy ID {header}) differs from ##species {species} (taxonomy ID {native})"
+                )),
+                (Some(_), Some(_)) => {}
+                _ => messages.push(format!(
+                    "taxon not compared with ##species {species} (no NCBI Taxonomy ID found in one of them)"
+                )),
+            }
         }
     }
     let reference = record
@@ -550,16 +628,16 @@ mod tests {
     /// L3: ITIS is the exact prefix and a TSN `[1-9][0-9]*` to the end.
     #[test]
     fn itis_is_anchored() {
-        assert!(is_itis(ITIS));
-        assert!(is_itis(&format!(" {ITIS}\t")));
-        assert!(!is_itis(""));
-        assert!(!is_itis("abc"));
-        assert!(!is_itis(ITIS.trim_end_matches(char::is_numeric)));
-        assert!(!is_itis(&ITIS.replace("=180092", "=0180092")));
-        assert!(!is_itis(&ITIS.replace("=180092", "=abc")));
-        assert!(!is_itis(&format!("{ITIS}&id=9606")));
-        assert!(!is_itis(&format!("{ITIS}/")));
-        assert!(!is_itis(&ITIS.replace("https:", "http:")));
+        assert_eq!(itis_tsn(ITIS), Some("180092"));
+        assert_eq!(itis_tsn(&format!(" {ITIS}\t")), Some("180092"));
+        assert_eq!(itis_tsn(""), None);
+        assert_eq!(itis_tsn("abc"), None);
+        assert_eq!(itis_tsn(ITIS.trim_end_matches(char::is_numeric)), None);
+        assert_eq!(itis_tsn(&ITIS.replace("=180092", "=0180092")), None);
+        assert_eq!(itis_tsn(&ITIS.replace("=180092", "=abc")), None);
+        assert_eq!(itis_tsn(&format!("{ITIS}&id=9606")), None);
+        assert_eq!(itis_tsn(&format!("{ITIS}/")), None);
+        assert_eq!(itis_tsn(&ITIS.replace("https:", "http:")), None);
     }
 
     #[test]
@@ -609,9 +687,45 @@ mod tests {
         )]
     }
 
+    /// The "not compared" warning under the FHGFF3 2.0 contract, where an
+    /// ITIS TSN is a recognised identifier too.
+    fn not_compared_v1(species: &str) -> Vec<String> {
+        vec![format!(
+            "taxon not compared with ##species {species} (no NCBI Taxonomy ID or ITIS TSN found in one of them)"
+        )]
+    }
+
+    fn not_compared_by(species: &str, v1: bool) -> Vec<String> {
+        if v1 {
+            not_compared_v1(species)
+        } else {
+            not_compared(species)
+        }
+    }
+
+    /// (identifier name, authority name) in the mixed-authority warning.
+    type Named = (&'static str, &'static str);
+    const ITIS_A: Named = ("ITIS TSN", "ITIS");
+    const NCBI_A: Named = ("NCBI Taxonomy ID", "NCBI Taxonomy");
+
+    fn not_comparable(
+        uri: &str,
+        (header_id, header_authority): Named,
+        header: &str,
+        species: &str,
+        (native_id, native_authority): Named,
+        native: &str,
+    ) -> Vec<String> {
+        vec![format!(
+            "taxon {uri} ({header_id} {header}) and ##species {species} ({native_id} {native}) are not \
+             directly comparable: {header_authority} and {native_authority} are separate authorities \
+             and no mapping between them is inferred"
+        )]
+    }
+
     /// specs/020 T026: under the FHGFF3 2.0 contract `##species` is compared
-    /// by taxid across the forms and an ITIS `taxon.uri` skips the
-    /// comparison silently; otherwise main's behaviour stands.
+    /// by taxid across the forms; otherwise main's behaviour stands. The
+    /// ITIS cases are in `species_cross_check_itis` (T026b).
     #[test]
     fn species_cross_check_v100_forms() {
         let ncbi = "https://identifiers.org/taxonomy:9606";
@@ -660,10 +774,10 @@ mod tests {
                 not_compared(uri)
             );
         }
-        // ITIS: skipped silently under the 2.0 contract only.
+        // ITIS next to NCBI: not comparable under the 2.0 contract only.
         assert_eq!(
             species_warnings(&taxon_record(ITIS), ncbi, true),
-            Vec::<String>::new()
+            not_comparable(ITIS, ITIS_A, "180092", ncbi, NCBI_A, "9606")
         );
         assert_eq!(
             species_warnings(&taxon_record(ITIS), ncbi, false),
@@ -680,29 +794,214 @@ mod tests {
             ] {
                 assert_eq!(
                     species_warnings(&taxon_record(&uri), ncbi, v1),
-                    not_compared(ncbi),
+                    not_compared_by(ncbi, v1),
                     "{uri} {v1}"
                 );
             }
-            let with_id = format!("{ITIS}&id=9606");
+        }
+        // Under earlier contracts a trailing `&id=` after the ITIS prefix is
+        // read as an NCBI taxid, as Python's `_TAXON_ID` reads it; under the
+        // 2.0 contract an ITIS-prefixed value is never read as NCBI.
+        let with_id = format!("{ITIS}&id=9606");
+        assert_eq!(
+            species_warnings(&taxon_record(&with_id), ncbi, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&with_id), mouse, false),
+            vec![format!(
+                "taxon {with_id} (taxonomy ID 9606) differs from ##species \
+                 {mouse} (taxonomy ID 10090)"
+            )]
+        );
+        for species in [ncbi, mouse] {
             assert_eq!(
-                species_warnings(&taxon_record(&with_id), ncbi, v1),
-                Vec::<String>::new(),
-                "{v1}"
-            );
-            assert_eq!(
-                species_warnings(&taxon_record(&with_id), mouse, v1),
-                vec![format!(
-                    "taxon {with_id} (taxonomy ID 9606) differs from ##species \
-                     {mouse} (taxonomy ID 10090)"
-                )],
-                "{v1}"
+                species_warnings(&taxon_record(&with_id), species, true),
+                not_compared_v1(species)
             );
         }
-        // An ITIS value in `##species` itself is still not compared.
+        // An ITIS value in `##species` next to an NCBI `taxon.uri`.
         assert_eq!(
             species_warnings(&taxon_record(ncbi), ITIS, true),
+            not_comparable(ncbi, NCBI_A, "9606", ITIS, ITIS_A, "180092")
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(ncbi), ITIS, false),
             not_compared(ITIS)
+        );
+    }
+
+    /// specs/020 T026b (Tools#362): under the FHGFF3 2.0 contract two ITIS
+    /// TSNs are compared; ITIS next to any NCBI form is not directly
+    /// comparable, also when the numbers coincide; no mapping is inferred.
+    /// Earlier contracts keep the toolkit's `cross_check` wording.
+    #[test]
+    fn species_cross_check_itis() {
+        let itis = |tsn: &str| format!("{ITIS_TAXON}{tsn}");
+        let other = itis("180091");
+        let ncbi = "https://identifiers.org/taxonomy:9606";
+        let obo = "https://purl.obolibrary.org/obo/NCBITaxon_9606";
+        let itis_9606 = itis("9606");
+        // Matching TSNs: no warning (surrounding whitespace is trimmed).
+        assert!(species_warnings(&taxon_record(ITIS), ITIS, true).is_empty());
+        assert!(species_warnings(&taxon_record(ITIS), &format!("{ITIS} "), true).is_empty());
+        // Mismatching TSNs: the NCBI mismatch's form.
+        assert_eq!(
+            species_warnings(&taxon_record(ITIS), &other, true),
+            vec![format!(
+                "taxon {ITIS} (ITIS TSN 180092) differs from ##species {other} (ITIS TSN 180091)"
+            )]
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&other), ITIS, true),
+            vec![format!(
+                "taxon {other} (ITIS TSN 180091) differs from ##species {ITIS} (ITIS TSN 180092)"
+            )]
+        );
+        // Mixed authority, in each direction and with every NCBI form.
+        for n in [
+            ncbi,
+            obo,
+            "http://purl.obolibrary.org/obo/NCBITaxon_9606",
+            "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?id=9606",
+            "https://www.ncbi.nlm.nih.gov/datasets/taxonomy/9606/",
+        ] {
+            assert_eq!(
+                species_warnings(&taxon_record(ITIS), n, true),
+                not_comparable(ITIS, ITIS_A, "180092", n, NCBI_A, "9606"),
+                "{n}"
+            );
+            assert_eq!(
+                species_warnings(&taxon_record(n), ITIS, true),
+                not_comparable(n, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
+                "{n}"
+            );
+            // Coinciding digits are still not comparable.
+            assert_eq!(
+                species_warnings(&taxon_record(&itis_9606), n, true),
+                not_comparable(&itis_9606, ITIS_A, "9606", n, NCBI_A, "9606"),
+                "{n}"
+            );
+            assert_eq!(
+                species_warnings(&taxon_record(n), &itis_9606, true),
+                not_comparable(n, NCBI_A, "9606", &itis_9606, ITIS_A, "9606"),
+                "{n}"
+            );
+        }
+        // One side has no recognised identifier.
+        for (uri, species) in [(ITIS, "abc"), ("abc", ITIS)] {
+            assert_eq!(
+                species_warnings(&taxon_record(uri), species, true),
+                not_compared_v1(species)
+            );
+        }
+        // A near-ITIS value is not ITIS.
+        let zero = ITIS.replace("=180092", "=0180092");
+        assert_eq!(
+            species_warnings(&taxon_record(ITIS), &zero, true),
+            not_compared_v1(&zero)
+        );
+        // Earlier contracts: no ITIS reading, wording unchanged.
+        for (uri, species) in [
+            (ITIS, ITIS),
+            (ITIS, other.as_str()),
+            (itis_9606.as_str(), ncbi),
+            (ncbi, itis_9606.as_str()),
+        ] {
+            assert_eq!(
+                species_warnings(&taxon_record(uri), species, false),
+                not_compared(species),
+                "{uri} {species}"
+            );
+        }
+        // An ITIS-prefixed value with a trailing `&id=` is not read as NCBI,
+        // on either side: "not compared", never a match.
+        let prefixed = format!("{ITIS_TAXON}1&id=9606");
+        assert_eq!(v1_taxon(Some(&prefixed)), None);
+        assert_eq!(
+            v1_taxon(Some(&format!("{ITIS} "))),
+            Some((Authority::Itis, "180092".to_owned()))
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(ncbi), &prefixed, true),
+            not_compared_v1(&prefixed)
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&prefixed), ncbi, true),
+            not_compared_v1(ncbi)
+        );
+        // A missing or non-string `taxon.uri` has no identifier. The "not
+        // compared" warning shows only `##species`, so the uri's `None` never
+        // appears in it.
+        for record in [
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x"}}"#,
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x", "uri": 9606}}"#,
+            r#"{"schemaVersion": "2.0", "taxon": {"name": "x", "uri": null}}"#,
+        ] {
+            for species in [ITIS, ncbi] {
+                assert_eq!(
+                    species_warnings(record, species, true),
+                    not_compared_v1(species),
+                    "{record} {species}"
+                );
+            }
+        }
+        // An NCBI id with a leading zero is still an NCBI form here (the
+        // toolkit's `_TAXON_ID` reads the digits as written; the schema, not
+        // this comparison, rejects it in `taxon.uri`): next to ITIS it is not
+        // comparable, and its digits are shown as written.
+        let zero_ncbi = "https://identifiers.org/taxonomy:09606";
+        assert_eq!(
+            species_warnings(&taxon_record(ITIS), zero_ncbi, true),
+            not_comparable(ITIS, ITIS_A, "180092", zero_ncbi, NCBI_A, "09606")
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(zero_ncbi), ITIS, true),
+            not_comparable(zero_ncbi, NCBI_A, "09606", ITIS, ITIS_A, "180092")
+        );
+        // A whitespace-padded ITIS `taxon.uri` is read; the uri is shown as
+        // recorded.
+        let padded = format!("  {ITIS} ");
+        assert!(species_warnings(&taxon_record(&padded), ITIS, true).is_empty());
+        assert_eq!(
+            species_warnings(&taxon_record(&padded), &other, true),
+            vec![format!(
+                "taxon {padded} (ITIS TSN 180092) differs from ##species {other} (ITIS TSN 180091)"
+            )]
+        );
+        assert_eq!(
+            species_warnings(&taxon_record(&padded), ncbi, true),
+            not_comparable(&padded, ITIS_A, "180092", ncbi, NCBI_A, "9606")
+        );
+        // An `http://` ITIS URL is not the accepted form, on either side.
+        let http = ITIS.replace("https:", "http:");
+        for (uri, species) in [
+            (http.as_str(), ITIS),
+            (ITIS, http.as_str()),
+            (http.as_str(), ncbi),
+            (ncbi, http.as_str()),
+        ] {
+            assert_eq!(
+                species_warnings(&taxon_record(uri), species, true),
+                not_compared_v1(species),
+                "{uri} {species}"
+            );
+        }
+        // The NCBI comparison is unchanged under the 2.0 contract.
+        assert_eq!(
+            species_warnings(&taxon_record(ncbi), obo, true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            species_warnings(
+                &taxon_record(ncbi),
+                "https://identifiers.org/taxonomy:10090",
+                true
+            ),
+            vec![format!(
+                "taxon {ncbi} (taxonomy ID 9606) differs from ##species \
+                 https://identifiers.org/taxonomy:10090 (taxonomy ID 10090)"
+            )]
         );
     }
 

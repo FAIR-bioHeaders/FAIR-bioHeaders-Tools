@@ -11,8 +11,9 @@
 //! Pointer in the engine's jsonschema message form, and for an author whose
 //! `uri` contradicts its `nameType` the error is the `then` branch's
 //! pattern, not an `allOf` wrapper. Accepted forms are valid with no error,
-//! and an FHGFF3 2.0 file citing the OBO PURL or ITIS form next to an NCBI
-//! `##species` carries no spurious directive warning.
+//! and an FHGFF3 2.0 file citing the OBO PURL next to an NCBI `##species`
+//! carries no spurious directive warning; an ITIS `taxon.uri` next to an
+//! NCBI `##species` carries the mixed-authority warning (T026b).
 //!
 //! The `##species` forms apply only when the selected contract is FHGFF3
 //! 2.0; `species_forms_follow_the_selected_contract` pins which contract
@@ -99,7 +100,6 @@ fn v100_taxon_and_author_identifiers_by_vector() {
         "fhp-fasta-fhp2-taxon-itis",
         "fhp-fasta-fhp2-taxon-obo-purl-https",
         "fhgff3-fhgff3v2-taxon-obo-purl",
-        "fhgff3-fhgff3v2-taxon-itis",
         "fhgff3-fhgff3v2-taxon-ncbi-datasets",
         "fasta-fhr3-author-identifiers",
         "fhp-fasta-fhp2-author-identifiers",
@@ -115,6 +115,27 @@ fn v100_taxon_and_author_identifiers_by_vector() {
             .collect();
         if !directive.is_empty() {
             wrong.push(format!("{id}: ##species warnings {directive:?}"));
+        }
+    }
+    // T026b (Tools#362): the ITIS vector cites TSN 180092 next to an NCBI
+    // `##species` (taxid 9606): valid, with the mixed-authority warning.
+    {
+        let id = "fhgff3-fhgff3v2-taxon-itis";
+        let r = report(id);
+        let errors = by(&r, Severity::Error);
+        if !errors.is_empty() {
+            wrong.push(format!("{id}: errors {errors:?}"));
+        }
+        let directive: Vec<String> = by(&r, Severity::Warning)
+            .into_iter()
+            .filter(|(code, _, _)| code == "FHGFF3.directive-mismatch")
+            .map(|(_, _, m)| m)
+            .collect();
+        let expected = not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606");
+        if directive != expected {
+            wrong.push(format!(
+                "{id}: ##species warnings {directive:?}, expected {expected:?}"
+            ));
         }
     }
     // Of the FHGFF3 vectors, only OBO and ITIS carry a `##species` line;
@@ -344,6 +365,38 @@ fn not_compared(species: &str) -> Vec<String> {
     )]
 }
 
+/// The "not compared" warning under FHGFF3 2.0, where ITIS is read too.
+fn not_compared_v1(species: &str) -> Vec<String> {
+    vec![format!(
+        "taxon not compared with ##species {species} (no NCBI Taxonomy ID or ITIS TSN found in one of them)"
+    )]
+}
+
+/// (identifier name, authority name) in the mixed-authority warning.
+type Named = (&'static str, &'static str);
+const ITIS_A: Named = ("ITIS TSN", "ITIS");
+const NCBI_A: Named = ("NCBI Taxonomy ID", "NCBI Taxonomy");
+
+/// The mixed-authority warning.
+fn not_comparable(
+    uri: &str,
+    (header_id, header_authority): Named,
+    header: &str,
+    species: &str,
+    (native_id, native_authority): Named,
+    native: &str,
+) -> Vec<String> {
+    vec![format!(
+        "taxon {uri} ({header_id} {header}) and ##species {species} ({native_id} {native}) are not \
+         directly comparable: {header_authority} and {native_authority} are separate authorities \
+         and no mapping between them is inferred"
+    )]
+}
+
+fn itis(tsn: &str) -> String {
+    format!("https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value={tsn}")
+}
+
 /// (case, engine, schema, schemaVersion, the selected contract file).
 type Case<'a> = (
     &'a str,
@@ -471,7 +524,16 @@ fn species_forms_follow_the_selected_contract() {
         // (taxon.uri, ##species, the expected directive warnings).
         for (uri, species, expected) in [
             (OBO, NCBI, if v1 { vec![] } else { not_compared(NCBI) }),
-            (ITIS, NCBI, if v1 { vec![] } else { not_compared(NCBI) }),
+            (
+                ITIS,
+                NCBI,
+                if v1 {
+                    not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606")
+                } else {
+                    not_compared(NCBI)
+                },
+            ),
+            (ITIS, ITIS, if v1 { vec![] } else { not_compared(ITIS) }),
             (NCBI, OBO, if v1 { vec![] } else { not_compared(OBO) }),
             (NCBI, NCBI, vec![]),
         ] {
@@ -504,6 +566,143 @@ fn species_forms_follow_the_selected_contract() {
                 )),
                 Err(e) => wrong.push(format!("{case}: header report error {e:?}")),
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// specs/020 T026b (Tools#362): under the selected FHGFF3 2.0 contract,
+/// verify and the header report compare ITIS TSNs, report ITIS next to NCBI
+/// as not directly comparable (also when the numbers coincide) and never
+/// map one onto the other; under FHGFF3 1.2 (V8) the wording is the
+/// toolkit's `cross_check` unchanged. All are warnings.
+#[test]
+fn itis_species_comparison_in_verify_and_header_report() {
+    let engine = Engine::new().expect("engine");
+    let v100 = "https://w3id.org/fair-bioheaders/fhgff3/v1.0.0";
+    let other = itis("180091");
+    let itis_9606 = itis("9606");
+    let prefixed = format!("{}&id=9606", itis("1"));
+    let mismatch = |uri: &str, a: &str, species: &str, b: &str| {
+        vec![format!(
+            "taxon {uri} (ITIS TSN {a}) differs from ##species {species} (ITIS TSN {b})"
+        )]
+    };
+    // (schema, schemaVersion, taxon.uri, ##species, expected warnings).
+    let cases: Vec<(&str, &str, &str, &str, Vec<String>)> = vec![
+        // Matching.
+        (v100, "'2.0'", ITIS, ITIS, vec![]),
+        // Mismatching, each way.
+        (
+            v100,
+            "'2.0'",
+            ITIS,
+            &other,
+            mismatch(ITIS, "180092", &other, "180091"),
+        ),
+        (
+            v100,
+            "'2.0'",
+            &other,
+            ITIS,
+            mismatch(&other, "180091", ITIS, "180092"),
+        ),
+        // Mixed authority: ITIS vs a plain NCBI id and the OBO PURL, each way.
+        (
+            v100,
+            "'2.0'",
+            ITIS,
+            NCBI,
+            not_comparable(ITIS, ITIS_A, "180092", NCBI, NCBI_A, "9606"),
+        ),
+        (
+            v100,
+            "'2.0'",
+            ITIS,
+            OBO,
+            not_comparable(ITIS, ITIS_A, "180092", OBO, NCBI_A, "9606"),
+        ),
+        (
+            v100,
+            "'2.0'",
+            NCBI,
+            ITIS,
+            not_comparable(NCBI, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
+        ),
+        (
+            v100,
+            "'2.0'",
+            OBO,
+            ITIS,
+            not_comparable(OBO, NCBI_A, "9606", ITIS, ITIS_A, "180092"),
+        ),
+        // Mixed authority with coinciding numbers, each way.
+        (
+            v100,
+            "'2.0'",
+            &itis_9606,
+            NCBI,
+            not_comparable(&itis_9606, ITIS_A, "9606", NCBI, NCBI_A, "9606"),
+        ),
+        (
+            v100,
+            "'2.0'",
+            NCBI,
+            &itis_9606,
+            not_comparable(NCBI, NCBI_A, "9606", &itis_9606, ITIS_A, "9606"),
+        ),
+        // No recognised identifier on one side.
+        (
+            v100,
+            "'2.0'",
+            ITIS,
+            "Homo sapiens",
+            not_compared_v1("Homo sapiens"),
+        ),
+        // An ITIS-prefixed value with a trailing `&id=` is not read as NCBI.
+        (v100, "'2.0'", NCBI, &prefixed, not_compared_v1(&prefixed)),
+        // The NCBI comparison is unchanged.
+        (
+            v100,
+            "'2.0'",
+            NCBI,
+            "https://identifiers.org/taxonomy:10090",
+            vec![format!(
+                "taxon {NCBI} (taxonomy ID 9606) differs from ##species \
+                 https://identifiers.org/taxonomy:10090 (taxonomy ID 10090)"
+            )],
+        ),
+        // FHGFF3 1.2 (V8): ITIS is not read; the wording is unchanged.
+        (RAW_MAIN, "'1.2'", ITIS, ITIS, not_compared(ITIS)),
+        (RAW_MAIN, "'1.2'", &itis_9606, NCBI, not_compared(NCBI)),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (schema, version, uri, species, expected) in cases {
+        let bytes = gff3(schema, Some(version), uri, species);
+        let report = engine
+            .verify_bytes(Operation::Verify, Container::Gff3, &bytes)
+            .expect("report");
+        let directive: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "FHGFF3.directive-mismatch")
+            .collect();
+        if directive.iter().any(|d| d.severity != Severity::Warning) {
+            wrong.push(format!("{uri} / {species}: not a warning {directive:?}"));
+        }
+        let got: Vec<String> = directive.iter().map(|d| d.message.clone()).collect();
+        if got != expected {
+            wrong.push(format!(
+                "{schema} {version} {uri} / {species}: verify {got:?}, expected {expected:?}"
+            ));
+        }
+        match engine.gff3_header_report("synthetic.gff3", &bytes, None) {
+            Ok(r) if r.warnings == expected => {}
+            Ok(r) => wrong.push(format!(
+                "{schema} {version} {uri} / {species}: header report {:?}, expected {expected:?}",
+                r.warnings
+            )),
+            Err(e) => wrong.push(format!("{uri} / {species}: header report error {e:?}")),
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
