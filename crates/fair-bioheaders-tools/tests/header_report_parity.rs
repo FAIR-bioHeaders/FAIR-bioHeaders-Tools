@@ -503,7 +503,20 @@ fn header_report_guard_fails_on_tampered_expectations() {
     let engine = reference_engine();
     let entries = manifest["entries"].as_array().unwrap();
     let mut checked = 0;
-    for original in entries.iter().step_by(7) {
+    // About one entry in seven, chosen by a digest of the entry's identity
+    // (target, its digest and the genome's), not by position: adding
+    // entries does not reshuffle which existing ones are tampered.
+    let sampled = |entry: &Json| {
+        let identity = format!(
+            "{} {} {}",
+            entry["target"].as_str().unwrap_or_default(),
+            entry["target_sha256"].as_str().unwrap_or_default(),
+            entry["genome_sha256"].as_str().unwrap_or_default(),
+        );
+        let digest = corpus::sha256_hex(identity.as_bytes());
+        u8::from_str_radix(&digest[..2], 16).unwrap() % 7 == 0
+    };
+    for original in entries.iter().filter(|entry| sampled(entry)) {
         let mut tally = Tally::default();
         if check_entry(&engine, &manifest, original, &mut tally).is_err()
             || tally.limits + tally.reader_divergences > 0
@@ -541,9 +554,8 @@ fn header_report_guard_fails_on_tampered_expectations() {
                     _ => Json::Bool(true),
                 };
                 // An inexact schema verdict (`python-number`) may differ
-                // from the reference's, so one entry accepts any `ok`; the
-                // totals pin those entries (SCHEMA_VERDICT_TARGETS). The
-                // sample reaches one since the T022c entries moved it.
+                // from the reference's, so such an entry accepts any `ok`;
+                // the totals pin those entries (SCHEMA_VERDICT_TARGETS).
                 if !(inexact && field == "schema") {
                     assert!(rejects(&tampered), "{field} ok");
                 }

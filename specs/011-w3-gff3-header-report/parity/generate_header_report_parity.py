@@ -467,9 +467,10 @@ def mutations():
     # ##species and taxon.uri. Under these FHGFF3 1.x contracts neither is
     # read (the engine and the toolkit read them under FHGFF3 2.0 only), and
     # a trailing `&id=` after the ITIS prefix is an NCBI taxid. Added
-    # 2026-12-23; their reference results came from this checkout's
-    # `bioheaders` (cross_check unchanged for FHGFF3 1.x), not the pinned
-    # reference commit.
+    # 2026-12-23. Their reference results were produced from this
+    # checkout's `bioheaders` and reproduce exactly with the pinned
+    # Tools-Python 3380f95 `header_report` (cross_check is unchanged for
+    # FHGFF3 1.x).
     itis = "https://www.itis.gov/servlet/SingleRpt/SingleRpt?search_topic=TSN&search_value="
     species = [
         ("species-obo-http", "http://purl.obolibrary.org/obo/NCBITaxon_9606", None),
