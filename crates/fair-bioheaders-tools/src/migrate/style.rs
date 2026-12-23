@@ -103,10 +103,15 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
     let mut regions: Vec<Region> = Vec::new();
     let mut frames: Vec<(Frame, String)> = Vec::new();
     let mut starts: Vec<(usize, usize, bool)> = Vec::new();
+    // Anchored scalars, for an alias used as a mapping key.
+    let mut anchors: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut parser = Parser::new_from_str(text);
     while let Some(Ok((event, span))) = parser.next() {
         match event {
-            Event::Scalar(value, style, _, _) => {
+            Event::Scalar(value, style, anchor, _) => {
+                if anchor != 0 {
+                    anchors.insert(anchor, value.to_string());
+                }
                 let start = span.start.index();
                 let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));
                 match style {
@@ -165,14 +170,17 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
                 advance(&mut frames);
             }
             // An alias is a node like a scalar: as a value it moves the
-            // frame on, as a key it is the key (review thread #381,
-            // style.rs:168: `a: &x 1\nb: *x\nc: |` put `c`'s block under
-            // the wrong pointer).
-            Event::Alias(_) => {
+            // frame on, as a key it is the key, the anchored scalar's value
+            // (review thread #381, style.rs:168: `a: &x 1\nb: *x\nc: |` put
+            // `c`'s block under the wrong pointer). An alias of a
+            // collection is no key a record can have; it gives the empty
+            // key.
+            Event::Alias(id) => {
                 let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));
                 if is_key {
+                    let name = anchors.get(&id).cloned().unwrap_or_default();
                     if let Some((Frame::Map { key }, _)) = frames.last_mut() {
-                        *key = Some(String::new());
+                        *key = Some(name);
                     }
                 } else {
                     advance(&mut frames);
@@ -320,6 +328,11 @@ mod tests {
         assert_eq!(
             blocks("a: &x [1]\nl:\n- *x\n- >\n  z\n"),
             [("/l/1".to_owned(), ">".to_owned())]
+        );
+        // An alias as a mapping key is the anchored scalar's value.
+        assert_eq!(
+            blocks("k: &x name\nm:\n  *x : |\n    z\n"),
+            [("/m/name".to_owned(), "|".to_owned())]
         );
     }
 }
