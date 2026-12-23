@@ -120,6 +120,43 @@ fn set(record: &mut Value, pointer: &str, value: Value) {
     pointer::apply_edits(record, &[Edit::Set { path, value }], &mut budget).unwrap();
 }
 
+/// Options holding values deeper than the stack allows: dropped (also
+/// while a failed assertion unwinds) without recursion.
+struct DeepOptions(MigrateOptions);
+
+impl DeepOptions {
+    fn dismantle_operations(&mut self) {
+        for operation in self.0.operations.drain(..) {
+            match operation {
+                PatchOperation::Add { value, .. }
+                | PatchOperation::Replace { value, .. }
+                | PatchOperation::Test { value, .. } => dismantle(value),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for DeepOptions {
+    fn drop(&mut self) {
+        self.dismantle_operations();
+        for edit in self.0.edits.drain(..) {
+            if let Edit::Set { value, .. } = edit {
+                dismantle(value);
+            }
+        }
+    }
+}
+
+/// A value deeper than the stack allows, dismantled on drop.
+pub(crate) struct Deep(pub(crate) Value);
+
+impl Drop for Deep {
+    fn drop(&mut self) {
+        dismantle(std::mem::replace(&mut self.0, Value::Null));
+    }
+}
+
 /// Drop `value` without recursion (a value deeper than the stack allows).
 pub(crate) fn dismantle(value: Value) {
     let mut stack = vec![value];
@@ -1628,7 +1665,9 @@ fn adversarial_compositions_are_refused_on_a_small_stack() {
                 }
                 v
             };
-            let mut options = MigrateOptions {
+            // Held by guards that dismantle them, so a failed assertion
+            // unwinds without a recursive drop.
+            let mut options = DeepOptions(MigrateOptions {
                 operations: vec![PatchOperation::Add {
                     path: Pointer::parse("/x-b").unwrap(),
                     value: deep(),
@@ -1638,21 +1677,13 @@ fn adversarial_compositions_are_refused_on_a_small_stack() {
                     value: deep(),
                 }],
                 ..MigrateOptions::default()
-            };
-            let m = ok(&engine, &report, &options);
+            });
+            let m = ok(&engine, &report, &options.0);
             assert_eq!(codes(&m.diagnostics), ["LIMIT.yaml-depth"]);
-            for operation in options.operations.drain(..) {
-                if let PatchOperation::Add { value, .. } = operation {
-                    dismantle(value);
-                }
-            }
-            let m = ok(&engine, &report, &options);
+            options.dismantle_operations();
+            let m = ok(&engine, &report, &options.0);
             assert_eq!(codes(&m.diagnostics), ["LIMIT.yaml-depth"]);
-            for edit in options.edits.drain(..) {
-                if let Edit::Set { value, .. } = edit {
-                    dismantle(value);
-                }
-            }
+            drop(options);
             // A wide value: counted, refused at yaml_nodes, not copied.
             let wide = Value::Array(vec![Value::Null; 1_000_000]);
             let options = MigrateOptions {
@@ -2088,4 +2119,26 @@ fn remove_then_add_on_a_current_record_is_judged_by_the_result() {
         usage(run(&engine, &report, &moved)),
         UsageCode::AlreadyCurrent
     );
+}
+
+#[test]
+fn an_unverified_checksum_says_so() {
+    let engine = engine();
+    let bytes = fasta_bytes(&engine, &fhr21());
+    let report = engine
+        .verify_bytes(Operation::Validate, Container::Fasta, &bytes)
+        .unwrap();
+    let m = ok(&engine, &report, &MigrateOptions::new());
+    assert_eq!(m.diagnostics[0].code, "MIGRATE.checksum-mismatch");
+    assert!(
+        m.diagnostics[0].message.contains("was not verified"),
+        "{}",
+        m.diagnostics[0].message
+    );
+    // A checksum that ran and failed "does not verify".
+    let mut bytes = bytes;
+    let last = bytes.len() - 2;
+    bytes[last] = if bytes[last] == b'T' { b'A' } else { b'T' };
+    let m = ok(&engine, &verify(&engine, &bytes), &MigrateOptions::new());
+    assert!(m.diagnostics[0].message.contains("does not verify"));
 }

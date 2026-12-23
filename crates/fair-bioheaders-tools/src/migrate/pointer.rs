@@ -573,10 +573,10 @@ fn overlap(p: &Pointer, q: &Pointer) -> MigrateError {
 /// Validate `edits` on their own (M6.3), before any input is read: two
 /// edits with one pointer (two appends `/a/-` excepted), a `set` whose
 /// pointer is an ancestor or a descendant of another edit's, and two
-/// removals where one is an ancestor of the other are `bad-options`. An
-/// append `/a/-` and an index edit of the same array (`/a/3`) overlap too:
-/// the append moves no index, but the two name one array's items through
-/// two schemes. In `O(n log n)`: sorted by tokens, a pointer is followed by
+/// removals where one is an ancestor of the other are `bad-options`. (An
+/// append and a `set` of an index of the same array are refused when the
+/// record is known, in [`apply_edits`]: only then is `/a` known to be an
+/// array.) In `O(n log n)`: sorted by tokens, a pointer is followed by
 /// its descendants, so comparing neighbours finds every ancestor pair.
 pub(crate) fn validate_edits(edits: &[Edit]) -> Result<(), MigrateError> {
     let mut sorted: Vec<&Edit> = edits.iter().collect();
@@ -591,23 +591,6 @@ pub(crate) fn validate_edits(edits: &[Edit]) -> Result<(), MigrateError> {
             p.is_ancestor_of(q)
         };
         if clash {
-            return Err(overlap(p, q));
-        }
-    }
-    // An append and an index edit under one parent.
-    let mut parents: std::collections::HashMap<&[String], (Option<&Pointer>, Option<&Pointer>)> =
-        std::collections::HashMap::new();
-    for edit in edits {
-        let Some((last, parent)) = edit.path().tokens().split_last() else {
-            continue;
-        };
-        let slot = parents.entry(parent).or_default();
-        if last == "-" {
-            slot.0 = Some(edit.path());
-        } else if index(last).is_some() {
-            slot.1 = Some(edit.path());
-        }
-        if let (Some(p), Some(q)) = *slot {
             return Err(overlap(p, q));
         }
     }
@@ -636,19 +619,43 @@ pub(crate) fn apply_edits(
             removals.push(path);
         }
     }
-    // Two `set`s of `/a/-` where `/a` is an object in R0 both write its
-    // member "-": they overlap (an append to an array is the exception).
+    // Against R0, the `set`s that write one container: two `set`s of
+    // `/a/-` where `/a` is an object both write its member "-"; an append
+    // `/a/-` and a `set` of an index `/a/N` where `/a` is an array name its
+    // items through two schemes. Both overlap. (An append and a removal of
+    // an index do not: removals resolve in R0, and an append shifts
+    // nothing, M6.3. Members "-" and "0" of an object are two members.)
     let mut object_dashes = std::collections::HashSet::new();
+    let mut arrays: std::collections::HashMap<&[String], (Option<&Pointer>, Option<&Pointer>)> =
+        std::collections::HashMap::new();
     for edit in edits {
-        if let Edit::Set { path, .. } = edit {
-            let Some((parent, _)) = path.split_last().filter(|_| appends(path)) else {
-                continue;
-            };
-            if matches!(get(working, &parent), Some(Value::Object(_)))
-                && !object_dashes.insert(path.tokens())
-            {
-                return Err(overlap(path, path).into());
+        let Edit::Set { path, .. } = edit else {
+            continue;
+        };
+        let Some((last, parent_tokens)) = path.tokens().split_last() else {
+            continue;
+        };
+        let Some((parent, _)) = path.split_last() else {
+            continue;
+        };
+        match get(working, &parent) {
+            Some(Value::Object(_)) if last == "-" => {
+                if !object_dashes.insert(path.tokens()) {
+                    return Err(overlap(path, path).into());
+                }
             }
+            Some(Value::Array(_)) => {
+                let slot = arrays.entry(parent_tokens).or_default();
+                if last == "-" {
+                    slot.0 = Some(path);
+                } else if index(last).is_some() {
+                    slot.1 = Some(path);
+                }
+                if let (Some(p), Some(q)) = *slot {
+                    return Err(overlap(p, q).into());
+                }
+            }
+            _ => {}
         }
     }
     let mut changes = Vec::with_capacity(edits.len());
@@ -1154,18 +1161,13 @@ mod tests {
             edit(r#"{"a":1}"#, &[rm("/b")]),
             Err(UsageCode::PointerNotFound)
         );
-        // A removal past R0's end does not resolve; with an append to the
-        // same array it is an overlap first (validated before any input).
-        assert_eq!(
-            edit(r#"{"a":["x"],"b":["y"]}"#, &[rm("/b/1")]),
-            Err(UsageCode::PointerNotFound)
-        );
+        // An append does not make a later removal index resolve.
         assert_eq!(
             edit(
                 r#"{"a":["x"],"b":["y"]}"#,
                 &[set("/b/-", s("z")), rm("/b/1")]
             ),
-            Err(UsageCode::BadOptions)
+            Err(UsageCode::PointerNotFound)
         );
     }
 
@@ -1191,20 +1193,34 @@ mod tests {
     }
 
     #[test]
-    fn an_append_overlaps_an_index_edit_of_its_array() {
+    fn an_append_overlaps_an_index_set_of_its_array() {
+        let doc = r#"{"a":["x","y"],"b":["z"]}"#;
         for edits in [
             vec![set("/a/-", s("1")), set("/a/0", s("2"))],
-            vec![rm("/a/3"), set("/a/-", s("2"))],
-            vec![set("/a/-", s("1")), set("/b", s("x")), rm("/a/0")],
+            vec![set("/a/1", s("1")), set("/b", s("x")), set("/a/-", s("2"))],
         ] {
-            assert_eq!(
-                validate_edits(&edits).map_err(code),
-                Err(UsageCode::BadOptions),
-                "{edits:?}"
-            );
+            assert_eq!(edit(doc, &edits), Err(UsageCode::BadOptions), "{edits:?}");
         }
-        // Appends to two arrays, and an index edit of another array.
-        assert!(validate_edits(&[set("/a/-", s("1")), set("/b/0", s("2"))]).is_ok());
+        // An append and a removal of an index (M6.3: removals resolve in
+        // R0, an append shifts nothing): allowed.
+        assert_eq!(
+            edit(
+                r#"{"genomeSynonym":["a"," ","b"]}"#,
+                &[rm("/genomeSynonym/1"), set("/genomeSynonym/-", s("x"))]
+            )
+            .unwrap(),
+            json(r#"{"genomeSynonym":["a","b","x"]}"#)
+        );
+        // Appends to two arrays, and an index set of another array.
+        assert_eq!(
+            edit(doc, &[set("/a/-", s("1")), set("/b/0", s("2"))]).unwrap(),
+            json(r#"{"a":["x","y","1"],"b":["2"]}"#)
+        );
+        // An object's members "-" and "0" are two members.
+        assert_eq!(
+            edit(r#"{"o":{}}"#, &[set("/o/-", s("1")), set("/o/0", s("2"))]).unwrap(),
+            json(r#"{"o":{"-":"1","0":"2"}}"#)
+        );
         // Two `-` sets on an object both write its member "-".
         assert_eq!(
             edit(r#"{"a":{}}"#, &[set("/a/-", s("1")), set("/a/-", s("2"))]),

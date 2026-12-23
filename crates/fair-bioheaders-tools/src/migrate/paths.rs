@@ -262,8 +262,10 @@ fn check_paths_unguarded(paths: &MigratePaths) -> Result<(), MigrateError> {
 /// value drop (unwind) before it exits.
 ///
 /// On Windows the rename over the target fails while another process has
-/// the target open without delete sharing; that is an I/O error, and the
-/// target is left as it was.
+/// the target open without delete sharing, and when the target is
+/// read-only (its read-only attribute is not cleared: replacing a file its
+/// owner marked read-only is refused, not forced); either is an I/O error,
+/// and the target is left as it was.
 #[derive(Debug)]
 pub struct AtomicOutput {
     temporary: PathBuf,
@@ -430,7 +432,7 @@ impl AtomicOutput {
 /// the bits `0o777`: never set-user-ID, set-group-ID or sticky, which a new
 /// file owned by whoever runs migrate must not inherit. On Windows the only
 /// bit is read-only; it is not copied, so the temporary file stays writable
-/// and the rename over the target can replace it.
+/// (a read-only target itself is not replaced: see [`AtomicOutput`]).
 fn copy_permissions(file: &File, target: &std::fs::Metadata) -> std::io::Result<()> {
     #[cfg(unix)]
     {

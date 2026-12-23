@@ -131,12 +131,12 @@ fn version_minor(v: &str) -> Option<&str> {
 
 /// The reader limits of a ledger document: at most `metadata_bytes`, its
 /// scalars too (a ledger is not a record; `scalar_bytes` does not apply,
-/// M12); its nodes at most one per 16 bytes (an entry is about 110 bytes
+/// M12); its nodes at most one per 22 bytes (an entry is at least 110 bytes
 /// and at most 5 nodes, so a well-formed ledger always fits, and a document
 /// of anything else stops early); depth 8 (a ledger is 4 levels).
 fn ledger_limits(metadata_bytes: u64) -> crate::yaml::YamlLimits {
     crate::yaml::YamlLimits {
-        nodes: (metadata_bytes / 16).saturating_add(16),
+        nodes: (metadata_bytes / 22).saturating_add(16),
         depth: 8,
         scalar_bytes: metadata_bytes,
     }
@@ -212,6 +212,16 @@ impl Ledger {
             .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         {
             return Ok(Ledger::new());
+        }
+        // The top level is an object: anything else is refused before the
+        // reader builds it (a hostile `[0,0,...]` costs nothing).
+        if text
+            .trim_start_matches([' ', '\t', '\n', '\r'])
+            .as_bytes()
+            .first()
+            != Some(&b'{')
+        {
+            return Err(bad_ledger(source, "a ledger is a JSON object"));
         }
         let loaded = crate::json::load(text, ledger_limits(cap))
             .map_err(|e| bad_ledger(source, e.message))?;
@@ -405,19 +415,30 @@ impl Ledger {
     }
 
     /// The `snake_case` ledger document (M8), on every surface: two-space
-    /// indentation, entries in first-seen order, a final line feed. Cannot
-    /// fail or panic (a JSON value of strings always serialises). To write
-    /// a ledger back over the file it was read from, use
+    /// indentation, entries in first-seen order, a final line feed. A JSON
+    /// value of strings always serialises; should it not, this is empty and
+    /// [`Ledger::rewrite_json`] returns the internal error. To write a
+    /// ledger back over the file it was read from, use
     /// [`Ledger::rewrite_json`].
     pub fn to_json(&self) -> String {
+        self.document().unwrap_or_default()
+    }
+
+    fn document(&self) -> Result<String, MigrateError> {
         let entries: Vec<serde_json::Value> = self.entries().map(LedgerEntry::to_json).collect();
         let document = serde_json::json!({
             "ledger_version": LEDGER_VERSION,
             "entries": entries,
         });
-        let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
-        text.push('\n');
-        text
+        match serde_json::to_string_pretty(&document) {
+            Ok(mut text) => {
+                text.push('\n');
+                Ok(text)
+            }
+            Err(e) => Err(MigrateError::Engine(crate::engine::EngineError::Internal {
+                message: format!("the ledger did not serialise: {e}"),
+            })),
+        }
     }
 
     /// The document to write back over the ledger file this ledger was
@@ -434,7 +455,7 @@ impl Ledger {
                      data; upgrade the engine, or give a new ledger file first (--ledger NEW --ledger OLD)"
                 ),
             )),
-            None => Ok(self.to_json()),
+            None => self.document(),
         }
     }
 }
@@ -755,6 +776,29 @@ mod tests {
             merged.merge(ledger).unwrap();
             assert!(merged.rewrite_json().is_err());
         }
+    }
+
+    #[test]
+    fn a_hostile_ledger_is_refused_cheaply() {
+        // 32 MiB of `[0,0,...]`: refused by its first byte, nothing built.
+        let mut text = String::with_capacity(32 << 20);
+        text.push('[');
+        while text.len() < 32 << 20 {
+            text.push_str("0,");
+        }
+        text.push_str("0]");
+        let started = std::time::Instant::now();
+        assert_eq!(
+            Ledger::from_json(text.as_bytes(), "l").map_err(code).err(),
+            Some(UsageCode::BadLedger)
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // The same list inside an object stops at the node cap (one node
+        // per 22 bytes), long before the end of the text.
+        let wrapped = format!("{{\"ledger_version\": \"1.0\", \"entries\": {text}}}");
+        let err = Ledger::from_json(wrapped.as_bytes(), "l").unwrap_err();
+        assert_eq!(err.usage_code(), Some(UsageCode::BadLedger));
+        assert!(err.to_string().contains("nodes"), "{err}");
     }
 
     #[test]

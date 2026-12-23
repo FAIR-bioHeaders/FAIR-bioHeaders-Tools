@@ -221,14 +221,15 @@ mod tests {
         for _ in 0..200_000 {
             v = Value::Array(vec![v]);
         }
+        // Dismantled on drop, also when an assertion fails.
+        let v = super::super::tests::Deep(v);
         assert_eq!(
-            tally(&v, 0, false, &limits(u64::MAX, 64, 9)),
+            tally(&v.0, 0, false, &limits(u64::MAX, 64, 9)),
             Err(Over::Depth)
         );
         assert_eq!(
-            tally(&v, 0, false, &limits(u64::MAX, u64::MAX, 9)),
+            tally(&v.0, 0, false, &limits(u64::MAX, u64::MAX, 9)),
             Ok(200_001)
         );
-        super::super::tests::dismantle(v);
     }
 }

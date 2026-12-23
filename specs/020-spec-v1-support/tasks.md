@@ -280,7 +280,9 @@ the merge command to a maintainer.
   `to_uppercase().to_lowercase()` (`std` has no full Unicode case folding; this covers `ß`/`SS`
   and the final sigma), and on non-Unix hosts compares canonical paths: the Windows volume
   serial number and file index are not in stable `std` (a `windows-sys` dependency or a later
-  `std` is needed). (9) The `Migration` struct of M13.1 lacks `container`, `compression` and
+  `std` is needed). On Windows `AtomicOutput` does not clear a read-only target's attribute:
+  the rename over it fails as an I/O error and the target is kept (replacing a file its owner
+  marked read-only is refused, not forced). (9) The `Migration` struct of M13.1 lacks `container`, `compression` and
   `operations_applied`, which M9 writes; P8 keeps them crate-private for P9 to settle.
   (10) The M9.2 error document's `source` stays null: `MigrateError::Usage` carries no
   selection (its variant is `#[non_exhaustive]`, so P9 can add one). (11) C-V100 has no migrate
@@ -289,7 +291,10 @@ the merge command to a maintainer.
   first one over the limit refuses with the `LIMIT.*` diagnostic alone (exit 4), even when a
   later operation would have been a step-5 usage error (`pointer-not-found`): M3.1 orders step
   5 before step 7, but the composed record cannot be held to find out (the never-trap rule).
-  Values built in Rust are held to the same limits, measured without recursion. (13) Options
+  Values built in Rust are held to the same limits, measured without recursion. The check is
+  of the running record, so a transient high counts: `set`s run before removals (M6.3), and
+  `--remove /big --set /x=<big>` can pass a limit the final record would fit. M3.1 should say
+  that a limit reached while the operations and edits apply wins over later steps. (13) Options
   and patch documents: at most `metadata_bytes`; nodes at most five times `yaml_nodes`; depth
   `yaml_depth` plus 3; scalars up to `metadata_bytes` (a ledger's text is one string). Over
   any of these: `bad-options` (M3.1 step 1, also for `parse_patch`); a malformed patch stays
@@ -305,8 +310,13 @@ the merge command to a maintainer.
   `already-current`. M3.3 says a `remove` is never a no-op; decide whether the pair is.
   (17) A blank value that also fails a `not` or `format` keyword is one need (`blank-value` or
   `blank-item`), not also `value-form`. (18) A suggestion whose pointer holds `=` is given in
-  `cli` as a `--patch` document (M6.4: `--set` splits at the first `=`). (19) The migrate
-  module is `#[doc(hidden)]` until P9 adds its `Engine` entry points.
+  `cli` as a `--patch` document (M6.4: `--set` splits at the first `=`); M7 should state that
+  such a `cli` entry is prose (a note naming the document), not options to run as written.
+  (19) The migrate module is `#[doc(hidden)]` until P9 adds its `Engine` entry points.
+  (20) An append `/a/-` and a `set` of an index `/a/N` of the same array are `bad-options`,
+  decided against R0 (only there is `/a` known to be an array); an append with a removal of
+  an index is allowed (M6.3), and an object's members `-` and `0` are two members. M6.3's
+  validation list should name the append-and-index-set case.
 - [ ] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
 - [ ] T056 P9 Tests: SC-003 sweep over the valid 2.x/1.x vectors; payload identity; idempotence;

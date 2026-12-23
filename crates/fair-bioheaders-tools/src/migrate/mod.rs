@@ -289,8 +289,8 @@ impl MigrateError {
         }
     }
 
-    /// The usage code, for a usage error.
-    pub(crate) fn usage_code(&self) -> Option<UsageCode> {
+    /// The usage code, for a usage error (the bindings' `code`).
+    pub fn usage_code(&self) -> Option<UsageCode> {
         match self {
             MigrateError::Usage { code, .. } => Some(*code),
             _ => None,
@@ -1559,11 +1559,15 @@ fn refusal(
         };
         Diagnostic::new(Code::MigrateUnsupportedSource, message).at_pointer("/schema")
     } else if checksum_failed {
-        Diagnostic::new(
-            Code::MigrateChecksumMismatch,
+        let message = if report.layer(Layer::Checksum).status == LayerStatus::Fail {
             "the file's checksum does not verify: migrate never writes a new checksum over bytes it \
-             could not verify",
-        )
+             could not verify"
+        } else {
+            "the file's checksum was not verified (its checksum layer did not run: read the file \
+             with the Verify pipeline): migrate never writes a new checksum over bytes it could not \
+             verify"
+        };
+        Diagnostic::new(Code::MigrateChecksumMismatch, message)
     } else if fhgm {
         fhgm_refusal()
     } else if invalid
