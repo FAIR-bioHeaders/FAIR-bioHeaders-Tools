@@ -151,10 +151,11 @@ int main(void) {
     if (fh_migrated_output(migrated, &p, &n) != FH_OK || n == 0 || p[n] != 0) return 77;
     if (fh_migrated_report_json(migrated, &p, &n) != FH_OK || n < 22 || memcmp(p, "{\"reportVersion\":\"1.0\"", 22) != 0) return 78;
     if (fh_migrated_diagnostic_count(migrated, FH_MIGRATE_DIAGNOSTICS) != 0) return 79;
-    /* An in-memory result has nothing to commit: FH_E_STATE with the M9.2 document. */
+    if (fh_migrated_refused_by_limit(migrated) != 0 || fh_migrated_refused_by_limit(NULL) != -1) return 86;
+    /* An in-memory result has nothing to commit: FH_E_STATE, plain text (host misuse). */
     err = NULL;
     if (fh_migrated_commit(migrated, &err) != FH_E_STATE || fh_error_code(err) != FH_E_STATE) return 80;
-    if (fh_error_message(err, &p, &n) != FH_OK || n == 0 || p[0] != '{') return 81;
+    if (fh_error_message(err, &p, &n) != FH_OK || n == 0 || p[0] == '{') return 81;
     fh_error_free(err);
     err = NULL;
     /* Its ledger: no entry for metadata (M15.6), so the empty ledger, snake_case. */

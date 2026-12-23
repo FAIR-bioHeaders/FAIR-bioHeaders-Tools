@@ -2019,12 +2019,14 @@ void fh_fhgm_free(fh_fhgm *r);
  (`FH_MIGRATE_*`) is `FH_OK` with a result; for `FH_MIGRATE_MIGRATED`
  without `check_only`, `fh_migrated_output` holds the migrated bytes.
  A failed call returns its code and sets `*err`: `FH_E_INVALID_ARGUMENT`
- for a usage error (M6.5) or an unknown container, `FH_E_IO`,
- `FH_E_RANGE` when memory runs out (never an abort, M12),
- `FH_E_INTERNAL`. Except for `FH_E_NULL_ARG` and `FH_E_INVALID_HANDLE`
- (plain text, as in every call), `fh_error_message` is then the M9.2
- error document in `camelCase`. Engine limits are the engine's options
- (`fh_options_set_limit`, `fh_options_raise_limit`).
+ for a usage error (M6.5; an unknown container or an unreadable path is
+ `bad-options`), `FH_E_IO`, `FH_E_RANGE` when memory runs out (never an
+ abort, M12), `FH_E_INTERNAL`. `fh_error_message` is then the M9.2 error
+ document in `camelCase`, except in three cases, which are plain text as
+ in every other call: `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE` and
+ `FH_E_STATE` (host misuse), and an `FH_E_INTERNAL` from a panic in the
+ C layer itself (outside the engine). Engine limits are the engine's
+ options (`fh_options_set_limit`, `fh_options_raise_limit`).
  */
 fh_rc fh_engine_migrate_bytes(const fh_engine *e,
                               int32_t container,
@@ -2073,6 +2075,13 @@ fh_rc fh_engine_migrate_file(const fh_engine *e,
 int32_t fh_migrated_status(const fh_migrated *r);
 
 /*
+ Whether a `LIMIT.*` diagnostic decided an `FH_MIGRATE_REFUSED` (exit 4
+ rather than 1; M3, M9.1; `Migration::refused_by_limit`): 1 or 0, -1
+ for an invalid handle.
+ */
+int32_t fh_migrated_refused_by_limit(const fh_migrated *r);
+
+/*
  The migrated bytes (borrowed): `FH_MIGRATE_MIGRATED` from
  `fh_engine_migrate_bytes` without `check_only`; FH_E_RANGE otherwise.
  */
@@ -2114,14 +2123,20 @@ fh_rc fh_migrated_diag_int(const fh_migrated *r, int32_t list, size_t i, int32_t
 /*
  The ledger (M8) with this result's entry merged (borrowed until the
  next `fh_migrated_ledger_json` on `r` or `fh_migrated_free`): the
- `snake_case` ledger document, as every surface writes it. `ledger_in` is the current
- ledger's text (NULL with length 0, or only white space, is an empty
- ledger); it is read under the engine's `metadata_bytes` limit and named
- `ledger_in` in messages. A result without a ledger entry gives
- `ledger_in` normalised. A ledger that does not parse, or an entry that
- conflicts with it (`ledger-conflict`, M8.1), is FH_E_INVALID_ARGUMENT
- with the M9.2 document. A `check_only` result is FH_E_STATE: a check
- writes no ledger, and its would-be entry is in the report only (M8.3).
+ `snake_case` ledger document, as every surface writes it. `ledger_in` is
+ the current ledger's text (NULL with length 0, or only white space, is
+ an empty ledger); it is read under the engine's `metadata_bytes` limit
+ and named `ledger_in` in messages. A result without a ledger entry
+ gives `ledger_in` normalised. FH_E_INVALID_ARGUMENT with the M9.2
+ document: a ledger that does not parse (`bad-ledger`), an entry that
+ conflicts with it (`ledger-conflict`, M8.1), and a ledger this engine
+ reads but cannot write back without dropping data (a later minor
+ `ledger_version`, or keys it does not know: `bad-ledger`; M8.3; give a
+ new ledger instead). FH_E_STATE, plain text: a `check_only` result (a
+ check writes no ledger; its would-be entry is in the report only,
+ M8.3), and a migrated file result whose `fh_migrated_commit` has not
+ succeeded (the entry names an output that is not in place). On failure
+ `*p` is NULL and `*n` 0.
  */
 fh_rc fh_migrated_ledger_json(fh_migrated *r,
                               const uint8_t *ledger_in,
@@ -2137,9 +2152,9 @@ fh_rc fh_migrated_ledger_json(fh_migrated *r,
  output target is checked again first: one that has become the input
  is the usage error `same-file` (FH_E_INVALID_ARGUMENT) and nothing is
  renamed. A failure deletes the temporary file and leaves the target as
- it was. A second commit, and a commit of a result from
- `fh_engine_migrate_bytes`, is FH_E_STATE and changes nothing. Errors
- carry the M9.2 document.
+ it was. A second commit (also after a failed one), and a commit of a
+ result from `fh_engine_migrate_bytes`, is FH_E_STATE with plain text and
+ changes nothing. Other errors carry the M9.2 document.
  */
 fh_rc fh_migrated_commit(fh_migrated *r, fh_error **err);
 
@@ -2192,7 +2207,8 @@ fh_rc fh_atomic_output_create(const fh_engine *e,
                               fh_error **err);
 
 /*
- Append `n` bytes to the temporary file. FH_E_STATE after a commit.
+ Append `n` bytes to the temporary file. FH_E_STATE (plain text) after a
+ commit, or after a failed one.
  */
 fh_rc fh_atomic_output_write(fh_atomic_output *a, const uint8_t *data, size_t n, fh_error **err);
 
@@ -2200,7 +2216,7 @@ fh_rc fh_atomic_output_write(fh_atomic_output *a, const uint8_t *data, size_t n,
  Flush and sync the file, rename it over the target, then sync the
  directory (Unix). A failure deletes the temporary file and leaves the
  target as it was. A second commit (also after a failed one) is
- FH_E_STATE and changes nothing.
+ FH_E_STATE (plain text) and changes nothing.
  */
 fh_rc fh_atomic_output_commit(fh_atomic_output *a, fh_error **err);
 

@@ -293,7 +293,8 @@ fn codes(r: *const fh_migrated, list: i32) -> Vec<String> {
 }
 
 fn ledger_json(r: *mut fh_migrated, ledger_in: &str) -> (fh_rc, String) {
-    let (mut p, mut n, mut err) = (ptr::null(), 0, ptr::null_mut());
+    // Not NULL and not 0 before the call: a failure must reset both.
+    let (mut p, mut n, mut err) = (b"x".as_ptr(), 7, ptr::null_mut());
     let rc = unsafe {
         fh_migrated_ledger_json(
             r,
@@ -308,6 +309,8 @@ fn ledger_json(r: *mut fh_migrated, ledger_in: &str) -> (fh_rc, String) {
         assert!(err.is_null());
         text_of(p, n)
     } else {
+        assert!(p.is_null(), "*p is NULL on failure");
+        assert_eq!(n, 0, "*n is 0 on failure");
         let call = Call {
             rc,
             result: ptr::null_mut(),
@@ -550,14 +553,9 @@ fn refused_tampered_and_check_only() {
     // A check writes no ledger (M8.3): its entry is in the report only.
     let (rc, text) = ledger_json(check.result, "");
     assert_eq!(rc, FH_E_STATE);
-    let error: Json = serde_json::from_str(&text).unwrap();
-    assert_eq!(error["status"], "error");
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("check_only")
-    );
+    // Host misuse is plain text, not a document.
+    assert!(!text.starts_with('{'), "{text}");
+    assert!(text.contains("check_only"), "{text}");
     unsafe { fh_engine_free(e) };
 }
 
@@ -634,11 +632,14 @@ fn usage_errors_are_m9_2_documents() {
         assert!(document.get("provenance").is_some());
         assert!(document["provenance"].get("engineVersion").is_some());
     }
-    // An unknown container: the engine never ran; still a document.
+    // An unknown container: the engine never ran; still a usage document.
     let call = migrate_bytes(e, 99, &input, "");
     assert_eq!(call.rc, FH_E_INVALID_ARGUMENT);
     let document = call.document();
-    assert_eq!(document["status"], "error");
+    assert_eq!(document["status"], "usage-error");
+    assert_eq!(document["error"]["kind"], "usage");
+    assert_eq!(document["error"]["code"], "bad-options");
+    assert_eq!(document["error"]["pointer"], Json::Null);
     assert!(
         document["error"]["message"]
             .as_str()
@@ -751,10 +752,10 @@ fn arguments_and_handles() {
         unsafe { fh_migrated_diag_int(r, FH_MIGRATE_SOURCE_WARNINGS, 0, 99, &mut v) },
         FH_E_INVALID_ARGUMENT
     );
-    // Commit of an in-memory result is FH_E_STATE, with a document.
+    // Commit of an in-memory result is FH_E_STATE, plain text.
     let committed = commit(r);
     assert_eq!(committed.rc, FH_E_STATE);
-    assert_eq!(committed.document()["status"], "error");
+    assert!(committed.error().contains("no file to commit"));
     assert_eq!(commit(ptr::null_mut()).rc, FH_E_NULL_ARG);
     drop(call);
     unsafe {
@@ -823,12 +824,7 @@ fn file_commit_and_free() {
     );
     let second = commit(call.result);
     assert_eq!(second.rc, FH_E_STATE);
-    assert!(
-        second.document()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("already committed")
-    );
+    assert!(second.error().contains("already committed"));
     drop(call);
 
     // Freed without a commit: the temporary file is deleted.
@@ -964,6 +960,7 @@ fn file_commit_and_free() {
             .unwrap()
             .contains("in_path")
     );
+    assert_eq!(empty.document()["error"]["code"], "bad-options");
     // A NULL input path is FH_E_NULL_ARG; ledger paths with a NULL array too.
     let (mut result, mut err) = (ptr::null_mut(), ptr::null_mut());
     let rc = unsafe {
@@ -1128,7 +1125,11 @@ fn atomic_output_write_commit_free() {
         result: ptr::null_mut(),
         err,
     };
-    assert_eq!(state.document()["status"], "error");
+    assert!(
+        state
+            .error()
+            .contains("already committed, or its commit failed")
+    );
     let mut err = ptr::null_mut();
     assert_eq!(unsafe { fh_atomic_output_commit(a, &mut err) }, FH_E_STATE);
     unsafe { fh_error_free(err) };
@@ -1165,6 +1166,472 @@ fn atomic_output_write_commit_free() {
     unsafe { fh_error_free(err) };
     let (rc, _, _) = atomic(ptr::null(), &target);
     assert_eq!(rc, FH_E_NULL_ARG);
+    unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------ review of P10
+
+/// An engine whose limit `kind` is `value` (`raise` lifts it above the
+/// default).
+fn engine_with(kind: i32, value: u64, raise: bool) -> *mut fh_engine {
+    let mut o = ptr::null_mut();
+    assert_eq!(unsafe { fh_options_new(&mut o) }, FH_OK);
+    let rc = if raise {
+        unsafe { fh_options_raise_limit(o, kind, value) }
+    } else {
+        unsafe { fh_options_set_limit(o, kind, value) }
+    };
+    assert_eq!(rc, FH_OK);
+    let mut e = ptr::null_mut();
+    assert_eq!(unsafe { fh_engine_new(o, &mut e, ptr::null_mut()) }, FH_OK);
+    unsafe { fh_options_free(o) };
+    e
+}
+
+/// H1: a ledger this engine reads but cannot write back (a later minor
+/// `ledger_version`, or a key it does not know) is `bad-ledger`, never
+/// silently downgraded.
+#[test]
+fn ledger_this_engine_cannot_rewrite_is_bad_ledger() {
+    let e = engine();
+    let input = fasta(&fhr21(true));
+    let call = migrate_bytes(e, FH_C_FASTA, &input, r#"{"label": "g.fa"}"#);
+    assert_eq!(call.rc, FH_OK);
+    for ledger_in in [
+        r#"{"ledger_version": "1.1", "entries": []}"#,
+        r#"{"ledger_version": "1.0", "entries": [], "signature": "x"}"#,
+    ] {
+        let (rc, text) = ledger_json(call.result, ledger_in);
+        assert_eq!(rc, FH_E_INVALID_ARGUMENT, "{ledger_in}: {text}");
+        let document: Json = serde_json::from_str(&text).unwrap();
+        assert_eq!(document["status"], "usage-error");
+        assert_eq!(document["error"]["code"], "bad-ledger");
+        assert!(
+            document["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not rewrite"),
+            "{text}"
+        );
+    }
+    // The 1.0 form still merges.
+    let (rc, _) = ledger_json(call.result, r#"{"ledger_version": "1.0", "entries": []}"#);
+    assert_eq!(rc, FH_OK);
+    drop(call);
+    unsafe { fh_engine_free(e) };
+}
+
+/// M2: a record value deeper than serde_json's parser allows (128) is
+/// converted without a text round trip, and the document stays `camelCase`.
+#[test]
+fn a_deep_value_keeps_the_camel_case_document() {
+    let e = engine_with(FH_LIMIT_YAML_DEPTH, 1000, true);
+    let input = fasta(&fhr21(true));
+    let depth = 200;
+    let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let options = format!(
+        r#"{{"operations": [{{"op": "add", "path": "/genomeSynonym", "value": {deep}}}]}}"#
+    );
+    let call = migrate_bytes(e, FH_C_FASTA, &input, &options);
+    assert_eq!(
+        call.rc,
+        FH_OK,
+        "{}",
+        if call.rc == FH_OK {
+            String::new()
+        } else {
+            call.error()
+        }
+    );
+    let (mut p, mut n) = (ptr::null(), 0);
+    assert_eq!(
+        unsafe { fh_migrated_report_json(call.result, &mut p, &mut n) },
+        FH_OK
+    );
+    let text = text_of(p, n);
+    assert!(
+        text.starts_with(r#"{"reportVersion":"1.0""#),
+        "{}",
+        &text[..80]
+    );
+    assert!(!text.contains("report_version"));
+    assert!(!text.contains("operations_applied"));
+    assert!(text.contains(r#""operationsApplied":1"#));
+    assert!(
+        text.contains(&format!(r#""to":{deep}"#)),
+        "the deep value is kept"
+    );
+    drop(call);
+    unsafe { fh_engine_free(e) };
+}
+
+/// Every key the M9 document defines is `camelCase`; record values
+/// (`from`, `to`, `value`, `default`, `source.schema`) are skipped and
+/// kept as they are.
+fn assert_camel(value: &Json, at: &str) {
+    match value {
+        Json::Object(members) => {
+            for (key, v) in members {
+                assert!(!key.contains('_'), "{at}/{key} is not camelCase");
+                let record = matches!(key.as_str(), "from" | "to" | "value" | "default")
+                    || (at == "/source" && key == "schema");
+                if !record {
+                    assert_camel(v, &format!("{at}/{key}"));
+                }
+            }
+        }
+        Json::Array(items) => {
+            for (i, v) in items.iter().enumerate() {
+                assert_camel(v, &format!("{at}/{i}"));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// M3: real engine documents (migrated, needs-input with suggestions,
+/// refused, the error document) have no `snake_case` key outside record
+/// values, and record keys with an underscore or upper case are kept.
+#[test]
+fn every_document_position_is_camel_case_and_record_keys_are_kept() {
+    let e = engine();
+    let input = fasta(&fhr21(true));
+    let mut seen = Vec::new();
+    // Migrated.
+    let migrated = migrate_bytes(e, FH_C_FASTA, &input, "");
+    assert_eq!(
+        unsafe { fh_migrated_status(migrated.result) },
+        FH_MIGRATE_MIGRATED
+    );
+    let document = report(migrated.result);
+    assert_camel(&document, "");
+    assert!(!document["sourceWarnings"].as_array().unwrap().is_empty());
+    seen.push(document["status"].clone());
+    // Needs input, with suggestions.
+    let needs = migrate_bytes(e, FH_C_FASTA, &fasta(&fhr21(false)), "");
+    let document = report(needs.result);
+    assert_eq!(document["status"], "needs-input");
+    assert!(
+        !document["needs"][0]["suggestions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_camel(&document, "");
+    // Refused (tampered).
+    let mut tampered = input.clone();
+    let last = tampered.len() - 2;
+    tampered[last] = b'A';
+    let refused = migrate_bytes(e, FH_C_FASTA, &tampered, "");
+    let document = report(refused.result);
+    assert_eq!(document["status"], "refused");
+    assert_camel(&document, "");
+    // Record keys with an underscore and upper case, through an operation:
+    // kept verbatim in changes[].to, whatever the status.
+    let odd = r#"{"operations": [{"op": "add", "path": "/taxon/extra_key", "value": {"a_b": 1, "UPPER": {"c_d": 2}}}]}"#;
+    let call = migrate_bytes(e, FH_C_FASTA, &input, odd);
+    assert_eq!(
+        call.rc,
+        FH_OK,
+        "{}",
+        if call.rc == FH_OK {
+            String::new()
+        } else {
+            call.error()
+        }
+    );
+    let document = report(call.result);
+    assert_camel(&document, "");
+    let change = document["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == "operation")
+        .expect("the operation change");
+    assert_eq!(change["pointer"], "/taxon/extra_key");
+    assert_eq!(
+        change["to"],
+        serde_json::json!({"a_b": 1, "UPPER": {"c_d": 2}})
+    );
+    // The error document.
+    let usage = migrate_bytes(e, FH_C_FASTA, &input, r#"{"unknown": 1}"#);
+    let document = usage.document();
+    assert_eq!(document["status"], "usage-error");
+    assert_camel(&document, "");
+    unsafe { fh_engine_free(e) };
+}
+
+/// M4: a migrated file's ledger needs a successful commit first.
+#[test]
+fn ledger_of_a_file_result_waits_for_a_successful_commit() {
+    let e = engine();
+    let dir = scratch("ledger-commit");
+    let input = dir.join("in.fa");
+    std::fs::write(&input, fasta(&fhr21(true))).unwrap();
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let out = sub.join("out.fa");
+    // Before the commit: FH_E_STATE.
+    let call = migrate_file(
+        e,
+        &input,
+        &Paths {
+            output: Some(&out),
+            ..Paths::default()
+        },
+        "",
+    );
+    assert_eq!(call.rc, FH_OK);
+    let (rc, text) = ledger_json(call.result, "");
+    assert_eq!(rc, FH_E_STATE, "{text}");
+    assert!(text.contains("fh_migrated_commit"), "{text}");
+    // A commit that fails (its directory is gone) leaves it refused.
+    std::fs::remove_dir_all(&sub).unwrap();
+    let failed = commit(call.result);
+    assert_eq!(failed.rc, FH_E_IO);
+    assert_eq!(failed.document()["error"]["kind"], "io");
+    let (rc, _) = ledger_json(call.result, "");
+    assert_eq!(rc, FH_E_STATE);
+    let again = commit(call.result);
+    assert_eq!(again.rc, FH_E_STATE);
+    assert!(again.error().contains("commit failed"));
+    drop(call);
+    // After a successful commit: the ledger.
+    std::fs::create_dir(&sub).unwrap();
+    let call = migrate_file(
+        e,
+        &input,
+        &Paths {
+            output: Some(&out),
+            ..Paths::default()
+        },
+        "",
+    );
+    assert_eq!(commit(call.result).rc, FH_OK);
+    let (rc, text) = ledger_json(call.result, "");
+    assert_eq!(rc, FH_OK, "{text}");
+    assert!(text.contains("\"ledger_version\""));
+    drop(call);
+    unsafe { fh_engine_free(e) };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// L1: `fh_migrated_refused_by_limit`.
+#[test]
+fn refused_by_limit() {
+    let input = fasta(&fhr21(true));
+    let e = engine();
+    let call = migrate_bytes(e, FH_C_FASTA, &input, "");
+    assert_eq!(unsafe { fh_migrated_refused_by_limit(call.result) }, 0);
+    let mut tampered = input.clone();
+    let last = tampered.len() - 2;
+    tampered[last] = b'A';
+    let refused = migrate_bytes(e, FH_C_FASTA, &tampered, "");
+    assert_eq!(
+        unsafe { fh_migrated_status(refused.result) },
+        FH_MIGRATE_REFUSED
+    );
+    assert_eq!(unsafe { fh_migrated_refused_by_limit(refused.result) }, 0);
+    let small = engine_with(FH_LIMIT_HEADER_BYTES, 64, false);
+    let limited = migrate_bytes(small, FH_C_FASTA, &input, "");
+    assert_eq!(limited.rc, FH_OK);
+    assert_eq!(
+        unsafe { fh_migrated_status(limited.result) },
+        FH_MIGRATE_REFUSED
+    );
+    assert_eq!(unsafe { fh_migrated_refused_by_limit(limited.result) }, 1);
+    assert!(codes(limited.result, FH_MIGRATE_DIAGNOSTICS)[0].starts_with("LIMIT."));
+    assert_eq!(unsafe { fh_migrated_refused_by_limit(ptr::null()) }, -1);
+    drop((call, refused, limited));
+    unsafe {
+        fh_engine_free(small);
+        fh_engine_free(e);
+    }
+}
+
+/// Every `fh_migrated_*` and `fh_atomic_output_*` call refuses `r`.
+fn refuses_migrated(r: *mut fh_migrated) {
+    let (mut p, mut n, mut v) = (ptr::null(), 0, 0i64);
+    unsafe {
+        assert_eq!(fh_migrated_status(r), -1);
+        assert_eq!(fh_migrated_refused_by_limit(r), -1);
+        assert_eq!(fh_migrated_output(r, &mut p, &mut n), FH_E_INVALID_HANDLE);
+        assert_eq!(
+            fh_migrated_report_json(r, &mut p, &mut n),
+            FH_E_INVALID_HANDLE
+        );
+        assert_eq!(fh_migrated_diagnostic_count(r, 0), 0);
+        assert_eq!(
+            fh_migrated_diag_text(r, 0, 0, FH_DIAG_CODE, &mut p, &mut n),
+            FH_E_INVALID_HANDLE
+        );
+        assert_eq!(
+            fh_migrated_diag_int(r, 0, 0, FH_DIAG_SEVERITY, &mut v),
+            FH_E_INVALID_HANDLE
+        );
+    }
+    let (rc, _) = ledger_json(r, "");
+    assert_eq!(rc, FH_E_INVALID_HANDLE);
+    assert_eq!(commit(r).rc, FH_E_INVALID_HANDLE);
+}
+
+fn refuses_atomic(a: *mut fh_atomic_output) {
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_atomic_output_write(a, b"x".as_ptr(), 1, &mut err) },
+        FH_E_INVALID_HANDLE
+    );
+    unsafe { fh_error_free(err) };
+    let mut err = ptr::null_mut();
+    assert_eq!(
+        unsafe { fh_atomic_output_commit(a, &mut err) },
+        FH_E_INVALID_HANDLE
+    );
+    unsafe { fh_error_free(err) };
+}
+
+/// L5: wrong-type and freed handles, a failed atomic commit, a non-NULL
+/// path of length 0 and a NULL entry in the ledger array.
+#[test]
+fn wrong_and_freed_handles_and_path_arguments() {
+    let e = engine();
+    // Wrong type: an engine passed as each handle; freeing it is a no-op.
+    refuses_migrated(e as *mut fh_migrated);
+    refuses_atomic(e as *mut fh_atomic_output);
+    unsafe {
+        fh_migrated_free(e as *mut fh_migrated);
+        fh_atomic_output_free(e as *mut fh_atomic_output);
+    }
+    // A migrate result passed as an atomic output, and back.
+    let input = fasta(&fhr21(true));
+    let mut call = migrate_bytes(e, FH_C_FASTA, &input, "");
+    refuses_atomic(call.result as *mut fh_atomic_output);
+    // Freed: marked dead before its memory is released.
+    unsafe { fh_migrated_free(call.result) };
+    refuses_migrated(call.result);
+    call.result = ptr::null_mut();
+    let dir = scratch("handles");
+    let target = dir.join("t.json");
+    let (rc, a, _) = atomic(e, &target);
+    assert_eq!(rc, FH_OK);
+    refuses_migrated(a as *mut fh_migrated);
+    unsafe { fh_atomic_output_free(a) };
+    refuses_atomic(a);
+    // A failed atomic commit: its directory is gone; then FH_E_STATE.
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let (rc, a, _) = atomic(e, &sub.join("t.json"));
+    assert_eq!(rc, FH_OK);
+    std::fs::remove_dir_all(&sub).unwrap();
+    let mut err = ptr::null_mut();
+    assert_eq!(unsafe { fh_atomic_output_commit(a, &mut err) }, FH_E_IO);
+    let failed = Call {
+        rc: FH_E_IO,
+        result: ptr::null_mut(),
+        err,
+    };
+    assert_eq!(failed.document()["error"]["kind"], "io");
+    let mut err = ptr::null_mut();
+    assert_eq!(unsafe { fh_atomic_output_commit(a, &mut err) }, FH_E_STATE);
+    let state = Call {
+        rc: FH_E_STATE,
+        result: ptr::null_mut(),
+        err,
+    };
+    assert!(state.error().contains("commit failed"));
+    unsafe { fh_atomic_output_free(a) };
+    // A non-NULL out_path of length 0 is bad-options, not "no output".
+    let in_path = dir.join("in.fa");
+    std::fs::write(&in_path, &input).unwrap();
+    let path = path_bytes(&in_path);
+    let (mut result, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe {
+        fh_engine_migrate_file(
+            e,
+            FH_C_AUTO,
+            path.as_ptr(),
+            path.len(),
+            b"x".as_ptr(),
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            &mut result,
+            &mut err,
+        )
+    };
+    let empty = Call { rc, result, err };
+    assert_eq!(empty.rc, FH_E_INVALID_ARGUMENT);
+    let document = empty.document();
+    assert_eq!(document["error"]["code"], "bad-options");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("out_path")
+    );
+    // A NULL entry in the ledger array.
+    let ledgers: [*const u8; 1] = [ptr::null()];
+    let lens: [usize; 1] = [0];
+    let (mut result, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe {
+        fh_engine_migrate_file(
+            e,
+            FH_C_AUTO,
+            path.as_ptr(),
+            path.len(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            ledgers.as_ptr(),
+            lens.as_ptr(),
+            1,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            &mut result,
+            &mut err,
+        )
+    };
+    let null_entry = Call { rc, result, err };
+    assert_eq!(null_entry.rc, FH_E_NULL_ARG);
+    assert!(null_entry.error().contains("ledger path 0"));
+    // An absurd ledger_count is refused before the arrays are read.
+    let (mut result, mut err) = (ptr::null_mut(), ptr::null_mut());
+    let rc = unsafe {
+        fh_engine_migrate_file(
+            e,
+            FH_C_AUTO,
+            path.as_ptr(),
+            path.len(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            ledgers.as_ptr(),
+            lens.as_ptr(),
+            usize::MAX,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            &mut result,
+            &mut err,
+        )
+    };
+    let huge = Call { rc, result, err };
+    assert_eq!(huge.rc, FH_E_INVALID_ARGUMENT);
+    assert_eq!(huge.document()["error"]["code"], "bad-options");
+    drop(call);
     unsafe { fh_engine_free(e) };
     let _ = std::fs::remove_dir_all(&dir);
 }
