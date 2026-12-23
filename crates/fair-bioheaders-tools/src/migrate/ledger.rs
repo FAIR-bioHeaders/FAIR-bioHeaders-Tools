@@ -333,7 +333,21 @@ impl Ledger {
         crate::engine::guard(|| self.merge_unguarded(other))
     }
 
+    /// Atomic: every entry of `other` is checked against `self` first, so a
+    /// conflict leaves `self` as it was (review thread #380, ledger.rs:341).
+    /// `other`'s own entries have distinct `old` values (it is a merged
+    /// ledger), so checking each against `self` before any is inserted is
+    /// the same as checking them in turn.
     fn merge_unguarded(&mut self, other: Ledger) -> Result<(), MigrateError> {
+        for (entry, origin) in &other.entries {
+            Ledger::check_canonical(entry, origin)?;
+            if let Some(&at) = self.by_old.get(&entry.old) {
+                let slot = &self.entries[at];
+                if !(slot.0.new == entry.new || entry.is_identity() || slot.0.is_identity()) {
+                    return Err(Ledger::conflict(slot, entry, origin));
+                }
+            }
+        }
         if self.foreign.is_none() {
             self.foreign = other.foreign;
         }
@@ -517,8 +531,15 @@ fn entry_lines(text: &str) -> Vec<usize> {
     while i < bytes.len() {
         let b = bytes[i];
         match b {
+            // LF, CRLF and a lone CR each end a line (as the framer
+            // counts lines; review thread #380, ledger.rs:491).
             b'\n' => line += 1,
-            b' ' | b'\t' | b'\r' => {}
+            b'\r' => {
+                if bytes.get(i + 1) != Some(&b'\n') {
+                    line += 1;
+                }
+            }
+            b' ' | b'\t' => {}
             b'"' => {
                 let start = i;
                 i += 1;
@@ -834,6 +855,64 @@ mod tests {
     fn entry_lines_follow_the_text() {
         let text = "{\"entries\": [\n {\"a\": [1, {\"b\": 2}]},\n\n {\"c\": \"x,]\"}\n], \"ledger_version\": \"1.0\"}";
         assert_eq!(entry_lines(text), vec![2, 4]);
+    }
+
+    /// Review thread #380 (ledger.rs:341): a failed merge leaves the
+    /// target as it was.
+    #[test]
+    fn a_failed_merge_changes_nothing() {
+        let mut target = Ledger::from_json(doc(&[("a.fa", A, B)]).as_bytes(), "one.json").unwrap();
+        // `other` adds C -> C (new) and conflicts on A (B against C).
+        let other = Ledger::from_json(
+            doc(&[("c.fa", C, C), ("x.fa", A, C)]).as_bytes(),
+            "two.json",
+        )
+        .unwrap();
+        let err = target.merge(other).unwrap_err();
+        assert_eq!(code(err), UsageCode::LedgerConflict);
+        assert_eq!(target.entries().count(), 1);
+        assert!(target.lookup(C).is_none());
+        assert!(!target.is_new(C));
+        assert!(target.rewrite_json().is_ok());
+        // A foreign ledger that conflicts does not mark the target foreign.
+        let foreign = Ledger::from_json(
+            format!(
+                "{{\"ledger_version\": \"1.7\", \"entries\": [{{\"header_type\": \"FHR\", \"old\": \"{A}\", \"new\": \"{C}\"}}]}}"
+            )
+            .as_bytes(),
+            "later.json",
+        )
+        .unwrap();
+        assert!(target.merge(foreign).is_err());
+        assert!(target.rewrite_json().is_ok());
+    }
+
+    /// Review thread #380 (ledger.rs:491): conflict lines count LF, CRLF
+    /// and a lone CR as line ends (T054a item 26's rule for file lines).
+    #[test]
+    fn conflict_lines_follow_every_line_ending() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let text = doc(&[("a.fa", A, B), ("b.fa", A, C)]).replace('\n', eol);
+            let err = Ledger::from_json(text.as_bytes(), "ledger.json").unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains("ledger.json line 4"), "{eol:?}: {message}");
+            assert!(message.contains("ledger.json line 5"), "{eol:?}: {message}");
+        }
+    }
+
+    /// Review thread #381 (ledger.rs:358): the step-9 check of a returned
+    /// entry names the ledger file and line of the entry it conflicts with
+    /// (the returned entry itself has neither: it is "the new entry").
+    #[test]
+    fn a_checked_entry_names_the_conflicting_source_and_line() {
+        let ledger =
+            Ledger::from_json(doc(&[("z.fa", C, C), ("a.fa", A, B)]).as_bytes(), "l.json").unwrap();
+        let entry = LedgerEntry::new(Some("genome.fa".into()), "FHR", A, C);
+        let message = ledger.check_insert(&entry).unwrap_err().to_string();
+        assert!(message.contains("l.json line 5"), "{message}");
+        assert!(message.contains("\"a.fa\""), "{message}");
+        assert!(message.contains("the new entry"), "{message}");
+        assert!(message.contains("\"genome.fa\""), "{message}");
     }
 
     /// The text of a ledger with `extra` as an unknown top-level member
