@@ -24,6 +24,8 @@
 //!   result's binary data instead.
 //! - combine and convert: the PyO3 dict carries `output`; Wasm returns the
 //!   output as the result's binary data instead.
+//! - migrate (specs/020 T063): the output is the result's binary data (PyO3
+//!   `output`); the C ABI document is the same value with `camelCase` keys.
 //! - parent links: the reports in the document (`parents[].report`,
 //!   `target`) are this interface's reports, as above.
 
@@ -793,4 +795,172 @@ fn fhgm_keys_match_pyo3_fhgm_to_py_and_the_c_constants() {
         }
     }
     assert_eq!(classified, 30, "FH_FHGM_* constants");
+}
+
+#[test]
+fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
+    // specs/020 T063 (SC-004, contracts/migrate.md M14.4). The Wasm document
+    // is `Migration::to_json`'s bytes and its output the engine's, for the
+    // parity set; a usage error's document is `MigrateError::to_json_value`;
+    // the ledger is `Ledger::rewrite_json`'s bytes. PyO3 and the C ABI build
+    // theirs from the same values (read from their sources below: PyO3
+    // `to_json_value`/`to_json`, the C ABI `camel_document` of the same
+    // values, its keys only renamed), so the documents are equal modulo key
+    // style and the ledger byte-identical on every surface. This crate
+    // cannot link PyO3 or the C ABI, so they are compared through their
+    // sources; a runtime comparison of all three is a follow-up.
+    use fair_bioheaders_tools::Container;
+    use fair_bioheaders_tools::migrate::{Ledger, LedgerEntry, MigrateOptions};
+
+    let py = source("fair-bioheaders-tools-python/src/migrate.rs");
+    let capi = source("fair-bioheaders-tools-capi/src/lib.rs");
+    let wasm = source("fair-bioheaders-tools-wasm/src/api.rs");
+    for (binding, src, calls) in [
+        (
+            "PyO3",
+            &py,
+            &[
+                "m.to_json_value(engine)",
+                "m.to_json(engine)",
+                "e.to_json_value(engine)",
+                "merged.rewrite_json()",
+            ][..],
+        ),
+        (
+            "C ABI",
+            &capi,
+            &[
+                "camel_document(m.to_json_value(engine))",
+                "camel_document(e.to_json_value(engine))",
+                "ledger.rewrite_json()",
+            ][..],
+        ),
+        (
+            "Wasm",
+            &wasm,
+            &[
+                "exact_document(&m.to_json_value(engine))",
+                "e.to_json_value(engine)",
+                "merged.rewrite_json()",
+            ][..],
+        ),
+    ] {
+        for call in calls {
+            assert!(src.contains(call), "{binding}: no `{call}`");
+        }
+    }
+
+    let Some(root) = corpus::locate(&corpus::C_SOURCE) else {
+        assert!(
+            std::env::var_os("FH_REQUIRE_CORPUS").is_none(),
+            "FH_REQUIRE_CORPUS: the C-SOURCE corpus is missing"
+        );
+        return;
+    };
+    let read = |rel: &str| std::fs::read(root.join("conformance").join(rel)).unwrap();
+    let engine = api::engine_new(b"").unwrap();
+    let base = read("valid/fasta-lf.fhr.fasta");
+    let mut tampered = base.clone();
+    let last = tampered.len() - 2;
+    tampered[last] = if tampered[last] == b'A' { b'C' } else { b'A' };
+    let migrated = engine
+        .migrate_bytes(Container::Fasta, &base, &MigrateOptions::default())
+        .unwrap()
+        .output
+        .unwrap();
+    let parent_new = format!("{}A=", "B".repeat(42));
+    let ledger_doc = format!(
+        r#"{{"ledger_version":"1.0","entries":[{{"file":"genome.fhr.fa","header_type":"FHR","old":"{}=","new":"{parent_new}"}}]}}"#,
+        "A".repeat(43)
+    );
+    let with_ledger = serde_json::json!({
+        "ledger": [{"source": "ledger.json", "document": ledger_doc}],
+        "label": "annotation.gff3",
+    })
+    .to_string();
+    let set: [(&str, i32, Container, Vec<u8>, String); 6] = [
+        ("migrated", 1, Container::Fasta, base.clone(), String::new()),
+        (
+            "markers",
+            1,
+            Container::Fasta,
+            read("valid/fasta-raw-record-markers.fhr.fasta"),
+            String::new(),
+        ),
+        (
+            "needs-input",
+            1,
+            Container::Fasta,
+            base.clone(),
+            r#"{"edits":[{"op":"remove","path":"/taxon/uri"}]}"#.to_owned(),
+        ),
+        ("refused", 1, Container::Fasta, tampered, String::new()),
+        ("unchanged", 1, Container::Fasta, migrated, String::new()),
+        (
+            "gff3-ledger",
+            4,
+            Container::Gff3,
+            read("valid/fhgff3-crlf-canonical-parent.fhgff3.gff3"),
+            with_ledger,
+        ),
+    ];
+    let mut statuses = BTreeSet::new();
+    for (what, c, container, input, options) in &set {
+        let opts = if options.is_empty() {
+            MigrateOptions::default()
+        } else {
+            MigrateOptions::from_json(&engine, options.as_bytes()).unwrap()
+        };
+        let mut m = engine.migrate_bytes(*container, input, &opts).unwrap();
+        let (json, data) = api::migrate_bytes(&engine, *c, input, options.as_bytes()).unwrap();
+        assert_eq!(json, m.to_json(&engine), "{what}: the Wasm document");
+        assert_eq!(
+            data,
+            m.output.take().unwrap_or_default(),
+            "{what}: the output"
+        );
+        statuses.insert(m.status.as_str().to_owned());
+    }
+    assert_eq!(
+        statuses,
+        keys(&["migrated", "needs-input", "refused", "unchanged"])
+    );
+
+    // The usage error: the failure's document is the engine's.
+    let bad = br#"{"edits":[{"op":"remove","path":"/nope"}]}"#;
+    let e = engine
+        .migrate_bytes(
+            Container::Fasta,
+            &base,
+            &MigrateOptions::from_json(&engine, bad).unwrap(),
+        )
+        .unwrap_err();
+    let f = api::migrate_bytes(&engine, 1, &base, bad).unwrap_err();
+    assert_eq!(
+        f.document.as_deref(),
+        Some(&e.to_json_value(&engine)),
+        "usage error document"
+    );
+    assert_eq!(f.reason, e.usage_code().map(|c| c.as_str()));
+
+    // The ledger: the Wasm merge is `Ledger::rewrite_json`'s bytes.
+    let entry = LedgerEntry::new(
+        Some("x.fa".to_owned()),
+        "FHR".to_owned(),
+        format!("{}=", "E".repeat(43)),
+        format!("{}A=", "D".repeat(42)),
+    );
+    let mut ledger = Ledger::from_json_with(&engine, ledger_doc.as_bytes(), "ledger").unwrap();
+    ledger.insert(entry).unwrap();
+    let entry_json = format!(
+        r#"{{"file":"x.fa","header_type":"FHR","old":"{}=","new":"{}A="}}"#,
+        "E".repeat(43),
+        "D".repeat(42)
+    );
+    let (_, merged) =
+        api::ledger_merge(&engine, ledger_doc.as_bytes(), entry_json.as_bytes()).unwrap();
+    assert_eq!(
+        String::from_utf8(merged).unwrap(),
+        ledger.rewrite_json().unwrap()
+    );
 }

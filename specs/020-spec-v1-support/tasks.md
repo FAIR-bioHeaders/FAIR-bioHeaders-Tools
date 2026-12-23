@@ -661,16 +661,42 @@ the merge command to a maintainer.
   not one JSON value is refused. `report_json` (on the `MigrateResult` dict and on
   `PathMigration`) is the engine's document text, unchanged, for a report file. Engine work
   runs detached. Open points: T054a items 30 to 37 (proposed answers recorded there).
-- [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
+- [x] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
   `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
   `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
   JS and Java hosts' own atomic-write and same-file tests (M10.6); Wasm memory tests that
   cover `fh_migrate_stream_hash` and `_write` at the edge of memory (each call reserves
   `STREAM_ROOM`; two decoders plus a `Restamp` are live in pass 1); contract doc
   `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
+  Done in `crates/fair-bioheaders-tools-wasm` (`src/api.rs`, `src/abi.rs`, `js/`, `java/`;
+  the interface contract's migrate section and 0.12 entry are the binding's contract).
+  Choices where M13.2 left the shape open: the failure JSON gains a trailing `"document"`
+  (the `snake_case` M9.2 document of every failed migrate call but host misuse, built in
+  64 KiB reserved first, omitted when even that does not fit) beside `"reason"` (the usage
+  code); `hash_end` answers `{"progress": "write", "output_bytes": n}` or `{"progress":
+  "done", "document": {...}}` and `finish` returns the document again; `finish` drops the
+  data unless the status is `migrated`; the ledger merge's JSON is `{"ledger_bytes": n}` and
+  its ledger's source name is `ledger`; an entry with keys other than `file`,
+  `header_type`, `old`, `new` is `bad-options` (as PyO3). Error codes copy the C ABI (T054a
+  item 29). JS `migrate(data, { container, operations, edits, ledger, check, label })` with
+  values or JSON text spliced into one options document; `migrateStream`, `migrateChunks`,
+  `ledgerMerge`; Node `migrateFile`, `checkPaths`, `AtomicOutput`. Java
+  `FhEngine.migrate(container, data, optionsJson)` and the `SequenceSource` form,
+  `migrateStream` (`FhMigrateStream`), `ledgerMerge`, `migrateFile`, `FhMigratePaths`,
+  `FhAtomicOutput`. The M10.6 test is `js/test/migrate-atomic.test.mjs` as named, so CI and
+  `npm test` also run `test/*.test.mjs`. Memory sweeps: `api-memory-10.test.js` (plain, gzip,
+  gzip members; ran out inside `hash` and `write`) and `FhCoreTest` (plain, gzip), BAND
+  256 KiB, no exact edge. 924 parity cases (44,607 in all). Open points: T054a items 38 to
+  47 (proposed answers recorded in the P12 PR).
 - [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
   style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md
   M14.4).
+  Partly done (P12), in the Wasm crate's `tests/shapes.rs`: the M14.4 parity set's Wasm documents
+  are `Migration::to_json`'s bytes and its outputs the engine's, the usage error's document
+  is `MigrateError::to_json_value`, the merged ledger is `Ledger::rewrite_json`'s bytes; the
+  PyO3 and C ABI sources are checked to build theirs from the same values (`to_json_value`,
+  `to_json`, `camel_document`, `rewrite_json`). The Wasm crate cannot link PyO3 or the C ABI,
+  so a runtime comparison of all three surfaces is a follow-up.
 
 ## Phase 6: Hosts (other repositories; one PR each)
 

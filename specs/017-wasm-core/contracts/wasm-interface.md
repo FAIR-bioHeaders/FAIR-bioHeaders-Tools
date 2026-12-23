@@ -1,4 +1,9 @@
-# Contract: Wasm interface 0.11
+# Contract: Wasm interface 0.12
+
+0.12 (specs/020 T062) adds migrate: `fh_migrate_bytes`, the chunked
+migrate (`fh_migrate_stream_new/hash/hash_end/write/finish`) and the ledger
+merge (`fh_migrate_ledger_merge`), and a failure's optional `"document"`
+(the M9.2 error document of a failed migrate call). Nothing else changes.
 
 0.11 adds FHGM evidence flag 4. Earlier modules refuse it.
 
@@ -69,7 +74,8 @@ After instantiation the host calls `_initialize()` once.
   says it is `FH_E_RANGE` (the SeqCol collection and document, the combined
   output, the whole-input strip's payload, the strip stream (0.9), the
   parent-link call, the FHGM call, vitalStats whole and chunked, the
-  combine stream, and from 0.10 verify and convert, whole and chunked),
+  combine stream, from 0.10 verify and convert, whole and chunked, and
+  from 0.12 migrate, whole and chunked, and the ledger merge),
   and, in every call, making a gzip/BGZF decoder (0.10, T088): for
   `fh_gff3_header_report`, which reserves no working room, only that
   construction is `FH_E_RANGE`, and the rest of the call can still trap.
@@ -111,8 +117,16 @@ After instantiation the host calls `_initialize()` once.
   machine-readable discriminator) after the message for the few failures a
   host may need to tell apart from others of their code. 0.10 has one:
   `"sequence-changed"`, a combine stream whose second pass differs from its
-  first (`FH_E_INVALID_ARGUMENT`). Hosts expose it as `FhError.reason` (JS)
-  and `FhException.reason()` (Java), null otherwise.
+  first (`FH_E_INVALID_ARGUMENT`); 0.12 adds a migrate usage error's code
+  (specs/020 contracts/migrate.md M6.5: `bad-options`, `pointer-not-found`,
+  `bad-ledger`, `ledger-conflict`, ...). Hosts expose it as `FhError.reason` (JS)
+  and `FhException.reason()` (Java), null otherwise. A failed migrate call
+  (0.12; usage error, `FH_E_RANGE` or an engine failure, not host misuse,
+  `FH_E_STATE`) also carries `"document"`, last: the M9.2 error document
+  (`snake_case`, as the migrate document), which hosts expose as
+  `FhError.document` (JS, parsed) and `FhException.document()` (Java, its
+  JSON text), null otherwise. It is built in 64 KiB reserved first; when
+  even that does not fit, the failure has no document.
 - `FH_E_*`: 1 null-arg, 2 invalid-handle, 3 invalid-argument, 4 range,
   5 state, 6 io, 7 cancelled, 8 incompatible, 9 internal.
 - Handles are never reused. A dead or wrong-kind handle is
@@ -167,7 +181,7 @@ After instantiation the host calls `_initialize()` once.
 | `fh_stream_new(e, op, c)` | result; handle = stream | `{"stream": h}` |
 | `fh_stream_feed(s, p, n)` | result | `{"progress": "need-more" \| "complete"}` |
 | `fh_stream_finish(s)` | result | report (the stream is then finished: `FH_E_STATE`) |
-| `fh_stream_free(s)` | - | - (verify, strip, SeqCol, vitalStats, combine or convert stream) |
+| `fh_stream_free(s)` | - | - (verify, strip, SeqCol, vitalStats, combine, convert or migrate stream) |
 | `fh_gff3_header_report(e, label_p, label_n, data_p, data_n, genome_c, glabel_p, glabel_n, g_p, g_n)` | result | header report |
 | `fh_strip_bytes(e, c, p, n)` | result; data = payload | strip result |
 | `fh_strip_stream_new(e, c)` | result; handle = strip stream | `{"stream": h}` |
@@ -193,6 +207,13 @@ After instantiation the host calls `_initialize()` once.
 | `fh_convert_stream_finish(s)` | result; data = the converted document | written result (the stream is then finished: `FH_E_STATE`; 0.10) |
 | `fh_verify_parent_links(e, target_c, t_p, t_n, d_p, d_n, flags)` | result | parent-link result |
 | `fh_fhgm_check_models(e, p, n, d_p, d_n, contract, flags)` | result | FHGM result |
+| `fh_migrate_bytes(e, c, p, n, opts_p, opts_n)` | result; data = the migrated output | migrate document (0.12) |
+| `fh_migrate_stream_new(e, c, opts_p, opts_n)` | result; handle = migrate stream | `{"stream": h}` (0.12) |
+| `fh_migrate_stream_hash(s, p, n)` | result | `{"progress": "need-more"}` (pass 1; the whole chunk is consumed; 0.12) |
+| `fh_migrate_stream_hash_end(s)` | result | `{"progress": "write", "output_bytes": n}` or `{"progress": "done", "document": {...}}` (the end of pass 1; 0.12) |
+| `fh_migrate_stream_write(s, p, n)` | result; data = output released by this call | `{"progress": "need-more", "consumed": k}` (pass 2; 0.12) |
+| `fh_migrate_stream_finish(s)` | result; data = the rest of the output | migrate document (the stream is then finished: `FH_E_STATE`; 0.12) |
+| `fh_migrate_ledger_merge(e, ledger_p, ledger_n, entry_p, entry_n)` | result; data = the ledger document | `{"ledger_bytes": n}` (0.12) |
 | `fh_container_for_name(p, n)` | i32: `FH_C_*`, -1 unsupported, -3 not UTF-8 | - |
 
 The strip stream is the push form of the engine's streaming strip
@@ -871,6 +892,118 @@ finishes the stream; a rejection does not (it is a result). `fh_stream_free`
 releases a stream in any state (a handle already freed is ignored). The
 engine may be freed while its streams live.
 
+The migrate calls (0.12, specs/020 T062) are the engine's migrate
+(specs/020 contracts/migrate.md) on bytes: `Engine::migrate_bytes`, its
+push form `Engine::migrate_stream` (`MigrateStream`), and the ledger merge
+(`Ledger::from_json_with`, `Ledger::insert`, `Ledger::rewrite_json`). The
+C ABI's `fh_engine_migrate_bytes`/`fh_engine_migrate_stream_*` and PyO3's
+`migrate_bytes`/`MigrateStream` are the same calls; this interface has no
+path variant and no file system (below).
+
+- **Arguments.** `c` is any `FH_C_*` value (`FH_C_AUTO` sniffs); another
+  value is a usage error (`bad-options`, "container N is not an FH_C_*
+  value"). `(opts_p, opts_n)` is the options document (M2: `operations`,
+  `edits`, `ledger` as `[{"source", "document"}]`, `check_only`, `label`),
+  or empty for the defaults; it is read with the engine's limits as the C
+  ABI reads it.
+- **The document.** The result JSON is the M9 migrate document in
+  `snake_case` (`report_version`, `status` `migrated`, `unchanged`,
+  `needs-input` or `refused`, `changes`, `needs`, `ledger_entry`,
+  `output_bytes`, `provenance`, ...), `Migration::to_json`'s bytes: the C
+  ABI's document is the same after its keys are converted to camelCase.
+  It is built after the working room for it (256 KiB plus 128 bytes per
+  node of its trees) is reserved; when that does not fit the call is
+  `FH_E_RANGE` with the error document of the migration so far.
+- **The output.** The result's data is the output (plain bytes, whatever
+  the input's compression, M2) for `migrated` without `check_only`, and
+  empty for every other status and for a check.
+- **Errors.** A usage error (M6.5) is `FH_E_INVALID_ARGUMENT` with
+  `"reason"` its code and `"document"` the M9.2 error document; a memory
+  failure (`MigrateError::OutOfMemory`) is `FH_E_RANGE`, and an engine
+  failure its code (a gzip decoder that does not fit `FH_E_RANGE`), both
+  with the document. These are the C ABI's codes.
+
+The migrate stream is the push form of `Engine::migrate_path`'s two
+passes, as the combine stream is of `combine_path`'s. The host feeds the
+input twice:
+
+- **Pass 1.** `fh_migrate_stream_hash` consumes its whole chunk and
+  releases nothing. A usage error found once the header block has ended
+  (`no-target`, `reserved-pointer`, ...) is its failure.
+  `fh_migrate_stream_hash_end` decides the status: `{"progress": "write",
+  "output_bytes": n}` when the input migrates (`n` is the output's size),
+  else `{"progress": "done", "document": {...}}` with the document, for
+  every other status and for `check_only`; there is then no pass 2, and
+  `fh_migrate_stream_finish` returns the same document.
+- **Pass 2.** `fh_migrate_stream_write` reads the chunk again and releases
+  the output (the new header first, then the body). Its output is bounded
+  as the combine stream's is (a call stops once it has released 1 MiB;
+  one step adds at most 1,032 KiB + 64 KiB); `consumed` is the input it
+  took (`k > 0` when `n > 0`), and the host feeds `(p + k, n - k)` again.
+  `fh_migrate_stream_finish` releases the rest (a metadata output whole,
+  after the second read's digest matches: it is accounted by
+  `metadata_bytes`, not the stream's output budget) and returns the
+  document.
+- **Output commitment** (T054a item 27). The output is provisional until
+  `fh_migrate_stream_finish` returns `migrated`. Pass 2 must feed the
+  bytes pass 1 did, compared as the raw bytes fed (the same records
+  recompressed differ): when it does not, the finish returns `refused`
+  with `MIGRATE.input-changed` (a status, not a call failure) and no data,
+  and the output already released is wrong. A consumer discards what it
+  received unless the finish says `migrated`, and writes a named
+  destination through a temporary file and a rename (M10.6, below).
+- **Memory.** Every `hash` and `write` call reserves the engine's stream
+  working room (`combine::STREAM_ROOM`, 256 KiB) before it starts, beside
+  the chunk the host copies in; pass 1 of a gzip input holds two decoders
+  (the source's and the hasher's) and the restamp at once. Running out is
+  `FH_E_RANGE`, never a trap, and finishes the stream; the instance stays
+  usable. The module holds one chunk, one output piece, the header block
+  and the pass-1 state, never the input. As for every stream that reads a
+  record, there is no exact edge: the JS and Java sweeps (`api.test.js`
+  memory-10, `FhCoreTest`) assert `FH_E_RANGE` or the result byte for byte
+  at every step, and always the result past the first result plus 256 KiB.
+  A 2 MiB FASTA migrates in chunks of 64 KiB from about 1.2 MiB free
+  beside the engine under Node, its gzip from about 2.7 MiB.
+
+Argument checks, in order, as the combine stream's: at
+`fh_migrate_stream_new` the engine handle, the options (`FH_E_NULL_ARG`
+for a NULL pointer with a nonzero length), then the container and the
+options document (usage errors, with the document). At every later call:
+the stream handle (`FH_E_INVALID_HANDLE` for a handle that is not a
+migrate stream), then `FH_E_STATE` once finished or failed, then the pass
+order (`FH_E_STATE`, plain text, no document: `hash` and `hash_end` belong
+to pass 1, `write` to pass 2, `finish` to pass 2 or after `done`), then the
+chunk. Every failure from the pass order on finishes the stream.
+`fh_stream_free` releases a stream in any state.
+
+`fh_migrate_ledger_merge` returns the ledger document (M8: `snake_case`,
+`ledger_version` "1.0") as the result's data, with
+`entry` merged into `ledger`. An empty, all-white-space or `null` entry
+only normalises the ledger; an empty ledger is an empty one. The ledger is
+read with `Ledger::from_json_with` (source name `ledger`), so a ledger
+this engine reads but cannot write back without dropping data is
+`bad-ledger`, and a conflicting entry `ledger-conflict`; an entry that is
+not an object of exactly `file`, `header_type`, `old` and `new` (strings,
+`file` may be null), or over `metadata_bytes`, is `bad-options`. Each is
+`FH_E_INVALID_ARGUMENT` with its code and the error document. The JSON is
+`{"ledger_bytes": n}`. The call cannot know whether the output the entry
+names is in place: a host writes the ledger only after that output is
+committed (M8.3).
+
+**Files are the hosts'.** The module has no file system, so the named-path
+check and the atomic write (M10.6, M13.1) are each host's own, tested by
+name: JS `migrateFile`, `checkPaths` and `AtomicOutput`
+(`js/test/migrate-atomic.test.mjs`), Java `FhEngine.migrateFile`,
+`FhMigratePaths` and `FhAtomicOutput` (`MigrateAtomicTest.java`): two paths
+that are the same file (by identity, or a new path's parent and folded
+name) are `FH_E_INVALID_ARGUMENT` with reason `same-file`, an output that
+exists and is not a regular file reason `bad-options` (no document: the
+module never sees them); the output is written to `.NAME.fhmigrate-XXXXXX`
+beside the target (a temporary file that cannot be created, in a
+read-only directory say, is `FH_E_IO` and nothing is touched) and renamed
+into place only when the status is `migrated`; any other status, a
+failure, or a failed rename deletes it and leaves the target as it was.
+
 Parent links (0.6) are `fh_engine_verify_parent_links` of the C ABI on
 bytes: the target's `derivedFrom` claims checked against candidate parents
 (rule C3). `target_c` is the target's container (`FH_C_AUTO` sniffs its
@@ -1342,3 +1475,14 @@ call without poisoning the instance.
   result with more memory), and every host already handles it on every
   call. The C ABI stays 0.7 for the same reason (there `FH_E_RANGE`, in
   Python `MemoryError`, became the rejection).
+- 0.12 adds seven exports (`fh_migrate_bytes`,
+  `fh_migrate_stream_new/hash/hash_end/write/finish`,
+  `fh_migrate_ledger_merge`), `fh_stream_free` accepts their stream, and a
+  failure document may carry `"document"` after its other keys (only a
+  failed migrate call's; a host that ignores unknown keys is unaffected).
+  Every 0.11 parity case is byte-identical, but for the `fh_engine_new`
+  cases (`wasm_interface` "0.12"); 924 migrate cases are added (`migrate`,
+  `migrate_stream`, `ledger_merge`). The 0.12 hosts refuse 0.11 (whose
+  module lacks the exports) and 0.13; a 0.11 host refuses a 0.12 module by
+  the same rule. The C ABI is unchanged by this minor (its migrate calls
+  came with 0.8, P10).
