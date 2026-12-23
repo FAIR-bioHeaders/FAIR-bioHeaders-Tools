@@ -297,6 +297,23 @@ Changed (specs/020 T054a, David Molik's decisions of 2026-12-23):
   (M16.1). Migration conformance is not claimed: C-V100 has no migration
   vectors yet (item 11).
 
+Fixed (automated review threads on Tools#378, #380 and #381):
+- **`family::record_marker_warnings` is back**, deprecated, as a shim over
+  `record_markers(lines, prefix, None)`: it was public from 0.1.0 to
+  0.10.0 and P7 had removed it.
+- **`Ledger::merge` is atomic**: a conflict leaves the ledger as it was
+  (before, entries before the conflicting one were already merged).
+- **Ledger conflict lines count a lone CR as a line end** (as LF and CRLF).
+- **`check_paths` compares names that are not UTF-8 exactly**: two
+  distinct such new names were folded through U+FFFD into one and refused
+  as `same-file`.
+- **The migrate side scan treats a YAML alias as a node**: after
+  `b: *x` a later block scalar was listed under the wrong pointer
+  (`block-scalar-requoted`).
+- **Migrate reserves per-call working room in Wasm** before each pass-1 and
+  pass-2 call, as `CombineStream` does (natively a no-op), so the restamp
+  hashing cannot trap on memory in the coming Wasm binding.
+
 Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
 - **`migrate` record transform (new module `fair_bioheaders_tools::migrate`,
   tasks T050 to T054; `specs/020-spec-v1-support/contracts/migrate.md`).**
