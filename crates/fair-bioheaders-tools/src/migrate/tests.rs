@@ -907,14 +907,15 @@ fn a_non_canonical_root_checksum_is_refused() {
         &MigrateOptions::new(),
     );
     assert_eq!(m.diagnostics[0].code, "MIGRATE.checksum-mismatch");
-    // The engine's checksum layer reports the non-canonical line as R5 (a
-    // checksum line must hold a canonical value), not R3 as M4.1 says; the
-    // summary is the contract's either way.
+    // T054a item 1 (David, 2026-12-23): R4 is the non-canonical encoding,
+    // R5 the checksum line that does not hold a canonical value, and R3 is
+    // reserved for an actual mismatch: the same digest is no mismatch.
     let all = codes(&m.diagnostics);
     assert!(
         all.contains(&"R4.non-canonical-checksum") && all.contains(&"R5.checksum-line-content"),
         "{all:?}"
     );
+    assert!(!all.contains(&"R3.checksum-mismatch"), "{all:?}");
 }
 
 #[test]
@@ -1481,6 +1482,12 @@ fn a_decimal_the_writer_would_round_needs_input_and_integers_pass() {
         Some(Value::Number(Number::parse_json("0.1").unwrap()))
     );
     assert!(n.suggestions[0].mechanical && n.suggestions[0].lossy);
+    // T054a item 2 (David, 2026-12-23): `MIGRATE.needs-input`, and never
+    // silently rounded: nothing is written.
+    assert_eq!(n.code, "MIGRATE.needs-input");
+    assert_eq!(m.status, MigrateStatus::NeedsInput);
+    assert_eq!(codes(&m.diagnostics), ["MIGRATE.needs-input"]);
+    assert!(m.record.is_none() && m.output.is_none());
     let digits = "7".repeat(5000);
     let options = with_ops(&format!(
         r#"[{{"op":"add","path":"/vitalStats","value":{{"totalBasePairs":{digits}}}}}]"#
@@ -2143,4 +2150,424 @@ fn an_unverified_checksum_says_so() {
     bytes[last] = if bytes[last] == b'T' { b'A' } else { b'T' };
     let m = ok(&engine, &verify(&engine, &bytes), &MigrateOptions::new());
     assert!(m.diagnostics[0].message.contains("does not verify"));
+}
+
+// ---- T054a items 1 to 20 (David's decisions, 2026-12-23) ----
+
+#[test]
+fn an_absent_fhr_schema_is_schema_error() {
+    // Item 3: a working record without `schema` (the source requires it,
+    // so only an operation removes it) is `schema-error`, not
+    // `schema-not-fair-bioheaders`; A1 does not apply.
+    let engine = engine();
+    let report = metadata(&engine, &fhr21());
+    let m = ok(
+        &engine,
+        &report,
+        &with_ops(r#"[{"op":"remove","path":"/schema"}]"#),
+    );
+    assert_eq!(m.status, MigrateStatus::NeedsInput);
+    assert_eq!(needs(&m), [("/schema".to_owned(), "schema-error")]);
+    assert!(m.needs[0].suggestions.is_empty() && m.needs[0].default.is_none());
+    assert!(!kinds(&m).contains(&"schema"));
+}
+
+#[test]
+fn removal_is_offered_only_for_optional_fields_and_items() {
+    // Item 4: a required field's value-form need offers `replace` only;
+    // an optional field or a list item offers `remove` too.
+    let engine = engine();
+    let report = metadata(&engine, &fhr21());
+    let m = ok(
+        &engine,
+        &report,
+        &with_ops(r#"[{"op":"replace","path":"/masking","value":"bogus"}]"#),
+    );
+    let n = need(&m, "/masking", NeedReason::ValueForm);
+    assert_eq!(n.suggestions.len(), 1);
+    assert_eq!(n.suggestions[0].operations[0].op, OperationName::Replace);
+    let m = ok(
+        &engine,
+        &report,
+        &with_ops(r#"[{"op":"add","path":"/scholarlyArticle","value":"a\nb"}]"#),
+    );
+    let n = need(&m, "/scholarlyArticle", NeedReason::ValueForm);
+    assert_eq!(n.suggestions.len(), 2);
+    assert_eq!(n.suggestions[1].operations[0].op, OperationName::Remove);
+}
+
+#[test]
+fn a_malformed_parent_checksum_is_value_form_on_a_migratable_record_only() {
+    // Item 5: a caller-written parent checksum outside M4.1's shape has no
+    // canonical value: `value-form`, not `parent-checksum-non-canonical`.
+    let engine = engine();
+    let report = metadata(&engine, &fhp12(&[A]));
+    for bad in [
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB-=",
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    ] {
+        let m = ok(
+            &engine,
+            &report,
+            &with_edits(vec![Edit::Set {
+                path: Pointer::parse("/derivedFrom/0/checksum").unwrap(),
+                value: s(bad),
+            }]),
+        );
+        assert_eq!(
+            needs(&m),
+            [("/derivedFrom/0/checksum".to_owned(), "value-form")],
+            "{bad}"
+        );
+    }
+    // The exception is for an eligible migratable source only: a source
+    // stating such a value is refused, and so is an already-current
+    // record with a non-canonical one (other_parent_spellings_...).
+    let m = ok(
+        &engine,
+        &metadata(
+            &engine,
+            &fhp12(&["BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB-="]),
+        ),
+        &MigrateOptions::new(),
+    );
+    assert_eq!(m.status, MigrateStatus::Refused);
+}
+
+#[test]
+fn an_already_current_record_keeps_its_own_schema_as_target() {
+    // Item 6: a valid current record is `unchanged`, its target is its own
+    // contract with its own `schema` (not a synthesised w3id URL), and
+    // FHT (no migration target) is never `no-target`.
+    let engine = engine();
+    let mut record = fhr30();
+    set(&mut record, "/schema", s(RAW_MAIN));
+    let report = metadata(&engine, &record);
+    assert!(report.is_valid(), "{:?}", report.diagnostics);
+    let m = ok(&engine, &report, &MigrateOptions::new());
+    assert_eq!(m.status, MigrateStatus::Unchanged);
+    assert_eq!(m.target.as_ref().unwrap().schema.as_deref(), Some(RAW_MAIN));
+    let fht = fht10(A);
+    let m = ok(&engine, &metadata(&engine, &fht), &MigrateOptions::new());
+    assert_eq!(m.status, MigrateStatus::Unchanged);
+    let target = m.target.as_ref().unwrap();
+    assert_eq!(target.header_type, "FHT");
+    assert_eq!(
+        target.schema.as_deref(),
+        Some("https://w3id.org/fair-bioheaders/fht/v0.7.0")
+    );
+}
+
+#[test]
+fn a_limit_while_operations_apply_wins_over_a_later_usage_error() {
+    // Item 12: the first limit passed while the operations and edits
+    // apply refuses (exit 4), before a later step-5 usage error.
+    let engine = EngineBuilder::new()
+        .limit(LimitKind::ScalarBytes, 100)
+        .build()
+        .unwrap();
+    let report = metadata(&engine, &fhr21());
+    let long = "x".repeat(101);
+    let limit_first = with_ops(&format!(
+        r#"[{{"op":"add","path":"/x-a","value":"{long}"}},{{"op":"remove","path":"/no-such"}}]"#
+    ));
+    let m = ok(&engine, &report, &limit_first);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.scalar-bytes"]);
+    assert!(m.refused_by_limit());
+    // In the other order the usage error comes first.
+    let usage_first = with_ops(&format!(
+        r#"[{{"op":"remove","path":"/no-such"}},{{"op":"add","path":"/x-a","value":"{long}"}}]"#
+    ));
+    assert_eq!(
+        usage(run(&engine, &report, &usage_first)),
+        UsageCode::PointerNotFound
+    );
+}
+
+#[test]
+fn a_transient_peak_while_edits_apply_is_a_limit() {
+    // Item 12: the running record is checked, so a transient high counts.
+    // `set`s run before removals (M6.3): adding a ten-item list before
+    // removing another passes the limit the final record would fit.
+    let mut record = fhr21();
+    set(&mut record, "/x-old", json("[0,0,0,0,0,0,0,0,0,0]"));
+    let text = record.to_json().to_string();
+    let read = |engine: &Engine| {
+        engine
+            .verify_bytes(
+                Operation::Validate,
+                Container::MetadataJson,
+                text.as_bytes(),
+            )
+            .unwrap()
+    };
+    let limited = |n: u64| {
+        EngineBuilder::new()
+            .limit(LimitKind::YamlNodes, n)
+            .build()
+            .unwrap()
+    };
+    let at = (10..200)
+        .find(|&n| read(&limited(n)).is_valid())
+        .expect("a limit that reads");
+    let engine = limited(at);
+    let report = read(&engine);
+    let edits = with_edits(vec![
+        Edit::parse_remove("/x-old").unwrap(),
+        Edit::Set {
+            path: Pointer::parse("/x-new").unwrap(),
+            value: json("[0,0,0,0,0,0,0,0,0,0]"),
+        },
+    ]);
+    let m = ok(&engine, &report, &edits);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.yaml-nodes"]);
+    assert!(m.refused_by_limit());
+    // As operations in remove-then-add order the peak is never reached.
+    let operations = with_ops(
+        r#"[{"op":"remove","path":"/x-old"},{"op":"add","path":"/x-new","value":[0,0,0,0,0,0,0,0,0,0]}]"#,
+    );
+    let m = ok(&engine, &report, &operations);
+    assert!(!m.refused_by_limit(), "{:?}", m.diagnostics);
+}
+
+#[test]
+fn options_and_patch_limits_at_and_over_each() {
+    // Item 13: the options and patch documents are at most
+    // `metadata_bytes`, at most five times `yaml_nodes` nodes, and nest
+    // below `yaml_depth + 3` (the top level at depth 0). Over any of them:
+    // `bad-options`. Strings may be as long as `metadata_bytes`.
+    let bad = |r: Result<Vec<PatchOperation>, MigrateError>| {
+        r.unwrap_err().usage_code() == Some(UsageCode::BadOptions)
+    };
+    let bad_options = |r: Result<MigrateOptions, MigrateError>| {
+        r.unwrap_err().usage_code() == Some(UsageCode::BadOptions)
+    };
+    // Bytes.
+    let cap = 400usize;
+    let bytes = EngineBuilder::new()
+        .limit(LimitKind::MetadataBytes, cap as u64)
+        .build()
+        .unwrap();
+    let patch = |len: usize| {
+        let base = r#"[{"op":"add","path":"/x-a","value":""}]"#.len();
+        format!(
+            r#"[{{"op":"add","path":"/x-a","value":"{}"}}]"#,
+            "y".repeat(len - base)
+        )
+    };
+    assert_eq!(patch(cap).len(), cap);
+    assert!(parse_patch(&bytes, patch(cap).as_bytes()).is_ok());
+    assert!(bad(parse_patch(&bytes, patch(cap + 1).as_bytes())));
+    let options = |len: usize| {
+        let base = r#"{"operations":[{"op":"add","path":"/x-a","value":""}]}"#.len();
+        format!(
+            r#"{{"operations":[{{"op":"add","path":"/x-a","value":"{}"}}]}}"#,
+            "y".repeat(len - base)
+        )
+    };
+    assert!(MigrateOptions::from_json(&bytes, options(cap).as_bytes()).is_ok());
+    assert!(bad_options(MigrateOptions::from_json(
+        &bytes,
+        options(cap + 1).as_bytes()
+    )));
+    // Nodes: the patch array, the operation, its op and path, the value
+    // array and k nulls (member names are not nodes): 5 + k.
+    let n = 20u64;
+    let nodes = EngineBuilder::new()
+        .limit(LimitKind::YamlNodes, n)
+        .build()
+        .unwrap();
+    let wide = |k: u64| {
+        format!(
+            r#"[{{"op":"add","path":"/x-a","value":[{}]}}]"#,
+            vec!["null"; k as usize].join(",")
+        )
+    };
+    assert!(parse_patch(&nodes, wide(5 * n - 5).as_bytes()).is_ok());
+    assert!(bad(parse_patch(&nodes, wide(5 * n - 4).as_bytes())));
+    // As an options document: one more node (the top-level object).
+    let wide_options = |k: u64| format!(r#"{{"operations":{}}}"#, wide(k));
+    assert!(MigrateOptions::from_json(&nodes, wide_options(5 * n - 6).as_bytes()).is_ok());
+    assert!(bad_options(MigrateOptions::from_json(
+        &nodes,
+        wide_options(5 * n - 5).as_bytes()
+    )));
+    // Depth: the value is at depth 2 in a patch; d brackets put the
+    // innermost null at 2 + d.
+    let depth = 4u64;
+    let deep_engine = EngineBuilder::new()
+        .limit(LimitKind::YamlDepth, depth)
+        .build()
+        .unwrap();
+    let deep = |d: u64| {
+        format!(
+            r#"[{{"op":"add","path":"/x-a","value":{}null{}}}]"#,
+            "[".repeat(d as usize),
+            "]".repeat(d as usize)
+        )
+    };
+    assert!(parse_patch(&deep_engine, deep(depth).as_bytes()).is_ok());
+    assert!(bad(parse_patch(&deep_engine, deep(depth + 1).as_bytes())));
+    let deep_options = |d: u64| format!(r#"{{"operations":{}}}"#, deep(d));
+    assert!(MigrateOptions::from_json(&deep_engine, deep_options(depth - 1).as_bytes()).is_ok());
+    assert!(bad_options(MigrateOptions::from_json(
+        &deep_engine,
+        deep_options(depth).as_bytes()
+    )));
+    // A malformed patch stays bad-operation.
+    assert_eq!(
+        parse_patch(&engine(), b"[{\"op\":\"add\"")
+            .unwrap_err()
+            .usage_code(),
+        Some(UsageCode::BadOperation)
+    );
+}
+
+#[test]
+fn options_limits_saturate() {
+    // Item 13: overflow-safe arithmetic. Raised to `u64::MAX`, the limits
+    // saturate instead of overflowing (a panic in a debug build).
+    let engine = EngineBuilder::new()
+        .raise_limit(LimitKind::YamlNodes, u64::MAX)
+        .raise_limit(LimitKind::YamlDepth, u64::MAX)
+        .raise_limit(LimitKind::MetadataBytes, u64::MAX)
+        .build()
+        .unwrap();
+    let limits = document_limits(&engine);
+    assert_eq!(
+        (limits.nodes, limits.depth, limits.scalar_bytes),
+        (u64::MAX, u64::MAX, u64::MAX)
+    );
+    let patch = br#"[{"op":"add","path":"/x-a","value":[1,{"b":2}]}]"#;
+    assert_eq!(parse_patch(&engine, patch).unwrap().len(), 1);
+    let options = br#"{"operations":[{"op":"test","path":"/genome","value":"g"}],"edits":[]}"#;
+    assert!(MigrateOptions::from_json(&engine, options).is_ok());
+    assert!(
+        prepare(
+            &engine,
+            &with_ops(r#"[{"op":"test","path":"/a","value":1}]"#)
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn remove_and_add_on_a_current_record_keeps_integrity_and_reserved_fields() {
+    // Item 16: judged by the result, but a reserved pointer is still
+    // reserved and a checksum that does not verify still refuses.
+    let engine = engine();
+    let report = metadata(&engine, &fhr30());
+    let pair = with_ops(
+        r#"[{"op":"remove","path":"/schemaVersion"},{"op":"add","path":"/schemaVersion","value":"3.0"}]"#,
+    );
+    assert_eq!(
+        usage(run(&engine, &report, &pair)),
+        UsageCode::ReservedPointer
+    );
+    let file = fasta(&engine, &fhr30());
+    let stated = file.checksum.as_ref().unwrap().stated.clone().unwrap();
+    let pair = with_ops(&format!(
+        r#"[{{"op":"remove","path":"/checksum"}},{{"op":"add","path":"/checksum","value":"{stated}"}}]"#
+    ));
+    assert_eq!(
+        usage(run(&engine, &file, &pair)),
+        UsageCode::ReservedPointer
+    );
+    let mut bytes = fasta_bytes(&engine, &fhr30());
+    let last = bytes.len() - 2;
+    bytes[last] = if bytes[last] == b'T' { b'A' } else { b'T' };
+    let restored = with_ops(
+        r#"[{"op":"remove","path":"/genome"},{"op":"add","path":"/genome","value":"Synthetic genome"}]"#,
+    );
+    let m = ok(&engine, &verify(&engine, &bytes), &restored);
+    assert_eq!(m.status, MigrateStatus::Refused);
+    assert_eq!(m.diagnostics[0].code, "MIGRATE.checksum-mismatch");
+}
+
+#[test]
+fn a_blank_value_is_one_need_whatever_else_it_fails() {
+    // Item 17 (and review thread #380, needs.rs:360): a blank value that
+    // also fails `not` or `format` is one blank need, not also value-form
+    // or link-form.
+    let engine = engine();
+    let report = metadata(&engine, &fhr21());
+    let cases = [
+        ("/scholarlyArticle", s("\n"), "blank-value"),
+        ("/identifier", json(r#"["\n"]"#), "blank-item"),
+        ("/relatedLink", json(r#"["\n"]"#), "blank-item"),
+        ("/relatedLink", json(r#"[" "]"#), "blank-item"),
+        ("/assemblyProtocol", s(" "), "blank-value"),
+    ];
+    for (pointer, value, reason) in cases {
+        let m = ok(
+            &engine,
+            &report,
+            &with_edits(vec![Edit::Set {
+                path: Pointer::parse(pointer).unwrap(),
+                value: value.clone(),
+            }]),
+        );
+        let at = if matches!(value, Value::Array(_)) {
+            format!("{pointer}/0")
+        } else {
+            pointer.to_owned()
+        };
+        assert_eq!(needs(&m), [(at, reason)], "{pointer} {value:?}");
+    }
+}
+
+#[test]
+fn append_and_index_edits_of_one_array_against_the_record() {
+    // Item 20: an append and a `set` of an index of the same array are
+    // `bad-options`, decided against R0 (the record the operations left);
+    // an append with a removal of an index is allowed, and its result does
+    // not depend on the command-line order.
+    let engine = engine();
+    let mut record = fhr21();
+    set(&mut record, "/genomeSynonym", json(r#"["a", "b", "c"]"#));
+    let report = metadata(&engine, &record);
+    let clash = with_edits(vec![
+        Edit::parse_set("/genomeSynonym/-=d").unwrap(),
+        Edit::parse_set("/genomeSynonym/0=z").unwrap(),
+    ]);
+    assert_eq!(usage(run(&engine, &report, &clash)), UsageCode::BadOptions);
+    // `/x-l` is an array only in R0 (an operation made it): still refused.
+    let mut via_operation = with_ops(r#"[{"op":"add","path":"/x-l","value":["p","q"]}]"#);
+    via_operation.edits = vec![
+        Edit::parse_set("/x-l/-=r").unwrap(),
+        Edit::parse_set("/x-l/1=s").unwrap(),
+    ];
+    assert_eq!(
+        usage(run(&engine, &report, &via_operation)),
+        UsageCode::BadOptions
+    );
+    // An object in R0: its members "-" and "1" are two members.
+    let mut object = with_ops(r#"[{"op":"add","path":"/x-l","value":{}}]"#);
+    object.edits = via_operation.edits.clone();
+    let m = ok(&engine, &report, &object);
+    assert_eq!(
+        get(m.record.as_ref().unwrap(), "/x-l"),
+        Some(&json(r#"{"-": "r", "1": "s"}"#))
+    );
+    // Append with an index removal, in either order: the same record.
+    let mut results = Vec::new();
+    for edits in [
+        vec![
+            Edit::parse_set("/genomeSynonym/-=d").unwrap(),
+            Edit::parse_remove("/genomeSynonym/1").unwrap(),
+        ],
+        vec![
+            Edit::parse_remove("/genomeSynonym/1").unwrap(),
+            Edit::parse_set("/genomeSynonym/-=d").unwrap(),
+        ],
+    ] {
+        let m = ok(&engine, &report, &with_edits(edits));
+        assert_eq!(m.status, MigrateStatus::Migrated, "{:?}", needs(&m));
+        results.push(m.record.clone().unwrap());
+    }
+    assert_eq!(
+        get(&results[0], "/genomeSynonym"),
+        Some(&json(r#"["a", "c", "d"]"#))
+    );
+    assert_eq!(results[0], results[1]);
 }

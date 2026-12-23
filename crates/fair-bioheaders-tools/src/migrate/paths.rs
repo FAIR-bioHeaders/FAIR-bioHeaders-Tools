@@ -174,18 +174,66 @@ struct Named {
     /// The file's identity when it exists.
     exists: Option<Identity>,
     /// For a new path: its parent directory's identity and its NFC,
-    /// case-folded name.
-    new: Option<(Option<Identity>, String)>,
+    /// case-folded name (the name as given when it is not Unicode).
+    new: Option<(Option<Identity>, OsString)>,
 }
 
 /// A new path's name for comparison (M13.1): NFC, then case folded. Rust's
 /// `std` has no full Unicode case folding; upper-casing first, then
 /// lower-casing, folds the cases that differ from simple lower-casing
-/// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form.
-fn fold(name: &std::ffi::OsStr) -> String {
+/// (`ß` and `SS`, a final sigma), and NFC again keeps a composed form. A
+/// name that is not Unicode (Unix bytes that are not UTF-8, unpaired
+/// surrogates on Windows) has each Unicode run folded so, and its invalid
+/// parts kept exactly: `OUT\xff.fa` and `out\xff.fa` are one name, while
+/// replacing the invalid parts would make distinct names equal
+/// (`out\xff.fa`, `out\xfe.fa`). A name that is not Unicode stays so after
+/// folding, so it never equals one that is.
+fn fold(name: &std::ffi::OsStr) -> OsString {
+    if let Some(text) = name.to_str() {
+        return OsString::from(fold_text(text));
+    }
+    fold_invalid(name)
+}
+
+fn fold_text(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    let nfc: String = name.to_string_lossy().nfc().collect();
+    let nfc: String = text.nfc().collect();
     nfc.to_uppercase().to_lowercase().nfc().collect()
+}
+
+#[cfg(unix)]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut out = Vec::with_capacity(name.len());
+    for chunk in name.as_bytes().utf8_chunks() {
+        out.extend_from_slice(fold_text(chunk.valid()).as_bytes());
+        out.extend_from_slice(chunk.invalid());
+    }
+    OsString::from_vec(out)
+}
+
+#[cfg(windows)]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut out: Vec<u16> = Vec::new();
+    let mut run = String::new();
+    for unit in char::decode_utf16(name.encode_wide()) {
+        match unit {
+            Ok(c) => run.push(c),
+            Err(e) => {
+                out.extend(fold_text(&run).encode_utf16());
+                run.clear();
+                out.push(e.unpaired_surrogate());
+            }
+        }
+    }
+    out.extend(fold_text(&run).encode_utf16());
+    OsString::from_wide(&out)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fold_invalid(name: &std::ffi::OsStr) -> OsString {
+    name.to_os_string()
 }
 
 fn named(role: Role, path: &Path) -> Result<Named, MigrateError> {
@@ -793,6 +841,94 @@ mod tests {
         ));
         assert!(!temporary.exists());
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review thread #380 (paths.rs:165): two distinct names that are not
+    /// UTF-8 were folded through U+FFFD and reported as the same file.
+    #[cfg(unix)]
+    #[test]
+    fn distinct_names_that_are_not_utf8_are_different_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("nonutf8");
+        let input = dir.join("in.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join(std::ffi::OsStr::from_bytes(b"out\xff.fa")));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"out\xfe.fa")));
+        assert!(check_paths(&paths).is_ok());
+        // The same bytes are still the same new file.
+        paths.report = paths.output.clone();
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        // The Unicode parts fold as in any name; the invalid bytes stay exact.
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"OUT\xff.FA")));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        paths.output = Some(dir.join(std::ffi::OsStr::from_bytes(b"Stra\xc3\x9fe\xff")));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"STRASSE\xff")));
+        assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        paths.report = Some(dir.join(std::ffi::OsStr::from_bytes(b"STRASSE\xfe")));
+        assert!(check_paths(&paths).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T054a item 8 (David, 2026-12-23): platform collisions. Two new
+    /// names that differ only in case or normalisation are refused on
+    /// every OS (above, `same_files_are_refused`). On a file system that
+    /// folds case or normalisation itself (the macOS and Windows defaults),
+    /// an existing file named in another case or form is the same file by
+    /// identity; the probe decides whether this host's scratch directory
+    /// is such a file system, so the test runs wherever it applies.
+    #[test]
+    fn existing_files_on_a_folding_file_system_collide_by_identity() {
+        let dir = scratch("folding");
+        let input = dir.join("Case.fa");
+        std::fs::write(&input, b"x").unwrap();
+        let folds_case = dir.join("case.fa").exists();
+        let mut paths = MigratePaths::new(&input);
+        paths.output = Some(dir.join("case.fa"));
+        if folds_case {
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        } else {
+            // Case-sensitive: `case.fa` is a new path beside an existing
+            // file, which is a different file (M13.1).
+            assert!(check_paths(&paths).is_ok());
+        }
+        let composed = dir.join("caf\u{e9}.fa");
+        std::fs::write(&composed, b"x").unwrap();
+        let decomposed = dir.join("cafe\u{301}.fa");
+        let folds_form = decomposed.exists();
+        let mut paths = MigratePaths::new(&composed);
+        paths.output = Some(decomposed);
+        if folds_form {
+            assert_eq!(code(check_paths(&paths)), Some(UsageCode::SameFile));
+        } else {
+            assert!(check_paths(&paths).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T054a item 8: a read-only target on Windows is kept, not forced: the
+    /// rename over it fails as an I/O error and the target is unchanged.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_target_on_windows_is_kept() {
+        let dir = scratch("readonly-target");
+        let target = dir.join("out.fa");
+        std::fs::write(&target, b"old").unwrap();
+        let mut permissions = std::fs::metadata(&target).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&target, permissions.clone()).unwrap();
+        let mut out = AtomicOutput::create(&target).unwrap();
+        out.write_all(b"new").unwrap();
+        let err = out.commit().unwrap_err();
+        assert!(
+            matches!(err.engine_error(), Some(EngineError::Io { .. })),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&target, permissions).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -647,6 +647,31 @@ fn check_only_reports_what_a_real_run_would() {
     assert_eq!(check.checksum_after, real.checksum_after);
     assert_eq!(check.ledger_entry, real.ledger_entry);
     assert_eq!(kinds(&check), kinds(&real));
+    // Review thread #381 (fuzz migrate.rs:210): the stream form of a
+    // check gives no pass 2 and no output (`None`, never `Some(empty)`),
+    // as `migrate_bytes` does, for a file and for metadata.
+    for (container, bytes) in [
+        (Container::Fasta, input.clone()),
+        (
+            Container::MetadataJson,
+            fhr21().to_json().to_string().into_bytes(),
+        ),
+    ] {
+        let options = MigrateOptions {
+            check_only: true,
+            ..MigrateOptions::default()
+        };
+        let mut stream = engine.migrate_stream(container, options.clone()).unwrap();
+        stream.hash(&bytes).unwrap();
+        let MigratePhase::Done(m) = stream.end_hash().unwrap() else {
+            panic!("a check has no second pass")
+        };
+        assert_eq!(m.status, MigrateStatus::Migrated);
+        assert!(m.output.is_none());
+        let bytes_form = migrate(&engine, container, &bytes, &options);
+        assert!(bytes_form.output.is_none());
+        assert_eq!(m.to_json(&engine), bytes_form.to_json(&engine));
+    }
 }
 
 // ---- Step 9, the ledger, and the FHR -> FHP -> FHGFF3 round trip ----
@@ -681,7 +706,7 @@ fn a_returned_entry_that_conflicts_with_the_ledger_is_a_usage_error() {
 }
 
 #[test]
-fn a_ledger_round_trip_fhr_fhp_fhgff3_and_fht() {
+fn a_ledger_round_trip_fhr_fhp_fhgff3_and_an_fht_pair() {
     let engine = engine();
     let genome = fasta_of(&fhr21());
     let parent = migrate(
@@ -713,14 +738,9 @@ fn a_ledger_round_trip_fhr_fhp_fhgff3_and_fht() {
         Container::Gff3,
         b"##gff-version 3\nctg1\t.\tgene\t1\t4\t.\t+\t.\tID=g1\n",
     );
-    // FHT 1.0 states only FHT parents (`headerType` is the constant
-    // "FHT"), so the FHT child cites the genome's checksum as an FHT one;
-    // M3.3 relinks it all the same.
-    let transcripts = fasta_of(&fht10(&entry.old));
     for (container, child) in [
         (Container::Fasta, &proteins),
         (Container::Gff3, &annotation),
-        (Container::Fasta, &transcripts),
     ] {
         let m = migrate(&engine, container, child, &options);
         let output = assert_migrated(&engine, container, child, &m);
@@ -736,9 +756,6 @@ fn a_ledger_round_trip_fhr_fhp_fhgff3_and_fht() {
             get(&record, "/derivedFrom/0/checksum"),
             Some(&s(&entry.new))
         );
-        if container == Container::Fasta && child == &transcripts {
-            continue;
-        }
         // verify-links with the migrated parent reports a match.
         let links = engine
             .verify_parent_links(
@@ -757,13 +774,45 @@ fn a_ledger_round_trip_fhr_fhp_fhgff3_and_fht() {
         &MigrateOptions::default(),
     );
     assert_eq!(codes(&m.warnings), ["MIGRATE.parent-unmapped"]);
-    let m = migrate(
+    // T054a item 24 (David, 2026-12-23): FHT 1.0 cites only FHT parents
+    // (`headerType` is the constant "FHT"), so an FHT child of the FHR
+    // genome is not contract-valid. The FHT relationship is an FHT parent
+    // and its FHT child, both already current (M3.3): the parent is
+    // unchanged with its identity entry; the child, with that entry in the
+    // ledger, is unchanged with no parent warning, and verify-links
+    // matches it to the parent.
+    let fht_parent = fasta_of(&fht10(A));
+    let p = migrate(
         &engine,
         Container::Fasta,
-        &transcripts,
-        &MigrateOptions::default(),
+        &fht_parent,
+        &MigrateOptions {
+            label: Some("transcripts.fht.fa".into()),
+            ..MigrateOptions::default()
+        },
     );
+    assert_eq!(p.status, MigrateStatus::Unchanged);
+    let identity = p.ledger_entry.clone().unwrap();
+    assert!(identity.is_identity() && identity.header_type == "FHT");
+    let fht_child = fasta_of(&fht10(&identity.old));
+    let mut ledger = Ledger::new();
+    ledger.insert(identity).unwrap();
+    let options = MigrateOptions {
+        ledger: vec![LedgerSource::new("ledger.json", ledger.to_json())],
+        ..MigrateOptions::default()
+    };
+    let m = migrate(&engine, Container::Fasta, &fht_child, &options);
     assert_eq!(m.status, MigrateStatus::Unchanged);
+    assert!(m.warnings.is_empty());
+    assert!(m.ledger_entry.unwrap().is_identity());
+    let links = engine
+        .verify_parent_links(
+            &fht_child,
+            &[crate::ParentInput::new("transcripts.fht.fa", &fht_parent)],
+            &crate::ParentLinkOptions::default(),
+        )
+        .unwrap();
+    assert!(links.all_checked_pass(), "{:?}", links.diagnostics);
 }
 
 // ---- Limits (M12) ----
@@ -939,6 +988,282 @@ fn a_second_pass_that_differs_is_input_changed() {
     assert!(m.ledger_entry.is_none() && m.checksum_after.is_none());
     // The stream is finished.
     assert!(stream.finish(&mut out).is_err());
+}
+
+/// T054a item 28 (David, 2026-12-23): a change to the header lines alone
+/// between the passes is detected and refused, separately from a changed
+/// payload (above): pass 2 compares the whole input, not only the stripped
+/// stream.
+#[test]
+fn a_header_only_change_between_the_passes_is_input_changed() {
+    let engine = engine();
+    let input = fasta_of(&fhr21());
+    let text = String::from_utf8(input.clone()).unwrap();
+    // The same length, on a header line only; the payload is untouched.
+    let changed = text.replace("genome: Synthetic genome", "genome: Synthetic genomf");
+    assert_ne!(changed, text);
+    assert_eq!(
+        strip(Container::Fasta, changed.as_bytes()),
+        strip(Container::Fasta, &input)
+    );
+    let mut stream = engine
+        .migrate_stream(Container::Fasta, MigrateOptions::default())
+        .unwrap();
+    stream.hash(&input).unwrap();
+    assert!(matches!(
+        stream.end_hash().unwrap(),
+        MigratePhase::Write { .. }
+    ));
+    let mut out = Vec::new();
+    let mut rest = changed.as_bytes();
+    while !rest.is_empty() {
+        let n = stream.write(rest, &mut out).unwrap();
+        rest = &rest[n..];
+    }
+    let m = stream.finish(&mut out).unwrap();
+    assert_eq!(m.status, MigrateStatus::Refused);
+    assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"]);
+    assert!(m.ledger_entry.is_none() && m.checksum_after.is_none());
+    // The path form too.
+    let dir = scratch("header-changed");
+    let path = dir.join("in.fa");
+    std::fs::write(&path, &input).unwrap();
+    let out = dir.join("out.fa");
+    let mut paths = MigratePaths::new(&path);
+    paths.output = Some(out.clone());
+    super::file::tests_hook::change_between_passes(&path, changed.into_bytes());
+    let pending = engine
+        .migrate_path(Container::Fasta, &paths, &MigrateOptions::default())
+        .unwrap();
+    assert_eq!(
+        codes(&pending.migration.diagnostics),
+        ["MIGRATE.input-changed"]
+    );
+    pending.commit().unwrap();
+    assert!(!out.exists() && strays(&dir).is_empty());
+}
+
+/// Pass 1 fed `first`, pass 2 `second`, through the stream form.
+fn two_feeds(engine: &Engine, container: Container, first: &[u8], second: &[u8]) -> Migration {
+    let mut stream = engine
+        .migrate_stream(container, MigrateOptions::default())
+        .unwrap();
+    stream.hash(first).unwrap();
+    assert!(matches!(
+        stream.end_hash().unwrap(),
+        MigratePhase::Write { .. }
+    ));
+    let mut out = Vec::new();
+    let mut rest = second;
+    while !rest.is_empty() {
+        let n = stream.write(rest, &mut out).unwrap();
+        rest = &rest[n..];
+    }
+    stream.finish(&mut out).unwrap()
+}
+
+/// T054a item 28, after review: the whole-input digest is of the raw bytes
+/// as fed, so a header-only change is caught under gzip and BGZF, a change
+/// of length on a header line and a GFF3 header line are caught (the GFF3
+/// lead too, though the stripped stream holds it),
+/// and the same input under another compression in pass 2 is a change too.
+#[test]
+fn header_only_changes_are_caught_in_every_form() {
+    let engine = engine();
+    let input = fasta_of(&fhr21());
+    let text = String::from_utf8(input.clone()).unwrap();
+    let same_length = text
+        .replace("genome: Synthetic genome", "genome: Synthetic genomf")
+        .into_bytes();
+    let longer = text
+        .replace("genome: Synthetic genome", "genome: Synthetic genome two")
+        .into_bytes();
+    assert_ne!(longer.len(), input.len());
+    for changed in [&same_length, &longer] {
+        assert_eq!(
+            strip(Container::Fasta, changed),
+            strip(Container::Fasta, &input)
+        );
+    }
+    let refused = |m: &Migration, what: &str| {
+        assert_eq!(m.status, MigrateStatus::Refused, "{what}");
+        assert_eq!(codes(&m.diagnostics), ["MIGRATE.input-changed"], "{what}");
+        assert!(
+            m.ledger_entry.is_none() && m.checksum_after.is_none(),
+            "{what}"
+        );
+    };
+    refused(
+        &two_feeds(&engine, Container::Fasta, &input, &longer),
+        "a longer header line",
+    );
+    for (pack, name) in [(gzip as fn(&[u8]) -> Vec<u8>, "gzip"), (bgzf, "BGZF")] {
+        for changed in [&same_length, &longer] {
+            refused(
+                &two_feeds(&engine, Container::Fasta, &pack(&input), &pack(changed)),
+                name,
+            );
+        }
+        // The same records under another compression in pass 2.
+        refused(
+            &two_feeds(&engine, Container::Fasta, &pack(&input), &input),
+            name,
+        );
+        // The same packed bytes: migrated, as the plain input.
+        let m = two_feeds(&engine, Container::Fasta, &pack(&input), &pack(&input));
+        assert_eq!(m.status, MigrateStatus::Migrated, "{name}");
+    }
+    // GFF3: a change to the lead line before the header lines. The lead is
+    // in the stripped stream, so the stripped-stream digest catches this
+    // one as well; it pins that the lead is compared at all.
+    let gff3 = gff3_with_directives(0);
+    let gff3_text = String::from_utf8(gff3.clone()).unwrap();
+    let lead_end = gff3_text.find("#~").unwrap();
+    assert!(lead_end > 0, "a GFF3 lead: {gff3_text}");
+    let mut changed = gff3_text[..lead_end].replace("3", "3.1.26");
+    changed.push_str(&gff3_text[lead_end..]);
+    assert_ne!(changed, gff3_text);
+    refused(
+        &two_feeds(&engine, Container::Gff3, &gff3, changed.as_bytes()),
+        "a GFF3 lead line",
+    );
+    // GFF3: a header line alone, outside the stripped stream: only the
+    // whole-input digest sees it.
+    let changed = gff3_text.replace("Synthetic annotation", "Synthetic annotatioo");
+    assert_ne!(changed, gff3_text);
+    assert_eq!(
+        strip(Container::Gff3, changed.as_bytes()),
+        strip(Container::Gff3, &gff3)
+    );
+    refused(
+        &two_feeds(&engine, Container::Gff3, &gff3, changed.as_bytes()),
+        "a GFF3 header line",
+    );
+}
+
+/// T054a item 26 (David, 2026-12-23): `comment-removed` gives the physical
+/// file line (LF, CRLF and a lone CR each end a line; U+0085, U+2028 and
+/// U+2029 are content), and `marker-escaped` counts markers in member
+/// names as well as values.
+#[test]
+fn comment_lines_are_file_lines_and_member_names_count_markers() {
+    let engine = engine();
+    for eol in ["\n", "\r\n", "\r"] {
+        let lines = [
+            format!("schema: {RAW_MAIN}"),
+            "schemaVersion: '2.1'".into(),
+            "genome: Synthetic genome".into(),
+            "taxon: {name: Homo sapiens, uri: 'https://identifiers.org/taxonomy:9606'}".into(),
+            "version: 1.0.0".into(),
+            "metadataAuthor: [{name: A. Person}]".into(),
+            "assemblyAuthor: [{name: A. Person}]".into(),
+            "dateCreated: '2026-12-20'".into(),
+            "masking: not-masked".into(),
+            "x-a: {'k>e': 'v@w'}".into(),
+            "# a comment".into(),
+            format!("checksum: {PLACEHOLDER}"),
+        ];
+        // A lead comment line first: the comment is on file line 12.
+        // (U+0085, U+2028 and U+2029 cannot be on a header line, R6; that
+        // they are content is the side scan's test, style.rs.)
+        let mut text = format!("; lead{eol}");
+        for line in &lines {
+            text.push_str(";~");
+            text.push_str(line);
+            text.push_str(eol);
+        }
+        text.push_str(">c1");
+        text.push_str(eol);
+        text.push_str("ACGT");
+        text.push_str(eol);
+        let report = engine
+            .verify_bytes(Operation::Verify, Container::Fasta, text.as_bytes())
+            .unwrap();
+        let computed = report.checksum.unwrap().computed.unwrap();
+        let input = text.replace(PLACEHOLDER, &computed).into_bytes();
+        let m = migrate(
+            &engine,
+            Container::Fasta,
+            &input,
+            &MigrateOptions::default(),
+        );
+        assert_eq!(
+            m.status,
+            MigrateStatus::Migrated,
+            "{eol:?}: {:?}",
+            m.diagnostics
+        );
+        let comment = m
+            .changes
+            .iter()
+            .find(|c| c.kind == ChangeKind::CommentRemoved)
+            .unwrap();
+        assert_eq!(
+            (comment.line, comment.text.as_deref()),
+            (Some(12), Some("# a comment")),
+            "{eol:?}"
+        );
+        let marker = m
+            .changes
+            .iter()
+            .find(|c| c.kind == ChangeKind::MarkerEscaped)
+            .unwrap();
+        assert_eq!(
+            (marker.pointer.as_deref(), marker.count),
+            (Some("/x-a/k>e"), Some(2)),
+            "{eol:?}"
+        );
+    }
+}
+
+/// T054a item 21 (David, 2026-12-23): when the working record has needs and
+/// the written header would also be over `header_bytes`, the result is
+/// `needs-input`: the header is not final until the needs are resolved.
+/// The written-header limit is checked once the result would otherwise be
+/// `migrated`.
+#[test]
+fn needs_win_over_the_written_header_limit() {
+    let lines = [
+        format!("schema: {RAW_MAIN}"),
+        "schemaVersion: '2.1'".into(),
+        "genome: Synthetic genome".into(),
+        "taxon: {name: Homo sapiens, uri: 'https://identifiers.org/taxonomy:9606'}".into(),
+        "version: 1.0.0".into(),
+        "metadataAuthor: [{name: A. Person}]".into(),
+        "assemblyAuthor: [{name: A. Person}]".into(),
+        "dateCreated: '2026-12-20'".into(),
+        "masking: not-masked".into(),
+        format!("documentation: 'x{}'", ">".repeat(200)),
+        format!("checksum: {PLACEHOLDER}"),
+    ];
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let input = hand_made(Container::Fasta, "", &refs, ">c1\nACGT\n");
+    let header = engine()
+        .strip_bytes(Container::Fasta, &input)
+        .unwrap()
+        .1
+        .header_bytes;
+    let tight = EngineBuilder::new()
+        .limit(LimitKind::HeaderBytes, header + 100)
+        .build()
+        .unwrap();
+    let options = MigrateOptions {
+        operations: parse_patch(&tight, br#"[{"op":"remove","path":"/taxon/uri"}]"#).unwrap(),
+        ..MigrateOptions::default()
+    };
+    let m = migrate(&tight, Container::Fasta, &input, &options);
+    assert_eq!(m.status, MigrateStatus::NeedsInput, "{:?}", m.diagnostics);
+    assert!(!m.refused_by_limit());
+    assert_eq!(
+        m.needs
+            .iter()
+            .map(|n| (n.pointer.as_str(), n.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [("/taxon/uri", "taxon-uri-missing")]
+    );
+    // Resolved, the same input is refused by the limit (as above).
+    let m = migrate(&tight, Container::Fasta, &input, &MigrateOptions::default());
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
 }
 
 // ---- The path form ----
@@ -1442,6 +1767,151 @@ fn gzip_comment_lines_among_the_header_lines_reach_the_limit_not_memory() {
     );
     assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
     assert!(m.refused_by_limit());
+    // T054a item 21: the held lines are a hard resource limit, so they
+    // refuse a record with needs too (unlike the written-header limit)...
+    let options = MigrateOptions {
+        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/taxon/uri"}]"#).unwrap(),
+        ..MigrateOptions::default()
+    };
+    let m = migrate(&engine, Container::Fasta, &packed, &options);
+    assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.needs);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.needs.is_empty());
+    assert!(m.refused_by_limit());
+    // ... and win over an operation that would be a usage error.
+    let options = MigrateOptions {
+        operations: parse_patch(&engine, br#"[{"op":"remove","path":"/no-such-field"}]"#).unwrap(),
+        ..MigrateOptions::default()
+    };
+    let usage = migrate(&engine, Container::Fasta, &packed, &options);
+    assert_eq!(codes(&usage.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(usage.refused_by_limit());
+    // The result is filled as any other (review N1): checksum, source
+    // warnings and target as with default options.
+    let plain = migrate(
+        &engine,
+        Container::Fasta,
+        &packed,
+        &MigrateOptions::default(),
+    );
+    assert!(plain.checksum_before.is_some() && plain.checksum_verified);
+    assert!(plain.target.is_some());
+    for m in [&usage, &plain] {
+        assert_eq!(m.checksum_before, plain.checksum_before);
+        assert!(m.checksum_verified);
+        assert_eq!(m.target, plain.target);
+        assert_eq!(codes(&m.source_warnings), codes(&plain.source_warnings));
+        assert_eq!(m.source, plain.source);
+    }
+    let doc: serde_json::Value = serde_json::from_str(&usage.to_json(&engine)).unwrap();
+    assert_eq!(doc["checksum"]["verified"], true);
+    assert!(doc["checksum"]["before"].is_string() && doc["target"].is_object());
+    // An already-current record (M3.3, step 4) is refused by the limit
+    // too, with no identity ledger entry: the limit is decided before M3.3.
+    let fasta = String::from_utf8(fasta_of(&fhr30())).unwrap();
+    let (first, rest) = fasta.split_once('\n').unwrap();
+    let text = format!("{first}\n{}{rest}", ";\n".repeat(3 << 20));
+    let input = restamped(Container::Fasta, &text);
+    // The record is already current: without the comment lines it is
+    // unchanged, with its identity entry.
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        fasta.as_bytes(),
+        &MigrateOptions::default(),
+    );
+    assert_eq!(m.status, MigrateStatus::Unchanged, "{:?}", m.diagnostics);
+    assert!(m.ledger_entry.is_some());
+    let engine = tight(200, &input, Container::Fasta);
+    let m = migrate(
+        &engine,
+        Container::Fasta,
+        &gzip(&input),
+        &MigrateOptions::default(),
+    );
+    assert_eq!(m.status, MigrateStatus::Refused, "{:?}", m.diagnostics);
+    assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"]);
+    assert!(m.refused_by_limit());
+    assert!(m.ledger_entry.is_none());
+}
+
+/// The held-lines limit against what M3.1 decides before it (review N2,
+/// N3): a step-2 usage error is returned whatever the size of the held
+/// lines, and an M4 refusal of a tampered file stays the M4 refusal
+/// (exit 1), not `LIMIT.header-bytes`.
+#[test]
+fn step_2_and_m4_come_before_the_held_lines_limit() {
+    let fasta = String::from_utf8(fasta_of(&fhr21())).unwrap();
+    let (first, rest) = fasta.split_once('\n').unwrap();
+    let comment = "; a comment line among the header lines\n";
+    // Far over (6 MiB, gzip) and just over (100 bytes).
+    let big = restamped(
+        Container::Fasta,
+        &format!("{first}\n{}{rest}", ";\n".repeat(3 << 20)),
+    );
+    let small = restamped(
+        Container::Fasta,
+        &format!("{first}\n{}{rest}", comment.repeat(10)),
+    );
+    let small_engine = tight(10 * comment.len() as u64 - 100, &small, Container::Fasta);
+    let cases = [
+        (
+            "6 MiB",
+            tight(200, &big, Container::Fasta),
+            gzip(&big),
+            big.clone(),
+        ),
+        ("100 bytes", small_engine, small.clone(), small.clone()),
+    ];
+    let reserved = with_edits(vec![Edit::parse_set(&format!("/checksum={A}")).unwrap()]);
+    for (size, engine, input, plain) in &cases {
+        // The limit applies at this size.
+        let m = migrate(engine, Container::Fasta, input, &MigrateOptions::default());
+        assert_eq!(codes(&m.diagnostics), ["LIMIT.header-bytes"], "{size}");
+        // Step 2: reserved-pointer.
+        let e = engine
+            .migrate_bytes(Container::Fasta, input, &reserved)
+            .unwrap_err();
+        assert_eq!(
+            e.usage_code(),
+            Some(UsageCode::ReservedPointer),
+            "{size}: {e}"
+        );
+        // Step 2: no-target (a profile without the target, same limit).
+        let header_bytes = engine.limit(LimitKind::HeaderBytes).unwrap();
+        let python = EngineBuilder::new()
+            .profile("python")
+            .limit(LimitKind::HeaderBytes, header_bytes)
+            .build()
+            .unwrap();
+        let e = python
+            .migrate_bytes(Container::Fasta, input, &MigrateOptions::default())
+            .unwrap_err();
+        assert_eq!(e.usage_code(), Some(UsageCode::NoTarget), "{size}: {e}");
+        // M4: a tampered payload stays the checksum refusal.
+        let text = String::from_utf8(plain.clone()).unwrap();
+        let tampered = text.replace("ACGT", "ACGA");
+        assert_ne!(tampered, text);
+        let tampered = if input == plain {
+            tampered.into_bytes()
+        } else {
+            gzip(tampered.as_bytes())
+        };
+        let m = migrate(
+            engine,
+            Container::Fasta,
+            &tampered,
+            &MigrateOptions::default(),
+        );
+        assert_eq!(m.status, MigrateStatus::Refused, "{size}");
+        assert_eq!(
+            codes(&m.diagnostics),
+            ["MIGRATE.checksum-mismatch", "R3.checksum-mismatch"],
+            "{size}"
+        );
+        assert!(!m.refused_by_limit(), "{size}");
+        assert!(m.output.is_none() && m.ledger_entry.is_none());
+    }
 }
 
 #[test]

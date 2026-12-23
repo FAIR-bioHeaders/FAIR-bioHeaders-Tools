@@ -11,13 +11,20 @@
 //!   `unchanged` with no warnings (M10.3) and carry the checksum it states.
 //!   `needs-input` is resolved by the default suggestions, each `value_hint`
 //!   filled from `tests/data/migrate/sweep-values.json`, in at most three
-//!   rounds, and must then be `migrated` with the same invariants.
+//!   rounds, and must then be `migrated` with the same invariants. The
+//!   values are keyed by the need's reason and, where fields with one
+//!   reason need different replacements, by its instance pointer (an
+//!   author `uri` by the author's `nameType`, a taxon URI, an ordinary
+//!   link): T054a item 23 (David, 2026-12-23) keeps the public `Need`
+//!   unchanged. A missing test value, or a test value that leaves its need
+//!   in place, fails the vector by name.
 //! - A valid vector already at the target major (or FHT) is `unchanged`.
 //! - An invalid vector is `refused`, never `migrated` or `needs-input` (no
 //!   laundering).
-//! - JSON-LD and microdata vectors are counted as `unsupported-container`:
-//!   the Rust `Container` has no variant for them (the bindings refuse them
-//!   when they map a container name).
+//! - JSON-LD and microdata vectors are outside this surface: the Rust
+//!   `Container` has no variant for them. They are counted separately as
+//!   excluded, never as passes (T054a item 25), and listed under
+//!   `excluded` in the golden.
 //!
 //! Every decision (per vector: status, needs with their reasons and codes,
 //! change kinds, diagnostic and warning codes, and the output's checksum)
@@ -35,7 +42,7 @@ use fair_bioheaders_tools::migrate::{
 };
 use fair_bioheaders_tools::{Container, Engine, Operation, Value};
 use serde_json::{Value as Json, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 fn data(name: &str) -> std::path::PathBuf {
@@ -154,12 +161,72 @@ fn check_migrated(
     Ok(())
 }
 
+/// Whether the instance pointer `path` matches `pattern`, token by token,
+/// where a `*` token matches an array index.
+fn pointer_matches(pattern: &str, path: &str) -> bool {
+    let (p, q): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
+    p.len() == q.len()
+        && p.iter().zip(&q).all(|(a, b)| {
+            a == b || (*a == "*" && !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()))
+        })
+}
+
+/// The test value for a `value_hint` at `path` of a need with `reason`
+/// (T054a item 23): an entry of the values file is a value, or an object
+/// with `by_pointer` (instance-pointer patterns) and `default`; a chosen
+/// value may be `{"by_name_type": {...}}`, picked by the author's
+/// `nameType` (`Personal` when absent). Nothing found is an error.
+fn sweep_value(values: &Json, reason: &str, path: &str, source: &Json) -> Result<Json, String> {
+    let entry = values
+        .get(reason)
+        .ok_or_else(|| format!("no sweep value for reason {reason} at {path}"))?;
+    let keyed = entry
+        .as_object()
+        .is_some_and(|o| o.contains_key("by_pointer") || o.contains_key("default"));
+    if !keyed {
+        return Ok(entry.clone());
+    }
+    let chosen = entry
+        .get("by_pointer")
+        .and_then(Json::as_object)
+        .and_then(|m| {
+            m.iter()
+                .find(|(pattern, _)| pointer_matches(pattern, path))
+                .map(|(_, v)| v)
+        })
+        .or_else(|| entry.get("default"))
+        .ok_or_else(|| {
+            format!("no sweep value for reason {reason} at {path} (no pattern, no default)")
+        })?;
+    match chosen.get("by_name_type") {
+        Some(by) => {
+            let author = path.rsplit_once('/').map_or("", |(a, _)| a);
+            let kind = source
+                .pointer(&format!("{author}/nameType"))
+                .and_then(Json::as_str)
+                .unwrap_or("Personal");
+            by.get(kind).cloned().ok_or_else(|| {
+                format!("no sweep value for reason {reason} at {path} for nameType {kind}")
+            })
+        }
+        None => Ok(chosen.clone()),
+    }
+}
+
 /// The default of every need that has one, in order, each `value_hint`
-/// filled from the sweep values: one RFC 6902 document (M7).
-fn defaults(needs: &[Need], source: &Json, values: &Json) -> Result<Vec<Json>, String> {
+/// filled from the sweep values: one RFC 6902 document (M7), and the
+/// (pointer, reason) of each need it supplies.
+#[allow(clippy::type_complexity)]
+fn defaults(
+    needs: &[Need],
+    source: &Json,
+    values: &Json,
+) -> Result<(Vec<Json>, HashSet<(String, &'static str)>), String> {
     let mut operations = Vec::new();
+    let mut supplied = HashSet::new();
     for need in needs {
         let Some(d) = need.default else { continue };
+        supplied.insert((need.pointer.clone(), need.reason.as_str()));
         for o in &need.suggestions[d].operations {
             let mut op = json!({"op": o.op.as_str(), "path": o.path});
             if o.op == OperationName::Remove {
@@ -168,28 +235,22 @@ fn defaults(needs: &[Need], source: &Json, values: &Json) -> Result<Vec<Json>, S
             }
             let value = match &o.value {
                 Some(v) => v.to_json(),
-                None => {
-                    let reason = need.reason.as_str();
-                    let entry = values.get(reason).ok_or_else(|| {
-                        format!("no sweep value for reason {reason} at {}", need.pointer)
-                    })?;
-                    if reason == "author-id-name-type" {
-                        let author = o.path.rsplit_once('/').map_or("", |(a, _)| a);
-                        let kind = source
-                            .pointer(&format!("{author}/nameType"))
-                            .and_then(Json::as_str)
-                            .unwrap_or("Personal");
-                        entry[kind].clone()
-                    } else {
-                        entry.clone()
-                    }
-                }
+                None => sweep_value(values, need.reason.as_str(), &o.path, source)?,
             };
             op["value"] = value;
             operations.push(op);
         }
     }
-    Ok(operations)
+    Ok((operations, supplied))
+}
+
+/// What the sweep made of one vector.
+enum Outcome {
+    /// Its decision, for the golden.
+    Decided(Json),
+    /// Outside this surface (JSON-LD, microdata): neither a pass nor a
+    /// failure (T054a item 25).
+    Excluded,
 }
 
 /// One vector: its decision for the golden, or why it fails.
@@ -198,11 +259,16 @@ fn sweep_vector(
     root: &Path,
     vector: &Json,
     values: &Json,
-) -> Result<Json, String> {
+) -> Result<Outcome, String> {
     let format = vector["format"].as_str().unwrap();
     if OUTSIDE_ENGINE.contains(&format) {
-        return Ok(json!({"status": "usage-error", "code": "unsupported-container"}));
+        return Ok(Outcome::Excluded);
     }
+    decide(engine, root, vector, values).map(Outcome::Decided)
+}
+
+fn decide(engine: &Engine, root: &Path, vector: &Json, values: &Json) -> Result<Json, String> {
+    let format = vector["format"].as_str().unwrap();
     let container = corpus::container_for(format).unwrap();
     let bytes = std::fs::read(
         root.join("conformance")
@@ -265,7 +331,20 @@ fn sweep_vector(
             let mut operations: Vec<Json> = Vec::new();
             let mut current = m;
             let mut rounds = 0;
+            let mut supplied: HashSet<(String, &'static str)> = HashSet::new();
             while current.status == MigrateStatus::NeedsInput {
+                // A need the last round supplied a value for must be gone.
+                let uncleared: Vec<_> = current
+                    .needs
+                    .iter()
+                    .filter(|n| supplied.contains(&(n.pointer.clone(), n.reason.as_str())))
+                    .map(|n| (&n.pointer, n.reason))
+                    .collect();
+                if !uncleared.is_empty() {
+                    return Err(format!(
+                        "a supplied value did not clear its need: {uncleared:?}"
+                    ));
+                }
                 rounds += 1;
                 if rounds > 3 {
                     return Err(format!(
@@ -277,7 +356,8 @@ fn sweep_vector(
                             .collect::<Vec<_>>()
                     ));
                 }
-                let more = defaults(&current.needs, &source_json, values)?;
+                let (more, this_round) = defaults(&current.needs, &source_json, values)?;
+                supplied = this_round;
                 if more.is_empty() {
                     return Err(format!(
                         "a need has no default and none covers it: {:?}",
@@ -311,7 +391,12 @@ fn sweep_vector(
     Ok(out)
 }
 
-fn sweep(pin: &Pin, engine: &Engine, golden: &mut BTreeMap<String, Json>) -> Vec<String> {
+fn sweep(
+    pin: &Pin,
+    engine: &Engine,
+    golden: &mut BTreeMap<String, Json>,
+    excluded: &mut BTreeMap<String, Json>,
+) -> Vec<String> {
     let Some(root) = corpus::locate(pin) else {
         return Vec::new();
     };
@@ -319,19 +404,34 @@ fn sweep(pin: &Pin, engine: &Engine, golden: &mut BTreeMap<String, Json>) -> Vec
     let values = values();
     let mut failures = Vec::new();
     let mut decisions = serde_json::Map::new();
+    let mut outside: Vec<Json> = Vec::new();
     let vectors = manifest["vectors"].as_array().unwrap();
     for vector in vectors {
         let id = vector["id"].as_str().unwrap();
         match sweep_vector(engine, &root, vector, &values) {
-            Ok(decision) => {
+            Ok(Outcome::Decided(decision)) => {
                 decisions.insert(id.to_owned(), decision);
             }
+            Ok(Outcome::Excluded) => outside.push(Json::String(id.to_owned())),
             Err(message) => failures.push(format!("{}: {id}: {message}", pin.label)),
         }
     }
-    // Every vector accounted for.
-    assert_eq!(decisions.len() + failures.len(), pin.count, "{}", pin.label);
+    // Every vector accounted for: decided, excluded or failed.
+    assert_eq!(
+        decisions.len() + outside.len() + failures.len(),
+        pin.count,
+        "{}",
+        pin.label
+    );
+    eprintln!(
+        "{}: {} decided, {} excluded (JSON-LD, microdata: outside this surface), {} failed",
+        pin.label,
+        decisions.len(),
+        outside.len(),
+        failures.len()
+    );
     golden.insert(pin.label.to_owned(), Json::Object(decisions));
+    excluded.insert(pin.label.to_owned(), Json::Array(outside));
     failures
 }
 
@@ -339,9 +439,10 @@ fn sweep(pin: &Pin, engine: &Engine, golden: &mut BTreeMap<String, Json>) -> Vec
 fn every_vector_through_migrate() {
     let engine = Engine::new().unwrap();
     let mut golden = BTreeMap::new();
+    let mut excluded = BTreeMap::new();
     let mut failures = Vec::new();
     for pin in [&C_FROZEN, &C_SOURCE, &C_V100] {
-        failures.extend(sweep(pin, &engine, &mut golden));
+        failures.extend(sweep(pin, &engine, &mut golden, &mut excluded));
     }
     assert!(
         failures.is_empty(),
@@ -350,9 +451,15 @@ fn every_vector_through_migrate() {
         failures.join("\n")
     );
     let path = data("sweep.json");
-    let text = serde_json::to_string_pretty(&golden).unwrap() + "\n";
+    let pins = golden.len();
+    let mut document: serde_json::Map<String, Json> = golden.into_iter().collect();
+    document.insert(
+        "excluded".to_owned(),
+        Json::Object(excluded.into_iter().collect()),
+    );
+    let text = serde_json::to_string_pretty(&document).unwrap() + "\n";
     let bless = std::env::var("FH_MIGRATE_SWEEP_BLESS").as_deref() == Ok("1");
-    if golden.len() < 3 {
+    if pins < 3 {
         // A corpus allowed missing (FH_ALLOW_MISSING_CORPUS=1): the golden
         // cannot be compared, nor rewritten without that corpus's part.
         assert!(
@@ -462,4 +569,173 @@ fn a_ledger_chain_from_corpus_shapes() {
             .unwrap();
         assert!(links.all_checked_pass(), "{id}: {:?}", links.diagnostics);
     }
+}
+
+/// T054a item 23: fields with one reason get different replacements by
+/// their instance pointer, and a missing value is an explicit failure.
+#[test]
+fn sweep_values_distinguish_fields_with_one_reason() {
+    let values = values();
+    let personal = json!({"metadataAuthor": [{"name": "A", "nameType": "Personal"}]});
+    let organization = json!({"assemblyAuthor": [{"name": "O", "nameType": "Organizational"}]});
+    let orcid = json!("https://orcid.org/0000-0002-1825-0097");
+    let ror = json!("https://ror.org/03yrm5c26");
+    let link = |path: &str, source: &Json| sweep_value(&values, "link-form", path, source);
+    assert_eq!(link("/metadataAuthor/0/uri", &personal).unwrap(), orcid);
+    assert_eq!(link("/assemblyAuthor/0/uri", &organization).unwrap(), ror);
+    // A taxon URI's need is `taxon-uri-form`, never `link-form`.
+    assert_eq!(
+        sweep_value(&values, "taxon-uri-form", "/taxon/uri", &Json::Null).unwrap(),
+        json!("https://identifiers.org/taxonomy:9606")
+    );
+    assert_eq!(
+        link("/relatedLink/3", &Json::Null).unwrap(),
+        json!("https://example.org/")
+    );
+    assert_eq!(
+        link("/assemblySoftware/0/uri", &Json::Null).unwrap(),
+        json!("https://example.org/")
+    );
+    assert_eq!(
+        sweep_value(
+            &values,
+            "author-id-name-type",
+            "/assemblyAuthor/0/uri",
+            &organization
+        )
+        .unwrap(),
+        ror
+    );
+    // No value: an error naming the reason and pointer, never a guess.
+    let err = sweep_value(
+        &values,
+        "author-id-name-type",
+        "/relatedLink/0",
+        &Json::Null,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("author-id-name-type") && err.contains("/relatedLink/0"),
+        "{err}"
+    );
+    let err = sweep_value(&values, "schema-error", "/x", &Json::Null).unwrap_err();
+    assert!(err.contains("no sweep value"), "{err}");
+    assert!(pointer_matches("/a/*/b", "/a/12/b"));
+    assert!(!pointer_matches("/a/*/b", "/a/x/b") && !pointer_matches("/a/*", "/a/1/b"));
+}
+
+/// T054a item 23, after review: the pointer-keyed sweep values clear the
+/// needs they are keyed for. The corpus reaches only `link-form` at
+/// `/relatedLink/*` (every source contract fixes an author `uri` to an
+/// ORCID iD, and a taxon URI's need is `taxon-uri-form`, not `link-form`),
+/// so the other keys are reached here: a synthetic FHR 2.1 FASTA with a
+/// taxon URI the target refuses (`taxonomy:0`, `taxon-uri-form`), and a
+/// first operation that writes an author `uri` that is no link (`link-form`,
+/// no `nameType`: the ORCID value), an organization with an ORCID iD
+/// (`author-id-name-type`: the ROR value) and a link that is no URL
+/// (`link-form`: the default). The sweep's defaults, after those
+/// operations, clear every need: the result is `migrated`.
+#[test]
+fn the_pointer_keyed_sweep_values_clear_real_needs() {
+    let engine = Engine::new().unwrap();
+    let values = values();
+    let record = json!({
+        "schema": "https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json",
+        "schemaVersion": "2.1",
+        "genome": "Synthetic genome",
+        "taxon": {"name": "Homo sapiens", "uri": "https://identifiers.org/taxonomy:0"},
+        "version": "1.0.0",
+        "metadataAuthor": [{"name": "A. Person"}],
+        "assemblyAuthor": [{"name": "A. Person"}],
+        "dateCreated": "2026-12-20",
+        "masking": "not-masked",
+        "checksum": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    });
+    let value = engine
+        .read_metadata(Container::MetadataJson, record.to_string().as_bytes())
+        .unwrap();
+    let bytes = engine
+        .combine_value(&value, b">c1\nACGT\n", Container::Fasta)
+        .unwrap()
+        .output;
+    let mut operations = vec![
+        json!({"op": "add", "path": "/metadataAuthor/0/uri", "value": "javascript:void(0)"}),
+        json!({"op": "add", "path": "/assemblyAuthor/-", "value": {
+            "name": "An Institute", "nameType": "Organizational",
+            "uri": "https://orcid.org/0000-0002-1825-0097"
+        }}),
+        json!({"op": "add", "path": "/relatedLink", "value": ["https://exa mple.org/"]}),
+    ];
+    // The record the sweep sees, for `nameType`.
+    let mut working = record.clone();
+    working["metadataAuthor"][0]["uri"] = json!("javascript:void(0)");
+    working["assemblyAuthor"]
+        .as_array_mut()
+        .unwrap()
+        .push(operations[1]["value"].clone());
+    working["relatedLink"] = json!(["https://exa mple.org/"]);
+    let run = |operations: &[Json]| {
+        let mut options = MigrateOptions::default();
+        options.operations = parse_patch(
+            &engine,
+            Json::Array(operations.to_vec()).to_string().as_bytes(),
+        )
+        .unwrap();
+        engine
+            .migrate_bytes(Container::Fasta, &bytes, &options)
+            .unwrap()
+    };
+    let m = run(&operations);
+    assert_eq!(m.status, MigrateStatus::NeedsInput, "{:?}", m.diagnostics);
+    let found: HashSet<(String, &str)> = m
+        .needs
+        .iter()
+        .map(|n| (n.pointer.clone(), n.reason.as_str()))
+        .collect();
+    for expected in [
+        ("/metadataAuthor/0/uri", "link-form"),
+        ("/assemblyAuthor/1/uri", "author-id-name-type"),
+        ("/taxon/uri", "taxon-uri-form"),
+        ("/relatedLink/0", "link-form"),
+    ] {
+        assert!(
+            found.contains(&(expected.0.to_owned(), expected.1)),
+            "{expected:?} not in {found:?}"
+        );
+    }
+    let (supplied, _) = defaults(&m.needs, &working, &values).unwrap();
+    let supplied_value = |path: &str| {
+        supplied
+            .iter()
+            .find(|o| o["path"] == path)
+            .map(|o| o["value"].clone())
+    };
+    assert_eq!(
+        supplied_value("/metadataAuthor/0/uri"),
+        Some(json!("https://orcid.org/0000-0002-1825-0097"))
+    );
+    assert_eq!(
+        supplied_value("/assemblyAuthor/1/uri"),
+        Some(json!("https://ror.org/03yrm5c26"))
+    );
+    assert_eq!(
+        supplied_value("/taxon/uri"),
+        Some(json!("https://identifiers.org/taxonomy:9606"))
+    );
+    assert_eq!(
+        supplied_value("/relatedLink/0"),
+        Some(json!("https://example.org/"))
+    );
+    operations.extend(supplied);
+    let m = run(&operations);
+    assert_eq!(
+        m.status,
+        MigrateStatus::Migrated,
+        "{:?}",
+        m.needs
+            .iter()
+            .map(|n| (&n.pointer, n.reason))
+            .collect::<Vec<_>>()
+    );
+    check_migrated(&engine, Container::Fasta, &bytes, &m).unwrap();
 }

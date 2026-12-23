@@ -2670,9 +2670,15 @@ enum Phase {
 
 /// Working room reserved and released (in Wasm only, where memory only
 /// grows) before each call of a [`CombineStream`] once the checksum stream
-/// has its header: for what a call allocates infallibly (the gzip decoder,
-/// about 110 KiB, made at the first push of a gzip input; the framer's few
-/// bytes of state; a diagnostic; the binding's result).
+/// has its header, and before each non-empty
+/// [`MigrateStream::hash`](crate::migrate::MigrateStream::hash) and
+/// [`MigrateStream::write`](crate::migrate::MigrateStream::write) call: for
+/// what a call allocates infallibly (a gzip decoder, about 110 KiB, made at
+/// the first push of a gzip input; the framer's few bytes of state; a
+/// diagnostic; the binding's result). Migrate's pass 1 runs two decoders
+/// (the source verifier's and the strip pipeline's) and a restamp, so
+/// about 220 KiB of the room can go at its first gzip push; the P12 Wasm
+/// memory tests must cover that call (specs/020 tasks.md T062).
 pub const STREAM_ROOM: usize = 256 << 10;
 
 /// A combine in push form: the host feeds the sequence twice, once to hash

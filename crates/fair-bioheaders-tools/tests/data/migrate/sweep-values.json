@@ -1,5 +1,5 @@
 {
-  "comment": "Test values the M14.3 sweep writes for a need's value_hint, keyed on the need's reason (the schema path is not part of the public Need; see specs/020 tasks.md T054a). author-id-name-type is keyed on the author's nameType.",
+  "comment": "Test values the M14.3 sweep writes for a need's value_hint. Keyed on the need's reason and, where fields with one reason need different replacements, on its instance pointer (`*` matches an array index) with a `default`; `by_name_type` picks by the author's nameType (Personal when absent). The public Need is unchanged (specs/020 tasks.md T054a item 23, David 2026-12-23). A need with no value here, or whose value does not clear it, fails the sweep.",
   "values": {
     "taxon-uri-missing": "https://identifiers.org/taxonomy:9606",
     "taxon-uri-form": "https://identifiers.org/taxonomy:9606",
@@ -8,10 +8,30 @@
     "blank-value": "Test value",
     "blank-item": "Test value",
     "value-form": "test:1",
-    "link-form": "https://example.org/",
+    "link-form": {
+      "by_pointer": {
+        "/metadataAuthor/*/uri": {"by_name_type": {
+          "Personal": "https://orcid.org/0000-0002-1825-0097",
+          "Organizational": "https://ror.org/03yrm5c26"
+        }},
+        "/assemblyAuthor/*/uri": {"by_name_type": {
+          "Personal": "https://orcid.org/0000-0002-1825-0097",
+          "Organizational": "https://ror.org/03yrm5c26"
+        }}
+      },
+      "default": "https://example.org/"
+    },
     "author-id-name-type": {
-      "Personal": "https://orcid.org/0000-0002-1825-0097",
-      "Organizational": "https://ror.org/03yrm5c26"
+      "by_pointer": {
+        "/metadataAuthor/*/uri": {"by_name_type": {
+          "Personal": "https://orcid.org/0000-0002-1825-0097",
+          "Organizational": "https://ror.org/03yrm5c26"
+        }},
+        "/assemblyAuthor/*/uri": {"by_name_type": {
+          "Personal": "https://orcid.org/0000-0002-1825-0097",
+          "Organizational": "https://ror.org/03yrm5c26"
+        }}
+      }
     }
   }
 }

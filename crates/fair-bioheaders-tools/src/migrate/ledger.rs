@@ -118,6 +118,20 @@ pub struct Ledger {
     foreign: Option<String>,
 }
 
+fn merge_oom(n: usize) -> MigrateError {
+    MigrateError::out_of_memory(format!(
+        "memory ran out reserving room to merge {n} ledger entries; use a host with more memory"
+    ))
+}
+
+/// `s` copied, or `None` when memory runs out.
+fn try_clone(s: &str) -> Option<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(s.len()).ok()?;
+    out.push_str(s);
+    Some(out)
+}
+
 fn bad_ledger(source: &str, message: impl std::fmt::Display) -> MigrateError {
     MigrateError::usage(UsageCode::BadLedger, None, format!("{source}: {message}"))
 }
@@ -333,12 +347,44 @@ impl Ledger {
         crate::engine::guard(|| self.merge_unguarded(other))
     }
 
+    /// Atomic: every entry of `other` is checked against `self` first, and
+    /// room for all of them is reserved, so a conflict or running out of
+    /// memory leaves `self` as it was (review thread #380, ledger.rs:341).
+    /// `other`'s own entries have distinct `old` values (it is a merged
+    /// ledger), so checking each against `self` before any is inserted is
+    /// the same as checking them in turn.
     fn merge_unguarded(&mut self, other: Ledger) -> Result<(), MigrateError> {
+        for (entry, origin) in &other.entries {
+            Ledger::check_canonical(entry, origin)?;
+            if let Some(&at) = self.by_old.get(&entry.old) {
+                let slot = &self.entries[at];
+                if !(slot.0.new == entry.new || entry.is_identity() || slot.0.is_identity()) {
+                    return Err(Ledger::conflict(slot, entry, origin));
+                }
+            }
+        }
+        // Room for every entry before anything changes, so running out of
+        // memory leaves `self` as it was too (M12: never an abort).
+        let n = other.entries.len();
+        self.entries
+            .try_reserve(n)
+            .and_then(|()| self.by_old.try_reserve(n))
+            .and_then(|()| self.by_new.try_reserve(n))
+            .map_err(|_| merge_oom(n))?;
+        // The map keys too, so no allocation is left inside the loop.
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(n).map_err(|_| merge_oom(n))?;
+        for (entry, _) in &other.entries {
+            keys.push((
+                try_clone(&entry.old).ok_or_else(|| merge_oom(n))?,
+                try_clone(&entry.new).ok_or_else(|| merge_oom(n))?,
+            ));
+        }
         if self.foreign.is_none() {
             self.foreign = other.foreign;
         }
-        for (entry, origin) in other.entries {
-            self.insert_from(entry, origin)?;
+        for ((entry, origin), keys) in other.entries.into_iter().zip(keys) {
+            self.insert_keyed(entry, origin, keys)?;
         }
         Ok(())
     }
@@ -403,10 +449,22 @@ impl Ledger {
     }
 
     fn insert_from(&mut self, entry: LedgerEntry, origin: Origin) -> Result<(), MigrateError> {
+        let keys = (entry.old.clone(), entry.new.clone());
+        self.insert_keyed(entry, origin, keys)
+    }
+
+    /// [`Ledger::insert_from`] with the map keys (`old`, `new`) already
+    /// made, so that a merge allocates nothing while it changes `self`.
+    fn insert_keyed(
+        &mut self,
+        entry: LedgerEntry,
+        origin: Origin,
+        (old_key, new_key): (String, String),
+    ) -> Result<(), MigrateError> {
         Ledger::check_canonical(&entry, &origin)?;
         let Some(&at) = self.by_old.get(&entry.old) else {
-            self.by_old.insert(entry.old.clone(), self.entries.len());
-            *self.by_new.entry(entry.new.clone()).or_default() += 1;
+            self.by_old.insert(old_key, self.entries.len());
+            *self.by_new.entry(new_key).or_default() += 1;
             self.entries.push((entry, origin));
             return Ok(());
         };
@@ -421,7 +479,7 @@ impl Ledger {
                     self.by_new.remove(&slot.0.new);
                 }
             }
-            *self.by_new.entry(entry.new.clone()).or_default() += 1;
+            *self.by_new.entry(new_key).or_default() += 1;
             *slot = (entry, origin);
             return Ok(());
         }
@@ -517,8 +575,15 @@ fn entry_lines(text: &str) -> Vec<usize> {
     while i < bytes.len() {
         let b = bytes[i];
         match b {
+            // LF, CRLF and a lone CR each end a line (as the framer
+            // counts lines; review thread #380, ledger.rs:491).
             b'\n' => line += 1,
-            b' ' | b'\t' | b'\r' => {}
+            b'\r' => {
+                if bytes.get(i + 1) != Some(&b'\n') {
+                    line += 1;
+                }
+            }
+            b' ' | b'\t' => {}
             b'"' => {
                 let start = i;
                 i += 1;
@@ -834,5 +899,152 @@ mod tests {
     fn entry_lines_follow_the_text() {
         let text = "{\"entries\": [\n {\"a\": [1, {\"b\": 2}]},\n\n {\"c\": \"x,]\"}\n], \"ledger_version\": \"1.0\"}";
         assert_eq!(entry_lines(text), vec![2, 4]);
+    }
+
+    /// Review thread #380 (ledger.rs:341): a failed merge leaves the
+    /// target as it was.
+    #[test]
+    fn a_failed_merge_changes_nothing() {
+        let mut target = Ledger::from_json(doc(&[("a.fa", A, B)]).as_bytes(), "one.json").unwrap();
+        // `other` adds C -> C (new) and conflicts on A (B against C).
+        let other = Ledger::from_json(
+            doc(&[("c.fa", C, C), ("x.fa", A, C)]).as_bytes(),
+            "two.json",
+        )
+        .unwrap();
+        let err = target.merge(other).unwrap_err();
+        assert_eq!(code(err), UsageCode::LedgerConflict);
+        assert_eq!(target.entries().count(), 1);
+        assert!(target.lookup(C).is_none());
+        assert!(!target.is_new(C));
+        assert!(target.rewrite_json().is_ok());
+        // A foreign ledger that conflicts does not mark the target foreign.
+        let foreign = Ledger::from_json(
+            format!(
+                "{{\"ledger_version\": \"1.7\", \"entries\": [{{\"header_type\": \"FHR\", \"old\": \"{A}\", \"new\": \"{C}\"}}]}}"
+            )
+            .as_bytes(),
+            "later.json",
+        )
+        .unwrap();
+        assert!(target.merge(foreign).is_err());
+        assert!(target.rewrite_json().is_ok());
+    }
+
+    /// Review thread #380 (ledger.rs:491): conflict lines count LF, CRLF
+    /// and a lone CR as line ends (T054a item 26's rule for file lines).
+    #[test]
+    fn conflict_lines_follow_every_line_ending() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let text = doc(&[("a.fa", A, B), ("b.fa", A, C)]).replace('\n', eol);
+            let err = Ledger::from_json(text.as_bytes(), "ledger.json").unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains("ledger.json line 4"), "{eol:?}: {message}");
+            assert!(message.contains("ledger.json line 5"), "{eol:?}: {message}");
+        }
+    }
+
+    /// Review thread #381 (ledger.rs:358): the step-9 check of a returned
+    /// entry names the ledger file and line of the entry it conflicts with
+    /// (the returned entry itself has neither: it is "the new entry").
+    #[test]
+    fn a_checked_entry_names_the_conflicting_source_and_line() {
+        let ledger =
+            Ledger::from_json(doc(&[("z.fa", C, C), ("a.fa", A, B)]).as_bytes(), "l.json").unwrap();
+        let entry = LedgerEntry::new(Some("genome.fa".into()), "FHR", A, C);
+        let message = ledger.check_insert(&entry).unwrap_err().to_string();
+        assert!(message.contains("l.json line 5"), "{message}");
+        assert!(message.contains("\"a.fa\""), "{message}");
+        assert!(message.contains("the new entry"), "{message}");
+        assert!(message.contains("\"genome.fa\""), "{message}");
+    }
+
+    /// The text of a ledger with `extra` as an unknown top-level member
+    /// (read, not rewritable), padded with spaces to exactly `len` bytes
+    /// (`len` 0: not padded).
+    fn padded(extra: &str, len: usize) -> String {
+        let mut text = format!("{{\"ledger_version\": \"1.0\", \"entries\": [], \"x\": {extra}}}");
+        if len > 0 {
+            assert!(text.len() <= len, "{} > {len}", text.len());
+            while text.len() < len {
+                text.push(' ');
+            }
+        }
+        text
+    }
+
+    fn limited(metadata_bytes: u64) -> crate::Engine {
+        crate::EngineBuilder::new()
+            .limit(crate::LimitKind::MetadataBytes, metadata_bytes)
+            .build()
+            .unwrap()
+    }
+
+    /// T054a item 7 (David, 2026-12-23): the ledger read limits, at and
+    /// over each (contracts/migrate.md M12): the document at most
+    /// `metadata_bytes`; at most `metadata_bytes / 22 + 16` nodes (every
+    /// JSON value is a node; member names are not); nesting below depth 8
+    /// (the top-level object is depth 0); strings up to `metadata_bytes`
+    /// (never binding: the document is no longer).
+    #[test]
+    fn ledger_read_limits_at_and_over_each() {
+        let cap = 2200u64;
+        let engine = limited(cap);
+        let read = |text: &str| Ledger::from_json_with(&engine, text.as_bytes(), "l.json");
+        // Bytes: a string padding the document to exactly the limit reads.
+        let base = padded("\"\"", 0).len();
+        let fill = "y".repeat(cap as usize - base);
+        let at = padded(&format!("\"{fill}\""), cap as usize);
+        assert_eq!(at.len() as u64, cap);
+        assert!(read(&at).is_ok());
+        let over = format!("{at} ");
+        assert_eq!(code(read(&over).unwrap_err()), UsageCode::BadLedger);
+        // Nodes: root, "1.0", entries, the array x, and k zeros.
+        let nodes = cap / 22 + 16;
+        let zeros = |k: u64| format!("[{}]", vec!["0"; k as usize].join(","));
+        assert!(read(&padded(&zeros(nodes - 4), 0)).is_ok());
+        let err = read(&padded(&zeros(nodes - 3), 0)).unwrap_err();
+        assert_eq!(err.usage_code(), Some(UsageCode::BadLedger));
+        assert!(err.to_string().contains("nodes"), "{err}");
+        // Depth: x is at depth 1; n brackets put the innermost 0 at 1 + n.
+        let nested = |n: usize| format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        assert!(read(&padded(&nested(6), 0)).is_ok());
+        assert_eq!(
+            code(read(&padded(&nested(7), 0)).unwrap_err()),
+            UsageCode::BadLedger
+        );
+        // A real ledger at its largest under the limit reads whole.
+        let entries: Vec<(String, String)> = (0..12u32)
+            .map(|i| {
+                let mut b = [0u8; 32];
+                b[..4].copy_from_slice(&i.to_be_bytes());
+                let o = data_encoding::BASE64.encode(&b);
+                b[4] = 1;
+                (o, data_encoding::BASE64.encode(&b))
+            })
+            .collect();
+        let items: Vec<(&str, &str, &str)> = entries
+            .iter()
+            .map(|(o, n)| ("f.fa", o.as_str(), n.as_str()))
+            .collect();
+        let text = doc(&items);
+        assert!(text.len() as u64 <= cap, "{}", text.len());
+        assert_eq!(read(&text).unwrap().entries().count(), 12);
+    }
+
+    /// T054a item 13: the limit arithmetic saturates (raised limits near
+    /// `u64::MAX` neither overflow nor panic in a debug build).
+    #[test]
+    fn ledger_limits_saturate() {
+        let limits = ledger_limits(u64::MAX);
+        assert_eq!(limits.nodes, u64::MAX / 22 + 16);
+        assert_eq!(limits.scalar_bytes, u64::MAX);
+        let engine = crate::EngineBuilder::new()
+            .raise_limit(crate::LimitKind::MetadataBytes, u64::MAX)
+            .build()
+            .unwrap();
+        let ledger =
+            Ledger::from_json_with(&engine, doc(&[("a.fa", A, B)]).as_bytes(), "l.json").unwrap();
+        assert_eq!(ledger.entries().count(), 1);
     }
 }

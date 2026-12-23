@@ -235,8 +235,9 @@ the merge command to a maintainer.
   and an allocation failure is `OutOfMemory`. SIGINT belongs to the CLI, which is Tools-Python
   H1 (T070), not this crate: it lets `AtomicOutput` drop; a process killed outright leaves its
   `.NAME.fhmigrate-XXXXXX` file (documented on `AtomicOutput`). `container`, `compression` and
-  `operations_applied` are public `Migration` fields since P9 (T054a item 9);
-  `source_schema` and `source_schema_version` stay crate-private (the M9 document writes them).
+  `operations_applied` were made public `Migration` fields in P9; David's decision on T054a
+  item 9 (2026-12-23) made them crate-private again (with the `Compression` type), as are
+  `source_schema` and `source_schema_version`: the M9 document writes them all.
 - [x] T051 P8 RFC 6902 subset (`add`, `replace`, `remove`, `test`) over `Value`, JSON Pointer
   errors as usage errors; tests from RFC 6902 appendix A where applicable.
   Done: A.1 to A.5, A.8 to A.10, A.12 to A.16 as written; A.6/A.7 (`move`, `copy`) are
@@ -278,7 +279,7 @@ the merge command to a maintainer.
   synthesised w3id URL. (7) Ledgers: `ledger_version` must match `^1\.[0-9]+$`; a later minor
   (`1.7`) or keys the engine does not know are read, but such a ledger is not rewritten
   (`Ledger::rewrite_json` is `bad-ledger`: rewriting would drop data); an empty document reads
-  as an empty ledger. Read limits: at most `metadata_bytes`, one node per 16 bytes, depth 8,
+  as an empty ledger. Read limits: at most `metadata_bytes`, one node per 22 bytes plus 16, depth 8,
   scalars up to `metadata_bytes` (a ledger is exempt from `scalar_bytes`, M12); 10,000 entries
   read. The exact limits are David's to set. (8) `check_paths` folds case by NFC, then
   `to_uppercase().to_lowercase()` (`std` has no full Unicode case folding; this covers `ß`/`SS`
@@ -321,6 +322,56 @@ the merge command to a maintainer.
   decided against R0 (only there is `/a` known to be an array); an append with a removal of
   an index is allowed (M6.3), and an object's members `-` and `0` are two members. M6.3's
   validation list should name the append-and-index-set case.
+  **David's decisions on items 1 to 20 (2026-12-23)**, recorded on his instruction
+  (`notes/david-t054a-1-20-decisions-2026-12-23.md`; contract M16.1). He accepts the P8
+  defaults with the refinements below; they are contract decisions, kept apart from review
+  findings. Status after the 2026-12-23 reconciliation (branch `v1-t054a-decisions`):
+  - [x] (1) R5 for a malformed physical checksum line, R4 for a non-canonical encoding, R3
+    only for an actual mismatch. Code matched; M4/M4.1 amended; the test asserts no R3.
+  - [x] (2) `MIGRATE.needs-input` for a number that cannot be represented exactly; never
+    silently rounded. Code matched; M5.2 amended; test strengthened.
+  - [x] (3) An absent FHR `schema` is `schema-error`. Code matched; M7.1; test added.
+  - [x] (4) Removal only for optional fields or list items. Code matched; M7.1 (`link-form`
+    row fixed); test added.
+  - [x] (5) `value-form` for a parent checksum outside M4.1's shape; the exception only for
+    eligible migratable records. Code matched; M4.1, M7.1; test added.
+  - [x] (6) A valid current (FHT 1.0 included) record is `unchanged`; its own `schema` is its
+    target's; `no-target` only when the profile lacks a target. Code matched; M3.3; test added.
+  - [x] (7) Ledger `1.x` syntax; later minors and unknown keys read, kept, never rewritten;
+    bounded read limits specified (M8, M12) and tested at and over each.
+  - [x] (8) NFC and conservative collision checks; exact folding documented (M13.1);
+    platform tests (a folding-file-system probe test; `cfg(windows)` read-only target test,
+    not run on this Linux host). Open gap kept: the Windows file identity is the canonical
+    path (no volume serial and file index in stable `std`).
+  - [x] (9) `container`, `compression`, `operations_applied` crate-private again (with
+    `Compression`); the M9 document is unchanged. **Public API change.**
+  - [x] (10) Null error `source` when unavailable; known source identity kept. Code matched
+    (P9 `ErrorContext`); M9.2 amended.
+  - [ ] (11) Dedicated C-V100 migration vectors before claiming migration conformance:
+    spec-repository work, open. No document here claims migration conformance (contract
+    status line and M14.3 say so).
+  - [x] (12) The first limit passed while operations apply refuses, transient peaks included,
+    before a later step-5 usage error. Code matched; M3.1 step 5; tests added.
+  - [x] (13) Options and patch limits accepted provisionally; overflow-safe; boundary tests;
+    oversize is `bad-options`. **Code changed**: the node limit is exactly 5 × `yaml_nodes`
+    (P8 had added 16). M12 table.
+  - [x] (14) File migration refused unless checksum verification succeeded, including when it
+    did not run. Code matched (tests `a_file_input_needs_a_verified_checksum...`,
+    `an_unverified_checksum_says_so`); M4 amended.
+  - [x] (15) A checksum failure with M4.1 parent findings refuses, every R4 listed. Code
+    matched (`the_m4_1_exception_does_not_hold_with_a_checksum_failure`); M4.1 amended.
+  - [x] (16) Remove-and-add on a current record judged by the result, subject to integrity
+    and reserved fields. Code matched; M3.3 amended; test added for the restrictions.
+  - [x] (17) No duplicate blank and value-form needs. **Code changed** (with review thread
+    #380, needs.rs:360): a blank value's `link-form` is dropped too. M7.1; test added.
+  - [x] (18) A `cli` entry for a pointer holding `=` is explanatory prose naming the
+    `--patch` document. Code matched (`a_pointer_with_an_equals_sign_is_given_as_a_patch`);
+    M7 amended.
+  - [x] (19) The public surface is documented (module rustdoc "Public surface", M13.1
+    "Public items"); every public item is intended, the rest crate-private or
+    `#[doc(hidden)]`.
+  - [x] (20) Append plus index `set` of one array is `bad-options`, decided against R0; append
+    plus index removal allowed and deterministic. Code matched; M6.3 amended; regressions added.
   P9 additions (T055, T056), as the P9 review sorted them:
   (21) **Amends M3.1 (for David to apply).** Step 7 (the written header over `header_bytes` or
   the header limits) and step 8 (needs): when both apply the result is `needs-input`, since the
@@ -366,7 +417,8 @@ the merge command to a maintainer.
   difference is an internal error (`migrate bug [provisional-differs]`). The record checks
   therefore run twice on a file input. A change to the header lines alone between the passes
   is not seen by pass 2 (it writes pass 1's header and checks the payload), so the output is
-  still a correct migration of the file pass 1 read.
+  still a correct migration of the file pass 1 read. (Superseded by David's item 28 below:
+  pass 2 now compares the whole input.)
   (29) **Decide (bindings' host-misuse errors; from the P10 review).** The C ABI gives
   `FH_E_STATE` (a second commit, a commit of an in-memory result, a write after an atomic
   commit, the ledger of a `check_only` result or of an uncommitted file result) as plain text,
@@ -376,6 +428,81 @@ the merge command to a maintainer.
   (`MigrateError::bad_options`); so is an engine `InvalidArgument` (an input that is a
   directory or not seekable), so the return code, the document and the CLI exit code (2) agree. PyO3 (P11, `RuntimeError`) and Wasm (P12) will copy this; M9.2
   and M6.5 should say so, or name a `state` kind instead.
+  **David's decisions on items 21 to 28 (2026-12-23)**, recorded on his instruction
+  (`notes/david-t054a-21-28-decisions-2026-12-23.md`; contract M16.1). Item 23 is the SC-003
+  sweep-keys item above; the P10 host-misuse item (29) (`FH_E_STATE` plain text) is not
+  decided and stays open.
+  - [x] (21) `needs-input` when unresolved metadata prevents a final migration; the written
+    header limit is checked only when the result would otherwise be `migrated`; hard limits stay
+    in force. M3.1 steps 7 and 8 amended; test `needs_win_over_the_written_header_limit`
+    added. **Code changed** after review: the held-lines `header_bytes` limit (M12) now refuses
+    whatever comes after the precondition (needs, an unchanged or already-current record, a
+    step-5 usage error); before, it was checked only for a `migrated` result. A step-2 usage
+    error and an M4 refusal come first. Tests: the gzip comment-lines input with
+    `remove /taxon/uri` is `refused` `LIMIT.header-bytes`, not `needs-input`;
+    `step_2_and_m4_come_before_the_held_lines_limit` (6 MiB and 100 bytes over).
+  - [ ] *Note for David (from the re-review): limit vs M4 refusal: M4 wins.* A tampered file
+    whose held lines are also over `header_bytes` is refused as tampered
+    (`MIGRATE.checksum-mismatch`, exit 1), not `LIMIT.header-bytes` (exit 4): M4 is step 3 of
+    M3.1 and the more useful answer. Overrule if the limit should win.
+  - [x] (22) Held lines: the current approach accepted (lead and lines before or among the
+    header lines count against `header_bytes`; later lines streamed; a late header line after
+    the budget forced a decision is `LIMIT.header-bytes`). Code and tests matched; M12 amended.
+  - [x] (23) Sweep keys: public `Need` unchanged; the sweep keys values on reason and instance
+    pointer (author `uri` by `nameType`, ordinary links; taxon URIs by their own reasons) and
+    fails explicitly on a missing value or a need its value did not clear.
+    `tests/migrate_corpus.rs`, `sweep-values.json`; M14.3 amended. (No decision in the golden
+    changed.) After review: `the_pointer_keyed_sweep_values_clear_real_needs` shows the ORCID,
+    ROR, taxon and default link values clearing real needs on a synthetic record (the corpus
+    reaches only `/relatedLink/*`), and the unreachable `link-form` key `/taxon/uri` is gone.
+  - [x] (24) The FHT 1.0 child of an FHR parent is removed from M14.3 and the ledger round
+    trip; replaced by an FHT 1.0 parent and FHT 1.0 child (identity entry, `unchanged`,
+    verify-links). FHP/FHGFF3 → FHR checks kept.
+  - [x] (25) JSON-LD and microdata vectors are counted as excluded, not passes (golden
+    `excluded` lists; 63, 65 and 69 vectors).
+  - [x] (26) `comment-removed` gives physical file lines (LF, CRLF, lone CR; U+0085, U+2028,
+    U+2029 are content); member-name markers count. Code matched; M5.1 amended; file test
+    added (all three line endings).
+  - [x] (27) Metadata emitted at `finish` with separate accounting, file output provisional
+    until `finish`, consumers discard on failure: documented in M12 and on `MigrateStream`
+    for P12.
+  - [x] (28) Header-only changes between the passes are detected and refused
+    (`MIGRATE.input-changed`). **Code changed**: pass 2 compares a keyed digest of the whole
+    raw input as well as the stripped stream (the raw bytes as fed, so a different compression
+    in pass 2 is a change too). Tests: a header-only change (stream and path forms, plain,
+    gzip, BGZF, a length-changing header, a GFF3 lead line) separately from the payload change.
+  - [ ] *Question for David (small; from the review of these decisions).* The options and patch
+    node limit is exactly 5 × `yaml_nodes`, as decided (P8's `+ 16` removed). At a very small
+    `yaml_nodes` the document's own wrapper has no headroom: a patch spends one node on its
+    array and three on each `remove` (the object, `op`, `path`), so with `yaml_nodes = 1` a
+    patch holds one operation and an options document that also carries `edits` or a `ledger`
+    may be `bad-options` although its record values are tiny. Keep exactly 5× (the record limit
+    makes such engines impractical anyway), or add a small constant for the wrapper? M12 notes
+    it.
+
+  **Review-thread fixes (graphify-labs bot, PRs #378 to #381)**, kept apart from David's
+  decisions above. Each is a separate commit on `v1-t054a-decisions`; CHANGELOG "Fixed
+  (automated review threads)".
+  - [x] #378 `family.rs:247`: `record_marker_warnings` was public in core-v0.1.0 to v0.10.0;
+    restored as a `#[deprecated]` shim over `record_markers` (eca9f0b).
+  - [x] #379 `yaml.rs:100`: `Tag` stays `#[non_exhaustive]` on purpose; no change.
+  - [x] #380 `needs.rs:360`: a blank link value is one need, not also `link-form` (99e1d47;
+    the same as decision 17).
+  - [x] #380 `ledger.rs:341`: `Ledger::merge` is atomic (f92061d), and under memory
+    exhaustion too, by reserving before any change (a44bc3c, after review).
+  - [x] #380 `ledger.rs:491`: conflict line numbers count a lone CR as a line end (f92061d).
+  - [x] #380 `paths.rs:165`: names that are not UTF-8 keep their invalid parts exactly, not
+    through U+FFFD (9bcbbce); their valid runs are case folded as any name (5b9894d, after
+    review).
+  - [x] #381 `style.rs:168`: the side scan treats a YAML alias as a node (11b789b); an alias
+    used as a mapping key is the anchored scalar's value (85a5000, after review).
+  - [x] #381 `ledger.rs:358`: not a bug (the conflicting entry's source and line are kept);
+    pinned by a test (f92061d).
+  - [x] #381 `combine.rs:2490`: migrate reserves `STREAM_ROOM` per `hash` and `write` call in
+    Wasm (c7d36ce; `STREAM_ROOM`'s doc says so, bea277f); no native test is possible, so
+    T062's memory tests must cover it.
+  - [x] #381 fuzz `migrate.rs:210`: not a bug (a `check_only` stream gives no output, as
+    `migrate_bytes`); pinned by a test (475449f).
 - [x] T055 P9 Files: header rewrite through `serialize.rs` (FASTA R11 escaping), checksum through
   the combine path, payload passthrough; `migrate_bytes`, `migrate_path`, push stream; gzip input.
   Done as `src/migrate/file.rs` and `src/migrate/style.rs`: `Engine::migrate_bytes`,
@@ -392,7 +519,8 @@ the merge command to a maintainer.
   warning). Every `MigrateError` variant (`Usage`, `OutOfMemory`, `Engine`, struct variants)
   carries an opaque `ErrorContext`, so the M9.2 error document fills `source`, `container`
   and `compression` once selection has run (T054a item 10). The module is no longer
-  `#[doc(hidden)]` (T054a item 19). After the P9 review: lines after the last header line are
+  `#[doc(hidden)]` (T054a item 19); its public surface is documented in the module rustdoc and
+  M13.1 "Public items" since 2026-12-23. After the P9 review: lines after the last header line are
   not held (T054a item 22); M3.1 step 2 is returned from `hash` once the header block ends;
   `migrate_path` reads both passes through one handle and refuses an input replaced or an
   output target that has become the input (at `create` and at `commit`); every internal error
@@ -443,7 +571,9 @@ the merge command to a maintainer.
 - [ ] T062 [P] P12 Wasm 0.12: `fh_migrate_bytes`, `fh_migrate_stream_new`, `_hash`,
   `_hash_end`, `_write`, `_finish` (the host feeds the input twice; contracts/migrate.md M13.2),
   `fh_migrate_ledger_merge`; JS `engine.migrate`, `migrateStream`; Java `FhEngine.migrate`; the
-  JS and Java hosts' own atomic-write and same-file tests (M10.6); contract doc
+  JS and Java hosts' own atomic-write and same-file tests (M10.6); Wasm memory tests that
+  cover `fh_migrate_stream_hash` and `_write` at the edge of memory (each call reserves
+  `STREAM_ROOM`; two decoders plus a `Restamp` are live in pass 1); contract doc
   `specs/017-wasm-core/contracts/wasm-interface.md`; parity cases; hosts accept 0.12.
 - [ ] T063 `tests/shapes.rs`: migrate output identical and result documents equal modulo key
   style across PyO3, C and Wasm; ledger documents byte-identical (SC-004, contracts/migrate.md

@@ -273,6 +273,77 @@ Changed (specs/020 P7, FAIR-bioHeaders-Specification#330):
   empty: all 409 vectors in the engine's scope pass.
   `tests/v100_raw_markers.rs`.
 
+Changed (specs/020 T054a, David Molik's decisions of 2026-12-23):
+- **`Migration::container`, `Migration::compression`,
+  `Migration::operations_applied` and the `Compression` type are
+  crate-private** (item 9: private until a consumer shows a need). The M9
+  document still writes `container`, `compression` and
+  `operations_applied`, and the snapshot keeps `migrateCompression`; read
+  them from `Migration::to_json`. Breaking only against the unreleased P9
+  API. The module's public surface is now documented, exhaustively, in its
+  rustdoc and in `contracts/migrate.md` M13.1 (item 19).
+- **The options and patch documents may hold at most five times
+  `yaml_nodes` nodes** (item 13), not five times plus 16; their limits
+  saturate. Over it: `bad-options`.
+- **A blank value is one need** (item 17): a blank link that also fails
+  `format: uri` is `blank-value` or `blank-item` only, no longer also
+  `link-form`. The same fix answers review thread #380 (`needs.rs:360`);
+  see "Fixed" below.
+- **Pass 2 compares the whole input** (item 28): a change to the header
+  lines alone between the two passes is now `refused`
+  (`MIGRATE.input-changed`), as a changed payload already was.
+- **The held lines refuse whatever else applies** (item 21, after the
+  review of these decisions): a file whose lines before or among the
+  header lines pass `header_bytes` is `refused` (`LIMIT.header-bytes`)
+  even when the record has needs, is unchanged or already current, or an
+  operation would be a step-5 usage error; before, that limit applied to a
+  `migrated` result only. It is decided after the precondition: a step-2
+  usage error (`no-target`, `reserved-pointer`) and an M4 refusal (a
+  tampered file stays `MIGRATE.checksum-mismatch`, exit 1) come first. The
+  written-header limit still applies only to a result that would
+  otherwise be `migrated`.
+- **Pass 2's whole-input digest is of the raw bytes as fed** (item 28): the
+  same records under another compression in pass 2 are
+  `MIGRATE.input-changed` too.
+- Tests for every decision except item 11 (open: no C-V100 migration
+  vectors yet) and item 27 (documentation only): ledger and options read limits at and over each
+  (and with limits raised to `u64::MAX`), a limit before a step-5 usage
+  error and a transient peak, append and index edits against the record,
+  platform path collisions (a folding-file-system probe; a Windows
+  read-only target), needs before the written-header limit, physical file
+  lines of removed comments, the held-lines limit over needs, and a
+  header-only change (plain, gzip, BGZF, of another length, a GFF3 lead).
+  The SC-003 sweep keys its test values on reason and instance pointer,
+  fails on a value that does not clear its need, and its ORCID, ROR,
+  taxon and default link values are shown to clear real needs on a
+  synthetic record (item 23); JSON-LD and microdata vectors are
+  counted as excluded, not passes (item 25); the FHT round trip is an FHT
+  parent and child (item 24). `contracts/migrate.md` states every decision
+  (M16.1). Migration conformance is not claimed: C-V100 has no migration
+  vectors yet (item 11).
+
+Fixed (automated review threads on Tools#378, #380 and #381):
+- **`family::record_marker_warnings` is back**, deprecated, as a shim over
+  `record_markers(lines, prefix, None)`: it was public from 0.1.0 to
+  0.10.0 and P7 had removed it.
+- **`Ledger::merge` is atomic**: a conflict, or running out of memory
+  (room for every entry is reserved first), leaves the ledger as it was
+  (before, entries before the conflicting one were already merged).
+- **A blank link is one need, not also `link-form`** (#380, `needs.rs:360`):
+  the same change as T054a item 17 under "Changed" above.
+- **Ledger conflict lines count a lone CR as a line end** (as LF and CRLF).
+- **`check_paths` keeps the invalid parts of names that are not UTF-8**:
+  two distinct such new names were folded through U+FFFD into one and
+  refused as `same-file`. Their valid runs are still case folded, so
+  `OUT\xff.fa` and `out\xff.fa` remain one name.
+- **The migrate side scan treats a YAML alias as a node**: after
+  `b: *x` a later block scalar was listed under the wrong pointer
+  (`block-scalar-requoted`). An alias used as a mapping key is the
+  anchored scalar's value.
+- **Migrate reserves per-call working room in Wasm** before each pass-1 and
+  pass-2 call, as `CombineStream` does (natively a no-op), so the restamp
+  hashing cannot trap on memory in the coming Wasm binding.
+
 Added (specs/020 P8, FAIR-bioHeaders-Specification#330):
 - **`migrate` record transform (new module `fair_bioheaders_tools::migrate`,
   tasks T050 to T054; `specs/020-spec-v1-support/contracts/migrate.md`).**
@@ -359,10 +430,11 @@ Added (specs/020 P9, FAIR-bioHeaders-Specification#330):
   giving `MigratePhase::Write { output_bytes }` or `MigratePhase::Done`,
   `write` with an output budget that may be set at any point, `finish`; a
   metadata output is released whole by `finish`). New public items:
-  `MigratePhase`, `MigrateStream`, `PathMigration`, `Compression` (in the
-  vocabulary snapshot as `migrateCompression`), `ErrorContext`,
-  `MigrateError::engine_error` and the `Migration` fields `container`,
-  `compression` and `operations_applied`. `MigrateError`'s variants are
+  `MigratePhase`, `MigrateStream`, `PathMigration`, `ErrorContext` and
+  `MigrateError::engine_error` (the `Migration` fields `container`,
+  `compression` and `operations_applied` and the `Compression` type were
+  public here too, and are crate-private again: see "Changed (specs/020
+  T054a)" above). `MigrateError`'s variants are
   struct variants (`Usage`, `OutOfMemory { message, context }`,
   `Engine { error, context }`, each `#[non_exhaustive]`) whose opaque
   `ErrorContext` fills the M9.2 error document's `source`, `container` and

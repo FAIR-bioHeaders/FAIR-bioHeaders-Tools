@@ -103,10 +103,22 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
     let mut regions: Vec<Region> = Vec::new();
     let mut frames: Vec<(Frame, String)> = Vec::new();
     let mut starts: Vec<(usize, usize, bool)> = Vec::new();
+    // Anchored scalars, for an alias used as a mapping key.
+    let mut anchors: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut parser = Parser::new_from_str(text);
     while let Some(Ok((event, span))) = parser.next() {
         match event {
-            Event::Scalar(value, style, _, _) => {
+            Event::Scalar(value, style, anchor, _) => {
+                if anchor != 0 {
+                    // Fallible, as the character table: a document of many
+                    // anchored scalars is bounded by the text, not by us.
+                    let mut copy = String::new();
+                    copy.try_reserve_exact(value.len())
+                        .map_err(|_| OutOfMemory)?;
+                    copy.push_str(&value);
+                    anchors.try_reserve(1).map_err(|_| OutOfMemory)?;
+                    anchors.insert(anchor, copy);
+                }
                 let start = span.start.index();
                 let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));
                 match style {
@@ -164,7 +176,23 @@ pub(crate) fn scan(text: &str) -> Result<Styles, OutOfMemory> {
                 frames.pop();
                 advance(&mut frames);
             }
-            Event::Alias(_) => advance(&mut frames),
+            // An alias is a node like a scalar: as a value it moves the
+            // frame on, as a key it is the key, the anchored scalar's value
+            // (#382 for the value case; review thread #381, style.rs:168: `a: &x 1\nb: *x\nc: |`
+            // put `c`'s block under the wrong pointer). An alias of a
+            // collection is no key a record can have; it gives the empty
+            // key.
+            Event::Alias(id) => {
+                let is_key = matches!(frames.last(), Some((Frame::Map { key: None }, _)));
+                if is_key {
+                    let name = anchors.get(&id).cloned().unwrap_or_default();
+                    if let Some((Frame::Map { key }, _)) = frames.last_mut() {
+                        *key = Some(name);
+                    }
+                } else {
+                    advance(&mut frames);
+                }
+            }
             Event::StreamEnd => break,
             _ => {}
         }
@@ -306,6 +334,24 @@ mod tests {
         assert_eq!(
             comments("a: 1\r# two\rb: 2 # three\r"),
             [(2, "# two".to_owned()), (3, "# three".to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_alias_is_a_node() {
+        // Review thread #381 (style.rs:168).
+        assert_eq!(
+            blocks("a: &x 1\nb: *x\nc: |\n  z\n"),
+            [("/c".to_owned(), "|".to_owned())]
+        );
+        assert_eq!(
+            blocks("a: &x [1]\nl:\n- *x\n- >\n  z\n"),
+            [("/l/1".to_owned(), ">".to_owned())]
+        );
+        // An alias as a mapping key is the anchored scalar's value.
+        assert_eq!(
+            blocks("k: &x name\nm:\n  *x : |\n    z\n"),
+            [("/m/name".to_owned(), "|".to_owned())]
         );
     }
 }
