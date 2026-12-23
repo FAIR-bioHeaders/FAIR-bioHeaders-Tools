@@ -42,11 +42,10 @@ mod html_entities;
 pub mod json;
 pub mod jsonld;
 pub mod microdata;
-/// Unstable until specs/020 P9 adds its entry points (`Engine::migrate_bytes`,
-/// `migrate_path`, `migrate_stream`): the record transform's types are
-/// public for the bindings to come, hidden so that no release documents a
-/// module with no way in.
-#[doc(hidden)]
+/// `migrate`: FHR 2.x, FHP 1.x and FHGFF3 1.x to Specification v1.0.0
+/// (specs/020 `contracts/migrate.md`); the entry points are
+/// [`Engine::migrate_bytes`], [`Engine::migrate_path`] and
+/// [`Engine::migrate_stream`].
 pub mod migrate;
 pub mod parentlink;
 mod pyrepr_table;

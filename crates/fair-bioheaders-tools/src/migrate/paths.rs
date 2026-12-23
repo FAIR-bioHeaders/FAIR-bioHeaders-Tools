@@ -95,7 +95,7 @@ impl std::fmt::Display for Role {
 /// path (see the module's gap note in tasks.md: the Windows volume serial
 /// number and file index are not reachable from stable `std`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Identity {
+pub(crate) enum Identity {
     #[cfg(unix)]
     Inode(u64, u64),
     #[cfg(not(unix))]
@@ -113,6 +113,28 @@ fn identity(path: &Path) -> Option<Identity> {
     {
         std::fs::canonicalize(path).ok().map(Identity::Canonical)
     }
+}
+
+/// The identity of an opened file, compared with [`identity`] of the path
+/// it was opened from (M13.1: the engine checks again with the open
+/// handles). `None` where no identity is reachable (non-Unix hosts).
+pub(crate) fn opened_identity(file: &File) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().ok()?;
+        Some(Identity::Inode(m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// [`identity`] of a path where the open-handle check applies (Unix).
+pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
+    if cfg!(unix) { identity(path) } else { None }
 }
 
 /// The most symbolic links followed in a row (as Linux's `MAXSYMLINKS`).
@@ -362,6 +384,7 @@ impl AtomicOutput {
     }
 
     /// The temporary file's path (beside the target).
+    #[cfg(test)]
     pub(crate) fn temporary_path(&self) -> &Path {
         &self.temporary
     }

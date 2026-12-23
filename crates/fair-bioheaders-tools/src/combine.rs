@@ -1916,7 +1916,7 @@ fn check_sequence(sequence: &Path) -> Result<std::fs::Metadata, CombineError> {
 }
 
 /// What pass 1 of a combine leaves for pass 2.
-struct FirstPass {
+pub(crate) struct FirstPass {
     stamp: Arc<Stamp>,
     keys: std::collections::hash_map::RandomState,
     seen: (u64, u64),
@@ -2455,6 +2455,84 @@ impl HashPass {
     }
 }
 
+/// Pass 1 of a restamp whose record is known only once the input's header
+/// block has ended (specs/020 P9, `migrate`): the caller runs its own strip
+/// pipeline, holds the stripped bytes until it knows the record, then
+/// pushes every stripped byte here in order, the GFF3 version line first.
+/// It hashes `lead + placeholder header + body` and digests the stripped
+/// stream exactly as [`HashPass`] does, so [`CombineStream::writing`] can
+/// write and check pass 2.
+pub(crate) struct Restamp {
+    pass: Pass<std::io::Sink>,
+    keys: std::collections::hash_map::RandomState,
+}
+
+impl Restamp {
+    /// A restamp of `record` for a sequence of `container` (explicit).
+    pub(crate) fn new(
+        engine: &Engine,
+        record: &Value,
+        container: Container,
+    ) -> Result<Restamp, CombineError> {
+        let stamp = Stamp::new(engine, record, container)?;
+        engine.reserve_header_room(&stamp)?;
+        let keys = std::collections::hash_map::RandomState::new();
+        let placeholder = stamp.header(PLACEHOLDER);
+        let pass = Pass::new(Arc::new(stamp), Some(placeholder), None, &keys, true);
+        Ok(Restamp { pass, keys })
+    }
+
+    /// The next stripped bytes.
+    pub(crate) fn push(&mut self, data: &[u8]) -> Result<(), CombineError> {
+        if self.pass.out_of_memory {
+            return Err(stream_out_of_memory());
+        }
+        self.pass.push(data)
+    }
+
+    /// End of pass 1: the checksum, and the final header checked as
+    /// [`HashPass::finish`] checks it.
+    pub(crate) fn finish(mut self) -> Result<FirstPass, CombineError> {
+        let lead = self.pass.lead.len().saturating_mul(room::PER_LEAD_BYTE);
+        reserve_room(lead, "restamp the header")?;
+        let hasher = self.pass.take_hasher()?;
+        let seen = self.pass.seen();
+        let stamp = self.pass.stamp.clone();
+        let checksum = stamp.checksum(hasher)?;
+        let (header, warnings) = stamp.finish(&self.pass.lead, &checksum)?;
+        Ok(FirstPass {
+            stamp,
+            keys: self.keys,
+            seen,
+            checksum,
+            header,
+            warnings,
+        })
+    }
+}
+
+impl FirstPass {
+    /// The stamped checksum.
+    pub(crate) fn checksum(&self) -> &str {
+        &self.checksum
+    }
+
+    /// The final header (without the GFF3 version line).
+    pub(crate) fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    /// Advisory diagnostics from validating the stamped header.
+    pub(crate) fn warnings(&self) -> &[Diagnostic] {
+        &self.warnings
+    }
+
+    /// The bytes pass 2 writes: the stripped stream plus the header.
+    pub(crate) fn output_bytes(&self) -> u64 {
+        self.seen.1.saturating_add(self.header.len() as u64)
+    }
+}
+
 /// Pass 2 in push form: the strip pipeline into a [`Pass`] that writes.
 struct WritePass<W: Write> {
     pump: StripPump<Pass<W>>,
@@ -2622,6 +2700,19 @@ impl CombineStream {
     pub fn with_output_budget(mut self, bytes: usize) -> CombineStream {
         self.budget = bytes.max(1);
         self
+    }
+
+    /// A stream already in pass 2, from a pass 1 run elsewhere
+    /// ([`Restamp`]): [`CombineStream::write`] and
+    /// [`CombineStream::finish`] write `lead + header + body` and check
+    /// that the stripped stream is the one pass 1 hashed.
+    pub(crate) fn writing(first: FirstPass) -> Result<CombineStream, CombineError> {
+        let write = WritePass::new(&first, OutputBuffer::default(), true)?;
+        Ok(CombineStream {
+            phase: Phase::Writing(Box::new((write, first))),
+            header_room: 0,
+            budget: CombineStream::DEFAULT_OUTPUT_BUDGET,
+        })
     }
 
     /// Where the stream is.

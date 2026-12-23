@@ -171,6 +171,16 @@ pub(crate) struct StripPump<W> {
     /// not ([`Framer::fallible_memory`]; the whole-input strip).
     fallible: bool,
     out_of_memory: bool,
+    /// Kept header lines with their line numbers (`keeping_header`; specs/020
+    /// P9 reads the record from them).
+    kept: Option<Vec<(Vec<u8>, u64)>>,
+    /// Payload bytes delivered before the header block ended, once it has.
+    ended_at: Option<u64>,
+    /// A sniffed metadata container is recorded, not refused
+    /// (`tolerating_metadata`): nothing is framed or written.
+    tolerate_metadata: bool,
+    /// Whether container sniffing has decided (always, for an explicit one).
+    decided: bool,
     writer: W,
 }
 
@@ -206,8 +216,43 @@ impl<W: Write> StripPump<W> {
             window: None,
             fallible: false,
             out_of_memory: false,
+            kept: None,
+            ended_at: None,
+            tolerate_metadata: false,
+            decided: explicit.is_some(),
             writer,
         })
+    }
+
+    /// Keep the header lines (with their line numbers) as they are framed,
+    /// fallibly when the pump is [`StripPump::fallible`]
+    /// ([`StripPump::header_lines`]).
+    pub(crate) fn keeping_header(mut self) -> StripPump<W> {
+        self.kept = Some(Vec::new());
+        self
+    }
+
+    /// Record a sniffed metadata container instead of refusing it: then
+    /// nothing is framed or written ([`StripPump::container`]).
+    pub(crate) fn tolerating_metadata(mut self) -> StripPump<W> {
+        self.tolerate_metadata = true;
+        self
+    }
+
+    /// The header lines kept so far ([`StripPump::keeping_header`]).
+    pub(crate) fn header_lines(&self) -> &[(Vec<u8>, u64)] {
+        self.kept.as_deref().unwrap_or(&[])
+    }
+
+    /// The payload bytes delivered before the header block ended, once it
+    /// has ended.
+    pub(crate) fn ended_at(&self) -> Option<u64> {
+        self.ended_at
+    }
+
+    /// The container, once sniffing has decided it.
+    pub(crate) fn container(&self) -> Option<Container> {
+        self.decided.then_some(self.container)
     }
 
     /// The framer's buffers grow fallibly: memory that runs out sets
@@ -395,6 +440,11 @@ impl<W: Write> StripPump<W> {
             Container::Fasta
         } else {
             let sniffed = Engine::sniff_container(bytes);
+            if sniffed.kind().is_none() && self.tolerate_metadata {
+                self.container = sniffed;
+                self.decided = true;
+                return Ok(());
+            }
             if sniffed.kind().is_none() {
                 return Err(StripError::Engine(EngineError::InvalidArgument {
                     message: format!(
@@ -406,6 +456,7 @@ impl<W: Write> StripPump<W> {
             sniffed
         };
         self.container = sniffed;
+        self.decided = true;
         let kind = sniffed.kind().expect("checked above");
         let framer = framer_for(&self.engine, kind);
         self.framer = Some(if self.fallible {
@@ -443,10 +494,27 @@ impl<W: Write> StripPump<W> {
         let summary = &mut self.summary;
         let written = &mut self.written_bytes;
         let io_error = &mut self.io_error;
+        let kept = &mut self.kept;
+        let ended_at = &mut self.ended_at;
+        let fallible = self.fallible;
+        let mut kept_out_of_memory = false;
         let push = framer.push(chunk, &mut |part| match part {
-            Part::Header(line, _number) => {
+            Part::Header(line, number) => {
                 summary.header_lines += 1;
                 summary.header_bytes += line.len() as u64;
+                if let Some(lines) = kept {
+                    let mut copy = Vec::new();
+                    if fallible
+                        && (copy.try_reserve_exact(line.len()).is_err()
+                            || lines.try_reserve(1).is_err())
+                    {
+                        kept_out_of_memory = true;
+                        *kept = None;
+                        return;
+                    }
+                    copy.extend_from_slice(line);
+                    lines.push((copy, number));
+                }
             }
             Part::Data(bytes) => {
                 if io_error.is_none() {
@@ -458,8 +526,14 @@ impl<W: Write> StripPump<W> {
                 }
                 summary.payload_bytes += bytes.len() as u64;
             }
-            Part::End => {}
+            Part::End => *ended_at = Some(summary.payload_bytes),
         });
+        if kept_out_of_memory {
+            self.out_of_memory = true;
+            return Err(StripError::Engine(EngineError::Internal {
+                message: "memory ran out keeping the header block".to_owned(),
+            }));
+        }
         if let Some(error) = self.io_error.take() {
             return Err(StripError::Engine(EngineError::io(&error)));
         }

@@ -18,28 +18,26 @@
 //! (M13.1). It works on the source's engine [`Report`] (the record, its
 //! selection, its diagnostics and, for a file, its checksum layer).
 //!
-//! **The P9 boundary.** Reading the input (`Engine::migrate_bytes`,
-//! `migrate_path`, `migrate_stream`, gzip and BGZF), writing the header and
-//! the metadata document (A5, A7, the M5.1 items, M5.3), the checksum
-//! restamp (A6, `checksum.after`), the ledger entry of a migrated file and
-//! its `ledger-conflict` check (M3.1 step 9, M8.3), the check of the written
-//! output (M10.1) and the written header's limits are P9 (task T055). P9
-//! calls [`prepare`] before it opens the input, reads the source with the
-//! engine's `Verify` (file) or `Validate` (metadata) pipeline, hands the
-//! report to [`migrate_record`], and for a [`MigrateStatus::Migrated`]
-//! result writes `Migration::record` and completes the result. Nothing here
-//! reads a file or a stream.
+//! **Files and streams (P9, task T055)** are in `file.rs`: the entry points
+//! [`Engine::migrate_bytes`], [`Engine::migrate_path`] and
+//! [`Engine::migrate_stream`] read the input (plain, gzip or BGZF) in two
+//! passes (M12), call `prepare` before the input is opened and
+//! `migrate_record` on the source's engine report (`Verify` for a file,
+//! `Validate` for metadata), write the header through the `combine` stamp
+//! path (A5, A6, M5.1, M5.3) or the metadata document through the YAML or
+//! JSON writer (A7), decide step 9 (the returned ledger entry), and check
+//! the written output (M10.1). `style.rs` is the side scan that lists the
+//! comments and block scalars a rewrite drops (M5.1).
 
-// Until P9 (task T055) calls `prepare` and `migrate_record`, the record
-// transform is reached only from the tests; remove this with P9.
-#![cfg_attr(not(test), allow(dead_code))]
-
+mod file;
 mod ledger;
 mod limits;
 mod needs;
 mod paths;
 mod pointer;
+mod style;
 
+pub use file::{MigratePhase, MigrateStream, PathMigration};
 pub use ledger::{Ledger, LedgerEntry, LedgerSource};
 pub use paths::{AtomicOutput, MigratePaths, check_paths};
 pub use pointer::{Edit, PatchOperation, Pointer};
@@ -66,6 +64,7 @@ macro_rules! vocabulary {
 
         impl $name {
             /// Every value, in declaration order (append-only, M11.2).
+            #[allow(dead_code)] // not every vocabulary is snapshotted
             pub(crate) const ALL: &'static [$name] = &[ $( $name::$variant ),* ];
 
             /// The value as the documents write it.
@@ -212,6 +211,18 @@ vocabulary! {
 }
 
 vocabulary! {
+    /// The input's compression (the document's `compression`, M9).
+    pub Compression {
+        /// Not compressed.
+        Plain => "plain",
+        /// gzip.
+        Gzip => "gzip",
+        /// BGZF (blocked gzip).
+        Bgzf => "bgzf",
+    }
+}
+
+vocabulary! {
     /// `error.kind` of the error document (M9.2, append-only).
     pub(crate) ErrorKind {
         /// A usage error (M6.5).
@@ -269,6 +280,9 @@ pub enum MigrateError {
         pointer: Option<String>,
         /// Informative message.
         message: String,
+        /// Where the call had got to, for the error document's `source`,
+        /// `container` and `compression` (M9.2).
+        context: ErrorContext,
     },
     /// M12; never an abort; exit 1.
     OutOfMemory(String),
@@ -286,7 +300,37 @@ impl MigrateError {
             code,
             pointer,
             message: message.into(),
+            context: ErrorContext::default(),
         }
+    }
+
+    /// The same error with the source the call had read (M9.2: `source`
+    /// is filled when selection had run).
+    pub(crate) fn with_context(mut self, m: &Migration) -> MigrateError {
+        if let MigrateError::Usage { context, .. } = &mut self {
+            if context.0.is_none() {
+                let mut seen = Migration::new(MigrateStatus::Refused);
+                seen.container = m.container;
+                seen.compression = m.compression;
+                seen.source = m.source.clone();
+                seen.source_schema = m.source_schema.clone();
+                seen.source_schema_version = m.source_schema_version.clone();
+                context.0 = Some(Box::new(seen));
+            }
+        }
+        self
+    }
+
+    /// Record the input's compression in a usage error's context.
+    pub(crate) fn with_compression(mut self, compression: Option<Compression>) -> MigrateError {
+        if let MigrateError::Usage {
+            context: ErrorContext(Some(seen)),
+            ..
+        } = &mut self
+        {
+            seen.compression = compression;
+        }
+        self
     }
 
     /// The usage code, for a usage error (the bindings' `code`).
@@ -315,6 +359,7 @@ impl MigrateError {
                 code,
                 pointer,
                 message,
+                ..
             } => (Some(code.as_str()), pointer.clone(), message.clone()),
             _ => (None, None, self.to_string()),
         };
@@ -323,7 +368,13 @@ impl MigrateError {
         } else {
             "error"
         };
-        let mut document = Migration::new(MigrateStatus::Refused).document(engine);
+        let mut document = match self {
+            MigrateError::Usage {
+                context: ErrorContext(Some(seen)),
+                ..
+            } => seen.document(engine),
+            _ => Migration::new(MigrateStatus::Refused).document(engine),
+        };
         document["status"] = status.into();
         document["error"] = serde_json::json!({
             "kind": self.kind().as_str(),
@@ -347,6 +398,12 @@ impl std::fmt::Display for MigrateError {
 }
 
 impl std::error::Error for MigrateError {}
+
+/// Where a call that failed with a usage error had got to: the source it
+/// had read, for the error document (M9.2). Opaque; written by
+/// [`MigrateError::to_json`].
+#[derive(Clone, Debug, Default)]
+pub struct ErrorContext(Option<Box<Migration>>);
 
 impl From<EngineError> for MigrateError {
     fn from(error: EngineError) -> MigrateError {
@@ -376,6 +433,7 @@ pub struct MigrateOptions {
 
 impl MigrateOptions {
     /// Empty options.
+    #[cfg(test)]
     pub(crate) fn new() -> MigrateOptions {
         MigrateOptions::default()
     }
@@ -834,7 +892,7 @@ pub struct Migration {
     /// M3.
     pub status: MigrateStatus,
     /// The migrated bytes: `Some` only for `Migrated` from `migrate_bytes`
-    /// without `check_only` (P9; always `None` from the record transform).
+    /// without `check_only`.
     pub output: Option<Vec<u8>>,
     /// The source's selection; `None` when it did not select.
     pub source: Option<Selection>,
@@ -844,7 +902,8 @@ pub struct Migration {
     pub checksum_before: Option<String>,
     /// Whether the checksum layer passed (always false for metadata).
     pub checksum_verified: bool,
-    /// The stamped checksum (`Migrated` file input only; P9).
+    /// The stamped checksum (`Migrated` file input only; with
+    /// `check_only`, the checksum a real run would stamp).
     pub checksum_after: Option<String>,
     /// M5, M5.1 and the caller's operations, in application order.
     pub changes: Vec<Change>,
@@ -862,16 +921,16 @@ pub struct Migration {
     pub output_bytes: u64,
     /// The container read (the document's `container`); `None` when
     /// sniffing did not decide it.
-    pub(crate) container: Option<Container>,
-    /// The input's compression (`plain`, `gzip`, `bgzf`; P9 sets it).
-    pub(crate) compression: Option<&'static str>,
+    pub container: Option<Container>,
+    /// The input's compression; `None` before it was read.
+    pub compression: Option<Compression>,
     /// Operations and edits applied.
-    pub(crate) operations_applied: u64,
+    pub operations_applied: u64,
     /// The source record's `schema` and `schemaVersion` (the document's
     /// `source.schema`, `source.schema_version`).
     pub(crate) source_schema: Option<Value>,
     pub(crate) source_schema_version: Option<Value>,
-    /// The working record P9 writes (`Migrated` only).
+    /// The working record the file layer writes (`Migrated` only).
     pub(crate) record: Option<Value>,
 }
 
@@ -901,6 +960,18 @@ impl Migration {
         }
     }
 
+    /// What a source's report says before anything is decided: its
+    /// container, selection, `schema` and `schemaVersion` (M9.2 context).
+    fn read_from(report: &Report) -> Migration {
+        let record = report.metadata.as_ref();
+        let mut m = Migration::new(MigrateStatus::Refused);
+        m.container = (report.container != Container::Auto).then_some(report.container);
+        m.source = report.selection.clone();
+        m.source_schema = record.and_then(|r| r.get("schema")).cloned();
+        m.source_schema_version = record.and_then(|r| r.get("schemaVersion")).cloned();
+        m
+    }
+
     /// Whether a `LIMIT.*` diagnostic decided a refusal: exit 4, not 1
     /// (M3, M9.1).
     pub fn refused_by_limit(&self) -> bool {
@@ -928,7 +999,7 @@ impl Migration {
             "operation": "migrate",
             "status": self.status.as_str(),
             "container": self.container.map(Container::as_str),
-            "compression": self.compression,
+            "compression": self.compression.map(Compression::as_str),
             "source": self.source.as_ref().map(|s| json!({
                 "header_type": s.header_type,
                 "release": s.release,
@@ -1182,7 +1253,23 @@ pub(crate) fn migrate_record(
     options: &MigrateOptions,
     report: &Report,
 ) -> Result<Migration, MigrateError> {
-    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report))
+    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, false))
+        .map_err(|e| e.with_context(&Migration::read_from(report)))
+}
+
+/// [`migrate_record`] of a file input's header block alone, read with
+/// `Validate` once the block has ended, with its checksum taken as
+/// verified: the provisional working record, whose header the file layer
+/// hashes while pass 1 goes on (M12). The status is decided again from the
+/// whole input's `Verify` report at the end of pass 1; this result never
+/// decides one.
+pub(crate) fn migrate_header_record(
+    engine: &Engine,
+    prepared: &Prepared,
+    options: &MigrateOptions,
+    report: &Report,
+) -> Result<Migration, MigrateError> {
+    crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, true))
 }
 
 fn migrate_record_unguarded(
@@ -1190,6 +1277,7 @@ fn migrate_record_unguarded(
     prepared: &Prepared,
     options: &MigrateOptions,
     report: &Report,
+    trust_checksum: bool,
 ) -> Result<Migration, MigrateError> {
     let container = report.container;
     let file_input = container.kind().is_some();
@@ -1203,8 +1291,9 @@ fn migrate_record_unguarded(
     if file_input {
         let checksum = report.checksum.as_ref();
         m.checksum_before = checksum.and_then(|c| c.stated.clone());
-        m.checksum_verified = report.layer(Layer::Checksum).status == LayerStatus::Pass
-            && checksum.and_then(|c| c.matches) == Some(true);
+        m.checksum_verified = trust_checksum
+            || (report.layer(Layer::Checksum).status == LayerStatus::Pass
+                && checksum.and_then(|c| c.matches) == Some(true));
     } else {
         m.checksum_before = record
             .and_then(|r| r.get("checksum"))
@@ -1260,6 +1349,7 @@ fn migrate_record_unguarded(
         kind,
         header_type.as_deref(),
         file_input,
+        trust_checksum,
     ) {
         m.diagnostics = refusal;
         return Ok(m);
@@ -1465,6 +1555,7 @@ fn refusal(
     kind: SourceKind,
     header_type: Option<&str>,
     file_input: bool,
+    trust_checksum: bool,
 ) -> Option<Vec<Diagnostic>> {
     let errors: Vec<&Diagnostic> = report
         .diagnostics
@@ -1488,8 +1579,9 @@ fn refusal(
     // pipeline than `Verify`), is not verified (M4: never restamp bytes
     // that were not verified). A file whose record did not read is
     // `source-invalid` (the checksum layer cannot run without its header).
-    let verified = report.layer(Layer::Checksum).status == LayerStatus::Pass
-        && report.checksum.as_ref().and_then(|c| c.matches) == Some(true);
+    let verified = trust_checksum
+        || (report.layer(Layer::Checksum).status == LayerStatus::Pass
+            && report.checksum.as_ref().and_then(|c| c.matches) == Some(true));
     let checksum_failed = file_input && record.is_some() && !verified;
     let fhgm = header_type == Some("FHGFF3")
         && record.is_some_and(|r| r.get(crate::fhgm::MODELS).is_some());
@@ -1811,5 +1903,7 @@ fn record_limit(engine: &Engine, record: &Value, count_keys: bool) -> Option<Dia
         .map(|over| limits::diagnostic(over, &limits, None))
 }
 
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod tests;

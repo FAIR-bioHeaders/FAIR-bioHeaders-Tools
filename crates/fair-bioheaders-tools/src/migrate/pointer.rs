@@ -229,7 +229,8 @@ impl Edit {
     }
 
     /// `--set POINTER=VALUE` (M6.4): split at the first `=`; the value is a
-    /// string, kept exactly.
+    /// string, kept exactly. For the bindings' CLI forms (P10 to P12).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn parse_set(argument: &str) -> Result<Edit, MigrateError> {
         let (pointer, value) = split_assignment(argument)?;
         Ok(Edit::Set {
@@ -239,6 +240,7 @@ impl Edit {
     }
 
     /// `--remove POINTER` (M6.4).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn parse_remove(argument: &str) -> Result<Edit, MigrateError> {
         let path = Pointer::parse(argument).ok_or_else(|| bad_pointer(argument, true))?;
         Ok(Edit::Remove { path })
@@ -246,6 +248,7 @@ impl Edit {
 }
 
 /// `POINTER=VALUE` split at the first `=` (M6.4).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn split_assignment(argument: &str) -> Result<(Pointer, &str), MigrateError> {
     let Some((pointer, value)) = argument.split_once('=') else {
         return Err(MigrateError::usage(

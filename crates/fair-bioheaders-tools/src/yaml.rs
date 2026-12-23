@@ -1057,7 +1057,7 @@ impl Region {
     }
 }
 
-fn is_break(c: char) -> bool {
+pub(crate) fn is_break(c: char) -> bool {
     matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
@@ -1270,25 +1270,7 @@ impl<'a> PyScan<'a> {
     /// on the same line. (Any other sequence inside a mapping starts its
     /// line.)
     fn parent_indent(&mut self, starts: &[(usize, usize, bool)]) -> isize {
-        let chars = self.chars();
-        starts
-            .iter()
-            .map(|&(index, column, sequence_in_mapping)| {
-                if !sequence_in_mapping {
-                    return column as isize;
-                }
-                let mut back = 1;
-                while back <= column && chars[index - back] == ' ' {
-                    back += 1;
-                }
-                if back <= column && chars[index - back] == '-' {
-                    (column - back) as isize
-                } else {
-                    column as isize
-                }
-            })
-            .max()
-            .unwrap_or(-1)
+        parent_indent(self.chars(), starts)
     }
 
     /// The start of the token after the one at `at` (approximated as the
@@ -1459,8 +1441,32 @@ impl<'a> PyScan<'a> {
     }
 }
 
+/// PyYAML's `Scanner.indent` inside the open collections `starts` (each the
+/// char index and column where saphyr starts it, and whether it is a
+/// sequence inside a mapping): see `PyScan::parent_indent`.
+pub(crate) fn parent_indent(chars: &[char], starts: &[(usize, usize, bool)]) -> isize {
+    starts
+        .iter()
+        .map(|&(index, column, sequence_in_mapping)| {
+            if !sequence_in_mapping {
+                return column as isize;
+            }
+            let mut back = 1;
+            while back <= column && chars[index - back] == ' ' {
+                back += 1;
+            }
+            if back <= column && chars[index - back] == '-' {
+                (column - back) as isize
+            } else {
+                column as isize
+            }
+        })
+        .max()
+        .unwrap_or(-1)
+}
+
 /// The index after the closing quote of the quoted scalar at `start`.
-fn closing_quote(chars: &[char], start: usize) -> Option<usize> {
+pub(crate) fn closing_quote(chars: &[char], start: usize) -> Option<usize> {
     let quote = *chars.get(start)?;
     let mut i = start + 1;
     while let Some(&c) = chars.get(i) {
@@ -1480,11 +1486,11 @@ fn closing_quote(chars: &[char], start: usize) -> Option<usize> {
 }
 
 /// A block scalar as PyYAML reads it.
-struct BlockScalar {
-    value: String,
-    indicators_end: usize,
-    eol: usize,
-    content_end: usize,
+pub(crate) struct BlockScalar {
+    pub(crate) value: String,
+    pub(crate) indicators_end: usize,
+    pub(crate) eol: usize,
+    pub(crate) content_end: usize,
 }
 
 /// A port of PyYAML 6.0.4's `Scanner.scan_block_scalar` (with
@@ -1492,7 +1498,7 @@ struct BlockScalar {
 /// `_breaks` and `scan_line_break`), from the indicator at `at` (column
 /// `column`) with the scanner's block indentation `parent`. A header PyYAML
 /// refuses gives `Err` with the end of the indicators.
-fn pyyaml_block_scalar(
+pub(crate) fn pyyaml_block_scalar(
     chars: &[char],
     at: usize,
     column: usize,
