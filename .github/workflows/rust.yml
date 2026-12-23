@@ -237,7 +237,7 @@ jobs:
   supplemental-fuzz:
     # Scheduled or manually dispatched, non-required: cargo-fuzz targets
     # (framing, YAML/JSON, gzip, verify, verify_paths entry-point differential, W2 writers, SeqCol
-    # chunking), one runner per target, 1 CPU-hour each by default (the G1 item; SC-008). Results
+    # chunking, migrate files and streams), one runner per target, 1 CPU-hour each by default (the G1 item; SC-008). Results
     # are recorded on Tools#212.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: fuzz (${{ matrix.target }})
@@ -247,7 +247,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [framing, yaml, gzip, verify, verify_paths, writers, seqcol]
+        target: [framing, yaml, gzip, verify, verify_paths, writers, seqcol, migrate]
     env:
       FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '3600' }}
       FUZZ_TARGET: ${{ matrix.target }}
