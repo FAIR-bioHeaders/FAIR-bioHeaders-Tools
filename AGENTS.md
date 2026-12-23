@@ -26,8 +26,12 @@ explicit requirements for releases, publication and deployment.
 ## CI ownership during the Python transition
 
 Tools-Python owns ordinary toolkit development and testing. In Tools, the
-retained `pytest.yaml` tests the transitional snapshot on affected paths and
-remains manually dispatchable until the D6 retirement gates are met. Galaxy
+required `python-ci-ok` check lives in `python-ci.yml` for PRs and merge
+groups. It calls `pytest.yaml` on affected paths and requires the build matrix,
+FHT and FHGM to succeed. Keep its paths in sync with the main push filter
+in `pytest.yaml`, which also retains manual dispatch. Until D6 approval,
+preserve that test coverage. To roll back the split, revert both workflow
+changes together so there is exactly one required check producer. Galaxy
 wrapper and metadata-tool validation belong to `galaxy-tools.yml`, using the
 hash-verified released toolkit; `galaxy-roundtrip.yml` remains separate.
 `python-infrastructure-lint.yml` covers Python changes and lint configuration,
