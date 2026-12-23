@@ -233,6 +233,19 @@ pub(crate) fn link_warnings_under(
         .collect()
 }
 
+/// R11 warnings for FASTA header lines holding a raw `>` or `@`: the
+/// released (0.1.0 to 0.10.0) public function, kept as a shim over
+/// [`record_markers`] with no error keying, so existing callers build and
+/// get the same `R11.record-marker` warnings (review thread #378).
+#[deprecated(
+    since = "0.11.0",
+    note = "use `record_markers(lines, prefix, None)`; `record_markers` also gives the \
+            R11.raw-record-marker error for records that state FHR 3.0 or FHP 2.0"
+)]
+pub fn record_marker_warnings(lines: &[(Vec<u8>, u64)], prefix: &[u8]) -> Vec<Diagnostic> {
+    record_markers(lines, prefix, None)
+}
+
 /// R11 for FASTA header lines holding a raw `>` or `@`, one diagnostic per
 /// line. With `error`, the header type selection reports for a record that
 /// states FHR 3.0 or FHP 2.0 or later
@@ -838,6 +851,18 @@ fn strip_accession_prefix(value: &str) -> &str {
 mod tests {
 
     use super::*;
+
+    /// Review thread #378: the released `record_marker_warnings` stays,
+    /// as warnings only.
+    #[test]
+    #[allow(deprecated)]
+    fn the_released_record_marker_warnings_is_kept() {
+        let lines = vec![(b";~documentation: a > b".to_vec(), 1u64)];
+        let warnings = record_marker_warnings(&lines, b";~");
+        assert_eq!(warnings, record_markers(&lines, b";~", None));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "R11.record-marker");
+    }
 
     /// P7 review: where a raw marker sits, across lines.
     #[test]
