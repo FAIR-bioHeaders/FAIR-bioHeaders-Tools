@@ -557,9 +557,15 @@ class FhCoreTest {
      */
     private static long[] sweepFree(String what, long start, long up, long fine, long band, Attempt attempt)
             throws Exception {
+        // Each step is also checked by the room oracle when it is on (RoomOracle).
+        Attempt step = free -> {
+            boolean got = attempt.test(free);
+            RoomOracle.checkStep(what + ", " + free + " bytes free");
+            return got;
+        };
         long coarse = Long.MAX_VALUE;
         for (long free = start; coarse == Long.MAX_VALUE; free += up) {
-            if (attempt.test(free)) {
+            if (step.test(free)) {
                 coarse = free;
             }
         }
@@ -573,7 +579,7 @@ class FhCoreTest {
             lowest += fine;
         }
         for (long free = lowest; free <= Math.min(fits, coarse) + (1 << 20); free += fine) {
-            if (attempt.test(free)) {
+            if (step.test(free)) {
                 fits = Math.min(fits, free);
             } else {
                 assertTrue(fits == Long.MAX_VALUE || free <= fits + band, what + ": FH_E_RANGE with " + free
@@ -715,7 +721,7 @@ class FhCoreTest {
             String expected = outcome(reference);
             long[] swept = sweepFree(what, metadata == seq ? seq.length : seq.length + metadata.length, step, BAND,
                     free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = options == null ? core.engine() : core.engine(options);
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
@@ -1506,7 +1512,7 @@ class FhCoreTest {
             parents.forEach(p -> inputs.put(p.data(), true));
             long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
             long[] swept = sweepFree(what, start, step, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
@@ -1761,7 +1767,7 @@ class FhCoreTest {
             predecessors.forEach(p -> inputs.put(p, true));
             long start = inputs.keySet().stream().mapToLong(b -> b.length).sum();
             long[] swept = sweepFree(what, start, step, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
@@ -1983,7 +1989,7 @@ class FhCoreTest {
             int size = (int) c[2];
             String expected = FhCore.load().engine().vitalStats(input);
             long[] swept = sweepFree(what, 0, 1 << 18, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 FhVitalStatsStream before = engine.vitalStatsStream();
                 List<long[]> held = holdAllBut(core, free, what);
@@ -2472,7 +2478,7 @@ class FhCoreTest {
             java.util.Set<String> ranOut = new java.util.TreeSet<>();
             // The stamped header is checked at the end of pass 1: BAND.
             long[] swept = sweepFree(what, 0, 1 << 18, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 FhCombineStream before = engine.combineStream(FhCore.C_FASTA, file, FhCore.C_FASTA);
                 List<long[]> held = holdAllBut(core, free, what);
@@ -2679,7 +2685,7 @@ class FhCoreTest {
                 FhCore.Result expected = convert ? base.convert(from, input, FhCore.C_METADATA_YAML) : null;
                 String report = convert ? null : base.verify(input, FhCore.OP_VERIFY, from);
                 long[] swept = sweepFree(what, 0, 1 << 18, BAND, free -> {
-                    FhCore core = FhCore.load();
+                    FhCore core = RoomOracle.sweepCore();
                     FhEngine engine = core.engine();
                     FhConvertStream before = engine.convertStream(FhCore.C_FASTA, FhCore.C_METADATA_JSON);
                     List<long[]> held = holdAllBut(core, free, what);
@@ -2778,7 +2784,7 @@ class FhCoreTest {
             String what = convert ? "convert, GFF3 directives" : "verify, GFF3 directives, gzip";
             byte[] input = convert ? plain : gz;
             long[] swept = sweepFree(what, input.length, 1 << 18, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
@@ -2869,7 +2875,7 @@ class FhCoreTest {
             Object reference = shape.call().apply(base);
             String what = shape.what();
             long[] swept = sweepFree(what, shape.inputs(), 4L << 20, 1 << 19, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
@@ -3220,7 +3226,7 @@ class FhCoreTest {
             // free (the fit is within 4 MiB) and visits the first edge, where pass 1 itself runs
             // out, not only the ones above a coarse step.
             long[] swept = sweepFree(what, 0, 4L << 20, 1 << 16, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 FhMigrateStream before = engine.migrateStream(FhCore.C_AUTO, null);
                 List<long[]> held = holdAllBut(core, free, what);
@@ -3395,7 +3401,7 @@ class FhCoreTest {
             // Coarse steps of 8 MiB, so the fine pass (256 KiB) runs from 0 for a fit within
             // 8 MiB: every edge below the first result is visited (review of P12, round 2).
             long[] swept = sweepFree(what, 0, 8L << 20, 1 << 18, BAND, free -> {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);
                 String where = what + ", " + free + " bytes free";
