@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { AtomicOutput, FhCore, FhError, checkPaths } from "../index.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
@@ -242,6 +243,30 @@ test("migrateFile: a missing input is FhError 6, a directory bad-options, both b
     await assert.rejects(e.migrateFile(dir, output), code(3, "bad-options"));
     await assert.rejects(e.migrateFile(join(dir, "missing", "in.fa"), output), code(6));
     assert.equal(readFileSync(output, "utf8"), "the previous output\n");
+    noStray(dir);
+  });
+});
+
+test("migrateFile: a FIFO input is bad-options at once, never a blocked open (review of P12, round 2)", { skip: skip || !posix }, async () => {
+  await inDir(async (dir, { input, output }) => {
+    const fifo = join(dir, "pipe.fa");
+    try {
+      execFileSync("mkfifo", [fifo]);
+    } catch {
+      return; // no mkfifo here
+    }
+    const e = engine();
+    // No writer: an open that blocked would hang this test.
+    await assert.rejects(e.migrateFile(fifo, output), code(3, "bad-options"));
+    // A check with an output is refused before the input is read, whatever
+    // the input's status (here one that does not migrate).
+    const tampered = readFileSync(input);
+    tampered[tampered.length - 2] = tampered[tampered.length - 2] === 0x41 ? 0x43 : 0x41;
+    const bad = join(dir, "tampered.fhr.fa");
+    writeFileSync(bad, tampered);
+    await assert.rejects(e.migrateFile(bad, output, { check: true }), code(3, "bad-options"));
+    assert.equal(readFileSync(output, "utf8"), "the previous output\n");
+    rmSync(fifo);
     noStray(dir);
   });
 });

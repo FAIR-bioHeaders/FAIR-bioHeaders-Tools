@@ -586,9 +586,9 @@ public final class FhEngine implements AutoCloseable {
      * place only when the status is {@code migrated}, after the paths are checked again; any
      * other status, a second read that differs from the first, or a failure deletes the
      * temporary file and leaves {@code output} as it was. An input that does not migrate creates
-     * nothing. A check ({@code {"check_only":true}}) takes a null {@code output}: given one, a
-     * check that would migrate is code 3 {@code "bad-options"} (it writes nothing), and so is a
-     * null {@code output} for an input that migrates without {@code check_only}. Returns the
+     * nothing. A check ({@code {"check_only":true}}) takes a null {@code output}: given one, it
+     * is code 3 {@code "bad-options"} before any file is touched (it writes nothing), and so is
+     * a null {@code output} for an input that migrates without {@code check_only}. Returns the
      * document. Write the ledger ({@link #ledgerMerge}) only after this returns {@code
      * migrated} (M8.3).
      *
@@ -599,15 +599,22 @@ public final class FhEngine implements AutoCloseable {
             String options, int chunkSize) throws IOException {
         java.util.Objects.requireNonNull(input, "input");
         checkChunkSize(chunkSize);
+        // A check writes nothing: it takes no output (as the JS host, before any file is
+        // touched). The options are only scanned for a top-level "check_only": true here; the
+        // module reads them.
+        if (output != null && checkOnly(options)) {
+            throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
+        }
         FhMigratePaths.check(input, output);
-        try (java.nio.channels.FileChannel in = openInput(input);
+        Input opened = openInput(input);
+        try (java.nio.channels.FileChannel in = opened.channel();
                 FhMigrateStream s = migrateStream(container, options)) {
             byte[] buffer = new byte[chunkSize];
             readInput(in, buffer, input, (b, n) -> s.hash(n == b.length ? b : java.util.Arrays.copyOf(b, n)));
             if (!s.endHash()) {
                 FhCore.Result r = s.finish();
-                // Pass 1 decided the status. "migrated" with no pass 2 is a check, which writes
-                // nothing: it takes no output.
+                // Pass 1 decided the status; "migrated" with no pass 2 is a check (refused above
+                // when it named an output, so this is a safety net).
                 if (output != null && "migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
                     throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
                 }
@@ -624,8 +631,10 @@ public final class FhEngine implements AutoCloseable {
                 FhCore.Result r = s.finish();
                 out.write(r.data());
                 if ("migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
-                    // The output target, as it is now, must not have become the input.
+                    // The output target, as it is now, must not have become the input: by the
+                    // paths, and by the identity of the file opened.
                     FhMigratePaths.check(input, output);
+                    opened.notTheOutput(output);
                     out.commit();
                 }
                 return r.json();
@@ -635,27 +644,207 @@ public final class FhEngine implements AutoCloseable {
 
     /**
      * The migrate input opened once for both passes (M13.1): a regular file, the one the path
-     * named when it was checked. The JDK gives no {@code fstat} of an open channel, so the file is
-     * compared by the path's attributes before and after the open (its {@code fileKey}): a
-     * replacement in that window is refused; one after it is read through the channel, which
-     * keeps the file that was opened.
+     * named when it was checked, with its identity as opened.
      */
-    private static java.nio.channels.FileChannel openInput(java.nio.file.Path input) {
+    private record Input(java.nio.channels.FileChannel channel, Object key) {
+        /**
+         * Refuse an output that is now the file opened as the input (by its {@code fileKey};
+         * where the system gives none, Windows, {@link FhMigratePaths#check} compared the paths).
+         */
+        void notTheOutput(java.nio.file.Path output) {
+            if (key == null) {
+                return;
+            }
+            try {
+                Object now = java.nio.file.Files.readAttributes(output,
+                        java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+                if (key.equals(now)) {
+                    throw new FhException(3, "the output " + output + " is now the input that was read; migrate "
+                            + "never replaces its input", "same-file");
+                }
+            } catch (java.nio.file.NoSuchFileException e) {
+                // A new output is not the input.
+            } catch (IOException e) {
+                throw new FhException(6, "cannot read the output " + output + ": " + e, e);
+            }
+        }
+    }
+
+    /**
+     * Open the migrate input. The JDK gives no {@code fstat} of an open channel, so the file is
+     * compared by the path's attributes before and after the open: its {@code fileKey} (device
+     * and inode) where the system gives one, else (Windows) its size, modification and creation
+     * times. A replacement in that window is refused ({@code bad-options}); one after it is read
+     * through the channel, which keeps the file that was opened. What stays open on Windows is a
+     * replacement by a file with the same size and times. A directory is {@code bad-options}
+     * (checked before the open), any other failure code 6; the channel is closed on every
+     * failure.
+     */
+    private static Input openInput(java.nio.file.Path input) {
+        java.nio.channels.FileChannel channel = null;
         try {
             var before = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
             if (!before.isRegularFile()) {
                 throw new FhException(3, "the input " + input + " is not a regular file", "bad-options");
             }
-            var channel = java.nio.channels.FileChannel.open(input, java.nio.file.StandardOpenOption.READ);
+            channel = java.nio.channels.FileChannel.open(input, java.nio.file.StandardOpenOption.READ);
             var after = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
-            if (before.fileKey() != null && !before.fileKey().equals(after.fileKey())) {
-                channel.close();
+            boolean same = before.fileKey() != null
+                    ? before.fileKey().equals(after.fileKey())
+                    : after.fileKey() == null && after.isRegularFile() && before.size() == after.size()
+                            && before.lastModifiedTime().equals(after.lastModifiedTime())
+                            && before.creationTime().equals(after.creationTime())
+                            && before.size() == channel.size();
+            if (!same) {
                 throw new FhException(3, "the input " + input + " was replaced while it was opened", "bad-options");
             }
-            return channel;
+            Input opened = new Input(channel, before.fileKey());
+            channel = null;
+            return opened;
         } catch (IOException e) {
             throw new FhException(6, "cannot read the input " + input + ": " + e, e);
+        } finally {
+            if (channel != null) {
+                try {
+                    channel.close();
+                } catch (IOException ignored) {
+                    // The failure above is the one reported.
+                }
+            }
         }
+    }
+
+    /**
+     * Whether an options document sets a top-level {@code "check_only": true}: a scan of the
+     * top-level members only (strings and nested values skipped whole), so a {@code
+     * "check_only"} inside a label or an operation does not count. Malformed text is false here;
+     * the module refuses it.
+     */
+    static boolean checkOnly(String options) {
+        if (options == null) {
+            return false;
+        }
+        int[] at = {skipSpace(options, 0)};
+        if (at[0] >= options.length() || options.charAt(at[0]) != '{') {
+            return false;
+        }
+        at[0]++;
+        boolean check = false;
+        while (true) {
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] >= options.length() || options.charAt(at[0]) != '"') {
+                return check;
+            }
+            String key = readString(options, at);
+            if (key == null) {
+                return false;
+            }
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] >= options.length() || options.charAt(at[0]) != ':') {
+                return false;
+            }
+            at[0] = skipSpace(options, at[0] + 1);
+            int start = at[0];
+            if (!skipValue(options, at)) {
+                return false;
+            }
+            if (key.equals("check_only")) {
+                check = options.substring(start, at[0]).strip().equals("true");
+            }
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] < options.length() && options.charAt(at[0]) == ',') {
+                at[0]++;
+                continue;
+            }
+            return check;
+        }
+    }
+
+    private static int skipSpace(String s, int i) {
+        while (i < s.length() && " \t\r\n".indexOf(s.charAt(i)) >= 0) {
+            i++;
+        }
+        return i;
+    }
+
+    /** The string at {@code at[0]} (an opening quote), decoded; {@code at[0]} past it. */
+    private static String readString(String s, int[] at) {
+        StringBuilder out = new StringBuilder();
+        int i = at[0] + 1;
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"') {
+                at[0] = i;
+                return out.toString();
+            }
+            if (c != '\\') {
+                out.append(c);
+                continue;
+            }
+            if (i >= s.length()) {
+                return null;
+            }
+            char e = s.charAt(i++);
+            switch (e) {
+                case 'u' -> {
+                    if (i + 4 > s.length()) {
+                        return null;
+                    }
+                    try {
+                        out.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    } catch (NumberFormatException x) {
+                        return null;
+                    }
+                    i += 4;
+                }
+                case 'n' -> out.append('\n');
+                case 't' -> out.append('\t');
+                case 'r' -> out.append('\r');
+                case 'b' -> out.append('\b');
+                case 'f' -> out.append('\f');
+                default -> out.append(e);
+            }
+        }
+        return null;
+    }
+
+    /** Skip the value at {@code at[0]}: a string, a nested object or array, or a literal. */
+    private static boolean skipValue(String s, int[] at) {
+        int depth = 0;
+        int i = at[0];
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                at[0] = i;
+                if (readString(s, at) == null) {
+                    return false;
+                }
+                i = at[0];
+                if (depth == 0) {
+                    return true;
+                }
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                if (depth == 0) {
+                    at[0] = i;
+                    return true;
+                }
+                depth--;
+                if (depth == 0) {
+                    at[0] = i + 1;
+                    return true;
+                }
+            } else if (c == ',' && depth == 0) {
+                at[0] = i;
+                return true;
+            }
+            i++;
+        }
+        at[0] = i;
+        return depth == 0;
     }
 
     private interface Chunk {

@@ -1343,21 +1343,28 @@ export class Engine {
       );
     }
     await checkPaths({ input, output: output ?? undefined, report, ledgers, patch });
-    const { fs } = await nodeFs();
-    // The input is opened once, checked to be the regular file the paths
-    // named (M13.1), and read twice through that one handle.
+    const { fs, path } = await nodeFs();
+    // The input is checked to be a regular file before it is opened (a
+    // FIFO with no writer would block the open; a directory is
+    // bad-options on every system), opened once without blocking, checked
+    // again through the handle (fstat: the file opened is the one the
+    // path named), and read twice through that one handle.
+    const named_ = await fs.stat(input, { bigint: true }).catch((e) => {
+      throw inputError(input, e);
+    });
+    if (!named_.isFile()) throw new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+    const { constants } = await import("node:fs");
     let handle;
     try {
-      handle = await fs.open(input, "r");
+      handle = await fs.open(input, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     } catch (e) {
       throw inputError(input, e);
     }
     try {
-      const [opened, named_] = await Promise.all([handle.stat({ bigint: true }), fs.stat(input, { bigint: true })]).catch((e) => {
+      const opened = await handle.stat({ bigint: true }).catch((e) => {
         throw inputError(input, e);
       });
-      if (!opened.isFile()) throw new FhError(3, `the input ${input} is not a regular file`, "bad-options");
-      if (opened.dev !== named_.dev || opened.ino !== named_.ino) {
+      if (!opened.isFile() || opened.dev !== named_.dev || opened.ino !== named_.ino) {
         throw new FhError(3, `the input ${input} was replaced while it was opened`, "bad-options");
       }
       const stream = this.migrateStream(rest);
@@ -1377,8 +1384,14 @@ export class Engine {
         if (out !== null && result.output !== null && result.output.length > 0) await out.write(result.output);
         delete result.output;
         if (out !== null && result.status === "migrated") {
-          // The output target, as it is now, must not have become the input.
+          // The output target, as it is now, must not have become the
+          // input: by the paths, and by the identity of the file opened
+          // (fstat at the open), as the engine compares them.
           await checkPaths({ input, output });
+          const target = await pathIdentity(fs, path, output);
+          if (target.exists && target.dev === opened.dev && target.ino === opened.ino) {
+            throw new FhError(3, `the output ${output} is now the input that was read; migrate never replaces its input`, "same-file");
+          }
           await out.commit();
         }
         return result;
@@ -1630,7 +1643,8 @@ function ownOptions(value) {
 }
 
 // A failure opening or reading a migrate input: a directory is
-// `bad-options` (as the C ABI's), anything else `FhError` 6 (`io`).
+// `bad-options` (as the C ABI's; Windows opens one with EPERM, so it is
+// refused by its stat before the open), anything else `FhError` 6 (`io`).
 function inputError(input, e) {
   if (e instanceof FhError) return e;
   if (e.code === "EISDIR") return new FhError(3, `the input ${input} is not a regular file`, "bad-options");

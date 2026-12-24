@@ -286,4 +286,36 @@ class MigrateAtomicTest {
         assertTrue(Files.notExists(dir.resolve("new.fa")));
         noStray();
     }
+
+    @Test
+    void aCheckWithAnOutputIsRefusedUpFrontAndAFifoInputIsBadOptions() throws Exception {
+        // Review of P12, round 2: a check with an output is bad-options before any file is
+        // touched, whatever the input's status (as the JS host); the options are scanned for a
+        // top-level check_only only.
+        files();
+        FhEngine engine = FhCore.load().engine();
+        Path bad = tampered();
+        assertEquals("bad-options", assertThrows(FhException.class, () -> engine.migrateFile(bad, output,
+                FhCore.C_AUTO, "{\"check_only\":true}", 65536)).reason());
+        assertTrue(FhEngine.checkOnly("{\"check_only\":true}"));
+        assertTrue(FhEngine.checkOnly(" { \"label\" : \"a,b}\" , \"check\\u005fonly\" : true } "));
+        assertTrue(!FhEngine.checkOnly("{\"label\":\"\\\"check_only\\\":true\"}"));
+        assertTrue(!FhEngine.checkOnly("{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":{\"check_only\":true}}]}"));
+        assertTrue(!FhEngine.checkOnly("{\"check_only\":false}"));
+        assertTrue(!FhEngine.checkOnly(null));
+        assertTrue(!FhEngine.checkOnly("[true]"));
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        noStray();
+        // A FIFO is not a regular file: refused before it is opened (an open with no writer
+        // would block).
+        Assumptions.assumeTrue(POSIX, "FIFOs");
+        Path fifo = dir.resolve("pipe.fa");
+        Process p = new ProcessBuilder("mkfifo", fifo.toString()).start();
+        Assumptions.assumeTrue(p.waitFor() == 0, "mkfifo");
+        assertEquals("bad-options", assertThrows(FhException.class,
+                () -> engine.migrateFile(fifo, output, FhCore.C_AUTO, null, 65536)).reason());
+        Files.delete(fifo);
+        assertArrayEquals(PREVIOUS, Files.readAllBytes(output));
+        noStray();
+    }
 }
