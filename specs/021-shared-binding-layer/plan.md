@@ -188,7 +188,7 @@ is working time including one review round and CI, assuming no large surprise.
 | PR-06 | `binding` module foundation: sinks, key style, failure table, room plans (unused) | PR-05 | Fable | 1 d |
 | PR-07 | Cross-binding options and failure table, with a shrinking known-difference list | PR-06 | Sonnet | 0.5 d |
 | PR-08 | Wasm `migrate` onto the layer (options, ledger entry and merge, M9, M9.2, later room) | PR-07 | Fable (bug hunt) | 1.5 d |
-| PR-09 | Wasm engine options onto the layer (F3) | PR-08 | Sonnet | 0.5 d |
+| PR-09 | Wasm engine options onto the layer (F3) | PR-08 | Fable | 0.5 d |
 | PR-10 | Wasm report, header report, combine/strip/convert documents onto the layer; combine room counts expanded zeros exactly (F14) | PR-09 | Fable (bug hunt) | 1.25 d |
 | PR-11 | Wasm parent links, FHGM, SeqCol, vital stats onto the layer; estimators deleted; oracle baseline empty | PR-10 | Fable (bug hunt) | 1 d |
 | PR-12 | C ABI onto the layer | PR-11 | Fable (bug hunt) | 1.5 d |

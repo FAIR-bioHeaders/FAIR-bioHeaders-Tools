@@ -248,7 +248,7 @@ fixes make it pass, and the D1 PR makes it gating in `rust-ok`.
 **Decision**: Every move PR gets an independent review scoped to "find bugs in this binding's
 error and memory paths, compare with the engine", not "check the refactor". Model tiering per the
 maintainers' practice: Fable for the oracle, the layer, each binding move and D1 (high-risk engine
-or memory paths), except PR-09 (Wasm engine options only: one small reader swap, Sonnet); Sonnet for the docs, CI-only and host-test PRs. Findings are fixed in the PR,
+or memory paths), including PR-09 (it changes released Wasm 0.10 behaviour: duplicate engine-option keys are refused); Sonnet for the docs, CI-only and host-test PRs. Findings are fixed in the PR,
 including low ones, or filed and named in the PR. One PR open at a time; the next is prepared
 locally and pushed after the previous merges.
 
