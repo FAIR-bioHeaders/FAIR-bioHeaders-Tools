@@ -734,6 +734,19 @@ the merge command to a maintainer.
   as given and resolves the parent with the system (`symlinked-dir/..` is never collapsed
   lexically); `migrateFile` opens the input once, makes its temporary file only when there is
   output, refuses a check with an output and a migrating input without one.
+  P12 review round 2: a ledger's source name is held once per ledger (`Arc<str>` in the
+  engine's private `Origin`), not cloned into every entry (a long name over many entries
+  trapped: memory grew as entries × name length while the room was linear); a stream's later
+  calls reserve the options' room without the ledgers (merged once, at `stream_new`); the
+  error document's room counts the message and pointer escaped exactly and their copies
+  (a 1 MiB pointer's usage error carries its document from 26.5 MiB free); `memory-11` and
+  `FhCoreTest` sweep long source names and run their fine pass from 0 for small fits. JS
+  stats the input before opening it (a FIFO or directory is `bad-options`, never a blocked
+  open; opened without blocking and checked again by `fstat`) and checks, before the commit,
+  that the output is not the file opened; Java closes the input on every failure, compares
+  size and times where the system gives no `fileKey` (Windows: a replacement with the same
+  size and times stays undetected) and refuses a check with an output before any file is
+  touched (a scan of the options' top-level `check_only`).
   Follow-up: an output name near the file system's name limit (about 250 bytes) gives a
   temporary name `.NAME.fhmigrate-XXXXXX` that is too long (code 6, nothing touched); the
   engine's `migrate/paths.rs` names it the same way, so a shorter name is an engine-wide

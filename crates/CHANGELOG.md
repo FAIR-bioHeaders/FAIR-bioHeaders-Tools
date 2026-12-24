@@ -611,7 +611,10 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   and a new one by its system-resolved parent (`link/..` is never
   collapsed as text). The C ABI is unchanged; the engine gains two hidden
   accessors for the module's room estimates
-  (`MigrateError::context_migration`, `Migration::source_record_values`).
+  (`MigrateError::context_migration`, `Migration::source_record_values`),
+  and holds a ledger's source name once per ledger rather than once per
+  entry (a long name over many entries no longer costs entries × its
+  length; internal, no API change).
 - **Tests:** 924 parity cases (`migrate`, `migrate_stream`,
   `ledger_merge`; 44,607 in all) replayed byte for byte in Node and
   Chicory; `tests/shapes.rs` checks the M14.4 parity set's documents,
