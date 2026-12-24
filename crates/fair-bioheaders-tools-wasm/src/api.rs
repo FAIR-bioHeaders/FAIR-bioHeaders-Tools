@@ -710,7 +710,9 @@ fn reserve_strip_call(stripper: &mut Stripper, chunk: &[u8]) -> Result<(), Failu
         return Ok(());
     }
     let mut room = Vec::<u8>::new();
-    if !stripper.reserve_feed(chunk) || room.try_reserve_exact(STRIP_STREAM_ROOM).is_err() {
+    if !stripper.reserve_feed(chunk)
+        || crate::oracle::try_room(&mut room, STRIP_STREAM_ROOM, "strip in chunks").is_err()
+    {
         return Err(strip_stream_out_of_memory());
     }
     Ok(())
@@ -2006,7 +2008,7 @@ fn delimiters(text: &[u8]) -> usize {
 
 /// Reserve `bytes` (Wasm only) for a migrate call: `FH_E_RANGE` with the
 /// out-of-memory error document when they cannot be had.
-fn reserve_migrate_room(engine: &Engine, bytes: usize, what: &str) -> Result<(), Failure> {
+fn reserve_migrate_room(engine: &Engine, bytes: usize, what: &'static str) -> Result<(), Failure> {
     reserve_room(bytes, what)
         .map_err(|f| migrate_failure(engine, &MigrateError::out_of_memory(f.message)))
 }
@@ -2629,12 +2631,12 @@ fn reserve_document_room(piece: usize) -> Result<(), Failure> {
 
 /// Reserve and release `bytes` of room to `what` (Wasm only): `FH_E_RANGE`
 /// when they cannot be had.
-fn reserve_room(bytes: usize, what: &str) -> Result<(), Failure> {
+fn reserve_room(bytes: usize, what: &'static str) -> Result<(), Failure> {
     if !cfg!(target_arch = "wasm32") {
         return Ok(());
     }
     let mut room = Vec::<u8>::new();
-    if room.try_reserve_exact(bytes).is_err() {
+    if crate::oracle::try_room(&mut room, bytes, what).is_err() {
         return Err(Failure::new(
             rc::RANGE,
             format!(
@@ -3099,7 +3101,7 @@ fn reserve_fhgm_room(lines: usize) -> Result<(), Failure> {
     }
     let bytes = DOCUMENT_FIXED.saturating_add(lines);
     let mut room = Vec::<u8>::new();
-    if room.try_reserve_exact(bytes).is_err() {
+    if crate::oracle::try_room(&mut room, bytes, "write the FHGM document").is_err() {
         return Err(Failure::new(
             rc::RANGE,
             format!(
