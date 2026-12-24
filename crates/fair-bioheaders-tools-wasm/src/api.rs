@@ -22,7 +22,8 @@ use fair_bioheaders_tools::fhgm::{Pointer, RuleEvidence, SnapshotEvidence};
 use fair_bioheaders_tools::header_report::container_for_name as name_container;
 use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{
-    Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePhase, MigrateStatus, Migration,
+    Edit, Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePhase, MigrateStatus,
+    Migration, PatchOperation,
 };
 use fair_bioheaders_tools::yaml::YamlLimits;
 use fair_bioheaders_tools::{
@@ -1913,42 +1914,77 @@ fn options_room(json: &[u8]) -> usize {
 }
 
 /// The room a migrate stream's later calls take for its options (Wasm
-/// only): [`options_room`] without the ledger documents, which are read
-/// and merged once, when the stream is made, and only looked up after.
-/// The documents' bytes and delimiters are subtracted from the options
-/// text's (each is in it as a JSON string: at least [`escaped_min`] bytes
-/// and the same delimiters), so this stays an upper estimate for the
-/// operations, edits and label the later calls copy.
+/// only): the operations', edits' and label's, sized from the parsed
+/// options, as [`json_room`] would size their JSON text written out
+/// (each node, and an object member twice, at [`JSON_PER_NODE`]; each
+/// byte of text written at [`JSON_PER_BYTE`]). The ledgers are read and
+/// merged once, when the stream is made, and only looked up after, so
+/// they take none. Sized from the values, never from the options text: a
+/// ledger document's escaped delimiters (`\u002c`) cannot cancel the
+/// operations' room (review of P12, round 3).
 fn later_options_room(json: &[u8], options: &MigrateOptions) -> usize {
     if json.is_empty() {
         return 0;
     }
-    let (bytes, ledger_delimiters) = options.ledger.iter().fold((0usize, 0usize), |(b, d), l| {
-        (
-            b.saturating_add(escaped_min(&l.document)),
-            d.saturating_add(delimiters(l.document.as_bytes())),
-        )
-    });
-    let nodes = delimiters(json).saturating_sub(ledger_delimiters);
+    let mut nodes = 1usize;
+    let mut bytes = 0usize;
+    let mut add = |path: &str, value: Option<&Value>| {
+        // An operation's object: `op`, `path` and `value` members and
+        // their text.
+        nodes = nodes.saturating_add(8);
+        bytes = bytes.saturating_add(64).saturating_add(escaped_len(path));
+        if let Some(v) = value {
+            let (n, b) = json_cost(v);
+            nodes = nodes.saturating_add(n);
+            bytes = bytes.saturating_add(b);
+        }
+    };
+    for op in &options.operations {
+        match op {
+            PatchOperation::Add { path, value }
+            | PatchOperation::Replace { path, value }
+            | PatchOperation::Test { path, value } => add(path.as_str(), Some(value)),
+            PatchOperation::Remove { path } => add(path.as_str(), None),
+            // A later kind: its pointer, and room for no value.
+            _ => add("", None),
+        }
+    }
+    for edit in &options.edits {
+        match edit {
+            Edit::Set { path, value } => add(path.as_str(), Some(value)),
+            Edit::Remove { path } => add(path.as_str(), None),
+            _ => add("", None),
+        }
+    }
+    let label = options.label.as_deref().map_or(0, escaped_len);
     JSON_FIXED
-        .saturating_add(
-            json.len()
-                .saturating_sub(bytes)
-                .saturating_mul(JSON_PER_BYTE),
-        )
-        .saturating_add(nodes.saturating_add(1).saturating_mul(JSON_PER_NODE))
+        .saturating_add(bytes.saturating_add(label).saturating_mul(JSON_PER_BYTE))
+        .saturating_add(nodes.saturating_mul(JSON_PER_NODE))
         .saturating_add(256 << 10)
 }
 
-/// The fewest bytes `s` takes as a JSON string's content: `"`, `\\` and
-/// a control character are escaped, in at least two bytes.
-fn escaped_min(s: &str) -> usize {
-    s.bytes().fold(0usize, |n, b| {
-        n.saturating_add(match b {
-            0..=0x1f | b'"' | b'\\' => 2,
-            _ => 1,
-        })
-    })
+/// The nodes and bytes of `v` written as JSON, counted as [`json_room`]
+/// counts text: a node per value, two per object member (its `:` and
+/// `,`), and every byte of its text (strings escaped, at most).
+fn json_cost(v: &Value) -> (usize, usize) {
+    match v {
+        Value::Null | Value::Bool(_) => (1, 5),
+        Value::Number(n) => (1, n.json_text().len().saturating_add(1)),
+        Value::String(s) => (1, escaped_len(s).saturating_add(3)),
+        Value::Array(items) => items.iter().fold((1, 2), |(n, b), item| {
+            let (n2, b2) = json_cost(item);
+            (n.saturating_add(n2), b.saturating_add(b2))
+        }),
+        Value::Object(members) => members.iter().fold((1, 2), |(n, b), (k, item)| {
+            let (n2, b2) = json_cost(item);
+            (
+                n.saturating_add(n2).saturating_add(1),
+                b.saturating_add(b2)
+                    .saturating_add(escaped_len(k))
+                    .saturating_add(4),
+            )
+        }),
+    }
 }
 
 /// The JSON delimiters (`[`, `{`, `,`, `:`) of `text`: [`json_room`]'s

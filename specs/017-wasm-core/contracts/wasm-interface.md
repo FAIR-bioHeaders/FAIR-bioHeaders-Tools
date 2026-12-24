@@ -974,8 +974,10 @@ input twice:
   within the M12 read limits) before the engine reads them, so a large
   label, operation, ledger option, ledger or entry runs out as
   `FH_E_RANGE`, never a trap (`api.test.js` memory-11, `FhCoreTest`).
-  A stream's later calls reserve that room without the ledgers, which
-  are read and merged once, by `fh_migrate_stream_new`.
+  A stream's later calls reserve room for what they copy from the
+  options, sized from the parsed operations, edits and label (their
+  values' nodes and text), not from the options text; the ledgers, read
+  and merged once by `fh_migrate_stream_new`, take none.
 
 Argument checks, in order, as the combine stream's: at
 `fh_migrate_stream_new` the engine handle, the options (`FH_E_NULL_ARG`

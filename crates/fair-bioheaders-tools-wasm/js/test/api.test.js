@@ -4261,3 +4261,84 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     console.log(`${what}: its result from ${fits} bytes free beside the engine (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
   }
 });
+
+// Review of P12, round 3: a migrate stream's later calls (`hash`,
+// `endHash`, `write`, `finish`) copy the operations, edits and label and
+// reserve room for them first, sized from the parsed options. A ledger
+// document whose delimiters are written `\u002c` (`\u003a`, `\u007b`,
+// `\u005b`) in the options text once cancelled that room (the room was
+// the text's delimiters less the documents'), and `hash` trapped at 2.03
+// to 3.11 MiB free. Memory is taken AFTER the stream is made (and, in the
+// second phase, after pass 1's `hash`) with `leaveOnly`, which leaves
+// exactly `free` bytes beside the chunk the host copies in (`holdAllBut`
+// counts only memory not yet grown, so after the stream is made it would
+// leave the heap's free blocks and test nothing). Every step is FH_E_RANGE
+// or the reference, never a trap, and the instance stays usable.
+sweep("memory-11")("a migrate stream's later calls across the point where memory runs out, held after the stream is made: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const b64 = (s) => createHash("sha256").update(s).digest("base64");
+  // A ledger option as JSON text whose document has every delimiter escaped.
+  const escapedLedger = (commas) => {
+    const document = JSON.stringify({ ledger_version: "1.0", entries: [{ file: ",".repeat(commas), header_type: "FHR", old: b64("a"), new: b64("b") }] });
+    const escaped = JSON.stringify(document).replace(/[,:{[]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+    return `[{"source":"l.json","document":${escaped}}]`;
+  };
+  const object = Object.fromEntries(Array.from({ length: 9000 }, (_, i) => [`k${i}`, 0]));
+  const cases = [
+    ["19,000 items added, a ledger of 19,010 escaped commas", { operations: [{ op: "add", path: "/x", value: Array(19000).fill(0) }], ledger: escapedLedger(19010) }],
+    ["a 9,000-key object added, a ledger of 18,010 escaped commas", { operations: [{ op: "add", path: "/x", value: object }], ledger: escapedLedger(18010) }],
+    ["a 1 MiB label", { label: "x".repeat(2 ** 20) }],
+  ];
+  const run = (s, from) => {
+    const parts = [];
+    if (from === "new") s.hash(file);
+    if (s.endHash() === "write") parts.push(s.write(file));
+    const r = s.finish();
+    if (r.output !== null) parts.push(r.output);
+    return { json: r.json, output: Buffer.concat(parts) };
+  };
+  for (const [what, opts] of cases) {
+    const reference = (() => {
+      const s = load().engine().migrateStream(opts);
+      try {
+        return run(s, "new");
+      } finally {
+        s.free();
+      }
+    })();
+    for (const from of ["new", "hash"]) {
+      const started = Date.now();
+      let fits = Infinity;
+      let range = 0;
+      // 128 KiB steps from 0 to 1 MiB past the first result (at least to 6 MiB).
+      for (let free = 0; free <= Math.max(fits + 2 ** 20, 6 * 2 ** 20); free += 2 ** 17) {
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        const s = engine.migrateStream(opts);
+        if (from === "hash") s.hash(file);
+        const held = leaveOnly(core, file.length + free);
+        const where = `${what}, held after ${from}, ${free} bytes free`;
+        let r;
+        try {
+          r = run(s, from);
+        } catch (x) {
+          assert.ok(x instanceof FhError && x.code === 4, `${where}: ${x.code} ${x.message.slice(0, 200)}`);
+        }
+        assert.equal(core.poisoned, false, where);
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        s.free();
+        assert.equal(engine.verify(file).outcome, "valid", where);
+        if (r === undefined) {
+          assert.ok(fits === Infinity || free <= fits + BAND, `${where}: FH_E_RANGE past the first result ${fits}`);
+          range += 1;
+        } else {
+          assert.deepEqual(r, reference, where);
+          fits = Math.min(fits, free);
+        }
+      }
+      assert.ok(fits !== Infinity && range > 0, `${what}, held after ${from}: fits ${fits}, range ${range}`);
+      console.log(`${what}, held after ${from}: its result from ${fits} bytes free beside the chunk (${range} range steps, ${(Date.now() - started) / 1000} s)`);
+    }
+  }
+});

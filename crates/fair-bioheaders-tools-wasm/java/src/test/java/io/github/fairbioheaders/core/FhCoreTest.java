@@ -3423,4 +3423,91 @@ class FhCoreTest {
     private static List<String> whole(FhCore.Result r) {
         return List.of(r.json(), java.util.HexFormat.of().formatHex(r.data()));
     }
+
+    @Test
+    void aMigrateStreamsLaterCallsHeldAfterTheStreamIsMadeAreRangeOrTheResult() throws Exception {
+        // Review of P12, round 3, as the JS host's memory-11: a stream's later calls reserve
+        // room for the operations they copy, sized from the parsed options. A ledger document
+        // whose delimiters are escaped (backslash-u002c, ...) in the options text (Java passes the text
+        // raw) once cancelled that room, and hash trapped at 2 to 3 MiB free. Memory is taken
+        // after the stream is made (and after pass 1's hash) with leaveOnly: holdAllBut counts
+        // only memory not yet grown and would test nothing here.
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        String old = java.util.Base64.getEncoder().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest("a".getBytes(StandardCharsets.UTF_8)));
+        String neu = java.util.Base64.getEncoder().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest("b".getBytes(StandardCharsets.UTF_8)));
+        String document = "{\"ledger_version\":\"1.0\",\"entries\":[{\"file\":\"" + ",".repeat(19010)
+                + "\",\"header_type\":\"FHR\",\"old\":\"" + old + "\",\"new\":\"" + neu + "\"}]}";
+        StringBuilder escaped = new StringBuilder();
+        for (char c : JSON.writeValueAsString(document).toCharArray()) {
+            if (c == ',' || c == ':' || c == '{' || c == '[') {
+                escaped.append(String.format("\\u%04x", (int) c));
+            } else {
+                escaped.append(c);
+            }
+        }
+        String options = "{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":["
+                + "0,".repeat(18999) + "0]}],\"ledger\":[{\"source\":\"l.json\",\"document\":" + escaped + "}]}";
+        String reference;
+        byte[] referenceOut;
+        try (FhMigrateStream s = FhCore.load().engine().migrateStream(FhCore.C_AUTO, options)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            s.hash(file);
+            if (s.endHash()) {
+                s.write(file, 0, file.length, out::write);
+            }
+            FhCore.Result r = s.finish();
+            out.write(r.data());
+            reference = r.json();
+            referenceOut = out.toByteArray();
+        }
+        for (String from : new String[] {"new", "hash"}) {
+            long fits = Long.MAX_VALUE;
+            int range = 0;
+            for (long free = 0; free <= Math.max(fits == Long.MAX_VALUE ? 0 : fits + (1 << 20), 6L << 20);
+                    free += 1 << 18) {
+                FhCore core = FhCore.load();
+                FhEngine engine = core.engine();
+                FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, options);
+                if (from.equals("hash")) {
+                    s.hash(file);
+                }
+                List<long[]> held = leaveOnly(core, file.length + free);
+                String where = "held after " + from + ", " + free + " bytes free";
+                boolean result = false;
+                try {
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    if (from.equals("new")) {
+                        s.hash(file);
+                    }
+                    if (s.endHash()) {
+                        s.write(file, 0, file.length, out::write);
+                    }
+                    FhCore.Result r = s.finish();
+                    out.write(r.data());
+                    assertEquals(reference, r.json(), where);
+                    assertArrayEquals(referenceOut, out.toByteArray(), where);
+                    result = true;
+                } catch (FhException e) {
+                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                }
+                assertFalse(core.poisoned(), where);
+                for (long[] h : held) {
+                    core.call("fh_free", h[0], h[1]);
+                }
+                s.close();
+                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                if (result) {
+                    fits = Math.min(fits, free);
+                } else {
+                    assertTrue(fits == Long.MAX_VALUE || free <= fits + BAND, where + ": FH_E_RANGE past " + fits);
+                    range++;
+                }
+            }
+            assertTrue(fits != Long.MAX_VALUE && range > 0, from + ": fits " + fits + ", range " + range);
+            System.out.println("migrate stream later calls, held after " + from + ": first result with " + fits
+                    + " bytes free beside the chunk (" + range + " range steps)");
+        }
+    }
 }

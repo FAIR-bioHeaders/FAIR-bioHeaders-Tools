@@ -676,9 +676,11 @@ public final class FhEngine implements AutoCloseable {
      * and inode) where the system gives one, else (Windows) its size, modification and creation
      * times. A replacement in that window is refused ({@code bad-options}); one after it is read
      * through the channel, which keeps the file that was opened. What stays open on Windows is a
-     * replacement by a file with the same size and times. A directory is {@code bad-options}
-     * (checked before the open), any other failure code 6; the channel is closed on every
-     * failure.
+     * replacement by a file with the same size and times. A directory, a FIFO or a device is
+     * {@code bad-options} (checked before the open), any other failure code 6; the channel is
+     * closed on every failure. The JDK has no non-blocking open: a FIFO swapped in for the
+     * file between that check and {@link java.nio.channels.FileChannel#open} would block the
+     * open (the JS host opens with {@code O_NONBLOCK}).
      */
     private static Input openInput(java.nio.file.Path input) {
         java.nio.channels.FileChannel channel = null;
@@ -717,8 +719,10 @@ public final class FhEngine implements AutoCloseable {
     /**
      * Whether an options document sets a top-level {@code "check_only": true}: a scan of the
      * top-level members only (strings and nested values skipped whole), so a {@code
-     * "check_only"} inside a label or an operation does not count. Malformed text is false here;
-     * the module refuses it.
+     * "check_only"} inside a label or an operation does not count. Malformed text is mostly
+     * false here (the module refuses it), but text that is malformed after a top-level {@code
+     * "check_only": true} (with an output named) gets this host's "a check writes nothing"
+     * {@code bad-options} rather than the module's message: the same code and reason.
      */
     static boolean checkOnly(String options) {
         if (options == null) {
