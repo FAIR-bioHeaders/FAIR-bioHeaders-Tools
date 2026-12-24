@@ -10,14 +10,19 @@ inputs or feeds a stream in chunks. The semantics are the C ABI's: a verdict,
 a reference raise or an engine limit is a successful call with a `status`, a
 call failure carries an `FH_E_*` code, and the divergence markers
 (`reference_raises`, `inexact`, `raised.exact`) are result fields. JSON names
-follow the PyO3 dictionaries. **Wasm interface 0.11**, which is separate from the
+follow the PyO3 dictionaries. **Wasm interface 0.12**, which is separate from the
 C ABI version. The packages are npm `@fair-bioheaders/core` and Maven
 `io.github.fair-bioheaders:fair-bioheaders-core-wasm` (names decided on
 Tools#249, 2026-12-07). `release.yml` builds, checks and attests them with each
 engine release; publishing them to npm and Maven Central is a maintainer step
 (see Packaging).
 
-## Exports (0.11)
+## Exports (0.12)
+
+0.12 adds migrate to v1.0.0 (specs/020 contracts/migrate.md): on whole
+inputs (`fh_migrate_bytes`), chunked (`fh_migrate_stream_new/hash/hash_end/
+write/finish`) and the ledger merge (`fh_migrate_ledger_merge`); a failed
+migrate call's failure JSON carries the M9.2 error document (`"document"`).
 
 0.11 adds flag 4 for D4 FHGM evidence. The JS fhgmCheckModels method requests
 it with enabled checks and accepts only enabled and contract. Inspect rules.B1
@@ -221,6 +226,48 @@ moved the SeqCol collection onto its own engine limit,
   exported: they serve a caller with its own registry copy or Python's
   `unicodedata` to compare against, which a JS or Java host lacks; such a
   host trusts a report only when `inexact` and `divergences` are empty.
+- Migrate (new in 0.12) to FAIR-bioHeaders v1.0.0, as
+  `fh_engine_migrate_bytes`/`fh_engine_migrate_stream_*` in C and
+  `migrate_bytes`/`MigrateStream` in PyO3. The options document (M2:
+  `operations`, `edits`, `ledger`, `check_only`, `label`) goes in as JSON;
+  the result is the M9 document (`snake_case`, `Migration::to_json`'s
+  bytes: the C ABI's with its keys converted) and, for `migrated` without
+  `check_only`, the output (plain bytes) as the result's data. A usage
+  error (M6.5) is `FH_E_INVALID_ARGUMENT` with `reason` its code and
+  `document` the M9.2 error document (JS `FhError.document`, Java
+  `FhException.document()`; it may be null when memory runs out, even for
+  a usage error built with memory nearly full: `reason` is authoritative);
+  memory that runs out is `FH_E_RANGE`, never a trap, also for a large
+  options document, ledger or entry (room in proportion to them is
+  reserved before they are read). The chunked form takes the input twice, as `migrate_path` reads
+  its file twice: pass 1 (`hash`, then `hash_end`: `write` with the
+  output's size, or `done` with the document for every other status and
+  for a check) and pass 2 (`write`, pieces of about 1 MiB, then `finish`).
+  Output is provisional until `finish` says `migrated`: a pass 2 that
+  differs from pass 1 ends `refused` with `MIGRATE.input-changed` after
+  output went out. Each `hash` and `write` reserves 256 KiB of working
+  room first; a 2 MiB FASTA migrates in 64 KiB chunks from about 1.2 MiB
+  free beside the engine, its gzip (two decoders and the restamp live in
+  pass 1) from about 2.7 MiB. The ledger merge returns the M8 ledger with
+  one entry merged (data), `bad-ledger` for a ledger this engine cannot
+  write back without dropping data. The module has no file system: the
+  hosts check named paths (`same-file`; an existing path as given, a new
+  one by its system-resolved parent, never `..` collapsed as text) and
+  write outputs through a temporary file, created only when there is
+  output, and a rename (M10.6). A check takes a null output (a check with
+  an output, or a null output for an input that migrates, is
+  `bad-options`). JS `engine.migrate(data, {
+  container, operations, edits, ledger, check, label })`,
+  `engine.migrateStream(opts)` (`hash`, `endHash`, `pieces`/`write`,
+  `finish`, `free`), `engine.migrateChunks(() => chunks, onOutput, opts)`,
+  `engine.ledgerMerge(ledger, entry)` and, on Node, `engine.migrateFile(
+  input, output, opts)`, `checkPaths` and `AtomicOutput`; Java
+  `FhEngine.migrate(container, data, optionsJson)`,
+  `FhEngine.migrateStream(container, optionsJson)` (`FhMigrateStream`),
+  `FhEngine.migrate(container, () -> in, out, optionsJson, chunkSize)`,
+  `FhEngine.ledgerMerge(ledger, entry)`, `FhEngine.migrateFile(input,
+  output, container, optionsJson, chunkSize)`, `FhMigratePaths.check` and
+  `FhAtomicOutput`.
 - Engine options and info (`fh_engine_new/info`).
 - `fh_container_for_name`.
 
@@ -493,6 +540,10 @@ const json = engine.convert(fasta, { from: "fasta", to: "metadata-json" }).outpu
 const links = engine.verifyParentLinks(derived, [{ label: "parent.fa", data: parent }]);
 // links.status: "pass" | "fail" | "not-run"; links.claims, links.parents[i].reference
 const stats = await engine.vitalStatsChunks(fs.createReadStream(path));  // any size; = engine.vitalStats(whole)
+const migrated = engine.migrate(old, { edits: [{ op: "set", path: "/genome", value: "GRCh38" }] });
+// migrated.status: "migrated" | "unchanged" | "needs-input" | "refused"; migrated.output, migrated.ledger_entry
+const result = await engine.migrateFile("old.fa", "new.fa");  // Node: checked paths, written atomically
+if (result.status === "migrated") ledgerText = engine.ledgerMerge(ledgerText, result.ledger_entry);
 ```
 
 Stripping a file of any size, all-or-nothing, with backpressure (`onPayload`
@@ -551,6 +602,9 @@ try (FhEngine engine = core.engine()) {
     String links = engine.verifyParentLinks(derived, List.of(FhParent.of("parent.fa", parent)));
     // {"status": "pass", "require_all": false, "claims": [...], "parents": [...], ...}
     String stats = engine.vitalStats(inputStream, 1 << 20);  // any size; = engine.vitalStats(whole)
+    FhCore.Result migrated = engine.migrate(FhCore.C_AUTO, old, null);
+    // migrated.json(): {"status": "migrated", "changes": [...], "ledger_entry": {...}, ...}; data(): the output
+    String result = engine.migrateFile(Path.of("old.fa"), Path.of("new.fa"), FhCore.C_AUTO, null, 1 << 20);
 }
 ```
 
@@ -658,19 +712,24 @@ notice (`vendor/README.md`).
    - `tests/parity_cases.rs`. It needs `FH_SPEC_V060` and `FH_SPEC_34BBE21A`,
      as the engine's tests do. Every vector of every manifest runs (a missing
      file fails), each corpus's input count is pinned, and the total is pinned
-     at 43,692 cases (the `limit-order/` ones check the limit order of
+     at 44,607 cases (the `limit-order/` ones check the limit order of
      Tools#319 too). With `FH_WASM_CASES=<file>` it writes the cases with their
      native results, and the receipt goes to `target/receipts/wasm-native-cases.json`.
    - `tests/shapes.rs`: the key set of every JSON object against the PyO3
      dicts and the C accessor fields, so `api.rs` cannot drift from the other
      bindings unnoticed (the parity cases compare Wasm with a native build of
-     the same `api.rs`, so they cannot catch that).
+     the same `api.rs`, so they cannot catch that); and the migrate documents,
+     outputs and ledgers of the M14.4 parity set against the engine's, with
+     the PyO3 and C ABI sources checked to build theirs from the same values.
    - `tests/lockfile.rs`: the shared lockfile versions, and the crate,
      `js/package.json` and `java/pom.xml` versions.
-2. **Node.** In `js/`, run `FH_WASM_MODULE=... FH_WASM_CASES=... node --test test/*.test.js`.
+2. **Node.** In `js/`, run `FH_WASM_MODULE=... FH_WASM_CASES=... node --test test/*.test.js test/*.test.mjs`.
    - `FH_WASM_FAULT_MODULE` points at a `--features fault-injection` build, for
      the trap test; `FH_WASM_NATIVE_RECEIPT` makes the per-call counts match
      the native receipt.
+   - `test/migrate-atomic.test.mjs`: the host's own same-file checks and
+     atomic write (M10.6: a read-only directory, a failure before the
+     rename, no stray temporary file); `MigrateAtomicTest.java` is the JVM's.
    - `test/limit-order.test.js` feeds every stream pieces of every size, from
      1 byte to the whole input, plain and gzip, and requires the limit
      crossed first (Tools#319).

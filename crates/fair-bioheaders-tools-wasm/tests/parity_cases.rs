@@ -57,6 +57,20 @@
 //!   under narrow limits, synthetic carriers (many records, many feature
 //!   rows, revision chains, many and repeated predecessors), byte-level
 //!   variants (empty, gzip, CR line ends, truncated) and argument failures;
+//! - migrate (interface 0.12, specs/020 contracts/migrate.md M13.2,
+//!   M14.4): every C-FROZEN and C-SOURCE vector migrated whole with its
+//!   manifest's container (one in four also chunked, one in eight as a
+//!   check); the M14.4 parity set (a migrated FASTA with markers,
+//!   needs-input, a refused checksum, unchanged, a GFF3 with a ledger, a
+//!   usage error); the options and every kind of usage error, unknown
+//!   containers, gzip, BGZF, metadata YAML and JSON, a large body; the
+//!   chunked migrate split byte by byte, at seeded cuts and in pieces
+//!   larger than a write releases, with no pass 2 (`done`), and with second
+//!   passes that differ from the first (`MIGRATE.input-changed`), each
+//!   checked natively against the whole-input migrate; and the ledger
+//!   merge (new, again, a conflict, an identity entry, none, ledgers that
+//!   do not read or cannot be written back, entries that are not ledger
+//!   entries);
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
@@ -872,6 +886,154 @@ impl Cases {
         let parsed = serde_json::from_str(&json).unwrap();
         self.emit("parent_links", case, rc, json, None);
         parsed
+    }
+
+    /// Migrate held whole (interface 0.12, `fh_migrate_bytes`); returns
+    /// the native result (rc, the document parsed, the output).
+    fn migrate(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        c: i32,
+        input: &Input,
+        migrate_options: &str,
+    ) -> (i32, Json, Vec<u8>) {
+        let (rc, json, data) = match api::migrate_bytes(
+            self.engine(options),
+            c,
+            &input.bytes(),
+            migrate_options.as_bytes(),
+        ) {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        let case = json!({"id": id, "engine": options, "container": c, "data": input.json(), "migrate_options": migrate_options});
+        let parsed = serde_json::from_str(&json).unwrap();
+        self.emit("migrate", case, rc, json, data.as_deref());
+        (rc, parsed, data.unwrap_or_default())
+    }
+
+    /// The host's chunked migrate (interface 0.12): new, pass 1 (the input
+    /// in `hash` pieces), its end, then, when it says `write`, pass 2
+    /// (`second`, or the input again, in `write` pieces, each fed again
+    /// from what it consumed), and finish. The data is every output byte
+    /// released, concatenated. Without `second` it must equal the
+    /// whole-input migrate natively; with `done`, the document `hash_end`
+    /// gave must be the one `finish` gives.
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_stream(
+        &mut self,
+        id: &str,
+        options: &'static str,
+        c: i32,
+        input: &Input,
+        migrate_options: &str,
+        hash: VsPieces,
+        write: VsPieces,
+        second: Option<&Input>,
+    ) -> (i32, String, Option<Vec<u8>>) {
+        let bytes = input.bytes();
+        let again = second.map_or_else(|| bytes.clone(), Input::bytes);
+        let sizes = |pieces: &VsPieces, len: usize| match pieces {
+            VsPieces::Uniform(chunk) => Pieces::Uniform(*chunk).sizes(len),
+            VsPieces::Exact(sizes) => {
+                assert_eq!(sizes.iter().sum::<usize>(), len, "{id}: sizes");
+                sizes.clone()
+            }
+        };
+        let (hash_sizes, write_sizes) = (sizes(&hash, bytes.len()), sizes(&write, again.len()));
+        let engine = self.engine(options);
+        let result: Result<(String, Vec<u8>), Failure> = (|| {
+            let mut stream = api::migrate_stream_new(engine, c, migrate_options.as_bytes())?;
+            let mut at = 0;
+            for size in &hash_sizes {
+                stream.expect(api::MigrateCall::Hash)?;
+                let progress = api::migrate_stream_hash(&mut stream, &bytes[at..at + size])?;
+                assert_eq!(progress, r#"{"progress":"need-more"}"#, "{id}");
+                at += size;
+            }
+            stream.expect(api::MigrateCall::HashEnd)?;
+            let end = api::migrate_stream_hash_end(&mut stream)?;
+            let end: Json = serde_json::from_str(&end).unwrap();
+            let mut output = Vec::new();
+            if end["progress"] == "write" {
+                let mut at = 0;
+                for size in &write_sizes {
+                    let mut rest = &again[at..at + size];
+                    at += size;
+                    loop {
+                        stream.expect(api::MigrateCall::Write)?;
+                        let (json, data) = api::migrate_stream_write(&mut stream, rest)?;
+                        assert!(
+                            data.len() < (2 << 20) + 1032 * 1024 + 64 * 1024,
+                            "{id}: a write released {} bytes",
+                            data.len()
+                        );
+                        output.extend_from_slice(&data);
+                        let progress: Json = serde_json::from_str(&json).unwrap();
+                        assert_eq!(progress["progress"], "need-more", "{id}");
+                        let consumed = progress["consumed"].as_u64().unwrap() as usize;
+                        assert!(rest.is_empty() || consumed > 0, "{id}: no progress");
+                        rest = &rest[consumed..];
+                        if rest.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                assert_eq!(end["progress"], "done", "{id}");
+            }
+            stream.expect(api::MigrateCall::Finish)?;
+            let (json, data) = api::migrate_stream_finish(stream)?;
+            if end["progress"] == "done" {
+                let finished: Json = serde_json::from_str(&json).unwrap();
+                assert_eq!(end["document"], finished, "{id}: done's document");
+                assert!(data.is_empty(), "{id}");
+            }
+            output.extend_from_slice(&data);
+            Ok((json, output))
+        })();
+        let (rc, json, data) = match result {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        if second.is_none() {
+            let whole = match api::migrate_bytes(engine, c, &bytes, migrate_options.as_bytes()) {
+                Ok((json, data)) => (api::rc::OK, json, Some(data)),
+                Err(f) => (f.code, f.to_json(), None),
+            };
+            assert_eq!(
+                (rc, &json, &data),
+                (whole.0, &whole.1, &whole.2),
+                "{id}: the chunked migrate differs from the whole-input one"
+            );
+        }
+        let mut case = json!({"id": id, "engine": options, "container": c, "data": input.json(), "migrate_options": migrate_options});
+        for (key, pieces, sizes) in [
+            ("hash", &hash, &hash_sizes),
+            ("write", &write, &write_sizes),
+        ] {
+            match pieces {
+                VsPieces::Uniform(chunk) => case[format!("{key}_chunk")] = json!(chunk),
+                VsPieces::Exact(_) => case[format!("{key}_chunks")] = json!(sizes),
+            }
+        }
+        if let Some(second) = second {
+            case["second"] = second.json();
+        }
+        self.emit("migrate_stream", case, rc, json.clone(), data.as_deref());
+        (rc, json, data)
+    }
+
+    /// The ledger merge (interface 0.12, `fh_migrate_ledger_merge`).
+    fn ledger_merge(&mut self, id: &str, ledger: &[u8], entry: &[u8]) -> (i32, String, Vec<u8>) {
+        let (rc, json, data) = match api::ledger_merge(self.engine(DEFAULT), ledger, entry) {
+            Ok((json, data)) => (api::rc::OK, json, Some(data)),
+            Err(f) => (f.code, f.to_json(), None),
+        };
+        let case = json!({"id": id, "engine": DEFAULT, "ledger": Input::Bytes(ledger.to_vec()).json(), "entry": Input::Bytes(entry.to_vec()).json()});
+        self.emit("ledger_merge", case, rc, json.clone(), data.as_deref());
+        (rc, json, data.unwrap_or_default())
     }
 
     fn receipt(&self, corpora: &[(&str, usize)]) -> Json {
@@ -1842,6 +2004,12 @@ fn wasm_parity_cases() {
     let fhgm = fhgm_cases(&mut cases);
     corpora.extend(fhgm);
 
+    // --- migrate (interface 0.12).
+    migrate_cases(
+        &mut cases,
+        &[(&C_FROZEN, &spec_frozen), (&C_SOURCE, &spec_current)],
+    );
+
     // Every corpus contributes exactly its pinned number of inputs: a
     // shrinking (or silently skipped) corpus is a failure. Update the pins
     // with the manifests.
@@ -1880,6 +2048,481 @@ fn wasm_parity_cases() {
         "the case count differs from the pin"
     );
 }
+
+/// The migrate cases (interface 0.12; specs/020 contracts/migrate.md M13.2,
+/// M14.4): every C-FROZEN and C-SOURCE vector migrated whole with its
+/// manifest's container, one in four also chunked (61-byte hash pieces,
+/// 64 KiB write pieces) and one in eight as a check; then the parity set
+/// of M14.4 and the binding's own cases (options, usage errors, gzip and
+/// BGZF, metadata, a ledger, second passes that differ, splits, a large
+/// body) and the ledger merge.
+fn migrate_cases(cases: &mut Cases, roots: &[(&Pin, &Path)]) {
+    let mut k = 0usize;
+    for (pin, root) in roots {
+        let manifest = corpus::manifest(root, pin);
+        for vector in manifest["vectors"].as_array().unwrap() {
+            let file = vector["file"].as_str().unwrap();
+            let vid = vector["id"].as_str().unwrap();
+            let input = Input::Path(root.join("conformance").join(file));
+            let c = format_container(vector["format"].as_str().unwrap_or(""), file);
+            let id = format!("migrate/{}/{vid}", pin.label);
+            cases.migrate(&id, DEFAULT, c, &input, "");
+            if k % 4 == 0 {
+                cases.migrate_stream(
+                    &format!("{id}/stream"),
+                    DEFAULT,
+                    c,
+                    &input,
+                    "",
+                    VsPieces::Uniform(61),
+                    VsPieces::Uniform(65536),
+                    None,
+                );
+            }
+            if k % 8 == 1 {
+                cases.migrate(&format!("{id}/check"), DEFAULT, c, &input, CHECK);
+            }
+            k += 1;
+        }
+    }
+
+    let source = roots
+        .iter()
+        .find(|(pin, _)| pin.label == "C-SOURCE")
+        .map(|(_, root)| root.join("conformance"))
+        .unwrap();
+    let base = Input::Path(source.join("valid/fasta-lf.fhr.fasta"));
+    let base_bytes = base.bytes();
+
+    // M14.4's parity set: a migrated FASTA (with markers), needs-input, a
+    // refused checksum, unchanged, a GFF3 with a ledger, a usage error.
+    let (rc, doc, output) = cases.migrate("migrate/parity/migrated", DEFAULT, 1, &base, "");
+    assert_eq!((rc, doc["status"].as_str()), (0, Some("migrated")), "{doc}");
+    let markers = Input::Path(source.join("valid/fasta-raw-record-markers.fhr.fasta"));
+    cases.migrate("migrate/parity/markers", DEFAULT, 1, &markers, "");
+    let (_, needs, _) = cases.migrate(
+        "migrate/parity/needs-input",
+        DEFAULT,
+        1,
+        &base,
+        r#"{"edits":[{"op":"remove","path":"/taxon/uri"}]}"#,
+    );
+    assert_eq!(needs["status"], "needs-input", "{needs}");
+    let mut tampered = base_bytes.clone();
+    let last = tampered.len() - 2;
+    tampered[last] = if tampered[last] == b'A' { b'C' } else { b'A' };
+    let tampered = Input::Bytes(tampered);
+    let (_, refused, _) = cases.migrate("migrate/parity/refused", DEFAULT, 1, &tampered, "");
+    assert_eq!(refused["status"], "refused", "{refused}");
+    let migrated = Input::Bytes(output.clone());
+    let (_, again, _) = cases.migrate("migrate/parity/unchanged", DEFAULT, 1, &migrated, "");
+    assert_eq!(again["status"], "unchanged", "{again}");
+    let gff3 = Input::Path(source.join("valid/fhgff3-crlf-canonical-parent.fhgff3.gff3"));
+    let parent_new = format!("{}A=", "B".repeat(42));
+    let ledger_doc = format!(
+        r#"{{"ledger_version":"1.0","entries":[{{"file":"genome.fhr.fa","header_type":"FHR","old":"{}=","new":"{parent_new}"}}]}}"#,
+        "A".repeat(43)
+    );
+    let with_ledger = json!({"ledger": [{"source": "ledger.json", "document": ledger_doc}], "label": "annotation.gff3"}).to_string();
+    let (_, gff3_doc, _) = cases.migrate(
+        "migrate/parity/gff3-ledger",
+        DEFAULT,
+        4,
+        &gff3,
+        &with_ledger,
+    );
+    assert_eq!(gff3_doc["status"], "migrated", "{gff3_doc}");
+    let (rc, _, _) = cases.migrate(
+        "migrate/parity/usage-error",
+        DEFAULT,
+        1,
+        &base,
+        r#"{"edits":[{"op":"remove","path":"/nope"}]}"#,
+    );
+    assert_eq!(rc, api::rc::INVALID_ARGUMENT);
+
+    // Options, each kind of usage error, unknown containers.
+    for (label, options) in [
+        ("check", CHECK),
+        ("label", r#"{"label":"genome.fhr.fa"}"#),
+        (
+            "operation",
+            r#"{"operations":[{"op":"replace","path":"/genome","value":"Renamed"}]}"#,
+        ),
+        (
+            "edit",
+            r#"{"edits":[{"op":"set","path":"/genome","value":"Edited"}]}"#,
+        ),
+        (
+            "test-failed",
+            r#"{"operations":[{"op":"test","path":"/genome","value":"other"}]}"#,
+        ),
+        (
+            "reserved-pointer",
+            r#"{"operations":[{"op":"replace","path":"/schemaVersion","value":"9"}]}"#,
+        ),
+        (
+            "unsupported-operation",
+            r#"{"operations":[{"op":"move","from":"/genome","path":"/x"}]}"#,
+        ),
+        ("unknown-key", r#"{"nope":1}"#),
+        ("not-json", "{"),
+        ("not-an-object", "[]"),
+        (
+            "bad-ledger",
+            r#"{"ledger":[{"source":"l.json","document":"{"}]}"#,
+        ),
+        ("check-label", r#"{"check_only":true,"label":"x"}"#),
+    ] {
+        cases.migrate(
+            &format!("migrate/options/{label}"),
+            DEFAULT,
+            1,
+            &base,
+            options,
+        );
+    }
+    for c in [-1, 7, 42, -3] {
+        cases.migrate(&format!("migrate/container/{c}"), DEFAULT, c, &base, "");
+    }
+    cases.migrate("migrate/container/auto", DEFAULT, 0, &base, "");
+    cases.migrate("migrate/container/wrong", DEFAULT, 4, &base, "");
+    cases.migrate("migrate/empty", DEFAULT, 1, &Input::Bytes(Vec::new()), "");
+    cases.migrate("migrate/narrow", NARROW, 1, &base, "");
+
+    // Compression: gzip and BGZF inputs give a plain output.
+    let gz = Input::Bytes(gzip(&base_bytes));
+    let bgz = Input::Bytes(bgzf(&base_bytes, 200));
+    cases.migrate("migrate/gzip", DEFAULT, 1, &gz, "");
+    cases.migrate("migrate/bgzf", DEFAULT, 1, &bgz, "");
+
+    // Metadata (YAML and JSON): the output comes whole from finish.
+    let yaml = Input::Bytes(
+        api::convert_bytes(cases.engine(DEFAULT), 1, &base_bytes, 5)
+            .unwrap()
+            .1,
+    );
+    let json_meta = Input::Bytes(
+        api::convert_bytes(cases.engine(DEFAULT), 1, &base_bytes, 6)
+            .unwrap()
+            .1,
+    );
+    let (_, meta, _) = cases.migrate("migrate/metadata-yaml", DEFAULT, 5, &yaml, "");
+    assert_eq!(meta["status"], "migrated", "{meta}");
+    cases.migrate("migrate/metadata-json", DEFAULT, 6, &json_meta, "");
+
+    // A large body: pass 2 releases its output in pieces of about 1 MiB.
+    let mut body = b">s\n".to_vec();
+    for i in 0..60_000u32 {
+        body.extend_from_slice(if i % 2 == 0 {
+            b"ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n"
+        } else {
+            b"TTGGCCAATTGGCCAATTGGCCAATTGGCCAATTGGCCAATTGGCCAATTGGCCAATTGG\n"
+        });
+    }
+    let large = Input::Bytes(
+        api::combine_bytes(cases.engine(DEFAULT), 1, &base_bytes, 1, &body)
+            .unwrap()
+            .1,
+    );
+
+    // Chunked: splits of each pass, statuses that have no pass 2, second
+    // passes that differ from the first.
+    let empty = Input::Bytes(Vec::new());
+    let streams: Vec<(&str, i32, &Input, &str, VsPieces, VsPieces)> = vec![
+        (
+            "bytewise",
+            1,
+            &base,
+            "",
+            VsPieces::Uniform(1),
+            VsPieces::Uniform(1),
+        ),
+        (
+            "seven",
+            1,
+            &base,
+            "",
+            VsPieces::Uniform(7),
+            VsPieces::Uniform(3),
+        ),
+        (
+            "seeded",
+            1,
+            &base,
+            "",
+            VsPieces::Exact(seeded_cuts(0x12, base_bytes.len(), 9)),
+            VsPieces::Exact(seeded_cuts(0x34, base_bytes.len(), 9)),
+        ),
+        (
+            "check",
+            1,
+            &base,
+            CHECK,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "needs-input",
+            1,
+            &base,
+            r#"{"edits":[{"op":"remove","path":"/taxon/uri"}]}"#,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "refused",
+            1,
+            &tampered,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "unchanged",
+            1,
+            &migrated,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "usage-error",
+            1,
+            &base,
+            r#"{"edits":[{"op":"remove","path":"/nope"}]}"#,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "reserved-pointer",
+            1,
+            &base,
+            r#"{"operations":[{"op":"replace","path":"/schemaVersion","value":"9"}]}"#,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "bad-options",
+            1,
+            &base,
+            "{",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "container",
+            42,
+            &base,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "gff3-ledger",
+            4,
+            &gff3,
+            &with_ledger,
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(65536),
+        ),
+        (
+            "gzip",
+            1,
+            &gz,
+            "",
+            VsPieces::Uniform(13),
+            VsPieces::Uniform(17),
+        ),
+        (
+            "gzip-seeded",
+            1,
+            &gz,
+            "",
+            VsPieces::Exact(seeded_cuts(0x56, gz.bytes().len(), 7)),
+            VsPieces::Exact(seeded_cuts(0x78, gz.bytes().len(), 7)),
+        ),
+        (
+            "bgzf",
+            1,
+            &bgz,
+            "",
+            VsPieces::Uniform(64),
+            VsPieces::Uniform(65536),
+        ),
+        (
+            "metadata-yaml",
+            5,
+            &yaml,
+            "",
+            VsPieces::Uniform(7),
+            VsPieces::Uniform(11),
+        ),
+        (
+            "metadata-json",
+            6,
+            &json_meta,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "empty",
+            1,
+            &empty,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+        ),
+        (
+            "large",
+            1,
+            &large,
+            "",
+            VsPieces::Uniform(65536),
+            VsPieces::Uniform(3 << 20),
+        ),
+        (
+            "large-small-writes",
+            1,
+            &large,
+            "",
+            VsPieces::Uniform(1 << 20),
+            VsPieces::Uniform(4096),
+        ),
+    ];
+    for (label, c, input, options, hash, write) in streams {
+        cases.migrate_stream(
+            &format!("migrate-stream/{label}"),
+            DEFAULT,
+            c,
+            input,
+            options,
+            hash,
+            write,
+            None,
+        );
+    }
+    // A second pass that differs from the first: `refused` with
+    // MIGRATE.input-changed (a header line, the payload, the compression,
+    // a metadata document).
+    let mut header_changed = base_bytes.clone();
+    let at = header_changed
+        .windows(6)
+        .position(|w| w == b"genome")
+        .unwrap();
+    header_changed[at] = b'G';
+    let mut payload_changed = base_bytes.clone();
+    let last = payload_changed.len() - 2;
+    payload_changed[last] = if payload_changed[last] == b'A' {
+        b'C'
+    } else {
+        b'A'
+    };
+    let mut yaml_changed = yaml.bytes();
+    yaml_changed.push(b'\n');
+    for (label, c, input, second) in [
+        ("header", 1, &base, Input::Bytes(header_changed)),
+        ("payload", 1, &base, Input::Bytes(payload_changed)),
+        ("compression", 1, &base, gz.clone()),
+        (
+            "shorter",
+            1,
+            &base,
+            Input::Bytes(base_bytes[..base_bytes.len() - 1].to_vec()),
+        ),
+        ("metadata", 5, &yaml, Input::Bytes(yaml_changed)),
+    ] {
+        let (rc, json, _) = cases.migrate_stream(
+            &format!("migrate-stream/changed/{label}"),
+            DEFAULT,
+            c,
+            input,
+            "",
+            VsPieces::Uniform(61),
+            VsPieces::Uniform(61),
+            Some(&second),
+        );
+        assert_eq!(rc, 0, "{label}: {json}");
+        assert!(json.contains("MIGRATE.input-changed"), "{label}: {json}");
+    }
+
+    // The ledger merge: an entry into an empty ledger, the same again, a
+    // conflict, none, ledgers that do not read or cannot be written back,
+    // entries that are not ledger entries.
+    let entry = doc["ledger_entry"].to_string();
+    let (rc, _, first) = cases.ledger_merge("ledger-merge/new", b"", entry.as_bytes());
+    assert_eq!(rc, 0);
+    cases.ledger_merge("ledger-merge/again", &first, entry.as_bytes());
+    let mut conflict = doc["ledger_entry"].clone();
+    conflict["new"] = json!(parent_new);
+    let (rc, _, _) = cases.ledger_merge(
+        "ledger-merge/conflict",
+        &first,
+        conflict.to_string().as_bytes(),
+    );
+    assert_eq!(rc, api::rc::INVALID_ARGUMENT);
+    let mut identity = doc["ledger_entry"].clone();
+    identity["new"] = identity["old"].clone();
+    cases.ledger_merge(
+        "ledger-merge/identity",
+        &first,
+        identity.to_string().as_bytes(),
+    );
+    cases.ledger_merge("ledger-merge/none", &first, b"");
+    cases.ledger_merge("ledger-merge/null", &first, b"null");
+    cases.ledger_merge("ledger-merge/white-space", b" \n\t", b" ");
+    cases.ledger_merge("ledger-merge/gff3", ledger_doc.as_bytes(), entry.as_bytes());
+    cases.ledger_merge("ledger-merge/not-json", b"{", entry.as_bytes());
+    cases.ledger_merge(
+        "ledger-merge/later-minor",
+        br#"{"ledger_version":"1.7","entries":[]}"#,
+        entry.as_bytes(),
+    );
+    cases.ledger_merge(
+        "ledger-merge/major-2",
+        br#"{"ledger_version":"2.0","entries":[]}"#,
+        b"",
+    );
+    for (label, bad) in [
+        ("array", "[1]".to_owned()),
+        ("number", "1".to_owned()),
+        ("not-json", "{".to_owned()),
+        (
+            "missing-old",
+            r#"{"header_type":"FHR","new":"x"}"#.to_owned(),
+        ),
+        ("unknown-key", {
+            let mut e = doc["ledger_entry"].clone();
+            e["extra"] = json!(1);
+            e.to_string()
+        }),
+        ("file-number", {
+            let mut e = doc["ledger_entry"].clone();
+            e["file"] = json!(7);
+            e.to_string()
+        }),
+        ("non-canonical", {
+            let mut e = doc["ledger_entry"].clone();
+            e["old"] = json!(format!("{}=", "B".repeat(43)));
+            e.to_string()
+        }),
+        ("file-absent", {
+            let mut e = doc["ledger_entry"].clone();
+            e.as_object_mut().unwrap().remove("file");
+            e.to_string()
+        }),
+    ] {
+        cases.ledger_merge(
+            &format!("ledger-merge/entry/{label}"),
+            &first,
+            bad.as_bytes(),
+        );
+    }
+}
+
+/// The options document of a check (M2 `check_only`).
+const CHECK: &str = r#"{"check_only":true}"#;
 
 /// The parent-link cases (see the module docs); returns the corpora's input
 /// counts.
@@ -3721,4 +4364,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 43692;
+const CASES: u64 = 44607;

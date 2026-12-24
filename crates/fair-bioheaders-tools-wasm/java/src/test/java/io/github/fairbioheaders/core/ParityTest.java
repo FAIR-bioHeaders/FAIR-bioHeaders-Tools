@@ -359,6 +359,77 @@ class ParityTest {
                     core.call("fh_stream_free", s.handle());
                 }
             }
+            case "migrate":
+                // Interface 0.12.
+                return core.raw("fh_migrate_bytes", engine.get(), c.get("container").asInt(),
+                        input(c.get("data")), utf8(c.get("migrate_options").asText()));
+            case "migrate_stream": {
+                // Interface 0.12. New; pass 1 (the input in "hash_chunk" pieces or the listed
+                // "hash_chunks"); its end; when it says "write", pass 2 (the "second" input or the
+                // input again, each piece fed again from what it consumed); finish. The data is
+                // every output byte released, concatenated.
+                FhCore.Result s = core.raw("fh_migrate_stream_new", engine.get(), c.get("container").asInt(),
+                        utf8(c.get("migrate_options").asText()));
+                if (s.rc() != 0) {
+                    return s;
+                }
+                try {
+                    byte[] data = input(c.get("data"));
+                    int at = 0;
+                    for (int n : sizes(c, "hash", data.length)) {
+                        FhCore.Result f = core.raw("fh_migrate_stream_hash", s.handle(),
+                                Arrays.copyOfRange(data, at, Math.min(data.length, at + n)));
+                        at += n;
+                        if (f.rc() != 0) {
+                            return f;
+                        }
+                    }
+                    FhCore.Result end = core.raw("fh_migrate_stream_hash_end", s.handle());
+                    if (end.rc() != 0) {
+                        return end;
+                    }
+                    java.io.ByteArrayOutputStream released = new java.io.ByteArrayOutputStream();
+                    if (JSON.readTree(end.json()).get("progress").asText().equals("write")) {
+                        byte[] again = c.hasNonNull("second") ? input(c.get("second")) : data;
+                        int from = 0;
+                        for (int n : sizes(c, "write", again.length)) {
+                            int stop = Math.min(again.length, from + n);
+                            // At least one call for an empty piece.
+                            for (int i = from; i < stop || i == from; ) {
+                                FhCore.Result f = core.raw("fh_migrate_stream_write", s.handle(),
+                                        Arrays.copyOfRange(again, i, stop));
+                                if (f.rc() != 0) {
+                                    return f;
+                                }
+                                if (f.data().length >= COMBINE_BOUND) {
+                                    throw new AssertionError(c.get("id").asText() + ": one write released " + f.data().length);
+                                }
+                                released.write(f.data());
+                                int consumed = JSON.readTree(f.json()).get("consumed").asInt();
+                                if (stop > i && consumed <= 0) {
+                                    throw new AssertionError(c.get("id").asText() + ": no progress");
+                                }
+                                i += consumed;
+                                if (i >= stop) {
+                                    break;
+                                }
+                            }
+                            from = stop;
+                        }
+                    }
+                    FhCore.Result fin = core.raw("fh_migrate_stream_finish", s.handle());
+                    if (fin.rc() != 0) {
+                        return fin;
+                    }
+                    released.write(fin.data());
+                    return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
+                } finally {
+                    core.call("fh_stream_free", s.handle());
+                }
+            }
+            case "ledger_merge":
+                return core.raw("fh_migrate_ledger_merge", engine.get(), input(c.get("ledger")),
+                        input(c.get("entry")));
             case "parent_links": {
                 // A file named by several parents is read and copied in once.
                 Map<String, byte[]> files = new HashMap<>();

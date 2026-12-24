@@ -206,6 +206,8 @@ enum Object {
     CombineStream(Box<api::CombineStream>),
     /// A chunked convert (`fh_convert_stream_*`, interface 0.10).
     ConvertStream(Box<api::ConvertStream>),
+    /// A chunked migrate (`fh_migrate_stream_*`, interface 0.12).
+    MigrateStream(Box<api::MigrateStream>),
     /// A stream (either kind) that finish or a failed feed consumed: later
     /// calls are `FH_E_STATE`, as for a finished C stream.
     Finished,
@@ -506,8 +508,8 @@ pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
-/// Release a stream of any kind (verify, strip, SeqCol, vitalStats, combine
-/// or convert), open or finished. A dead handle (already freed) is a no-op.
+/// Release a stream of any kind (verify, strip, SeqCol, vitalStats, combine,
+/// convert or migrate), open or finished. A dead handle (already freed) is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_free(s: u32) {
     TABLE.with(|t| {
@@ -521,6 +523,7 @@ pub extern "C" fn fh_stream_free(s: u32) {
                     | Object::VitalStatsStream(_)
                     | Object::CombineStream(_)
                     | Object::ConvertStream(_)
+                    | Object::MigrateStream(_)
                     | Object::Finished
             )
         ) {
@@ -1061,6 +1064,180 @@ pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) 
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_convert_stream_finish(s: u32) -> u32 {
     let result = take_convert_stream(s).and_then(|stream| api::convert_stream_finish(*stream));
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+// --------------------------------------------------------------- migrate
+
+/// Migrate an input held whole (interface 0.12; `Engine::migrate_bytes`,
+/// specs/020 contracts/migrate.md M13.2): `c` any `FH_C_*` value (an unknown
+/// one is the usage error `bad-options`), `(opts_p, opts_n)` the options
+/// document (`(0, 0)`: the defaults). The JSON is the M9 document
+/// (`snake_case`); the output (`migrated` without `check_only`) is the
+/// result's data. A failure's JSON carries the M9.2 document as
+/// `document`.
+///
+/// # Safety
+/// Both `(p, n)` pairs must be host-written buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_bytes(
+    e: u32,
+    c: i32,
+    p: *const u8,
+    n: usize,
+    opts_p: *const u8,
+    opts_n: usize,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let input = unsafe { bytes(p, n) }?;
+        let options = unsafe { bytes(opts_p, opts_n) }?;
+        api::migrate_bytes(&engine, c, input, options)
+    })();
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// Start a chunked migrate (interface 0.12): `c` and the options as for
+/// `fh_migrate_bytes`, without the input, which the host feeds twice. The
+/// stream is `fh_result_handle` of the result; the JSON is `{"stream": h}`.
+///
+/// # Safety
+/// `(opts_p, opts_n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_stream_new(
+    e: u32,
+    c: i32,
+    opts_p: *const u8,
+    opts_n: usize,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let options = unsafe { bytes(opts_p, opts_n) }?;
+        api::migrate_stream_new(&engine, c, options)
+    })()
+    .map(|stream| {
+        let handle = insert(Object::MigrateStream(Box::new(stream)));
+        (format!("{{\"stream\":{handle}}}"), Vec::new(), handle)
+    });
+    emit(result)
+}
+
+/// The migrate stream `s`, taken out of the table (left `Finished`), after
+/// the order check for `call`: a call failure from here on finishes it.
+fn take_migrate_stream(s: u32, call: api::MigrateCall) -> Result<Box<api::MigrateStream>, Failure> {
+    let stream = TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(&s) {
+            Some(Object::MigrateStream(_)) => match t.insert(s, Object::Finished) {
+                Some(Object::MigrateStream(v)) => Ok(v),
+                _ => unreachable!("checked above"),
+            },
+            Some(Object::Finished) => Err(Failure::new(rc::STATE, "the stream is finished")),
+            _ => Err(Failure::new(
+                rc::INVALID_HANDLE,
+                "invalid migrate stream handle",
+            )),
+        }
+    })?;
+    stream.expect(call)?;
+    Ok(stream)
+}
+
+fn put_migrate_stream(s: u32, stream: Box<api::MigrateStream>) {
+    TABLE.with(|t| t.borrow_mut().insert(s, Object::MigrateStream(stream)));
+}
+
+/// Pass 1: feed a chunk to hash (all of it is consumed): `{"progress":
+/// "need-more"}`. A call failure (`FH_E_RANGE` when memory runs out, a
+/// usage error once the header block has ended, `FH_E_NULL_ARG`,
+/// `FH_E_STATE` after the end of pass 1) finishes the stream.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_migrate_stream(s, api::MigrateCall::Hash).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::migrate_stream_hash(&mut stream, chunk));
+        if fed.is_ok() {
+            put_migrate_stream(s, stream);
+        }
+        fed
+    });
+    json_only(result)
+}
+
+/// The end of pass 1: `{"progress": "write", "output_bytes": n}` (feed the
+/// input again to `fh_migrate_stream_write`), or `{"progress": "done",
+/// "document": {...}}` with the M9 document (no pass 2;
+/// `fh_migrate_stream_finish` returns the document again).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
+    let result = take_migrate_stream(s, api::MigrateCall::HashEnd).and_then(|mut stream| {
+        let ended = api::migrate_stream_hash_end(&mut stream);
+        if ended.is_ok() {
+            put_migrate_stream(s, stream);
+        }
+        ended
+    });
+    json_only(result)
+}
+
+/// Pass 2: feed a chunk to write: `{"progress": "need-more", "consumed":
+/// k}`, and the output this call released as the result's data (the
+/// header first). The host feeds `(p + k, n - k)` again until the chunk is
+/// consumed. The output is provisional until `fh_migrate_stream_finish`
+/// says `migrated`.
+///
+/// # Safety
+/// `(p, n)` must be a host-written buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
+    let result = take_migrate_stream(s, api::MigrateCall::Write).and_then(|mut stream| {
+        let fed =
+            unsafe { bytes(p, n) }.and_then(|chunk| api::migrate_stream_write(&mut stream, chunk));
+        if fed.is_ok() {
+            put_migrate_stream(s, stream);
+        }
+        fed
+    });
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// Finish a chunked migrate: the M9 document, and the last output bytes as
+/// the result's data (a metadata output whole). A second pass that differs
+/// from the first is `refused` (`MIGRATE.input-changed`) with no data:
+/// discard what the writes released. The stream is then finished but must
+/// still be freed (`fh_stream_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn fh_migrate_stream_finish(s: u32) -> u32 {
+    let result = take_migrate_stream(s, api::MigrateCall::Finish)
+        .and_then(|stream| api::migrate_stream_finish(*stream));
+    emit(result.map(|(json, data)| (json, data, 0)))
+}
+
+/// The ledger (M8) with an entry merged (interface 0.12): `(ledger_p,
+/// ledger_n)` the current ledger's text (empty: an empty ledger),
+/// `(entry_p, entry_n)` a report's `ledger_entry` as JSON (empty or
+/// `null`: none). The JSON is `{"ledger_bytes": n}` and the ledger
+/// (`snake_case`) is the result's data.
+///
+/// # Safety
+/// Both `(p, n)` pairs must be host-written buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fh_migrate_ledger_merge(
+    e: u32,
+    ledger_p: *const u8,
+    ledger_n: usize,
+    entry_p: *const u8,
+    entry_n: usize,
+) -> u32 {
+    let result = (|| {
+        let engine = engine(e)?;
+        let ledger = unsafe { bytes(ledger_p, ledger_n) }?;
+        let entry = unsafe { bytes(entry_p, entry_n) }?;
+        api::ledger_merge(&engine, ledger, entry)
+    })();
     emit(result.map(|(json, data)| (json, data, 0)))
 }
 

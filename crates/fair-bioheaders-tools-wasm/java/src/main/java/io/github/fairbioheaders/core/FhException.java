@@ -13,28 +13,49 @@ public final class FhException extends RuntimeException {
 
     private final int code;
     private final String reason;
+    private final String document;
 
     public FhException(int code, String message) {
         this(code, message, (String) null);
     }
 
     FhException(int code, String message, String reason) {
+        this(code, message, reason, null);
+    }
+
+    FhException(int code, String message, String reason, String document) {
         super(message);
         this.code = code;
         this.reason = reason;
+        this.document = document;
     }
 
     FhException(int code, String message, Throwable cause) {
         super(message, cause);
         this.code = code;
         this.reason = null;
+        this.document = null;
     }
 
     static FhException of(FhCore.Result r) {
-        // The failure JSON is {"error", "code", "message"} with an optional "reason".
+        // The failure JSON is {"error", "code", "message"} with an optional "reason" and, for a
+        // failed migrate call (interface 0.12), "document" last.
         String message = messageOf(r.json());
         return new FhException(
-                r.rc(), message == null ? r.json() : message, stringOf(r.json(), "reason"));
+                r.rc(), message == null ? r.json() : message, stringOf(r.json(), "reason"),
+                documentOf(r.json()));
+    }
+
+    // The "document" member: an object, the failure document's last member, after the message
+    // (and the reason) end; null when there is none.
+    static String documentOf(String json) {
+        int from = Math.max(0, Math.max(endOf(json, "message"), endOf(json, "reason")));
+        String key = ",\"document\":{";
+        int start = json.indexOf(key, from);
+        if (start < 0 || !json.endsWith("}")) {
+            return null;
+        }
+        return json.substring(start + key.length() - 1, json.length() - 1);
     }
 
     static String messageOf(String json) {
@@ -112,10 +133,22 @@ public final class FhException extends RuntimeException {
     /**
      * A machine-readable reason for a few failures, or null. Interface 0.9 has one:
      * {@code "sequence-changed"}, a combine stream whose second pass differs from its first
-     * ({@code invalid-argument}).
+     * ({@code invalid-argument}). Interface 0.12 adds a migrate usage error's code ({@code
+     * "pointer-not-found"}, {@code "bad-options"}, {@code "bad-ledger"}, {@code
+     * "ledger-conflict"}, ...), and this host's own {@code "same-file"} and {@code "bad-options"}
+     * ({@link FhMigratePaths}, {@link FhAtomicOutput}).
      */
     public String reason() {
         return reason;
+    }
+
+    /**
+     * A failed migrate call's M9.2 error document (interface 0.12; JSON, {@code snake_case}:
+     * {@code status} {@code "usage-error"} or {@code "error"}, {@code error}, ...), or null (for
+     * other calls, for host misuse, code 5, and for this host's own path checks).
+     */
+    public String document() {
+        return document;
     }
 
     /** The code's name ({@code invalid-argument}, {@code internal}, ...). */
