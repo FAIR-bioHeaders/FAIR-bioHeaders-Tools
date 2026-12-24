@@ -7,10 +7,13 @@ description: "Dependency-ordered tasks for specs/021, one section per PR"
 **Input**: [spec.md](spec.md), [plan.md](plan.md), [research.md](research.md),
 [data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md)
 
-**Prerequisites**: specs/020 P12 (`v1-p12-wasm`, Wasm 0.12) merged to `main`. Every `p12:` path
-below is P12's code as it will stand on `main`.
+**Prerequisites**: specs/020 P12 (`v1-p12-wasm`, Wasm 0.12), merged to `main` as Tools#389
+(`9bb3d5b`). Every `path:line` below is on that `main`.
 
-**Tests**: required. The spec's success criteria name test suites (SC-001 to SC-013), so each PR
+**Release timing**: all 22 PRs land before the 0.11.0 engine release (P13; FR-056, decision A
+of 2026-12-24).
+
+**Tests**: required. The spec's success criteria name test suites (SC-001 to SC-014), so each PR
 carries its tests.
 
 **Organization**: one section per PR, in merge order (plan.md "PR breakdown"); PRs are small,
@@ -50,7 +53,7 @@ lines in its description.
 - [ ] T007 Check the oracle after every case in `crates/fair-bioheaders-tools-wasm/js/test/parity.test.js` and after every step of `sweepFree` in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (`FH_WASM_ORACLE_MODULE`)
 - [ ] T008 [P] Do the same in the Chicory parity test `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/ParityTest.java` and after every step of `sweepFree` in `FhCoreTest.java`
 - [ ] T009 Write `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` from the first full run (`{"version":1,"entries":[...]}`): an unlisted violation fails, a stale entry fails
-- [ ] T010 Add the three P12 review cases (ledger option and entry room; a `metadata_bytes`-long ledger source name over many entries; `\u002c`/`\u005b`/`\u007b`/`\u003a`-escaped options with a migrate stream's later calls) as oracle cases in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (SC-003)
+- [ ] T010 Add the P12 review cases (ledger option and entry room; a `metadata_bytes`-long ledger source name over many entries; `\u002c`/`\u005b`/`\u007b`/`\u003a`-escaped options with a migrate stream's later calls; a number whose source text is far longer than its canonical text, such as `1.` and 900,000 zeros, in later calls; the round-5 edge numbers `9e999`, `8e999`, `9.99e997`, `9e-1000` in later calls) as oracle cases in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js`, and record in the PR that each reports a violation with its P12 fix reverted locally (SC-003)
 
 **Checkpoint**: the oracle gates CI; the baseline lists what P12's estimates miss, if anything.
 
@@ -84,7 +87,7 @@ lines in its description.
 
 - [ ] T018 Create `crates/fair-bioheaders-tools/src/binding/mod.rs` (`#[doc(hidden)]`, "not part of the stable API", no PyO3, C or Wasm types: FR-005) and export it from `crates/fair-bioheaders-tools/src/lib.rs`
 - [ ] T019 [P] Add `Sink`, `Count`, `Text` and `KeyStyle` in `crates/fair-bioheaders-tools/src/binding/document.rs`; move the `snake_case` to `camelCase` key map from `camel_document` (`crates/fair-bioheaders-tools-capi/src/lib.rs:5662`) into `KeyStyle::Camel`
-- [ ] T020 [P] Add `Failure` and the mapping table of contracts/binding-layer.md BL-4 in `crates/fair-bioheaders-tools/src/binding/failure.rs`, with the 1 KiB `Cut` writer moved from `p12: api.rs`
+- [ ] T020 [P] Add `Failure` and the mapping table of contracts/binding-layer.md BL-4 in `crates/fair-bioheaders-tools/src/binding/failure.rs`, with the 1 KiB `Cut` writer moved from `crates/fair-bioheaders-tools-wasm/src/api.rs:1822-1842`
 - [ ] T021 [P] Add `RoomPlan` and `read_json(len, node_limit)` in `crates/fair-bioheaders-tools/src/binding/room.rs`, with per-node and per-byte constants derived from `size_of` on `wasm32` (research R-04) and unit tests that a text of N bytes never plans fewer than N+1 nodes up to the limit
 - [ ] T022 [P] Add `options::engine`, `options::migrate`, `options::migrate_part` and `options::ledger_entry` in `crates/fair-bioheaders-tools/src/binding/options.rs`, reading with the engine's JSON reader and limits (BL-2)
 - [ ] T023 Add a test that walks a sample of every document into `Count` and `Text` and checks the counted length equals the written length, in `crates/fair-bioheaders-tools/src/binding/tests.rs`
@@ -113,25 +116,26 @@ lines in its description.
 
 ## Phase 9: User Story 2 + 3 (constitution III) — PR-09 Wasm engine options (F3)
 
-- [ ] T034 [US2] Replace `serde_json::from_slice` in `engine_new` (`p12: crates/fair-bioheaders-tools-wasm/src/api.rs:236`) with `binding::options::engine`, its read room planned first; duplicate keys `FH_E_INVALID_ARGUMENT`
+- [ ] T034 [US2] Replace `serde_json::from_slice` in `engine_new` (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`) with `binding::options::engine`, its read room planned first; duplicate keys `FH_E_INVALID_ARGUMENT`
 - [ ] T035 [P] [US2] Add duplicate-key and oversize engine-options tests to `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` and `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FhCoreTest.java`; note the change in `crates/CHANGELOG.md` and `crates/fair-bioheaders-tools-wasm/js/index.d.ts` docs
 
 ---
 
-## Phase 10: User Story 1 + 2 — PR-10 Wasm report family onto the layer (bug hunt)
+## Phase 10: User Story 1 + 2 — PR-10 Wasm report family onto the layer, combine's expanded zeros (bug hunt)
 
 - [ ] T036 [US1] Add walkers for the engine report, the header report and the combine/strip/convert written and rejection documents in `crates/fair-bioheaders-tools/src/binding/document.rs`
 - [ ] T037 [US1] Replace `report_document`, `report_tree`, `diagnostic_tree`, `written_error` and the convert document's tree sizing in `crates/fair-bioheaders-tools-wasm/src/api.rs` with `binding::document::write`
-- [ ] T038 [US6] Bug-hunt review; quickstart step 4 diff empty; delete the matching baseline entries
+- [ ] T038 [US1] Count expanded zeros in combine's room with `Number::canonical_zeros` instead of `Number::expanded_digits` (`crates/fair-bioheaders-tools/src/combine.rs:615` in `record_size`, `combine.rs:643` in `count_nodes`; `value.rs:772-806`; F14, FR-018, research R-16); compare the text estimate test at `combine.rs:3684-3688` with `canonical_zeros` and add the round-5 edge numbers (`9e999`, `8e999`, `-9.9e998`, `9e998`, `-8e999`, `9.99e997`, `9e-1000`, `-9e-999`); re-measure combine's reservation sweeps and update their pinned edges, listing old and new edges in the PR description; CHANGELOG line for F14 (SC-014)
+- [ ] T039 [US6] Bug-hunt review; quickstart step 4 diff empty; delete the matching baseline entries
 
 ---
 
 ## Phase 11: User Story 1 + 2 — PR-11 remaining Wasm documents (bug hunt)
 
-- [ ] T039 [US1] Add walkers for the parent-link, FHGM, SeqCol and vital-stats documents in `crates/fair-bioheaders-tools/src/binding/document.rs`
-- [ ] T040 [US1] Replace `parentlinks_document`'s piece estimate, `largest_piece`, `reference_tree`, `value_tree`, `TREE_NODE`, `lines_room`, `reserve_fhgm_room` and the SeqCol and vital-stats document sizing in `crates/fair-bioheaders-tools-wasm/src/api.rs`
-- [ ] T041 [US1] Empty `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` and assert in the Node harness that it is empty from now on (SC-002, SC-005)
-- [ ] T042 [US6] Bug-hunt review; quickstart step 4 diff empty
+- [ ] T040 [US1] Add walkers for the parent-link, FHGM, SeqCol and vital-stats documents in `crates/fair-bioheaders-tools/src/binding/document.rs`
+- [ ] T041 [US1] Replace `parentlinks_document`'s piece estimate, `largest_piece`, `reference_tree`, `value_tree`, `TREE_NODE`, `lines_room`, `reserve_fhgm_room` and the SeqCol and vital-stats document sizing in `crates/fair-bioheaders-tools-wasm/src/api.rs`
+- [ ] T042 [US1] Empty `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` and assert in the Node harness that it is empty from now on (SC-002, SC-005)
+- [ ] T043 [US6] Bug-hunt review; quickstart step 4 diff empty
 
 **Checkpoint**: US1 is complete: no Wasm estimator remains; the oracle gates with an empty baseline.
 
@@ -139,19 +143,19 @@ lines in its description.
 
 ## Phase 12: User Story 2 — PR-12 C ABI onto the layer (bug hunt)
 
-- [ ] T043 [US2] Replace `migrate_failure`, `migrate_bad_options`, `migrate_options`, `migrated_result`'s document and `camel_document` in `crates/fair-bioheaders-tools-capi/src/lib.rs` with `binding::options`, `binding::failure` and `binding::document::write(.., KeyStyle::Camel)`
-- [ ] T044 [US2] Move the in-scope C ABI documents (report, header report, combine/strip/convert, parent links, FHGM, SeqCol, vital stats) onto the same walkers, with size limits checked by `binding::document::count` before writing (FR-017)
-- [ ] T045 [US2] Confirm `fhcore.h` is unchanged (the `header` job) and ABI stays 0.8; shrink `known-differences.json`
-- [ ] T046 [US6] Bug-hunt review of the C ABI's error and memory paths
+- [ ] T044 [US2] Replace `migrate_failure`, `migrate_bad_options`, `migrate_options`, `migrated_result`'s document and `camel_document` in `crates/fair-bioheaders-tools-capi/src/lib.rs` with `binding::options`, `binding::failure` and `binding::document::write(.., KeyStyle::Camel)`
+- [ ] T045 [US2] Move the in-scope C ABI documents (report, header report, combine/strip/convert, parent links, FHGM, SeqCol, vital stats) onto the same walkers, with size limits checked by `binding::document::count` before writing (FR-017)
+- [ ] T046 [US2] Confirm `fhcore.h` is unchanged (the `header` job) and ABI stays 0.8; shrink `known-differences.json`
+- [ ] T047 [US6] Bug-hunt review of the C ABI's error and memory paths
 
 ---
 
 ## Phase 13: User Story 2 — PR-13 PyO3 onto the layer (bug hunt)
 
-- [ ] T047 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents; where PyO3 applies a document size limit, check it with `binding::document::count` (FR-017)
-- [ ] T048 [US2] Route `options`, `options_part`, `migrate_err` and `ledger_merge` in `crates/fair-bioheaders-tools-python/src/migrate.rs` and the matching paths in `crates/fair-bioheaders-tools-python/src/lib.rs` through `binding::options` and `binding::failure`
-- [ ] T049 [US2] Empty `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (SC-006)
-- [ ] T050 [US6] Bug-hunt review of the PyO3 paths
+- [ ] T048 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents; where PyO3 applies a document size limit, check it with `binding::document::count` (FR-017)
+- [ ] T049 [US2] Route `options`, `options_part`, `migrate_err` and `ledger_merge` in `crates/fair-bioheaders-tools-python/src/migrate.rs` and the matching paths in `crates/fair-bioheaders-tools-python/src/lib.rs` through `binding::options` and `binding::failure`
+- [ ] T050 [US2] Empty `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (SC-006)
+- [ ] T051 [US6] Bug-hunt review of the PyO3 paths
 
 **Checkpoint**: US2 is complete.
 
@@ -159,39 +163,39 @@ lines in its description.
 
 ## Phase 14: User Story 3 — PR-14 contract, case set, Rust runner
 
-- [ ] T051 [US3] Copy `specs/021-shared-binding-layer/contracts/host-file-safety.md` rules into the case set `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json` (≥ 40 cases covering FR-027, each with its `rule`; tagged per data-model.md, including `unicode-version-sensitive` cases for F9)
-- [ ] T052 [P] [US3] Validate the case file against `specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json` in `crates/fair-bioheaders-tools/tests/file_safety.rs` (schema checked with the engine's own `jsonschema`)
-- [ ] T053 [US3] Implement the Rust runner in `crates/fair-bioheaders-tools/tests/file_safety.rs` over `check_paths`, `AtomicOutput`, `migrate_path` and strip and combine path outputs, with race hooks in `crates/fair-bioheaders-tools/src/migrate/file.rs` (`#[cfg(test)]`); an applicable case that is skipped fails
-- [ ] T054 [US3] List the engine's current failures (expected F11, F13, F1 for strip/combine, F7) in `crates/fair-bioheaders-tools/tests/data/file-safety/expected-fail.json` (may only shrink)
+- [ ] T052 [US3] Copy `specs/021-shared-binding-layer/contracts/host-file-safety.md` rules into the case set `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json` (≥ 40 cases covering FR-027, each with its `rule`; tagged per data-model.md, including `unicode-version-sensitive` cases for F9)
+- [ ] T053 [P] [US3] Validate the case file against `specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json` in `crates/fair-bioheaders-tools/tests/file_safety.rs` (schema checked with the engine's own `jsonschema`)
+- [ ] T054 [US3] Implement the Rust runner in `crates/fair-bioheaders-tools/tests/file_safety.rs` over `check_paths`, `AtomicOutput`, `migrate_path` and strip and combine path outputs, with race hooks in `crates/fair-bioheaders-tools/src/migrate/file.rs` (`#[cfg(test)]`); an applicable case that is skipped fails
+- [ ] T055 [US3] List the engine's current failures (expected F11, F13, F1 for strip/combine, F7) in `crates/fair-bioheaders-tools/tests/data/file-safety/expected-fail.json` (may only shrink)
 
 ---
 
 ## Phase 15: User Story 3 — PR-15 engine `replace-only` fixes (F11, F13)
 
-- [ ] T055 [US3] `stat` the input before opening it and refuse a non-regular input as `bad-options` in `crates/fair-bioheaders-tools/src/migrate/file.rs` (`p12: :1666`; F11), with a FIFO test that would block today
-- [ ] T056 [US3] Cut NAME to 64 characters and 128 bytes and cap attempts at 16 in `AtomicOutput::create_unguarded` (`p12: crates/fair-bioheaders-tools/src/migrate/paths.rs:410-415`; F13), with a 250-byte target name test
-- [ ] T057 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11 and F13
+- [ ] T056 [US3] `stat` the input before opening it and refuse a non-regular input as `bad-options` in `crates/fair-bioheaders-tools/src/migrate/file.rs` (line 1666; F11), with a FIFO test that would block today
+- [ ] T057 [US3] Cut NAME to 64 characters and 128 bytes and cap attempts at 16 in `AtomicOutput::create_unguarded` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; F13), with a 250-byte target name test
+- [ ] T058 [US3] Shrink `expected-fail.json`; CHANGELOG lines for F11 and F13
 
 ---
 
 ## Phase 16: User Story 3 — PR-16 one engine writer, two profiles (bug hunt)
 
-- [ ] T058 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
-- [ ] T059 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
-- [ ] T060 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
-- [ ] T061 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
-- [ ] T062 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
+- [ ] T059 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
+- [ ] T060 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
+- [ ] T061 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
+- [ ] T062 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
+- [ ] T063 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
 
 ---
 
 ## Phase 17: User Story 4 — PR-17 Windows identity and gating (D1, D2, D3)
 
-- [ ] T063 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
-- [ ] T064 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
-- [ ] T065 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
-- [ ] T066 [P] [US4] Allow the new licences in `deny.toml`; add `cargo-vet` audits or exemptions; list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
-- [ ] T067 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (about lines 1207-1213, 1239, 1407, 1732) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (about lines 307-312, 365-368) (D2, SC-011)
-- [ ] T068 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
+- [ ] T064 [US4] Add `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in `crates/fair-bioheaders-tools/Cargo.toml`; update `Cargo.lock` and `crates/fair-bioheaders-tools-wasm/Cargo.lock` (`tests/lockfile.rs` must agree)
+- [ ] T065 [US4] Use `same_file::Handle` for Windows identity in `fsafe.rs` (`check_paths`, the opened-input recheck that `opened_identity` skips today) and in strip and combine's `same_file` (`strip.rs:1306-1331`; F4, F10)
+- [ ] T066 [P] [US4] Add `cfg(windows)` tests in `crates/fair-bioheaders-tools/src/fsafe.rs` tests: hard links refused, opened-input recheck, read-only target kept, case-variant new names, unpaired-surrogate name kept (FR-033)
+- [ ] T067 [P] [US4] Allow the new licences in `deny.toml`; add `cargo-vet` audits or exemptions; list `same-file`, `winapi-util` and `windows-sys` in `crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml` and the C ABI notices for Windows artifacts only; confirm `cargo tree --target x86_64-unknown-linux-gnu` has none of them (FR-031)
+- [ ] T068 [P] [US4] Rewrite the Windows identity text in `specs/020-spec-v1-support/contracts/migrate.md` (lines 1209-1213, 1241, 1409, 1734) to the D1 rule and mark the gap closed in the T054a item 8 notes of `specs/020-spec-v1-support/tasks.md` (lines 307-313, 364-367) (D2, SC-011)
+- [ ] T069 [US4] Fix the remaining items of `specs/021-shared-binding-layer/windows-triage.md` (or file them, per plan risk 3); make `test-windows` gating in `rust-ok` in `.github/workflows/rust.yml` (SC-010)
 
 **Checkpoint**: US4 is complete for the engine.
 
@@ -199,44 +203,44 @@ lines in its description.
 
 ## Phase 18: User Story 3 — PR-18 JS host on the case set (bug hunt)
 
-- [ ] T069 [US3] Add the Node runner `crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs` reading `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json`, with `beforeOpen`/`beforeCommit` test hooks
-- [ ] T070 [US3] Compare missing-parent paths as written, never `path.resolve` (`p12: crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`; F6); temporary suffix from `[a-z0-9]`, 16 attempts (F7)
-- [ ] T071 [US3] Report an input replaced between check and open as `same-file` (`p12: index.js:1367-1369`; F12, FS-7)
-- [ ] T072 [US3] Accept `string | Buffer | URL` paths in `checkPaths`, `AtomicOutput.create` and `migrateFile`; fold only valid UTF-8 names; update `crates/fair-bioheaders-tools-wasm/js/index.d.ts` (Q5, FR-028)
-- [ ] T073 [US6] Bug-hunt review of `js/index.js` file paths against the contract
+- [ ] T070 [US3] Add the Node runner `crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs` reading `crates/fair-bioheaders-tools/tests/data/file-safety/cases.json`, with `beforeOpen`/`beforeCommit` test hooks
+- [ ] T071 [US3] Compare missing-parent paths as written, never `path.resolve` (`crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`; F6); temporary suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes (`index.js:2150-2159`; F7, FS-5)
+- [ ] T072 [US3] Report an input replaced between check and open as `same-file` (`crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; F12, FS-7)
+- [ ] T073 [US3] Accept `string | Buffer | URL` paths in `checkPaths`, `AtomicOutput.create` and `migrateFile`; fold only valid UTF-8 names; update `crates/fair-bioheaders-tools-wasm/js/index.d.ts` (Q5, FR-028)
+- [ ] T074 [US6] Bug-hunt review of `js/index.js` file paths against the contract
 
 ---
 
 ## Phase 19: User Story 3 — PR-19 Java host on the case set (bug hunt)
 
-- [ ] T074 [US3] Add `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java` reading the same case file
-- [ ] T075 [US3] Compare missing-parent paths as written, never `normalize()` (`p12: FhMigratePaths.java:123, 130`; F6); suffix from `[a-z0-9]`, 16 attempts in `FhAtomicOutput.java` (F7)
-- [ ] T076 [US3] When `fileKey` is null (Windows), check at commit that the output is not the opened input with `Files.isSameFile` in `Input.notTheOutput` (`p12: FhEngine.java:655`; F5); report a replaced input as `same-file` (`p12: FhEngine.java:697-699`; F12)
-- [ ] T077 [US3] Refuse a name whose `toString()` does not round-trip before `fold` (`p12: FhMigratePaths.java:148`) as `bad-options` (Q5)
-- [ ] T078 [US6] Bug-hunt review of the Java file paths against the contract
+- [ ] T075 [US3] Add `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java` reading the same case file
+- [ ] T076 [US3] Compare missing-parent paths as written, never `normalize()` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:123, 130`; F6); suffix from `[a-z0-9]`, 16 attempts, NAME cut to 64 characters and 128 bytes in `FhAtomicOutput.java:71-82` (F7, FS-5)
+- [ ] T077 [US3] When `fileKey` is null (Windows), check at commit that the output is not the opened input with `Files.isSameFile` in `Input.notTheOutput` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:655`; F5); report a replaced input as `same-file` (`FhEngine.java:694-702`; F12)
+- [ ] T078 [US3] Refuse a name whose `toString()` does not round-trip before `fold` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:103`) as `bad-options` (Q5)
+- [ ] T079 [US6] Bug-hunt review of the Java file paths against the contract
 
 ---
 
 ## Phase 20: User Story 3 + 5 — PR-20 Python wrapper on the case set (bug hunt)
 
-- [ ] T079 [US3] Add `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` running the `replace-or-in-place` cases through the wrapper
-- [ ] T080 [US3] Mask with `0o777` instead of `stat.S_IMODE` (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:963`; F1) and name the temporary file `.NAME.fhstrip-XXXXXX` (F7)
-- [ ] T081 [US5] Make `_descriptor_number` (`__init__.py:885-898`) agree with the engine: `None` past `u32::MAX`, for empty or non-ASCII digits, and for `bytes` paths without raising (D5, F8); add the ≥ 20-path table test of SC-009
-- [ ] T082 [US6] Bug-hunt review of the wrapper's file paths
+- [ ] T080 [US3] Add `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` running the `replace-or-in-place` cases through the wrapper
+- [ ] T081 [US3] Mask with `0o777` instead of `stat.S_IMODE` (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:963`; F1) and name the temporary file `.NAME.fhstrip-XXXXXX` (F7)
+- [ ] T082 [US5] Make `_descriptor_number` (`__init__.py:885-898`) agree with the engine: `None` past `u32::MAX`, for empty or non-ASCII digits, and for `bytes` paths without raising (D5, F8); add the ≥ 20-path table test of SC-009
+- [ ] T083 [US6] Bug-hunt review of the wrapper's file paths
 
 ---
 
 ## Phase 21: User Story 4 — PR-21 Windows host lane (Q2)
 
-- [ ] T083 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok`
+- [ ] T084 [US4] Add `file-safety-windows` to `.github/workflows/wasm.yml` (`windows-2025`; Node runner and `FileSafetyTest` only), filtered on the hosts' file code, the case file and the runners, and gating in `wasm-ok`
 
 ---
 
 ## Phase 22: Polish — PR-22 phase close
 
-- [ ] T084 Verify every success criterion SC-001 to SC-013 and attach the receipts (oracle report, quickstart step 4 digests, timing of SC-008, Windows runs) to the PR
-- [ ] T085 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
-- [ ] T086 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
+- [ ] T085 Verify every success criterion SC-001 to SC-014 and attach the receipts (oracle report, quickstart step 4 digests, timing of SC-008, Windows runs) to the PR
+- [ ] T086 [P] Cross-link `specs/021-shared-binding-layer/contracts/host-file-safety.md` from `specs/020-spec-v1-support/contracts/migrate.md` M13.1 and `specs/017-wasm-core/contracts/wasm-interface.md`
+- [ ] T087 [P] Consolidate the CHANGELOG entries (F1, F3, F11, F13, F14, D5) in `crates/CHANGELOG.md` and set `spec.md` status to "Implemented"
 
 ---
 
@@ -254,11 +258,12 @@ lines in its description.
 ## Parallel opportunities
 
 Within a PR only (tasks marked [P]); PRs themselves are serial by the maintainers' rule. Examples:
-T025 to T027 (three runners of one table); T065 to T067 (tests, supply chain, contract text).
+T025 to T027 (three runners of one table); T066 to T068 (tests, supply chain, contract text).
 
 ## Implementation strategy
 
-MVP is US1 (PR-02 to PR-11): from PR-11 on, no Wasm export can trap for memory, proven by the
-oracle. US2 (PR-12, PR-13) then removes the native duplicates. US3 and US4 follow. The whole
-phase lands before P13 (FR-056); stopping after PR-13 is possible only if the maintainers amend
-FR-056 (plan risk 1).
+US1 (PR-02 to PR-11) comes first: from PR-11 on, no Wasm export can trap for memory, proven by
+the oracle. US2 (PR-12, PR-13) then removes the native duplicates. US3 and US4 follow. None of
+these milestones is a release point: the whole phase lands before P13 (FR-056; Adam's decision A,
+2026-12-24). Stopping after PR-13 is possible only if the maintainers first amend FR-056 (plan
+risk 1).

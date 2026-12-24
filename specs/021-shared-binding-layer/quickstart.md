@@ -86,4 +86,4 @@ Expected: green and, after the D1 PR, gating (SC-010).
 - `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` is
   `{"version":1,"entries":[]}`.
 - No binding source contains a room constant or a room estimator (`grep -n "TREE_NODE\|json_room\|_tree(\|lines_room" crates/fair-bioheaders-tools-wasm/src` finds nothing; SC-005).
-- `crates/CHANGELOG.md` lists F1, F3, F11, F13 and D5 as behaviour fixes.
+- `crates/CHANGELOG.md` lists F1, F3, F11, F13, F14 and D5 as behaviour fixes.

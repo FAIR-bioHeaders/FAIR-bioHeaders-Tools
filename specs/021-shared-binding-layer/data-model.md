@@ -13,7 +13,7 @@ names; the move PRs may rename them in review.
 | Value | Used by | Rule |
 | --- | --- | --- |
 | `Snake` | Wasm, PyO3 | keys as the engine names them |
-| `Camel` | C ABI | each `snake_case` key mapped exactly as `camel_document` maps it today (`capi/src/lib.rs:5662`); values never rewritten |
+| `Camel` | C ABI | each `snake_case` key mapped exactly as `camel_document` maps it today (`crates/fair-bioheaders-tools-capi/src/lib.rs:5662`); values never rewritten |
 
 ### Sink (trait) and walkers
 

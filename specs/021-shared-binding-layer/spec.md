@@ -4,22 +4,27 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft (specify and clarify only; nothing here is planned or implemented)
+**Status**: Draft (specified, clarified and planned; nothing here is implemented)
 
 **Input**: Maintainer scope for a new FAIR-bioHeaders-Tools phase, "shared binding layer + host
 file-safety spec", which lands after specs/020 P12 (Wasm interface 0.12, `migrate`) and before
-P13 (the 0.11.0 release). It was prompted by three P12 review rounds in a row that each found a
-hand-written Wasm memory estimate that missed a case, and by JS and Java each re-implementing host
+P13 (the 0.11.0 release). It was prompted by five P12 review rounds that each found a
+hand-written Wasm memory estimate that missed a case (rounds 1 to 4 a trap, round 5 a bound that
+was not an upper bound at the 1,000-digit edge), and by JS and Java each re-implementing host
 file safety, with a lexical `..` same-file bypass through symbolically linked directories.
 
 ## Scope
 
 The Rust engine (`crates/fair-bioheaders-tools`) has three bindings: the C ABI
 (`crates/fair-bioheaders-tools-capi`, ABI 0.8), PyO3 (`crates/fair-bioheaders-tools-python`) and
-Wasm (`crates/fair-bioheaders-tools-wasm/src/api.rs`, interface 0.11 on `main`, 0.12 on the P12
-branch). Two hosts run over Wasm: JavaScript (`crates/fair-bioheaders-tools-wasm/js/index.js`) and
+Wasm (`crates/fair-bioheaders-tools-wasm/src/api.rs`, interface 0.12 on `main` since P12 merged
+as Tools#389). Two hosts run over Wasm: JavaScript (`crates/fair-bioheaders-tools-wasm/js/index.js`) and
 Java (`crates/fair-bioheaders-tools-wasm/java/.../core/`). The Python package's wrapper
-(`python/fair_bioheaders_tools/__init__.py`) is a third host that writes files itself.
+(`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`) is a third host that writes files itself.
+
+Code references are `path:line` on `main` at `9bb3d5b` (P12 merged, Tools#389). Short names:
+`strip.rs`, `combine.rs`, `json.rs`, `yaml.rs`, `value.rs` and `migrate/...` are under
+`crates/fair-bioheaders-tools/src/`, and `__init__.py` is the Python wrapper above.
 
 This phase delivers:
 
@@ -51,9 +56,10 @@ Decided by the maintainers before this specification; recorded here, not reopene
 - **D3** Add Windows engine tests to CI (`.github/workflows/rust.yml`), run only when engine code
   changes.
 - **D4** Add `MigrateError::out_of_memory_message()` (promised to David when Tools#383 closed).
-- **D5** Fix PyO3 `_descriptor_number` (`python/fair_bioheaders_tools/__init__.py:885-898`):
+- **D5** Fix PyO3 `_descriptor_number`
+  (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:885-898`):
   `int(rest)` on `/dev/fd/<thousands of digits>` raises Python's integer-string digit-limit
-  `ValueError`; the engine's `descriptor_number` (`strip.rs:1203-1219`) returns `None` past
+  `ValueError`; the engine's `descriptor_number` (`crates/fair-bioheaders-tools/src/strip.rs:1203-1219`) returns `None` past
   `u32`.
 - **D6** Investigate the ~2 s per call for an options object with ~45,000 keys (a possibly
   quadratic duplicate-key check).
@@ -78,7 +84,7 @@ Decided by the maintainers before this specification; recorded here, not reopene
   Java hosts in the same PR (FR-052).
 - Q: Which key style do shared documents use? → A: One document tree, written in either style:
   `snake_case` for Wasm and PyO3, `camelCase` for the C ABI (today the C ABI rewrites the tree
-  in `camel_document`, `capi/src/lib.rs:5662`). The style is a parameter of the writer, never a
+  in `camel_document`, `crates/fair-bioheaders-tools-capi/src/lib.rs:5662`). The style is a parameter of the writer, never a
   second builder (FR-004).
 - Q: What does "cannot under-count" mean for Wasm room? → A: Every reservation is an upper bound
   by construction, not an estimate tuned to tests: a document is sized by a counting pass of the
@@ -102,7 +108,7 @@ Decided by the maintainers before this specification; recorded here, not reopene
   neither Unix nor Windows (FR-030, FR-031).
 - Q: What is the `out_of_memory_message()` contract? → A: `Some(&str)` with the message of an
   `OutOfMemory` error (the text inside, without the `"out of memory: "` prefix that `Display`
-  adds, `migrate/mod.rs:541`), `None` for every other variant. It is public and stable, so a
+  adds, `crates/fair-bioheaders-tools/src/migrate/mod.rs:541`), `None` for every other variant. It is public and stable, so a
   binding no longer matches on the `#[non_exhaustive]` variant's fields (FR-041).
 
 ### Session 2026-12-23 (Adam's answers; all five recommendations accepted)
@@ -139,9 +145,10 @@ Whatever the input and options, each call either returns its result or fails wit
 (and an error document when that fits). The instance never traps and is never poisoned by memory
 running out.
 
-**Why this priority**: a trap loses the instance and the caller's state. Three P12 review rounds
+**Why this priority**: a trap loses the instance and the caller's state. Four P12 review rounds
 each found a new trap (ledger option and entry room; a long ledger source name cloned per entry;
-`\u`-escaped delimiters cancelling a stream's later-call room). Estimates written by hand per
+`\u`-escaped delimiters cancelling a stream's later-call room; a number's source text, longer than
+its canonical text, copied by later calls), and round 5 found a bound that was not an upper bound. Estimates written by hand per
 export keep missing cases.
 
 **Independent Test**: run the existing free-memory sweeps (`js/test/api-memory-1` to `-11`, the
@@ -169,11 +176,12 @@ and the C ABI, PyO3 and Wasm all follow. A host author sees the same usage-error
 reasons for the same mistake, whichever binding they use.
 
 **Why this priority**: each binding re-implements options reading, document building and error
-mapping today (for `migrate`: `capi/src/lib.rs:5687-5731`, `python/src/migrate.rs:107-310`,
-`wasm/src/api.rs:1726-1960`), so every fix lands three times and drifts.
+mapping today (for `migrate`: `crates/fair-bioheaders-tools-capi/src/lib.rs:5687-5731`,
+`crates/fair-bioheaders-tools-python/src/migrate.rs:107-310`,
+`crates/fair-bioheaders-tools-wasm/src/api.rs:1726-1964`), so every fix lands three times and drifts.
 
-**Independent Test**: the parity corpus (44,607 cases at the P12 head,
-`tests/parity_cases.rs:4367`) stays Wasm == native byte for byte; a new cross-binding table runs
+**Independent Test**: the parity corpus (44,607 cases on `main` after P12,
+`crates/fair-bioheaders-tools-wasm/tests/parity_cases.rs:4367`) stays Wasm == native byte for byte; a new cross-binding table runs
 each options and error case through the C ABI, PyO3 and Wasm and compares the documents (after
 the key-style mapping) and the codes and reasons.
 
@@ -222,7 +230,7 @@ A Windows user gets the same same-file protection as on Unix: hard links and the
 compared by file identity, not by canonical path, and CI proves it on every engine change.
 
 **Why this priority**: the engine's Windows identity is the canonical path
-(`migrate/paths.rs:92-133`), which misses hard links and skips the opened-input recheck, while
+(`crates/fair-bioheaders-tools/src/migrate/paths.rs:94-133`), which misses hard links and skips the opened-input recheck, while
 the contract text claims the volume serial number and file index. No CI lane runs Windows.
 
 **Independent Test**: the Windows CI lane runs the engine tests, including the `cfg(windows)`
@@ -341,6 +349,11 @@ filed.
 - **FR-017**: Where the C ABI or PyO3 applies a document size limit, it MUST use the same sizing
   to refuse a document over it before building it, so all bindings refuse the same inputs as too
   large.
+- **FR-018**: Every engine-side room or memory estimate that counts the zeros a number's
+  exponent expands to MUST count exactly the zeros `Number::canonical` writes (the rule of
+  `Number::canonical_zeros`), including at the 1,000-digit edge (`9e999`, `8e999`, `9.99e997`,
+  `9e-1000`); no estimate may judge a number "not expanded" that `canonical` expands (Findings
+  F14).
 
 **C. Host file safety**
 
@@ -384,7 +397,8 @@ filed.
 
 - **FR-030**: On Windows the engine MUST use the `same-file` crate (`cfg(windows)` only) for file
   identity in `check_paths`, in the opened-input recheck, and in strip and combine's `same_file`
-  (`strip.rs:1318-1330`, today canonical paths, then equal size and times); the canonical-path
+  (`crates/fair-bioheaders-tools/src/strip.rs:1318-1330`, today canonical paths, then equal size
+  and times); the canonical-path
   fallback MUST remain only for targets that are neither Unix nor Windows.
 - **FR-031**: The engine MUST stay `#![forbid(unsafe_code)]`; the new dependency MUST pass
   `cargo-deny` and the supplemental `cargo-vet` lane, and MUST NOT appear in non-Windows builds
@@ -396,10 +410,10 @@ filed.
   the opened-input recheck; a read-only target kept; case-variant new names; an unpaired-surrogate
   name kept exactly.
 - **FR-034**: `contracts/migrate.md` MUST say one thing about Windows identity, the D1 rule,
-  wherever it is stated (today: the canonical path at about lines 1207-1213,
-  `GetFileInformationByHandle` at about line 1239, and the volume serial and file index at about
-  lines 1407 and 1732), and the T054a item 8 notes in `tasks.md` (about lines 307-312 and 365-368)
-  MUST record the gap as closed by D1.
+  wherever it is stated (on `main`: the canonical path at lines 1209-1213,
+  `GetFileInformationByHandle` at line 1241, and the volume serial and file index at lines 1409
+  and 1734), and the T054a item 8 notes in `specs/020-spec-v1-support/tasks.md` (lines 307-313
+  and 364-367) MUST record the gap as closed by D1.
 
 **E. Decided fixes**
 
@@ -411,8 +425,10 @@ filed.
   and for a non-ASCII-digit string; it MUST never raise.
 - **FR-043**: The cause of the ~2 s per call for ~45,000-key options MUST be identified and
   fixed. The leading suspect is the JSON reader's duplicate-key check, a linear scan per key
-  (`json.rs:343`, `items.iter().any(...)`, quadratic in the number of keys), while the YAML reader
-  already uses one hash lookup per key (`yaml.rs:1961-1964`). The fix MUST keep which key is
+  (`crates/fair-bioheaders-tools/src/json.rs:343`, `items.iter().any(...)`, quadratic in the number
+  of keys), while the YAML reader already uses one hash lookup per key
+  (`crates/fair-bioheaders-tools/src/yaml.rs:798`, `keys.insert`; its linearity test
+  `duplicate_key_check_is_linear` is at `yaml.rs:1964`). The fix MUST keep which key is
   reported and the reported position.
 - **FR-044**: Every other quadratic step found on the same path (object member lookup in options,
   merge, or document writing) MUST be fixed or recorded with its measured cost.
@@ -457,10 +473,12 @@ filed.
   result or `FH_E_RANGE`.
 - **SC-002**: For every parity case and every sweep step, the measuring oracle finds the reserved
   room at least the measured peak (0 violations).
-- **SC-003**: The three P12 review cases (ledger option and entry room; a long ledger source name
-  cloned per entry; `\u`-escaped delimiters and the later-call room) each have a regression test
-  that fails on the hand-written estimates and passes on the shared layer.
-- **SC-004**: The parity corpus (44,607 cases at the P12 head, plus any added) is Wasm == native
+- **SC-003**: The P12 review cases (rounds 1 to 4: ledger option and entry room; a long ledger
+  source name cloned per entry; `\u`-escaped delimiters and the later-call room; a long-source-text
+  number in later calls; round 5: the `9e999` edge numbers) each have an oracle regression case
+  that passes on the shared layer with 0 violations, and the PR that adds it records that the case
+  reports a violation when the P12 fix it guards is reverted locally.
+- **SC-004**: The parity corpus (44,607 cases on `main` after P12, plus any added) is Wasm == native
   for 100% of cases.
 - **SC-005**: Hand-written room estimates in the bindings fall to zero: no binding computes room
   from raw text or keeps its own per-export constant (the shared layer holds the only sizing code).
@@ -480,11 +498,16 @@ filed.
   contradictions in a search for "Windows" near "identity").
 - **SC-012**: Each binding's move PR records its review and the disposition of 100% of findings.
 - **SC-013**: No new compiler, clippy or `cargo-deny` warnings; MSRV 1.85 build passes.
+- **SC-014**: Combine's room charges at least the zeros `canonical` writes for each of the P12
+  round-5 edge numbers (`9e999`, `8e999`, `-9.9e998`, `9e998`, `-8e999`, `9.99e997`, `9e-1000`,
+  `-9e-999`): 0 under-counts in the engine test of FR-018.
 
 ## Assumptions
 
-- The P12 branch (`v1-p12-wasm`, Wasm 0.12 with `migrate`) merges before this phase starts, and
-  this phase starts from that `main`.
+- P12 (`v1-p12-wasm`, Wasm 0.12 with `migrate`) merged to `main` as Tools#389 (merge commit
+  `9bb3d5b`), and this phase starts from that `main`.
+- The whole phase (PR-01 to PR-22) lands before the 0.11.0 engine release (maintainer decision
+  A, 2026-12-24); FR-056 stands as written.
 - `migrate`, C ABI 0.8 and Wasm 0.11/0.12 are unreleased, so their internals and, where needed,
   their document bytes may change before 0.11.0 (with CHANGELOG notes).
 - The measuring oracle runs inside the Wasm module's own allocator (research R-01): a native
@@ -499,32 +522,41 @@ filed.
 ## Findings while reading the code (not fixed here)
 
 These were noticed while grounding this specification. They are inputs to the bug hunt (User
-Story 6), not decisions. Paths are relative to the repository root; `p12:` marks the P12 branch.
+Story 6), not decisions. Paths are relative to the repository root and lines are as of `main` at
+`9bb3d5b` (P12 merged, Tools#389). Short names: `strip.rs`, `combine.rs`, `json.rs`, `yaml.rs`
+and `value.rs` are under `crates/fair-bioheaders-tools/src/`; `__init__.py` is
+`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`.
 
-- **F1** Mode bits: the migrate engine copies only `0o777` (`p12: migrate/paths.rs:522-523`), and
-  Java uses `PosixFilePermission` (no set-user-ID bits), but the JS host copies `0o7777`
-  (`p12: js/index.js:2142`), so a JS-written output can inherit set-user-ID, set-group-ID or sticky
-  bits. The engine's strip and combine writers copy the full permissions too
-  (`strip.rs:1178`, `combine.rs:1853`), and so does the Python wrapper
-  (`__init__.py:963`, `stat.S_IMODE`). P12 fixes the JS host itself before it merges; this phase
-  fixes strip, combine and the Python wrapper (and the case set pins the rule for every host).
+- **F1** Mode bits: the migrate engine copies only `0o777`
+  (`crates/fair-bioheaders-tools/src/migrate/paths.rs:522-523`), Java uses `PosixFilePermission`
+  (no set-user-ID bits), and P12 fixed the JS host to copy `0o777` too
+  (`crates/fair-bioheaders-tools-wasm/js/index.js:2144`; it copied `0o7777` before P12 review
+  round 4). The engine's strip and combine writers still copy the full permissions
+  (`strip.rs:1178`, `combine.rs:1853`), and so does the Python wrapper (`__init__.py:963`,
+  `stat.S_IMODE`), so their outputs can inherit set-user-ID, set-group-ID or sticky bits. This
+  phase fixes strip, combine and the Python wrapper (and the case set pins the rule for every
+  host).
 - **F2** JSON duplicate-key check is quadratic (`json.rs:343`), the likely cause of D6.
-- **F3** Wasm `engine_new` reads its options with `serde_json` (`wasm/src/api.rs:210` on `main`,
-  `p12: :236`), which keeps
-  the last of duplicate keys instead of refusing them, and reserves no room before reading.
+- **F3** Wasm `engine_new` reads its options with `serde_json`
+  (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`), which keeps the last of duplicate keys
+  instead of refusing them, and reserves no room before reading.
 - **F4** Engine Windows identity is the canonical path, and the opened-input recheck is skipped
-  (`opened_identity` returns `None`, `p12: migrate/paths.rs:121-133`), while `migrate.md` says it
-  uses `GetFileInformationByHandle` (about line 1239). Java on Windows compares by
-  `Files.isSameFile` (volume serial and file index), so Java already catches hard links that the
-  engine misses.
+  (`opened_identity` returns `None`, `crates/fair-bioheaders-tools/src/migrate/paths.rs:121-133`),
+  while `migrate.md` says it uses `GetFileInformationByHandle` (line 1241). Java on Windows
+  compares by `Files.isSameFile` (volume serial and file index), so Java already catches hard
+  links that the engine misses.
 - **F5** Java's commit-time "output is now the input" check returns early on Windows (`fileKey`
-  is null; `p12: FhEngine.java:655`), while the JS host still compares `dev`/`ino` there.
-- **F6** When a target's directory does not exist, JS (`p12: index.js:2000, 2007`,
-  `path.resolve`) and Java (`p12: FhMigratePaths.java:123, 130`, `normalize()`) collapse `..`
-  lexically, while the engine compares the path as written; hosts can report `same-file` where
-  the engine does not (a false refusal, not a bypass).
-- **F7** The temporary-name alphabets differ: engine lower-case and digits (`paths.rs`
-  `random_suffix`), JS and Java mixed case. Harmless, but the specification should state one.
+  is null;
+  `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:655`),
+  while the JS host still compares `dev`/`ino` there.
+- **F6** When a target's directory does not exist, JS
+  (`crates/fair-bioheaders-tools-wasm/js/index.js:2000, 2007`, `path.resolve`) and Java
+  (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:123, 130`,
+  `normalize()`) collapse `..` lexically, while the engine compares the path as written; hosts can
+  report `same-file` where the engine does not (a false refusal, not a bypass).
+- **F7** The temporary-name alphabets differ: engine lower-case and digits
+  (`crates/fair-bioheaders-tools/src/migrate/paths.rs` `random_suffix`), JS and Java mixed case.
+  Harmless, but the specification should state one.
 - **F8** `_descriptor_number` (`__init__.py:894-897`) also calls `path.startswith(prefix)` with a
   `str` prefix; a `PathLike` whose `__fspath__` returns `bytes` reaches it from line 1156 and
   raises `TypeError`.
@@ -536,12 +568,24 @@ Story 6), not decisions. Paths are relative to the repository root; `p12:` marks
   that keeps its times is refused). It catches hard links only through that heuristic. D1
   should replace it with the file identity (FR-030).
 - **F11** The engine's `migrate_path` opens the input before checking its kind
-  (`p12: migrate/file.rs:1666`, `File::open`, then `is_dir`), so a FIFO with no writer blocks the
-  call; the JS and Java hosts refuse a non-regular input from `stat` before opening it.
+  (`crates/fair-bioheaders-tools/src/migrate/file.rs:1666`, `File::open`, then `is_dir` at
+  line 1675), so a FIFO with no writer blocks the call; the JS and Java hosts refuse a
+  non-regular input from `stat` before opening it.
 - **F12** An input replaced between the path check and the open is `same-file` in the engine
-  (`p12: migrate/file.rs:1679-1687`) but `bad-options` in JS (`p12: index.js:1367-1369`) and Java
-  (`p12: FhEngine.java:697-699`). The file-safety contract takes the engine's class (FS-7).
+  (`crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`) but `bad-options` in JS
+  (`crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`) and Java
+  (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:694-702`).
+  The file-safety contract takes the engine's class (FS-7).
 - **F13** `AtomicOutput` puts the whole target name into the temporary name
-  (`p12: migrate/paths.rs:410-415`), so a valid target name of more than 237 bytes makes the
-  temporary name exceed `NAME_MAX`; strip's `temporary_beside` already cuts it
-  (`strip.rs:1341-1353`).
+  (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`), so a valid target name of more
+  than 237 bytes makes the temporary name exceed `NAME_MAX`; strip's `temporary_beside` already
+  cuts it (`strip.rs:1341-1353`).
+- **F14** The engine's `pub(crate)` `Number::expanded_digits` (`value.rs:772-806`) has the
+  off-by-one that P12 review round 5 fixed in `Number::text_bytes_bound` through
+  `Number::canonical_zeros` (`value.rs:840`): it counts the mantissa's digits from its bits, at
+  most one too many, so a number at the 1,000-digit edge such as `9e999` (2 + 999 > 1,000) is
+  judged "not expanded" and counted as 0 zeros, although `canonical` writes its 999 zeros
+  (1,000 digits). Combine's room uses it (`combine.rs:615` in `record_size`, `combine.rs:643` in
+  `count_nodes`), so a combine call can reserve less than it uses at that edge; the test at
+  `combine.rs:3684-3688` compares against `expanded_digits` itself and so cannot see it. P12 left
+  it for this phase because combine's reservation sweeps assert exact edges (Tools#389).

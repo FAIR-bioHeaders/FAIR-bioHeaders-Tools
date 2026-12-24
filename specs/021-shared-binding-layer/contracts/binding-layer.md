@@ -29,12 +29,12 @@ compute room itself.
 ## BL-2 Options
 
 - `binding::options::engine(json: &[u8]) -> Result<EngineBuilder, Failure>`: the Wasm engine
-  options (today `p12: api.rs:232-285`); duplicate keys refused (F3).
+  options (today `engine_new`, `crates/fair-bioheaders-tools-wasm/src/api.rs:232-284`); duplicate keys refused (F3).
 - `binding::options::migrate(engine, json) -> Result<(MigrateOptions, RoomPlan /* later calls */), Failure>`.
 - `binding::options::migrate_part(engine, key, json)`: PyO3's per-argument parts
   (`MigrateOptions::from_part_json`).
 - `binding::options::ledger_entry(engine, json) -> Result<Option<LedgerEntry>, Failure>` (today
-  `p12: api.rs:2360-2420`, Wasm only; PyO3 builds it from a dict).
+  `ledger_entry`, `crates/fair-bioheaders-tools-wasm/src/api.rs:2369-2433`, Wasm only; PyO3 builds it from a dict).
 - Every reader is preceded by `RoomPlan::read_json(len, node_limit)` (research R-04); text over
   `metadata_bytes` is refused before any room is planned.
 

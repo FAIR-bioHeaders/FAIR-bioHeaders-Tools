@@ -2,15 +2,16 @@
 
 **Feature**: [spec.md](spec.md) | **Plan**: [plan.md](plan.md) | **Date**: 2026-12-23
 
-Every decision below is grounded in the code at the P12 head (`v1-p12-wasm`, `552c1c8`, read-only
-at `/home/awright/.cache/p14impl/v1p12`) unless it says `main`. `p12:` marks a path on that branch.
+Every decision below is grounded in the code on `main` at `9bb3d5b` (P12, `v1-p12-wasm`, merged as
+Tools#389). References are `path:line` on that commit; short engine names (`strip.rs`,
+`combine.rs`, `json.rs`, `yaml.rs`, `value.rs`) are under `crates/fair-bioheaders-tools/src/`.
 Nothing was built or run to reach these decisions; the plan's first PR exists to measure what this
 file can only reason about.
 
 ## R-01 The measuring-allocator oracle
 
 **Decision**: A test-only "room oracle" inside the Wasm module's own allocator
-(`p12: crates/fair-bioheaders-tools-wasm/src/abi.rs`, `struct Allocator`), behind a new
+(`crates/fair-bioheaders-tools-wasm/src/abi.rs:44`, `struct Allocator`), behind a new
 `room-oracle` Cargo feature that release builds never enable (checked as `fault-injection` is
 today: "Release library has no fault-injection export"). It records:
 
@@ -28,7 +29,7 @@ lines of the violations, then cleared). The Node parity replay (`js/test/parity.
 eleven sweep parts (`js/test/api-memory-*.test.js`) load the oracle build and require zero new
 violations after every case and every step. A *known-violations baseline*
 (`crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json`, keyed by export and
-`what`) holds what the oracle finds at the P12 head; it may only shrink, and each move PR deletes
+`what`) holds what the oracle finds on `main` at the phase's start; it may only shrink, and each move PR deletes
 the entries it fixes. The phase ends with the baseline empty (SC-002).
 
 A native twin is not the primary oracle: on a 64-bit host every pointer and length is twice the
@@ -43,7 +44,7 @@ without first fixing every estimate.
 
 **Alternatives considered**: (a) native counting `#[global_allocator]` in a test binary: cheap but
 the wrong sizes (above); (b) gating on the sweeps alone: the sweeps find traps only at the memory
-steps they visit, which is how three P12 rounds missed cases; (c) making reservations hold an arena
+steps they visit, which is how five P12 review rounds each missed a case; (c) making reservations hold an arena
 instead of reserve-and-release: changes the allocator's behaviour for every call and the inflater
 hand-off's guarantee; out of scope.
 
@@ -73,16 +74,16 @@ made public, or duplicated); a Cargo feature on the engine (every binding would 
 - `Count` (bytes the text will take, exactly, in a given key style);
 - `Text` (writes into a buffer allocated fallibly at the counted size, in `snake_case` or
   `camelCase`; the style maps keys exactly as `camel_document` does today,
-  `capi/src/lib.rs:5662`, which moves into the layer);
+  `crates/fair-bioheaders-tools-capi/src/lib.rs:5662`, which moves into the layer);
 - `PyBuilder`, implemented in the PyO3 crate, building Python objects directly (replacing
-  `json_to_py` over a `serde_json::Value`, `python/src/migrate.rs:46`).
+  `json_to_py` over a `serde_json::Value`, `crates/fair-bioheaders-tools-python/src/migrate.rs:46`).
 
 Wasm and the C ABI write text; PyO3 builds objects; all three walk the same walker. No
 whole-document `serde_json::Value` is built on the text path, so the document's room is the
 counted size plus the walker's own bounded working memory (a key-style buffer for the longest key,
 a number's text), which `binding::room` states as a constant derived from `size_of` on the target.
 
-**Rationale**: `parentlinks_document` (`p12: api.rs:2593`) already writes by counting then writing
+**Rationale**: `parentlinks_document` (`crates/fair-bioheaders-tools-wasm/src/api.rs:2602`) already writes by counting then writing
 exactly, and it is the one document path no review found short. Trees are what the estimates
 (`TREE_NODE = 128`, `value_tree`, `migration_tree`, `report_tree`, `diagnostic_tree`,
 `largest_piece`, `lines_room`) tried to bound.
@@ -99,10 +100,18 @@ member's `(String, Value)` slot, the path string `json.rs` builds per value, and
 at 3x while it reallocates) and `PER_BYTE` covers decoded strings (never longer than their text)
 and their copies. The node count is bounded by the text's length, because every JSON value takes
 at least one byte of text: no escape (`\u002c`) or quoting can make the bound smaller than the
-truth. The current delimiter count (`p12: api.rs:1990`, `delimiters`) goes.
+truth. The current delimiter count (`crates/fair-bioheaders-tools-wasm/src/api.rs:2001`, `delimiters`) goes.
 
 Later calls of a stream are sized from the parsed values (as `later_options_room`,
-`p12: api.rs:1925`, already does after review round 3), moved into `binding::room::options`.
+`crates/fair-bioheaders-tools-wasm/src/api.rs:1925`, already does after review round 3), moved into `binding::room::options`.
+
+Three charges P12 kept as safe but generous (Tools#389 PR body) are this decision's targets:
+each operation or edit of a stream's later calls charged 8 nodes at 256 bytes plus 64 bytes of
+text at 12 bytes a byte (about 2.8 KiB; `crates/fair-bioheaders-tools-wasm/src/api.rs:1931-1940`); each zero an exponent expands to
+charged at 12 bytes on every later call (`crates/fair-bioheaders-tools-wasm/src/api.rs:1971-1978`); and junk ledgers given to
+`fh_migrate_ledger_merge` charged 256 bytes per node (`crates/fair-bioheaders-tools-wasm/src/api.rs:2460`), so 1 MiB of `[0,...]` reaches
+`bad-ledger` only from about 141 MiB free. PR-08 replaces them with plans from parsed values and
+lowers each only as far as the oracle proves safe (plan "Over-reservations P12 kept").
 
 **Rationale**: it is a proof, not a tuning; the oracle (R-01) checks the constants.
 
@@ -113,8 +122,8 @@ one `Failure { code, reason, message, document: Option<walker> }`. The codes are
 `fh_rc` values the Wasm crate already mirrors (`rc::INVALID_ARGUMENT`, `rc::RANGE`,
 `rc::INTERNAL`, ...); PyO3 maps codes to its exception classes in one place. Out-of-memory
 messages come from `MigrateError::out_of_memory_message()` (D4). The Wasm "document may be absent
-near full memory; message cut to its first KiB" rule (`p12: api.rs:1742-1820`) becomes the layer's
-rule for every binding that reserves; the cut writer (`Cut`) moves with it.
+near full memory; message cut to its first KiB" rule (`migrate_failure`, `crates/fair-bioheaders-tools-wasm/src/api.rs:1742-1820`) becomes the layer's
+rule for every binding that reserves; the cut writer (`Cut`, `crates/fair-bioheaders-tools-wasm/src/api.rs:1822-1842`) moves with it.
 
 ## R-06 The 45,000-key slowdown (D6, F2)
 
@@ -122,8 +131,9 @@ rule for every binding that reserves; the cut writer (`Cut`) moves with it.
 key) becomes one hash lookup per key: a `HashSet<&str>`-like index over the keys already read,
 built only once an object passes 16 members (small objects keep the scan, which is faster and
 allocation-free). The duplicate is still the second occurrence, with the same message
-(`Duplicate JSON object key: <py_repr>`) and line, as the YAML reader's linear check
-(`yaml.rs:1961-1975`) does. The fix PR measures the remaining cost of 45,000 and 90,000 keys
+(`Duplicate JSON object key: <py_repr>`) and line. The YAML reader already checks with one hash
+lookup per key (`yaml.rs:798`, `keys.insert` into a per-mapping `HashSet`), and its test
+`duplicate_key_check_is_linear` (`yaml.rs:1964`) is the model for the JSON test. The fix PR measures the remaining cost of 45,000 and 90,000 keys
 end to end through `MigrateOptions::from_json` and the Wasm and PyO3 entry points, and names any
 other step over 10% of the time (FR-044); object member lookup over `Vec<(String, Value)>` in
 options and merge is the next suspect.
@@ -136,7 +146,7 @@ options and merge is the next suspect.
 `crates/fair-bioheaders-tools/Cargo.toml`. `Handle::from_path` gives the identity for
 `check_paths` and strip and combine's `same_file` (`strip.rs:1306-1331`, whose size-and-times
 heuristic goes); `Handle::from_file` on the opened input gives the handle recheck that
-`opened_identity` (`p12: migrate/paths.rs:121-133`) skips today. Identity becomes one type for
+`opened_identity` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:121-133`) skips today. Identity becomes one type for
 all platforms: Unix `(dev, ino)`, Windows `same_file::Handle` equality (volume serial number and
 file index), other targets the canonical path.
 
@@ -191,7 +201,8 @@ Python: monkeypatching `os.stat`/`os.replace` as the wrapper module sees them).
 UTF-8 (a `Buffer` that is not is compared byte for byte, as the engine keeps invalid runs exactly).
 Java uses `Path` as given; a name whose `toString()` does not round-trip to the same `Path`
 (`Path.of(p.toString()).equals(p)` fails) is `bad-options` before any comparison, so the lossy
-`fold(name.toString())` (`p12: FhMigratePaths.java:148`) never compares replaced characters.
+`fold(file.toString())` (`crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhMigratePaths.java:103`; `fold` itself at line 147) never
+compares replaced characters.
 Cases tagged `non-utf8` run on Linux only (macOS refuses such names; Windows has unpaired
 surrogates instead, tagged `windows-surrogate`, engine only).
 
@@ -236,9 +247,31 @@ locally and pushed after the previous merges.
 
 ## R-15 Engine options in Wasm (F3)
 
-**Decision**: `engine_new` (`p12: api.rs:236`, `serde_json::from_slice`) reads through
+**Decision**: `engine_new` (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`, `serde_json::from_slice`) reads through
 `binding::options::engine` on the engine's JSON reader: duplicate keys refused
 (`FH_E_INVALID_ARGUMENT`, as an unknown key is today), the read room reserved first. This changes
 released Wasm 0.10 behaviour for a document with a duplicate key (accepted, last wins, before), so
 it is listed in `crates/CHANGELOG.md` as a fail-closed fix under constitution III; see the plan's
-open risk 1.
+risk 2.
+
+## R-16 Combine's expanded-zero count (F14)
+
+**Decision**: Combine's room (`record_size`, `combine.rs:615`; `count_nodes`, `combine.rs:643`)
+counts expanded zeros with `Number::canonical_zeros` (`value.rs:840`), the exact rule P12 review
+round 5 added for `Number::text_bytes_bound`, and the `pub(crate)` `Number::expanded_digits`
+(`value.rs:772-806`) loses its last production callers (the `value.rs` tests that compare it with
+the pre-#307 implementation, `value.rs:1516-1522`, go with it, or keep it `#[cfg(test)]`). Its estimate from the
+mantissa's bits is at most one digit high, so `9e999` (1 digit + 999 = 1,000, which `canonical`
+expands) is judged past the 1,000-digit cutoff and counted as 0 zeros: an under-count, the one
+direction a reservation must never err in. Charges may rise by up to 999 zeros ×
+`PER_EXPONENT_DIGIT` (3 bytes) per edge number, so combine's reservation sweeps, which assert
+exact edges, are re-measured in the same PR (PR-10) and their pinned edges updated with the
+measured values in the PR description. The check at `combine.rs:3684-3688` compares the text
+estimate with `canonical_zeros` and gains the round-5 edge numbers (`9e999`, `8e999`,
+`-9.9e998`, `9e998`, `-8e999`, `9.99e997`, `9e-1000`, `-9e-999`).
+
+**Rationale**: two counts of one rule drift (the defect class R-03 removes); `canonical_zeros`
+mirrors `canonical_of` and is already tested against the built text.
+
+**Alternatives considered**: fixing `expanded_digits` by counting decimal digits exactly (a third
+copy of the rule).

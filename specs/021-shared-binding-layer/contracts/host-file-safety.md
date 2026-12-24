@@ -13,6 +13,9 @@ engine's released strip and combine rules, and it is the reference the shared ca
 this contract and a host differ, the host is wrong; where it and the engine differ, the engine is
 fixed in this phase or the difference is listed under "Engine changes" below.
 
+Code references are `path:line` on `main` at `9bb3d5b` (after Tools#389); `strip.rs` and
+`combine.rs` are under `crates/fair-bioheaders-tools/src/`.
+
 ## FS-0 Terms
 
 - **Named paths** of a call: input, output, report, each ledger, patch (`migrate`); input, output
@@ -95,7 +98,7 @@ state error (code 5).
 
 After opening the input, the identity of the open handle is compared with the identity FS-2 saw.
 A difference is `same-file` ("changed identity between the path check and its opening"; the
-engine's class, `p12: migrate/file.rs:1679-1687`). After pass 1, if the input path now names
+engine's class, `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`). After pass 1, if the input path now names
 another file, the migration's status is the input-changed status, not an error (M12). Before the
 commit the output must not now be the opened input (`same-file`).
 
@@ -128,6 +131,21 @@ an I/O error and keeps the target.
 
 Another process replacing a path between a check and the open or rename that follows it. The
 rechecks (FS-2 before each commit, FS-7 after the open) narrow the window; they do not close it.
+Per platform:
+
+- Unix and macOS (engine, JS): the input is compared by handle (`fstat`), so a
+  replaced input is always caught; what stays open is a written role's path replaced between the
+  last FS-2 check and the rename (the rename then replaces whatever the path names).
+- Windows (engine after D1, JS): as Unix, with identity by volume serial number and file index;
+  the rename fails instead while another process holds the target open without delete sharing.
+- JDK hosts (Java, every platform): no handle identity, so FS-7 compares the path's attributes
+  before and after the open. With a file key (Unix) a replacement is caught unless it reuses the
+  same device and inode; without one (Windows) a replacement with the same size, modification
+  time and creation time stays undetected. Both windows are stated in the Java host's
+  documentation.
+- Python wrapper (`replace-or-in-place`): its same-file check is by path (`os.path.samefile`,
+  `__init__.py:905`), so what stays open is the window between that check and `os.replace`
+  (`__init__.py:964`).
 
 ## FS-12 Conformance
 
@@ -138,27 +156,33 @@ afterwards; message text is not compared. A runner that skips an applicable case
 ## Engine changes this contract requires
 
 - FS-3 input kinds for `replace-only`: the engine opens the input before checking its kind
-  (`p12: migrate/file.rs:1666`, `File::open` then `is_dir`), so a FIFO with no writer blocks
+  (`crates/fair-bioheaders-tools/src/migrate/file.rs:1666`, `File::open`, then `is_dir` at line 1675), so a FIFO with no writer blocks
   `migrate_path`; it must `stat` first and refuse a non-regular input (F11).
 - FS-5 mode bits for `replace-or-in-place`: `strip.rs:1178` and `combine.rs:1853` copy the full
   permissions (F1).
 - FS-5 temporary names for `replace-or-in-place`: today `temporary_beside` (`strip.rs:1334`)
   chooses its own name; it moves to the FS-5 form.
-- FS-5 name length for `replace-only`: `AtomicOutput` (`p12: migrate/paths.rs:410-415`) puts the
+- FS-5 name length for `replace-only`: `AtomicOutput` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`) puts the
   whole target name into the temporary name (name plus 18 bytes), so a valid target name of more
   than 237 bytes makes the temporary name exceed `NAME_MAX` and the call an I/O error (F13). It
   must cut NAME as strip already does (`strip.rs:1341-1353`).
 - FS-5 attempts: `temporary_beside` retries without bound (`strip.rs:1354-1364`); the JS and Java
   hosts retry 100 times; all move to 16.
-- FS-10 Windows identity: `p12: migrate/paths.rs:92-133` and `strip.rs:1318-1330` (F4, F10).
+- FS-10 Windows identity: `crates/fair-bioheaders-tools/src/migrate/paths.rs:94-133` and
+  `strip.rs:1318-1330` (F4, F10).
 
 ## Host changes this contract requires
 
-- JS: FS-2 rule 3 (`p12: index.js:2000, 2007`), FS-5 alphabet, FS-7 class for a replaced input
-  (today `bad-options`, `p12: index.js:1367-1369`), FS-9.
-- Java: FS-2 rule 3 (`p12: FhMigratePaths.java:123, 130`), FS-5 alphabet, FS-7 class
-  (`p12: FhEngine.java:697-699`) and the commit check on Windows (`p12: FhEngine.java:655`, F5),
-  FS-9 (`p12: FhMigratePaths.java:148`).
-- Python wrapper: FS-5 mode bits (`__init__.py:963`), FS-3 descriptor numbers
-  (`__init__.py:885-898`, D5, F8), FS-5 temporary name (`tempfile.mkstemp`'s
-  `.NAME.XXXXXXXX.fhstrip.tmp` today).
+- JS (`crates/fair-bioheaders-tools-wasm/js/index.js`): FS-2 rule 3 (lines 2000, 2007); FS-5
+  alphabet, attempts and NAME length (lines 2150-2159: mixed case, 100 attempts, and the whole
+  target name, so the F13 length limit applies here too); FS-7 class for a replaced input
+  (today `bad-options`, lines 1367-1369); FS-9.
+- Java (files under
+  `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/`): FS-2
+  rule 3 (`FhMigratePaths.java:123, 130`); FS-5 alphabet, attempts and NAME length
+  (`FhAtomicOutput.java:71-82`, the same three gaps as JS); FS-7 class
+  (`FhEngine.java:694-702`) and the commit check on Windows (`FhEngine.java:655`, F5); FS-9
+  (`FhMigratePaths.java:103`, where `fold(file.toString())` decodes the name).
+- Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`):
+  FS-5 mode bits (line 963), FS-3 descriptor numbers (lines 885-898, D5, F8), FS-5 temporary
+  name (`tempfile.mkstemp`'s `.NAME.XXXXXXXX.fhstrip.tmp` today, lines 949-951).
