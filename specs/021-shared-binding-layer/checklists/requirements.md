@@ -37,6 +37,6 @@
   a CI lane, named functions), and the success criteria are stated against named test suites and
   the parity corpus so they can be verified. No further iteration would remove them without
   losing the decided scope.
-- Five open questions (Q1 to Q5 in the Clarifications section) await Adam; the spec applies the
-  recommended answer to each provisionally and marks the affected requirements "(pending Qn)".
-- Ready for `/speckit-plan` once Q1 to Q5 are confirmed.
+- Q1 to Q5 were answered on 2026-12-23 (Adam accepted every recommendation) and are recorded
+  in the Clarifications section; no requirement is pending.
+- Ready for `/speckit-plan`.

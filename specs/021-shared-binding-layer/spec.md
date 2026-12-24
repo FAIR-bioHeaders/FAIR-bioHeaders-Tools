@@ -105,61 +105,30 @@ Decided by the maintainers before this specification; recorded here, not reopene
   adds, `migrate/mod.rs:541`), `None` for every other variant. It is public and stable, so a
   binding no longer matches on the `#[non_exhaustive]` variant's fields (FR-041).
 
-### Open questions for Adam (recommended answers applied provisionally)
+### Session 2026-12-23 (Adam's answers; all five recommendations accepted)
 
-The requirements below already follow each recommendation, marked "(pending Qn)". A different
-answer changes only the marked requirements.
-
-- **Q1** How far does the shared layer reach in this phase?
-  Why it matters: it sets the phase's size and which bindings' reviews it includes.
-  **Recommended: B.**
-  A: `migrate` and engine options only.
-  B: A, plus every Wasm export that reserves room by a hand-written estimate today (the report
+- Q: How far does the shared layer reach in this phase? → A: `migrate` and engine options,
+  plus every Wasm export that reserves room by a hand-written estimate today (the report
   document, header report, parent links, FHGM, combine and strip documents, SeqCol and vital
   stats documents), with their C ABI and PyO3 counterparts moved onto the same document
-  writers.
-  C: Every operation in all three bindings.
-  B removes every hand-written estimate (the source of the P12 misses) without rewriting
-  bindings that have no estimate and no duplication.
-- **Q2** Do the JS and Java file-safety cases also run on Windows in CI?
-  Why it matters: Windows is where the hosts' identity, rename and read-only behaviour differ
-  most, and D3 only covers the engine.
-  **Recommended: B.**
-  A: No; Windows host behaviour is specified but tested only by hand.
-  B: A Windows Node and Java lane that runs only the shared case set, and only when host
-  file-safety code or the cases change.
-  C: The full JS and Java suites on Windows on every change.
-- **Q3** Does the file-safety specification also cover the strip, combine and convert output
-  writers, not only `migrate`?
-  Why it matters: the engine has two write paths (strip and combine share `temporary_beside`,
-  `strip.rs:1334`, used at `strip.rs:1160` and `combine.rs:1833`; `migrate` has its own
-  `AtomicOutput`) and two same-file checks (`strip.rs:1306` `same_file`, `migrate/paths.rs`
-  `check_paths`), and the Python wrapper a third writer (`_replace`, `__init__.py:910-971`). Their rules differ on purpose (strip writes in place when
-  the directory is not writable and writes through descriptor paths; migrate never does), and
-  they already disagree on mode bits (see Findings).
-  **Recommended: B.**
-  A: `migrate` only.
-  B: Both policies, as two named profiles of one specification ("replace-only" for `migrate`,
-  "replace-or-in-place" for strip and combine), with cases for each; the engine's writers and
-  same-file checks share one implementation; released strip and combine behaviour does not change except for
-  listed bug fixes.
-  C: One policy for all writers (changes released strip behaviour; needs a deprecation path).
-- **Q4** Does the Python wrapper count as a host that must pass the shared case set?
-  Why it matters: `_replace` and `_same_file` (`__init__.py:901-971`) re-implement host file
-  safety a third time, with `os.path.samefile` and `tempfile.mkstemp`.
-  **Recommended: A** (yes, for the profile it implements).
-  A: Yes: the Python wrapper runs the cases of its profile, like JS and Java.
-  B: No: the wrapper calls the engine's writer instead and keeps no file logic.
-  C: No: out of scope for this phase.
-- **Q5** How do the JS and Java hosts treat file names that are not valid UTF-8?
-  Why it matters: the engine keeps such names exactly (`paths.rs` `fold_invalid`), but the JS
-  host accepts only string paths and Java `Path`s made from strings, so a decoded name can
-  silently become a different name, or two distinct names can become one.
-  **Recommended: A.**
-  A: Hosts take names only as given by the platform (a JS `Buffer` or `URL` path, a Java `Path`
-  from the file system) and never re-encode them; a name a host cannot represent exactly is
-  `bad-options`, never a lossy match. Cases marked `non-utf8` run on Linux.
-  B: Hosts document non-UTF-8 names as unsupported and skip those cases.
+  writers. Bindings with no estimate and no duplication are not rewritten. (Q1, option B)
+- Q: Do the JS and Java file-safety cases also run on Windows in CI? → A: Yes: a Windows Node
+  and Java lane that runs only the shared case set, and only when host file-safety code or the
+  cases change. (Q2, option B)
+- Q: Does the file-safety specification also cover the strip and combine output writers, not
+  only `migrate`? → A: Yes, as two named profiles of one specification: "replace-only"
+  (`migrate`) and "replace-or-in-place" (strip, combine), with cases for each. The engine's write
+  paths (`temporary_beside`, `strip.rs:1334`, used by strip and combine; `migrate`'s
+  `AtomicOutput`) and its same-file checks (`strip.rs:1306` `same_file`; `migrate/paths.rs`
+  `check_paths`) share one implementation. Released strip and combine behaviour does not change
+  except for listed bug fixes. (Q3, option B)
+- Q: Does the Python wrapper count as a host that must pass the shared case set? → A: Yes, for
+  the profile it implements ("replace-or-in-place": `_replace`, `_same_file`,
+  `__init__.py:901-971`). (Q4, option A)
+- Q: How do the JS and Java hosts treat file names that are not valid UTF-8? → A: Hosts take
+  names only as the platform gives them (a JS `Buffer` or `URL` path, a Java `Path` from the file
+  system) and never re-encode them; a name a host cannot represent exactly is `bad-options`, never
+  a lossy match. Cases tagged `non-utf8` run on Linux. (Q5, option A)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -230,7 +199,7 @@ same-file bypass through symbolically linked directories. A written rule and one
 every host prevents the next drift.
 
 **Independent Test**: the shared case set runs against the Rust engine, the JS host and the Java
-host (and the Python wrapper, pending Q4); every host passes every case marked for its platform.
+host and the Python wrapper (its profile); every host passes every case marked for its platform.
 
 **Acceptance Scenarios**:
 
@@ -320,9 +289,9 @@ filed.
 - A target with set-user-ID, set-group-ID or sticky bits: the new file never inherits them.
 - An input that is a FIFO, a directory or a device: refused before any open that could block.
 - A descriptor path (`/dev/stdout`, `/dev/fd/N`) as a `migrate` output: refused as not a regular
-  file; as a strip output: written in place (profile "replace-or-in-place", pending Q3).
+  file; as a strip output: written in place (profile "replace-or-in-place").
 - A non-UTF-8 name (Linux) and an unpaired-surrogate name (Windows): kept exactly; never folded
-  into another name (pending Q5 for hosts).
+  into another name; a host that cannot represent it exactly refuses it as `bad-options`.
 - A Windows path on another volume, a UNC path, a path over 260 characters.
 
 ## Requirements *(mandatory)*
@@ -331,7 +300,7 @@ filed.
 
 **A. Shared binding layer**
 
-- **FR-001**: One Rust layer MUST provide, for each operation in scope (pending Q1), the reading of
+- **FR-001**: One Rust layer MUST provide, for each operation in scope (Clarifications, Q1), the reading of
   options into engine values, the result document, the error document, and the mapping of every
   engine failure to a binding code and reason. The C ABI, PyO3 and Wasm MUST call it and MUST NOT
   keep a second implementation of any of these.
@@ -374,7 +343,7 @@ filed.
 **C. Host file safety**
 
 - **FR-020**: A written host file-safety specification MUST define, for the "replace-only"
-  profile (`migrate`) and, pending Q3, the "replace-or-in-place" profile (strip, combine): atomic
+  profile (`migrate`) and the "replace-or-in-place" profile (strip, combine): atomic
   write through a temporary file beside the target and a rename; the temporary file's name, mode
   bits and clean-up; same-file detection; lazy temporary-file creation; the recheck of the input
   against the opened handle; refusal of FIFO, directory and other non-regular inputs and targets;
@@ -396,7 +365,7 @@ filed.
   and the expected outcome (result class, roles named, file system afterwards), with platform tags
   (`unix`, `linux`, `macos`, `windows`, `non-utf8`, `needs-symlink-privilege`). Message text is not
   compared.
-- **FR-026**: The Rust engine, the JS host and the Java host (and the Python wrapper, pending Q4)
+- **FR-026**: The Rust engine, the JS host and the Java host, and the Python wrapper for its profile,
   MUST run the shared case set in CI and pass every case tagged for their platform.
 - **FR-027**: The case set MUST include at least: hard link; symbolic link; dangling final link;
   link loop; `dirlink/..` for an existing and for a new target; case and normalisation variants of
@@ -404,10 +373,10 @@ filed.
   input and as target; read-only target; read-only directory with a migrating and a non-migrating
   input; target with set-user-ID bits; input replaced between check and open; output made into the
   input before commit; a failed commit leaving the target unchanged and no temporary file.
-- **FR-028**: Host names MUST be handled as the platform gives them (pending Q5): a name a host
+- **FR-028**: Host names MUST be handled as the platform gives them (Q5): a name a host
   cannot represent exactly is `bad-options`, never compared after lossy decoding.
 - **FR-029**: Released strip and combine behaviour MUST NOT change except for the listed bug fixes
-  (pending Q3).
+  (Q3).
 
 **D. Windows**
 
@@ -495,9 +464,10 @@ filed.
   from raw text or keeps its own per-export constant (the shared layer holds the only sizing code).
 - **SC-006**: Options reading, document building and error mapping each exist once (for the
   operations in scope), measured by the absence of per-binding copies in the review of each move.
-- **SC-007**: JS and Java pass the same N file-safety cases as the Rust engine (N at least 40, every
+- **SC-007**: JS and Java (and the Python wrapper, for its profile) pass the same N file-safety
+  cases as the Rust engine (N at least 40, every
   case tagged for the platform, 0 skipped without a platform tag) on Linux and macOS, and on
-  Windows for the engine (and the hosts, pending Q2).
+  Windows for the engine and both hosts (Q2).
 - **SC-008**: Reading an options object of 45,000 distinct keys takes under 0.2 s on the CI Linux
   runner (from ~2 s), and 90,000 keys take at most 2.5 times as long as 45,000.
 - **SC-009**: `_descriptor_number` agrees with the engine on a table of at least 20 paths, including
@@ -534,7 +504,8 @@ Story 6), not decisions. Paths are relative to the repository root; `p12:` marks
   (`p12: js/index.js:2142`), so a JS-written output can inherit set-user-ID, set-group-ID or sticky
   bits. The engine's strip and combine writers copy the full permissions too
   (`strip.rs:1178`, `combine.rs:1853`), and so does the Python wrapper
-  (`__init__.py:963`, `stat.S_IMODE`).
+  (`__init__.py:963`, `stat.S_IMODE`). P12 fixes the JS host itself before it merges; this phase
+  fixes strip, combine and the Python wrapper (and the case set pins the rule for every host).
 - **F2** JSON duplicate-key check is quadratic (`json.rs:343`), the likely cause of D6.
 - **F3** Wasm `engine_new` reads its options with `serde_json` (`wasm/src/api.rs:210` on `main`,
   `p12: :236`), which keeps
