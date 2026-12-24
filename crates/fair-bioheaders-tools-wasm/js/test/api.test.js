@@ -27,7 +27,7 @@ import {
   PARENT_LINKS,
   WASM_INTERFACE,
 } from "../index.js";
-import { ORACLE, check as oracleCheck, checkProbe, checkSpentBlock, checkStep, crossings, oracleCore, oracleModule, probeCrossings, setProbe, track, violations } from "./room-oracle.js";
+import { ORACLE, check as oracleCheck, checkProbe, checkSpentBlock, checkStep, crossings, oracleCore, oracleModule, probeCrossings, refusedIn, setProbe, track, violations } from "./room-oracle.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -4572,10 +4572,14 @@ test("every export with the emergency block spent and memory full (spec 021 R-01
     try {
       const r = core.raw(name, ...flat(handle));
       assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
+      // It works in this state on main: a guard (T088) must not refuse it.
+      if (name === "fh_seqcol_stream_finish") assert.equal(r.rc, 0, r.json);
     } catch (x) {
       if (!(x instanceof FhError)) throw x;
       assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
       error = x.message;
+      assert.equal(refusedIn(error)?.export, name, `${name} trapped for another reason: ${error}`);
+      assert.match(error, /memory allocation of \d+ bytes failed/, name);
     }
     if (error !== undefined) trapped.push({ export: name, error });
   }

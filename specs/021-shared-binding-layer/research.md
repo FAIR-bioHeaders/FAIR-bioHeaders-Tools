@@ -75,8 +75,9 @@ The probes start each call with the emergency block held. A call that spends it 
 stays full does not get it back (`rearm`), and the next call has nothing to fall back on
 (Tools#320). A test therefore calls every result-returning export in that state (38, the list
 checked against the module's exports); those that trap must be exactly the baseline's
-`spent_block` list. On `main` 37 of the 38 trap, all but `fh_seqcol_stream_finish`: it is one
-gap, in no export in particular, and one guard on entry fixes it (T088).
+`spent_block` list. On `main` 37 of the 38 trap, all but `fh_seqcol_stream_finish`,
+which allocates nothing infallibly before its document's own check of the block (Tools#320), by when
+it can take the block back, and returns its result: it is one gap, in no export in particular, and one guard on entry fixes it (T088).
 
 The phase ends with the baseline empty (SC-002): no
 entries at all, fallible ones included, so each entry is removed either by fixing the

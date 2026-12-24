@@ -43,7 +43,7 @@ export function baseline() {
   const entries = new Map();
   for (const e of doc.entries) {
     assert.ok(typeof e.export === "string" && typeof e.what === "string", JSON.stringify(e));
-    assert.deepEqual(Object.keys(e.max_excess), ["node", "chicory"], `max_excess: ${JSON.stringify(e)}`);
+    assert.deepEqual(Object.keys(e.max_excess).sort(), ["chicory", "node"], `max_excess: ${JSON.stringify(e)}`);
     for (const n of Object.values(e.max_excess)) assert.ok(Number.isSafeInteger(n) && n > 0, `max_excess (positive numbers of bytes): ${JSON.stringify(e)}`);
     assert.deepEqual(Object.keys(e).sort(), ["cause", "export", "fix_in", "max_excess", "trap", "what"], `fields: ${JSON.stringify(e)}`);
     assert.ok(typeof e.trap === "boolean" && typeof e.cause === "string" && typeof e.fix_in === "string", `trap, cause, fix_in: ${JSON.stringify(e)}`);
@@ -77,7 +77,10 @@ export function checkSpentBlock(trapped) {
     return;
   }
   const { spent_block: want } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-  for (const e of want) assert.deepEqual(Object.keys(e), ["export", "fix_in"], `spent_block: ${JSON.stringify(e)}`);
+  for (const e of want) {
+    assert.deepEqual(Object.keys(e).sort(), ["export", "fix_in"], `spent_block: ${JSON.stringify(e)}`);
+    assert.ok(typeof e.export === "string" && typeof e.fix_in === "string", `spent_block: ${JSON.stringify(e)}`);
+  }
   assert.deepEqual(
     trapped.map((t) => t.export).sort(),
     want.map((e) => e.export).sort(),
