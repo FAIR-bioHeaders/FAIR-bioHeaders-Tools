@@ -37,6 +37,8 @@ evidence report (Tools#326), which is breaking for JavaScript callers of
 (additive: every 0.7 symbol is unchanged); see below. The Python binding gains
 `migrate`, and its `Engine()` default profile moves from `python` to
 `family-1` (behaviour change for callers that pass no profile); see below.
+The Wasm interface moves to 0.12 for `migrate` (additive; hosts refuse
+0.11); see below.
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -587,6 +589,64 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
   plain text (T054a item 29). Engine work runs with the interpreter
   detached; converting arguments and building the Python objects hold the
   GIL.
+
+Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
+- **Wasm interface 0.12: `migrate` in the module and its hosts** (task
+  T062; `contracts/migrate.md` M13.2, `specs/017-wasm-core/contracts/
+  wasm-interface.md`). Seven exports: `fh_migrate_bytes(e, c, p, n,
+  opts_p, opts_n)` (the M9 document in `snake_case`, `Migration::to_json`'s
+  bytes; data = the output for `migrated` without `check_only`),
+  `fh_migrate_stream_new/hash/hash_end/write/finish` (the input fed twice,
+  as `migrate_path` reads its file twice: `hash_end` answers `write` with
+  `output_bytes`, or `done` with the document; output is provisional until
+  `finish`, and a pass 2 that differs ends `refused` with
+  `MIGRATE.input-changed`) and `fh_migrate_ledger_merge(e, ledger_p,
+  ledger_n, entry_p, entry_n)` (the ledger, `Ledger::rewrite_json`'s bytes,
+  with one entry merged). Errors copy the C ABI's codes: a usage error is
+  `FH_E_INVALID_ARGUMENT` with `"reason"` its code, memory that runs out
+  `FH_E_RANGE` (never a trap: each `hash` and `write` reserves 256 KiB
+  first, and every call reserves room in proportion to its options
+  document, ledger and entry before reading them), and every failed
+  migrate call but host misuse (`FH_E_STATE`, plain) carries the M9.2
+  error document as a new trailing `"document"` key of the failure JSON
+  (built in room sized from the error; absent when that does not fit,
+  `"reason"` authoritative). An entry is read with the engine's bounded
+  JSON reader: a duplicate or unknown key is `bad-options`. `fh_stream_free` frees a migrate stream. Hosts
+  accept only 0.12. JS: `engine.migrate`, `migrateStream`
+  (`MigrateStream`), `migrateChunks`, `ledgerMerge`, and on Node
+  `migrateFile`, `checkPaths` and `AtomicOutput` (the module has no file
+  system, so the same-file check and the atomic write, M10.6, are the
+  host's); `FhError.document`. Java: `FhEngine.migrate` (whole and from a
+  `SequenceSource` read twice), `migrateStream` (`FhMigrateStream`),
+  `ledgerMerge`, `migrateFile`, `FhMigratePaths`, `FhAtomicOutput`;
+  `FhException.document()`. Both hosts' `migrateFile` opens the input
+  once, makes the temporary file only when there is output, and refuses
+  a check with an output and a migrating input without one
+  (`bad-options`); their same-file check reads an existing path as given
+  and a new one by its system-resolved parent (`link/..` is never
+  collapsed as text). The C ABI is unchanged; the engine gains two hidden
+  accessors for the module's room estimates
+  (`MigrateError::context_migration`, `Migration::source_record_values`),
+  and holds a ledger's source name once per ledger rather than once per
+  entry (a long name over many entries no longer costs entries × its
+  length; internal, no API change), and gains the hidden
+  `Number::text_bytes_bound` (a number's source and canonical text,
+  bounded without building either) and `Number::canonical_zeros` (the
+  zeros an exponent expands to, exactly). JS `AtomicOutput` copies only a
+  target's permission bits (never setuid, setgid or sticky).
+- **Tests:** 915 parity cases (`migrate`, `migrate_stream`,
+  `ledger_merge`; 44,607 in all) replayed byte for byte in Node and
+  Chicory; `tests/shapes.rs` checks the M14.4 parity set's documents,
+  outputs, usage-error document and ledger against the engine's, and that
+  the PyO3 and C ABI sources build theirs from the same values (T063);
+  `js/test/migrate-atomic.test.mjs` and `MigrateAtomicTest.java` (a
+  read-only directory, a failure before the rename, no stray temporary
+  file, same-file by identity, link and folded name, a symbolic output);
+  API tests in both hosts; memory sweeps of the chunked migrate
+  (`api-memory-10.test.js`, `FhCoreTest`): `FH_E_RANGE` or the result at
+  every step from 0 bytes free, in `hash` and `write`, plain and gzip, and
+  of large options, ledgers and entries (`api-memory-11.test.js`,
+  `FhCoreTest`). CI runs `test/*.test.mjs` too.
 
 Changed (specs/020 T022b, T022c):
 - **Behaviour change: the Python binding's `Engine()` default profile is

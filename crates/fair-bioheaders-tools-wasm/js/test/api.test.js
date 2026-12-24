@@ -3869,3 +3869,485 @@ test("the inflater's allocation is the block the engine reserved (Tools#310)", {
   assert.equal(core.rawNumber("fh_test_inflater"), 1);
   assert.equal(core.poisoned, false);
 });
+
+// ------------------------------------------------------- migrate (0.12)
+
+// A migratable FHR FASTA of about `size` bytes: the corpus record combined
+// with a one-record body of pseudo-random bases (so that its gzip is about
+// a quarter of its size, and a pass over it takes many calls), its
+// checksum stamped by combine.
+function migratable(engine, size) {
+  const body = fastaBody(size);
+  let x = 12345;
+  for (let i = 3; i < size - 1; i++) {
+    if (body[i] === 0x0a) continue;
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    body[i] = 0x41 + [0, 2, 6, 19][x >>> 30];
+  }
+  return engine.combine(corpus("valid/fasta-lf.fhr.fasta"), body, COMBINE).output;
+}
+
+// Migrate `data` through a migrate stream, pass 1 in `hashSizes` chunks,
+// pass 2 in `writeSizes` (the same bytes unless `second`): the document
+// and every output byte, concatenated.
+function migrateChunked(engine, data, opts, hashSizes, writeSizes, second = data) {
+  const s = engine.migrateStream(opts);
+  try {
+    for (const chunk of cutInto(data, hashSizes)) assert.equal(s.hash(chunk), "need-more");
+    const parts = [];
+    if (s.endHash() === "write") {
+      for (const chunk of cutInto(second, writeSizes)) parts.push(...s.pieces(chunk));
+    }
+    const r = s.finish();
+    if (r.output !== null) parts.push(r.output);
+    return { r, output: new Uint8Array(Buffer.concat(parts)) };
+  } finally {
+    s.free();
+  }
+}
+
+test("migrate: the whole input, a check, needs-input, a usage error with its document (interface 0.12)", { skip }, () => {
+  const core = load();
+  const engine = core.engine();
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const r = engine.migrate(file, { container: "fasta" });
+  assert.equal(r.status, "migrated");
+  assert.equal(r.target.release, "v1.0.0");
+  assert.equal(typeof r.json, "string");
+  assert.equal(r.output_bytes, r.output.length);
+  // The output migrates no further, and verifies.
+  const again = engine.migrate(r.output);
+  assert.equal(again.status, "unchanged");
+  assert.equal(again.output, null);
+  // A check decides the same status, without output.
+  const check = engine.migrate(file, { check: true });
+  assert.equal(check.status, "migrated");
+  assert.equal(check.output, null);
+  // Options as values and as JSON text give the same document.
+  const edits = [{ op: "set", path: "/genome", value: "Edited" }];
+  assert.equal(engine.migrate(file, { edits }).json, engine.migrate(file, { edits: JSON.stringify(edits) }).json);
+  assert.equal(engine.migrate(file, { label: "g.fhr.fa" }).ledger_entry.file, "g.fhr.fa");
+  const needs = engine.migrate(file, { edits: [{ op: "remove", path: "/taxon/uri" }] });
+  assert.equal(needs.status, "needs-input");
+  assert.equal(needs.output, null);
+  assert.ok(needs.needs.length > 0);
+  // A usage error: FhError 3, its code the reason, the M9.2 document.
+  assert.throws(
+    () => engine.migrate(file, { edits: [{ op: "remove", path: "/nope" }] }),
+    (e) => e instanceof FhError && e.code === 3 && e.reason === "pointer-not-found" && e.document.status === "usage-error" && e.document.error.code === "pointer-not-found",
+  );
+  for (const opts of [{ nope: 1 }, { check: "yes" }, { label: 5 }, { operations: "{" }, { operations: "[] , 1" }, null, 5]) {
+    assert.throws(() => engine.migrate(file, opts), (e) => e instanceof FhError && e.code === 3, JSON.stringify(opts));
+  }
+  assert.throws(() => engine.migrate(file, { container: 42 }), (e) => e instanceof FhError && e.code === 3 && e.reason === "bad-options");
+  assert.equal(core.poisoned, false);
+  engine.free();
+});
+
+test("migrateStream and migrateChunks give migrate's document and output however the passes are split (interface 0.12)", { skip }, async () => {
+  const core = load();
+  const engine = core.engine();
+  const file = migratable(engine, 3 * 2 ** 20);
+  const reference = engine.migrate(file);
+  assert.equal(reference.status, "migrated");
+  for (const data of [file, gzipSync(file), gzipMembers(file, 65280)]) {
+    const whole = engine.migrate(data);
+    assert.equal(whole.status, "migrated");
+    assert.deepEqual(whole.output, reference.output);
+    for (const [hashSizes, writeSizes] of [[1 << 20, 1 << 20], [4093, 65536], [65536, [1, 1, 7, 2 ** 22]]]) {
+      const { r, output } = migrateChunked(engine, data, {}, hashSizes, writeSizes);
+      assert.equal(r.json, whole.json);
+      assert.deepEqual(output, reference.output);
+    }
+    const pieces = [];
+    const viaChunks = await engine.migrateChunks(() => cutInto(data, 65536), (piece) => pieces.push(piece));
+    assert.equal(viaChunks.json, whole.json);
+    assert.equal(viaChunks.output, undefined);
+    assert.deepEqual(new Uint8Array(Buffer.concat(pieces)), reference.output);
+  }
+  // A status decided in pass 1 ends it: "done", finish returns the document.
+  const s = engine.migrateStream({ check: true });
+  s.hash(file);
+  assert.equal(s.endHash(), "done");
+  assert.equal(s.done, true);
+  assert.equal(s.finish().json, engine.migrate(file, { check: true }).json);
+  s.free();
+  s.free();
+  // A call out of order finishes the stream, as any call failure does.
+  const u = engine.migrateStream({ check: true });
+  u.hash(file);
+  u.endHash();
+  assert.throws(() => u.write(file), (e) => e instanceof FhError && e.code === 5 && /no second pass/.test(e.message));
+  assert.throws(() => u.finish(), (e) => e instanceof FhError && e.code === 5);
+  u.free();
+  // A second pass that differs is refused (MIGRATE.input-changed).
+  const changed = file.slice();
+  changed[changed.length - 2] = changed[changed.length - 2] === 0x41 ? 0x43 : 0x41;
+  const { r } = migrateChunked(engine, file, {}, 65536, 65536, changed);
+  assert.equal(r.status, "refused");
+  assert.equal(r.output, null);
+  assert.ok(r.json.includes("MIGRATE.input-changed"), r.json);
+  // Calls out of order are FhError 5; a chunk that is not bytes FhError 3.
+  const t = engine.migrateStream();
+  assert.throws(() => t.hash("ACGT"), (e) => e instanceof FhError && e.code === 3);
+  t.hash(file);
+  assert.equal(t.endHash(), "write");
+  assert.equal(t.outputBytes, reference.output_bytes);
+  assert.throws(() => t.hash(file), (e) => e instanceof FhError && e.code === 5 && /first pass is over/.test(e.message));
+  assert.throws(() => t.write(file), (e) => e instanceof FhError && e.code === 5 && /finished/.test(e.message));
+  t.free();
+  const w = engine.migrateStream();
+  assert.throws(() => w.write(file), (e) => e instanceof FhError && e.code === 5 && /first pass is not over/.test(e.message));
+  w.free();
+  assert.throws(() => t.finish(), (e) => e instanceof FhError && e.code === 2);
+  await assert.rejects(engine.migrateChunks(() => "ACGT", () => {}), (e) => e instanceof FhError && e.code === 3);
+  assert.equal(core.poisoned, false);
+  engine.free();
+});
+
+test("ledgerMerge: an entry into a ledger, conflicts and bad ledgers (interface 0.12)", { skip }, () => {
+  const engine = load().engine();
+  const r = engine.migrate(corpus("valid/fasta-lf.fhr.fasta"), { label: "genome.fhr.fa" });
+  const ledger = engine.ledgerMerge(null, r.ledger_entry);
+  const doc = JSON.parse(ledger);
+  assert.equal(doc.ledger_version, "1.0");
+  assert.deepEqual(doc.entries, [r.ledger_entry]);
+  // The same entry again is no change; as JSON text, the same.
+  assert.equal(engine.ledgerMerge(ledger, r.ledger_entry), ledger);
+  assert.equal(engine.ledgerMerge(utf8(ledger), JSON.stringify(r.ledger_entry)), ledger);
+  assert.equal(engine.ledgerMerge(ledger, null), ledger);
+  const conflict = { ...r.ledger_entry, new: `${"B".repeat(42)}A=` };
+  assert.throws(() => engine.ledgerMerge(ledger, conflict), (e) => e instanceof FhError && e.code === 3 && e.reason === "ledger-conflict" && e.document !== null);
+  assert.throws(() => engine.ledgerMerge("{", null), (e) => e instanceof FhError && e.code === 3 && e.reason === "bad-ledger");
+  // Unknown, missing and (read by the engine's bounded reader) duplicate
+  // keys, and an entry that is not an object, are bad-options.
+  const text = JSON.stringify(r.ledger_entry);
+  const duplicate = `${text.slice(0, -1)},"old":${JSON.stringify(r.ledger_entry.old)}}`;
+  for (const entry of [{ ...r.ledger_entry, extra: 1 }, { file: "x" }, "[]", duplicate]) {
+    assert.throws(() => engine.ledgerMerge(ledger, entry), (e) => e instanceof FhError && e.code === 3 && e.reason === "bad-options", JSON.stringify(entry));
+  }
+  // A value that is not bytes, text or an object is the host's type error.
+  assert.throws(() => engine.ledgerMerge(ledger, 5), (e) => e instanceof FhError && e.code === 3);
+});
+
+sweep("memory-10")("a chunked migrate across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
+  // As the chunked combine's sweep: free memory beside the engine (and a
+  // migrate stream made before) swept upward in `coarse` steps (1 MiB)
+  // until the chunked migrate gives its result, then in `fine` steps
+  // (16 KiB) from one coarse step and BAND below that point to 256 KiB past
+  // it: every step is FH_E_RANGE (from whichever call ran out: making the
+  // stream, pass 1, its end, pass 2 or the finish) or `migrate`'s document
+  // and output byte for byte, never a trap; past the first result plus
+  // BAND, always the result. Each hash and write call reserves its working
+  // room (STREAM_ROOM) first; pass 1 of a gzip input holds two decoders and
+  // the restamp at once. A call that runs out finishes only its stream, the
+  // stream made before is unharmed and the instance stays usable. No exact
+  // edge: making the stream reads no record, but pass 1 does, and the heap
+  // it leaves follows the CSPRNG-seeded hashing (Tools#371).
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const small = corpus("valid/fasta-lf.fhr.fasta");
+  const file = migratable(load().engine(), 2 * 2 ** 20);
+  const cases = [
+    ["plain", file, 65536, 65536],
+    ["gzip (two decoders and the restamp in pass 1)", gzipSync(file, { level: 9 }), 65536, 65536],
+    ["gzip members, pass 2 growing", gzipMembers(file, 65280), 4096, [...Array(16).fill(4096), 2 ** 20]],
+  ];
+  const ranOut = new Set();
+  // Where the module itself ran out in pass 1 (not the host's copy): the
+  // free memory of each such step.
+  const hashEdges = [];
+  for (const [what, data, hashSizes, writeSizes, { coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18 } = {}] of cases) {
+    const reference = load().engine().migrate(data);
+    assert.equal(reference.status, "migrated", what);
+    const started = Date.now();
+    let attempts = 0;
+    const attempt = (free) => {
+      attempts += 1;
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      const before = engine.migrateStream();
+      const held = holdAllBut(core, free);
+      let phase = "new";
+      let calls = 0;
+      const enter = (p) => {
+        calls = p === phase ? calls + 1 : 0;
+        phase = p;
+      };
+      let s = null;
+      let r;
+      const parts = [];
+      try {
+        s = engine.migrateStream();
+        for (const chunk of cutInto(data, hashSizes)) {
+          enter("hash");
+          s.hash(chunk);
+        }
+        enter("endHash");
+        if (s.endHash() === "write") {
+          for (const chunk of cutInto(data, writeSizes)) {
+            enter("write");
+            for (const piece of s.pieces(chunk)) parts.push(piece);
+          }
+        }
+        enter("finish");
+        r = s.finish();
+        if (r.output !== null) parts.push(r.output);
+      } catch (e) {
+        assert.ok(e instanceof FhError && e.code === 4, `${what}, ${free} free (${phase}): ${e.code} ${e.message}`);
+        assert.match(e.message, /memory ran out|cannot allocate|does not fit/, what);
+        if (/cannot allocate/.test(e.message)) {
+          ranOut.add(`${phase} (the host's copy)`);
+        } else {
+          ranOut.add(calls > 0 ? `${phase} after ${phase}` : phase);
+          if (phase === "hash") hashEdges.push(free);
+          if (s !== null) {
+            assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, what);
+            assert.throws(() => s.write(utf8("A")), (x) => x instanceof FhError && x.code === 5, what);
+          }
+        }
+      } finally {
+        s?.free();
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      // The stream made before, and the instance, still work.
+      before.hash(small);
+      assert.equal(before.endHash(), "write", what);
+      before.write(small);
+      assert.equal(before.finish().status, "migrated", what);
+      before.free();
+      assert.equal(engine.verify(small).outcome, "valid", what);
+      if (r === undefined) return "range";
+      assert.equal(r.json, reference.json, `${what}, ${free} bytes free`);
+      assert.deepEqual(new Uint8Array(Buffer.concat(parts)), reference.output, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    let coarse = Infinity;
+    for (let free = 0; coarse === Infinity; free += up) {
+      if (attempt(free) === "result") coarse = free;
+    }
+    let fits = Infinity;
+    let range = 0;
+    // From 0 for a fit within 4 MiB (as `boundedSweep`): the first gzip
+    // `hash`, with two decoders and the restamp, runs out between about 32
+    // and 350 KiB free (review of P12, M3), far below the first result.
+    const from = coarse <= 2 ** 22 ? 0 : Math.max(0, coarse - up - BAND);
+    for (let free = from; free <= coarse + past; free += fine) {
+      if (attempt(free) === "result") {
+        fits = Math.min(fits, free);
+      } else {
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        range += 1;
+      }
+    }
+    assert.ok(fits <= coarse + BAND && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    console.log(`migrate stream ${what} (${data.length} bytes): its result from ${fits} bytes free beside the engine; ran out in ${[...ranOut].join(", ")} (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
+  }
+  // The module itself ran out in both passes (not only the host's copy of
+  // a chunk), each call's working room reserved before it starts.
+  assert.ok([...ranOut].some((p) => /^hash( after hash)?$/.test(p)), [...ranOut].join(", "));
+  // ... genuinely: inside the first hash call, with memory to spare beyond
+  // the coarse step at 0.
+  assert.ok(hashEdges.some((free) => free > 0), `ran out in hash at ${hashEdges.join(", ")} bytes free`);
+  assert.ok([...ranOut].some((p) => /^write( after write)?$/.test(p)), [...ranOut].join(", "));
+});
+
+// The inputs of the migrate calls that the caller controls (M12, review
+// of P12, H1): a label, operations, a ledger option, a pointer, a ledger
+// and an entry of MiBs. Each is read, held and copied only after room
+// for it is reserved, so every step of free memory, from 0 up to past the
+// first result, is FH_E_RANGE or that result byte for byte (or the same
+// usage error), never a trap. Coarse steps of `up` from 0 to the first
+// result (so no trap hides below it), then `fine` steps from one coarse
+// step and BAND below it to `past` beyond it; past the first result plus
+// BAND, always the result.
+sweep("memory-11")("migrate's options, ledgers and entries across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const MiB = 2 ** 20;
+  const b64 = (s) => createHash("sha256").update(s).digest("base64");
+  const ledgerOf = (n, tag = "") => {
+    const entries = [];
+    for (let i = 0; i < n; i++) entries.push({ file: `f${i}.fa`, header_type: "FHR", old: b64(`o${tag}${i}`), new: b64(`n${tag}${i}`) });
+    return JSON.stringify({ ledger_version: "1.0", entries });
+  };
+  // Review of P12, round 2 (M1): a ledger's source name is held once per
+  // ledger, not once per entry (it trapped: entries × name length).
+  const manyLedgers = Array.from({ length: 40 }, (_, k) => ({ source: `${"s".repeat(20000)}${k}.json`, document: ledgerOf(200, `L${k}-`) }));
+  const streamed = (opts) => (e) => {
+    const s = e.migrateStream(opts);
+    try {
+      s.hash(file);
+      const parts = [];
+      if (s.endHash() === "write") parts.push(s.write(file));
+      const r = s.finish();
+      if (r.output !== null) parts.push(r.output);
+      return { json: r.json, output: Buffer.concat(parts) };
+    } finally {
+      s.free();
+    }
+  };
+  const whole = (opts) => (e) => {
+    const r = e.migrate(file, opts);
+    return { json: r.json, output: r.output };
+  };
+  const cases = [
+    ["fh_migrate_bytes, a 1 MiB label", whole({ label: "x".repeat(MiB) })],
+    ["fh_migrate_bytes, an operation adding 1 MiB", whole({ operations: [{ op: "add", path: "/x", value: "a".repeat(MiB - 100) }] })],
+    ["fh_migrate_bytes, an operation adding 15,000 items", whole({ operations: [{ op: "add", path: "/x", value: Array(15000).fill(0) }] })],
+    ["fh_migrate_bytes, a usage error at a 1 MiB pointer", whole({ edits: [{ op: "remove", path: `/${"a".repeat(MiB)}` }] })],
+    ["fh_migrate_stream_new, a 1 MiB label", streamed({ label: "x".repeat(MiB) })],
+    ["fh_migrate_stream_new, a ledger option of 7,000 entries", streamed({ ledger: [{ source: "l.json", document: ledgerOf(7000) }] })],
+    ["fh_migrate_bytes, a ledger of 3,000 entries named by 4,000 bytes", whole({ ledger: [{ source: "s".repeat(4000), document: ledgerOf(3000) }] }), { fine: 2 ** 18, from: 0 }],
+    ["fh_migrate_stream_new, 40 ledgers of 200 entries, each named by 20,000 bytes", streamed({ ledger: manyLedgers }), { fine: 2 ** 18 }],
+    ["fh_migrate_ledger_merge, a ledger of 7,000 entries", (e) => ({ json: e.ledgerMerge(ledgerOf(7000), null) })],
+    ["fh_migrate_ledger_merge, an entry with a 2 MiB file", (e) => ({ json: e.ledgerMerge(null, { file: "f".repeat(2 * MiB), header_type: "FHR", old: b64("a"), new: b64("b") }) })],
+    ["fh_migrate_ledger_merge, 2 MiB of [0,0,...] as the entry", (e) => ({ json: e.ledgerMerge(null, `[${"0,".repeat(MiB - 1)}0]`) })],
+  ];
+  for (const [what, call, { up = 2 ** 20, fine = 2 ** 16, past = 2 ** 20, from: start } = {}] of cases) {
+    const outcome = (e) => {
+      try {
+        return call(e);
+      } catch (x) {
+        if (x instanceof FhError && x.code !== 4 && x.code !== 9) return { error: x.code, reason: x.reason };
+        throw x;
+      }
+    };
+    const reference = outcome(load().engine());
+    const started = Date.now();
+    let attempts = 0;
+    const attempt = (free) => {
+      attempts += 1;
+      const core = FhCore.fromModule(module_);
+      const engine = core.engine();
+      const held = holdAllBut(core, free);
+      let r;
+      try {
+        r = outcome(engine);
+      } catch (x) {
+        assert.ok(x instanceof FhError && x.code === 4, `${what}, ${free} free: ${x.code} ${x.message.slice(0, 200)}`);
+        // Running out is FH_E_RANGE with no reason (a usage error keeps its
+        // reason, and its code 3, even when its document does not fit:
+        // `outcome` compares those with the reference).
+        assert.equal(x.reason, null, what);
+      }
+      assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
+      for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+      assert.equal(engine.verify(file).outcome, "valid", what);
+      if (r === undefined) return "range";
+      assert.deepEqual(r, reference, `${what}, ${free} bytes free`);
+      return "result";
+    };
+    let coarse = Infinity;
+    for (let free = 0; coarse === Infinity; free += up) {
+      if (attempt(free) === "result") coarse = free;
+    }
+    let fits = Infinity;
+    let range = 0;
+    // The fine pass: from 0 when the fit is within 4 MiB (review of P12,
+    // round 2: every edge below the first result is visited, as the M3
+    // pattern), or from a case's own `from`; else from one coarse step and
+    // BAND below the coarse fit.
+    const from = start ?? (coarse <= 2 ** 22 ? 0 : Math.max(0, coarse - up - BAND));
+    for (let free = from; free <= coarse + past; free += fine) {
+      if (attempt(free) === "result") {
+        fits = Math.min(fits, free);
+      } else {
+        assert.ok(fits === Infinity || free <= fits + BAND, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
+        range += 1;
+      }
+    }
+    assert.ok(fits <= coarse + BAND && range > 0, `${what}: fits ${fits}, coarse ${coarse}, range ${range}`);
+    console.log(`${what}: its result from ${fits} bytes free beside the engine (${attempts} steps, ${(Date.now() - started) / 1000} s)`);
+  }
+});
+
+// Review of P12, round 3: a migrate stream's later calls (`hash`,
+// `endHash`, `write`, `finish`) copy the operations, edits and label and
+// reserve room for them first, sized from the parsed options. A ledger
+// document whose delimiters are written `\u002c` (`\u003a`, `\u007b`,
+// `\u005b`) in the options text once cancelled that room (the room was
+// the text's delimiters less the documents'), and `hash` trapped at 2.03
+// to 3.11 MiB free. Memory is taken AFTER the stream is made (and, in the
+// second phase, after pass 1's `hash`) with `leaveOnly`, which leaves
+// exactly `free` bytes beside the chunk the host copies in (`holdAllBut`
+// counts only memory not yet grown, so after the stream is made it would
+// leave the heap's free blocks and test nothing). Every step is FH_E_RANGE
+// or the reference, never a trap, and the instance stays usable.
+sweep("memory-11")("a migrate stream's later calls across the point where memory runs out, held after the stream is made: FH_E_RANGE or the result, never a trap", { skip }, () => {
+  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const b64 = (s) => createHash("sha256").update(s).digest("base64");
+  // A ledger option as JSON text whose document has every delimiter escaped.
+  const escapedLedger = (commas) => {
+    const document = JSON.stringify({ ledger_version: "1.0", entries: [{ file: ",".repeat(commas), header_type: "FHR", old: b64("a"), new: b64("b") }] });
+    const escaped = JSON.stringify(document).replace(/[,:{[]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+    return `[{"source":"l.json","document":${escaped}}]`;
+  };
+  const object = Object.fromEntries(Array.from({ length: 9000 }, (_, i) => [`k${i}`, 0]));
+  const cases = [
+    ["19,000 items added, a ledger of 19,010 escaped commas", { operations: [{ op: "add", path: "/x", value: Array(19000).fill(0) }], ledger: escapedLedger(19010) }],
+    ["a 9,000-key object added, a ledger of 18,010 escaped commas", { operations: [{ op: "add", path: "/x", value: object }], ledger: escapedLedger(18010) }],
+    ["a 1 MiB label", { label: "x".repeat(2 ** 20) }],
+    // Review of P12, round 4: a number keeps its source text, which a copy
+    // of the value keeps too (`1.` and 900,000 zeros is 900 KB, its
+    // canonical text `1.0`); the room once counted the canonical text and
+    // `hash` trapped at 1.13 to 1.78 MiB free. As JSON text, so the
+    // number reaches the engine as written.
+    ["an operation adding 1. and 900,000 zeros", { operations: `[{"op":"add","path":"/x","value":1.${"0".repeat(900000)}}]` }],
+    ["an operation adding 1e, 900,000 zeros and 1", { operations: `[{"op":"add","path":"/x","value":1e${"0".repeat(900000)}1}]` }],
+    ["an edit setting 1. and 900,000 zeros", { edits: `[{"op":"set","path":"/x","value":1.${"0".repeat(900000)}}]` }],
+  ];
+  const run = (s, from) => {
+    const parts = [];
+    if (from === "new") s.hash(file);
+    if (s.endHash() === "write") parts.push(s.write(file));
+    const r = s.finish();
+    if (r.output !== null) parts.push(r.output);
+    return { json: r.json, output: Buffer.concat(parts) };
+  };
+  for (const [what, opts] of cases) {
+    const reference = (() => {
+      const s = load().engine().migrateStream(opts);
+      try {
+        return run(s, "new");
+      } finally {
+        s.free();
+      }
+    })();
+    for (const from of ["new", "hash"]) {
+      const started = Date.now();
+      let fits = Infinity;
+      let range = 0;
+      // 128 KiB steps from 0 to 6 MiB (where the old traps were), then
+      // 1 MiB steps to 1 MiB past the first result.
+      for (let free = 0; free <= Math.max(fits + 2 ** 20, 6 * 2 ** 20); free += free < 6 * 2 ** 20 ? 2 ** 17 : 2 ** 20) {
+        const core = FhCore.fromModule(module_);
+        const engine = core.engine();
+        const s = engine.migrateStream(opts);
+        if (from === "hash") s.hash(file);
+        const held = leaveOnly(core, file.length + free);
+        const where = `${what}, held after ${from}, ${free} bytes free`;
+        let r;
+        try {
+          r = run(s, from);
+        } catch (x) {
+          assert.ok(x instanceof FhError && x.code === 4, `${where}: ${x.code} ${x.message.slice(0, 200)}`);
+        }
+        assert.equal(core.poisoned, false, where);
+        for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        s.free();
+        assert.equal(engine.verify(file).outcome, "valid", where);
+        if (r === undefined) {
+          assert.ok(fits === Infinity || free <= fits + BAND, `${where}: FH_E_RANGE past the first result ${fits}`);
+          range += 1;
+        } else {
+          assert.deepEqual(r, reference, where);
+          fits = Math.min(fits, free);
+        }
+      }
+      assert.ok(fits !== Infinity && range > 0, `${what}, held after ${from}: fits ${fits}, range ${range}`);
+      console.log(`${what}, held after ${from}: its result from ${fits} bytes free beside the chunk (${range} range steps, ${(Date.now() - started) / 1000} s)`);
+    }
+  }
+});

@@ -448,7 +448,7 @@ public final class FhEngine implements AutoCloseable {
      * divergences} is empty.
      *
      * <p>This Java method retains the historical report (enabled flag 1 alone) on Wasm
-     * interface 0.11. The JavaScript method also requests D4 evidence with flag 4.
+     * interface 0.11 and later. The JavaScript method also requests D4 evidence with flag 4.
      *
      * <p>The module holds the carrier and every predecessor at once (one copy of an array given
      * twice) and reserves working room before each step that grows with them; memory that runs
@@ -481,6 +481,424 @@ public final class FhEngine implements AutoCloseable {
     /** {@code fhgmCheckModels(data, predecessors, enabled, "native")}. */
     public String fhgmCheckModels(byte[] data, java.util.List<byte[]> predecessors, boolean enabled) {
         return fhgmCheckModels(data, predecessors, enabled, "native");
+    }
+
+    /**
+     * Migrate a file or metadata document held whole to FAIR-bioHeaders v1.0.0 (interface 0.12;
+     * specs/020 contracts/migrate.md), as the C ABI's {@code fh_engine_migrate_bytes} and PyO3
+     * {@code migrate_bytes}. {@code container} is any container ({@link FhCore#C_AUTO} sniffs);
+     * {@code options} is the M2 options document (JSON: {@code operations}, {@code edits}, {@code
+     * ledger} as {@code [{"source", "document"}]}, {@code check_only}, {@code label}), or null or
+     * empty for the defaults.
+     *
+     * <p>The result's {@code json} is the M9 document ({@code snake_case}: {@code status} {@code
+     * migrated}, {@code unchanged}, {@code needs-input} or {@code refused}, {@code changes}, {@code
+     * needs}, {@code ledger_entry}, ...) and its {@code data} the migrated bytes (plain, whatever
+     * the input's compression) for {@code migrated} without {@code check_only}, else empty. A
+     * usage error (M6.5) is {@link FhException} code 3 whose {@link FhException#reason()} is its
+     * code and whose {@link FhException#document()} is the M9.2 document; memory that runs out is
+     * code 4 (with the document), and the instance stays usable.
+     *
+     * @throws NullPointerException if {@code data} is null
+     */
+    public FhCore.Result migrate(int container, byte[] data, String options) {
+        java.util.Objects.requireNonNull(data, "data");
+        return core.checked("fh_migrate_bytes", handle, container, data, optionsBytes(options));
+    }
+
+    /** {@code migrate(C_AUTO, data, null)}. */
+    public FhCore.Result migrate(byte[] data) {
+        return migrate(FhCore.C_AUTO, data, null);
+    }
+
+    /**
+     * A chunked migrate (interface 0.12; see {@link FhMigrateStream}): the input fed twice, the
+     * document and output {@link #migrate(int, byte[], String)}'s however either pass is split.
+     * The options are decided when the stream is made (a usage error there is {@link
+     * FhException} code 3 with the M9.2 document).
+     */
+    public FhMigrateStream migrateStream(int container, String options) {
+        FhCore.Result r = core.checked("fh_migrate_stream_new", handle, container, optionsBytes(options));
+        return new FhMigrateStream(core, r.handle());
+    }
+
+    /**
+     * Migrate an input read twice in chunks of {@code chunkSize} bytes ({@code input.open()} once
+     * a pass; each stream is closed), writing the output to {@code out} in pieces of about 1 MiB
+     * (a metadata output whole at the end). Returns the document ({@link
+     * #migrate(int, byte[], String)}'s JSON). The output is provisional until the end (T054a item
+     * 27): a second read that differs from the first ends {@code refused} with {@code
+     * MIGRATE.input-changed} after output went to {@code out}, so write to an {@link
+     * FhAtomicOutput} and commit it only when the status is {@code migrated} ({@link
+     * #migrateFile} does).
+     *
+     * @throws NullPointerException if {@code input} or {@code out} is null, or {@code
+     *     input.open()} returns null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String migrate(int container, SequenceSource input, java.io.OutputStream out, String options,
+            int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(input, "input");
+        java.util.Objects.requireNonNull(out, "out");
+        checkChunkSize(chunkSize);
+        return migrateInto(container, input, out, options, chunkSize, new boolean[1]);
+    }
+
+    // The chunked migrate; {@code wrote[0]} is set when pass 2 ran (the input migrates and the
+    // call is not a check), the only case whose output may be committed.
+    private String migrateInto(int container, SequenceSource input, java.io.OutputStream out, String options,
+            int chunkSize, boolean[] wrote) throws IOException {
+        try (FhMigrateStream s = migrateStream(container, options)) {
+            byte[] buffer = new byte[chunkSize];
+            try (InputStream in = java.util.Objects.requireNonNull(input.open(), "input.open()")) {
+                int n;
+                while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                    s.hash(n == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, n));
+                }
+            }
+            if (s.endHash()) {
+                wrote[0] = true;
+                try (InputStream in = java.util.Objects.requireNonNull(input.open(), "input.open()")) {
+                    int n;
+                    while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+                        s.write(buffer, 0, n, out::write);
+                    }
+                }
+            }
+            FhCore.Result result = s.finish();
+            out.write(result.data());
+            return result.json();
+        }
+    }
+
+    /**
+     * Migrate the file {@code input} into {@code output} (M10.6). The two paths are checked
+     * first ({@link FhMigratePaths#check(java.nio.file.Path, java.nio.file.Path)}: the same file
+     * is {@link FhException} code 3 with reason {@code "same-file"}, an output that exists and is
+     * not a regular file reason {@code "bad-options"}); call {@link FhMigratePaths#check(
+     * java.nio.file.Path, java.nio.file.Path, java.nio.file.Path, java.util.List,
+     * java.nio.file.Path)} first when a report, ledgers or a patch are named too. The input is
+     * opened once (a regular file, the one the path named: a directory is code 3 {@code
+     * "bad-options"}, a missing or unreadable file code 6) and read twice through that one
+     * channel, never written. Once pass 1 says the input migrates, the output is written through
+     * an {@link FhAtomicOutput} beside {@code output} (a temporary file that cannot be created
+     * there, in a read-only directory say, is code 6 and nothing is touched) and renamed into
+     * place only when the status is {@code migrated}, after the paths are checked again; any
+     * other status, a second read that differs from the first, or a failure deletes the
+     * temporary file and leaves {@code output} as it was. An input that does not migrate creates
+     * nothing. A check ({@code {"check_only":true}}) takes a null {@code output}: given one, it
+     * is code 3 {@code "bad-options"} before any file is touched (it writes nothing), and so is
+     * a null {@code output} for an input that migrates without {@code check_only}. Returns the
+     * document. Write the ledger ({@link #ledgerMerge}) only after this returns {@code
+     * migrated} (M8.3).
+     *
+     * @throws NullPointerException if {@code input} is null
+     * @throws IllegalArgumentException when {@code chunkSize} is not positive.
+     */
+    public String migrateFile(java.nio.file.Path input, java.nio.file.Path output, int container,
+            String options, int chunkSize) throws IOException {
+        java.util.Objects.requireNonNull(input, "input");
+        checkChunkSize(chunkSize);
+        // A check writes nothing: it takes no output (as the JS host, before any file is
+        // touched). The options are only scanned for a top-level "check_only": true here; the
+        // module reads them.
+        if (output != null && checkOnly(options)) {
+            throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
+        }
+        FhMigratePaths.check(input, output);
+        Input opened = openInput(input);
+        try (java.nio.channels.FileChannel in = opened.channel();
+                FhMigrateStream s = migrateStream(container, options)) {
+            byte[] buffer = new byte[chunkSize];
+            readInput(in, buffer, input, (b, n) -> s.hash(n == b.length ? b : java.util.Arrays.copyOf(b, n)));
+            if (!s.endHash()) {
+                FhCore.Result r = s.finish();
+                // Pass 1 decided the status; "migrated" with no pass 2 is a check (refused above
+                // when it named an output, so this is a safety net).
+                if (output != null && "migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
+                    throw new FhException(3, "a check writes nothing: pass a null output", "bad-options");
+                }
+                return r.json();
+            }
+            if (output == null) {
+                throw new FhException(3, "the input migrates: an output is required unless the options set "
+                        + "check_only", "bad-options");
+            }
+            // The temporary file is made only now, when there is output (as the engine's
+            // migrate_path): an input that does not migrate needs no writable directory.
+            try (FhAtomicOutput out = FhAtomicOutput.create(output)) {
+                readInput(in, buffer, input, (b, n) -> s.write(b, 0, n, out::write));
+                FhCore.Result r = s.finish();
+                out.write(r.data());
+                if ("migrated".equals(FhStripStream.stringOf(r.json(), "status"))) {
+                    // The output target, as it is now, must not have become the input: by the
+                    // paths, and by the identity of the file opened.
+                    FhMigratePaths.check(input, output);
+                    opened.notTheOutput(output);
+                    out.commit();
+                }
+                return r.json();
+            }
+        }
+    }
+
+    /**
+     * The migrate input opened once for both passes (M13.1): a regular file, the one the path
+     * named when it was checked, with its identity as opened.
+     */
+    private record Input(java.nio.channels.FileChannel channel, Object key) {
+        /**
+         * Refuse an output that is now the file opened as the input (by its {@code fileKey};
+         * where the system gives none, Windows, {@link FhMigratePaths#check} compared the paths).
+         */
+        void notTheOutput(java.nio.file.Path output) {
+            if (key == null) {
+                return;
+            }
+            try {
+                Object now = java.nio.file.Files.readAttributes(output,
+                        java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+                if (key.equals(now)) {
+                    throw new FhException(3, "the output " + output + " is now the input that was read; migrate "
+                            + "never replaces its input", "same-file");
+                }
+            } catch (java.nio.file.NoSuchFileException e) {
+                // A new output is not the input.
+            } catch (IOException e) {
+                throw new FhException(6, "cannot read the output " + output + ": " + e, e);
+            }
+        }
+    }
+
+    /**
+     * Open the migrate input. The JDK gives no {@code fstat} of an open channel, so the file is
+     * compared by the path's attributes before and after the open: its {@code fileKey} (device
+     * and inode) where the system gives one, else (Windows) its size, modification and creation
+     * times. A replacement in that window is refused ({@code bad-options}); one after it is read
+     * through the channel, which keeps the file that was opened. What stays open on Windows is a
+     * replacement by a file with the same size and times. A directory, a FIFO or a device is
+     * {@code bad-options} (checked before the open), any other failure code 6; the channel is
+     * closed on every failure. The JDK has no non-blocking open: a FIFO swapped in for the
+     * file between that check and {@link java.nio.channels.FileChannel#open} would block the
+     * open (the JS host opens with {@code O_NONBLOCK}).
+     */
+    private static Input openInput(java.nio.file.Path input) {
+        java.nio.channels.FileChannel channel = null;
+        try {
+            var before = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
+            if (!before.isRegularFile()) {
+                throw new FhException(3, "the input " + input + " is not a regular file", "bad-options");
+            }
+            channel = java.nio.channels.FileChannel.open(input, java.nio.file.StandardOpenOption.READ);
+            var after = java.nio.file.Files.readAttributes(input, java.nio.file.attribute.BasicFileAttributes.class);
+            boolean same = before.fileKey() != null
+                    ? before.fileKey().equals(after.fileKey())
+                    : after.fileKey() == null && after.isRegularFile() && before.size() == after.size()
+                            && before.lastModifiedTime().equals(after.lastModifiedTime())
+                            && before.creationTime().equals(after.creationTime())
+                            && before.size() == channel.size();
+            if (!same) {
+                throw new FhException(3, "the input " + input + " was replaced while it was opened", "bad-options");
+            }
+            Input opened = new Input(channel, before.fileKey());
+            channel = null;
+            return opened;
+        } catch (IOException e) {
+            throw new FhException(6, "cannot read the input " + input + ": " + e, e);
+        } finally {
+            if (channel != null) {
+                try {
+                    channel.close();
+                } catch (IOException ignored) {
+                    // The failure above is the one reported.
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether an options document sets a top-level {@code "check_only": true}: a scan of the
+     * top-level members only (strings and nested values skipped whole), so a {@code
+     * "check_only"} inside a label or an operation does not count. Malformed text is mostly
+     * false here (the module refuses it), but text that is malformed after a top-level {@code
+     * "check_only": true} (with an output named) gets this host's "a check writes nothing"
+     * {@code bad-options} rather than the module's message: the same code and reason.
+     */
+    static boolean checkOnly(String options) {
+        if (options == null) {
+            return false;
+        }
+        int[] at = {skipSpace(options, 0)};
+        if (at[0] >= options.length() || options.charAt(at[0]) != '{') {
+            return false;
+        }
+        at[0]++;
+        boolean check = false;
+        while (true) {
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] >= options.length() || options.charAt(at[0]) != '"') {
+                return check;
+            }
+            String key = readString(options, at);
+            if (key == null) {
+                return false;
+            }
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] >= options.length() || options.charAt(at[0]) != ':') {
+                return false;
+            }
+            at[0] = skipSpace(options, at[0] + 1);
+            int start = at[0];
+            if (!skipValue(options, at)) {
+                return false;
+            }
+            if (key.equals("check_only")) {
+                check = options.substring(start, at[0]).strip().equals("true");
+            }
+            at[0] = skipSpace(options, at[0]);
+            if (at[0] < options.length() && options.charAt(at[0]) == ',') {
+                at[0]++;
+                continue;
+            }
+            return check;
+        }
+    }
+
+    private static int skipSpace(String s, int i) {
+        while (i < s.length() && " \t\r\n".indexOf(s.charAt(i)) >= 0) {
+            i++;
+        }
+        return i;
+    }
+
+    /** The string at {@code at[0]} (an opening quote), decoded; {@code at[0]} past it. */
+    private static String readString(String s, int[] at) {
+        StringBuilder out = new StringBuilder();
+        int i = at[0] + 1;
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"') {
+                at[0] = i;
+                return out.toString();
+            }
+            if (c != '\\') {
+                out.append(c);
+                continue;
+            }
+            if (i >= s.length()) {
+                return null;
+            }
+            char e = s.charAt(i++);
+            switch (e) {
+                case 'u' -> {
+                    if (i + 4 > s.length()) {
+                        return null;
+                    }
+                    try {
+                        out.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    } catch (NumberFormatException x) {
+                        return null;
+                    }
+                    i += 4;
+                }
+                case 'n' -> out.append('\n');
+                case 't' -> out.append('\t');
+                case 'r' -> out.append('\r');
+                case 'b' -> out.append('\b');
+                case 'f' -> out.append('\f');
+                default -> out.append(e);
+            }
+        }
+        return null;
+    }
+
+    /** Skip the value at {@code at[0]}: a string, a nested object or array, or a literal. */
+    private static boolean skipValue(String s, int[] at) {
+        int depth = 0;
+        int i = at[0];
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                at[0] = i;
+                if (readString(s, at) == null) {
+                    return false;
+                }
+                i = at[0];
+                if (depth == 0) {
+                    return true;
+                }
+                continue;
+            }
+            if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                if (depth == 0) {
+                    at[0] = i;
+                    return true;
+                }
+                depth--;
+                if (depth == 0) {
+                    at[0] = i + 1;
+                    return true;
+                }
+            } else if (c == ',' && depth == 0) {
+                at[0] = i;
+                return true;
+            }
+            i++;
+        }
+        at[0] = i;
+        return depth == 0;
+    }
+
+    private interface Chunk {
+        void accept(byte[] buffer, int n) throws IOException;
+    }
+
+    /** One pass over the open input, from its start. */
+    private static void readInput(java.nio.channels.FileChannel in, byte[] buffer, java.nio.file.Path input,
+            Chunk chunk) throws IOException {
+        long at = 0;
+        while (true) {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(buffer);
+            int n;
+            try {
+                while (b.hasRemaining()) {
+                    int r = in.read(b, at + b.position());
+                    if (r < 0) {
+                        break;
+                    }
+                }
+                n = b.position();
+            } catch (IOException e) {
+                throw new FhException(6, "cannot read the input " + input + ": " + e, e);
+            }
+            if (n == 0) {
+                return;
+            }
+            at += n;
+            chunk.accept(buffer, n);
+        }
+    }
+
+    /**
+     * The ledger document (M8, {@code snake_case}, {@code ledger_version} "1.0") with {@code
+     * entry} (a migrate document's {@code ledger_entry} as JSON, or null to normalise) merged into
+     * {@code ledger} (the current ledger's text; null or empty is an empty ledger). A ledger that
+     * does not read, or that this engine reads but cannot write back without dropping data, is
+     * {@link FhException} code 3 with reason {@code "bad-ledger"}; a conflicting entry {@code
+     * "ledger-conflict"}; an entry that is not a ledger entry {@code "bad-options"}. This call
+     * cannot know whether the output the entry names is in place: write the ledger (through an
+     * {@link FhAtomicOutput}) only after that output is committed (M8.3).
+     */
+    public String ledgerMerge(String ledger, String entry) {
+        byte[] l = ledger == null ? new byte[0] : ledger.getBytes(StandardCharsets.UTF_8);
+        byte[] e = entry == null ? new byte[0] : entry.getBytes(StandardCharsets.UTF_8);
+        return new String(core.checked("fh_migrate_ledger_merge", handle, l, e).data(), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] optionsBytes(String options) {
+        return options == null ? new byte[0] : options.getBytes(StandardCharsets.UTF_8);
     }
 
     private static void checkChunkSize(int chunkSize) {

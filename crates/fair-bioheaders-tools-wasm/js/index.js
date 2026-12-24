@@ -107,7 +107,7 @@ export const ERROR_NAMES = Object.freeze([
 ]);
 
 /** The Wasm interface version this host speaks (major must match). */
-export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 11 });
+export const WASM_INTERFACE = Object.freeze({ major: 0, minor: 12 });
 
 /** A call failure: `code` is an `FH_E_*` code, `error` its name. */
 // A call's options: omitted, or an object (null or a number is an argument
@@ -119,15 +119,20 @@ function options(value, what) {
 }
 
 export class FhError extends Error {
-  constructor(code, message, reason = null) {
+  constructor(code, message, reason = null, document = null) {
     super(message);
     this.name = "FhError";
     this.code = code;
     this.error = ERROR_NAMES[code] ?? "unknown";
     // A machine-readable reason for a few failures (interface 0.9:
     // "sequence-changed", a combine stream's second pass that differs from
-    // its first), null otherwise.
+    // its first; interface 0.12: a migrate usage error's code, such as
+    // "pointer-not-found", "same-file" or "bad-options"), null otherwise.
     this.reason = reason;
+    // A failed migrate call's M9.2 error document (interface 0.12,
+    // `snake_case`), null otherwise (and for host misuse, code 5, and the
+    // host's own path checks, which the module never sees).
+    this.document = document;
   }
 }
 
@@ -532,7 +537,7 @@ export class FhCore {
     const out = this.#take(this.#call(f));
     if (out.rc !== 0) {
       const failure = JSON.parse(out.json);
-      throw new FhError(out.rc, failure.message, failure.reason ?? null);
+      throw new FhError(out.rc, failure.message, failure.reason ?? null, failure.document ?? null);
     }
     return out;
   }
@@ -1215,6 +1220,219 @@ export class Engine {
     return parse(out);
   }
 
+  /**
+   * Migrate a file or metadata document held whole to FAIR-bioHeaders
+   * v1.0.0 (interface 0.12; specs/020 contracts/migrate.md, the engine's
+   * `migrate_bytes`): `migrate(data, { container, operations, edits,
+   * ledger, check, label })`. `container` defaults to `auto`; `operations`
+   * (an RFC 6902 array), `edits` (`{op: "set" | "remove", path, value}`)
+   * and `ledger` (`[{ source, document }]`, each ledger file's name and
+   * text) are values or JSON text (text keeps exact numbers); `check` (a
+   * boolean) decides the status and report without output; `label` is the
+   * ledger entry's `file`.
+   *
+   * Returns the M9 document (`snake_case`: `status` `migrated`,
+   * `unchanged`, `needs-input` or `refused`, `changes`, `needs`,
+   * `ledger_entry`, ...) with `output`, the migrated bytes (plain, whatever
+   * the input's compression), for `migrated` without `check`, else null. A
+   * usage error (M6.5) is `FhError` 3 whose `reason` is its code and whose
+   * `document` is the M9.2 error document; memory that runs out is
+   * `FhError` 4 (with `document`), and the instance stays usable.
+   */
+  migrate(data, opts) {
+    const { container, text } = migrateOptions(opts, "migrate");
+    const c = containerCode(container);
+    const ops = this.#ops;
+    const options = encoder.encode(text);
+    const out = ops.withBytes(data, (p, n) =>
+      ops.withBytes(options, (op, on) => ops.result(() => ops.x.fh_migrate_bytes(this.handle, c, p, n, op, on))),
+    );
+    return migrated(out);
+  }
+
+  /**
+   * A chunked migrate (interface 0.12): the input is fed twice, once to
+   * hash it (`hash(chunk)`, then `endHash()`, which answers "write" or
+   * "done") and, after "write", once to write it (`pieces(chunk)` or
+   * `write(chunk)`, then `finish()`), as the engine's `migrate_path` reads
+   * its file twice. The output and the document are `migrate`'s for the
+   * same input however either pass is split. The options are `migrate`'s.
+   * See `MigrateStream`.
+   */
+  migrateStream(opts) {
+    const { container, text } = migrateOptions(opts, "migrateStream");
+    const c = containerCode(container);
+    const ops = this.#ops;
+    const out = ops.withBytes(encoder.encode(text), (p, n) =>
+      ops.result(() => ops.x.fh_migrate_stream_new(this.handle, c, p, n)),
+    );
+    return new MigrateStream(out.handle, ops);
+  }
+
+  /**
+   * Migrate an input read twice in chunks: `input()` is called once per
+   * pass and returns an iterable or async iterable of bytes (`() =>
+   * fs.createReadStream(path)`, say); each output piece goes to
+   * `onOutput(piece)`, awaited before the next is made. Returns `migrate`'s
+   * document without `output`. Output is provisional until the end (T054a
+   * item 27): a second pass that differs from the first ends `refused`
+   * with `MIGRATE.input-changed` after output went to `onOutput`, so write
+   * to a temporary file and keep it only when the status is `migrated`
+   * (`migrateFile` does). A metadata output arrives whole at the end.
+   */
+  async migrateChunks(input, onOutput, opts) {
+    if (typeof input !== "function") throw new FhError(3, "migrateChunks: input must be a function returning the chunks of one pass");
+    if (typeof onOutput !== "function") throw new FhError(3, "migrateChunks: onOutput must be a function");
+    const stream = this.migrateStream(opts);
+    try {
+      const first = input();
+      checkChunks(first, "migrateChunks: the first pass");
+      for await (const chunk of first) stream.hash(chunk);
+      if (stream.endHash() === "write") {
+        const second = input();
+        checkChunks(second, "migrateChunks: the second pass");
+        for await (const chunk of second) {
+          for (const piece of stream.pieces(chunk)) await onOutput(piece);
+        }
+      }
+      const result = stream.finish();
+      if (result.output !== null && result.output.length > 0) await onOutput(result.output);
+      delete result.output;
+      return result;
+    } finally {
+      stream.free();
+    }
+  }
+
+  /**
+   * Migrate the file `input` into `output` (Node only; contracts/migrate.md
+   * M10.6): `migrateFile(input, output, { report, ledgers, patch,
+   * chunkSize, ...migrate's options })`. The named paths are checked first
+   * (`checkPaths`: two that are the same file are `FhError` 3, reason
+   * "same-file"; an output, report or ledger that exists and is not a
+   * regular file is reason "bad-options"); `report`, `ledgers` and `patch`
+   * are for that check only and are never opened. A `check` takes a null
+   * `output`, anything else an `output` (else `FhError` 3, "bad-options").
+   * `input` is opened once (a regular file, the one the paths named: a
+   * directory is "bad-options", a missing or unreadable file `FhError` 6)
+   * and read twice through that handle in `chunkSize` pieces (default
+   * 1 MiB), never written. Once pass 1 says the input migrates, the output
+   * is written through an `AtomicOutput` beside `output` (a temporary file
+   * that cannot be created there, in a read-only directory say, is
+   * `FhError` 6 and nothing is touched), and renamed into place only when
+   * the status is `migrated`, after the output target is checked again;
+   * any other status, a second read that differs from the first, or a
+   * failure deletes the temporary file and leaves `output` as it was. An
+   * input that does not migrate creates nothing. Returns `migrate`'s
+   * document without `output`. Write the ledger (`ledgerMerge`) only after
+   * this returns `migrated` (M8.3).
+   */
+  async migrateFile(input, output, opts) {
+    const settings = ownOptions(options(opts, "migrateFile"));
+    const { report, ledgers = [], patch, chunkSize = 2 ** 20, ...rest } = settings;
+    if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new FhError(3, "migrateFile: chunkSize must be a positive integer");
+    // The options are checked before any file is touched.
+    migrateOptions(rest, "migrateFile");
+    const check = rest.check === true;
+    const named = output !== undefined && output !== null;
+    if (named === check) {
+      throw new FhError(
+        3,
+        check ? "migrateFile: a check writes nothing: pass a null output" : "migrateFile: output is required unless check is true",
+        "bad-options",
+      );
+    }
+    await checkPaths({ input, output: output ?? undefined, report, ledgers, patch });
+    const { fs, path } = await nodeFs();
+    // The input is checked to be a regular file before it is opened (a
+    // FIFO with no writer would block the open; a directory is
+    // bad-options on every system), opened once without blocking, checked
+    // again through the handle (fstat: the file opened is the one the
+    // path named), and read twice through that one handle.
+    const named_ = await fs.stat(input, { bigint: true }).catch((e) => {
+      throw inputError(input, e);
+    });
+    if (!named_.isFile()) throw new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+    const { constants } = await import("node:fs");
+    let handle;
+    try {
+      handle = await fs.open(input, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    } catch (e) {
+      throw inputError(input, e);
+    }
+    try {
+      const opened = await handle.stat({ bigint: true }).catch((e) => {
+        throw inputError(input, e);
+      });
+      if (!opened.isFile() || opened.dev !== named_.dev || opened.ino !== named_.ino) {
+        throw new FhError(3, `the input ${input} was replaced while it was opened`, "bad-options");
+      }
+      const stream = this.migrateStream(rest);
+      let out = null;
+      try {
+        for await (const chunk of readHandle(handle, chunkSize, input)) stream.hash(chunk);
+        if (stream.endHash() === "write") {
+          // The temporary file is made only now, when there is output
+          // (as the engine's `migrate_path`): an input that does not
+          // migrate needs no writable directory and touches nothing.
+          out = await AtomicOutput.create(output);
+          for await (const chunk of readHandle(handle, chunkSize, input)) {
+            for (const piece of stream.pieces(chunk)) await out.write(piece);
+          }
+        }
+        const result = stream.finish();
+        if (out !== null && result.output !== null && result.output.length > 0) await out.write(result.output);
+        delete result.output;
+        if (out !== null && result.status === "migrated") {
+          // The output target, as it is now, must not have become the
+          // input: by the paths, and by the identity of the file opened
+          // (fstat at the open), as the engine compares them.
+          await checkPaths({ input, output });
+          const target = await pathIdentity(fs, path, output);
+          if (target.exists && target.dev === opened.dev && target.ino === opened.ino) {
+            throw new FhError(3, `the output ${output} is now the input that was read; migrate never replaces its input`, "same-file");
+          }
+          await out.commit();
+        }
+        return result;
+      } finally {
+        stream.free();
+        if (out !== null) await out.close();
+      }
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
+  /**
+   * The ledger document (M8: `snake_case`, `ledger_version` "1.0") with
+   * `entry` (a migrate document's `ledger_entry`, or null to normalise)
+   * merged into `ledger` (the current ledger's text, a string or bytes; null, empty
+   * or white space is an empty ledger), as a string. A ledger that does
+   * not read, or that this engine reads but cannot write back without
+   * dropping data, is `FhError` 3 with reason "bad-ledger"; a conflicting
+   * entry "ledger-conflict"; an `entry` that is not a ledger entry
+   * "bad-options". This call cannot know whether the output the entry names
+   * is in place: write the ledger (through an `AtomicOutput`) only after
+   * that output is committed (M8.3).
+   */
+  ledgerMerge(ledger, entry) {
+    const ops = this.#ops;
+    let l;
+    if (ledger === null || ledger === undefined) l = new Uint8Array(0);
+    else if (typeof ledger === "string") l = encoder.encode(ledger);
+    else l = chunkBytes(ledger, "ledgerMerge: ledger");
+    let e;
+    if (entry === null || entry === undefined) e = new Uint8Array(0);
+    else if (typeof entry === "string") e = encoder.encode(entry);
+    else if (typeof entry === "object" && !ArrayBuffer.isView(entry) && !(entry instanceof ArrayBuffer)) e = encoder.encode(JSON.stringify(entry));
+    else e = chunkBytes(entry, "ledgerMerge: entry");
+    const out = ops.withBytes(l, (lp, ln) =>
+      ops.withBytes(e, (ep, en) => ops.result(() => ops.x.fh_migrate_ledger_merge(this.handle, lp, ln, ep, en))),
+    );
+    return utf8.decode(out.data);
+  }
+
   /** Release the engine (streams made from it stay usable). */
   free() {
     if (!this.core.poisoned) this.#ops.call(() => this.#ops.x.fh_engine_free(this.handle));
@@ -1408,6 +1626,196 @@ export class CombineStream {
   }
 }
 
+// A migrate result with its output: the bytes for `migrated` (null
+// otherwise, and for a check), as the PyO3 dict's `output`.
+function migrated(out) {
+  const value = parse(out);
+  value.output = value.status === "migrated" && out.data.length > 0 ? out.data : null;
+  return value;
+}
+
+// A call's options as a plain object of their own enumerable string keys:
+// an inherited `check` (`Object.create({ check: true })`) is not an option.
+function ownOptions(value) {
+  const own = {};
+  for (const key of Object.keys(value)) own[key] = value[key];
+  return own;
+}
+
+// A failure opening or reading a migrate input: a directory is
+// `bad-options` (as the C ABI's; Windows opens one with EPERM, so it is
+// refused by its stat before the open), anything else `FhError` 6 (`io`).
+function inputError(input, e) {
+  if (e instanceof FhError) return e;
+  if (e.code === "EISDIR") return new FhError(3, `the input ${input} is not a regular file`, "bad-options");
+  return new FhError(6, `cannot read the input ${input}: ${e.code ?? e.message}`);
+}
+
+// The bytes of an open file, from its start, in pieces of `size`.
+async function* readHandle(handle, size, input) {
+  for (let at = 0; ; ) {
+    const buffer = new Uint8Array(size);
+    let read;
+    try {
+      ({ bytesRead: read } = await handle.read(buffer, 0, size, at));
+    } catch (e) {
+      throw inputError(input, e);
+    }
+    if (read === 0) return;
+    at += read;
+    yield buffer.subarray(0, read);
+  }
+}
+
+const MIGRATE_OPTIONS = new Set(["container", "operations", "edits", "ledger", "check", "label"]);
+
+// The options document of a migrate call (M2) from `migrate`'s options:
+// `{ container, text }`. A part given as JSON text is checked to be one
+// JSON value (so it cannot set another option) and passed on as written,
+// keeping exact numbers; a value is `JSON.stringify`d.
+function migrateOptions(opts, where) {
+  const given = options(opts, where);
+  for (const key of Reflect.ownKeys(given)) {
+    if (!MIGRATE_OPTIONS.has(key)) throw new FhError(3, `${where}: unknown option ${String(key)}`);
+  }
+  const settings = ownOptions(given);
+  const parts = [];
+  for (const key of ["operations", "edits", "ledger"]) {
+    const value = settings[key];
+    if (value === undefined || value === null) continue;
+    let text;
+    if (typeof value === "string") {
+      try {
+        JSON.parse(value);
+      } catch (e) {
+        throw new FhError(3, `${where}: ${key} is not one JSON value: ${e.message}`);
+      }
+      text = value;
+    } else {
+      try {
+        text = JSON.stringify(value);
+      } catch (e) {
+        throw new FhError(3, `${where}: ${key}: ${e.message}`);
+      }
+      if (text === undefined) throw new FhError(3, `${where}: ${key} is not a JSON value`);
+    }
+    parts.push(`${JSON.stringify(key)}:${text}`);
+  }
+  const { check = false, label } = settings;
+  if (typeof check !== "boolean") throw new FhError(3, `${where}: check must be a boolean, not ${typeof check}`);
+  if (check) parts.push(`"check_only":true`);
+  if (label !== undefined && label !== null) {
+    if (typeof label !== "string") throw new FhError(3, `${where}: label must be a string, not ${typeof label}`);
+    parts.push(`"label":${JSON.stringify(label)}`);
+  }
+  return { container: settings.container, text: parts.length === 0 ? "" : `{${parts.join(",")}}` };
+}
+
+/**
+ * A chunked migrate (interface 0.12). Pass 1: `hash(chunk)` consumes the
+ * whole chunk and returns "need-more"; `endHash()` decides the status and
+ * returns "write" (the input migrates: feed it again) or "done" (every
+ * other status, and a check: `finish()` returns the document, there is no
+ * pass 2). Pass 2: `pieces(chunk)` (a generator) copies the chunk in once
+ * and yields the output it releases, one module call per piece of about
+ * 1 MiB (the header first); `write(chunk)` is the same, concatenated.
+ * `finish()` returns `migrate`'s document, its `output` the last bytes (a
+ * metadata output whole; null unless `migrated`).
+ *
+ * The output is provisional until `finish()` (T054a item 27): pass 2 must
+ * feed the bytes pass 1 did, compared as the raw bytes fed (the same
+ * records recompressed differ); when it does not, `finish()` returns
+ * `refused` with `MIGRATE.input-changed` and the output already released
+ * is wrong: discard it. A usage error found once the header block has
+ * ended (`no-target`, `reserved-pointer`) is `FhError` 3 from `hash`.
+ * Calls out of order (`write` before `endHash`, `hash` after it, `write`
+ * after "done") are `FhError` 5. A chunk that is not bytes is `FhError` 3,
+ * before the module is entered. A call failure (`FhError` 4 when memory
+ * runs out) finishes the stream: later calls are `FhError` 5, after
+ * `free()` `FhError` 2; `free()` twice is harmless.
+ */
+export class MigrateStream {
+  constructor(handle, ops) {
+    this.handle = handle;
+    this.done = false;
+    this.outputBytes = null;
+    this.#ops = ops;
+  }
+
+  #ops;
+
+  /** Pass 1: hash `chunk` (all of it). */
+  hash(chunk) {
+    const ops = this.#ops;
+    const b = chunkBytes(chunk, "MigrateStream.hash");
+    const out = ops.withBytes(b, (p, n) => ops.result(() => ops.x.fh_migrate_stream_hash(this.handle, p, n)));
+    return JSON.parse(out.json).progress;
+  }
+
+  /** The end of pass 1: "write" (`outputBytes` is the output's size) or "done". */
+  endHash() {
+    const out = this.#ops.result(() => this.#ops.x.fh_migrate_stream_hash_end(this.handle));
+    const value = JSON.parse(out.json);
+    if (value.progress === "done") this.done = true;
+    else this.outputBytes = value.output_bytes;
+    return value.progress;
+  }
+
+  /**
+   * Pass 2: feed `chunk`, yielding each output piece it releases. Run the
+   * generator to its end (a `for...of` loop): the chunk is consumed only as
+   * it runs, and its copy in the module is freed when it finishes or the
+   * loop exits early.
+   */
+  *pieces(chunk) {
+    const ops = this.#ops;
+    const b = chunkBytes(chunk, "MigrateStream.pieces");
+    const n = b.length;
+    const p = ops.copyIn(b);
+    try {
+      // At least one call, so a call out of order or on a finished stream
+      // fails even for an empty chunk.
+      let off = 0;
+      do {
+        const out = ops.result(() => ops.x.fh_migrate_stream_write(this.handle, p + off, n - off));
+        const progress = JSON.parse(out.json);
+        if (out.data.length > 0) yield out.data;
+        // The module consumes something of a non-empty chunk; a call that
+        // does not would make this loop spin.
+        if (!(progress.consumed > 0) && off < n) throw new FhError(9, "fh_migrate_stream_write: consumed nothing of a non-empty chunk");
+        off += progress.consumed;
+      } while (off < n);
+    } finally {
+      ops.release(p, n);
+    }
+  }
+
+  /** Pass 2: feed `chunk`; every output byte it releases, concatenated. */
+  write(chunk) {
+    const parts = [...this.pieces(chunk)];
+    if (parts.length === 1) return parts[0];
+    const all = new Uint8Array(parts.reduce((k, part) => k + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      all.set(part, at);
+      at += part.length;
+    }
+    return all;
+  }
+
+  /** `migrate`'s document, with the output bytes released at the end as `output` (null unless `migrated`). */
+  finish() {
+    return migrated(this.#ops.result(() => this.#ops.x.fh_migrate_stream_finish(this.handle)));
+  }
+
+  free() {
+    // A poisoned instance has nothing left to free; any other failure is
+    // the caller's to see.
+    if (this.#ops.poisoned()) return;
+    this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+  }
+}
+
 /**
  * A chunked convert (interface 0.10). `feed()` consumes the whole chunk and
  * returns "need-more", or "complete" once the read has failed (the convert
@@ -1559,5 +1967,275 @@ export class StripStream {
     // the caller's to see.
     if (this.#ops.poisoned()) return;
     this.#ops.call(() => this.#ops.x.fh_stream_free(this.handle));
+  }
+}
+
+// ------------------------------------------------- files (Node only, M10.6)
+
+// The module has no file system: the named-path check and the atomic
+// write of a migrate output are this host's (contracts/migrate.md M10.6,
+// M13.1 `check_paths` and `AtomicOutput`), on Node's `fs`, loaded only
+// when used so that the module stays usable in a browser.
+async function nodeFs() {
+  const [fs, path] = await Promise.all([import("node:fs/promises"), import("node:path")]);
+  return { fs, path };
+}
+
+// A path's final component resolved while it is a symbolic link, even a
+// dangling one (a dangling link names the file a write would create), as
+// an absolute path whose directory is real. `..` is never collapsed
+// lexically: the directory part is resolved by the file system
+// (`realpath`), so `link/..` is the link target's parent, as the kernel
+// reads it. A directory that does not exist stays as written (resolved
+// against the working directory): nothing can be created there.
+async function finalTarget(fs, path, p) {
+  let at = p;
+  for (let hops = 0; hops < 40; hops++) {
+    const base = path.basename(at);
+    if (base === "" || base === "." || base === "..") {
+      // A name that is a directory's own: the whole path, by the system.
+      try {
+        return await fs.realpath(at);
+      } catch {
+        return path.resolve(at);
+      }
+    }
+    let dir;
+    try {
+      dir = await fs.realpath(path.dirname(at));
+    } catch (e) {
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return path.resolve(at);
+      throw new FhError(6, `cannot read ${path.dirname(at)}: ${e.code ?? e.message}`);
+    }
+    at = path.join(dir, base);
+    let st;
+    try {
+      st = await fs.lstat(at);
+    } catch (e) {
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return at;
+      throw new FhError(6, `cannot read ${at}: ${e.code ?? e.message}`);
+    }
+    if (!st.isSymbolicLink()) return at;
+    const to = await fs.readlink(at);
+    // Not `path.join`, which would collapse a `..` of the link's text.
+    at = path.isAbsolute(to) ? to : `${dir}${path.sep}${to}`;
+  }
+  throw new FhError(6, `${p}: too many levels of symbolic links`);
+}
+
+// The name as M13.1 folds a new name: NFC, upper-cased, lower-cased, NFC.
+const foldName = (name) => name.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+
+// What `checkPaths` compares: an existing file's identity (device and
+// inode), or a new path's resolved parent and folded name.
+async function pathIdentity(fs, path, p) {
+  // An existing file by `stat` of the path as given (the system follows
+  // its links and reads its `..`), never a path rewritten first.
+  try {
+    const st = await fs.stat(p, { bigint: true });
+    return { exists: true, at: p, dev: st.dev, ino: st.ino, regular: st.isFile() };
+  } catch (e) {
+    if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw new FhError(6, `cannot read ${p}: ${e.code ?? e.message}`);
+  }
+  const at = await finalTarget(fs, path, p);
+  let parent = null;
+  try {
+    const st = await fs.stat(path.dirname(at), { bigint: true });
+    parent = { dev: st.dev, ino: st.ino };
+  } catch {
+    parent = null;
+  }
+  return { exists: false, at, parent, name: foldName(path.basename(at)) };
+}
+
+function sameFile(a, b) {
+  if (a.exists !== b.exists) return false;
+  if (a.exists) return a.dev === b.dev && a.ino === b.ino;
+  if (a.parent === null || b.parent === null) return a.at === b.at;
+  return a.parent.dev === b.parent.dev && a.parent.ino === b.parent.ino && a.name === b.name;
+}
+
+/**
+ * Check the named paths of one migrate call (Node only; contracts/migrate.md
+ * M13.1 `check_paths`): `checkPaths({ input, output, report, ledgers,
+ * patch })`, each a path string (or absent; `ledgers` an array). Every pair
+ * that names the same file is `FhError` 3 with reason "same-file", naming
+ * both roles: two existing paths by device and inode (so hard links and
+ * symbolic links are caught), two new paths by their resolved parent
+ * directory and their name folded (NFC, upper case, lower case: `New.fa`
+ * and `new.fa` collide on every system), a final symbolic link resolved
+ * first even when it dangles. An output, report or ledger that exists and
+ * is not a regular file (a directory, a FIFO, a device) is `FhError` 3
+ * with reason "bad-options". These are the host's own checks: the error
+ * has no `document`. Call it before anything else and again before each
+ * later commit (the ledger, the report): what stays racy is another
+ * process replacing a path between a check and the write that follows.
+ */
+export async function checkPaths(paths) {
+  if (paths === null || typeof paths !== "object") throw new FhError(3, "checkPaths: paths must be an object");
+  const { fs, path } = await nodeFs();
+  const roles = [];
+  const add = (role, p) => {
+    if (p === undefined || p === null) return;
+    if (typeof p !== "string" || p.length === 0 || p.includes("\0")) {
+      throw new FhError(3, `checkPaths: ${role} must be a non-empty path without NUL`, "bad-options");
+    }
+    roles.push([role, p]);
+  };
+  add("input", paths.input);
+  add("output", paths.output);
+  add("report", paths.report);
+  const ledgers = paths.ledgers ?? [];
+  if (!Array.isArray(ledgers)) throw new FhError(3, "checkPaths: ledgers must be an array of paths", "bad-options");
+  ledgers.forEach((p, i) => add(`ledger ${i}`, p));
+  add("patch", paths.patch);
+  const ids = [];
+  for (const [role, p] of roles) {
+    const id = await pathIdentity(fs, path, p);
+    if (id.exists && !id.regular && role !== "input" && role !== "patch") {
+      throw new FhError(3, `the ${role} ${p} is not a regular file`, "bad-options");
+    }
+    ids.push([role, p, id]);
+  }
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      if (sameFile(ids[i][2], ids[j][2])) {
+        throw new FhError(3, `the ${ids[i][0]} ${ids[i][1]} and the ${ids[j][0]} ${ids[j][1]} are the same file; migrate never replaces its input`, "same-file");
+      }
+    }
+  }
+}
+
+/**
+ * A file written beside its target and renamed into place (Node only;
+ * contracts/migrate.md M10.6, the engine's `AtomicOutput`): `await
+ * AtomicOutput.create(target)`, `await write(bytes)`, `await commit()`;
+ * `await close()` without a commit deletes the temporary file (commits are
+ * explicit). `create` follows a symbolic `target` (the link is kept and
+ * its target replaced), refuses one that exists and is not a regular file
+ * (`FhError` 3, reason "bad-options"), and creates `.NAME.fhmigrate-XXXXXX`
+ * in the target's directory with exclusive create and the target's
+ * permission bits; when it cannot (a read-only directory) it is `FhError`
+ * 6 and nothing is touched. `commit` syncs the file, renames it over the
+ * target and syncs the directory; a failure deletes the temporary file and
+ * leaves the target as it was. A write or commit after a commit or close
+ * is `FhError` 5.
+ */
+// Why an atomic output takes no more writes or commits.
+const ATOMIC_STATE = {
+  committed: "the atomic output is already committed",
+  closed: "the atomic output is closed",
+  failed: "the atomic output's commit failed: its temporary file is deleted and the target unchanged",
+};
+
+export class AtomicOutput {
+  static async create(target) {
+    if (typeof target !== "string" || target.length === 0 || target.includes("\0")) {
+      throw new FhError(3, "AtomicOutput.create: target must be a non-empty path without NUL", "bad-options");
+    }
+    const { fs, path } = await nodeFs();
+    const at = await finalTarget(fs, path, target);
+    let mode;
+    try {
+      const st = await fs.stat(at);
+      if (!st.isFile()) throw new FhError(3, `the output ${target} is not a regular file`, "bad-options");
+      // The permission bits only, as the engine's AtomicOutput (0o777):
+      // never setuid, setgid or sticky on a new file.
+      mode = st.mode & 0o777;
+    } catch (e) {
+      if (e instanceof FhError) throw e;
+      if (e.code !== "ENOENT") throw new FhError(6, `cannot read ${target}: ${e.message}`);
+    }
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    for (let attempt = 0; ; attempt++) {
+      const random = new Uint8Array(6);
+      randomFill(random);
+      const suffix = Array.from(random, (b) => letters[b % letters.length]).join("");
+      const temporary = path.join(path.dirname(at), `.${path.basename(at)}.fhmigrate-${suffix}`);
+      let handle;
+      try {
+        handle = await fs.open(temporary, "wx", mode ?? 0o666);
+      } catch (e) {
+        if (e.code === "EEXIST" && attempt < 100) continue;
+        throw new FhError(6, `cannot create a temporary file beside ${target} (${e.code ?? e.message}); nothing was written`);
+      }
+      try {
+        if (mode !== undefined) await handle.chmod(mode);
+      } catch (e) {
+        await handle.close().catch(() => {});
+        await fs.unlink(temporary).catch(() => {});
+        throw new FhError(6, `cannot set the permissions of a temporary file beside ${target}: ${e.message}`);
+      }
+      return new AtomicOutput(fs, path, handle, temporary, at, target);
+    }
+  }
+
+  constructor(fs, path, handle, temporary, at, target) {
+    this.#fs = fs;
+    this.#path = path;
+    this.#handle = handle;
+    this.temporary = temporary;
+    this.#at = at;
+    this.target = target;
+  }
+
+  #fs;
+  #path;
+  #handle;
+  #at;
+  #state = "open";
+
+  /** Append `bytes` to the temporary file. */
+  async write(bytes) {
+    if (this.#state !== "open") throw new FhError(5, ATOMIC_STATE[this.#state]);
+    const b = chunkBytes(bytes, "AtomicOutput.write");
+    try {
+      let off = 0;
+      while (off < b.length) {
+        const { bytesWritten } = await this.#handle.write(b, off, b.length - off);
+        off += bytesWritten;
+      }
+    } catch (e) {
+      throw new FhError(6, `cannot write the temporary file beside ${this.target}: ${e.message}`);
+    }
+  }
+
+  /** Sync the file, rename it over the target, sync the directory. */
+  async commit() {
+    if (this.#state !== "open") throw new FhError(5, ATOMIC_STATE[this.#state]);
+    this.#state = "failed";
+    const fs = this.#fs;
+    try {
+      await this.#handle.sync();
+      await this.#handle.close();
+      this.#handle = null;
+      await fs.rename(this.temporary, this.#at);
+    } catch (e) {
+      if (this.#handle !== null) await this.#handle.close().catch(() => {});
+      this.#handle = null;
+      await fs.unlink(this.temporary).catch(() => {});
+      throw new FhError(6, `cannot put the output in place at ${this.target} (${e.code ?? e.message}); it is unchanged`);
+    }
+    this.#state = "committed";
+    // The rename is durable once the directory is synced, where it can be.
+    try {
+      const dir = await fs.open(this.#path.dirname(this.#at), "r");
+      try {
+        await dir.sync();
+      } finally {
+        await dir.close();
+      }
+    } catch {
+      // Not every platform syncs a directory.
+    }
+  }
+
+  /** Delete the temporary file of an uncommitted output (idempotent). */
+  async close() {
+    if (this.#state !== "open") return;
+    this.#state = "closed";
+    if (this.#handle !== null) await this.#handle.close().catch(() => {});
+    this.#handle = null;
+    await this.#fs.unlink(this.temporary).catch(() => {});
   }
 }
