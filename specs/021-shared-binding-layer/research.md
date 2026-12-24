@@ -174,7 +174,7 @@ D1); waiting for stable `std` file identity on Windows (not on the 0.11.0 timeli
   --locked` with the pinned corpora. Checkout runs with `git config --global core.autocrlf false`
   and `core.symlinks true` first: the fixtures are byte-exact and some are symbolic links. The job
   joins `rust-ok` as gating once the triage PR is done (R-13).
-- *Host lane* in `.github/workflows/wasm.yml`: job `file-safety-windows` running only the shared
+- *Host lane* (FR-035) in `.github/workflows/wasm.yml`: job `file-safety-windows` running only the shared
   case set under Node and Java on `windows-2025`, filtered on the hosts' file code
   (`js/index.js`, the Java `core/Fh*Paths*.java`, `FhAtomicOutput.java`, `FhEngine.java`), the
   case data and the runners.
@@ -198,7 +198,7 @@ validated by `contracts/file-safety-cases.schema.json`. Runners:
 Race cases (input replaced between check and open; input replaced between the passes; output made the
 input before commit) use a
 test-only hook each host already has a natural place for (JS and Java: a package-private
-`beforeOpen` / `beforeCommit` callback; engine: `#[cfg(test)]` hooks in `migrate/file.rs`;
+`beforeOpen` / `betweenPasses` / `beforeCommit` callback; engine: `#[cfg(test)]` hooks in `migrate/file.rs`;
 Python: monkeypatching `os.stat`/`os.replace` as the wrapper module sees them).
 
 ## R-10 Names that are not valid UTF-8 (Q5)

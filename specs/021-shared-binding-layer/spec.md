@@ -393,7 +393,8 @@ filed.
   link loop; `dirlink/..` for an existing and for a new target; case and normalisation variants of
   a new name; two non-UTF-8 names that differ only in invalid bytes; FIFO, directory and device as
   input and as target; read-only target; read-only directory with a migrating and a non-migrating
-  input; target with set-user-ID bits; input replaced between check and open; output made into the
+  input; target with set-user-ID bits; input replaced between check and open; input replaced between the passes (`input-changed`);
+  output made into the
   input before commit; a failed commit leaving the target unchanged and no temporary file.
 - **FR-028**: Host names MUST be handled as the platform gives them (Q5): a name a host
   cannot represent exactly is `bad-options`, never compared after lossy decoding.
@@ -507,8 +508,9 @@ filed.
   runner (from ~2 s), and 90,000 keys take at most 2.5 times as long as 45,000.
 - **SC-009**: `_descriptor_number` agrees with the engine on a table of at least 20 paths, including
   numbers of 10, 11 and 5,000 digits, and never raises.
-- **SC-010**: The Windows CI lane runs on 100% of engine-code changes and on 0% of
-  documentation-only changes.
+- **SC-010**: The Windows engine lane runs on 100% of engine-code changes and on 0% of
+  documentation-only changes (FR-032); the Windows host lane runs on 100% of changes to host
+  file-safety code, the cases or their runners and on 0% of documentation-only changes (FR-035).
 - **SC-011**: `contracts/migrate.md` has one statement of the Windows identity rule (0
   contradictions in a search for "Windows" near "identity").
 - **SC-012**: Each binding's move PR records its review and the disposition of 100% of findings.

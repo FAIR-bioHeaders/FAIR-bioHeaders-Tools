@@ -52,9 +52,10 @@ Every pair of named paths is compared:
 4. One exists and the other does not: different.
 
 A match is `same-file`, naming both roles (`replace-only`). In `replace-or-in-place` the writers
-report an output that is the input as their released invalid-argument error (engine strip and
-combine: "output ... is the input file" or "Output must differ", `strip.rs:1096`, `strip.rs:1120`;
-Python wrapper: `ValueError`, `__init__.py:1162-1166`) and name no roles: cases record that error
+report an output that is the input as their released invalid-argument error (engine strip:
+"output ... is the input file", `strip.rs:1097`, `strip.rs:1114`, `strip.rs:1144`; engine combine:
+"Output must differ from the input files", `combine.rs:1773-1774`; Python wrapper: `ValueError`,
+`__init__.py:1163-1166`, `__init__.py:1339`, `__init__.py:1370`, `__init__.py:1392`) and name no roles: cases record that error
 as result class `same-file` without `roles`. It is checked before anything is opened, and again
 right before each later commit (the output's rename; then a ledger; then a report).
 
@@ -78,7 +79,9 @@ right before each later commit (the output's rename; then a ledger; then a repor
   needs no writable directory.
 - `replace-or-in-place` (the released rule, unchanged): the temporary file is created before the
   output is written (`strip.rs:1160`, `combine.rs:1833`) and deleted on every failure, including a
-  rejection found while writing; a failed call leaves no temporary file and the target unchanged.
+  rejection found while writing; when a temporary file is used, a failed call leaves none and the
+  target unchanged. The in-place fallback (FS-5) and written-through outputs (FS-3) use no
+  temporary file and are not all-or-nothing.
 
 ## FS-5 The temporary file
 
@@ -162,7 +165,9 @@ Per platform:
 
 A writer conforms when it passes every case in `cases.json` that applies to it (its profile, every
 tag true on its platform). Cases compare the result class, the roles named (`replace-only` `same-file` only) and the file
-system afterwards; message text is not compared. A runner that skips an applicable case fails.
+system afterwards; message text is not compared. A runner that skips an applicable case fails. The engine's runner is split by the `race` tag
+alone: `tests/file_safety.rs` runs every applicable case without it and the in-crate race module
+every applicable case with it; each asserts that it ran its whole half.
 
 ## Engine changes this contract requires
 

@@ -184,7 +184,7 @@ is working time including one review round and CI, assuming no large surprise.
 | PR-02 | Room oracle in the Wasm allocator, test exports, Node/Java gating, baseline | PR-01 | Fable | 1.5 d |
 | PR-03 | Windows engine lane, non-gating, with triage list | PR-02 | Sonnet | 0.5 d (+ triage reading) |
 | PR-04 | JSON reader: linear duplicate-key check; long-options test; FR-044 survey | PR-03 | Fable | 0.5 d |
-| PR-05 | `MigrateError::out_of_memory_message()` and its use in the bindings' matches | PR-04 | Sonnet | 2 h |
+| PR-05 | `MigrateError::out_of_memory_message()` and its use in Wasm; specs/020 migrate.md "Public items" | PR-04 | Sonnet | 2 h |
 | PR-06 | `binding` module foundation: sinks, key style, failure table, room plans (unused) | PR-05 | Fable | 1 d |
 | PR-07 | Cross-binding options and failure table, with a shrinking known-difference list | PR-06 | Sonnet | 0.5 d |
 | PR-08 | Wasm `migrate` onto the layer (options, ledger entry and merge, M9, M9.2, later room) | PR-07 | Fable (bug hunt) | 1.5 d |
@@ -193,14 +193,14 @@ is working time including one review round and CI, assuming no large surprise.
 | PR-11 | Wasm parent links, FHGM, SeqCol, vital stats onto the layer; estimators deleted; oracle baseline empty | PR-10 | Fable (bug hunt) | 1 d |
 | PR-12 | C ABI onto the layer | PR-11 | Fable (bug hunt) | 1.5 d |
 | PR-13 | PyO3 onto the layer (`PyBuilder` sink) | PR-12 | Fable (bug hunt) | 1.5 d |
-| PR-14 | Host file-safety contract, case set (≥ 40), schema check, Rust runner with expected-fail list | PR-13 | Sonnet | 1 d |
-| PR-15 | Engine `replace-only` fixes: FIFO input (F11), name length (F13), 16 attempts | PR-14 | Fable | 0.5 d |
+| PR-14 | Host file-safety contract, case set (≥ 40), schema check, Rust runner (split by the `race` tag, new race hooks) with expected-fail list | PR-13 | Sonnet | 1.25 d |
+| PR-15 | Engine `replace-only` fixes: FIFO input (F11), name length (F13), 16 attempts; specs/020 migrate.md `AtomicOutput` NAME cut | PR-14 | Fable | 0.5 d |
 | PR-16 | Engine writers unified (`fsafe`, two profiles); strip/combine mode bits (F1), names (F7) | PR-15 | Fable (bug hunt) | 1.5 d |
 | PR-17 | `same-file` on Windows (D1, F4, F10), `cfg(windows)` tests, deny/vet/notices, D2 text, lane gating | PR-16, PR-03 triage | Fable | 1.5 d (+ triage fixes) |
 | PR-18 | JS host on the case set: F6, F7, F12, `Buffer`/`URL` paths (Q5) | PR-17 | Sonnet (bug hunt) | 1 d |
 | PR-19 | Java host on the case set: F5, F6, F7, F12, Q5 | PR-18 | Sonnet (bug hunt) | 1 d |
 | PR-20 | Python wrapper on the case set: F1, D5, F8, F7 | PR-19 | Sonnet (bug hunt) | 0.75 d |
-| PR-21 | Windows host lane for the case set (Q2) | PR-20 | Sonnet | 0.5 d |
+| PR-21 | Windows host lane for the case set (Q2, FR-035) | PR-20 | Sonnet | 0.5 d |
 | PR-22 | Phase close: CHANGELOG, contract cross-links, receipts, baselines empty | PR-21 | Sonnet | 0.5 d |
 
 Total: about 20 working days serially, before any Windows triage fixes (R-13), which are unknown
