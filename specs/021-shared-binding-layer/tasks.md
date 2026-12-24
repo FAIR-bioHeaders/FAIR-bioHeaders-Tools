@@ -20,7 +20,11 @@ US5 (decided fixes), US6 (bug-hunt reviews). Setup and foundational sections car
 
 **Every PR**: fill in the review receipt (reviewer model per plan.md, findings and their
 dispositions: US6, FR-055, SC-012); run quickstart steps 1 to 3 (and 4 for a move PR, 5 for a
-PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
+PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix; keep the MSRV
+1.85 build, `clippy -D warnings` and `cargo deny` clean (FR-053, SC-013). A move PR that cannot
+keep a document's bytes bumps the Wasm interface to 0.13 with the JS and Java hosts and
+`specs/017-wasm-core/contracts/wasm-interface.md` in the same PR (FR-052), and lists the changed
+lines in its description.
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -44,7 +48,7 @@ PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
 - [ ] T005 Add the test exports `fh_test_room_violations` and `fh_test_room_report` in `crates/fair-bioheaders-tools-wasm/src/abi.rs`
 - [ ] T006 Extend the release-module check in `.github/workflows/wasm.yml` ("no fault-injection export") to refuse any `fh_test_room_*` export, and build the oracle module beside the fault module
 - [ ] T007 Check the oracle after every case in `crates/fair-bioheaders-tools-wasm/js/test/parity.test.js` and after every step of `sweepFree` in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (`FH_WASM_ORACLE_MODULE`)
-- [ ] T008 [P] Do the same in the Chicory parity test `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/ParityTest.java`
+- [ ] T008 [P] Do the same in the Chicory parity test `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/ParityTest.java` and after every step of `sweepFree` in `FhCoreTest.java`
 - [ ] T009 Write `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` from the first full run (`{"version":1,"entries":[...]}`): an unlisted violation fails, a stale entry fails
 - [ ] T010 Add the three P12 review cases (ledger option and entry room; a `metadata_bytes`-long ledger source name over many entries; `\u002c`/`\u005b`/`\u007b`/`\u003a`-escaped options with a migrate stream's later calls) as oracle cases in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (SC-003)
 
@@ -78,7 +82,7 @@ PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
 
 **Purpose**: the layer exists and is tested before any binding moves (contracts/binding-layer.md).
 
-- [ ] T018 Create `crates/fair-bioheaders-tools/src/binding/mod.rs` (`#[doc(hidden)]`, "not part of the stable API") and export it from `crates/fair-bioheaders-tools/src/lib.rs`
+- [ ] T018 Create `crates/fair-bioheaders-tools/src/binding/mod.rs` (`#[doc(hidden)]`, "not part of the stable API", no PyO3, C or Wasm types: FR-005) and export it from `crates/fair-bioheaders-tools/src/lib.rs`
 - [ ] T019 [P] Add `Sink`, `Count`, `Text` and `KeyStyle` in `crates/fair-bioheaders-tools/src/binding/document.rs`; move the `snake_case` to `camelCase` key map from `camel_document` (`crates/fair-bioheaders-tools-capi/src/lib.rs:5662`) into `KeyStyle::Camel`
 - [ ] T020 [P] Add `Failure` and the mapping table of contracts/binding-layer.md BL-4 in `crates/fair-bioheaders-tools/src/binding/failure.rs`, with the 1 KiB `Cut` writer moved from `p12: api.rs`
 - [ ] T021 [P] Add `RoomPlan` and `read_json(len, node_limit)` in `crates/fair-bioheaders-tools/src/binding/room.rs`, with per-node and per-byte constants derived from `size_of` on `wasm32` (research R-04) and unit tests that a text of N bytes never plans fewer than N+1 nodes up to the limit
@@ -89,7 +93,7 @@ PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
 
 ## Phase 7: User Story 2 (part) — PR-07 cross-binding table
 
-- [ ] T024 [US2] Write `crates/fair-bioheaders-tools/tests/data/binding/cases.json`: options documents (valid, each usage error of M6.5, duplicate keys, over `metadata_bytes`, deep nesting) and expected code, reason, pointer
+- [ ] T024 [US2] Write `crates/fair-bioheaders-tools/tests/data/binding/cases.json`: options documents (valid, each usage error of M6.5, duplicate keys, over `metadata_bytes`, deep nesting, pointers and labels with quotes and control characters) and expected code, reason, pointer and quoted text (FR-003, FR-006)
 - [ ] T025 [P] [US2] Run it through the C ABI in `crates/fair-bioheaders-tools-capi/tests/binding_table.rs`
 - [ ] T026 [P] [US2] Run it through PyO3 in `crates/fair-bioheaders-tools-python/tests/test_binding_table.py`
 - [ ] T027 [P] [US2] Run it through the Wasm native projection in `crates/fair-bioheaders-tools-wasm/tests/binding_table.rs` (so the parity replay covers it in Node and Java)
@@ -144,7 +148,7 @@ PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
 
 ## Phase 13: User Story 2 — PR-13 PyO3 onto the layer (bug hunt)
 
-- [ ] T047 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents
+- [ ] T047 [US2] Implement a `PyBuilder` sink in `crates/fair-bioheaders-tools-python/src/migrate.rs` and replace `json_to_py` over `serde_json::Value` (`migrate.rs:46`) for in-scope documents; where PyO3 applies a document size limit, check it with `binding::document::count` (FR-017)
 - [ ] T048 [US2] Route `options`, `options_part`, `migrate_err` and `ledger_merge` in `crates/fair-bioheaders-tools-python/src/migrate.rs` and the matching paths in `crates/fair-bioheaders-tools-python/src/lib.rs` through `binding::options` and `binding::failure`
 - [ ] T049 [US2] Empty `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (SC-006)
 - [ ] T050 [US6] Bug-hunt review of the PyO3 paths
@@ -174,7 +178,7 @@ PyO3 or wrapper PR); add a `crates/CHANGELOG.md` line for any behaviour fix.
 
 - [ ] T058 [US3] Move `crates/fair-bioheaders-tools/src/migrate/paths.rs` to `crates/fair-bioheaders-tools/src/fsafe.rs` with `Profile::{ReplaceOnly, ReplaceOrInPlace}`, keeping the `migrate` re-exports
 - [ ] T059 [US3] Route strip (`crates/fair-bioheaders-tools/src/strip.rs:1160-1197`) and combine (`crates/fair-bioheaders-tools/src/combine.rs:1833-1862`) through `fsafe` with `ReplaceOrInPlace`; delete `temporary_beside` (`strip.rs:1334`)
-- [ ] T060 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]` (F7)
+- [ ] T060 [US3] Mask copied mode bits with `0o777` and never copy the Windows read-only attribute to the temporary file (F1 engine: `strip.rs:1178`, `combine.rs:1853`); temporary names `.NAME.fhstrip-XXXXXX` from `[a-z0-9]`, NAME cut to 64 characters and 128 bytes, at most 16 attempts (F7, FS-5)
 - [ ] T061 [US3] Empty `expected-fail.json` for Unix; CHANGELOG line for F1 (strip, combine)
 - [ ] T062 [US6] Bug-hunt review against released strip/combine behaviour (FR-029): the existing `tests/combine.rs`, strip tests and the case set must pass unchanged
 
@@ -255,6 +259,6 @@ T025 to T027 (three runners of one table); T065 to T067 (tests, supply chain, co
 ## Implementation strategy
 
 MVP is US1 (PR-02 to PR-11): from PR-11 on, no Wasm export can trap for memory, proven by the
-oracle. US2 (PR-12, PR-13) then removes the native duplicates. US3 and US4 follow. If the phase
-must shorten for P13 (plan risk 1), stop after PR-13 and carry PR-14 to PR-21 into the next
-phase with the host differences documented.
+oracle. US2 (PR-12, PR-13) then removes the native duplicates. US3 and US4 follow. The whole
+phase lands before P13 (FR-056); stopping after PR-13 is possible only if the maintainers amend
+FR-056 (plan risk 1).

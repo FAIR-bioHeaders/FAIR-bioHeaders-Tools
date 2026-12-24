@@ -73,6 +73,13 @@ The Tools constitution (draft 0.1.0) predates the Rust core; its principles appl
 | V. Compatible, small, tested | One new dependency, Windows-only, required by D1 and checked by `cargo-deny`/`cargo-vet`; every behaviour fix listed in CHANGELOG with regression tests; each PR reviewed | pass (dependency justified below) |
 | Decision boundaries | No publishing, tagging or release in this plan; security-relevant fixes (F1 mode bits) handled as ordinary bug fixes after maintainer review, since the affected outputs need an attacker-controlled setuid target | pass |
 
+Verification gates: the constitution's Python gates (`poetry run pytest`, `ruff`, `isort`,
+`black`, `poetry build`) cover the root Python toolkit, whose paths this phase does not touch
+(`.github/python-owned-paths.txt`); they keep running unchanged in CI. This phase's gates are the
+quickstart steps: `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the MSRV build,
+`cargo deny`, the Wasm builds and parity cases, `node --test`, `mvn verify`, and `pytest` for the
+PyO3 package.
+
 Re-check after Phase 1 design: unchanged; the design adds no crate (R-02) and no public API beyond
 `MigrateError::out_of_memory_message()` and the JS `Buffer`/`URL` path forms.
 
@@ -176,9 +183,9 @@ until PR-03 runs.
 ## Risks
 
 1. **Phase length against P13.** ~20 serial working days delays 0.11.0 by about four weeks.
-   Mitigation: PR-02 to PR-13 (the memory and layer work, US1 and US2) are the critical part; the
-   file-safety PRs (PR-14 to PR-21) could follow 0.11.0 only if the maintainers accept shipping
-   0.11.0 with the hosts' known F5/F6/F12 differences documented.
+   FR-056 requires the whole phase before P13. The only fallback, which needs the maintainers to
+   amend FR-056, is to ship 0.11.0 after PR-13 (US1 and US2 done) and carry PR-14 to PR-21 into
+   the next phase with the hosts' known F5, F6 and F12 differences documented.
 2. **F3 changes released behaviour.** Wasm 0.10 accepted duplicate keys in engine options (last
    wins); PR-09 refuses them. Treated as a fail-closed fix (constitution III) with a CHANGELOG
    entry, no deprecation period.

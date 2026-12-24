@@ -209,7 +209,8 @@ host and the Python wrapper (its profile); every host passes every case marked f
 2. **Given** an output that is a hard link to the input, **When** each host checks the paths,
    **Then** each refuses with `same-file` naming both roles, on Linux, macOS and Windows.
 3. **Given** an input that is replaced between the path check and the open, **When** each host
-   opens it, **Then** each refuses or reads the file it opened, never the replacement.
+   opens it, **Then** each refuses with `same-file` (contract FS-7), never reading the
+   replacement.
 4. **Given** an input that does not migrate, **When** each host runs, **Then** no temporary file is
    created and the output directory is untouched, even when it is read-only.
 
@@ -337,8 +338,9 @@ filed.
   MUST be counted once per copy.
 - **FR-016**: A stream's later calls MUST reserve room computed from the values the first call
   parsed (the current `later_options_room` rule), through the shared layer.
-- **FR-017**: The C ABI and PyO3 MUST use the same sizing to refuse documents over their size
-  limits before building them, so all bindings refuse the same inputs as too large.
+- **FR-017**: Where the C ABI or PyO3 applies a document size limit, it MUST use the same sizing
+  to refuse a document over it before building it, so all bindings refuse the same inputs as too
+  large.
 
 **C. Host file safety**
 
@@ -356,8 +358,8 @@ filed.
 - **FR-022**: The temporary file MUST be created only once output is known to be written (after
   pass 1 says the input migrates), so an input that does not migrate creates nothing.
 - **FR-023**: After opening the input, each host MUST compare the opened handle's identity with
-  the identity the path check saw, and before the commit MUST check that the output is not now the
-  opened input; where a platform gives no handle identity (the JDK), the specification MUST state
+  the identity the path check saw (a difference is `same-file`, contract FS-7), and before the
+  commit MUST check that the output is not now the opened input; where a platform gives no handle identity (the JDK), the specification MUST state
   the weaker check used and its remaining window.
 - **FR-024**: The specification MUST state, per platform, what stays racy (another process
   replacing a path between a check and the open or rename that follows).
@@ -440,7 +442,7 @@ filed.
 - **Result document / error document**: the JSON a call returns (for `migrate`, M9 and M9.2), in
   one of two key styles.
 - **Room**: the bytes a Wasm call reserves before it allocates; an upper bound of its allocation.
-- **Measuring oracle**: a test-only allocator wrapper that records a call's peak allocation for
+- **Measuring oracle** (the "room oracle" of research R-01): a test-only allocator wrapper that records a call's peak allocation for
   comparison with its room.
 - **File-safety profile**: a named set of write rules ("replace-only", "replace-or-in-place").
 - **File-safety case**: one data entry: platform tags, file-system setup, call, expected outcome.
@@ -485,9 +487,9 @@ filed.
   this phase starts from that `main`.
 - `migrate`, C ABI 0.8 and Wasm 0.11/0.12 are unreleased, so their internals and, where needed,
   their document bytes may change before 0.11.0 (with CHANGELOG notes).
-- A native measuring allocator over-estimates Wasm's peak (64-bit pointers and lengths are larger
-  than wasm32's), so a native oracle is a valid lower bar for the room; the plan may add a
-  wasm32 oracle if they disagree.
+- The measuring oracle runs inside the Wasm module's own allocator (research R-01): a native
+  allocator measures other sizes (64-bit pointers and lengths, another allocator's overheads), so
+  it serves only as a fast pre-check, never as the gate.
 - GitHub-hosted Windows runners can create hard links and, with developer mode or the runner's
   privileges, symbolic links; cases that need symbolic-link privilege carry a tag.
 - The `same-file` crate supports Rust 1.85 and its licence passes `deny.toml`.
