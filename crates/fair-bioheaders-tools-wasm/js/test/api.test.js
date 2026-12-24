@@ -27,7 +27,7 @@ import {
   PARENT_LINKS,
   WASM_INTERFACE,
 } from "../index.js";
-import { ORACLE, check as oracleCheck, checkStep, crossings, oracleCore, oracleModule, probeCrossings, setProbe, track } from "./room-oracle.js";
+import { ORACLE, check as oracleCheck, checkProbe, checkStep, oracleCore, oracleModule, probeCrossings, setProbe, track, violations } from "./room-oracle.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -4419,31 +4419,54 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
   ];
   for (const [what, call] of cases) {
-    const run = (core) => {
+    const { traps } = probedOnTheOracle(what, (core) => {
+      // The engine first, outside the probe: fh_engine_new has its own test below.
       const engine = core.engine();
-      try {
-        call(engine);
-      } catch (x) {
-        if (!(x instanceof FhError) || x.code === 9) throw x;
-      }
-    };
-    const core = oracleCore();
-    setProbe(core, -1);
-    run(core);
-    oracleCheck(core, what);
-    const { n } = crossings(core);
-    if (n > 0) {
-      const result = probeCrossings(n, (k) => {
-        const probe = oracleCore();
-        setProbe(probe, k);
-        try {
-          run(probe);
-        } catch {
-          // A host error after a refused block: not a trap.
-        }
-        return probe;
-      });
-      assert.deepEqual(result.traps, [], `${what}: crossings that trap when memory ends there`);
-    }
+      return () => call(engine);
+    });
+    assert.deepEqual(traps, [], `${what}: crossings that trap when memory ends there`);
   }
+});
+
+/**
+ * One call on the room-oracle build: `make(core)` prepares it on a fresh
+ * instance, unmeasured, and returns the call. Its overruns must be in the
+ * baseline, and each crossing is probed (`probeCrossings`). Returns the
+ * overruns and the crossings that trapped.
+ */
+function probedOnTheOracle(what, make) {
+  const replay = (k) => {
+    const core = oracleCore();
+    const call = make(core);
+    violations(core);
+    setProbe(core, k);
+    try {
+      call();
+    } catch (x) {
+      // An error the call reports, a host error after a refused block, or
+      // the trap (core.poisoned).
+      if (k < 0 && (!(x instanceof FhError) || x.code === 9)) throw x;
+      core.trapMessage = String(x?.message ?? x);
+    }
+    return core;
+  };
+  const found = oracleCheck(replay(-1), what);
+  const result = probeCrossings(replay, what);
+  checkProbe(found, result, what);
+  return { found, ...result };
+}
+
+// What a call allocates before its first reservation of room is measured
+// against no room at all (specs/021 R-01): fh_engine_new parses its options
+// with none reserved (F3, fixed in PR-09), so an options document nothing
+// reserved room for reports an overrun that grows with it.
+test("what a call allocates before its first reservation is an overrun (spec 021 F3)", { skip: skip || !ORACLE }, () => {
+  const overrun = (n) => {
+    const options = new TextEncoder().encode(`{"zzz":[${Array(n).fill(0).join(",")}]}`);
+    const { found } = probedOnTheOracle(`an options document of ${n} numbers`, (core) => () => core.raw("fh_engine_new", options));
+    return found.find((v) => v.export === "fh_engine_new" && v.what === "no room reserved yet")?.excess ?? 0;
+  };
+  const small = overrun(1000);
+  const large = overrun(20000);
+  assert.ok(small > 1000 && large > 10 * small, `excess ${small} for 1,000 numbers, ${large} for 20,000`);
 });

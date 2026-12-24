@@ -23,12 +23,23 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /** The JVM host's API (specs/017-wasm-core): calls, handles, failures and traps. */
 class FhCoreTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * The room oracle (specs/021 R-01): every instance a test made with {@link
+     * RoomOracle#sweepCore()} is checked when the test ends, if a sweep step did not check it
+     * already.
+     */
+    @AfterEach
+    void checkTheRoomOracle() throws Exception {
+        RoomOracle.checkStep("the end of the test");
+    }
 
     // -Dfhcore.require=true (CI): a missing input fails instead of skipping.
     static final boolean REQUIRE = Boolean.getBoolean("fhcore.require");
@@ -161,7 +172,7 @@ class FhCoreTest {
 
     @Test
     void seqcolBombsStopAtTheSeqColMemoryBytesLimitAndWhitespaceRunsAreNotHeld() throws Exception {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         long base = core.memoryBytes();
         // A 1 MiB seqcol_memory_bytes: a small gzip of one 64 MiB name, or of 20,000 records, is a limit
         // rejection, not a trap, whole or chunked.
@@ -364,7 +375,7 @@ class FhCoreTest {
                 boolean computed = count == fits;
                 byte[] input = seqcolGzip(cycled(cycle, count));
                 String what = java.util.Arrays.toString(cycle) + " x " + count + (chunked ? " (chunked)" : "");
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 try (FhEngine engine = core.engine("{\"limits\":{\"seqcol_memory_bytes\":" + limit + "}}")) {
                     long base = core.memoryBytes();
                     String json = chunked
@@ -391,7 +402,7 @@ class FhCoreTest {
 
     @Test
     void aResultDocumentOverTheHostsBoundIsARangeErrorAndDoesNotPoison() throws Exception {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         try (FhEngine engine = core.engine()) {
             byte[] file = ">a\nACGT\n>b\nACGT\n".getBytes(StandardCharsets.UTF_8);
             String whole = engine.seqcol(file);
@@ -484,7 +495,7 @@ class FhCoreTest {
         for (Object[] c : new Object[][] {{"plain", big}, {"gzip", packed}}) {
             String what = (String) c[0];
             byte[] seq = (byte[]) c[1];
-            FhCore core = FhCore.load();
+            FhCore core = RoomOracle.sweepCore();
             FhEngine engine = core.engine();
             long base = core.memoryBytes();
             FhCore.Result r = engine.combine(FhCore.C_FASTA, file, FhCore.C_FASTA, seq);
@@ -812,7 +823,7 @@ class FhCoreTest {
             int range = 0;
             long fits = Long.MAX_VALUE;
             for (long free = input.length; fits == Long.MAX_VALUE || free <= fits + (1 << 20); free += 1 << 16) {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = options == null ? core.engine() : core.engine(options);
                 long toHold = max - core.memoryBytes() - free;
                 List<long[]> held = new ArrayList<>();
@@ -869,7 +880,7 @@ class FhCoreTest {
             System.arraycopy(head, 0, whole, 0, head.length);
             System.arraycopy(big, 0, whole, head.length, big.length);
             byte[] input = gzip(whole, 6);
-            FhCore core = FhCore.load();
+            FhCore core = RoomOracle.sweepCore();
             FhEngine engine = core.engine();
             long toHold = 32767L * 65536 - core.memoryBytes() - (4L << 20);
             while (toHold > (1 << 16)) {
@@ -906,7 +917,7 @@ class FhCoreTest {
                 .getBytes(StandardCharsets.ISO_8859_1);
         FhCore.Result reference = FhCore.load().engine().combine(FhCore.C_FASTA, file, FhCore.C_FASTA, file);
         assertEquals("written", outcome(reference));
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         long toHold = 32767L * 65536 - core.memoryBytes() - (32L << 20);
         while (toHold > (1 << 16)) {
@@ -946,7 +957,7 @@ class FhCoreTest {
             for (Object[] v : variants) {
                 byte[] seq = (byte[]) v[1];
                 String where = c[3] + " " + v[0];
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 holdAllBut(core, (4L << 20) + seq.length + metadata.length, where);
                 String got;
@@ -972,7 +983,7 @@ class FhCoreTest {
 
     @Test
     void anOutputOverTheHostsBoundIsARangeErrorAndDoesNotPoison() throws Exception {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         try (FhEngine engine = core.engine()) {
             byte[] file = corpus("valid/fasta-lf.fhr.fasta");
             FhCore.Result whole = engine.convert(FhCore.C_FASTA, file, FhCore.C_METADATA_JSON);
@@ -1027,7 +1038,7 @@ class FhCoreTest {
 
     @Test
     void anInputTheModuleCannotHoldIsRangeAndDoesNotPoison() throws Exception {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         assertEquals(0, core.call("fh_alloc", Integer.MAX_VALUE)[0]); // over the allocator's largest block
         // Fill Chicory's linear memory (at most 32,767 pages), then pass an input that cannot fit.
@@ -1047,7 +1058,7 @@ class FhCoreTest {
         // memory): the arrays and the small per-record strings run out below the limit. Running
         // out of memory is the host's condition, not the file's: FH_E_RANGE naming the remedy,
         // and the instance stays usable.
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         byte[] record = ">aaaaaaaaaaaaaaaaaaaa\nACGT\n".getBytes(StandardCharsets.UTF_8);
         java.io.ByteArrayOutputStream plain = new java.io.ByteArrayOutputStream();
@@ -1334,7 +1345,7 @@ class FhCoreTest {
         }
         body[chunkSize - 1] = '\n';
         int chunks = 2385; // 2.5 GB of body
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         java.security.MessageDigest want = java.security.MessageDigest.getInstance("SHA-256");
         java.security.MessageDigest got = java.security.MessageDigest.getInstance("SHA-256");
         long released = 0;
@@ -1705,7 +1716,7 @@ class FhCoreTest {
         // its result on a fresh instance and after closed runs.
         byte[] c1 = fhgmCarrier(FhCore.load().engine());
         for (boolean warm : new boolean[] {false, true}) {
-            FhCore core = FhCore.load();
+            FhCore core = RoomOracle.sweepCore();
             FhEngine engine = core.engine();
             if (warm) {
                 engine.fhgmCheckModels(c1, List.of(), false);
@@ -1826,7 +1837,7 @@ class FhCoreTest {
             long inputs = (long) c[1] < 0 ? zipped.length : (long) c[1];
             int range = 0;
             for (long delta = -64; delta <= 1600; delta += 128) {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 long budget = inputs + delta;
                 long block = core.call("fh_alloc", budget)[0];
@@ -2188,7 +2199,7 @@ class FhCoreTest {
         String line = "ACGTNacgtn".repeat(6) + "\n";
         byte[] seq = utf8((">s1\n" + line.repeat(20000)).substring(0, 8 * chunk));
         for (String what : new String[] {"combine", "strip"}) {
-            FhCore core = FhCore.load();
+            FhCore core = RoomOracle.sweepCore();
             FhEngine engine = core.engine();
             FhCombineStream c = null;
             FhStripStream st = null;
@@ -2248,7 +2259,7 @@ class FhCoreTest {
      */
     private static String seqcolAtEdge(List<byte[]> parts, byte[] input, String reference, int at, long free, String label)
             throws Exception {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         String outcome;
         try (FhSeqColStream s = engine.seqcolStream()) {
@@ -2992,7 +3003,7 @@ class FhCoreTest {
      * the instance stays usable.
      */
     private static boolean gzipDecoderRun(GzipCall c, long free, String want) {
-        FhCore core = FhCore.load();
+        FhCore core = RoomOracle.sweepCore();
         FhEngine engine = core.engine();
         Object state = c.make().apply(engine);
         List<long[]> held = leaveOnly(core, c.inputs() + free);
@@ -3025,7 +3036,7 @@ class FhCoreTest {
         for (GzipCall c : gzipDecoderCalls()) {
             String want;
             {
-                FhCore core = FhCore.load();
+                FhCore core = RoomOracle.sweepCore();
                 FhEngine engine = core.engine();
                 want = canon(c.call().apply(engine, c.make().apply(engine)));
             }
@@ -3492,7 +3503,7 @@ class FhCoreTest {
                 // 25 MiB) and 1 MiB past it.
                 for (long free = 0; free <= (fits == Long.MAX_VALUE ? 64L << 20 : Math.max(fits + (1 << 20), 6L << 20));
                         free += free < (6L << 20) ? 1 << 18 : 1 << 20) {
-                    FhCore core = FhCore.load();
+                    FhCore core = RoomOracle.sweepCore();
                     FhEngine engine = core.engine();
                     FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, opts);
                     if (from.equals("hash")) {

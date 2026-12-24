@@ -256,7 +256,7 @@ fn emit(result: Result<(String, Vec<u8>, u32), Failure>) -> u32 {
     };
     let id = insert(Object::Result(output));
     // The export's last segment of room ends with its result stored.
-    oracle::close();
+    oracle::leave();
     rearm();
     id
 }
@@ -1504,7 +1504,9 @@ pub extern "C" fn fh_test_room_violations() -> u32 {
 
 /// Test only (`room-oracle`): the overrun reservations as JSON lines, one
 /// per export and `what` (`{"export", "what", "reserved", "live_at_start",
-/// "peak", "excess", "count"}`; the segment with the largest excess), and a
+/// "ceiling", "peak", "excess", "crossing", "at", "engine_rooms", "count"}`;
+/// the segment with the largest excess; `at`: the crossings counted when
+/// it first passed its ceiling), and a
 /// last `{"dropped": n}` line when the oracle's table overflowed; then
 /// cleared.
 #[cfg(feature = "room-oracle")]
@@ -1523,6 +1525,7 @@ pub extern "C" fn fh_test_room_report() -> u32 {
                 "peak": v.peak,
                 "excess": v.excess(),
                 "crossing": v.crossing,
+                "at": v.at,
                 "engine_rooms": v.engine_rooms,
                 "count": v.count,
             })
@@ -1540,9 +1543,11 @@ pub extern "C" fn fh_test_room_report() -> u32 {
 /// refuses the `k`-th *crossing* from now (0 is the first): the first block
 /// in a segment of room that would take live bytes past what memory is
 /// known to hold there (the room, the engine's rooms inside it, and every
-/// earlier crossing that was had), as if memory ended there. A call that
-/// then traps allocated that block infallibly: a real miss. `k < 0` turns
-/// the probe off; either way the crossings count from 0 again.
+/// earlier crossing that was had), as if memory ended there, and every
+/// later block that would take live bytes past where memory then ended.
+/// A call that then traps allocated a block infallibly: a real miss.
+/// `k < 0` turns the probe off; either way the crossings count from 0
+/// again.
 #[cfg(feature = "room-oracle")]
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_test_room_probe(k: i32) {

@@ -16,12 +16,15 @@
 //!   reservation's `what`, the reserved bytes `b` and the live bytes `L0`
 //!   when it was made. It ends at the next reservation (or a failed one) or
 //!   at the end of the export call (its result stored in the table).
-//! - An *engine room*: a block of 4 KiB or more, align 1, taken and given
-//!   back with no allocation between (the engine's own reserve-and-release
-//!   rooms, `combine::reserve_room`, the strip headroom). The hooks here
-//!   cannot see the engine's reservations, so the oracle recognises them by
-//!   that shape: one raises the segment's ceiling (or opens a segment,
-//!   `what` "a room the engine reserved", when none is open).
+//!   Each export call opens one of 0 bytes first (`what` "no room reserved
+//!   yet"), so what it allocates before any reservation is measured too;
+//!   between calls (the host's `fh_alloc` and `fh_free`) nothing is.
+//! - An *engine room*: the engine reserves and releases rooms of its own
+//!   (`combine::reserve_room`, the strip headroom and others), which the
+//!   hooks here cannot see, so it marks each while it holds the block
+//!   (`fair_bioheaders_tools::room_mark`). A marked block given straight
+//!   back raises the segment's ceiling, and turns a segment with no room
+//!   into one of its own, `what` "a room the engine reserved".
 //! - The *ceiling* is `L0 + b` (raised by engine rooms). An excess over it
 //!   is recorded when it happens, so a later engine room cannot cover an
 //!   earlier peak. A shrinking `realloc` is in place and never counts.
@@ -33,10 +36,12 @@
 //! (`try_reserve`, FR-012) fail with `FH_E_RANGE` instead. The allocator
 //! cannot tell them apart, so `fh_test_room_probe(k)` does: `PROVEN` is the
 //! memory a reservation proved free, an allocation past it is a
-//! *crossing*, and the probe refuses the k-th crossing as if memory ended
-//! there. The tests replay a call once per crossing: a trap is a real
-//! miss (an infallible allocation outside its room), a typed error is a
-//! fallible one. `fh_test_room_crossings` counts the crossings.
+//! *crossing*, and the probe refuses the k-th crossing, and every later
+//! block past that point (the host's buffers and the emergency block taken
+//! back included), as if memory ended there. The tests replay a call
+//! once per crossing (sampled when there are many): a trap is a real miss
+//! (an infallible allocation outside its room), a typed error is a fallible
+//! one. `fh_test_room_crossings` counts the crossings.
 //!
 //! Violations are kept, merged by export and `what` (the largest excess),
 //! in a fixed table of statics: the oracle allocates nothing, so the module
@@ -59,20 +64,19 @@ mod on {
 
     /// dlmalloc's chunk header on wasm32 (one `size_t`, `FOOTERS` off).
     const HEADER: usize = 4;
-    /// dlmalloc's alignment on wasm32 (`MALLOC_ALIGNMENT`, two `size_t`s).
-    const ALIGN: usize = 8;
+    /// dlmalloc's alignment in wasi-libc on wasm32 (`MALLOC_ALIGNMENT` 16:
+    /// measured on wasm32-wasip1 with toolchain 1.100.0, a request of 12
+    /// bytes takes 16, of 13 to 28 takes 32, of 29 takes 48).
+    const ALIGN: usize = 16;
     /// dlmalloc's smallest chunk on wasm32 (`MIN_CHUNK_SIZE`).
     const MIN_CHUNK: usize = 16;
-    /// The smallest block taken and given straight back that counts as a
-    /// room the engine reserved (its rooms are 16 KiB and more; a smaller
-    /// pair is a temporary, which proves memory too but is not a room).
-    const ENGINE_ROOM_MIN: usize = 4 << 10;
 
     /// What dlmalloc takes for a block of `layout` on wasm32: the request
-    /// plus its chunk header, rounded up to 8, never less than 16
-    /// (`request2size`). A block aligned past 8 (Rust's `System` then calls
-    /// `aligned_alloc`) is charged its alignment besides: `memalign` keeps
-    /// at most that much more (a leader or trailer too small to split off).
+    /// plus its chunk header, rounded up to 16, never less than 16
+    /// (`request2size`). A block aligned past 16 (Rust's `System` then
+    /// calls `aligned_alloc`) is charged its alignment besides: `memalign`
+    /// keeps at most that much more (a leader or trailer too small to split
+    /// off).
     pub(crate) fn chunk(layout: Layout) -> usize {
         let size = layout
             .size()
@@ -86,6 +90,13 @@ mod on {
             size
         }
     }
+
+    /// The `what` of the segment every export call opens before its first
+    /// reservation: anything allocated there had no room.
+    pub(crate) const NO_ROOM_YET: &str = "no room reserved yet";
+    /// The `what` of a segment the engine's own room raised (reported only
+    /// when the segment had no reservation of its own).
+    const ENGINE_ROOM: &str = "a room the engine reserved";
 
     #[derive(Clone, Copy)]
     struct Segment {
@@ -101,6 +112,9 @@ mod on {
         /// The first block that took live bytes past the ceiling (its
         /// dlmalloc size), 0 if none.
         crossing: usize,
+        /// The crossings counted when live bytes first passed the ceiling
+        /// (the block that passed it is crossing `at - 1`).
+        at: u32,
         /// Rooms the engine reserved inside the segment.
         engine_rooms: u32,
         /// The largest overrun so far (live bytes past the ceiling as it
@@ -122,6 +136,7 @@ mod on {
         pub ceiling: usize,
         pub peak: usize,
         pub crossing: usize,
+        pub at: u32,
         pub engine_rooms: u32,
         /// How many segments of this export and `what` overran.
         pub count: u32,
@@ -133,16 +148,19 @@ mod on {
         }
     }
 
-    /// A block just taken, while no other allocator call followed it: if it
-    /// is given straight back, it was a room (reserve and release).
+    /// The block just taken, while no other allocator call followed it: if
+    /// the engine marks it as a room ([`marked`]) and it is given straight
+    /// back, it was a room (reserve and release).
     #[derive(Clone, Copy)]
     struct Last {
         ptr: usize,
         size: usize,
+        marked: bool,
         /// The segment's peak, crossing and overrun before the block was
         /// taken.
         peak: usize,
         crossing: usize,
+        at: u32,
         excess: usize,
         overran: usize,
     }
@@ -153,6 +171,8 @@ mod on {
         static LIVE: Cell<usize> = const { Cell::new(0) };
         static EXPORT: Cell<&'static str> = const { Cell::new("") };
         static SEGMENT: Cell<Option<Segment>> = const { Cell::new(None) };
+        /// The `what` of the room last asked for in this call.
+        static ROOM: Cell<&'static str> = const { Cell::new(NO_ROOM_YET) };
         static LAST: Cell<Option<Last>> = const { Cell::new(None) };
         static TABLE: Cell<[Option<Violation>; SLOTS]> = const { Cell::new([None; SLOTS]) };
         /// Violations dropped because the table was full.
@@ -168,11 +188,16 @@ mod on {
         static PROBE: Cell<Option<u32>> = const { Cell::new(None) };
         /// Whether the probe refused its crossing.
         static PROBED: Cell<bool> = const { Cell::new(false) };
+        /// Once the probe refused its crossing, where memory ends from then
+        /// on (the larger of the proven and the live bytes then): every
+        /// later block past it is refused too, so a block retried after the
+        /// emergency block is released meets the memory a real end of
+        /// memory would leave.
+        static END: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
-    /// Before a block of `layout` is taken (`extra` live bytes more, for a
-    /// reallocation its new block): whether the probe refuses it. Counts
-    /// the crossings.
+    /// Before a block of `layout` is taken: whether the probe refuses it.
+    /// Counts the crossings.
     pub(crate) fn refuse(layout: Layout) -> bool {
         refuse_more(layout)
     }
@@ -184,27 +209,60 @@ mod on {
     }
 
     fn refuse_more(layout: Layout) -> bool {
-        if SEGMENT.get().is_none() {
-            return false;
-        }
         let after = LIVE.get().saturating_add(chunk(layout));
-        if after <= PROVEN.get() {
+        // Memory ended for everyone: also with no segment open (a later
+        // reservation of room, and what follows a failed one), and between
+        // calls (the host's `fh_alloc`, the emergency block taken back).
+        // Granting those would spend room a real end of memory never gave,
+        // and the next call would trap where it could not have been made.
+        if END.get().is_some_and(|end| after > end) {
+            refused();
+            return true;
+        }
+        if EXPORT.get().is_empty() || SEGMENT.get().is_none() || after <= PROVEN.get() {
             return false;
         }
         let n = CROSSINGS.get();
         CROSSINGS.set(n.saturating_add(1));
         if PROBE.get() == Some(n) {
             PROBED.set(true);
+            END.set(Some(PROVEN.get().max(LIVE.get())));
+            refused();
             return true;
         }
         PROVEN.set(after);
         false
     }
 
-    /// Set the probe (`k < 0`: off) and clear the crossings.
+    /// A block was refused: say in which segment, on stderr (written
+    /// without allocating). A trap that follows is an infallible block the
+    /// refusal reached, so the host reads its last such line to know which
+    /// export and `what` the real miss belongs to (the trap's message
+    /// carries what the module wrote). While a room is reserved, and after
+    /// one failed, that is the room asked for.
+    fn refused() {
+        use std::io::Write;
+        if EXPORT.get().is_empty() {
+            return; // Between calls: the host reads a null, nothing traps.
+        }
+        let (export, what) = match SEGMENT.get() {
+            Some(s) => (s.export, s.what),
+            None => (EXPORT.get(), ROOM.get()),
+        };
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(b"room oracle refused: ");
+        let _ = err.write_all(export.as_bytes());
+        let _ = err.write_all(b" / ");
+        let _ = err.write_all(what.as_bytes());
+        let _ = err.write_all(b"\n");
+    }
+
+    /// Set the probe (`k < 0`: off) and clear the crossings and the end of
+    /// memory a previous probe set.
     pub(crate) fn probe(k: i32) {
         PROBE.set(u32::try_from(k).ok());
         PROBED.set(false);
+        END.set(None);
         CROSSINGS.set(0);
     }
 
@@ -223,6 +281,7 @@ mod on {
             if live > s.ceiling {
                 if s.crossing == 0 {
                     s.crossing = by;
+                    s.at = CROSSINGS.get();
                 }
                 if live - s.ceiling > s.excess {
                     s.excess = live - s.ceiling;
@@ -236,17 +295,28 @@ mod on {
     /// A block taken from the system allocator at `ptr`.
     pub(crate) fn taken(layout: Layout, ptr: *mut u8) {
         let seg = SEGMENT.get();
-        LAST.set(
-            (layout.align() == 1 && layout.size() >= ENGINE_ROOM_MIN).then(|| Last {
-                ptr: ptr as usize,
-                size: layout.size(),
-                peak: seg.map_or(0, |s| s.peak),
-                crossing: seg.map_or(0, |s| s.crossing),
-                excess: seg.map_or(0, |s| s.excess),
-                overran: seg.map_or(0, |s| s.overran),
-            }),
-        );
+        LAST.set(seg.map(|s| Last {
+            ptr: ptr as usize,
+            size: layout.size(),
+            marked: false,
+            peak: s.peak,
+            crossing: s.crossing,
+            at: s.at,
+            excess: s.excess,
+            overran: s.overran,
+        }));
         grow(chunk(layout));
+    }
+
+    /// The engine's mark (`fair_bioheaders_tools::room_mark`): the block
+    /// just taken is a room of `bytes`, given back next.
+    fn marked(bytes: usize) {
+        if let Some(mut last) = LAST.get() {
+            if bytes > 0 && last.size == bytes {
+                last.marked = true;
+                LAST.set(Some(last));
+            }
+        }
     }
 
     /// A block given back to the system allocator.
@@ -255,41 +325,38 @@ mod on {
         let Some(last) = LAST.take() else {
             return;
         };
-        if last.ptr != ptr as usize {
+        let Some(mut s) = SEGMENT.get() else {
+            return;
+        };
+        if !last.marked || last.ptr != ptr as usize {
             return;
         }
-        // Taken and given straight back: a room the engine reserved. It
-        // proves memory for `size` more bytes beside what is live; it is
-        // not an overrun of the segment it was reserved in.
+        // A room the engine reserved and gave straight back: it proves
+        // memory for its block beside what is live, and is not itself an
+        // overrun of the segment it was reserved in.
         let live = LIVE.get();
         let ceiling = live.saturating_add(chunk(layout));
-        match SEGMENT.get() {
-            Some(mut s) => {
-                s.peak = last.peak.max(live);
-                s.crossing = last.crossing;
-                s.excess = last.excess;
-                s.overran = last.overran;
-                s.ceiling = s.ceiling.max(ceiling);
-                PROVEN.set(PROVEN.get().max(ceiling));
-                s.engine_rooms = s.engine_rooms.saturating_add(1);
-                SEGMENT.set(Some(s));
-            }
-            None => {
-                PROVEN.set(ceiling);
-                SEGMENT.set(Some(Segment {
-                    export: EXPORT.get(),
-                    what: "a room the engine reserved",
-                    reserved: last.size,
-                    live_at_start: live,
-                    ceiling,
-                    peak: live,
-                    crossing: 0,
-                    engine_rooms: 1,
-                    excess: 0,
-                    overran: 0,
-                }));
-            }
+        s.peak = last.peak.max(live);
+        s.crossing = last.crossing;
+        s.at = last.at;
+        s.excess = last.excess;
+        s.overran = last.overran;
+        s.ceiling = s.ceiling.max(ceiling);
+        if s.what == NO_ROOM_YET {
+            // The segment is the engine room's from here on: what overran
+            // before it is recorded on its own, so each keeps its cause.
+            SEGMENT.set(Some(s));
+            close();
+            s.what = ENGINE_ROOM;
+            s.peak = live;
+            s.crossing = 0;
+            s.at = 0;
+            s.excess = 0;
+            s.overran = 0;
         }
+        PROVEN.set(PROVEN.get().max(ceiling));
+        s.engine_rooms = s.engine_rooms.saturating_add(1);
+        SEGMENT.set(Some(s));
     }
 
     /// A block reallocated. Grown: the new block taken before the old is
@@ -306,10 +373,23 @@ mod on {
         }
     }
 
-    /// The start of an export call that returns a result.
+    /// The start of an export call that returns a result: a segment with
+    /// no room opens, so what the call allocates before its first
+    /// reservation is measured too.
     pub(crate) fn enter(export: &'static str) {
         close();
+        fair_bioheaders_tools::room_mark::set_hook(marked);
         EXPORT.set(export);
+        ROOM.set(NO_ROOM_YET);
+        reserved(0, NO_ROOM_YET);
+    }
+
+    /// The end of an export call (its result stored): the last segment
+    /// closes, and nothing until the next export call is measured (the
+    /// host's `fh_alloc` and `fh_free` included).
+    pub(crate) fn leave() {
+        close();
+        EXPORT.set("");
     }
 
     /// The end of the current segment, if any: recorded if it overran.
@@ -329,6 +409,7 @@ mod on {
             ceiling: s.overran,
             peak: s.overran + s.excess,
             crossing: s.crossing,
+            at: s.at,
             engine_rooms: s.engine_rooms,
             count: 1,
         };
@@ -376,6 +457,7 @@ mod on {
             ceiling: live.saturating_add(reserved),
             peak: live,
             crossing: 0,
+            at: 0,
             engine_rooms: 0,
             excess: 0,
             overran: 0,
@@ -385,13 +467,15 @@ mod on {
     /// Reserve `bytes` of room to `what` in `room` (empty, given back by
     /// the caller as it returns): the previous segment ends first, so the
     /// room itself is never charged to it, and a reservation made starts
-    /// a segment.
+    /// a segment. A failed one leaves no segment open: the call is ending
+    /// with its out-of-memory failure, which the emergency block serves.
     pub(crate) fn try_room(
         room: &mut Vec<u8>,
         bytes: usize,
         what: &'static str,
     ) -> Result<(), std::collections::TryReserveError> {
         close();
+        ROOM.set(what);
         let made = room.try_reserve_exact(bytes);
         if made.is_ok() {
             reserved(bytes, what);
@@ -418,7 +502,7 @@ mod on {
 #[cfg(feature = "room-oracle")]
 #[cfg_attr(not(target_arch = "wasm32"), allow(unused_imports))]
 pub(crate) use on::{
-    close, count, crossings, drain, enter, given_back, probe, reallocated, refuse, refuse_realloc,
+    count, crossings, drain, enter, given_back, leave, probe, reallocated, refuse, refuse_realloc,
     taken, try_room,
 };
 
@@ -444,7 +528,7 @@ mod off {
     #[inline(always)]
     pub(crate) fn enter(_: &'static str) {}
     #[inline(always)]
-    pub(crate) fn close() {}
+    pub(crate) fn leave() {}
     #[inline(always)]
     pub(crate) fn try_room(
         room: &mut Vec<u8>,
@@ -458,7 +542,7 @@ mod off {
 #[cfg(not(feature = "room-oracle"))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(unused_imports))]
 pub(crate) use off::{
-    close, enter, given_back, reallocated, refuse, refuse_realloc, taken, try_room,
+    enter, given_back, leave, reallocated, refuse, refuse_realloc, taken, try_room,
 };
 
 /// The system allocator's calls (the module's allocator, `abi.rs`), each

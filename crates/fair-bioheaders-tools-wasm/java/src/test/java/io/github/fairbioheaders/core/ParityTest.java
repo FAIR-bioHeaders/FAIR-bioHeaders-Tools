@@ -108,7 +108,9 @@ class ParityTest {
                     }
                     return core.raw("fh_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "header_report":
@@ -158,7 +160,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "seqcol":
@@ -201,7 +205,9 @@ class ParityTest {
                     }
                     return core.raw("fh_seqcol_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "vital_stats_stream": {
@@ -239,7 +245,9 @@ class ParityTest {
                     }
                     return core.raw("fh_vital_stats_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "combine":
@@ -316,7 +324,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "convert":
@@ -357,7 +367,9 @@ class ParityTest {
                     }
                     return core.raw("fh_convert_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "migrate":
@@ -425,7 +437,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "ledger_merge":
@@ -597,23 +611,25 @@ class ParityTest {
                 }
                 List<JsonNode> found = RoomOracle.check(core, "parity case " + id);
                 overruns += found.size();
-                int crossings = RoomOracle.crossings(core);
-                if (!found.isEmpty() && crossings > 0) {
-                    RoomOracle.probeCrossings(found, crossings, k -> {
+                if (!found.isEmpty() && RoomOracle.shouldProbe(found)) {
+                    RoomOracle.probeCrossings(found, k -> {
                         try {
                             FhCore probe = RoomOracle.core();
                             Map<String, Integer> own = new HashMap<>();
                             if (c.has("engine") && !call.equals("engine_new")) {
                                 own.put(c.get("engine").asText(),
                                         probe.raw("fh_engine_new", (Object) utf8(c.get("engine").asText())).handle());
+                                RoomOracle.violations(probe);
                             }
                             RoomOracle.probe(probe, k);
+                            String error = null;
                             try {
                                 run(probe, own, c);
                             } catch (FhException e) {
                                 // A host error after a refused block, or the trap: probe.poisoned() says which.
+                                error = e.getMessage();
                             }
-                            return probe;
+                            return new RoomOracle.Replay(probe, error);
                         } catch (Exception e) {
                             throw new RuntimeException(e);
                         }

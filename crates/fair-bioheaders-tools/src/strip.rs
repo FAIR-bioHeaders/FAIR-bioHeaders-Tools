@@ -699,6 +699,7 @@ impl Engine {
                 room: headroom,
             });
         }
+        crate::room_mark::reserved(headroom);
         drop(room);
         let writer = ReservingVec {
             bytes,
@@ -880,7 +881,12 @@ pub(crate) fn decoder_memory_of<T>(result: &Result<T, StripError>) -> Option<Str
 
 /// Reserve `bytes` and release them at once: whether they could be had.
 pub(crate) fn reserve_and_release(bytes: usize) -> bool {
-    Vec::<u8>::new().try_reserve_exact(bytes).is_ok()
+    let mut room = Vec::<u8>::new();
+    let had = room.try_reserve_exact(bytes).is_ok();
+    if had {
+        crate::room_mark::reserved(bytes);
+    }
+    had
 }
 
 /// Why [`Engine::try_strip_bytes`] returned no payload.

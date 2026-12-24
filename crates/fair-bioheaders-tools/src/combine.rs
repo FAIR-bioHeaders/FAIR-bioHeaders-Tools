@@ -573,6 +573,7 @@ pub(crate) mod room {
                 };
                 let mut reserved = Vec::<u8>::new();
                 if reserved.try_reserve_exact(bytes).is_ok() {
+                    crate::room_mark::reserved(bytes);
                     true
                 } else {
                     SCHEMA.with(|s| s.set(Schema::Faulted(bytes)));
@@ -1108,6 +1109,7 @@ pub(crate) fn reserve_room(bytes: usize, what: &str) -> Result<(), CombineError>
             "memory ran out reserving room to {what} ({bytes} bytes); use a host with more memory"
         )));
     }
+    crate::room_mark::reserved(bytes);
     Ok(())
 }
 

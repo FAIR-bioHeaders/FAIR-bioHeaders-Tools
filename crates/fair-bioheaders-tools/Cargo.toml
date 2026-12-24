@@ -15,6 +15,9 @@ name = "fair_bioheaders_tools"
 [features]
 # Test-only panic trigger (Tools#207 section 3); never enabled in release artifacts.
 fault-injection = []
+# Test-only marker of the engine's reserve-and-release rooms for the Wasm
+# room oracle (specs/021 research R-01); never enabled in release artifacts.
+room-oracle = []
 
 [dependencies]
 fair-bioheaders-tools-bundles.workspace = true

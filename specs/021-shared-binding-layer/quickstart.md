@@ -38,14 +38,15 @@ differ.
 
 ```bash
 cd crates/fair-bioheaders-tools-wasm/js
-FH_WASM_MODULE=... FH_WASM_ORACLE_MODULE=... FH_WASM_CASES=... FH_WASM_REQUIRE=1 \
-  node --test test/*.test.js test/*.test.mjs
-cd ../java && mvn -B -ntp verify
+FH_WASM_MODULE=... FH_WASM_ORACLE_MODULE=... FH_WASM_ORACLE_SEEN=<seen-dir> FH_WASM_CASES=... \
+  FH_WASM_REQUIRE=1 node --test test/*.test.js test/*.test.mjs
+cd ../java && mvn -B -ntp verify -Dfhcore.oracleModule=... -Dfhcore.oracleSeen=<seen-dir>
 ```
 
 Expected: parity identical for every case (SC-004); every sweep step a result or `FH_E_RANGE`
 (SC-001); oracle violations exactly the baseline's entries, none new, none past its `max_excess`, no trap
-under the probe, and none stale on Node (SC-002); the
+under the probe, and none stale across the Node and Java runs (`node ci/room-oracle-check.mjs
+<seen-dir> --require node,java`, SC-002); the
 file-safety runner passes every applicable case (SC-007).
 
 ## 4. Byte identity across a move PR (R-12)

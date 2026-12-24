@@ -555,6 +555,7 @@ fn reserve(bytes: usize, what: &str) -> Result<(), ParentLinkError> {
     if reserved.try_reserve_exact(bytes).is_err() {
         return Err(out_of_memory(bytes, what));
     }
+    crate::room_mark::reserved(bytes);
     Ok(())
 }
 

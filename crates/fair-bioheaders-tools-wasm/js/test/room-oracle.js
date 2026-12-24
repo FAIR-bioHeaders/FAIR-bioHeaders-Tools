@@ -10,11 +10,15 @@
 //
 // `check(core, where)` reads them after a parity case or a sweep step and
 // fails on any not listed in the baseline (tests/data/room-oracle-baseline.json,
-// keyed by export and `what`). Every pair seen is written, at exit, to
-// FH_WASM_ORACLE_SEEN (a directory) so that ci/room-oracle-check.mjs can
-// fail on a baseline entry no run saw (stale). FH_WASM_ORACLE_RECORD (a
-// file): every violation is appended to it as a JSON line, with where it
-// was seen, and none fails (for writing the baseline).
+// keyed by export and `what`) or past its entry's `max_excess`. Every pair
+// seen (and whether a probe of it trapped) is written, at exit, to
+// FH_WASM_ORACLE_SEEN (a directory, empty at the start of a run; one file
+// per test file) so that ci/room-oracle-check.mjs can fail on a baseline
+// entry no run saw (stale) or a `"trap": true` entry that never trapped.
+// FH_WASM_ORACLE_RECORD (a file): every violation is appended to it as a
+// JSON line, with where it was seen, and none fails (for writing the
+// baseline). FH_WASM_ORACLE_REQUIRE=1: fail when FH_WASM_ORACLE_MODULE is
+// not set (CI's oracle lanes).
 
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,7 +26,10 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FhCore } from "../index.js";
 
-export const ORACLE = process.env.FH_WASM_ORACLE_MODULE;
+export const ORACLE = process.env.FH_WASM_ORACLE_MODULE || undefined;
+if (process.env.FH_WASM_ORACLE_REQUIRE === "1" && !ORACLE) {
+  throw new Error("FH_WASM_ORACLE_REQUIRE=1 but FH_WASM_ORACLE_MODULE is not set: the room oracle would not run");
+}
 const SEEN = process.env.FH_WASM_ORACLE_SEEN;
 const RECORD = process.env.FH_WASM_ORACLE_RECORD;
 
@@ -36,7 +43,8 @@ export function baseline() {
   const entries = new Map();
   for (const e of doc.entries) {
     assert.ok(typeof e.export === "string" && typeof e.what === "string", JSON.stringify(e));
-    assert.ok(e.max_excess === null || Number.isSafeInteger(e.max_excess), `max_excess: ${JSON.stringify(e)}`);
+    assert.ok(Number.isSafeInteger(e.max_excess) && e.max_excess > 0, `max_excess (a positive number of bytes): ${JSON.stringify(e)}`);
+    assert.deepEqual(Object.keys(e).sort(), ["cause", "export", "fix_in", "max_excess", "trap", "what"], `fields: ${JSON.stringify(e)}`);
     assert.ok(typeof e.trap === "boolean" && typeof e.cause === "string" && typeof e.fix_in === "string", `trap, cause, fix_in: ${JSON.stringify(e)}`);
     assert.ok(!entries.has(key(e)), `room-oracle-baseline.json: ${e.export} / ${e.what} listed twice`);
     entries.set(key(e), e);
@@ -77,17 +85,17 @@ export function violations(core) {
  */
 export function check(core, where) {
   if (core.poisoned) return [];
-  listed ??= baseline();
+  if (!RECORD) listed ??= baseline();
   const found = violations(core);
   const fresh = [];
   for (const v of found) {
     assert.equal(v.dropped, undefined, `${where}: the oracle's table overflowed`);
     const k = key(v);
-    seen.set(k, { export: v.export, what: v.what });
+    if (!seen.has(k)) seen.set(k, { export: v.export, what: v.what, trapped: false });
     if (RECORD) appendFileSync(RECORD, JSON.stringify({ ...v, where }) + "\n");
     else if (!listed.has(k)) fresh.push(v);
-    // An entry covers overruns up to its `max_excess` (null: any).
-    else if (listed.get(k).max_excess !== null && v.excess > listed.get(k).max_excess) fresh.push(v);
+    // An entry covers overruns up to its `max_excess`.
+    else if (v.excess > listed.get(k).max_excess) fresh.push(v);
   }
   if (fresh.length > 0) {
     assert.fail(
@@ -107,24 +115,104 @@ export function crossings(core) {
   return { n: Math.floor(v / 2), probed: (v & 1) === 1 };
 }
 
-/** Most crossings probed for one case (each probe replays it). */
+/** Most crossings probed for one call (each probe replays it), besides those around each violation. */
 export const PROBE_LIMIT = Number(process.env.FH_WASM_ORACLE_PROBES ?? 48);
 
 /**
- * Classify the crossings of a call that overran its room: `replay(k)`
- * replays it on a fresh instance with the probe refusing crossing `k` and
- * returns that instance. A trap means the block was allocated infallibly:
- * a real miss (it traps when memory ends there). Returns the crossings
- * that trapped and how many were probed.
+ * The crossings to probe of a call with `n`: every one when `n` is at
+ * most PROBE_LIMIT; else the first, the last and PROBE_LIMIT - 2 evenly
+ * spaced between, plus, for each violation `found`, the crossing that
+ * first passed its ceiling and the two before it (`at`: crossings
+ * counted then). Ascending, no duplicates.
  */
-export function probeCrossings(n, replay) {
-  const traps = [];
-  const probed = Math.min(n, PROBE_LIMIT);
-  for (let k = 0; k < probed; k++) {
-    const core = replay(k);
-    if (core.poisoned) traps.push(k);
+export function probePoints(n, found = []) {
+  const points = new Set();
+  if (n <= PROBE_LIMIT) {
+    for (let k = 0; k < n; k++) points.add(k);
+  } else {
+    for (let i = 0; i < PROBE_LIMIT; i++) points.add(Math.round((i * (n - 1)) / (PROBE_LIMIT - 1)));
+    for (const v of found) {
+      for (const k of [v.at - 3, v.at - 2, v.at - 1]) if (Number.isInteger(k) && k >= 0 && k < n) points.add(k);
+    }
   }
-  return { traps, probed, of: n };
+  return [...points].sort((a, b) => a - b);
+}
+
+/**
+ * Classify the crossings of a call that overran its room. `replay(k)`
+ * replays it on a fresh instance with the probe refusing crossing `k`
+ * (and every later block past where memory then ended; `k < 0`: no
+ * probe) and returns that instance. The crossings are counted on a fresh
+ * replay without the probe, then each chosen crossing (`probePoints`) is
+ * replayed: a trap means a block was allocated infallibly, a real miss;
+ * a replay that did not trap must have refused its crossing (else the
+ * call is not deterministic and the probe proved nothing). Returns the
+ * crossings that trapped, how many were probed, of how many, and the
+ * fresh replay's violations.
+ */
+export function probeCrossings(replay, where) {
+  const fresh = replay(-1);
+  assert.equal(fresh.poisoned, false, `${where}: the replay without a probe trapped`);
+  const { n } = crossings(fresh);
+  const found = violations(fresh);
+  const points = probePoints(n, found);
+  if (points.length < n) {
+    console.log(`# room oracle: ${where}: ${n} crossings, ${points.length} probed (first, last, evenly spaced, and around each violation)`);
+  }
+  const traps = [];
+  const blamed = [];
+  for (const k of points) {
+    const core = replay(k);
+    if (core.poisoned) {
+      const who = refusedIn(core.trapMessage);
+      assert.ok(who, `${where}: crossing ${k} of ${n} trapped, but its error names no refused block (was the trap's own error replaced?): ${core.trapMessage}`);
+      traps.push(k);
+      blamed.push({ ...who, error: String(core.trapMessage) });
+      continue;
+    }
+    assert.ok(crossings(core).probed, `${where}: the probe of crossing ${k} of ${n} did not fire (the replay took another path)`);
+  }
+  return { traps, blamed, probed: points.length, of: n, found };
+}
+
+/**
+ * The export and `what` of the last block the probe refused before a
+ * trap: the oracle writes `room oracle refused: <export> / <what>` on
+ * stderr at each refusal, and the trap's message carries it (a replay
+ * stores the error it caught as `core.trapMessage`). Undefined when the
+ * message has no such line.
+ */
+export function refusedIn(message) {
+  const lines = String(message ?? "").match(/room oracle refused: [^\n]*/g);
+  if (!lines) return undefined;
+  const m = /^room oracle refused: (.*?) \/ (.*)$/.exec(lines[lines.length - 1].trim());
+  return m ? { export: m[1], what: m[2] } : undefined;
+}
+
+/** Calls probed per export and `what` in one process, besides any with a new largest excess. */
+export const PROBE_CASES = Number(process.env.FH_WASM_ORACLE_PROBE_CASES ?? 8);
+const probedCases = new Map();
+
+/**
+ * Whether to probe a call whose violations are `found`: while some
+ * export and `what` among them has been probed in fewer than PROBE_CASES
+ * calls, or the call passed one's largest excess probed so far (each
+ * probe replays the call, so probing every overrunning call of 44,607
+ * parity cases would take hours). Counts the call as probed.
+ */
+export function shouldProbe(found) {
+  let probe = false;
+  for (const v of found) {
+    const p = probedCases.get(key(v)) ?? { calls: 0, excess: -1 };
+    if (p.calls < PROBE_CASES || v.excess > p.excess) probe = true;
+  }
+  if (probe) {
+    for (const v of found) {
+      const p = probedCases.get(key(v)) ?? { calls: 0, excess: -1 };
+      probedCases.set(key(v), { calls: p.calls + 1, excess: Math.max(p.excess, v.excess) });
+    }
+  }
+  return probe;
 }
 
 /** The baseline entry of `v` (or undefined). */
@@ -133,14 +221,29 @@ export function listedEntry(v) {
   return listed.get(key(v));
 }
 
-/** Record a probe's findings (FH_WASM_ORACLE_RECORD) and fail on a trap in an entry not listed as one. */
+/**
+ * Record a probe's findings (FH_WASM_ORACLE_RECORD) and fail on a trap
+ * whose export and `what` (the last refusal before it) the baseline does
+ * not list as a trap.
+ */
 export function checkProbe(found, result, where) {
-  for (const v of found) {
-    if (RECORD) appendFileSync(RECORD, JSON.stringify({ probe: true, export: v.export, what: v.what, ...result, where }) + "\n");
-    else if (result.traps.length > 0) {
-      const e = listedEntry(v);
-      assert.ok(e && e.trap === true, `${where}: ${v.export} / ${v.what} traps when memory ends at its room (crossings ${result.traps.join(", ")} of ${result.of}): a real miss not in the baseline as one`);
-    }
+  const blame = new Map();
+  result.traps.forEach((k, i) => {
+    const b = result.blamed[i];
+    const e = blame.get(key(b)) ?? { export: b.export, what: b.what, traps: [], error: b.error };
+    e.traps.push(k);
+    blame.set(key(b), e);
+  });
+  if (RECORD) {
+    for (const v of found) appendFileSync(RECORD, JSON.stringify({ probe: true, export: v.export, what: v.what, traps: blame.get(key(v))?.traps ?? [], error: blame.get(key(v))?.error, probed: result.probed, of: result.of, where }) + "\n");
+    for (const b of blame.values()) if (!found.some((v) => key(v) === key(b))) appendFileSync(RECORD, JSON.stringify({ probe: true, export: b.export, what: b.what, traps: b.traps, error: b.error, probed: result.probed, of: result.of, where, unreported: true }) + "\n");
+    for (const b of blame.values()) seen.set(key(b), { export: b.export, what: b.what, trapped: true });
+    return;
+  }
+  for (const b of blame.values()) {
+    seen.set(key(b), { export: b.export, what: b.what, trapped: true });
+    const e = listedEntry(b);
+    assert.ok(e && e.trap === true, `${where}: ${b.export} / ${b.what} traps when memory ends there (crossings ${b.traps.join(", ")} of ${result.of}): a real miss not in the baseline as one; the first: ${b.error}`);
   }
 }
 
@@ -167,5 +270,5 @@ process.on("exit", () => {
   if (!SEEN || !ORACLE) return;
   mkdirSync(SEEN, { recursive: true });
   const part = basename(process.argv[1] ?? "node").replace(/[^A-Za-z0-9.-]/g, "_");
-  writeFileSync(join(SEEN, `node-${part}-${process.pid}.json`), JSON.stringify([...seen.values()], null, 1) + "\n");
+  writeFileSync(join(SEEN, `node-${part}.json`), JSON.stringify([...seen.values()], null, 1) + "\n");
 });

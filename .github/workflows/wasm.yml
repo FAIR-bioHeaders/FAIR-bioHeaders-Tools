@@ -329,9 +329,10 @@ jobs:
 
   node:
     # Node 24 is the room oracle's lane (specs/021 R-01, SC-002): its memory
-    # sweeps run on the room-oracle build, every step checked, the parity
-    # cases are replayed on it too, and the baseline is checked for stale
-    # entries. Node 20 (the build job) and 22 sweep the release module.
+    # sweeps run on the room-oracle build, every step checked, and the
+    # parity cases are replayed on it too; what it saw goes to the
+    # room-oracle job. Node 20 (the build job) and 22 sweep the release
+    # module.
     name: node ${{ matrix.node }}${{ matrix.node == '24' && ' (room oracle)' || '' }}
     needs: build
     runs-on: ubuntu-24.04
@@ -364,10 +365,14 @@ jobs:
           FH_WASM_REQUIRE: '1'
           FH_WASM_ORACLE_MODULE: ${{ matrix.node == '24' && format('{0}/target/wasm-out/fhcore_wasm-oracle.wasm', github.workspace) || '' }}
           FH_WASM_ORACLE_SEEN: ${{ matrix.node == '24' && format('{0}/target/oracle-seen', github.workspace) || '' }}
+          FH_WASM_ORACLE_REQUIRE: ${{ matrix.node == '24' && '1' || '' }}
         run: node --test test/*.test.js test/*.test.mjs
-      - name: The room oracle's baseline has no stale entry
-        if: matrix.node == '24'
-        run: node "$CRATE/ci/room-oracle-check.mjs" "$GITHUB_WORKSPACE/target/oracle-seen"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: room-oracle-seen-node-${{ matrix.node }}
+          path: target/oracle-seen
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -382,8 +387,9 @@ jobs:
     # The job takes about 43 minutes on main (its memory sweeps), too close
     # to 45 for shared runners that vary (Tools#336). Java 21 is the room
     # oracle's lane (specs/021 R-01): its sweeps run on the room-oracle build
-    # (compiled at run time) and the parity cases are replayed on it.
-    timeout-minutes: 75
+    # (compiled at run time) and the parity cases are replayed on it, which
+    # took 63 minutes on a developer machine.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -410,6 +416,7 @@ jobs:
         working-directory: ${{ env.CRATE }}/java
         env:
           ORACLE: ${{ matrix.java == '21' && format('{0}/target/wasm-out/fhcore_wasm-oracle.wasm', github.workspace) || '' }}
+          ORACLE_REQUIRE: ${{ matrix.java == '21' && 'true' || 'false' }}
         run: >
           mvn -B -ntp verify
           -Dfhcore.wasm="$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm.wasm"
@@ -419,6 +426,8 @@ jobs:
           -Dfhcore.nativeReceipt="$GITHUB_WORKSPACE/target/receipts/wasm-native-cases.json"
           -Dfhcore.require=true
           -Dfhcore.oracleModule="$ORACLE"
+          -Dfhcore.oracleRequire="$ORACLE_REQUIRE"
+          -Dfhcore.oracleSeen="$GITHUB_WORKSPACE/target/oracle-seen"
       - name: The jar carries the module and its build-time translation
         working-directory: ${{ env.CRATE }}/java
         run: |
@@ -443,6 +452,36 @@ jobs:
           name: wasm-receipt-chicory-java-${{ matrix.java }}
           path: target/receipts/wasm-chicory-java-${{ matrix.java }}.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: room-oracle-seen-java-${{ matrix.java }}
+          path: target/oracle-seen
+          if-no-files-found: ignore
+
+  room-oracle:
+    # The room oracle's baseline (specs/021 R-01, SC-002) may only shrink:
+    # the Node and Chicory oracle lanes each wrote what they saw, and an
+    # entry neither saw is stale. Both lanes must have written something,
+    # whatever versions the matrices list: a run without the oracle fails.
+    name: room-oracle baseline
+    needs: [node, chicory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: room-oracle-seen-*
+          merge-multiple: true
+          path: target/oracle-seen
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Both oracle lanes ran, and the baseline has no stale entry
+        run: node "$CRATE/ci/room-oracle-check.mjs" "$GITHUB_WORKSPACE/target/oracle-seen" --require node,java
 
   wasm-ok:
     # The required check for the merge queue: one stable name that reports
@@ -452,7 +491,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # gh pr view (live draft state)
-    needs: [changes, build, deny, notices, packages, node, chicory]
+    needs: [changes, build, deny, notices, packages, node, chicory, room-oracle]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

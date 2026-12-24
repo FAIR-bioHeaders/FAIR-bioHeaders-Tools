@@ -344,8 +344,9 @@ filed.
   holds for any text.
 - **FR-014**: A measuring oracle MUST check, in tests, that the reserved room is at least the peak
   allocation of the call, for every parity case and every sweep step, and MUST fail the build when
-  it is not. The rooms the engine reserves itself count as room (recognised by their
-  reserve-and-release shape), an excess is recorded when it happens, and a probe that refuses
+  it is not. The rooms the engine reserves itself count as room (marked by the engine
+  through a test-only hook), what a call allocates before its first reservation is measured, an
+  excess is recorded when it happens, and a probe that refuses
   each allocation past the proven room in turn tells an infallible block (a trap: a real miss)
   from a fallible one (`FH_E_RANGE`). Known violations are listed in a baseline that may only
   shrink (research R-01). The oracle is test-only: the release module built with

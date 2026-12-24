@@ -51,26 +51,31 @@ Rule: no `RoomPlan` is built from a scan of raw text other than its length (FR-0
 
 ### Segment
 
-`{ export, what, reserved: u64, live_at_start: u64, ceiling: u64, peak: u64, crossing: u64,
-engine_rooms: u32 }`. Live bytes are counted at dlmalloc's wasm32 chunk size. `ceiling` starts
-at `live_at_start + reserved` and is raised by each engine room (a block of at least 4 KiB,
-align 1, taken and freed with no allocator call between); `what` is "a room the engine reserved"
-when an engine room opens the segment. A violation when live bytes pass the ceiling; its
-`excess` is recorded when it happens (`peak - ceiling` at that time), so a later engine room
-cannot cover it. A shrinking `realloc` is in place and never counts.
+`{ export, what, reserved: u64, live_at_start: u64, ceiling: u64, peak: u64, crossing: u64, at:
+u32, engine_rooms: u32 }`. Live bytes are counted at dlmalloc's wasm32 chunk size
+(`max(16, round_up(size + 4, 16))`, plus the alignment when over 16). Each export call opens a
+segment of 0 bytes, `what` "no room reserved yet"; each reservation closes the open one and opens
+its own. `ceiling` starts at `live_at_start + reserved` and is raised by each engine room (a block
+the engine marks through `room_mark::reserved`, taken and freed with no allocator call between);
+`what` becomes "a room the engine reserved" when an engine room raises a segment with no
+reservation. A violation when live bytes pass the ceiling; its `excess` is recorded when it
+happens (`peak - ceiling` at that time), so a later engine room cannot cover it; `at` is the
+crossings counted when it first happened. A shrinking `realloc` is in place and never counts.
 
 ### Violation (`fh_test_room_report`, one JSON line each)
 
-`{ export, what, reserved, live_at_start, ceiling, peak, excess, crossing, engine_rooms, count }`,
-merged by export and `what` (largest excess kept, `count` the number merged), then a
+`{ export, what, reserved, live_at_start, ceiling, peak, excess, crossing, at, engine_rooms,
+count }`, merged by export and `what` (largest excess kept, `count` the number merged), then a
 `{"dropped": n}` line when the fixed table overflowed (a failure).
 
 ### Probe
 
 `PROVEN`: the live bytes a reservation proved free. A *crossing*: an allocation past `PROVEN`.
-`fh_test_room_probe(k)` refuses the k-th crossing (`k < 0`: none); `fh_test_room_crossings`
-counts them since the probe was set. Under the probe, a trap means an infallible allocation
-outside its room (a real miss); `FH_E_RANGE` means a fallible one.
+`fh_test_room_probe(k)` refuses the k-th crossing (`k < 0`: none), and every later block past
+where memory then ended (the host's `fh_alloc` and the emergency block taken back between calls
+included); `fh_test_room_crossings` counts the crossings since the probe was set
+and says whether it fired. Under the probe, a trap means an infallible allocation outside its
+room (a real miss); `FH_E_RANGE` means a fallible one.
 
 ### Baseline file
 
@@ -87,16 +92,17 @@ outside its room (a real miss); `FH_E_RANGE` means a fallible one.
 | --- | --- |
 | `export`, `what` | The key: the export and the room's `what` (or "a room the engine reserved"). |
 | `trap` | `true` when a probe of the entry traps (a real miss allowed until `fix_in`); `false` makes any trap under the probe fail. |
-| `max_excess` | The largest excess allowed in bytes, or `null` for no bound (a fallible buffer that grows with the input). |
+| `max_excess` | The largest excess allowed in bytes: the measured largest and a small margin, so growth fails. |
 | `cause` | Why the entry exists: fallible buffer, under-count or oracle artefact, and what was probed. |
-| `fix_in` | The PR that removes the entry (PR-08, PR-10 or PR-11). |
+| `fix_in` | The PR that removes the entry (PR-08, PR-09, PR-10 or PR-11). |
 
 Rules: a violation not listed, or past its entry's `max_excess`, fails the run; a trap under the
-probe fails unless its entry says `"trap": true`; an entry no Node process saw fails the Node
-lane ("stale entry: delete it"; `ci/room-oracle-check.mjs`, Node only, so an entry only Chicory
-reaches carries `"seen_by": "chicory"`); the file may only shrink, and it must be
-`{"version":1,"entries":[]}` by PR-11, with no entries at all: fallible ones are removed too,
-either by fixing the allocation or by a room that covers the buffer.
+probe fails unless its entry says `"trap": true`, and a `"trap": true` entry that never traps
+fails the CI check; an entry neither the Node nor the Chicory lane saw fails the CI check ("stale
+entry: delete it"; `ci/room-oracle-check.mjs`, which also fails when either lane wrote nothing);
+the file may only shrink, and it must be `{"version":1,"entries":[]}` by PR-11, with no entries
+at all: fallible ones are removed too, either by fixing the allocation or by a room that covers
+the buffer.
 
 ## File safety
 
