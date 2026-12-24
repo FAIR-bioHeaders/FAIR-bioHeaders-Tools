@@ -10,12 +10,52 @@
       "cause": "Fallible: the whole-input combine's output buffer (8 MiB for combine/gzip/high-ratio) is allocated fallibly past the engine's rooms; probed, no crossing traps."
     },
     {
+      "export": "fh_combine_stream_hash",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: a chunked combine's buffers (1-4 MiB) grow fallibly past the engine's room at hash (excess up to about 5.7 MB). Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
+      "export": "fh_combine_stream_write",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: a chunked combine's 1 MiB output buffer grows past the engine's 256 KiB stream room (excess about 0.8 MB). Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
+      "export": "fh_convert_bytes",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the whole-input convert's inflate and output buffers (from 512 KiB, up to all of memory) grow fallibly past the engine's 256 KiB room. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
       "export": "fh_convert_stream_feed",
       "what": "a room the engine reserved",
       "trap": false,
       "max_excess": null,
       "fix_in": "PR-10",
       "cause": "Fallible: the convert stream's buffers grow fallibly past the engine's 256 KiB room; probed, no crossing traps."
+    },
+    {
+      "export": "fh_convert_stream_finish",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the convert stream's 16 MiB buffer at finish, past the engine's 256 KiB room. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
+      "export": "fh_fhgm_check_models",
+      "what": "write the FHGM document",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Under-count of the FHGM document room (reserved about 9 MB, peak about 11.8 MB over it, for a 1,100,000-byte row ID with a bad escape); its large buffers (1.5-8.8 MB) are fallible. PR-11 replaces the FHGM estimator with the layer's counted size. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
     },
     {
       "export": "fh_gff3_header_report",
@@ -66,12 +106,44 @@
       "cause": "Fallible: the whole-input SeqCol's collection and name buffer grow fallibly past START_ROOM (256 KiB); probed every crossing (up to 1,751), none traps."
     },
     {
+      "export": "fh_stream_feed",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the verify stream's buffers (1-2 MiB) grow past the engine's 256 KiB stream room. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
+      "export": "fh_stream_finish",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the verify stream's 16 MiB buffer at finish, past the engine's 256 KiB room. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
+      "export": "fh_stream_finish",
+      "what": "write the report",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Under-count of the report room's estimate (excess about 235 KB over an 18.8 MB room); the crossings are small blocks (96 and 584 bytes, which the emergency block covers) and fallible buffers. PR-10 writes the report through the layer's counted size. Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
+    },
+    {
       "export": "fh_strip_bytes",
       "what": "a room the engine reserved",
       "trap": false,
       "max_excess": null,
       "fix_in": "PR-10",
       "cause": "Fallible: a strip's header line buffer grows fallibly past the engine's 512 KiB strip headroom (1.1 MB header, api.test.js 'a strip's rejection comes before its payload is reserved', LIMIT.header-bytes case: excess about 1.16 MB); probed both crossings, no trap."
+    },
+    {
+      "export": "fh_verify_bytes",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the whole-input verify's inflate buffers (from 512 KiB, up to all of memory) grow fallibly past the engine's 256 KiB room (the #322 H1 directive shape among them). Found by the JS memory sweeps (api-memory-1..10), which require FH_E_RANGE or the result at every free size, never a trap; not probed crossing by crossing."
     },
     {
       "export": "fh_verify_parent_links",
