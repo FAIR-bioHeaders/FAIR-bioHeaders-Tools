@@ -270,3 +270,23 @@ test("migrateFile: a FIFO input is bad-options at once, never a blocked open (re
     noStray(dir);
   });
 });
+
+test("migrateFile: the output takes the target's permission bits, never setuid, setgid or sticky (review of P12, round 4)", { skip: skip || !posix }, async () => {
+  await inDir(async (dir, { input, output }) => {
+    const e = engine();
+    // The input's special bits never reach a new output; the target's
+    // permission bits are kept, its special bits dropped.
+    chmodSync(input, 0o7755);
+    chmodSync(output, 0o7640);
+    const special = statSync(output).mode & 0o7000;
+    assert.equal((await e.migrateFile(input, output)).status, "migrated");
+    assert.equal(statSync(output).mode & 0o7777, 0o640);
+    const fresh = join(dir, "fresh.fhr.fa");
+    assert.equal((await e.migrateFile(input, fresh)).status, "migrated");
+    assert.equal(statSync(fresh).mode & 0o7000, 0);
+    // The test means something only if the system kept a special bit on
+    // the target (a non-root user may lose setgid, never setuid).
+    assert.ok(special !== 0, "chmod kept no special bit");
+    noStray(dir);
+  });
+});

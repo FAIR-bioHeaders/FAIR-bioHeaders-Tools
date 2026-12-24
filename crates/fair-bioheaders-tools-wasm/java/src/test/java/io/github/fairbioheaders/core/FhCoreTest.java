@@ -3449,68 +3449,85 @@ class FhCoreTest {
         }
         String options = "{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":["
                 + "0,".repeat(18999) + "0]}],\"ledger\":[{\"source\":\"l.json\",\"document\":" + escaped + "}]}";
-        String reference;
-        byte[] referenceOut;
-        try (FhMigrateStream s = FhCore.load().engine().migrateStream(FhCore.C_AUTO, options)) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            s.hash(file);
-            if (s.endHash()) {
-                s.write(file, 0, file.length, out::write);
-            }
-            FhCore.Result r = s.finish();
-            out.write(r.data());
-            reference = r.json();
-            referenceOut = out.toByteArray();
-        }
-        for (String from : new String[] {"new", "hash"}) {
-            long fits = Long.MAX_VALUE;
-            int range = 0;
-            // 256 KiB steps to 6 MiB (the old trap was at 2 to 3 MiB), then 1 MiB steps up to the
-            // first result (the engine's own room to check the 19,000-item record puts it near
-            // 25 MiB) and 1 MiB past it.
-            for (long free = 0; free <= (fits == Long.MAX_VALUE ? 64L << 20 : Math.max(fits + (1 << 20), 6L << 20));
-                    free += free < (6L << 20) ? 1 << 18 : 1 << 20) {
-                FhCore core = FhCore.load();
-                FhEngine engine = core.engine();
-                FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, options);
-                if (from.equals("hash")) {
-                    s.hash(file);
+        // Review of P12, round 4: a number keeps its source text, which later calls copy
+        // ("1." and 900,000 zeros is 900 KB; its canonical text "1.0"), and the room once
+        // counted only the canonical text.
+        String zeros = "0".repeat(900000);
+        String[][] cases = {
+            {"19,000 items added, a ledger of 19,010 escaped commas", options},
+            {"an operation adding 1. and 900,000 zeros",
+                "{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":1." + zeros + "}]}"},
+            {"an operation adding 1e, 900,000 zeros and 1",
+                "{\"operations\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":1e" + zeros + "1}]}"},
+            {"an edit setting 1. and 900,000 zeros",
+                "{\"edits\":[{\"op\":\"set\",\"path\":\"/x\",\"value\":1." + zeros + "}]}"},
+        };
+        for (String[] c : cases) {
+            String what = c[0];
+            String opts = c[1];
+            String reference;
+            byte[] referenceOut;
+            try (FhMigrateStream s = FhCore.load().engine().migrateStream(FhCore.C_AUTO, opts)) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                s.hash(file);
+                if (s.endHash()) {
+                    s.write(file, 0, file.length, out::write);
                 }
-                List<long[]> held = leaveOnly(core, file.length + free);
-                String where = "held after " + from + ", " + free + " bytes free";
-                boolean result = false;
-                try {
-                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-                    if (from.equals("new")) {
+                FhCore.Result r = s.finish();
+                out.write(r.data());
+                reference = r.json();
+                referenceOut = out.toByteArray();
+            }
+            for (String from : new String[] {"new", "hash"}) {
+                long fits = Long.MAX_VALUE;
+                int range = 0;
+                // 256 KiB steps to 6 MiB (the old trap was at 2 to 3 MiB), then 1 MiB steps up to the
+                // first result (the engine's own room to check the 19,000-item record puts it near
+                // 25 MiB) and 1 MiB past it.
+                for (long free = 0; free <= (fits == Long.MAX_VALUE ? 64L << 20 : Math.max(fits + (1 << 20), 6L << 20));
+                        free += free < (6L << 20) ? 1 << 18 : 1 << 20) {
+                    FhCore core = FhCore.load();
+                    FhEngine engine = core.engine();
+                    FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, opts);
+                    if (from.equals("hash")) {
                         s.hash(file);
                     }
-                    if (s.endHash()) {
-                        s.write(file, 0, file.length, out::write);
+                    List<long[]> held = leaveOnly(core, file.length + free);
+                    String where = what + ", held after " + from + ", " + free + " bytes free";
+                    boolean result = false;
+                    try {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        if (from.equals("new")) {
+                            s.hash(file);
+                        }
+                        if (s.endHash()) {
+                            s.write(file, 0, file.length, out::write);
+                        }
+                        FhCore.Result r = s.finish();
+                        out.write(r.data());
+                        assertEquals(reference, r.json(), where);
+                        assertArrayEquals(referenceOut, out.toByteArray(), where);
+                        result = true;
+                    } catch (FhException e) {
+                        assertEquals(4, e.code(), where + ": " + e.getMessage());
                     }
-                    FhCore.Result r = s.finish();
-                    out.write(r.data());
-                    assertEquals(reference, r.json(), where);
-                    assertArrayEquals(referenceOut, out.toByteArray(), where);
-                    result = true;
-                } catch (FhException e) {
-                    assertEquals(4, e.code(), where + ": " + e.getMessage());
+                    assertFalse(core.poisoned(), where);
+                    for (long[] h : held) {
+                        core.call("fh_free", h[0], h[1]);
+                    }
+                    s.close();
+                    assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
+                    if (result) {
+                        fits = Math.min(fits, free);
+                    } else {
+                        assertTrue(fits == Long.MAX_VALUE || free <= fits + BAND, where + ": FH_E_RANGE past " + fits);
+                        range++;
+                    }
                 }
-                assertFalse(core.poisoned(), where);
-                for (long[] h : held) {
-                    core.call("fh_free", h[0], h[1]);
-                }
-                s.close();
-                assertEquals("valid", readJson(engine.verify(file)).get("outcome").asText(), where);
-                if (result) {
-                    fits = Math.min(fits, free);
-                } else {
-                    assertTrue(fits == Long.MAX_VALUE || free <= fits + BAND, where + ": FH_E_RANGE past " + fits);
-                    range++;
-                }
+                assertTrue(fits != Long.MAX_VALUE && range > 0, what + ", " + from + ": fits " + fits + ", range " + range);
+                System.out.println(what + ", held after " + from + ": first result with " + fits
+                        + " bytes free beside the chunk (" + range + " range steps)");
             }
-            assertTrue(fits != Long.MAX_VALUE && range > 0, from + ": fits " + fits + ", range " + range);
-            System.out.println("migrate stream later calls, held after " + from + ": first result with " + fits
-                    + " bytes free beside the chunk (" + range + " range steps)");
         }
     }
 }

@@ -1963,13 +1963,22 @@ fn later_options_room(json: &[u8], options: &MigrateOptions) -> usize {
         .saturating_add(256 << 10)
 }
 
+/// The bytes a number holds and writes, counted without building its text
+/// (review of P12, round 4): its source text, which a copy of the value
+/// keeps (`1.` and 900,000 zeros is 900 KB although its canonical text is
+/// `1.0`), and its canonical text, written in documents
+/// (`Number::text_bytes_bound`).
+fn number_bytes(n: &fair_bioheaders_tools::Number) -> usize {
+    n.text_bytes_bound()
+}
+
 /// The nodes and bytes of `v` written as JSON, counted as [`json_room`]
 /// counts text: a node per value, two per object member (its `:` and
 /// `,`), and every byte of its text (strings escaped, at most).
 fn json_cost(v: &Value) -> (usize, usize) {
     match v {
         Value::Null | Value::Bool(_) => (1, 5),
-        Value::Number(n) => (1, n.json_text().len().saturating_add(1)),
+        Value::Number(n) => (1, number_bytes(n).saturating_add(1)),
         Value::String(s) => (1, escaped_len(s).saturating_add(3)),
         Value::Array(items) => items.iter().fold((1, 2), |(n, b), item| {
             let (n2, b2) = json_cost(item);
@@ -2665,6 +2674,9 @@ const TREE_NODE: usize = 128;
 fn value_tree(v: &Value) -> usize {
     match v {
         Value::Null | Value::Bool(_) => TREE_NODE,
+        // The tree's number holds the canonical text (serde_json's
+        // arbitrary precision), not the source text: the value itself,
+        // with its source text, is already held (review of P12, round 4).
         Value::Number(n) => TREE_NODE.saturating_add(2 * n.json_text().len()),
         Value::String(s) => TREE_NODE.saturating_add(2 * s.len()),
         Value::Array(items) => items

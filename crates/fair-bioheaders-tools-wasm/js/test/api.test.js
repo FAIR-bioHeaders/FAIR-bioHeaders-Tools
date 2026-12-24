@@ -4289,6 +4289,14 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
     ["19,000 items added, a ledger of 19,010 escaped commas", { operations: [{ op: "add", path: "/x", value: Array(19000).fill(0) }], ledger: escapedLedger(19010) }],
     ["a 9,000-key object added, a ledger of 18,010 escaped commas", { operations: [{ op: "add", path: "/x", value: object }], ledger: escapedLedger(18010) }],
     ["a 1 MiB label", { label: "x".repeat(2 ** 20) }],
+    // Review of P12, round 4: a number keeps its source text, which a copy
+    // of the value keeps too (`1.` and 900,000 zeros is 900 KB, its
+    // canonical text `1.0`); the room once counted the canonical text and
+    // `hash` trapped at 1.13 to 1.78 MiB free. As JSON text, so the
+    // number reaches the engine as written.
+    ["an operation adding 1. and 900,000 zeros", { operations: `[{"op":"add","path":"/x","value":1.${"0".repeat(900000)}}]` }],
+    ["an operation adding 1e, 900,000 zeros and 1", { operations: `[{"op":"add","path":"/x","value":1e${"0".repeat(900000)}1}]` }],
+    ["an edit setting 1. and 900,000 zeros", { edits: `[{"op":"set","path":"/x","value":1.${"0".repeat(900000)}}]` }],
   ];
   const run = (s, from) => {
     const parts = [];
@@ -4311,8 +4319,9 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
       const started = Date.now();
       let fits = Infinity;
       let range = 0;
-      // 128 KiB steps from 0 to 1 MiB past the first result (at least to 6 MiB).
-      for (let free = 0; free <= Math.max(fits + 2 ** 20, 6 * 2 ** 20); free += 2 ** 17) {
+      // 128 KiB steps from 0 to 6 MiB (where the old traps were), then
+      // 1 MiB steps to 1 MiB past the first result.
+      for (let free = 0; free <= Math.max(fits + 2 ** 20, 6 * 2 ** 20); free += free < 6 * 2 ** 20 ? 2 ** 17 : 2 ** 20) {
         const core = FhCore.fromModule(module_);
         const engine = core.engine();
         const s = engine.migrateStream(opts);

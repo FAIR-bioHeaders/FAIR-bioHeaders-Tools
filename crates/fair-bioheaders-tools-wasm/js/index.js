@@ -2139,7 +2139,9 @@ export class AtomicOutput {
     try {
       const st = await fs.stat(at);
       if (!st.isFile()) throw new FhError(3, `the output ${target} is not a regular file`, "bad-options");
-      mode = st.mode & 0o7777;
+      // The permission bits only, as the engine's AtomicOutput (0o777):
+      // never setuid, setgid or sticky on a new file.
+      mode = st.mode & 0o777;
     } catch (e) {
       if (e instanceof FhError) throw e;
       if (e.code !== "ENOENT") throw new FhError(6, `cannot read ${target}: ${e.message}`);

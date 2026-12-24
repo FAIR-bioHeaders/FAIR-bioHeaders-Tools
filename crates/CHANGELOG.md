@@ -629,7 +629,10 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   (`MigrateError::context_migration`, `Migration::source_record_values`),
   and holds a ledger's source name once per ledger rather than once per
   entry (a long name over many entries no longer costs entries × its
-  length; internal, no API change).
+  length; internal, no API change), and gains the hidden
+  `Number::text_bytes_bound` (a number's source and canonical text,
+  bounded without building either). JS `AtomicOutput` copies only a
+  target's permission bits (never setuid, setgid or sticky).
 - **Tests:** 915 parity cases (`migrate`, `migrate_stream`,
   `ledger_merge`; 44,607 in all) replayed byte for byte in Node and
   Chicory; `tests/shapes.rs` checks the M14.4 parity set's documents,

@@ -805,6 +805,37 @@ impl Number {
         }
     }
 
+    /// An upper bound of the bytes a copy of this number holds and its
+    /// canonical text writes, without building that text: its source text
+    /// ([`Number::lexeme`], which a copy keeps: `1.` and 900,000 zeros is
+    /// 900 KB although the canonical text is `1.0`), plus the canonical
+    /// text's digits, the zeros an exponent expands to, and a sign, a point
+    /// and an exponent. For a binding that reserves room before copying
+    /// values (Wasm). Not part of the stable API.
+    #[doc(hidden)]
+    pub fn text_bytes_bound(&self) -> usize {
+        let digits = match &self.digits {
+            Digits::Lexeme { .. } => self.lexeme.len(),
+            // Decimal digits of a binary value: its bits times log10(2), and one.
+            Digits::Binary(b) => usize::try_from(b.bits() / 3)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1),
+        };
+        let expanded = self.expanded_digits();
+        // A sign, `0.` or `.0`; or, when the exponent is kept, `e` and
+        // its digits.
+        let extra = if self.exponent == 0 || expanded > 0 {
+            5
+        } else {
+            24
+        };
+        self.lexeme
+            .len()
+            .saturating_add(digits)
+            .saturating_add(expanded)
+            .saturating_add(extra)
+    }
+
     /// JSON text of the exact value, valid for `serde_json` with
     /// `arbitrary_precision`, which [`Number::parse_json`] reads back as the
     /// same kind and value: integers as digits (at any length, Tools#335),
@@ -2245,5 +2276,50 @@ mod tests {
             Number::parse_int("9223372036854775808").unwrap().as_i64(),
             None
         );
+    }
+
+    #[test]
+    fn text_bytes_bound_covers_the_source_and_the_canonical_text() {
+        let zeros = "0".repeat(5000);
+        let mut cases: Vec<Number> = [
+            "0",
+            "-0",
+            "1",
+            "-1.5",
+            "1.0",
+            "1e3",
+            "1e999",
+            "1e1000",
+            "1E-999",
+            "1e-1001",
+            "123.456e-7",
+            "0.000001",
+            "9223372036854775808",
+            "1e9223372036854775807",
+            "-1e-9223372036854775808",
+        ]
+        .iter()
+        .map(|t| Number::parse_json(t).unwrap())
+        .collect();
+        cases.push(Number::parse_json(&format!("1.{zeros}")).unwrap());
+        cases.push(Number::parse_json(&format!("1e{zeros}1")).unwrap());
+        cases.push(Number::parse_json(&format!("0.{zeros}1")).unwrap());
+        cases.push(Number::parse_int("0x1F").unwrap());
+        cases.push(Number::parse_int(&format!("0x{}", "f".repeat(3000))).unwrap());
+        cases.push(Number::from_bigint(
+            BigInt::from(10).pow(4000),
+            "1e4000".to_owned(),
+        ));
+        for n in &cases {
+            let held = n.lexeme().len() + n.json_text().len();
+            assert!(
+                n.text_bytes_bound() >= held,
+                "{}: {} < {held}",
+                n.lexeme(),
+                n.text_bytes_bound()
+            );
+        }
+        // Small numbers stay small: no per-number allowance for 1,000 zeros.
+        assert!(Number::parse_json("0").unwrap().text_bytes_bound() <= 8);
     }
 }

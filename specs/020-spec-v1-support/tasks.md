@@ -752,6 +752,12 @@ the merge command to a maintainer.
   operations, edits and label (a ledger document with `\u`-escaped delimiters in the options
   text cancelled that room and `hash` trapped at 2 to 3 MiB free); swept with memory held after
   the stream is made and after `hash` (`leaveOnly`), in both hosts.
+  P12 review round 4: a number in an operation or edit is charged its source text and its
+  canonical text (`Number::text_bytes_bound`, a hidden engine accessor that builds neither):
+  `1.` and 900,000 zeros was counted as `1.0` and `hash` trapped at 1.13 to 1.78 MiB free;
+  swept in both hosts. Each operation keeps its charge of 8 nodes and 64 bytes (9,000
+  one-number additions need about 28 MiB free). JS `AtomicOutput` keeps a target's permission
+  bits only (`0o777`, as the engine): never setuid, setgid or sticky.
   Follow-up: an output name near the file system's name limit (about 250 bytes) gives a
   temporary name `.NAME.fhmigrate-XXXXXX` that is too long (code 6, nothing touched); the
   engine's `migrate/paths.rs` names it the same way, so a shorter name is an engine-wide
