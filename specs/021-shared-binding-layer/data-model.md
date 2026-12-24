@@ -84,7 +84,7 @@ room (a real miss); `FH_E_RANGE` means a fallible one.
 ```json
 { "version": 1, "entries": [ {
   "export": "fh_migrate_stream_new", "what": "migrate with these options",
-  "trap": false, "max_excess": 65536, "fix_in": "PR-08",
+  "trap": false, "max_excess": {"node": 65536, "chicory": 65536}, "fix_in": "PR-08",
   "cause": "Real under-count, no trap: empty options reserve 0 bytes, ..." } ] }
 ```
 
@@ -92,15 +92,18 @@ room (a real miss); `FH_E_RANGE` means a fallible one.
 | --- | --- |
 | `export`, `what` | The key: the export and the room's `what` (or "a room the engine reserved"). |
 | `trap` | `true` when a probe of the entry traps (a real miss allowed until `fix_in`); `false` makes any trap under the probe fail. |
-| `max_excess` | The largest excess allowed in bytes: the measured largest and a small margin, so growth fails. |
+| `max_excess` | The largest excess allowed in bytes on each host (`node`, `chicory`): the measured largest and a small margin, so growth fails. |
 | `cause` | Why the entry exists: fallible buffer, under-count or oracle artefact, and what was probed. |
 | `fix_in` | The PR that removes the entry (PR-08, PR-09, PR-10 or PR-11). |
+
+`spent_block` (`[{ export, fix_in }]`) lists the exports that trap when called with the emergency
+block spent and memory full; the Node test requires exactly these. Empty from PR-08 on.
 
 Rules: a violation not listed, or past its entry's `max_excess`, fails the run; a trap under the
 probe fails unless its entry says `"trap": true`, and a `"trap": true` entry that never traps
 fails the CI check; an entry neither the Node nor the Chicory lane saw fails the CI check ("stale
 entry: delete it"; `ci/room-oracle-check.mjs`, which also fails when either lane wrote nothing);
-the file may only shrink, and it must be `{"version":1,"entries":[]}` by PR-11, with no entries
+the file may only shrink, and it must be `{"version":1,"entries":[],"spent_block":[]}` by PR-11, with no entries
 at all: fallible ones are removed too, either by fixing the allocation or by a room that covers
 the buffer.
 

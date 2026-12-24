@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { FhCore } from "../index.js";
+import { FhCore, FhError } from "../index.js";
 import { ORACLE, check as oracleCheck, checkProbe, oracleCore, probeCrossings, setProbe, shouldProbe, violations } from "./room-oracle.js";
 
 // The most one strip stream feed may release: 1 MiB budget + one input step (Stripper::MAX_STEP_OUTPUT).
@@ -445,6 +445,7 @@ test("the room oracle over every parity case", { skip: !ORACLE || !CASES }, () =
           run(probe, own, c);
         } catch (e) {
           // A host error after a refused block, or the trap (probe.poisoned).
+          if (!(e instanceof FhError)) throw e;
           probe.trapMessage = String(e?.message ?? e);
         }
         return probe;

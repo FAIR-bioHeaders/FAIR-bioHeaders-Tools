@@ -43,7 +43,8 @@ export function baseline() {
   const entries = new Map();
   for (const e of doc.entries) {
     assert.ok(typeof e.export === "string" && typeof e.what === "string", JSON.stringify(e));
-    assert.ok(Number.isSafeInteger(e.max_excess) && e.max_excess > 0, `max_excess (a positive number of bytes): ${JSON.stringify(e)}`);
+    assert.deepEqual(Object.keys(e.max_excess), ["node", "chicory"], `max_excess: ${JSON.stringify(e)}`);
+    for (const n of Object.values(e.max_excess)) assert.ok(Number.isSafeInteger(n) && n > 0, `max_excess (positive numbers of bytes): ${JSON.stringify(e)}`);
     assert.deepEqual(Object.keys(e).sort(), ["cause", "export", "fix_in", "max_excess", "trap", "what"], `fields: ${JSON.stringify(e)}`);
     assert.ok(typeof e.trap === "boolean" && typeof e.cause === "string" && typeof e.fix_in === "string", `trap, cause, fix_in: ${JSON.stringify(e)}`);
     assert.ok(!entries.has(key(e)), `room-oracle-baseline.json: ${e.export} / ${e.what} listed twice`);
@@ -65,7 +66,30 @@ export function oracleModule() {
 /** A fresh instance of the oracle module. */
 export const oracleCore = () => FhCore.fromModule(oracleModule());
 
-/** The violations the instance recorded since the last read (then cleared). */
+/**
+ * The exports the baseline lists as trapping when called with the emergency
+ * block spent and memory full (`spent_block`) must be exactly `trapped`
+ * (`{ export, error }`): one more is a new miss, one fewer is stale.
+ */
+export function checkSpentBlock(trapped) {
+  if (RECORD) {
+    for (const t of trapped) appendFileSync(RECORD, JSON.stringify({ spent_block: true, ...t }) + "\n");
+    return;
+  }
+  const { spent_block: want } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+  for (const e of want) assert.deepEqual(Object.keys(e), ["export", "fix_in"], `spent_block: ${JSON.stringify(e)}`);
+  assert.deepEqual(
+    trapped.map((t) => t.export).sort(),
+    want.map((e) => e.export).sort(),
+    `the exports that trap with the emergency block spent are not the baseline's spent_block list:\n${trapped.map((t) => `${t.export}: ${t.error}`).join("\n")}`,
+  );
+}
+
+/**
+ * The violations the instance recorded since the last read (then cleared).
+ * Not for an instance whose probe fired: the report allocates, and memory
+ * has ended there.
+ */
 export function violations(core) {
   // The count first: it allocates nothing, so a step that left memory full
   // is read safely when there is nothing to report.
@@ -94,8 +118,8 @@ export function check(core, where) {
     if (!seen.has(k)) seen.set(k, { export: v.export, what: v.what, trapped: false });
     if (RECORD) appendFileSync(RECORD, JSON.stringify({ ...v, where }) + "\n");
     else if (!listed.has(k)) fresh.push(v);
-    // An entry covers overruns up to its `max_excess`.
-    else if (v.excess > listed.get(k).max_excess) fresh.push(v);
+    // An entry covers overruns up to its `max_excess` on this host.
+    else if (v.excess > listed.get(k).max_excess.node) fresh.push(v);
   }
   if (fresh.length > 0) {
     assert.fail(
@@ -235,6 +259,9 @@ export function checkProbe(found, result, where) {
     blame.set(key(b), e);
   });
   if (RECORD) {
+    // A fresh instance's first call also pays for what a used one already
+    // holds, so a case replayed alone can overrun by more.
+    for (const v of result.found) appendFileSync(RECORD, JSON.stringify({ ...v, where: `${where} (a fresh instance)`, fresh: true }) + "\n");
     for (const v of found) appendFileSync(RECORD, JSON.stringify({ probe: true, export: v.export, what: v.what, traps: blame.get(key(v))?.traps ?? [], error: blame.get(key(v))?.error, probed: result.probed, of: result.of, where }) + "\n");
     for (const b of blame.values()) if (!found.some((v) => key(v) === key(b))) appendFileSync(RECORD, JSON.stringify({ probe: true, export: b.export, what: b.what, traps: b.traps, error: b.error, probed: result.probed, of: result.of, where, unreported: true }) + "\n");
     for (const b of blame.values()) seen.set(key(b), { export: b.export, what: b.what, trapped: true });

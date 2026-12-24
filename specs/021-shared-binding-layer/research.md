@@ -50,11 +50,11 @@ real end of memory would leave. That end holds between calls too: a host buffer 
 refused (`fh_alloc` returns 0) and the emergency block is not taken back, since granting either
 would spend memory a real end never gave and make a later call trap falsely. The tests count a call's crossings on a fresh replay without the
 probe, then replay it once per chosen crossing: every crossing when there are at most 48 (the
-limit, `FH_WASM_ORACLE_PROBES` / `-Dfhcore.oracleProbes`); else the first, the last, 48 evenly
-spaced, and for each violation the crossing that first passed its ceiling and the two before it
+limit, `FH_WASM_ORACLE_PROBES` / `-Dfhcore.oracleProbes`); else 48 evenly
+spaced, the first and the last among them, and for each violation the crossing that first passed its ceiling and the two before it
 (the report's `at`), logged as sampled. A trap is an infallible block outside its room (a real
 miss); a replay that does not trap must report that its probe fired, or the replay took another
-path and the test fails; a trap with no violation reported fails too. Probing replays a call
+path and the test fails; Probing replays a call
 many times, so each process probes the calls of each export and `what` up to a budget (8
 calls, `FH_WASM_ORACLE_PROBE_CASES` / `-Dfhcore.oracleProbeCases`) and every call that passes
 the largest excess probed so far for it; the T010 review cases are always probed.
@@ -65,11 +65,20 @@ Node parity replay (`js/test/parity.test.js`), the eleven sweep parts
 (`js/test/api-memory-*.test.js`) and the Chicory parity and sweep tests load the oracle build and
 require no unlisted violation after every case and every step. A *known-violations baseline*
 (`crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json`, keyed by export and
-`what`, each entry with `trap`, `max_excess` (a number: the measured largest excess and a small
-margin), `cause` and `fix_in`) holds what the oracle finds on `main` at the phase's start; it may
+`what`, each entry with `trap`, `max_excess` (a number per host, Node and Chicory, whose tests load larger inputs: the measured
+largest excess, on a used and on a fresh instance, and a small margin), `cause` and `fix_in`) holds what the oracle finds on `main` at the phase's start; it may
 only shrink, and each move PR deletes the entries it fixes. Both lanes write what they saw, and a
 CI job merges them: it fails when either lane wrote nothing (the oracle did not run), on an entry
-neither saw (stale), and on a `"trap": true` entry that never trapped. The phase ends with the baseline empty (SC-002): no
+neither saw (stale), and on a `"trap": true` entry that never trapped.
+
+The probes start each call with the emergency block held. A call that spends it while memory
+stays full does not get it back (`rearm`), and the next call has nothing to fall back on
+(Tools#320). A test therefore calls every result-returning export in that state (38, the list
+checked against the module's exports); those that trap must be exactly the baseline's
+`spent_block` list. On `main` 37 of the 38 trap, all but `fh_seqcol_stream_finish`: it is one
+gap, in no export in particular, and one guard on entry fixes it (T088).
+
+The phase ends with the baseline empty (SC-002): no
 entries at all, fallible ones included, so each entry is removed either by fixing the
 allocation or by a room that covers the buffer.
 

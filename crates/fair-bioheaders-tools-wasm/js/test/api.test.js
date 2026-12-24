@@ -27,7 +27,7 @@ import {
   PARENT_LINKS,
   WASM_INTERFACE,
 } from "../index.js";
-import { ORACLE, check as oracleCheck, checkProbe, checkStep, oracleCore, oracleModule, probeCrossings, setProbe, track, violations } from "./room-oracle.js";
+import { ORACLE, check as oracleCheck, checkProbe, checkSpentBlock, checkStep, crossings, oracleCore, oracleModule, probeCrossings, setProbe, track, violations } from "./room-oracle.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -4445,7 +4445,7 @@ function probedOnTheOracle(what, make) {
     } catch (x) {
       // An error the call reports, a host error after a refused block, or
       // the trap (core.poisoned).
-      if (k < 0 && (!(x instanceof FhError) || x.code === 9)) throw x;
+      if (!(x instanceof FhError) || (k < 0 && x.code === 9)) throw x;
       core.trapMessage = String(x?.message ?? x);
     }
     return core;
@@ -4469,4 +4469,115 @@ test("what a call allocates before its first reservation is an overrun (spec 021
   const small = overrun(1000);
   const large = overrun(20000);
   assert.ok(small > 1000 && large > 10 * small, `excess ${small} for 1,000 numbers, ${large} for 20,000`);
+});
+
+// The emergency block (64 KiB, for small blocks at full memory) is spent by
+// the call that needs it and, with memory still full, not taken back. The
+// next call then has nothing to fall back on (Tools#320): one that allocates
+// a small block infallibly outside a room traps. The parity probes cannot
+// show it for a single call, whose replay starts with the block held, so
+// every result-returning export is called here in that state. Those that
+// trap are exactly the baseline's `spent_block` list.
+test("every export with the emergency block spent and memory full (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const text = (s) => new TextEncoder().encode(s);
+  const FASTA = CONTAINER.FASTA;
+  const GFF3 = CONTAINER.GFF3;
+  const yaml = oracleCore().engine().convert(file, { from: "fasta", to: "metadata-yaml" }).output;
+  const engineOf = (core) => core.raw("fh_engine_new", text("{}")).handle;
+  const none = [];
+  // Per export: what is made before memory is full (its handle comes
+  // first), and the arguments after the handle.
+  const made = (name, ...args) => (core, e) => core.raw(name, e, ...args).handle;
+  const fed = (make, ...calls) => (core, e) => {
+    const s = make(core, e);
+    for (const [name, ...args] of calls) assert.equal(core.raw(name, s, ...args).rc, 0, name);
+    return s;
+  };
+  const same = (core, e) => e;
+  const verify = made("fh_stream_new", 1, FASTA);
+  const strip = made("fh_strip_stream_new", FASTA);
+  const seqcol = made("fh_seqcol_stream_new");
+  const stats = made("fh_vital_stats_stream_new");
+  const combine = made("fh_combine_stream_new", CONTAINER.METADATA_YAML, yaml, FASTA);
+  const convert = made("fh_convert_stream_new", FASTA, CONTAINER.METADATA_JSON);
+  const migrate = made("fh_migrate_stream_new", FASTA, new Uint8Array(0));
+  const hashed = ["fh_combine_stream_hash", file];
+  const migrateHashed = ["fh_migrate_stream_hash", file];
+  const calls = {
+    fh_engine_new: [null, text("{}")],
+    fh_engine_info: [same],
+    fh_verify_bytes: [same, 1, FASTA, file],
+    fh_stream_new: [same, 1, FASTA],
+    fh_stream_feed: [verify, file],
+    fh_stream_finish: [fed(verify, ["fh_stream_feed", file])],
+    fh_gff3_header_report: [same, text("a.gff3"), text("##gff-version 3\n"), -2, none, none],
+    fh_strip_bytes: [same, FASTA, file],
+    fh_strip_stream_new: [same, FASTA],
+    fh_strip_stream_feed: [strip, file],
+    fh_strip_stream_finish: [fed(strip, ["fh_strip_stream_feed", file])],
+    fh_seqcol_bytes: [same, file],
+    fh_seqcol_stream_new: [same],
+    fh_seqcol_stream_feed: [seqcol, file],
+    fh_seqcol_stream_finish: [fed(seqcol, ["fh_seqcol_stream_feed", file])],
+    fh_vital_stats_bytes: [same, file],
+    fh_vital_stats_stream_new: [same],
+    fh_vital_stats_stream_feed: [stats, file],
+    fh_vital_stats_stream_finish: [fed(stats, ["fh_vital_stats_stream_feed", file])],
+    fh_combine_bytes: [same, CONTAINER.METADATA_YAML, yaml, FASTA, file],
+    fh_combine_stream_new: [same, CONTAINER.METADATA_YAML, yaml, FASTA],
+    fh_combine_stream_hash: [combine, file],
+    fh_combine_stream_hash_end: [fed(combine, hashed)],
+    fh_combine_stream_write: [fed(combine, hashed, ["fh_combine_stream_hash_end"]), file],
+    fh_combine_stream_finish: [fed(combine, hashed, ["fh_combine_stream_hash_end"], ["fh_combine_stream_write", file])],
+    fh_convert_bytes: [same, FASTA, file, CONTAINER.METADATA_JSON],
+    fh_convert_stream_new: [same, FASTA, CONTAINER.METADATA_JSON],
+    fh_convert_stream_feed: [convert, file],
+    fh_convert_stream_finish: [fed(convert, ["fh_convert_stream_feed", file])],
+    fh_migrate_bytes: [same, FASTA, file, none],
+    fh_migrate_stream_new: [same, FASTA, none],
+    fh_migrate_stream_hash: [migrate, file],
+    fh_migrate_stream_hash_end: [fed(migrate, migrateHashed)],
+    fh_migrate_stream_write: [fed(migrate, migrateHashed, ["fh_migrate_stream_hash_end"]), file],
+    fh_migrate_stream_finish: [fed(migrate, migrateHashed, ["fh_migrate_stream_hash_end"], ["fh_migrate_stream_write", file])],
+    fh_migrate_ledger_merge: [same, none, none],
+    fh_verify_parent_links: [same, GFF3, text("##gff-version 3\n"), none, 0],
+    fh_fhgm_check_models: [same, text("##gff-version 3\n"), none, FHGM.DRAFT, FHGM.ENABLED],
+  };
+  // No export that returns a result may be missing here.
+  const other = /^fh_(alloc|free|wasm_interface_.*|result_.*|(engine|stream)_free|container_for_name|test_.*)$/;
+  const exported = WebAssembly.Module.exports(oracleModule()).filter((x) => x.kind === "function" && /^fh_/.test(x.name) && !other.test(x.name));
+  assert.deepEqual(Object.keys(calls).sort(), exported.map((x) => x.name).sort(), "every result-returning export has a case");
+  const chunk = (n) => Math.max(16, (n + 4 + 15) & ~15);
+  const trapped = [];
+  for (const [name, [make, ...args]] of Object.entries(calls)) {
+    const flat = (first) => [...first, ...args].map((a) => (a === none ? new Uint8Array(0) : a));
+    // With memory to spare the case is a result (not an argument error).
+    const plain = oracleCore();
+    const ok = plain.raw(name, ...flat(make === null ? [] : [make(plain, engineOf(plain))]));
+    assert.equal(ok.rc, 0, `${name}: ${ok.json}`);
+    const core = oracleCore();
+    const engine = engineOf(core);
+    const handle = make === null ? [] : [make(core, engine)];
+    violations(core);
+    // Memory ends at the first block of an info call, which is served from
+    // the emergency block.
+    setProbe(core, 0);
+    assert.equal(core.raw("fh_engine_info", engine).rc, 0, name);
+    assert.ok(crossings(core).probed, name);
+    // The host's buffers fill the rest, but for this call's inputs.
+    const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
+    leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
+    let error;
+    try {
+      const r = core.raw(name, ...flat(handle));
+      assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
+    } catch (x) {
+      if (!(x instanceof FhError)) throw x;
+      assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
+      error = x.message;
+    }
+    if (error !== undefined) trapped.push({ export: name, error });
+  }
+  checkSpentBlock(trapped);
 });

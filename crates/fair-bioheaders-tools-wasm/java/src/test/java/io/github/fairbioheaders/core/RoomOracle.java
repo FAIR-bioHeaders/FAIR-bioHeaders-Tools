@@ -105,8 +105,10 @@ final class RoomOracle {
                 e.fieldNames().forEachRemaining(fields::add);
                 fields.sort(null);
                 assertEquals(List.of("cause", "export", "fix_in", "max_excess", "trap", "what"), fields, "fields: " + e);
-                assertTrue(e.get("max_excess").isIntegralNumber() && e.get("max_excess").asLong() > 0,
-                        "max_excess (a positive number of bytes): " + e);
+                for (String host : List.of("node", "chicory")) {
+                    JsonNode n = e.path("max_excess").path(host);
+                    assertTrue(n.isIntegralNumber() && n.asLong() > 0, "max_excess (positive numbers of bytes): " + e);
+                }
                 assertTrue(e.get("trap").isBoolean() && e.get("cause").isTextual() && e.get("fix_in").isTextual(),
                         "trap, cause, fix_in: " + e);
                 assertTrue(entries.put(key(e), e) == null, "listed twice: " + e);
@@ -166,7 +168,7 @@ final class RoomOracle {
                 continue;
             }
             JsonNode e = baseline().get(key(v));
-            if (e == null || v.get("excess").asLong() > e.get("max_excess").asLong()) {
+            if (e == null || v.get("excess").asLong() > e.get("max_excess").get("chicory").asLong()) {
                 fresh.add(v.toString());
             }
         }

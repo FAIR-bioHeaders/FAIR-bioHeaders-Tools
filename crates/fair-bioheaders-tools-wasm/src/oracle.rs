@@ -199,16 +199,20 @@ mod on {
     /// Before a block of `layout` is taken: whether the probe refuses it.
     /// Counts the crossings.
     pub(crate) fn refuse(layout: Layout) -> bool {
-        refuse_more(layout)
+        refuse_more(layout, 0)
     }
 
     /// [`refuse`] for a reallocation from a block of `old` bytes: a shrink
     /// (in place in dlmalloc) is never a crossing.
     pub(crate) fn refuse_realloc(old: Layout, new: Layout) -> bool {
-        new.size() > old.size() && refuse_more(new)
+        new.size() > old.size() && refuse_more(new, chunk(old))
     }
 
-    fn refuse_more(layout: Layout) -> bool {
+    /// `freed`: what the call gives back once it has the block (a growing
+    /// reallocation's old block). It crosses at old plus new, the peak when
+    /// the block moves, but proves only new: dlmalloc may have grown it in
+    /// place, and what follows must not pass as proven.
+    fn refuse_more(layout: Layout, freed: usize) -> bool {
         let after = LIVE.get().saturating_add(chunk(layout));
         // Memory ended for everyone: also with no segment open (a later
         // reservation of room, and what follows a failed one), and between
@@ -230,7 +234,7 @@ mod on {
             refused();
             return true;
         }
-        PROVEN.set(after);
+        PROVEN.set(PROVEN.get().max(after.saturating_sub(freed)));
         false
     }
 
