@@ -145,15 +145,17 @@ options and merge is the next suspect.
 **Decision**: `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in
 `crates/fair-bioheaders-tools/Cargo.toml`. `Handle::from_path` gives the identity for
 `check_paths` and strip and combine's `same_file` (`strip.rs:1306-1331`, whose size-and-times
-heuristic goes); `Handle::from_file` on the opened input gives the handle recheck that
+heuristic goes); `Handle::from_file` (which takes the `File` by value, so the engine passes a `try_clone` of the
+opened input) gives the handle recheck that
 `opened_identity` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:121-133`) skips today. Identity becomes one type for
 all platforms: Unix `(dev, ino)`, Windows `same_file::Handle` equality (volume serial number and
 file index), other targets the canonical path.
 
 Supply chain: `same-file` 1.0.x (MIT or Unlicense) brings `winapi-util` 0.1.x and `windows-sys`
 (MIT or Apache-2.0). Both lockfiles gain them (Cargo lockfiles hold every target's packages);
-`deny.toml` must allow the licences; the supplemental `cargo-vet` lane needs audits or
-exemptions; the Windows wheel's notices (`crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml`,
+`deny.toml` already allows MIT and Apache-2.0 (`same-file` is `Unlicense OR MIT`), so `cargo deny`
+should pass unchanged; the supplemental `cargo-vet` lane is non-gating and has no
+`supply-chain/` store (`cargo vet init || true`), so its output is recorded in the PR, not gated; the Windows wheel's notices (`crates/fair-bioheaders-tools-python/THIRD-PARTY-LICENSES.yaml`,
 built by `engine-wheels.yml` on `windows-2025`) and the C ABI's notices list them for Windows
 artifacts only. The engine's own `#![forbid(unsafe_code)]` is unaffected: the unsafe calls are in
 `winapi-util`.
@@ -183,13 +185,18 @@ D1); waiting for stable `std` file identity on Windows (not on the 0.11.0 timeli
 validated by `contracts/file-safety-cases.schema.json`. Runners:
 
 - Rust: `crates/fair-bioheaders-tools/tests/file_safety.rs` (engine `check_paths`,
-  `AtomicOutput`, `migrate_path`, strip and combine path outputs);
+  `AtomicOutput`, `migrate_path`, strip and combine path outputs, all public), for every case
+  without the `race` tag; the `race` cases run in an in-crate `#[cfg(test)]` module
+  (`crates/fair-bioheaders-tools/src/migrate/file_tests.rs`) reading the same file, because the
+  engine's race hooks (`tests_hook`, `crates/fair-bioheaders-tools/src/migrate/file.rs:1789`) are
+  `#[cfg(test)]` and integration tests cannot reach them. Between them every case runs;
 - Node: `crates/fair-bioheaders-tools-wasm/js/test/file-safety.test.mjs`;
 - Java: `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FileSafetyTest.java`;
 - Python wrapper: `crates/fair-bioheaders-tools-python/tests/test_file_safety.py` (profile
   "replace-or-in-place" only).
 
-Race cases (input replaced between check and open; output made the input before commit) use a
+Race cases (input replaced between check and open; input replaced between the passes; output made the
+input before commit) use a
 test-only hook each host already has a natural place for (JS and Java: a package-private
 `beforeOpen` / `beforeCommit` callback; engine: `#[cfg(test)]` hooks in `migrate/file.rs`;
 Python: monkeypatching `os.stat`/`os.replace` as the wrapper module sees them).
@@ -241,7 +248,7 @@ fixes make it pass, and the D1 PR makes it gating in `rust-ok`.
 **Decision**: Every move PR gets an independent review scoped to "find bugs in this binding's
 error and memory paths, compare with the engine", not "check the refactor". Model tiering per the
 maintainers' practice: Fable for the oracle, the layer, each binding move and D1 (high-risk engine
-or memory paths); Sonnet for the docs, CI-only and host-test PRs. Findings are fixed in the PR,
+or memory paths), except PR-09 (Wasm engine options only: one small reader swap, Sonnet); Sonnet for the docs, CI-only and host-test PRs. Findings are fixed in the PR,
 including low ones, or filed and named in the PR. One PR open at a time; the next is prepared
 locally and pushed after the previous merges.
 
@@ -266,7 +273,7 @@ expands) is judged past the 1,000-digit cutoff and counted as 0 zeros: an under-
 direction a reservation must never err in. Charges may rise by up to 999 zeros ×
 `PER_EXPONENT_DIGIT` (3 bytes) per edge number, so combine's reservation sweeps, which assert
 exact edges, are re-measured in the same PR (PR-10) and their pinned edges updated with the
-measured values in the PR description. The check at `combine.rs:3684-3688` compares the text
+measured values in the PR description. The check at `combine.rs:3683-3687` compares the text
 estimate with `canonical_zeros` and gains the round-5 edge numbers (`9e999`, `8e999`,
 `-9.9e998`, `9e998`, `-8e999`, `9.99e997`, `9e-1000`, `-9e-999`).
 

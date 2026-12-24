@@ -45,17 +45,23 @@ Every pair of named paths is compared:
    `dirlink/..` forms are caught because the kernel resolves them).
 2. Neither exists: same when their parents' identities are equal and their folded names are
    equal, on every OS.
-3. Neither exists and a parent does not exist: same when the paths, made absolute but otherwise
-   *as written*, are equal. Hosts MUST NOT collapse `..` here (F6).
+3. Neither exists and a parent does not exist: same when the paths, after FS-1 but otherwise
+   *as written* (not made absolute, `..` not collapsed), are equal strings, as the engine compares
+   them (`crates/fair-bioheaders-tools/src/migrate/paths.rs:264`; migrate.md M13.1, "two paths
+   whose strings are equal"). Hosts MUST NOT collapse `..` here (F6).
 4. One exists and the other does not: different.
 
-A match is `same-file`, naming both roles. It is checked before anything is opened, and again
+A match is `same-file`, naming both roles (`replace-only`). In `replace-or-in-place` the writers
+report an output that is the input as their released invalid-argument error (engine strip and
+combine: "output ... is the input file" or "Output must differ", `strip.rs:1096`, `strip.rs:1120`;
+Python wrapper: `ValueError`, `__init__.py:1162-1166`) and name no roles: cases record that error
+as result class `same-file` without `roles`. It is checked before anything is opened, and again
 right before each later commit (the output's rename; then a ledger; then a report).
 
 ## FS-3 Kinds
 
-- A written role that exists MUST be a regular file (after FS-1); otherwise `bad-options`.
-- `replace-only`: an input that is not a regular file (directory, FIFO, socket, device) is
+- `replace-only`: a written role that exists MUST be a regular file (after FS-1); otherwise
+  `bad-options`. An input that is not a regular file (directory, FIFO, socket, device) is
   `bad-options`, decided from `stat` *before* the input is opened, so a FIFO with no writer never
   blocks the call. Descriptor paths (`/dev/stdout`, `/dev/fd/N`, `/proc/self/fd/N`) as written roles
   are not regular files: `bad-options`.
@@ -65,11 +71,14 @@ right before each later commit (the output's rename; then a ledger; then a repor
 - A descriptor path's number is the decimal digits after the prefix, at most `u32::MAX`; anything
   else (empty, non-ASCII digits, larger) is an ordinary path (D5, `strip.rs:1203-1219`).
 
-## FS-4 Lazy temporary file
+## FS-4 When the temporary file is created
 
-The temporary file is created only once output is known to be written: for `migrate`, after pass 1
-says the input migrates. A call whose input does not migrate creates nothing and needs no
-writable directory.
+- `replace-only` (lazy): the temporary file is created only once output is known to be written,
+  after pass 1 says the input migrates. A call whose input does not migrate creates nothing and
+  needs no writable directory.
+- `replace-or-in-place` (the released rule, unchanged): the temporary file is created before the
+  output is written (`strip.rs:1160`, `combine.rs:1833`) and deleted on every failure, including a
+  rejection found while writing; a failed call leaves no temporary file and the target unchanged.
 
 ## FS-5 The temporary file
 
@@ -98,9 +107,11 @@ state error (code 5).
 
 After opening the input, the identity of the open handle is compared with the identity FS-2 saw.
 A difference is `same-file` ("changed identity between the path check and its opening"; the
-engine's class, `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`). After pass 1, if the input path now names
-another file, the migration's status is the input-changed status, not an error (M12). Before the
-commit the output must not now be the opened input (`same-file`).
+engine's class, `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`). After pass 1, if
+the input path now names another file, the migration's status is the input-changed status, not an error (M12). Before the
+commit the output must not now be the opened input (`same-file`). Cases pin the three moments
+with the hooks `replace-input-after-check` (`same-file`), `replace-input-between-passes`
+(`input-changed`) and `make-output-the-input-before-commit` (`same-file`).
 
 Where a platform gives no identity of an open handle (the JDK's `FileChannel`), the host compares
 the path's attributes before and after the open (file key where there is one; else size,
@@ -150,23 +161,24 @@ Per platform:
 ## FS-12 Conformance
 
 A writer conforms when it passes every case in `cases.json` that applies to it (its profile, every
-tag true on its platform). Cases compare the result class, the roles named and the file system
-afterwards; message text is not compared. A runner that skips an applicable case fails.
+tag true on its platform). Cases compare the result class, the roles named (`replace-only` `same-file` only) and the file
+system afterwards; message text is not compared. A runner that skips an applicable case fails.
 
 ## Engine changes this contract requires
 
 - FS-3 input kinds for `replace-only`: the engine opens the input before checking its kind
-  (`crates/fair-bioheaders-tools/src/migrate/file.rs:1666`, `File::open`, then `is_dir` at line 1675), so a FIFO with no writer blocks
-  `migrate_path`; it must `stat` first and refuse a non-regular input (F11).
+  (`crates/fair-bioheaders-tools/src/migrate/file.rs:1666`, `File::open`, then `is_dir` at line
+  1675), so a FIFO with no writer blocks `migrate_path`; it must `stat` first and refuse a non-regular input (F11).
 - FS-5 mode bits for `replace-or-in-place`: `strip.rs:1178` and `combine.rs:1853` copy the full
   permissions (F1).
 - FS-5 temporary names for `replace-or-in-place`: today `temporary_beside` (`strip.rs:1334`)
   chooses its own name; it moves to the FS-5 form.
-- FS-5 name length for `replace-only`: `AtomicOutput` (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`) puts the
-  whole target name into the temporary name (name plus 18 bytes), so a valid target name of more
+- FS-5 name length for `replace-only`: `AtomicOutput`
+  (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`) puts the whole target name into the temporary name (name plus 18 bytes), so a valid target name of more
   than 237 bytes makes the temporary name exceed `NAME_MAX` and the call an I/O error (F13). It
-  must cut NAME as strip already does (`strip.rs:1341-1353`).
-- FS-5 attempts: `temporary_beside` retries without bound (`strip.rs:1354-1364`); the JS and Java
+  must cut NAME as strip already does (`strip.rs:1341-1354`); migrate.md's `AtomicOutput` text
+  (line 1258, "NAME the target's file name") gains the cut.
+- FS-5 attempts: `temporary_beside` retries without bound (`strip.rs:1355-1365`); the JS and Java
   hosts retry 100 times; all move to 16.
 - FS-10 Windows identity: `crates/fair-bioheaders-tools/src/migrate/paths.rs:94-133` and
   `strip.rs:1318-1330` (F4, F10).
@@ -174,14 +186,16 @@ afterwards; message text is not compared. A runner that skips an applicable case
 ## Host changes this contract requires
 
 - JS (`crates/fair-bioheaders-tools-wasm/js/index.js`): FS-2 rule 3 (lines 2000, 2007); FS-5
-  alphabet, attempts and NAME length (lines 2150-2159: mixed case, 100 attempts, and the whole
+  alphabet, attempts and NAME length (lines 2149-2159: mixed case, 100 attempts, and the whole
   target name, so the F13 length limit applies here too); FS-7 class for a replaced input
   (today `bad-options`, lines 1367-1369); FS-9.
 - Java (files under
   `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/`): FS-2
   rule 3 (`FhMigratePaths.java:123, 130`); FS-5 alphabet, attempts and NAME length
   (`FhAtomicOutput.java:71-82`, the same three gaps as JS); FS-7 class
-  (`FhEngine.java:694-702`) and the commit check on Windows (`FhEngine.java:655`, F5); FS-9
+  (`FhEngine.java:694-702`), the commit check on Windows (`FhEngine.java:655`, F5) and the new-path
+  parent identity on Windows (`FhMigratePaths.java:100`, `toRealPath` when there is no file key:
+  a canonical path, not FS-10's identity); FS-9
   (`FhMigratePaths.java:103`, where `fold(file.toString())` decodes the name).
 - Python wrapper (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py`):
   FS-5 mode bits (line 963), FS-3 descriptor numbers (lines 885-898, D5, F8), FS-5 temporary

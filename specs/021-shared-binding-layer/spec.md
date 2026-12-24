@@ -59,8 +59,9 @@ Decided by the maintainers before this specification; recorded here, not reopene
 - **D5** Fix PyO3 `_descriptor_number`
   (`crates/fair-bioheaders-tools-python/python/fair_bioheaders_tools/__init__.py:885-898`):
   `int(rest)` on `/dev/fd/<thousands of digits>` raises Python's integer-string digit-limit
-  `ValueError`; the engine's `descriptor_number` (`crates/fair-bioheaders-tools/src/strip.rs:1203-1219`) returns `None` past
-  `u32`.
+  `ValueError`, and a shorter number past `u32::MAX` is returned as a large `int` instead of
+  `None`; the engine's `descriptor_number` (`crates/fair-bioheaders-tools/src/strip.rs:1203-1219`)
+  returns `None` past `u32`.
 - **D6** Investigate the ~2 s per call for an options object with ~45,000 keys (a possibly
   quadratic duplicate-key check).
 
@@ -219,8 +220,9 @@ host and the Python wrapper (its profile); every host passes every case marked f
 3. **Given** an input that is replaced between the path check and the open, **When** each host
    opens it, **Then** each refuses with `same-file` (contract FS-7), never reading the
    replacement.
-4. **Given** an input that does not migrate, **When** each host runs, **Then** no temporary file is
-   created and the output directory is untouched, even when it is read-only.
+4. **Given** an input that does not migrate, **When** each host runs `migrate` (profile
+   `replace-only`), **Then** no temporary file is created and the output directory is untouched,
+   even when it is read-only.
 
 ---
 
@@ -311,12 +313,13 @@ filed.
 
 - **FR-001**: One Rust layer MUST provide, for each operation in scope (Clarifications, Q1), the reading of
   options into engine values, the result document, the error document, and the mapping of every
-  engine failure to a binding code and reason. The C ABI, PyO3 and Wasm MUST call it and MUST NOT
+  `migrate` and engine-options failure to a binding code and reason (other engine errors keep
+  each binding's current mapping, contract BL-4). The C ABI, PyO3 and Wasm MUST call it and MUST NOT
   keep a second implementation of any of these.
 - **FR-002**: Options MUST be read with the engine's own reader and limits (duplicate keys
   refused, `metadata_bytes`, node and depth limits), in every binding. This includes the Wasm
   engine options (`engine_new`), which today use `serde_json` (see Findings F3).
-- **FR-003**: Each usage error MUST carry the same code (M6.5), pointer and message in every
+- **FR-003**: Each usage error of an in-scope operation (`migrate`, engine options) MUST carry the same code (M6.5), pointer and message in every
   binding; the binding adds only its own transport (a return code, a Python exception, a Wasm
   failure).
 - **FR-004**: Documents MUST be built once and written in the style the binding needs
@@ -360,7 +363,8 @@ filed.
 - **FR-020**: A written host file-safety specification MUST define, for the "replace-only"
   profile (`migrate`) and the "replace-or-in-place" profile (strip, combine): atomic
   write through a temporary file beside the target and a rename; the temporary file's name, mode
-  bits and clean-up; same-file detection; lazy temporary-file creation; the recheck of the input
+  bits and clean-up; same-file detection; lazy temporary-file creation (`replace-only`) and the released eager
+  creation and clean-up (`replace-or-in-place`); the recheck of the input
   against the opened handle; refusal of FIFO, directory and other non-regular inputs and targets;
   read-only targets; names that are not valid Unicode; and Windows behaviour.
 - **FR-021**: Same-file detection MUST compare existing files by file identity (device and inode
@@ -368,8 +372,10 @@ filed.
   `..` as the kernel does (never lexically), so hard links, symbolic links and
   symbolic-directory/`..` paths are caught; new paths by their resolved parent's identity and their
   folded name (M13.1).
-- **FR-022**: The temporary file MUST be created only once output is known to be written (after
-  pass 1 says the input migrates), so an input that does not migrate creates nothing.
+- **FR-022**: For the `replace-only` profile (`migrate`), the temporary file MUST be created only
+  once output is known to be written (after pass 1 says the input migrates), so an input that does
+  not migrate creates nothing. The `replace-or-in-place` profile keeps its released behaviour: the
+  temporary file is created before writing and deleted on any failure (contract FS-4).
 - **FR-023**: After opening the input, each host MUST compare the opened handle's identity with
   the identity the path check saw (a difference is `same-file`, contract FS-7), and before the
   commit MUST check that the output is not now the opened input; where a platform gives no handle identity (the JDK), the specification MUST state
@@ -377,9 +383,10 @@ filed.
 - **FR-024**: The specification MUST state, per platform, what stays racy (another process
   replacing a path between a check and the open or rename that follows).
 - **FR-025**: A shared case set MUST encode each rule as data: the file-system setup, the call,
-  and the expected outcome (result class, roles named, file system afterwards), with platform tags
-  (`unix`, `linux`, `macos`, `windows`, `non-utf8`, `needs-symlink-privilege`). Message text is not
-  compared.
+  and the expected outcome (result class, roles named, file system afterwards), with platform and
+  kind tags (the schema's list, `contracts/file-safety-cases.schema.json`: at least `unix`,
+  `linux`, `macos`, `windows`, `non-utf8`, `windows-surrogate`, `needs-symlink-privilege`, `race`,
+  `root-skips`, `unicode-version-sensitive`). Message text is not compared.
 - **FR-026**: The Rust engine, the JS host and the Java host, and the Python wrapper for its profile,
   MUST run the shared case set in CI and pass every case tagged for their platform.
 - **FR-027**: The case set MUST include at least: hard link; symbolic link; dangling final link;
@@ -401,25 +408,32 @@ filed.
   and times); the canonical-path
   fallback MUST remain only for targets that are neither Unix nor Windows.
 - **FR-031**: The engine MUST stay `#![forbid(unsafe_code)]`; the new dependency MUST pass
-  `cargo-deny` and the supplemental `cargo-vet` lane, and MUST NOT appear in non-Windows builds
-  (checked in the lockfile and `cargo tree` for Linux targets).
+  `cargo-deny`, its supply-chain status MUST be recorded from the supplemental (non-gating)
+  `cargo-vet` lane, and it MUST NOT appear in non-Windows builds (checked with
+  `cargo tree --target x86_64-unknown-linux-gnu`; the lockfiles list every target's packages, so
+  they cannot show it).
 - **FR-032**: CI MUST run the engine tests on a Windows runner when, and only when, engine code
   changes (`crates/` other than host-only paths, `Cargo.*`, the workflow itself), and the lane
   MUST gate the merge through `rust-ok`.
+- **FR-035**: CI MUST run the shared file-safety case set under Node and Java on a Windows
+  runner when, and only when, host file-safety code, the cases or their runners change, and the
+  lane MUST gate the merge through `wasm-ok` (Q2).
 - **FR-033**: The engine MUST have `cfg(windows)` tests for: hard links refused as `same-file`;
   the opened-input recheck; a read-only target kept; case-variant new names; an unpaired-surrogate
   name kept exactly.
 - **FR-034**: `contracts/migrate.md` MUST say one thing about Windows identity, the D1 rule,
-  wherever it is stated (on `main`: the canonical path at lines 1209-1213,
+  wherever it is stated (on `main`: the canonical path at lines 1209-1215,
   `GetFileInformationByHandle` at line 1241, and the volume serial and file index at lines 1409
   and 1734), and the T054a item 8 notes in `specs/020-spec-v1-support/tasks.md` (lines 307-313
-  and 364-367) MUST record the gap as closed by D1.
+  and 365-368) MUST record the gap as closed by D1.
 
 **E. Decided fixes**
 
 - **FR-040**: `MigrateError::out_of_memory_message()` MUST return `Some` with an `OutOfMemory`
   error's message and `None` otherwise; it MUST be documented and covered by a test.
-- **FR-041**: Bindings MUST use the accessor rather than matching the variant's fields.
+- **FR-041**: Bindings MUST use the accessor rather than matching the variant's fields (today
+  only Wasm reads the message from the fields; the C ABI and PyO3 format the error with
+  `Display`, and take the accessor when they move onto `binding::failure`).
 - **FR-042**: The Python `_descriptor_number` MUST return the same answer as the engine's
   `descriptor_number` for every path: `None` for a number past `u32::MAX`, for an empty number,
   and for a non-ASCII-digit string; it MUST never raise.
@@ -483,11 +497,12 @@ filed.
 - **SC-005**: Hand-written room estimates in the bindings fall to zero: no binding computes room
   from raw text or keeps its own per-export constant (the shared layer holds the only sizing code).
 - **SC-006**: Options reading, document building and error mapping each exist once (for the
-  operations in scope), measured by the absence of per-binding copies in the review of each move.
-- **SC-007**: JS and Java (and the Python wrapper, for its profile) pass the same N file-safety
-  cases as the Rust engine (N at least 40, every
-  case tagged for the platform, 0 skipped without a platform tag) on Linux and macOS, and on
-  Windows for the engine and both hosts (Q2).
+  operations in scope): the quickstart step 8 search finds no options parser, document builder or
+  error-code match left in the three binding crates, and each move's review confirms it.
+- **SC-007**: The case set holds at least 40 cases. Every runner runs every case applicable to
+  it (its profile, every tag true on its platform) and passes it, with 0 applicable cases skipped:
+  the engine on Linux, macOS and Windows; the JS and Java hosts on Linux and Windows (Q2; the
+  host CI runs no macOS lane); the Python wrapper on Linux.
 - **SC-008**: Reading an options object of 45,000 distinct keys takes under 0.2 s on the CI Linux
   runner (from ~2 s), and 90,000 keys take at most 2.5 times as long as 45,000.
 - **SC-009**: `_descriptor_number` agrees with the engine on a table of at least 20 paths, including
@@ -579,7 +594,7 @@ and `value.rs` are under `crates/fair-bioheaders-tools/src/`; `__init__.py` is
 - **F13** `AtomicOutput` puts the whole target name into the temporary name
   (`crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`), so a valid target name of more
   than 237 bytes makes the temporary name exceed `NAME_MAX`; strip's `temporary_beside` already
-  cuts it (`strip.rs:1341-1353`).
+  cuts it (`strip.rs:1341-1354`).
 - **F14** The engine's `pub(crate)` `Number::expanded_digits` (`value.rs:772-806`) has the
   off-by-one that P12 review round 5 fixed in `Number::text_bytes_bound` through
   `Number::canonical_zeros` (`value.rs:840`): it counts the mantissa's digits from its bits, at
@@ -587,5 +602,5 @@ and `value.rs` are under `crates/fair-bioheaders-tools/src/`; `__init__.py` is
   judged "not expanded" and counted as 0 zeros, although `canonical` writes its 999 zeros
   (1,000 digits). Combine's room uses it (`combine.rs:615` in `record_size`, `combine.rs:643` in
   `count_nodes`), so a combine call can reserve less than it uses at that edge; the test at
-  `combine.rs:3684-3688` compares against `expanded_digits` itself and so cannot see it. P12 left
+  `combine.rs:3683-3687` compares against `expanded_digits` itself and so cannot see it. P12 left
   it for this phase because combine's reservation sweeps assert exact edges (Tools#389).

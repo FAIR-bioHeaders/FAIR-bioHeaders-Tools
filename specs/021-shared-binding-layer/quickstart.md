@@ -15,7 +15,8 @@ cargo +1.85 build --workspace --locked          # MSRV (FR-053)
 cargo deny check                                 # FR-031 once same-file lands
 ```
 
-Expected: all pass; `tests/file_safety.rs` reports every applicable case run and none skipped.
+Expected: all pass; `tests/file_safety.rs` (non-race cases) and the in-crate race module
+(`src/migrate/file_tests.rs`) together run every applicable case and skip none.
 
 ## 2. Wasm module, oracle build and parity cases
 
@@ -85,5 +86,9 @@ Expected: green and, after the D1 PR, gating (SC-010).
 
 - `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` is
   `{"version":1,"entries":[]}`.
-- No binding source contains a room constant or a room estimator (`grep -n "TREE_NODE\|json_room\|_tree(\|lines_room" crates/fair-bioheaders-tools-wasm/src` finds nothing; SC-005).
+- No binding source contains a room constant or a room estimator (`grep -n "TREE_NODE\|json_room\|_tree(\|lines_room\|_ROOM\b\|_FIXED\b\|JSON_PER_\|options_room\|reserve_strip_call" crates/fair-bioheaders-tools-wasm/src` finds
+  nothing; exact `try_reserve_exact` sizes of a buffer about to be filled are not estimates; SC-005).
+- No binding crate parses options, builds a document tree or matches engine errors to codes itself
+  (`grep -n "serde_json::from_slice\|camel_document\|fn migrate_failure\|json_to_py\|MigrateError::Usage" crates/fair-bioheaders-tools-capi/src crates/fair-bioheaders-tools-python/src crates/fair-bioheaders-tools-wasm/src`
+  finds nothing for the in-scope operations; SC-006).
 - `crates/CHANGELOG.md` lists F1, F3, F11, F13, F14 and D5 as behaviour fixes.

@@ -16,7 +16,7 @@
   },
   "$defs": {
     "name": {
-      "description": "A path relative to the case's scratch directory. A string is UTF-8; an object gives raw bytes (Unix) or UTF-16 units (Windows) as hex.",
+      "description": "A path relative to the case's scratch directory. A string is UTF-8; an object gives raw bytes (Unix) or UTF-16 units (Windows) as hex, or an absolute system path used as written (descriptor paths such as /dev/stdout or /dev/fd/N, device files such as /dev/null).",
       "oneOf": [
         { "type": "string", "minLength": 1 },
         {
@@ -24,7 +24,8 @@
           "additionalProperties": false,
           "properties": {
             "bytes_hex": { "type": "string", "pattern": "^([0-9a-f]{2})+$" },
-            "utf16_hex": { "type": "string", "pattern": "^([0-9a-f]{4})+$" }
+            "utf16_hex": { "type": "string", "pattern": "^([0-9a-f]{4})+$" },
+            "absolute": { "type": "string", "pattern": "^/" }
           },
           "minProperties": 1,
           "maxProperties": 1
@@ -40,7 +41,7 @@
       "required": ["op", "path"],
       "additionalProperties": false,
       "properties": {
-        "op": { "enum": ["dir", "file", "symlink", "hardlink", "fifo", "chmod", "readonly-attr"] },
+        "op": { "enum": ["dir", "file", "symlink", "hardlink", "fifo", "device", "chmod", "readonly-attr"], "description": "device: a symbolic link at path to the character device /dev/null (Unix; no privilege needed)." },
         "path": { "$ref": "#/$defs/name" },
         "to": { "$ref": "#/$defs/name" },
         "bytes": { "type": "string" },
@@ -129,14 +130,14 @@
         },
         "setup": { "type": "array", "items": { "$ref": "#/$defs/step" } },
         "call": { "$ref": "#/$defs/call" },
-        "hook": { "enum": ["replace-input-after-check", "make-output-the-input-before-commit"] },
+        "hook": { "enum": ["replace-input-after-check", "replace-input-between-passes", "make-output-the-input-before-commit"] },
         "expect": {
           "type": "object",
           "required": ["result"],
           "additionalProperties": false,
           "properties": {
             "result": { "enum": ["ok", "bad-options", "same-file", "io", "state", "input-changed"] },
-            "roles": { "type": "array", "items": { "$ref": "#/$defs/role" }, "minItems": 2, "maxItems": 2 },
+            "roles": { "type": "array", "items": { "$ref": "#/$defs/role" }, "minItems": 2, "maxItems": 2, "description": "For a replace-only same-file result only; replace-or-in-place writers name no roles (contract FS-2)." },
             "fs": { "type": "array", "items": { "$ref": "#/$defs/fsAssertion" } }
           }
         }

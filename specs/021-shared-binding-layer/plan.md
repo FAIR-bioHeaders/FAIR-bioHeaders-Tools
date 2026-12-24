@@ -120,7 +120,7 @@ crates/fair-bioheaders-tools/src/
 ├── migrate/mod.rs      # out_of_memory_message (D4)
 ├── strip.rs, combine.rs  # write through fsafe; same_file via fsafe identity
 crates/fair-bioheaders-tools/tests/
-├── file_safety.rs      # Rust runner
+├── file_safety.rs      # Rust runner (race cases in src/migrate/file_tests.rs, R-09)
 ├── long_options.rs     # SC-008
 └── data/file-safety/cases.json
 crates/fair-bioheaders-tools-capi/src/lib.rs     # migrate glue onto binding
@@ -151,7 +151,7 @@ beside each host's existing tests.
 | F10 strip/combine Windows same-file heuristic | `strip.rs:1318-1330` | PR-17 |
 | F11 engine opens a FIFO input before checking kind | `crates/fair-bioheaders-tools/src/migrate/file.rs:1666` | PR-15 |
 | F12 replaced-input class differs (engine `same-file`, hosts `bad-options`) | `crates/fair-bioheaders-tools/src/migrate/file.rs:1678-1687`; `crates/fair-bioheaders-tools-wasm/js/index.js:1367-1369`; `crates/fair-bioheaders-tools-wasm/java/src/main/java/io/github/fairbioheaders/core/FhEngine.java:694-702` | PR-18, PR-19 (hosts follow FS-7) |
-| F13 migrate temporary name can exceed `NAME_MAX` | `crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415` | PR-15 |
+| F13 migrate temporary name can exceed `NAME_MAX` | `crates/fair-bioheaders-tools/src/migrate/paths.rs:411-415`; hosts `crates/fair-bioheaders-tools-wasm/js/index.js:2149-2159`, `FhAtomicOutput.java:71-82` | PR-15 (engine), PR-18, PR-19 (hosts) |
 | F14 `expanded_digits` misses the 1,000-digit edge (`9e999`) in combine's room | `value.rs:772-806`; used at `combine.rs:615`, `combine.rs:643` | PR-10 |
 
 ## Over-reservations P12 kept (targets for the layer)
@@ -212,8 +212,9 @@ until PR-03 runs.
    This is accepted: Adam decided on 2026-12-24 that the whole phase lands before 0.11.0
    (decision A), and FR-056 requires it. The plan has no early-release path. The only fallback,
    which needs the maintainers to amend FR-056 first, is to ship 0.11.0 after PR-13 (US1 and US2
-   done) and carry PR-14 to PR-21 into the next phase with the hosts' known F5, F6 and F12
-   differences documented.
+   done) and carry PR-14 to PR-21 into the next phase. That would carry over the file-safety
+   contract and cases, D1 and D3's gating (Windows identity, F4, F10), D5, and F1 (strip, combine,
+   Python), F5 to F8, F11, F12 and F13, each documented as a known difference in the release.
 2. **F3 changes released behaviour.** Wasm 0.10 accepted duplicate keys in engine options (last
    wins); PR-09 refuses them. Treated as a fail-closed fix (constitution III) with a CHANGELOG
    entry, no deprecation period.

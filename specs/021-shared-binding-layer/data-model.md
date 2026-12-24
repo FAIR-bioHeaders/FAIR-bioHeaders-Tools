@@ -26,7 +26,7 @@ names; the move PRs may rename them in review.
   `Count` and `Text` and checks `Count == Text.len()` for every parity case's document).
 - Walkers (one per document): engine report, header report, parent-link document, FHGM document,
   combine/strip/convert written and rejection documents, SeqCol, vital stats, M9 migrate document,
-  M9.2 error document, ledger-merge result, engine `info`.
+  M9.2 error document, ledger-merge result.
 
 ### Failure
 
@@ -95,12 +95,12 @@ Defined by [contracts/file-safety-cases.schema.json](contracts/file-safety-cases
 | `rule` | the contract rule it pins (`FS-n`) |
 | `profile` | `replace-only`, `replace-or-in-place` or `both` |
 | `tags` | subset of `unix`, `linux`, `macos`, `windows`, `non-utf8`, `windows-surrogate`, `needs-symlink-privilege`, `race`, `root-skips` (a case that cannot hold as root: read-only directories), `unicode-version-sensitive` (F9) |
-| `setup` | ordered steps: `dir`, `file {bytes, mode}`, `symlink {to}`, `hardlink {to}`, `fifo`, `chmod`, `readonly-attr` |
+| `setup` | ordered steps: `dir`, `file {bytes, mode}`, `symlink {to}`, `hardlink {to}`, `fifo`, `device` (a link to `/dev/null`), `chmod`, `readonly-attr`; a name may be `{absolute}` for descriptor and device paths |
 | `call` | one of `check-paths {roles}`, `atomic-write {target, bytes, commit}`, `migrate-file {input, output, migrates}`, `write-output {target, bytes}` (profile `replace-or-in-place`) |
-| `hook` | optional race step: `replace-input-after-check`, `make-output-the-input-before-commit` |
+| `hook` | optional race step: `replace-input-after-check`, `replace-input-between-passes`, `make-output-the-input-before-commit` |
 | `expect.result` | `ok`, `bad-options`, `same-file`, `io` (code 6), `state` (code 5), `input-changed` (a `migrate` status, FS-7) |
-| `expect.roles` | for `same-file`: the two roles named, order-free |
-| `expect.fs` | assertions after the call: `bytes`, `mode` (masked `0o777`), `is-link`, `link-to`, `no-temporary` (no `.*.fh*-??????` beside the target), `unchanged` |
+| `expect.roles` | for a `replace-only` `same-file`: the two roles named, order-free (none for `replace-or-in-place`) |
+| `expect.fs` | assertions after the call: `bytes`, `mode` (masked `0o777`), `is_link`, `link_to`, `exists`, `no_temporary` (no `.*.fh*-??????` beside the target), `unchanged` (the schema's names) |
 
 State: a case is *applicable* to a runner when its profile is the runner's and every tag holds on
 the runner's platform; an applicable case that the runner skips fails the run (SC-007).

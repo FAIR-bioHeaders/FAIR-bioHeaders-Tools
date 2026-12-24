@@ -39,4 +39,5 @@
   losing the decided scope.
 - Q1 to Q5 were answered on 2026-12-23 (Adam accepted every recommendation) and are recorded
   in the Clarifications section; no requirement is pending.
-- Ready for `/speckit-plan`.
+- Plan, research, contracts and tasks written (PR-01); ready for `/speckit-implement`, one PR at a
+  time.
