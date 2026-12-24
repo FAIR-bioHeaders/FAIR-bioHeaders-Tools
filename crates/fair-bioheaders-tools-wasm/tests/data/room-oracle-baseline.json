@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "export": "fh_combine_bytes",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the whole-input combine's output buffer (8 MiB for combine/gzip/high-ratio) is allocated fallibly past the engine's rooms; probed, no crossing traps."
+    },
+    {
+      "export": "fh_convert_stream_feed",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: the convert stream's buffers grow fallibly past the engine's 256 KiB room; probed, no crossing traps."
+    },
+    {
+      "export": "fh_gff3_header_report",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": 65536,
+      "fix_in": "PR-10",
+      "cause": "Oracle artefact: a 4,301-byte temporary freed at once is read as an engine room, and the next block passes it by 16 bytes (header-report/664); probed, no trap. Goes when the header report's room comes from the layer."
+    },
+    {
+      "export": "fh_migrate_bytes",
+      "what": "migrate with these options",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-08",
+      "cause": "Empty options reserve 0 bytes (options_room is 0), so the engine's whole-input migrate is charged to a 0-byte room: its restamp and output buffers are fallible (probed, no crossing traps) and its small blocks fall on the emergency block. PR-08's room plan for the migration replaces options_room."
+    },
+    {
+      "export": "fh_migrate_stream_finish",
+      "what": "migrate with these options",
+      "trap": false,
+      "max_excess": 65536,
+      "fix_in": "PR-08",
+      "cause": "Real under-count, no trap: empty options reserve 0 bytes, but finish allocates up to about 0.8 KiB infallibly (the done document's head), which falls on the emergency block at full memory."
+    },
+    {
+      "export": "fh_migrate_stream_new",
+      "what": "migrate with these options",
+      "trap": false,
+      "max_excess": 65536,
+      "fix_in": "PR-08",
+      "cause": "Real under-count, no trap: empty options reserve 0 bytes, but making the stream allocates about 1.5 KiB infallibly; at full memory those blocks (each under 4 KiB) take the emergency block. PR-08 plans the stream's own room."
+    },
+    {
+      "export": "fh_migrate_stream_write",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-08",
+      "cause": "Fallible: pass 2's output buffer (about 2 MiB for BGZF inputs) grows fallibly past the engine's 256 KiB stream room; probed, no crossing traps."
+    },
+    {
+      "export": "fh_seqcol_bytes",
+      "what": "start",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Fallible: the whole-input SeqCol's collection and name buffer grow fallibly past START_ROOM (256 KiB); probed every crossing (up to 1,751), none traps."
+    },
+    {
+      "export": "fh_strip_bytes",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-10",
+      "cause": "Fallible: a strip's header line buffer grows fallibly past the engine's 512 KiB strip headroom (1.1 MB header, api.test.js 'a strip's rejection comes before its payload is reserved', LIMIT.header-bytes case: excess about 1.16 MB); probed both crossings, no trap."
+    },
+    {
+      "export": "fh_verify_parent_links",
+      "what": "write the parent-link document",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Fallible: the document is counted, then written into one buffer of exactly its size allocated fallibly (9 MiB for parent-links/limits/raised), inside the piece room's segment; probed, no trap. PR-11 reserves the counted size as the room (FR-012)."
+    },
+    {
+      "export": "fh_vital_stats_bytes",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Fallible: vitalStats' window buffers (128 KiB to 4 MiB) grow fallibly past the engine's rooms; probed, no crossing traps."
+    },
+    {
+      "export": "fh_vital_stats_stream_feed",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Fallible: as fh_vital_stats_bytes, per feed; probed, no crossing traps."
+    },
+    {
+      "export": "fh_vital_stats_stream_finish",
+      "what": "a room the engine reserved",
+      "trap": false,
+      "max_excess": null,
+      "fix_in": "PR-11",
+      "cause": "Fallible: as fh_vital_stats_bytes, at finish; probed, no crossing traps."
+    }
+  ]
+}
