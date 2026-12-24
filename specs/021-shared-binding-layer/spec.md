@@ -533,3 +533,13 @@ Story 6), not decisions. Paths are relative to the repository root; `p12:` marks
   regular files with equal size, modification time and creation time as the same file (a copy
   that keeps its times is refused). It catches hard links only through that heuristic. D1
   should replace it with the file identity (FR-030).
+- **F11** The engine's `migrate_path` opens the input before checking its kind
+  (`p12: migrate/file.rs:1666`, `File::open`, then `is_dir`), so a FIFO with no writer blocks the
+  call; the JS and Java hosts refuse a non-regular input from `stat` before opening it.
+- **F12** An input replaced between the path check and the open is `same-file` in the engine
+  (`p12: migrate/file.rs:1679-1687`) but `bad-options` in JS (`p12: index.js:1367-1369`) and Java
+  (`p12: FhEngine.java:697-699`). The file-safety contract takes the engine's class (FS-7).
+- **F13** `AtomicOutput` puts the whole target name into the temporary name
+  (`p12: migrate/paths.rs:410-415`), so a valid target name of more than 237 bytes makes the
+  temporary name exceed `NAME_MAX`; strip's `temporary_beside` already cuts it
+  (`strip.rs:1341-1353`).

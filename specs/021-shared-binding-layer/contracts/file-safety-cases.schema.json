@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/specs/021-shared-binding-layer/contracts/file-safety-cases.schema.json",
+  "title": "FAIR-bioHeaders host file-safety cases",
+  "description": "The shared, data-driven cases of contracts/host-file-safety.md. Every runner (Rust engine, JS host, Java host, Python wrapper) reads the same file.",
+  "type": "object",
+  "required": ["version", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "cases": {
+      "type": "array",
+      "minItems": 40,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "name": {
+      "description": "A path relative to the case's scratch directory. A string is UTF-8; an object gives raw bytes (Unix) or UTF-16 units (Windows) as hex.",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bytes_hex": { "type": "string", "pattern": "^([0-9a-f]{2})+$" },
+            "utf16_hex": { "type": "string", "pattern": "^([0-9a-f]{4})+$" }
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      ]
+    },
+    "role": {
+      "type": "string",
+      "pattern": "^(input|output|report|patch|ledger [0-9]+)$"
+    },
+    "step": {
+      "type": "object",
+      "required": ["op", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "enum": ["dir", "file", "symlink", "hardlink", "fifo", "chmod", "readonly-attr"] },
+        "path": { "$ref": "#/$defs/name" },
+        "to": { "$ref": "#/$defs/name" },
+        "bytes": { "type": "string" },
+        "mode": { "type": "string", "pattern": "^0o[0-7]{3,4}$" }
+      }
+    },
+    "call": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "roles"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "check-paths" },
+            "roles": {
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/role" },
+              "additionalProperties": { "$ref": "#/$defs/name" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "bytes", "commit"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "atomic-write" },
+            "target": { "$ref": "#/$defs/name" },
+            "bytes": { "type": "string" },
+            "commit": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "migrates"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "migrate-file" },
+            "input": { "$ref": "#/$defs/name" },
+            "output": { "$ref": "#/$defs/name" },
+            "migrates": { "type": "boolean", "description": "Whether the fixture input migrates (the runner picks a migrating or an already-current FASTA)." }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "bytes"],
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "write-output" },
+            "input": { "$ref": "#/$defs/name" },
+            "target": { "$ref": "#/$defs/name" },
+            "bytes": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "fsAssertion": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/name" },
+        "bytes": { "type": "string" },
+        "mode": { "type": "string", "pattern": "^0o[0-7]{3}$" },
+        "is_link": { "type": "boolean" },
+        "link_to": { "$ref": "#/$defs/name" },
+        "exists": { "type": "boolean" },
+        "no_temporary": { "type": "boolean", "description": "No .*.fhmigrate-?????? or .*.fhstrip-?????? beside this path." },
+        "unchanged": { "type": "boolean" }
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": ["id", "rule", "profile", "tags", "setup", "call", "expect"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "rule": { "type": "string", "pattern": "^FS-[0-9]+$", "description": "The contract rule the case pins." },
+        "profile": { "enum": ["replace-only", "replace-or-in-place", "both"] },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["unix", "linux", "macos", "windows", "non-utf8", "windows-surrogate", "needs-symlink-privilege", "race", "root-skips", "unicode-version-sensitive"]
+          }
+        },
+        "setup": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "call": { "$ref": "#/$defs/call" },
+        "hook": { "enum": ["replace-input-after-check", "make-output-the-input-before-commit"] },
+        "expect": {
+          "type": "object",
+          "required": ["result"],
+          "additionalProperties": false,
+          "properties": {
+            "result": { "enum": ["ok", "bad-options", "same-file", "io", "state", "input-changed"] },
+            "roles": { "type": "array", "items": { "$ref": "#/$defs/role" }, "minItems": 2, "maxItems": 2 },
+            "fs": { "type": "array", "items": { "$ref": "#/$defs/fsAssertion" } }
+          }
+        }
+      }
+    }
+  }
+}
