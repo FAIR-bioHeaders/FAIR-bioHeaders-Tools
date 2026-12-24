@@ -48,7 +48,7 @@ Using the library from Python:
 
 ```python
 import fair_bioheaders_tools as fht
-engine = fht.Engine()                     # python profile, specification limits
+engine = fht.Engine()                     # family-1 profile, specification limits
 report = engine.verify("genome.fhr.fasta.gz")
 print(report.outcome, report.checksum.computed)
 for d in report.diagnostics:

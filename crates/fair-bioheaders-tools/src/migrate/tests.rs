@@ -1527,6 +1527,58 @@ fn options_documents_parse_and_refuse_unknown_keys() {
 }
 
 #[test]
+fn an_options_part_is_read_on_its_own() {
+    // The PyO3 binding's `operations`, `edits` and `ledger` arguments
+    // (P11 review item 3): each part is one JSON value under the options
+    // limits, named in messages, with positions from the start of its text.
+    let engine = engine();
+    let options = MigrateOptions::from_part_json(
+        &engine,
+        "operations",
+        br#"[{"op": "test", "path": "/genome", "value": "g"}]"#,
+    )
+    .unwrap();
+    assert_eq!(options.operations.len(), 1);
+    let edits = MigrateOptions::from_part_json(
+        &engine,
+        "edits",
+        br#"[{"op": "remove", "path": "/funding"}]"#,
+    )
+    .unwrap();
+    assert_eq!(edits.edits.len(), 1);
+    let ledger =
+        MigrateOptions::from_part_json(&engine, "ledger", br#"[{"source": "l", "document": ""}]"#)
+            .unwrap();
+    assert_eq!(ledger.ledger[0].source, "l");
+    for (key, bad) in [
+        ("operations", &br#"[], "check_only": true"#[..]),
+        ("edits", b"[,]"),
+        ("ledger", b""),
+        ("operations", b"{}"),
+        ("check_only", b"true"),
+    ] {
+        let e = MigrateOptions::from_part_json(&engine, key, bad).unwrap_err();
+        assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{key} {bad:?}");
+        assert!(e.to_string().contains(key), "{e}");
+        assert!(!e.to_string().contains("options document"), "{e}");
+    }
+    let e = MigrateOptions::from_part_json(&engine, "edits", b"[,]").unwrap_err();
+    assert!(e.to_string().contains("line 1 column 2"), "{e}");
+    let tight = EngineBuilder::new()
+        .limit(LimitKind::MetadataBytes, 8)
+        .build()
+        .unwrap();
+    assert!(MigrateOptions::from_part_json(&tight, "edits", b"[      ]").is_ok());
+    let e = MigrateOptions::from_part_json(&tight, "edits", b"[       ]").unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::BadOptions));
+    assert!(
+        e.to_string()
+            .contains("edits is over the metadata_bytes limit"),
+        "{e}"
+    );
+}
+
+#[test]
 fn the_document_has_every_top_level_key_in_snake_case() {
     let engine = engine();
     let m = ok(

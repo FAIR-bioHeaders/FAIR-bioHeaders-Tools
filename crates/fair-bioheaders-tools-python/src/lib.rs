@@ -24,6 +24,8 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+mod migrate;
+
 create_exception!(
     _native,
     EngineErrorBase,
@@ -47,6 +49,12 @@ create_exception!(
     StateError,
     EngineErrorBase,
     "The stream is finished, in use or poisoned."
+);
+create_exception!(
+    _native,
+    MigrateUsageError,
+    PyValueError,
+    "A migrate usage error (contracts/migrate.md M6.5): `code`, `pointer` and `document`."
 );
 create_exception!(
     _native,
@@ -246,6 +254,31 @@ fn py_decimal<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("decimal")?.getattr("Decimal")?.call1((parts,))
 }
 
+/// An integer `Number` as a Python `int`, exactly, at any size. Beyond
+/// `i64` it is built from the exact `BigInt`'s bytes (`int.from_bytes`):
+/// `int(str)` and `int(Decimal)` are bound by Python's integer
+/// string-conversion digit limit (`int(Decimal)` too under the pure-Python
+/// `_pydecimal`), and the canonical text was `<digits>e0` past 1,000 digits
+/// before Tools#335, which `int()` rejects.
+pub(crate) fn py_int<'py>(
+    py: Python<'py>,
+    n: &fair_bioheaders_tools::Number,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(i) = n.as_i64() {
+        return Ok(i.into_pyobject(py)?.into_any());
+    }
+    let exact = n
+        .to_bigint()
+        .ok_or_else(|| PyValueError::new_err("integer value cannot be expanded exactly"))?;
+    let bytes = PyBytes::new(py, &exact.to_signed_bytes_be());
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("signed", true)?;
+    py.import("builtins")?
+        .getattr("int")?
+        .getattr("from_bytes")?
+        .call((bytes, "big"), Some(&kwargs))
+}
+
 fn value_to_py<'py>(
     py: Python<'py>,
     value: &Value,
@@ -255,25 +288,7 @@ fn value_to_py<'py>(
         Value::Null => py.None().into_bound(py),
         Value::Bool(b) => b.into_pyobject(py)?.to_owned().into_any(),
         Value::Number(n) => match n.kind() {
-            NumberKind::Int => match n.as_i64() {
-                Some(i) => i.into_pyobject(py)?.into_any(),
-                // Beyond i64, build the int from the exact BigInt's bytes:
-                // int(str) is bound by Python's integer string-conversion
-                // digit limit (and the canonical text was `<digits>e0` past
-                // 1,000 digits before Tools#335, which int() rejects).
-                None => {
-                    let exact = n.to_bigint().ok_or_else(|| {
-                        PyValueError::new_err("integer value cannot be expanded exactly")
-                    })?;
-                    let bytes = PyBytes::new(py, &exact.to_signed_bytes_be());
-                    let kwargs = PyDict::new(py);
-                    kwargs.set_item("signed", true)?;
-                    py.import("builtins")?
-                        .getattr("int")?
-                        .getattr("from_bytes")?
-                        .call((bytes, "big"), Some(&kwargs))?
-                }
-            },
+            NumberKind::Int => py_int(py, n)?,
             NumberKind::Decimal if exact_decimals => py_decimal(py, &n.canonical())?,
             NumberKind::Decimal => {
                 // The correctly rounded nearest double of the exact value,
@@ -1248,7 +1263,7 @@ struct NativeEngine {
 #[pymethods]
 impl NativeEngine {
     #[new]
-    #[pyo3(signature = (profile = "python", limits = None, raise_limits = None, draft_lanes = Vec::new(), exact_decimals = false))]
+    #[pyo3(signature = (profile = "family-1", limits = None, raise_limits = None, draft_lanes = Vec::new(), exact_decimals = false))]
     fn new(
         py: Python<'_>,
         profile: &str,
@@ -1965,6 +1980,131 @@ impl NativeEngine {
         })
     }
 
+    /// Migrate an input held in memory (`Engine::migrate_bytes`,
+    /// contracts/migrate.md M2, M3): `(report, output, report_json)`, the
+    /// M9 document (`snake_case`), the migrated bytes (`migrated` without
+    /// `check_only`) or None, and the document's JSON text unchanged. `operations`, `edits` and `ledger` are each
+    /// JSON text or None (M2).
+    #[pyo3(signature = (container_name, data, operations, edits, ledger, check_only, label))]
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        container_name: &str,
+        data: &Bound<'py, PyAny>,
+        operations: Option<&[u8]>,
+        edits: Option<&[u8]>,
+        ledger: Option<&[u8]>,
+        check_only: bool,
+        label: Option<String>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let fail = |e: fair_bioheaders_tools::migrate::MigrateError| {
+            migrate::migrate_err(py, &self.engine, &e, self.exact_decimals)
+        };
+        let c = migrate::container(container_name).map_err(fail)?;
+        let input = Buffer::of(data)?;
+        let slice = input.slice();
+        let result = py.detach(|| {
+            let options =
+                migrate::options(&self.engine, operations, edits, ledger, check_only, label)?;
+            self.engine.migrate_bytes(c, slice, &options)
+        });
+        let m = result.map_err(fail)?;
+        migrate::migrated_to_py(py, &self.engine, m, self.exact_decimals)
+    }
+
+    /// Migrate a file (`Engine::migrate_path`, M13.1): `check_paths`, then
+    /// two passes in bounded memory; a `migrated` output is written to a
+    /// temporary file beside `output`, renamed by the result's `commit`.
+    #[pyo3(signature = (container_name, input, output, report, ledgers, patch, operations, edits, ledger, check_only, label))]
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_path(
+        &self,
+        py: Python<'_>,
+        container_name: &str,
+        input: std::path::PathBuf,
+        output: Option<std::path::PathBuf>,
+        report: Option<std::path::PathBuf>,
+        ledgers: Vec<std::path::PathBuf>,
+        patch: Option<std::path::PathBuf>,
+        operations: Option<&[u8]>,
+        edits: Option<&[u8]>,
+        ledger: Option<&[u8]>,
+        check_only: bool,
+        label: Option<String>,
+    ) -> PyResult<migrate::NativePathMigration> {
+        let fail = |e: fair_bioheaders_tools::migrate::MigrateError| {
+            migrate::migrate_err(py, &self.engine, &e, self.exact_decimals)
+        };
+        let paths = migrate::paths(input, output, report, ledgers, patch).map_err(fail)?;
+        let c = migrate::container(container_name).map_err(fail)?;
+        let result = py.detach(|| {
+            let options =
+                migrate::options(&self.engine, operations, edits, ledger, check_only, label)?;
+            self.engine.migrate_path(c, &paths, &options)
+        });
+        let pm = result.map_err(fail)?;
+        migrate::NativePathMigration::new(py, &self.engine, pm, check_only, self.exact_decimals)
+    }
+
+    /// The ledger (M8, `snake_case`) with `entry` merged into `ledger`
+    /// (`Ledger::rewrite_json`); `entry` is `(file, header_type, old, new)`
+    /// or None.
+    #[pyo3(signature = (ledger, entry, source))]
+    fn ledger_merge(
+        &self,
+        py: Python<'_>,
+        ledger: &[u8],
+        entry: Option<(Option<String>, String, String, String)>,
+        source: &str,
+    ) -> PyResult<String> {
+        let entry = entry.map(|(file, header_type, old, new)| {
+            fair_bioheaders_tools::migrate::LedgerEntry::new(file, header_type, old, new)
+        });
+        py.detach(|| migrate::ledger_merge(&self.engine, ledger, entry, source))
+            .map_err(|e| migrate::migrate_err(py, &self.engine, &e, self.exact_decimals))
+    }
+
+    /// `check_paths` (M13.1); the engine gives the error document its
+    /// provenance.
+    #[pyo3(signature = (input, output, report, ledgers, patch))]
+    fn migrate_check_paths(
+        &self,
+        py: Python<'_>,
+        input: std::path::PathBuf,
+        output: Option<std::path::PathBuf>,
+        report: Option<std::path::PathBuf>,
+        ledgers: Vec<std::path::PathBuf>,
+        patch: Option<std::path::PathBuf>,
+    ) -> PyResult<()> {
+        let fail = |e: fair_bioheaders_tools::migrate::MigrateError| {
+            migrate::migrate_err(py, &self.engine, &e, self.exact_decimals)
+        };
+        let paths = migrate::paths(input, output, report, ledgers, patch).map_err(fail)?;
+        py.detach(|| fair_bioheaders_tools::migrate::check_paths(&paths))
+            .map_err(fail)
+    }
+
+    /// The `bad-options` usage error (`MigrateUsageError`, with its M9.2
+    /// document and a null pointer) for an argument the binding cannot hand
+    /// the engine as a value: a string with a lone surrogate, a non-finite
+    /// number. Returned, not raised: the caller raises it.
+    fn migrate_bad_options(&self, py: Python<'_>, message: &str) -> Py<PyAny> {
+        let e = fair_bioheaders_tools::migrate::MigrateError::bad_options(message.to_owned());
+        migrate::migrate_err(py, &self.engine, &e, self.exact_decimals)
+            .into_value(py)
+            .into_any()
+    }
+
+    /// An `AtomicOutput` for `target` (M13.1).
+    fn atomic_output(
+        &self,
+        py: Python<'_>,
+        target: std::path::PathBuf,
+    ) -> PyResult<migrate::NativeAtomicOutput> {
+        migrate::NativeAtomicOutput::create(py, &self.engine, target)
+    }
+
     /// Engine identity and configuration.
     #[getter]
     fn provenance<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -2099,11 +2239,14 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(container_for_name, m)?)?;
     m.add_function(wrap_pyfunction!(fhgm_bundle, m)?)?;
     m.add_class::<NativeStream>()?;
+    m.add_class::<migrate::NativePathMigration>()?;
+    m.add_class::<migrate::NativeAtomicOutput>()?;
     let py = m.py();
     m.add("EngineError", py.get_type::<EngineErrorBase>())?;
     m.add("InternalError", py.get_type::<InternalError>())?;
     m.add("CancelledError", py.get_type::<CancelledError>())?;
     m.add("StateError", py.get_type::<StateError>())?;
     m.add("ProfileError", py.get_type::<ProfileError>())?;
+    m.add("MigrateUsageError", py.get_type::<MigrateUsageError>())?;
     Ok(())
 }

@@ -34,7 +34,9 @@ Wasm Maven files of a `core-v*` release for a maintainer to publish;
 publish to npm). The Wasm interface moves to 0.11 for the separate FHGM
 evidence report (Tools#326), which is breaking for JavaScript callers of
 `fhgmCheckModels`; see below. The C ABI moves to 0.8 for `migrate`
-(additive: every 0.7 symbol is unchanged); see below.
+(additive: every 0.7 symbol is unchanged); see below. The Python binding gains
+`migrate`, and its `Engine()` default profile moves from `python` to
+`family-1` (behaviour change for callers that pass no profile); see below.
 
 Fixed:
 - **`python-number` follows Python's choice between equally short texts
@@ -490,7 +492,8 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `fh_migrate_check_paths` with the file call's path arguments, and
   `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
   call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container,
-  an unreadable path or an input that is a directory is `bad-options`),
+  an unreadable path or an input that is a directory is `bad-options`, also
+  on Windows, which refuses to open a directory as a file),
   `FH_E_IO`, `FH_E_RANGE` (out of memory where the engine reports it, or
   copying the output, report or ledger for the C caller; building the
   documents themselves is not fallible), `FH_E_STATE` (host misuse) or
@@ -536,6 +539,71 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   call, failed commits of both handles, a non-NULL empty path, a NULL
   ledger-path entry; the fault test covers metadata and FASTA input, and
   the tests that combine there share a lock (the hook is process-wide).
+
+Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
+- **`migrate` in the Python binding** (task T061;
+  `specs/020-spec-v1-support/contracts/migrate.md` M13.2; the binding copies
+  the C ABI 0.8 choices). `Engine.migrate(data, container, operations=None,
+  edits=None, ledger=None, check=False, label=None)` returns a
+  `MigrateResult`: the M9 document as a dict (`snake_case`, `report_version`
+  1.0) plus `output` (the migrated bytes, always plain, or None), with
+  `report_json`, the document's text exactly as the engine wrote it (the
+  dict's decimals are `float` unless `exact_decimals`, so write
+  `report_json` for a report file). `Engine.migrate_path(input, output=None,
+  container="auto", report=None, ledgers=(), patch=None, *, operations,
+  edits, ledger, check, label)` returns a `PathMigration`: `report`, `report_json`,
+  `commit()` (renames the temporary output into place), `ledger_merge()`
+  (only after a successful commit of a migrated file, never for a check),
+  `close()`, and a context manager that deletes an uncommitted output.
+  `Engine.ledger_merge(ledger_json, entry, *, source="ledger")` writes the
+  `snake_case` ledger through `Ledger::rewrite_json`;
+  `fair_bioheaders_tools.migrate_check_paths(...)` and
+  `AtomicOutput(target)` (`write`, `commit`, `close`, context manager) are
+  the path checks and atomic writes for the host's report, ledger and
+  compressed output. `operations`, `edits` and `ledger` take lists (Decimal
+  values kept exactly) or JSON text; each part is read on its own
+  (`MigrateOptions::from_part_json`, doc-hidden), under its own M12 options
+  limits, so text cannot set another option, and a message names the part
+  and counts positions from its start. A `close()` from another thread
+  during an `AtomicOutput` write wins (the write deletes the file and
+  raises), and a `write` of the wrong type is `TypeError` and keeps the
+  file. Errors: a usage error is
+  `MigrateUsageError` (a `ValueError`, with `code`, `pointer` and
+  `document`, the M9.2 error document), including `bad-options` for an
+  unknown container, an empty or NUL path, a `str` path the file system
+  encoding cannot represent, a string with a lone surrogate or a
+  non-finite number (an `int` past CPython's integer string-conversion
+  limit is passed, and returned, exactly, whatever
+  `sys.set_int_max_str_digits` sets and without the `decimal` C module, so
+  also where only `_pydecimal` is built, as on CPython 3.15 runners; on
+  Windows a lone surrogate in a `str` path is a valid WTF-16 name, and a
+  hard link to the input is not caught, M13.1's open gap; a name the file
+  system refuses, as APFS refuses bytes that are not UTF-8, is an
+  `OSError`); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
+  I/O an `OSError` errno subclass, and engine failures the binding's usual
+  exceptions, each with `document`; host misuse of a result's state (a
+  second commit, a commit after `close`, a write after a commit, the ledger
+  of a check or of an uncommitted migrated file) is `RuntimeError` with
+  plain text (T054a item 29). Engine work runs with the interpreter
+  detached; converting arguments and building the Python objects hold the
+  GIL.
+
+Changed (specs/020 T022b, T022c):
+- **Behaviour change: the Python binding's `Engine()` default profile is
+  now `family-1`**, the Rust, C and Wasm default (raw-main read as v1.0.0,
+  rule V8, and the v1.0.0 targets `migrate` needs). Pass `"python"` to keep
+  the previous reading; Tools-Python names it explicitly
+  (`_engine.PROFILE`). The binding's tests that compare with the
+  toolkit 0.13 reference run `python` explicitly.
+- **The GFF3 header-report parity manifest gains nine `##species` /
+  `taxon.uri` OBO and ITIS entries** (2437 entries, one Wasm parity
+  case each: 43,692 cases; T022c). Under the
+  FHGFF3 1.x contracts neither form is read; their results reproduce
+  exactly with the pinned Tools-Python `3380f95`. The matching
+  `cross_check` change (OBO PURL and exact ITIS TSN comparison under an
+  FHGFF3 2.0 contract) is a Tools-Python PR, as `bioheaders/` is
+  Tools-Python's. The header-report guard samples entries by a digest of
+  their identity, so added entries no longer reshuffle it.
 
 Prepared (FAIR-bioHeaders/FAIR-bioHeaders-Specification#331 at `896341a`):
 - **The prepared v1.0.0 bundle now tracks Specification `896341a`**

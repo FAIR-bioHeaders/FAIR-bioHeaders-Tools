@@ -475,7 +475,7 @@ import fair_bioheaders_tools as fht
 headroom = int(sys.argv[1])
 line = b"A" * 80 + b"\n"
 data = b";~schema: x\n>s\n" + line * ((512 << 20) // len(line))
-engine = fht.Engine()
+engine = fht.Engine("python")
 assert engine.strip(b">s\nACGT\n").stripped
 if headroom >= 0:
     import resource

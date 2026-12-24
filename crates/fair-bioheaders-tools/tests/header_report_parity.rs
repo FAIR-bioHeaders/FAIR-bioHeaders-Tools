@@ -39,7 +39,7 @@ fn reference_engine() -> Engine {
 
 /// The manifest's entry count; a regenerated manifest with a different
 /// total must update this, so entries cannot silently drop out.
-const EXPECTED_ENTRIES: usize = 2428;
+const EXPECTED_ENTRIES: usize = 2437;
 
 /// Checks whose message is the engine's text (`HeaderReport::inexact`):
 /// PyYAML syntax errors, by count.
@@ -97,7 +97,7 @@ const EXPECTED_LIMITS: usize = 1;
 const LIMIT_TARGETS: [&str; 1] = ["mutation/yaml-deep"];
 /// (reports equal field by field, raises equal, of which reports with a
 /// genome match, with a failing schema check, with directive warnings).
-const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2255, 155, 1564, 575, 186);
+const EXPECTED_TOTALS: (usize, usize, usize, usize, usize) = (2264, 155, 1564, 578, 194);
 
 const PYYAML_ERRORS: [&str; 7] = [
     "YAMLError",
@@ -503,7 +503,24 @@ fn header_report_guard_fails_on_tampered_expectations() {
     let engine = reference_engine();
     let entries = manifest["entries"].as_array().unwrap();
     let mut checked = 0;
-    for original in entries.iter().step_by(7) {
+    // About one entry in seven, chosen by a digest of the entry's identity
+    // (target, its digest and the genome's), not by position: adding
+    // entries does not reshuffle which existing ones are tampered. The
+    // entries with an inexact schema verdict (SCHEMA_VERDICT_TARGETS) are
+    // always included, so their exception below stays exercised.
+    let sampled = |entry: &Json| {
+        let identity = format!(
+            "{} {} {}",
+            entry["target"].as_str().unwrap_or_default(),
+            entry["target_sha256"].as_str().unwrap_or_default(),
+            entry["genome_sha256"].as_str().unwrap_or_default(),
+        );
+        let digest = corpus::sha256_hex(identity.as_bytes());
+        u8::from_str_radix(&digest[..2], 16).unwrap() % 7 == 0
+            || SCHEMA_VERDICT_TARGETS.contains(&entry["target"].as_str().unwrap_or_default())
+    };
+    let mut inexact_schema_verdicts = 0;
+    for original in entries.iter().filter(|entry| sampled(entry)) {
         let mut tally = Tally::default();
         if check_entry(&engine, &manifest, original, &mut tally).is_err()
             || tally.limits + tally.reader_divergences > 0
@@ -540,7 +557,14 @@ fn header_report_guard_fails_on_tampered_expectations() {
                     Json::Bool(false) => Json::Null,
                     _ => Json::Bool(true),
                 };
-                assert!(rejects(&tampered), "{field} ok");
+                // An inexact schema verdict (`python-number`) may differ
+                // from the reference's, so such an entry accepts any `ok`;
+                // the totals pin those entries (SCHEMA_VERDICT_TARGETS).
+                if inexact && field == "schema" {
+                    inexact_schema_verdicts += 1;
+                } else {
+                    assert!(rejects(&tampered), "{field} ok");
+                }
             }
             let mut tampered = original.clone();
             tampered["report"]["present"] = (!report["present"].as_bool().unwrap()).into();
@@ -580,4 +604,8 @@ fn header_report_guard_fails_on_tampered_expectations() {
         checked += 1;
     }
     assert!(checked >= 250, "too few entries tampered: {checked}");
+    assert!(
+        inexact_schema_verdicts > 0,
+        "no entry with an inexact schema verdict was tampered"
+    );
 }

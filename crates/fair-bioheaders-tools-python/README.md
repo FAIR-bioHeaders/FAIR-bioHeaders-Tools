@@ -200,6 +200,151 @@ the process.
 
 Each `ParentRow` of `Engine.verify_parent_links` has a `reference` (ABI 0.5), a `ParentReference`: how the reference reader (Tools-Python `cli._parent`) reads the same bytes, from the same scan. Its `status` is `"read"` (`checksum`, `header_type`, `metadata`), `"unread"` (`reason`), `"raised"` (`type`, `message`) or `"limit"` (`diagnostic`); `exact` says whether an unread reason or a raised message is the reference's text. When `exact` is false the status itself can differ, not just the text (the reference may read, or give another reason, where the view raises), so a caller that must behave as the reference falls back for any inexact view. It can refuse a parent the engine reads: a NaN or infinity, a non-string key, an integer over Python's 4,300-digit limit, a header line with U+0085, U+2028 or U+2029, or invalid UTF-8. Pass each parent with the container its name gives (`container_for_name`), as the reference types files by name.
 
+## Profiles
+
+`Engine()` uses the `family-1` profile, the Rust, C and Wasm default: raw-main
+`schema` URLs read as Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and
+a record that states an earlier major is read by rule V8 against its own
+contract, with a warning. Earlier releases of the binding defaulted to
+`python`, the profile of the `fair-bioheaders` toolkit (raw-main read as v0.8.0); pass it
+explicitly, `Engine("python")`, to keep that reading (the toolkit does, as
+`_engine.PROFILE`).
+
+## Migrate (ABI 0.8)
+
+`migrate` moves an FHR 2.x, FHP 1.x or FHGFF3 1.x record to FHR 3.0, FHP 2.0 or
+FHGFF3 2.0 (Specification v1.0.0), as
+`specs/020-spec-v1-support/contracts/migrate.md` defines it (section numbers
+below are that document's). It needs a profile with the v1.0.0 targets: the
+default `family-1`; under `python` every call is the usage error `no-target`.
+
+```python
+engine = fht.Engine()
+report = engine.migrate(data, "auto", operations=[
+    {"op": "add", "path": "/taxon/uri", "value": "https://identifiers.org/taxonomy:9606"},
+])
+report["status"]   # "migrated", "unchanged", "needs-input" or "refused"
+report["output"]   # the migrated bytes (always plain), or None
+report.report_json # the engine's document text, unchanged: write this for --report
+
+with engine.migrate_path("genome.fa.gz", "genome.v1.fa", label="genome.v1.fa",
+                         ledger=[{"source": "ledger.json", "document": text}],
+                         ledgers=["ledger.json"]) as result:
+    if result.report["status"] == "migrated":
+        result.commit()
+        new_ledger = result.ledger_merge(text, source="ledger.json")
+```
+
+- `Engine.migrate(data, container, operations=None, edits=None, ledger=None,
+  check=False, label=None)` migrates a buffer: a file (plain, gzip or BGZF;
+  `container` `"auto"`, `"fasta"`, `"fhp-fasta"`, `"gfa"`, `"gff3"`) or a
+  metadata file (`"metadata-yaml"`, `"metadata-json"`). It returns the M9
+  result document as a `dict` with `snake_case` keys (`report_version` 1.0,
+  `status`, `source`, `target`, `checksum`, `changes`, `needs`, `warnings`,
+  `diagnostics`, `ledger_entry`, `output_bytes`, ...; every top-level key is
+  always present) plus `output`: the migrated bytes for `migrated` without
+  `check`, else None. The result is a `MigrateResult`, a `dict` with one
+  attribute, `report_json`: the document's JSON text exactly as the engine
+  wrote it. Copies (`result.copy()`, `dict(result)`) are plain dicts without
+  it. Exit codes, for a CLI: `migrated` and `unchanged` 0,
+  `needs-input` 3, `refused` 1, or 4 when a `LIMIT.*` diagnostic decided it.
+- `operations` (RFC 6902 `add`, `replace`, `remove`, `test`; M6.1), `edits`
+  (`{"op": "set" | "remove", "path", "value"}`, the CLI's `--set`/`--remove`;
+  M6.3) and `ledger` (`{"source": NAME, "document": TEXT}` items; M8) are each
+  a list or JSON text (`str` or bytes). Values are passed exactly: `int` of any
+  size (also past CPython's integer string-conversion limit, whatever
+  `sys.set_int_max_str_digits` sets: converted in chunks under it, without
+  the `decimal` module; the engine's `scalar_bytes` still applies), finite
+  `float` by its `repr`, `decimal.Decimal` by its digits. Each
+  part is read as its own member of the engine's options document, so text
+  that is not exactly one JSON value is `bad-options` and cannot set another
+  option; each part has its own M12 limits (at most `metadata_bytes`, five
+  times `yaml_nodes` nodes, `yaml_depth` + 3 deep), and a message names the
+  part and counts positions from the start of its text. `check=True` (a
+  `bool`) is a dry run: the document is what a real
+  run would give, with no output. `label` is the ledger entry's `file`.
+- `Engine.migrate_path(input, output=None, container="auto", report=None,
+  ledgers=(), patch=None, *, operations=None, edits=None, ledger=None,
+  check=False, label=None)` migrates a file in two passes and bounded memory;
+  the input is never written. `output` is None exactly with `check=True`.
+  `report`, `ledgers` and `patch` name the host's other files for the
+  same-file check only: the engine never opens them, so pass the ledgers'
+  text in `ledger`. Paths are `str`, `bytes` or `PathLike`. It returns a
+  `PathMigration`: `report` (the document; `commit()` returns the same dict
+  object), `report_json` (its text, unchanged), `commit()` (renames a `migrated`
+  output from its temporary file `.NAME.fhmigrate-XXXXXX` into place, checking
+  first that the target has not become the input; a result with no output
+  commits nothing, so it may always be called), `ledger_merge(ledger_json=None,
+  *, source="ledger")`, and `close()`. Leaving its `with` block without a
+  commit deletes the temporary file. `unchanged` writes nothing: copy the
+  input yourself (M3.2).
+- `Engine.ledger_merge(ledger_json, entry, *, source="ledger")` returns the
+  ledger document (`snake_case`, `ledger_version` 1.0, the same on every
+  surface) with a report's `ledger_entry` merged into `ledger_json` (None or
+  white space is a new ledger). A conflicting entry is `ledger-conflict`; a
+  ledger this engine reads but cannot rewrite without dropping data (a later
+  minor `ledger_version`, unknown keys) is `bad-ledger`. Write the ledger only
+  after the output it names is committed (M8.3). This call cannot know
+  whether that output is committed: `PathMigration.ledger_merge`, which
+  raises `RuntimeError` before a successful commit and for a check, is the
+  safe route for a file. `source` names the ledger in messages.
+- `migrate_check_paths(input, output=None, report=None, ledgers=(),
+  patch=None, *, engine=None)` refuses named paths that are the same file
+  (`same-file`: by device and inode on Unix; on Windows by canonical path,
+  so a hard link to the input is not caught there, an open gap of M13.1;
+  for new names by NFC and case folding) and report or ledger targets that
+  are not regular files or new paths (`bad-options`). Call it before
+  anything else and again before each later commit; `migrate_path` calls it
+  too. `engine` gives an error
+  document its provenance; by default that of `Engine()`, a `family-1`
+  engine with the default limits (the same for `AtomicOutput`).
+- `AtomicOutput(target, *, engine=None)` writes a file beside `target`
+  (`write(data)`, then `commit()` renames it into place); `close()`, or
+  leaving its `with` block, without a commit deletes it, also on a clean exit
+  (commits are explicit). `write` takes `bytes` or another C-contiguous
+  buffer; another type is `TypeError` and the file is kept. A `close()` from
+  another thread during a write wins: that write deletes the file and raises
+  `RuntimeError`, as does every later call; a `commit()` already running is
+  not cancelled. Use it for the
+  report, the ledger and an output you compress (`.gz`/`.bgz` gives BGZF in
+  the CLI, M13.3).
+
+**Numbers in the document.** The `dict` converts numbers as every result
+does: an integer exactly (any size), a decimal as the nearest `float` unless
+the engine was built with `exact_decimals=True`, which gives
+`decimal.Decimal`. An integer is built from its bytes, so neither the
+digit limit nor the `decimal` module bounds it. A `float` loses what the
+engine kept: a value reported as `number-not-representable` reads as its
+nearest float, and `1e-400` as `0.0`.
+`report_json` keeps the engine's text unchanged (`1e-400` written out in
+full); write it, not `json.dumps(report)`, for a report file (the CLI's
+`--report FILE`), through `AtomicOutput`. A negative zero is `0.0` in both:
+the engine's document gives it so, although the migrated output keeps
+`-0.0`.
+
+**Errors** (the C ABI's choices, T054a item 29):
+
+| Failure | Python exception | `document` |
+| --- | --- | --- |
+| Usage error (M6.5): `bad-options`, `bad-operation`, `unsupported-operation`, `reserved-pointer`, `pointer-not-found`, `test-failed`, `bad-ledger`, `ledger-conflict`, `no-target`, `already-current`, `same-file`, ... | `MigrateUsageError`, a `ValueError`, with `code` and `pointer` | yes |
+| An argument the engine never sees as a value (unknown container, empty path, a path holding NUL, an input that is a directory or not seekable) | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| Out of memory (M12), also handing the output or report to Python | `MemoryError` | yes (`error.kind` `out-of-memory`) |
+| I/O | `OSError` (the errno's subclass, with `filename`) | yes (`io`) |
+| Engine state, cancellation, internal failure | `StateError`, `CancelledError`, `InternalError` | yes (`internal`) |
+| Host misuse of a result's state: a second commit (also after a failed one), a commit or write after `close`, a write after a commit, the ledger of a check or of an uncommitted migrated file | `RuntimeError` | no: plain text |
+| A Python argument of the wrong type (not a list or JSON text, an object with no JSON form, `check` not a `bool`) | `TypeError` | no |
+| A string holding a lone surrogate (in `operations`, `edits`, `ledger`, `label`, a ledger text or entry, `source`), a `str` path the file system encoding cannot represent (any path of `migrate_path`, `migrate_check_paths` or `AtomicOutput`; on POSIX a lone surrogate other than a surrogate escape; on Windows every `str` is representable, WTF-16), or a non-finite `float` or `Decimal` value | `MigrateUsageError` `bad-options`, `pointer` None | yes |
+| A representable name the file system refuses to create (a surrogate escape, that is bytes that are not UTF-8, on APFS: `EILSEQ` on macOS) | `OSError` (I/O) | yes (`io`) |
+
+`document` is the M9.2 error document: every top-level key of the result
+document, `status` `usage-error` or `error`, and `error` (`{"kind", "code",
+"pointer", "message"}`); `source`, `container` and `compression` are kept when
+selection had run. Engine work (reading, migrating, writing, committing)
+runs with the interpreter detached; converting arguments and building the
+result, output and error objects hold the GIL. A Python allocation that fails
+there raises `MemoryError`, or, where PyO3 cannot report it as an error,
+`pyo3_runtime.PanicException`.
+
 ## Installation
 
 ```bash
@@ -235,7 +380,7 @@ with `pip install --only-binary :all: fair-bioheaders-tools`.
 
 `fair_bioheaders_tools.__version__` is the package version,
 `ENGINE_VERSION` the Rust engine version and `ABI_VERSION` the engine ABI
-(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats; `0.4` the GFF3 header report; `0.5` SeqCol, D-08 and FHGM; `0.6` parents and genomes read by path; `0.7` SeqCol's own limit, `seqcol_memory_bytes`); each report's `provenance` names the contract bundle and its
+(`0.1` in 0.1.x; `0.2` adds the strip and parent-link exports; `0.3` adds combine, convert and vitalStats; `0.4` the GFF3 header report; `0.5` SeqCol, D-08 and FHGM; `0.6` parents and genomes read by path; `0.7` SeqCol's own limit, `seqcol_memory_bytes`; `0.8` migrate); each report's `provenance` names the contract bundle and its
 digest. Release files are listed with their SHA-256 in `SHA256SUMS` on the
 [GitHub Release](https://github.com/FAIR-bioHeaders/FAIR-bioHeaders-Tools/releases)
 of the matching `core-vX.Y.Z` tag and carry build-provenance attestations

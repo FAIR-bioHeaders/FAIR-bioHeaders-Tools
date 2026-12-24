@@ -414,6 +414,7 @@ version = "0.10.0"
 dependencies = [
  "fair-bioheaders-tools",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

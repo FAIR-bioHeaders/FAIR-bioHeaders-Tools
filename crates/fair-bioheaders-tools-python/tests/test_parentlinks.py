@@ -164,11 +164,11 @@ def test_limits_and_escaping(engine, files):
     engine.verify_parent_links(target, [("a" * 4096, files["genome"])])
     with pytest.raises(ValueError, match="parent_link_label_bytes"):
         engine.verify_parent_links(target, [("a" * 4097, files["genome"])])
-    raised = fht.Engine(raise_limits={"parent_link_label_bytes": 8192})
+    raised = fht.Engine("python", raise_limits={"parent_link_label_bytes": 8192})
     raised.verify_parent_links(target, [("a" * 4097, files["genome"])])
     with pytest.raises(ValueError, match="parent_link_parents"):
         engine.verify_parent_links(target, [("p", b"")] * 4097)
-    two = fht.Engine(limits={"parent_link_parents": 2})
+    two = fht.Engine("python", limits={"parent_link_parents": 2})
     with pytest.raises(ValueError):
         two.verify_parent_links(target, [("p", b"")] * 3)
     assert two.provenance["limits_applied"]["parent_link_parents"] == (2, False)
@@ -418,7 +418,7 @@ LAUNCHER = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
 MEASURED = """
 import sys
 import fair_bioheaders_tools as fht
-engine = fht.Engine()
+engine = fht.Engine("python")
 mode, target, parent = sys.argv[1:]
 if mode != "none":
     data = parent if mode == "path" else open(parent, "rb").read()

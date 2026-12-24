@@ -9,7 +9,7 @@ ENGINE_VERSION: str
 ABI_VERSION: str                 # "0.x" (informational; PyO3 does not use the C ABI)
 
 class Engine:
-    def __init__(self, profile: str = "python", *, limits: dict[str, int] | None = None,
+    def __init__(self, profile: str = "family-1", *, limits: dict[str, int] | None = None,
                  raise_limits: dict[str, int] | None = None,
                  draft_lanes: tuple[str, ...] = (), exact_decimals: bool = False): ...
     def validate(self, source, *, container: str = "auto") -> Report: ...
@@ -49,6 +49,9 @@ class IncompatibleEngineError(EngineError, ImportError)
 class InvalidArgumentError(EngineError, ValueError)
 # Io errors are raised as OSError subclasses with errno where available.
 ```
+
+`profile` defaults to `family-1` (specs/020 T022b; earlier releases defaulted
+to `python`, which the toolkit names explicitly).
 
 Rules: the GIL is released during engine work; one `Engine` may be used from
 several threads. Verdicts never raise. Native handles never escape: results are
