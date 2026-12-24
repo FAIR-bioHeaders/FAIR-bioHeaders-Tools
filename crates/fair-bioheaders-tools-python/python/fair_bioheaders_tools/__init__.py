@@ -1886,6 +1886,37 @@ class Engine:
 # ---------------------------------------------------------------- migrate
 
 
+# Bits per chunk that ``int.__repr__`` converts in one step: 2000 bits are
+# at most 603 digits, under the least limit ``sys.set_int_max_str_digits``
+# accepts (640), so no setting of that limit can refuse a chunk.
+_INT_CHUNK_BITS = 2000
+
+
+def _int_text(value: int) -> str:
+    """The decimal digits of ``value``, exactly, at any size: neither
+    Python's integer string-conversion limit (``sys.set_int_max_str_digits``,
+    4300 digits by default) nor the ``decimal`` module (the pure-Python
+    ``_pydecimal`` converts through ``str`` too) is involved. A large value
+    is split by ``divmod`` with a power of ten, each half converted the same
+    way, the low half zero-padded."""
+    value = int.__int__(value)  # an int subclass by its value
+    if value.bit_length() <= _INT_CHUNK_BITS:
+        return int.__repr__(value)
+    return ("-" if value < 0 else "") + _magnitude_text(abs(value), 0)
+
+
+def _magnitude_text(value: int, width: int) -> str:
+    """The digits of ``value`` >= 0, zero-padded to ``width``."""
+    bits = value.bit_length()
+    if bits <= _INT_CHUNK_BITS:
+        return int.__repr__(value).zfill(width)
+    # About half the digits go to the low part (log10(2) < 0.30103).
+    low_digits = max(1, bits * 30103 // 200000)
+    high, low = divmod(value, 10**low_digits)
+    high_text = _magnitude_text(high, max(width - low_digits, 0))
+    return high_text + _magnitude_text(low, low_digits)
+
+
 def _exact_json(value) -> str:
     """``value`` as JSON text the engine reads back exactly: ``None``,
     ``bool``, ``int``, finite ``float`` (its ``repr``), finite
@@ -1901,12 +1932,7 @@ def _exact_json(value) -> str:
         elif item is False:
             out.append("false")
         elif isinstance(item, int):
-            try:
-                out.append(int.__repr__(item))
-            except ValueError:
-                # Over CPython's integer string-conversion limit (4300
-                # digits by default): Decimal converts exactly, unbounded.
-                out.append(str(decimal.Decimal(item)))
+            out.append(_int_text(item))
         elif isinstance(item, float):
             if not math.isfinite(item):
                 raise ValueError(f"a non-finite float ({item!r}) has no JSON form")

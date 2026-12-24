@@ -7,6 +7,13 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
+  `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs
+  run Tools-Python at `ce1f609`: main after its #57, with `REQUIRED_ABI`
+  0.8 and its engine pin at Tools main `3f4103b` (#385). The engine-mode
+  toolkit suite runs again, and `preflight` allows a `core-v*` release again
+  (release/ENGINE-RELEASE.md, "Changing the ABI").
+
 **Breaking for hosts that do not choose a profile:** the engine's default
 profile is now `family-1`, which reads raw-main as the prepared
 Specification v1.0.0 (FHR 3.0, FHP 2.0, FHGFF3 2.0), and the new rule V8
@@ -487,7 +494,8 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   `fh_migrate_check_paths` with the file call's path arguments, and
   `fh_atomic_output_create`, `_write`, `_commit` and `_free`. A failed
   call returns `FH_E_INVALID_ARGUMENT` (usage error; an unknown container,
-  an unreadable path or an input that is a directory is `bad-options`),
+  an unreadable path or an input that is a directory is `bad-options`, also
+  on Windows, which refuses to open a directory as a file),
   `FH_E_IO`, `FH_E_RANGE` (out of memory where the engine reports it, or
   copying the output, report or ledger for the C caller; building the
   documents themselves is not fallible), `FH_E_STATE` (host misuse) or
@@ -498,9 +506,10 @@ Added (specs/020 P10, FAIR-bioHeaders-Specification#330):
   error document its provenance. Every entry point runs under the
   boundary's panic guard. `fh_abi_minor` is 8 (`ABI_VERSION` 0.8, so
   `fair_bioheaders_tools.ABI_VERSION` and every result's `abi_version`
-  are `"0.8"`); `fhcore.h` is regenerated. `engine-python.yml` sets
-  `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python requires ABI 0.8
-  (release/ENGINE-RELEASE.md, "Changing the ABI"). The capi README
+  are `"0.8"`); `fhcore.h` is regenerated. `engine-python.yml` set
+  `TOOLKIT_ABI_TRANSITION: '0.8'` until Tools-Python required ABI 0.8
+  (release/ENGINE-RELEASE.md, "Changing the ABI"); the first Unreleased
+  entry records that it is cleared. The capi README
   documents the binding and the behaviour changes the C ABI took under
   0.7 (the `family-1` default profile, V8, R11); `contracts/migrate.md`
   M13.2 lists the shipped signatures.
@@ -565,8 +574,14 @@ Added (specs/020 P11, FAIR-bioHeaders-Specification#330):
   `document`, the M9.2 error document), including `bad-options` for an
   unknown container, an empty or NUL path, a `str` path the file system
   encoding cannot represent, a string with a lone surrogate or a
-  non-finite number (an `int` past CPython's 4300-digit limit is passed
-  exactly); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
+  non-finite number (an `int` past CPython's integer string-conversion
+  limit is passed, and returned, exactly, whatever
+  `sys.set_int_max_str_digits` sets and without the `decimal` C module, so
+  also where only `_pydecimal` is built, as on CPython 3.15 runners; on
+  Windows a lone surrogate in a `str` path is a valid WTF-16 name, and a
+  hard link to the input is not caught, M13.1's open gap; a name the file
+  system refuses, as APFS refuses bytes that are not UTF-8, is an
+  `OSError`); a wrong Python type is `TypeError`; out of memory is `MemoryError`,
   I/O an `OSError` errno subclass, and engine failures the binding's usual
   exceptions, each with `document`; host misuse of a result's state (a
   second commit, a commit after `close`, a write after a commit, the ledger
@@ -615,7 +630,7 @@ Added (specs/020 P12, FAIR-bioHeaders-Specification#330):
   and holds a ledger's source name once per ledger rather than once per
   entry (a long name over many entries no longer costs entries × its
   length; internal, no API change).
-- **Tests:** 924 parity cases (`migrate`, `migrate_stream`,
+- **Tests:** 915 parity cases (`migrate`, `migrate_stream`,
   `ledger_merge`; 44,607 in all) replayed byte for byte in Node and
   Chicory; `tests/shapes.rs` checks the M14.4 parity set's documents,
   outputs, usage-error document and ledger against the engine's, and that
@@ -637,7 +652,8 @@ Changed (specs/020 T022b, T022c):
   (`_engine.PROFILE`). The binding's tests that compare with the
   toolkit 0.13 reference run `python` explicitly.
 - **The GFF3 header-report parity manifest gains nine `##species` /
-  `taxon.uri` OBO and ITIS entries** (2437 entries; T022c). Under the
+  `taxon.uri` OBO and ITIS entries** (2437 entries, one Wasm parity
+  case each: 43,692 cases; T022c). Under the
   FHGFF3 1.x contracts neither form is read; their results reproduce
   exactly with the pinned Tools-Python `3380f95`. The matching
   `cross_check` change (OBO PURL and exact ITIS TSN comparison under an

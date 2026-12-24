@@ -88,8 +88,8 @@ the merge command to a maintainer.
   FHGFF3 2.0 contract, as the engine does; and the
   header-report parity corpus (`gff3-header-report-parity.json`) gains OBO and ITIS
   `##species` entries.
-  Done (P11 and Tools-Python PR, pending): the toolkit change lives in Tools-Python, branch
-  `fhgff3/v1-taxon-forms` (P11 review: `bioheaders/` and `tests/` are Python-owned paths,
+  Done (P11 and FAIR-bioHeaders/FAIR-bioHeaders-Tools-Python#58, merged as `5b2ad42`): the
+  toolkit change lives in Tools-Python (P11 review: `bioheaders/` and `tests/` are Python-owned paths,
   `check_python_owned_paths.py`, so the first P11 edits here were reverted).
   `cross_check(metadata, directives, *, v1_forms=None)` reads both forms under an FHGFF3 2.0
   contract (`v1_taxon_forms(metadata)`: the record selects an FHGFF3 contract whose
@@ -98,7 +98,7 @@ the merge command to a maintainer.
   earlier contracts keep `_TAXON_ID` unchanged; its `tests/fhgff3_test.py` ports the engine's
   `species_cross_check_v100_forms` and `species_cross_check_itis` cases. Here, the manifest
   gains nine OBO/ITIS `##species` and `taxon.uri` entries (2437; Rust, PyO3 and Wasm pins
-  updated), built by the generator's own steps; their reference results were produced from
+  updated, the Wasm parity total 43,692), built by the generator's own steps; their reference results were produced from
   this checkout's `bioheaders` and reproduce exactly with the pinned Tools-Python `3380f95`
   `header_report` (they pin the FHGFF3 1.x branch).
 - [x] T023 [P] P3 `text.rs`: `is_schema_space(char)` equal to the schema class; exhaustive test
@@ -546,7 +546,7 @@ the merge command to a maintainer.
   header-report reference until the toolkit reads v1.0.0. The nine new manifest entries
   exercise the FHGFF3 1.x branch; their results were produced from this checkout's toolkit
   copy and reproduce exactly with the pinned Tools-Python `3380f95`. The toolkit change
-  itself is a Tools-Python PR (pending), not this repository's `bioheaders/`.
+  itself is Tools-Python #58 (merged, `5b2ad42`), not this repository's `bioheaders/`.
 
   **P12 (Wasm 0.12, JS, Java) questions for David** (T062; the binding copies the C ABI where
   M13.2 is silent). Each has a proposed answer from the P12 review (Fable, coordinator),
@@ -673,7 +673,8 @@ the merge command to a maintainer.
   `fh_migrated_ledger_json` on a `check_only` result is `FH_E_STATE` (M8.3, decision 51); every
   error but `FH_E_NULL_ARG`, `FH_E_INVALID_HANDLE`, `FH_E_STATE` and a panic in the C layer
   carries the `camelCase` M9.2 document.
-  `TOOLKIT_ABI_TRANSITION: '0.8'` is set until Tools-Python requires ABI 0.8.
+  `TOOLKIT_ABI_TRANSITION: '0.8'` was set until Tools-Python required ABI 0.8
+  (Tools-Python #57, `ce1f609`); cleared by the follow-up CI PR.
   After the P10 review: the ledger goes through `Ledger::rewrite_json` (a ledger this engine
   cannot write back is `bad-ledger`); `fh_migrated_ledger_json` waits for a successful commit
   of a migrated file; `FH_E_STATE` is plain text and unreadable arguments are `bad-options`
@@ -723,7 +724,7 @@ the merge command to a maintainer.
   `FhAtomicOutput`. The M10.6 test is `js/test/migrate-atomic.test.mjs` as named, so CI and
   `npm test` also run `test/*.test.mjs`. Memory sweeps: `api-memory-10.test.js` (plain, gzip,
   gzip members; ran out inside `hash` and `write`) and `FhCoreTest` (plain, gzip), BAND
-  256 KiB, no exact edge. 924 parity cases (44,607 in all). Open points: T054a items 38 to
+  256 KiB, no exact edge. 915 parity cases (44,607 in all, with T022c's nine). Open points: T054a items 38 to
   47 (proposed answers recorded there).
   P12 review fixes: every migrate export reserves room in proportion to its options, ledger
   and entry text before parsing them, and the error document's room is sized from the real

@@ -1506,7 +1506,7 @@ call without poisoning the instance.
   failure document may carry `"document"` after its other keys (only a
   failed migrate call's; a host that ignores unknown keys is unaffected).
   Every 0.11 parity case is byte-identical, but for the `fh_engine_new`
-  cases (`wasm_interface` "0.12"); 924 migrate cases are added (`migrate`,
+  cases (`wasm_interface` "0.12"); 915 migrate cases are added (`migrate`,
   `migrate_stream`, `ledger_merge`). The 0.12 hosts refuse 0.11 (whose
   module lacks the exports) and 0.13; a 0.11 host refuses a 0.12 module by
   the same rule. The C ABI is unchanged by this minor (its migrate calls

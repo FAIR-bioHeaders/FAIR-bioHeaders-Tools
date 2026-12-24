@@ -254,6 +254,31 @@ fn py_decimal<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("decimal")?.getattr("Decimal")?.call1((parts,))
 }
 
+/// An integer `Number` as a Python `int`, exactly, at any size. Beyond
+/// `i64` it is built from the exact `BigInt`'s bytes (`int.from_bytes`):
+/// `int(str)` and `int(Decimal)` are bound by Python's integer
+/// string-conversion digit limit (`int(Decimal)` too under the pure-Python
+/// `_pydecimal`), and the canonical text was `<digits>e0` past 1,000 digits
+/// before Tools#335, which `int()` rejects.
+pub(crate) fn py_int<'py>(
+    py: Python<'py>,
+    n: &fair_bioheaders_tools::Number,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(i) = n.as_i64() {
+        return Ok(i.into_pyobject(py)?.into_any());
+    }
+    let exact = n
+        .to_bigint()
+        .ok_or_else(|| PyValueError::new_err("integer value cannot be expanded exactly"))?;
+    let bytes = PyBytes::new(py, &exact.to_signed_bytes_be());
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("signed", true)?;
+    py.import("builtins")?
+        .getattr("int")?
+        .getattr("from_bytes")?
+        .call((bytes, "big"), Some(&kwargs))
+}
+
 fn value_to_py<'py>(
     py: Python<'py>,
     value: &Value,
@@ -263,25 +288,7 @@ fn value_to_py<'py>(
         Value::Null => py.None().into_bound(py),
         Value::Bool(b) => b.into_pyobject(py)?.to_owned().into_any(),
         Value::Number(n) => match n.kind() {
-            NumberKind::Int => match n.as_i64() {
-                Some(i) => i.into_pyobject(py)?.into_any(),
-                // Beyond i64, build the int from the exact BigInt's bytes:
-                // int(str) is bound by Python's integer string-conversion
-                // digit limit (and the canonical text was `<digits>e0` past
-                // 1,000 digits before Tools#335, which int() rejects).
-                None => {
-                    let exact = n.to_bigint().ok_or_else(|| {
-                        PyValueError::new_err("integer value cannot be expanded exactly")
-                    })?;
-                    let bytes = PyBytes::new(py, &exact.to_signed_bytes_be());
-                    let kwargs = PyDict::new(py);
-                    kwargs.set_item("signed", true)?;
-                    py.import("builtins")?
-                        .getattr("int")?
-                        .getattr("from_bytes")?
-                        .call((bytes, "big"), Some(&kwargs))?
-                }
-            },
+            NumberKind::Int => py_int(py, n)?,
             NumberKind::Decimal if exact_decimals => py_decimal(py, &n.canonical())?,
             NumberKind::Decimal => {
                 // The correctly rounded nearest double of the exact value,

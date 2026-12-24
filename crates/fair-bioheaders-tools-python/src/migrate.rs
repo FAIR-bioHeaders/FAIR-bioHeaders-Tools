@@ -25,7 +25,7 @@
 //! interpreter detached. Converting arguments and building the Python
 //! report, output and error objects hold it.
 
-use crate::{InternalError, MigrateUsageError, py_bytes, py_decimal, py_text, to_py_err};
+use crate::{InternalError, MigrateUsageError, py_bytes, py_decimal, py_int, py_text, to_py_err};
 use fair_bioheaders_tools::migrate::{
     AtomicOutput, Ledger, LedgerEntry, MigrateError, MigrateOptions, MigratePaths, Migration,
     PathMigration,
@@ -85,10 +85,13 @@ fn number_to_py<'py>(
         if let Ok(i) = text.parse::<i64>() {
             return Ok(i.into_pyobject(py)?.into_any());
         }
-        // Beyond i64: through Decimal, never int(str), which Python's
-        // integer string-conversion digit limit bounds.
-        let exact = py_decimal(py, &text)?;
-        return py.import("builtins")?.getattr("int")?.call1((exact,));
+        // Beyond i64: from the exact value's bytes, never int(str) or
+        // int(Decimal), which Python's integer string-conversion digit
+        // limit bounds (int(Decimal) too under the pure-Python _pydecimal).
+        let exact = fair_bioheaders_tools::Number::parse_int(&text).map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(format!("not a JSON number: {text:.40}"))
+        })?;
+        return py_int(py, &exact);
     }
     if exact_decimals {
         return py_decimal(py, &text);

@@ -1493,6 +1493,28 @@ fn a_directory_input_is_bad_options() {
     assert!(!out.exists());
 }
 
+/// A directory input that cannot be opened (as Windows refuses to open any
+/// directory as a file: access denied) is still `bad-options`, not an I/O
+/// error. Here a directory without permissions (unless the tests run as
+/// root, where it opens and the check after opening decides).
+#[cfg(unix)]
+#[test]
+fn a_directory_input_that_cannot_be_opened_is_bad_options() {
+    use std::os::unix::fs::PermissionsExt;
+    let engine = engine();
+    let dir = scratch("dir-input-closed");
+    let input = dir.join("closed");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut paths = MigratePaths::new(input.clone());
+    paths.output = Some(dir.join("out.fa"));
+    let result = engine.migrate_path(Container::Fasta, &paths, &MigrateOptions::default());
+    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = result.unwrap_err();
+    assert_eq!(e.usage_code(), Some(UsageCode::BadOptions), "{e}");
+    assert!(e.to_string().contains("is a directory"), "{e}");
+}
+
 /// An engine invalid argument becomes `bad-options`.
 #[test]
 fn an_engine_invalid_argument_is_bad_options() {
