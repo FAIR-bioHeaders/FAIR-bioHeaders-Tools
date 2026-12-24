@@ -3337,7 +3337,40 @@ class FhCoreTest {
                 return List.of(r.json(), java.util.HexFormat.of().formatHex(out.toByteArray()));
             }
         };
+        // Review of P12, round 2 (M1): a ledger's source name is held once per ledger, not per
+        // entry (a long name over many entries trapped).
+        String longSource = "{\"ledger\":[{\"source\":\"" + "s".repeat(4000) + "\",\"document\":"
+                + JSON.writeValueAsString(ledger) + "}]}";
+        StringBuilder many = new StringBuilder("{\"ledger\":[");
+        for (int k = 0; k < 10; k++) {
+            StringBuilder es = new StringBuilder();
+            for (int i = 0; i < 100; i++) {
+                es.append(i == 0 ? "" : ",").append("{\"file\":\"f").append(i).append(".fa\",\"header_type\":\"FHR\",")
+                        .append("\"old\":\"").append(b64.apply(100000 + 1000 * k + 2 * i)).append("\",\"new\":\"")
+                        .append(b64.apply(100000 + 1000 * k + 2 * i + 1)).append("\"}");
+            }
+            many.append(k == 0 ? "" : ",").append("{\"source\":\"").append("s".repeat(20000)).append(k)
+                    .append(".json\",\"document\":")
+                    .append(JSON.writeValueAsString("{\"ledger_version\":\"1.0\",\"entries\":[" + es + "]}"))
+                    .append("}");
+        }
+        String manyLedgers = many.append("]}").toString();
+        Call streamedMany = e -> {
+            try (FhMigrateStream s = e.migrateStream(FhCore.C_AUTO, manyLedgers)) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                s.hash(file);
+                if (s.endHash()) {
+                    s.write(file, 0, file.length, out::write);
+                }
+                FhCore.Result r = s.finish();
+                out.write(r.data());
+                return List.of(r.json(), java.util.HexFormat.of().formatHex(out.toByteArray()));
+            }
+        };
         Object[][] cases = {
+            {"fh_migrate_bytes, a ledger of 1,500 entries named by 4,000 bytes",
+                (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, longSource))},
+            {"fh_migrate_stream_new, 10 ledgers of 100 entries, each named by 20,000 bytes", streamedMany},
             {"fh_migrate_bytes, a 256 KiB label", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, label))},
             {"fh_migrate_bytes, an operation adding 256 KiB", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, ops))},
             {"fh_migrate_bytes, a usage error at a 256 KiB pointer", (Call) e -> whole(e.migrate(FhCore.C_AUTO, file, pointer))},
@@ -3359,7 +3392,9 @@ class FhCoreTest {
                 }
             };
             Object reference = outcome.run(FhCore.load().engine());
-            long[] swept = sweepFree(what, 0, 1 << 20, 1 << 18, BAND, free -> {
+            // Coarse steps of 8 MiB, so the fine pass (256 KiB) runs from 0 for a fit within
+            // 8 MiB: every edge below the first result is visited (review of P12, round 2).
+            long[] swept = sweepFree(what, 0, 8L << 20, 1 << 18, BAND, free -> {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 List<long[]> held = holdAllBut(core, free, what);

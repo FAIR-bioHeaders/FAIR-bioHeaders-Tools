@@ -1748,31 +1748,53 @@ fn migrate_failure(engine: &Engine, e: &MigrateError) -> Failure {
     // A usage error's code (M6.5) is its machine-readable reason, as
     // `"sequence-changed"` is a combine stream's.
     let reason = e.usage_code().map(|c| c.as_str());
-    let (message_len, pointer_len) = match e {
+    // Each text's raw length and its length written as JSON (escaped),
+    // counted exactly from its bytes: what the error's text costs.
+    let (message, pointer) = match e {
         MigrateError::Usage {
             message, pointer, ..
-        } => (message.len() + 32, pointer.as_ref().map_or(0, String::len)),
-        MigrateError::OutOfMemory { message, .. } => (message.len() + 32, 0),
+        } => (
+            Some(message.as_str()),
+            pointer
+                .as_deref()
+                .map_or((0, 0), |p| (p.len(), escaped_len(p))),
+        ),
+        MigrateError::OutOfMemory { message, .. } => (Some(message.as_str()), (0, 0)),
         // An engine error's text is its own (a path, a short message).
-        _ => (1024, 0),
+        _ => (None, (0, 0)),
     };
-    // The message is held in the failure, copied into its JSON head and
-    // written escaped (up to six bytes a byte), the head grown by doubling.
-    let message_room = ERROR_FIXED_ROOM.saturating_add(message_len.saturating_mul(ERROR_PER_BYTE));
+    let (raw_message, escaped_message) = message.map_or((1024, 6 * 1024), |m| {
+        (
+            m.len().saturating_add(32),
+            escaped_len(m).saturating_add(32),
+        )
+    });
+    let (raw_pointer, escaped_pointer) = pointer;
+    // The message: formatted by a growing writer (at most three times its
+    // length while it doubles, then held), cloned into the head's tree and
+    // written escaped by a growing writer (at most three times that).
+    let message_room = ERROR_FIXED_ROOM
+        .saturating_add(raw_message.saturating_mul(4))
+        .saturating_add(escaped_message.saturating_mul(3));
     let source = e.context_migration().map_or(0, |m| {
         m.source_record_values()
             .into_iter()
             .flatten()
             .fold(0usize, |a, v| a.saturating_add(value_tree(v)))
     });
+    // The document besides: its tree (the message and the pointer cloned,
+    // the source values), and the failure's whole JSON (the head and the
+    // document, each text escaped once more) written by a growing writer,
+    // at most three times its length.
+    let written = escaped_message
+        .saturating_mul(2)
+        .saturating_add(escaped_pointer);
     let document_room = message_room
         .saturating_add(DOCUMENT_FIXED)
-        .saturating_add(
-            message_len
-                .saturating_add(pointer_len)
-                .saturating_mul(ERROR_PER_BYTE),
-        )
-        .saturating_add(source.saturating_mul(2));
+        .saturating_add(raw_message)
+        .saturating_add(raw_pointer)
+        .saturating_add(written.saturating_mul(3))
+        .saturating_add(source.saturating_mul(4));
     if reserve_room(document_room, "write the migrate error document").is_ok() {
         let mut failure = Failure::new(code, e.to_string());
         failure.reason = reason;
@@ -1822,10 +1844,18 @@ impl std::fmt::Write for Cut {
 /// engine's provenance and the small buffers that write it.
 const ERROR_FIXED_ROOM: usize = 64 << 10;
 
-/// Room per byte of an error's message and pointer: held, copied into the
-/// tree and the head, written escaped (a control character is six bytes),
-/// the text grown by doubling.
-const ERROR_PER_BYTE: usize = 16;
+/// The length of `s` written as a JSON string's content: a control
+/// character is at most six bytes (`\u001f`), `"` and `\` two, any
+/// other byte one.
+fn escaped_len(s: &str) -> usize {
+    s.bytes().fold(0usize, |n, b| {
+        n.saturating_add(match b {
+            0..=0x1f => 6,
+            b'"' | b'\\' => 2,
+            _ => 1,
+        })
+    })
+}
 
 /// The `bad-options` usage error (M6.5) for an argument the engine never
 /// sees as a value: an unknown container, an entry that is not a
@@ -1882,6 +1912,53 @@ fn options_room(json: &[u8]) -> usize {
     json_room(json, u64::MAX).saturating_add(256 << 10)
 }
 
+/// The room a migrate stream's later calls take for its options (Wasm
+/// only): [`options_room`] without the ledger documents, which are read
+/// and merged once, when the stream is made, and only looked up after.
+/// The documents' bytes and delimiters are subtracted from the options
+/// text's (each is in it as a JSON string: at least [`escaped_min`] bytes
+/// and the same delimiters), so this stays an upper estimate for the
+/// operations, edits and label the later calls copy.
+fn later_options_room(json: &[u8], options: &MigrateOptions) -> usize {
+    if json.is_empty() {
+        return 0;
+    }
+    let (bytes, ledger_delimiters) = options.ledger.iter().fold((0usize, 0usize), |(b, d), l| {
+        (
+            b.saturating_add(escaped_min(&l.document)),
+            d.saturating_add(delimiters(l.document.as_bytes())),
+        )
+    });
+    let nodes = delimiters(json).saturating_sub(ledger_delimiters);
+    JSON_FIXED
+        .saturating_add(
+            json.len()
+                .saturating_sub(bytes)
+                .saturating_mul(JSON_PER_BYTE),
+        )
+        .saturating_add(nodes.saturating_add(1).saturating_mul(JSON_PER_NODE))
+        .saturating_add(256 << 10)
+}
+
+/// The fewest bytes `s` takes as a JSON string's content: `"`, `\\` and
+/// a control character are escaped, in at least two bytes.
+fn escaped_min(s: &str) -> usize {
+    s.bytes().fold(0usize, |n, b| {
+        n.saturating_add(match b {
+            0..=0x1f | b'"' | b'\\' => 2,
+            _ => 1,
+        })
+    })
+}
+
+/// The JSON delimiters (`[`, `{`, `,`, `:`) of `text`: [`json_room`]'s
+/// node estimate.
+fn delimiters(text: &[u8]) -> usize {
+    text.iter()
+        .filter(|b| matches!(b, b'[' | b'{' | b',' | b':'))
+        .count()
+}
+
 /// Reserve `bytes` (Wasm only) for a migrate call: `FH_E_RANGE` with the
 /// out-of-memory error document when they cannot be had.
 fn reserve_migrate_room(engine: &Engine, bytes: usize, what: &str) -> Result<(), Failure> {
@@ -1895,11 +1972,7 @@ fn reserve_migrate_room(engine: &Engine, bytes: usize, what: &str) -> Result<(),
 /// delimiters (`[`, `{`, `,`, `:`; an upper estimate) up to `node_cap`,
 /// the reader's limit.
 fn json_room(text: &[u8], node_cap: u64) -> usize {
-    let delimiters = text
-        .iter()
-        .filter(|b| matches!(b, b'[' | b'{' | b',' | b':'))
-        .count();
-    let nodes = (delimiters as u64)
+    let nodes = (delimiters(text) as u64)
         .saturating_add(1)
         .min(node_cap.saturating_add(1));
     let nodes = usize::try_from(nodes).unwrap_or(usize::MAX);
@@ -2039,7 +2112,9 @@ pub struct MigrateStream {
     engine: Engine,
     pass: MigratePass,
     done: Option<String>,
-    /// The options' room ([`options_room`]), reserved before every call.
+    /// The options' room for the calls after the stream is made
+    /// ([`later_options_room`]: without the ledgers, merged once),
+    /// reserved before each.
     room: usize,
 }
 
@@ -2105,8 +2180,12 @@ pub fn migrate_stream_new(
     options: &[u8],
 ) -> Result<MigrateStream, Failure> {
     let container = migrate_container(engine, c)?;
-    let (options, room) = migrate_options(engine, options)?;
+    let text = options;
+    let (options, room) = migrate_options(engine, text)?;
     reserve_migrate_room(engine, room, "migrate with these options")?;
+    // Later calls reserve only what they may copy from the options: the
+    // ledgers are merged here, once.
+    let later = later_options_room(text, &options);
     let stream = engine
         .migrate_stream(container, options)
         .map_err(|e| migrate_failure(engine, &e))?;
@@ -2115,7 +2194,7 @@ pub fn migrate_stream_new(
         engine: engine.clone(),
         pass: MigratePass::Hash,
         done: None,
-        room,
+        room: later,
     })
 }
 

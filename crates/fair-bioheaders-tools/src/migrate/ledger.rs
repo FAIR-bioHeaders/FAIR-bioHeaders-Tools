@@ -10,6 +10,7 @@ use super::{MigrateError, UsageCode};
 use crate::engine::Engine;
 use crate::value::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The ledger document version this engine writes and reads (major 1).
 const LEDGER_VERSION: &str = "1.0";
@@ -80,10 +81,12 @@ impl LedgerEntry {
     }
 }
 
-/// Where an entry came from, for conflict messages.
+/// Where an entry came from, for conflict messages. The source name is
+/// shared by every entry of its ledger (one copy per ledger, not per
+/// entry: a long name must not cost entries × its length, review of P12).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Origin {
-    source: Option<String>,
+    source: Option<Arc<str>>,
     line: Option<usize>,
 }
 
@@ -91,7 +94,7 @@ impl Origin {
     fn describe(&self, entry: &LedgerEntry) -> String {
         let place = match (&self.source, self.line) {
             (Some(source), Some(line)) => format!("{source} line {line}"),
-            (Some(source), None) => source.clone(),
+            (Some(source), None) => source.to_string(),
             (None, _) => "the new entry".to_owned(),
         };
         let file = entry
@@ -277,6 +280,7 @@ impl Ledger {
         };
         let lines = entry_lines(text);
         let mut ledger = Ledger::new();
+        let name: Arc<str> = Arc::from(source);
         for (i, item) in items.iter().enumerate() {
             let line = lines.get(i).copied();
             let at = |what: &str| {
@@ -330,7 +334,7 @@ impl Ledger {
                     new,
                 },
                 Origin {
-                    source: Some(source.to_owned()),
+                    source: Some(Arc::clone(&name)),
                     line,
                 },
             )?;

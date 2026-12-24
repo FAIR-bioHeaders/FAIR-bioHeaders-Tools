@@ -4166,11 +4166,14 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const MiB = 2 ** 20;
   const b64 = (s) => createHash("sha256").update(s).digest("base64");
-  const ledgerOf = (n) => {
+  const ledgerOf = (n, tag = "") => {
     const entries = [];
-    for (let i = 0; i < n; i++) entries.push({ file: `f${i}.fa`, header_type: "FHR", old: b64(`o${i}`), new: b64(`n${i}`) });
+    for (let i = 0; i < n; i++) entries.push({ file: `f${i}.fa`, header_type: "FHR", old: b64(`o${tag}${i}`), new: b64(`n${tag}${i}`) });
     return JSON.stringify({ ledger_version: "1.0", entries });
   };
+  // Review of P12, round 2 (M1): a ledger's source name is held once per
+  // ledger, not once per entry (it trapped: entries × name length).
+  const manyLedgers = Array.from({ length: 40 }, (_, k) => ({ source: `${"s".repeat(20000)}${k}.json`, document: ledgerOf(200, `L${k}-`) }));
   const streamed = (opts) => (e) => {
     const s = e.migrateStream(opts);
     try {
@@ -4195,11 +4198,13 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     ["fh_migrate_bytes, a usage error at a 1 MiB pointer", whole({ edits: [{ op: "remove", path: `/${"a".repeat(MiB)}` }] })],
     ["fh_migrate_stream_new, a 1 MiB label", streamed({ label: "x".repeat(MiB) })],
     ["fh_migrate_stream_new, a ledger option of 7,000 entries", streamed({ ledger: [{ source: "l.json", document: ledgerOf(7000) }] })],
+    ["fh_migrate_bytes, a ledger of 3,000 entries named by 4,000 bytes", whole({ ledger: [{ source: "s".repeat(4000), document: ledgerOf(3000) }] }), { fine: 2 ** 18, from: 0 }],
+    ["fh_migrate_stream_new, 40 ledgers of 200 entries, each named by 20,000 bytes", streamed({ ledger: manyLedgers }), { fine: 2 ** 18 }],
     ["fh_migrate_ledger_merge, a ledger of 7,000 entries", (e) => ({ json: e.ledgerMerge(ledgerOf(7000), null) })],
     ["fh_migrate_ledger_merge, an entry with a 2 MiB file", (e) => ({ json: e.ledgerMerge(null, { file: "f".repeat(2 * MiB), header_type: "FHR", old: b64("a"), new: b64("b") }) })],
     ["fh_migrate_ledger_merge, 2 MiB of [0,0,...] as the entry", (e) => ({ json: e.ledgerMerge(null, `[${"0,".repeat(MiB - 1)}0]`) })],
   ];
-  for (const [what, call, { up = 2 ** 20, fine = 2 ** 16, past = 2 ** 20 } = {}] of cases) {
+  for (const [what, call, { up = 2 ** 20, fine = 2 ** 16, past = 2 ** 20, from: start } = {}] of cases) {
     const outcome = (e) => {
       try {
         return call(e);
@@ -4221,7 +4226,9 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
         r = outcome(engine);
       } catch (x) {
         assert.ok(x instanceof FhError && x.code === 4, `${what}, ${free} free: ${x.code} ${x.message.slice(0, 200)}`);
-        // A usage error's reason survives running out building its document.
+        // Running out is FH_E_RANGE with no reason (a usage error keeps its
+        // reason, and its code 3, even when its document does not fit:
+        // `outcome` compares those with the reference).
         assert.equal(x.reason, null, what);
       }
       assert.equal(core.poisoned, false, `${what}, ${free} bytes free`);
@@ -4237,7 +4244,12 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     }
     let fits = Infinity;
     let range = 0;
-    for (let free = Math.max(0, coarse - up - BAND); free <= coarse + past; free += fine) {
+    // The fine pass: from 0 when the fit is within 4 MiB (review of P12,
+    // round 2: every edge below the first result is visited, as the M3
+    // pattern), or from a case's own `from`; else from one coarse step and
+    // BAND below the coarse fit.
+    const from = start ?? (coarse <= 2 ** 22 ? 0 : Math.max(0, coarse - up - BAND));
+    for (let free = from; free <= coarse + past; free += fine) {
       if (attempt(free) === "result") {
         fits = Math.min(fits, free);
       } else {
