@@ -821,19 +821,54 @@ impl Number {
                 .unwrap_or(usize::MAX)
                 .saturating_add(1),
         };
-        let expanded = self.expanded_digits();
-        // A sign, `0.` or `.0`; or, when the exponent is kept, `e` and
-        // its digits.
-        let extra = if self.exponent == 0 || expanded > 0 {
-            5
-        } else {
-            24
-        };
+        // A sign and `0.` or `.0`, and `e` with the exponent's sign and
+        // digits when it is kept (always charged: a few bytes).
+        let exponent = self.exponent.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
         self.lexeme
             .len()
             .saturating_add(digits)
-            .saturating_add(expanded)
-            .saturating_add(extra)
+            .saturating_add(self.canonical_zeros())
+            .saturating_add(6 + exponent)
+    }
+
+    /// The zeros [`Number::canonical`] writes beyond the mantissa's
+    /// digits (an exponent expanded), exactly, by the rule `canonical`
+    /// follows, without building the text: part of
+    /// [`Number::text_bytes_bound`]. For a binding that reserves room
+    /// before copying values (Wasm). Not part of the stable API.
+    #[doc(hidden)]
+    pub fn canonical_zeros(&self) -> usize {
+        // Every binary value is an integer (exponent 0).
+        let &Digits::Lexeme { head, tail_end } = &self.digits else {
+            return 0;
+        };
+        if self.exponent == 0 {
+            return 0;
+        }
+        let tail = tail_range(head, tail_end);
+        let digits = DigitText {
+            head: &self.lexeme[head.0..head.1],
+            tail: &self.lexeme[tail.0..tail.1],
+        };
+        if digits.is_empty() {
+            return 0;
+        }
+        // As `canonical_of`, in `i128`.
+        let length = digits.len() as i128;
+        let exponent = i128::from(self.exponent);
+        let zeros = if exponent > 0 {
+            if self.kind == NumberKind::Decimal && length + exponent > 1000 {
+                0
+            } else {
+                exponent
+            }
+        } else if -exponent > 1000 {
+            0
+        } else {
+            // `0.` and the fraction's leading zeros, or a point inside.
+            (-exponent - length).max(0)
+        };
+        usize::try_from(zeros).unwrap_or(usize::MAX)
     }
 
     /// JSON text of the exact value, valid for `serde_json` with
@@ -2319,7 +2354,24 @@ mod tests {
                 n.text_bytes_bound()
             );
         }
+        // The edge an estimated digit count misjudged (9e999 expands to
+        // 1,000 digits): the exact zeros keep the bound there too.
+        for t in [
+            "9e999", "8e999", "-9.9e998", "9e998", "-8e999", "9.99e997", "9e-1000", "-9e-999",
+        ] {
+            let n = Number::parse_json(t).unwrap();
+            let held = n.lexeme().len() + n.json_text().len();
+            assert!(
+                n.text_bytes_bound() >= held,
+                "{t}: {} < {held}",
+                n.text_bytes_bound()
+            );
+            assert!(
+                n.canonical_zeros() + n.with_digits(|d| d.len()) + 3 >= n.canonical().len(),
+                "{t}"
+            );
+        }
         // Small numbers stay small: no per-number allowance for 1,000 zeros.
-        assert!(Number::parse_json("0").unwrap().text_bytes_bound() <= 8);
+        assert!(Number::parse_json("0").unwrap().text_bytes_bound() <= 9);
     }
 }

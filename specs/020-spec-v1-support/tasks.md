@@ -758,6 +758,11 @@ the merge command to a maintainer.
   swept in both hosts. Each operation keeps its charge of 8 nodes and 64 bytes (9,000
   one-number additions need about 28 MiB free). JS `AtomicOutput` keeps a target's permission
   bits only (`0o777`, as the engine): never setuid, setgid or sticky.
+  P12 review round 5 (no trap found): `text_bytes_bound` counts the zeros an exponent expands
+  to exactly (`Number::canonical_zeros`); `9e999` was judged not expanded and under-counted.
+  Expanded zeros stay at 12 bytes each per later call (19,000 `9e-1000` additions reserve
+  about 290 MB, refused below that, never a trap). Follow-up for the shared phase: the
+  engine's `expanded_digits` (combine) has the same edge.
   Follow-up: an output name near the file system's name limit (about 250 bytes) gives a
   temporary name `.NAME.fhmigrate-XXXXXX` that is too long (code 6, nothing touched); the
   engine's `migrate/paths.rs` names it the same way, so a shorter name is an engine-wide
