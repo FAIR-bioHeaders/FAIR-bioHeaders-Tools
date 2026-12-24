@@ -3465,8 +3465,11 @@ class FhCoreTest {
         for (String from : new String[] {"new", "hash"}) {
             long fits = Long.MAX_VALUE;
             int range = 0;
-            for (long free = 0; free <= Math.max(fits == Long.MAX_VALUE ? 0 : fits + (1 << 20), 6L << 20);
-                    free += 1 << 18) {
+            // 256 KiB steps to 6 MiB (the old trap was at 2 to 3 MiB), then 1 MiB steps up to the
+            // first result (the engine's own room to check the 19,000-item record puts it near
+            // 25 MiB) and 1 MiB past it.
+            for (long free = 0; free <= (fits == Long.MAX_VALUE ? 64L << 20 : Math.max(fits + (1 << 20), 6L << 20));
+                    free += free < (6L << 20) ? 1 << 18 : 1 << 20) {
                 FhCore core = FhCore.load();
                 FhEngine engine = core.engine();
                 FhMigrateStream s = engine.migrateStream(FhCore.C_AUTO, options);

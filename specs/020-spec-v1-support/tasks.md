@@ -748,6 +748,10 @@ the merge command to a maintainer.
   size and times where the system gives no `fileKey` (Windows: a replacement with the same
   size and times stays undetected) and refuses a check with an output before any file is
   touched (a scan of the options' top-level `check_only`).
+  P12 review round 3: a stream's later calls size their options room from the parsed
+  operations, edits and label (a ledger document with `\u`-escaped delimiters in the options
+  text cancelled that room and `hash` trapped at 2 to 3 MiB free); swept with memory held after
+  the stream is made and after `hash` (`leaveOnly`), in both hosts.
   Follow-up: an output name near the file system's name limit (about 250 bytes) gives a
   temporary name `.NAME.fhmigrate-XXXXXX` that is too long (code 6, nothing touched); the
   engine's `migrate/paths.rs` names it the same way, so a shorter name is an engine-wide
