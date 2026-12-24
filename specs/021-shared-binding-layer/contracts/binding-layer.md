@@ -69,7 +69,7 @@ message's room does not fit, the message is its first KiB plus `" [cut: memory r
 - No plan is computed from raw text other than its length (FR-011).
 - Each value copied per entry or per change is counted once per copy (FR-015).
 - Constants are stated per target (`size_of` on wasm32) and checked by the room oracle (research
-  R-01); the oracle's baseline must be empty when the phase closes.
+  R-01); the oracle's baseline must have no entries by PR-11, fallible ones included.
 
 ## BL-6 Versioning
 

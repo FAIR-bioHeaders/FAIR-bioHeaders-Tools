@@ -344,7 +344,14 @@ filed.
   holds for any text.
 - **FR-014**: A measuring oracle MUST check, in tests, that the reserved room is at least the peak
   allocation of the call, for every parity case and every sweep step, and MUST fail the build when
-  it is not.
+  it is not. The rooms the engine reserves itself count as room (recognised by their
+  reserve-and-release shape), an excess is recorded when it happens, and a probe that refuses
+  each allocation past the proven room in turn tells an infallible block (a trap: a real miss)
+  from a fallible one (`FH_E_RANGE`). Known violations are listed in a baseline that may only
+  shrink (research R-01). The oracle is test-only: the release module built with
+  `-Zlocation-detail=none` MUST be byte-identical with and without the oracle's code (identical
+  code section; only panic `Location` line numbers may differ), and MUST export no
+  `fh_test_room_*` function.
 - **FR-015**: Each value cloned per entry or per change (a ledger source name, a label, a pointer)
   MUST be counted once per copy.
 - **FR-016**: A stream's later calls MUST reserve room computed from the values the first call
@@ -474,7 +481,8 @@ filed.
   one of two key styles.
 - **Room**: the bytes a Wasm call reserves before it allocates; an upper bound of its allocation.
 - **Measuring oracle** (the "room oracle" of research R-01): a test-only allocator wrapper that records a call's peak allocation for
-  comparison with its room.
+  comparison with its room, counts the engine's own reserve-and-release rooms as room, and probes
+  each allocation past the proven room to tell an infallible block from a fallible one.
 - **File-safety profile**: a named set of write rules ("replace-only", "replace-or-in-place").
 - **File-safety case**: one data entry: platform tags, file-system setup, call, expected outcome.
 - **File identity**: device and inode (Unix) or volume serial number and file index (Windows).
@@ -487,12 +495,20 @@ filed.
   and the Java sweeps, plus new sweeps for every export moved onto the layer): every step gives the
   result or `FH_E_RANGE`.
 - **SC-002**: For every parity case and every sweep step, the measuring oracle finds the reserved
-  room at least the measured peak (0 violations).
-- **SC-003**: The P12 review cases (rounds 1 to 4: ledger option and entry room; a long ledger
+  room at least the measured peak (0 violations). Until PR-11 a violation may be listed in the
+  baseline; by PR-11 the baseline has no entries at all, fallible ones included (each removed by
+  fixing the allocation or by a room that covers the buffer).
+- **SC-003**: The P12 review cases of rounds 1 to 4 (ledger option and entry room; a long ledger
   source name cloned per entry; `\u`-escaped delimiters and the later-call room; a long-source-text
-  number in later calls; round 5: the `9e999` edge numbers) each have an oracle regression case
-  that passes on the shared layer with 0 violations, and the PR that adds it records that the case
-  reports a violation when the P12 fix it guards is reverted locally.
+  number in later calls) each have an oracle regression case (PR-02) that passes on the shared
+  layer with 0 violations, and PR-02 records that each reports a violation when the P12 fix it
+  guards is reverted locally. Round 5 (the `9e999` edge numbers; P12 fix a786d8b, the exact
+  `Number::canonical_zeros` rule in `text_bytes_bound`) cannot be shown through migrate's later
+  calls: the options reader refuses `9e999`, `8e999` and `9.99e997` as not finite, and `9e-1000`
+  was already counted correctly. Its oracle case moves to PR-10, next to F14: once combine's
+  room counts zeros with `canonical_zeros` (FR-018), a combine of the edge numbers passes with 0
+  violations, and PR-10 records that the case reports a violation when the round-5 rule is
+  reverted locally (`canonical_zeros` back to the digit estimate from the mantissa's bits).
 - **SC-004**: The parity corpus (44,607 cases on `main` after P12, plus any added) is Wasm == native
   for 100% of cases.
 - **SC-005**: Hand-written room estimates in the bindings fall to zero: no binding computes room

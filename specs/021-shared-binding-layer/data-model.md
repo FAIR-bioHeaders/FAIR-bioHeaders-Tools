@@ -51,19 +51,52 @@ Rule: no `RoomPlan` is built from a scan of raw text other than its length (FR-0
 
 ### Segment
 
-`{ export, what, reserved: u64, live_at_start: u64, peak: u64 }`; a violation when
-`peak > live_at_start + reserved`.
+`{ export, what, reserved: u64, live_at_start: u64, ceiling: u64, peak: u64, crossing: u64,
+engine_rooms: u32 }`. Live bytes are counted at dlmalloc's wasm32 chunk size. `ceiling` starts
+at `live_at_start + reserved` and is raised by each engine room (a block of at least 4 KiB,
+align 1, taken and freed with no allocator call between); `what` is "a room the engine reserved"
+when an engine room opens the segment. A violation when live bytes pass the ceiling; its
+`excess` is recorded when it happens (`peak - ceiling` at that time), so a later engine room
+cannot cover it. A shrinking `realloc` is in place and never counts.
+
+### Violation (`fh_test_room_report`, one JSON line each)
+
+`{ export, what, reserved, live_at_start, ceiling, peak, excess, crossing, engine_rooms, count }`,
+merged by export and `what` (largest excess kept, `count` the number merged), then a
+`{"dropped": n}` line when the fixed table overflowed (a failure).
+
+### Probe
+
+`PROVEN`: the live bytes a reservation proved free. A *crossing*: an allocation past `PROVEN`.
+`fh_test_room_probe(k)` refuses the k-th crossing (`k < 0`: none); `fh_test_room_crossings`
+counts them since the probe was set. Under the probe, a trap means an infallible allocation
+outside its room (a real miss); `FH_E_RANGE` means a fallible one.
 
 ### Baseline file
 
 `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json`:
 
 ```json
-{ "version": 1, "entries": [ { "export": "fh_migrate_stream_write", "what": "migrate with these options", "issue": "T0xx" } ] }
+{ "version": 1, "entries": [ {
+  "export": "fh_migrate_stream_new", "what": "migrate with these options",
+  "trap": false, "max_excess": 65536, "fix_in": "PR-08",
+  "cause": "Real under-count, no trap: empty options reserve 0 bytes, ..." } ] }
 ```
 
-Rules: an entry not seen in a run fails the run ("stale entry: delete it"); a violation not listed
-fails the run; the file must be `{"version":1,"entries":[]}` when the phase closes.
+| Field | Meaning |
+| --- | --- |
+| `export`, `what` | The key: the export and the room's `what` (or "a room the engine reserved"). |
+| `trap` | `true` when a probe of the entry traps (a real miss allowed until `fix_in`); `false` makes any trap under the probe fail. |
+| `max_excess` | The largest excess allowed in bytes, or `null` for no bound (a fallible buffer that grows with the input). |
+| `cause` | Why the entry exists: fallible buffer, under-count or oracle artefact, and what was probed. |
+| `fix_in` | The PR that removes the entry (PR-08, PR-10 or PR-11). |
+
+Rules: a violation not listed, or past its entry's `max_excess`, fails the run; a trap under the
+probe fails unless its entry says `"trap": true`; an entry no Node process saw fails the Node
+lane ("stale entry: delete it"; `ci/room-oracle-check.mjs`, Node only, so an entry only Chicory
+reaches carries `"seen_by": "chicory"`); the file may only shrink, and it must be
+`{"version":1,"entries":[]}` by PR-11, with no entries at all: fallible ones are removed too,
+either by fixing the allocation or by a room that covers the buffer.
 
 ## File safety
 
