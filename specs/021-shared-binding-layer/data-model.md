@@ -17,13 +17,14 @@ names; the move PRs may rename them in review.
 
 ### Sink (trait) and walkers
 
-- Events: `begin_object`, `key(&str)`, `end_object`, `begin_array`, `end_array`, `string(&str)`,
+- Events: `begin_object`, `key(&str)`, `content_key(&str)` (never re-cased), `end_object`, `begin_array`, `end_array`, `string(&str)`,
   `number_text(&str)` (the engine's exact number text), `bool`, `null`.
-- Implementations: `Count { bytes: u64, style }`, `Text { buf: Vec<u8>, style }` (buffer allocated
-  fallibly at `Count`'s result; writing past it is a bug, `debug_assert`), `PyBuilder` (PyO3
+- Implementations: one private JSON writer with a style, run by `count` (bytes) and by `write`
+  (a buffer allocated fallibly at `count`'s result; a different second pass is a bug,
+  `debug_assert`), and `PyBuilder` (PyO3
   crate).
 - Validation: a walker emits the same events for every sink (a test walks each document into
-  `Count` and `Text` and checks `Count == Text.len()` for every parity case's document).
+  `count` and `write` and checks that they agree for every parity case's document).
 - Walkers (one per document): engine report, header report, parent-link document, FHGM document,
   combine/strip/convert written and rejection documents, SeqCol, vital stats, M9 migrate document,
   M9.2 error document, ledger-merge result.
@@ -43,7 +44,7 @@ names; the move PRs may rename them in review.
 | --- | --- |
 | `what` | the reservation's purpose text, as in today's messages ("read the migrate options") |
 | `bytes` | the reserved upper bound |
-| `basis` | `Counted` (exact, from a `Count` pass), `PerByte { len, node_limit }` (reader bound), `Values` (from parsed values) |
+| `basis` | `Counted` (exact, from `document::count`), `PerByte { len, node_limit }` (reader bound), `Values` (from parsed values) |
 
 Rule: no `RoomPlan` is built from a scan of raw text other than its length (FR-011).
 

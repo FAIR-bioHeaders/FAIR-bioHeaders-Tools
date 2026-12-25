@@ -108,7 +108,7 @@ use crate::diagnostics::Code;
 use crate::engine::{Container, Engine, EngineError, LimitKind};
 use crate::report::{Diagnostic, Layer, LayerStatus, Outcome, Report, Selection, Severity};
 use crate::value::Value;
-use crate::yaml::YamlLimits;
+use crate::yaml::{LoadError, YamlLimits};
 use pointer::ApplyError;
 
 /// The `report_version` of the M9 document.
@@ -616,7 +616,20 @@ impl MigrateOptions {
     /// record limits when they apply (`LIMIT.*`, M12). Runs under the
     /// engine's panic guard (M13.1).
     pub fn from_json(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
-        crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json))
+        MigrateOptions::from_json_in_steps(engine, json, &mut |_| true)
+    }
+
+    /// [`MigrateOptions::from_json`], calling `step` with the document's
+    /// members once they are read, before the options are built from them:
+    /// a binding that reserves room (Wasm) plans it from the values. When
+    /// `step` returns false the call is out of memory (the binding has its
+    /// own failure).
+    pub(crate) fn from_json_in_steps(
+        engine: &Engine,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
+        crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json, step))
     }
 
     /// One member of the options document (`operations`, `edits` or
@@ -634,28 +647,55 @@ impl MigrateOptions {
         key: &str,
         json: &[u8],
     ) -> Result<MigrateOptions, MigrateError> {
+        MigrateOptions::from_part_json_in_steps(engine, key, json, &mut |_| true)
+    }
+
+    /// Whether `key` is a member [`MigrateOptions::from_part_json`] reads.
+    pub(crate) fn is_part(key: &str) -> bool {
+        matches!(key, "operations" | "edits" | "ledger")
+    }
+
+    /// [`MigrateOptions::from_part_json`] in steps, as
+    /// [`MigrateOptions::from_json_in_steps`].
+    pub(crate) fn from_part_json_in_steps(
+        engine: &Engine,
+        key: &str,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
         crate::engine::guard(|| {
             let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
-            if !matches!(key, "operations" | "edits" | "ledger") {
+            if !MigrateOptions::is_part(key) {
                 return Err(bad(format!("{key:?} is not a JSON-text option")));
             }
             let value = read_json(engine, json, key).map_err(|e| bad(e.message))?;
-            MigrateOptions::from_members(vec![(key.to_owned(), value)])
+            MigrateOptions::from_members(vec![(key.to_owned(), value)], step)
         })
     }
 
-    fn from_json_unguarded(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
+    fn from_json_unguarded(
+        engine: &Engine,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let document =
             read_json(engine, json, "the options document").map_err(|e| bad(e.message))?;
         let Value::Object(members) = document else {
             return Err(bad("the options document is a JSON object".into()));
         };
-        MigrateOptions::from_members(members)
+        MigrateOptions::from_members(members, step)
     }
 
     /// The options of an options document's members.
-    fn from_members(members: Vec<(String, Value)>) -> Result<MigrateOptions, MigrateError> {
+    fn from_members(
+        members: Vec<(String, Value)>,
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
+        if !step(&members) {
+            // Without a text: the caller has its own failure.
+            return Err(MigrateError::out_of_memory(String::new()));
+        }
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let mut options = MigrateOptions::default();
         for (key, value) in members {
@@ -699,12 +739,16 @@ impl MigrateOptions {
     }
 }
 
+/// Called with an options document's members between reading them and
+/// building the options; false stops the call.
+pub(crate) type Step<'a> = &'a mut dyn FnMut(&[(String, Value)]) -> bool;
+
 /// A document that did not read.
-struct ReadError {
+pub(crate) struct ReadError {
     /// Over `metadata_bytes` or one of the reader's limits (M3.1 step 1:
     /// "an options document over the limit", `bad-options`).
-    over_limit: bool,
-    message: String,
+    pub(crate) over_limit: bool,
+    pub(crate) message: String,
 }
 
 /// The reader limits of an options or patch document (M12, provisionally
@@ -725,6 +769,18 @@ pub(crate) fn document_limits(engine: &Engine) -> YamlLimits {
     }
 }
 
+impl From<LoadError> for ReadError {
+    fn from(error: LoadError) -> ReadError {
+        ReadError {
+            over_limit: matches!(
+                error.code,
+                Code::LimitYamlNodes | Code::LimitYamlDepth | Code::LimitScalarBytes
+            ),
+            message: error.message,
+        }
+    }
+}
+
 /// Read one options or patch document with the engine's JSON reader
 /// (exact numbers, duplicate keys refused, non-finite numbers refused).
 fn read_json(engine: &Engine, json: &[u8], what: &str) -> Result<Value, ReadError> {
@@ -740,12 +796,12 @@ fn read_json(engine: &Engine, json: &[u8], what: &str) -> Result<Value, ReadErro
         });
     }
     let text = std::str::from_utf8(json).map_err(|_| malformed(format!("{what} is not UTF-8")))?;
-    let loaded = crate::json::load(text, document_limits(engine)).map_err(|e| ReadError {
-        over_limit: matches!(
-            e.code,
-            Code::LimitYamlNodes | Code::LimitYamlDepth | Code::LimitScalarBytes
-        ),
-        message: format!("{what}: {}", e.message),
+    let loaded = crate::json::load(text, document_limits(engine)).map_err(|e| {
+        let error = ReadError::from(e);
+        ReadError {
+            message: format!("{what}: {}", error.message),
+            ..error
+        }
     })?;
     if let Some((path, _)) = loaded.non_finite {
         return Err(malformed(format!(

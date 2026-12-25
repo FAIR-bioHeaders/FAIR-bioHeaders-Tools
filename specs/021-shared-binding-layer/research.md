@@ -156,13 +156,14 @@ same inputs (two codes that must agree: the defect class we are removing).
 ## R-04 Readers bounded per byte
 
 **Decision**: Before untrusted JSON text is read, `binding::room::read_json(len, node_limit)`
-reserves `FIXED + len * PER_BYTE + min(len + 1, node_limit + 1) * PER_NODE`, where `PER_NODE` is
+reserves `FIXED + len * PER_BYTE + min((len + 1) / 2 + 1, node_limit + 1) * PER_NODE`, where `PER_NODE` is
 the measured worst case per node of the engine's reader on wasm32 (the `Value` enum, an object
 member's `(String, Value)` slot, the path string `json.rs` builds per value, and vector doubling
 at 3x while it reallocates) and `PER_BYTE` covers decoded strings (never longer than their text)
 and their copies. The node count is bounded by the text's length, because every JSON value takes
 at least one byte of text: no escape (`\u002c`) or quoting can make the bound smaller than the
-truth. The current delimiter count (`crates/fair-bioheaders-tools-wasm/src/api.rs:2001`, `delimiters`) goes.
+truth. A value and what separates it from the next take two bytes, hence the half. The current
+delimiter count (`crates/fair-bioheaders-tools-wasm/src/api.rs:2001`, `delimiters`) goes.
 
 Later calls of a stream are sized from the parsed values (as `later_options_room`,
 `crates/fair-bioheaders-tools-wasm/src/api.rs:1925`, already does after review round 3), moved into `binding::room::options`.
@@ -176,6 +177,29 @@ charged at 12 bytes on every later call (`crates/fair-bioheaders-tools-wasm/src/
 lowers each only as far as the oracle proves safe (plan "Over-reservations P12 kept").
 
 **Rationale**: it is a proof, not a tuning; the oracle (R-01) checks the constants.
+
+**Outcome (PR-06)**: `crates/fair-bioheaders-tools/tests/binding_room.rs` measures each reader's
+steps under a counting allocator against their plans, on this target's sizes, with inputs built to
+outgrow them. What it and the design found:
+
+- *A miss in the Wasm module's room* (unreleased: 0.10.0 has no `migrate`): a pointer of many short
+  tokens (`/` 200,000 times, or `/a` 500,000 times) takes two to three times the room reserved for
+  it, because the parsed pointer's token vector grows by 24 bytes a token and `options_room` charges
+  12 a byte. The module traps if memory ends there. `RoomPlan`'s second step charges the tokens;
+  PR-08 fixes the module by moving to it and adds the case to the room tests.
+- An error that quotes a long key of control characters takes up to six bytes a byte, in several
+  copies, so building needs a plan of its own from the parsed values, not a share of the reader's.
+- The bound is generous for long strings: on wasm32 it is about 180 bytes a byte of text until the
+  node limit (100,001 nodes, 33.6 MB, from 200 KB of options text), where the module's delimiter
+  count reserves about 12.8 MB for 1 MiB that is mostly one ledger string. PR-08 checks that no
+  call that fits a capped memory today is refused, and if one is, tightens the bound: counting the
+  text's `[`, `{`, `,` and `:` bytes is also a true bound on values (an escape can hide a byte
+  inside a string, never one between values), but FR-011 forbids a scan, so it needs a spec change.
+- A number's text is built for each event (`Number::json_text`), so a binding that reserves room
+  adds the longest one; the first walker's PR (PR-08) plans it.
+- `later_calls` is the module's own formula and constants plus the parent of the longest pointer;
+  it is measured by the room oracle once PR-08 uses it, not by this test.
+- The room for reading the ledgers of the first call stays with the Wasm module until PR-08.
 
 ## R-05 Error mapping in one table
 

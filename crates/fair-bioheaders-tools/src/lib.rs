@@ -27,6 +27,8 @@
 //! starts no threads.
 #![forbid(unsafe_code)]
 
+#[doc(hidden)]
+pub mod binding;
 pub mod checksum;
 pub mod combine;
 pub mod convert;
