@@ -67,8 +67,9 @@ require no unlisted violation after every case and every step. A *known-violatio
 (`crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json`, keyed by export and
 `what`, each entry with `trap`, `max_excess` (a number per host, Node and Chicory, whose tests load larger inputs: the measured
 largest excess, on a used and on a fresh instance, and a small margin), `cause` and `fix_in`) holds what the oracle finds on `main` at the phase's start; it may
-only shrink, and each move PR deletes the entries it fixes. Both lanes write what they saw, and a
-CI job merges them: it fails when either lane wrote nothing (the oracle did not run), on an entry
+only shrink, and each move PR deletes the entries it fixes. Both lanes write what they saw,
+with the oracle module's digest, and a CI job merges them (files from different modules, left by an
+earlier run, are refused): it fails when either lane wrote nothing (the oracle did not run), on an entry
 neither saw (stale), and on a `"trap": true` entry that never trapped.
 
 The probes start each call with the emergency block held. A call that spends it while memory

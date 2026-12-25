@@ -388,8 +388,8 @@ jobs:
     # to 45 for shared runners that vary (Tools#336). Java 21 is the room
     # oracle's lane (specs/021 R-01): its sweeps run on the room-oracle build
     # (compiled at run time) and the parity cases are replayed on it, which
-    # took 63 minutes on a developer machine.
-    timeout-minutes: 120
+    # took 102 minutes on its first run (Tools#392).
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:

@@ -15,8 +15,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,8 +64,13 @@ final class RoomOracle {
                     Path dir = Path.of(seenDir);
                     Files.createDirectories(dir);
                     synchronized (RoomOracle.class) {
+                        // The module's digest, so the check can refuse files another build left.
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("module", HexFormat.of().formatHex(
+                                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(Path.of(MODULE)))));
+                        out.put("entries", SEEN.values());
                         Files.writeString(dir.resolve("java-chicory.json"),
-                                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(SEEN.values()) + "\n");
+                                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(out) + "\n");
                     }
                 } catch (Exception e) {
                     throw new RuntimeException(e);

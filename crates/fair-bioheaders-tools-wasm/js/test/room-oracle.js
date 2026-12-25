@@ -21,6 +21,7 @@
 // not set (CI's oracle lanes).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -300,5 +301,7 @@ process.on("exit", () => {
   if (!SEEN || !ORACLE) return;
   mkdirSync(SEEN, { recursive: true });
   const part = basename(process.argv[1] ?? "node").replace(/[^A-Za-z0-9.-]/g, "_");
-  writeFileSync(join(SEEN, `node-${part}.json`), JSON.stringify([...seen.values()], null, 1) + "\n");
+  // The module's digest, so the check can refuse files another build left.
+  const module = createHash("sha256").update(readFileSync(ORACLE)).digest("hex");
+  writeFileSync(join(SEEN, `node-${part}.json`), JSON.stringify({ module, entries: [...seen.values()] }, null, 1) + "\n");
 });
