@@ -7,6 +7,11 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **`MigrateError::out_of_memory_message`** (specs/021 PR-05): the message of
+  an out-of-memory error without the `out of memory: ` that `Display` puts
+  before it, `None` for any other error. The Wasm module uses it; what the
+  bindings return is unchanged.
+
 - **JSON objects with many keys read in time proportional to their size**
   (specs/021 PR-04). The duplicate-key check compared each key with every
   earlier one: migrate options with 40,000 keys took 1.8 s to read, now

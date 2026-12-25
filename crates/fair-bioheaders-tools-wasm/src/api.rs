@@ -1762,9 +1762,9 @@ fn migrate_failure(engine: &Engine, e: &MigrateError) -> Failure {
                 .as_deref()
                 .map_or((0, 0), |p| (p.len(), escaped_len(p))),
         ),
-        MigrateError::OutOfMemory { message, .. } => (Some(message.as_str()), (0, 0)),
-        // An engine error's text is its own (a path, a short message).
-        _ => (None, (0, 0)),
+        // `None` for an engine error: its text is its own (a path, a short
+        // message).
+        _ => (e.out_of_memory_message(), (0, 0)),
     };
     let (raw_message, escaped_message) = message.map_or((1024, 6 * 1024), |m| {
         (

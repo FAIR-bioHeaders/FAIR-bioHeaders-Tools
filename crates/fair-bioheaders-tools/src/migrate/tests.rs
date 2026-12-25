@@ -2087,6 +2087,21 @@ fn a_check_without_room_is_out_of_memory() {
 }
 
 #[test]
+fn out_of_memory_message_is_displays_text_without_its_prefix() {
+    let e = MigrateError::out_of_memory("ran out");
+    assert_eq!(e.out_of_memory_message(), Some("ran out"));
+    assert_eq!(e.to_string(), "out of memory: ran out");
+    for e in [
+        MigrateError::bad_options("out of memory: no"),
+        MigrateError::engine(EngineError::Internal {
+            message: "out of memory: no".into(),
+        }),
+    ] {
+        assert_eq!(e.out_of_memory_message(), None, "{e}");
+    }
+}
+
+#[test]
 fn error_documents_for_io_internal_and_memory() {
     let engine = engine();
     let document = |e: &MigrateError| -> serde_json::Value {

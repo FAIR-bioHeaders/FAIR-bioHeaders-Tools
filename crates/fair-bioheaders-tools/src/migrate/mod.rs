@@ -76,7 +76,8 @@
 //!   [`AtomicOutput::write_all`], [`AtomicOutput::commit`]).
 //! - Errors: [`MigrateError`] (variants `Usage`, `OutOfMemory`, `Engine`;
 //!   [`MigrateError::usage_code`], [`MigrateError::engine_error`],
-//!   [`MigrateError::to_json`], and for bindings
+//!   [`MigrateError::out_of_memory_message`], [`MigrateError::to_json`],
+//!   and for bindings
 //!   [`MigrateError::bad_options`], [`MigrateError::out_of_memory`],
 //!   [`MigrateError::out_of_memory_after`]; `Display`, `std::error::Error`
 //!   and `From<EngineError>`) and the opaque
@@ -419,6 +420,17 @@ impl MigrateError {
     pub fn engine_error(&self) -> Option<&EngineError> {
         match self {
             MigrateError::Engine { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+
+    /// The message of an out-of-memory error, without the
+    /// `"out of memory: "` that `Display` puts before it; `None` for any
+    /// other error. For a binding that needs the text or its length, such
+    /// as Wasm, which reserves room before it writes the error.
+    pub fn out_of_memory_message(&self) -> Option<&str> {
+        match self {
+            MigrateError::OutOfMemory { message, .. } => Some(message),
             _ => None,
         }
     }
