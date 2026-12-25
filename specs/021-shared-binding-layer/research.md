@@ -202,6 +202,22 @@ options and merge is the next suspect.
 
 **Rationale**: 45,000²/2 ≈ 10⁹ string comparisons is the order of 2 s.
 
+**Outcome (PR-04)**: the index holds member positions by hash and copies no key. Measured on a
+development laptop (i7-1165G7, release build), reading an options document with one edit whose
+value has 40,000 keys went from 1.8 s to 12 ms. Through PyO3 (`Engine.migrate`, the same shape, other
+work running), 45,000 keys went from 3.3 s to 25 ms and 90,000 from 18.8 s to 44 ms; through the Wasm
+native projection, 45,000 now take 20 ms and 90,000 45 ms. Other steps on the path (FR-044):
+
+- *Fixed*: the reader built the path of every value (`a.b[2]`, used only to name a non-finite
+  number), so many values under a long key were quadratic too: 40,000 values under a 400 KB key
+  went from 2.3 s to 10 ms. The path is now built only for the number that is reported.
+- *Recorded, not fixed*: applying operations and edits looks each pointer's member up in the
+  record's member list. It is over 10% of a migration from about 2,000 operations (about 70% at
+  8,000 edits). `yaml_nodes` bounds both the operations and the record: under the default limits
+  9,900 edits that each add a member take 0.6 s in all, and the slowest call found (9,900
+  additions, then 10,050 replacements or tests of the last member) 1.0 s. It is unbounded only
+  for a host that raises `yaml_nodes`.
+
 ## R-07 Windows file identity with `same-file` (D1, F4, F10)
 
 **Decision**: `same-file = "1"` under `[target.'cfg(windows)'.dependencies]` in

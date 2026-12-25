@@ -7,6 +7,12 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **JSON objects with many keys read in time proportional to their size**
+  (specs/021 PR-04). The duplicate-key check compared each key with every
+  earlier one: migrate options with 40,000 keys took 1.8 s to read, now
+  12 ms. Many values under a very long key were as slow. The results, the
+  errors and their lines are the same.
+
 - **CI: the ABI 0.8 change completed the three-PR sequence.** #385 set
   `TOOLKIT_ABI_TRANSITION: '0.8'`. It is now cleared, and the toolkit jobs
   run Tools-Python at `ce1f609`: main after its #57, with `REQUIRED_ABI`

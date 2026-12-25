@@ -82,7 +82,8 @@ cargo test --release --locked -p fair-bioheaders-tools --test long_options -- --
 ```
 
 Expected: 45,000 distinct keys read in under 0.2 s on the CI Linux runner; 90,000 keys at most
-2.5 times as long.
+2.5 times as long. The tests assert 0.2 s and 0.5 s and print the ratio: a busy machine alone can
+push it past 2.5, so read it on a quiet one.
 
 ## 7. Windows (CI only)
 
