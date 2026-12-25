@@ -70,13 +70,15 @@
 //!   checked natively against the whole-input migrate; and the ledger
 //!   merge (new, again, a conflict, an identity entry, none, ledgers that
 //!   do not read or cannot be written back, entries that are not ledger
-//!   entries);
+//!   entries), and the migrate cases of the cross-binding table;
 //! - engine options, invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
 //! are fields of the JSON, so they are compared like every other field; the
 //! receipt counts them.
 
+#[path = "../../fair-bioheaders-tools/tests/binding_table/mod.rs"]
+mod binding_table;
 #[path = "../../fair-bioheaders-tools/tests/corpus/mod.rs"]
 mod corpus;
 
@@ -210,6 +212,16 @@ impl Cases {
             ids: BTreeSet::new(),
             last_json: BTreeMap::new(),
         }
+    }
+
+    /// `options` as an engine the cases may use. The texts of a data file
+    /// are kept for the whole run, like the constants above.
+    fn add_engine(&mut self, options: String) -> &'static str {
+        let options: &'static str = options.leak();
+        self.engines
+            .entry(options)
+            .or_insert_with(|| api::engine_new(options.as_bytes()).expect(options));
+        options
     }
 
     fn engine(&self, options: &str) -> &Engine {
@@ -2181,6 +2193,22 @@ fn migrate_cases(cases: &mut Cases, roots: &[(&Pin, &Path)]) {
             &base,
             options,
         );
+    }
+    // The cross-binding table (specs/021 PR-07): `tests/binding_table.rs`
+    // checks what each case gives, here the module must give the same.
+    let table = binding_table::data("cases.json");
+    for case in table["migrate"].as_array().unwrap() {
+        let engine = match &case["engine"] {
+            Json::Null => DEFAULT,
+            engine => cases.add_engine(engine.to_string()),
+        };
+        let input = &table["inputs"][case["input"].as_str().unwrap()];
+        assert_eq!(input["container"], "fasta");
+        let input = Input::Bytes(input["text"].as_str().unwrap().into());
+        let id = format!("migrate/table/{}", case["name"].as_str().unwrap());
+        let options = binding_table::options_text(case);
+        let (rc, _, _) = cases.migrate(&id, engine, 1, &input, &options);
+        assert_eq!(case["expect"]["rc"], rc, "{id}");
     }
     for c in [-1, 7, 42, -3] {
         cases.migrate(&format!("migrate/container/{c}"), DEFAULT, c, &base, "");
@@ -4364,4 +4392,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 44607;
+const CASES: u64 = 44667;
