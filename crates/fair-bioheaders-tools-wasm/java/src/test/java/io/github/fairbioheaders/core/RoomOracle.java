@@ -15,8 +15,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,8 @@ final class RoomOracle {
     static final int PROBE_LIMIT = Integer.getInteger("fhcore.oracleProbes", 48);
 
     private static WasmModule module;
+    /** The SHA-256 of the loaded module, so the check can refuse files another build left. */
+    private static String digest;
     private static Map<String, JsonNode> baseline;
     /** The entries seen, by key: export, what, and whether a probe of the call trapped. */
     private static final Map<String, Map<String, Object>> SEEN = new LinkedHashMap<>();
@@ -62,8 +66,14 @@ final class RoomOracle {
                     Path dir = Path.of(seenDir);
                     Files.createDirectories(dir);
                     synchronized (RoomOracle.class) {
+                        if (digest == null) {
+                            return; // The oracle never ran.
+                        }
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("module", digest);
+                        out.put("entries", SEEN.values());
                         Files.writeString(dir.resolve("java-chicory.json"),
-                                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(SEEN.values()) + "\n");
+                                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(out) + "\n");
                     }
                 } catch (Exception e) {
                     throw new RuntimeException(e);
@@ -76,7 +86,9 @@ final class RoomOracle {
 
     static synchronized WasmModule module() throws Exception {
         if (module == null) {
-            module = Parser.parse(Path.of(MODULE));
+            byte[] bytes = Files.readAllBytes(Path.of(MODULE));
+            module = Parser.parse(bytes);
+            digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         }
         return module;
     }

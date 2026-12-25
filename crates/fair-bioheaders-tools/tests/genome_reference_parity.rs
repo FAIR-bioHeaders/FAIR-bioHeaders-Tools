@@ -840,6 +840,7 @@ fn unreadable_paths_are_io_errors() {
     let missing = dir.join("missing.fhr.fa");
     let directory = dir.join("dir.fhr.fa");
     std::fs::create_dir(&directory).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut refused: Vec<PathBuf> = vec![directory.clone()];
     #[cfg(unix)]
     {

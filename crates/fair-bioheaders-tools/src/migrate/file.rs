@@ -1790,7 +1790,8 @@ pub(crate) mod tests_hook {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
-    /// What happens between the passes.
+    /// What happens between the passes. Only Unix tests use the last two.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) enum Between {
         /// The input's bytes are rewritten in place.
         Rewrite(Vec<u8>),
@@ -1817,6 +1818,8 @@ pub(crate) mod tests_hook {
     }
 
     pub(super) fn between_passes(path: &Path, output: Option<&Path>) {
+        #[cfg(not(unix))]
+        let _ = output; // Only the Unix link case uses it.
         BETWEEN.with(|b| {
             let Some((input, what)) = b.borrow_mut().take() else {
                 return;

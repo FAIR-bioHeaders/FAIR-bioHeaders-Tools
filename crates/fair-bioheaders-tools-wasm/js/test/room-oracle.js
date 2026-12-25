@@ -21,6 +21,7 @@
 // not set (CI's oracle lanes).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,10 +57,16 @@ export function baseline() {
 let listed;
 const seen = new Map();
 let module_;
+/** The SHA-256 of the loaded module, so the check can refuse files another build left. */
+let digest;
 
 /** The oracle module, compiled once. */
 export function oracleModule() {
-  module_ ??= new WebAssembly.Module(readFileSync(ORACLE));
+  if (module_ === undefined) {
+    const bytes = readFileSync(ORACLE);
+    module_ = new WebAssembly.Module(bytes);
+    digest = createHash("sha256").update(bytes).digest("hex");
+  }
   return module_;
 }
 
@@ -297,8 +304,8 @@ export function track(core, made) {
 }
 
 process.on("exit", () => {
-  if (!SEEN || !ORACLE) return;
+  if (!SEEN || !ORACLE || digest === undefined) return; // The oracle never ran.
   mkdirSync(SEEN, { recursive: true });
   const part = basename(process.argv[1] ?? "node").replace(/[^A-Za-z0-9.-]/g, "_");
-  writeFileSync(join(SEEN, `node-${part}.json`), JSON.stringify([...seen.values()], null, 1) + "\n");
+  writeFileSync(join(SEEN, `node-${part}.json`), JSON.stringify({ module: digest, entries: [...seen.values()] }, null, 1) + "\n");
 });
