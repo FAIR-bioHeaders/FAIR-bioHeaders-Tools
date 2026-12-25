@@ -15,13 +15,89 @@
 use crate::diagnostics::Code;
 use crate::value::{Number, Value};
 use crate::yaml::{LoadError, Loaded, YamlLimits, py_repr};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+
+/// An object with more members than this is checked for duplicate keys with
+/// a [`KeyIndex`]; a smaller one with a scan, which allocates nothing.
+const SCANNED_KEYS: usize = 16;
+
+/// The keys of one object being read, by hash (specs/021 R-06): an open
+/// table of positions in its member list, so no key is copied. At most half
+/// of the table is used.
+struct KeyIndex {
+    hasher: RandomState,
+    /// 0 for a free slot, otherwise a member's position plus one.
+    slots: Vec<usize>,
+}
+
+impl KeyIndex {
+    /// The index of `items`, whose keys are distinct.
+    fn new(items: &[(String, Value)]) -> KeyIndex {
+        let mut index = KeyIndex {
+            hasher: RandomState::new(),
+            slots: Vec::new(),
+        };
+        index.rebuild(items);
+        index
+    }
+
+    /// A table four times as long as `items`, holding them.
+    fn rebuild(&mut self, items: &[(String, Value)]) {
+        // Freed first, so that the two tables are never held together.
+        self.slots = Vec::new();
+        self.slots = vec![0; (items.len() * 4).next_power_of_two()];
+        for (i, (key, _)) in items.iter().enumerate() {
+            if let Err(slot) = self.find(items, key) {
+                self.slots[slot] = i + 1;
+            }
+        }
+    }
+
+    /// The slot that holds `key`, or the free slot where it belongs.
+    fn find(&self, items: &[(String, Value)], key: &str) -> Result<usize, usize> {
+        let mask = self.slots.len() - 1;
+        let mut slot = self.hasher.hash_one(key) as usize & mask;
+        loop {
+            match self.slots[slot] {
+                0 => return Err(slot),
+                n if items[n - 1].0 == key => return Ok(slot),
+                _ => slot = (slot + 1) & mask,
+            }
+        }
+    }
+
+    /// Add `key`, the member about to be pushed to `items`; false when it
+    /// is there already.
+    fn insert(&mut self, items: &[(String, Value)], key: &str) -> bool {
+        if (items.len() + 1) * 2 > self.slots.len() {
+            self.rebuild(items);
+        }
+        match self.find(items, key) {
+            Ok(_) => false,
+            Err(slot) => {
+                self.slots[slot] = items.len() + 1;
+                true
+            }
+        }
+    }
+}
+
+/// One step of the path to a value.
+enum Step {
+    Key(String),
+    Item(usize),
+}
 
 struct Reader<'a> {
     text: &'a [u8],
     position: usize,
     nodes: u64,
     limits: YamlLimits,
-    non_finite: Option<(String, String)>,
+    /// The first non-finite number: the steps to it, innermost first (each
+    /// container adds its own once the value is read, so that no path is
+    /// built for the other values), and its text.
+    non_finite: Option<(Vec<Step>, String)>,
 }
 
 /// Parse one JSON document.
@@ -34,15 +110,34 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
         non_finite: None,
     };
     reader.skip_space();
-    let value = reader.value(0, String::new())?;
+    let value = reader.value(0)?;
     reader.skip_space();
     if reader.position != reader.text.len() {
         return Err(reader.error("Extra data"));
     }
     Ok(Loaded {
         value: Some(value),
-        non_finite: reader.non_finite,
+        non_finite: reader
+            .non_finite
+            .map(|(steps, text)| (path_text(&steps), text)),
     })
+}
+
+/// The path of `steps` (innermost first): `a.b[2]`.
+fn path_text(steps: &[Step]) -> String {
+    let mut path = String::new();
+    for step in steps.iter().rev() {
+        match step {
+            Step::Key(key) => {
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(key);
+            }
+            Step::Item(i) => path.push_str(&format!("[{i}]")),
+        }
+    }
+    path
 }
 
 impl Reader<'_> {
@@ -92,7 +187,7 @@ impl Reader<'_> {
         self.text.get(self.position).copied()
     }
 
-    fn value(&mut self, depth: u64, path: String) -> Result<Value, LoadError> {
+    fn value(&mut self, depth: u64) -> Result<Value, LoadError> {
         self.nodes += 1;
         if self.nodes > self.limits.nodes {
             return Err(LoadError {
@@ -109,18 +204,18 @@ impl Reader<'_> {
             });
         }
         match self.peek() {
-            Some(b'{') => self.object(depth, path),
-            Some(b'[') => self.array(depth, path),
+            Some(b'{') => self.object(depth),
+            Some(b'[') => self.array(depth),
             Some(b'"') => Ok(Value::String(self.string()?)),
             Some(b't') => self.literal("true", Value::Bool(true)),
             Some(b'f') => self.literal("false", Value::Bool(false)),
             Some(b'n') => self.literal("null", Value::Null),
-            Some(b'N') => self.non_finite_literal("NaN", path),
-            Some(b'I') => self.non_finite_literal("Infinity", path),
+            Some(b'N') => self.non_finite_literal("NaN"),
+            Some(b'I') => self.non_finite_literal("Infinity"),
             Some(b'-') if self.text[self.position..].starts_with(b"-Infinity") => {
-                self.non_finite_literal("-Infinity", path)
+                self.non_finite_literal("-Infinity")
             }
-            Some(b'-' | b'0'..=b'9') => self.number(path),
+            Some(b'-' | b'0'..=b'9') => self.number(),
             _ => Err(self.error("Expecting value")),
         }
     }
@@ -134,15 +229,15 @@ impl Reader<'_> {
         }
     }
 
-    fn non_finite_literal(&mut self, word: &str, path: String) -> Result<Value, LoadError> {
+    fn non_finite_literal(&mut self, word: &str) -> Result<Value, LoadError> {
         let value = self.literal(word, Value::Null)?;
         if self.non_finite.is_none() {
-            self.non_finite = Some((path, word.to_owned()));
+            self.non_finite = Some((Vec::new(), word.to_owned()));
         }
         Ok(value)
     }
 
-    fn number(&mut self, path: String) -> Result<Value, LoadError> {
+    fn number(&mut self) -> Result<Value, LoadError> {
         let start = self.position;
         let t = self.text;
         let mut i = self.position;
@@ -192,7 +287,7 @@ impl Reader<'_> {
             && number.overflows_binary64()
             && self.non_finite.is_none()
         {
-            self.non_finite = Some((path, lexeme.to_owned()));
+            self.non_finite = Some((Vec::new(), lexeme.to_owned()));
         }
         Ok(Value::Number(number))
     }
@@ -281,7 +376,7 @@ impl Reader<'_> {
         Ok(value)
     }
 
-    fn array(&mut self, depth: u64, path: String) -> Result<Value, LoadError> {
+    fn array(&mut self, depth: u64) -> Result<Value, LoadError> {
         self.position += 1;
         let mut items = Vec::new();
         self.skip_space();
@@ -291,8 +386,11 @@ impl Reader<'_> {
         }
         loop {
             self.skip_space();
-            let child = format!("{path}[{}]", items.len());
-            items.push(self.value(depth + 1, child)?);
+            let found = self.non_finite.is_some();
+            items.push(self.value(depth + 1)?);
+            if let (false, Some((steps, _))) = (found, &mut self.non_finite) {
+                steps.push(Step::Item(items.len() - 1));
+            }
             self.skip_space();
             match self.peek() {
                 Some(b',') => {
@@ -314,9 +412,10 @@ impl Reader<'_> {
         }
     }
 
-    fn object(&mut self, depth: u64, path: String) -> Result<Value, LoadError> {
+    fn object(&mut self, depth: u64) -> Result<Value, LoadError> {
         self.position += 1;
         let mut items: Vec<(String, Value)> = Vec::new();
+        let mut index: Option<KeyIndex> = None;
         self.skip_space();
         if self.peek() == Some(b'}') {
             self.position += 1;
@@ -334,13 +433,19 @@ impl Reader<'_> {
             }
             self.position += 1;
             self.skip_space();
-            let child = if path.is_empty() {
-                key.clone()
-            } else {
-                format!("{path}.{key}")
+            let found = self.non_finite.is_some();
+            let value = self.value(depth + 1)?;
+            if let (false, Some((steps, _))) = (found, &mut self.non_finite) {
+                steps.push(Step::Key(key.clone()));
+            }
+            if items.len() == SCANNED_KEYS {
+                index = Some(KeyIndex::new(&items));
+            }
+            let distinct = match &mut index {
+                Some(index) => index.insert(&items, &key),
+                None => items.iter().all(|(k, _)| *k != key),
             };
-            let value = self.value(depth + 1, child)?;
-            if items.iter().any(|(k, _)| *k == key) {
+            if !distinct {
                 return Err(LoadError {
                     code: Code::R8DuplicateKey,
                     message: format!("Duplicate JSON object key: {}", py_repr(&key)),
@@ -451,6 +556,51 @@ mod tests {
                 .0,
             "a"
         );
+    }
+
+    /// Around the size where the scan gives way to the index, and through
+    /// its growth: the second occurrence is reported, on its line, whatever
+    /// the first one's position, and distinct keys all read, in order.
+    #[test]
+    fn duplicate_keys_are_found_at_every_size() {
+        for n in (1..70).chain([127, 128, 129, 1000]) {
+            let member = |i: usize| format!("\"k{i}\":\n{i}");
+            let members: Vec<String> = (0..n).map(member).collect();
+            let text = format!("{{{}}}", members.join(","));
+            let Some(Value::Object(read)) = load(&text, LIMITS).unwrap().value else {
+                panic!("{n} keys: not an object");
+            };
+            let keys: Vec<String> = read.into_iter().map(|(k, _)| k).collect();
+            assert_eq!(keys, (0..n).map(|i| format!("k{i}")).collect::<Vec<_>>());
+            for first in [0, n / 2, n - 1] {
+                // Two members after the duplicate; the last repeats another.
+                let text = format!(
+                    "{{{},\"k{first}\": [\n\n1],\"z\":1,\"k0\":1}}",
+                    members.join(",")
+                );
+                let e = load(&text, LIMITS).unwrap_err();
+                assert_eq!(e.code, Code::R8DuplicateKey);
+                assert_eq!(e.message, format!("Duplicate JSON object key: 'k{first}'"));
+                assert_eq!(e.line, Some(n as u64 + 3), "{n} keys, first {first}");
+            }
+        }
+    }
+
+    /// The path of the first non-finite number, whatever holds it.
+    #[test]
+    fn a_non_finite_number_is_named_by_its_path() {
+        for (text, path) in [
+            ("NaN", ""),
+            ("[1, [2, -Infinity]]", "[1][1]"),
+            (r#"{"a": {"b": [{}, {"c": 1e999}]}, "d": NaN}"#, "a.b[1].c"),
+            (r#"{"a": [1, {"b": 2}], "c": Infinity}"#, "c"),
+            (r#"{"": {"a": NaN}}"#, "a"),
+            (r#"{"a": {"": NaN}}"#, "a."),
+            (r#"[{"a": NaN}]"#, "[0].a"),
+        ] {
+            let loaded = load(text, LIMITS).unwrap();
+            assert_eq!(loaded.non_finite.unwrap().0, path, "{text}");
+        }
     }
 
     /// A JSON number token is held to the scalar bound exactly as a YAML
