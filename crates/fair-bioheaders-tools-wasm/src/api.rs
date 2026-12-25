@@ -2035,7 +2035,8 @@ const JSON_FIXED: usize = 256 << 10;
 /// the text written again (a ledger rewritten).
 const JSON_PER_BYTE: usize = 12;
 /// [`json_room`] per node: the tree, the vectors that grow by doubling as
-/// it is read, the values built from it.
+/// it is read, the reader's index of an object's keys (at most 16 bytes a
+/// member), the values built from it.
 const JSON_PER_NODE: usize = 256;
 
 /// The value of an engine limit (`u64::MAX` when unbounded).

@@ -204,7 +204,9 @@ options and merge is the next suspect.
 
 **Outcome (PR-04)**: the index holds member positions by hash and copies no key. Measured on a
 development laptop (i7-1165G7, release build), reading an options document with one edit whose
-value has 40,000 keys went from 1.8 s to 12 ms. Other steps on the path (FR-044):
+value has 40,000 keys went from 1.8 s to 12 ms. Through PyO3 (`Engine.migrate`, the same shape, other
+work running), 45,000 keys went from 3.3 s to 25 ms and 90,000 from 18.8 s to 44 ms; through the Wasm
+native projection, 45,000 now take 20 ms and 90,000 45 ms. Other steps on the path (FR-044):
 
 - *Fixed*: the reader built the path of every value (`a.b[2]`, used only to name a non-finite
   number), so many values under a long key were quadratic too: 40,000 values under a 400 KB key
