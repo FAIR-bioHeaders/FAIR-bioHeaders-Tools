@@ -33,14 +33,22 @@ fn migrate(table: &Json, case: &Json) -> Json {
     let text = input["text"].as_str().unwrap();
     let options = options_text(case);
     match api::migrate_bytes(&engine, container, text.as_bytes(), options.as_bytes()) {
-        Ok((document, _)) => {
+        Ok((document, output)) => {
             let document: Json = serde_json::from_str(&document).unwrap();
-            json!({"rc": 0, "status": document["status"]})
+            json!({
+                "rc": 0,
+                "status": document["status"],
+                "applied": document["operations_applied"],
+                "file": document["ledger_entry"]["file"],
+                "output": !output.is_empty(),
+            })
         }
         Err(failure) => {
             let document = failure.document.expect("an M9.2 document");
             let error = &document["error"];
             let (code, message) = (error["code"].as_str(), error["message"].as_str());
+            assert_eq!(document["status"], "usage-error");
+            assert_eq!(error["kind"], "usage");
             assert_eq!(failure.reason, code);
             assert_eq!(
                 failure.message,
@@ -87,6 +95,7 @@ fn the_table_through_the_wasm_interface() {
             assert!(names.insert(name.clone()), "{name} is given twice");
         }
     }
+    assert_eq!(names.len(), table["count"], "cases");
     let known = &data("known-differences.json")["wasm"];
     let found = serde_json::to_value(&found).unwrap();
     assert!(

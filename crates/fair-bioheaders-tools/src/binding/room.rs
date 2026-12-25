@@ -104,6 +104,7 @@ impl RoomPlan {
         let mut cost = Cost::default();
         for (key, value) in members {
             cost.quoted(key);
+            // The label is moved into the options, not copied.
             let Value::Array(items) = value else { continue };
             for item in items {
                 // A slot of the list it goes to (any of the three).

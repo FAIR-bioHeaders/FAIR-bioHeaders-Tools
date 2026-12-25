@@ -1,5 +1,5 @@
 {
- "about": "What a binding gives today where it differs from cases.json. The runners require these exactly: a fix deletes its entry, and nothing is added. python: engine errors lack the kind their exception class says (PR-13). wasm: engine options are read by serde_json, which keeps the last of two equal keys (finding F3, PR-09).",
+ "about": "What a binding gives today where it differs from cases.json. The runners require these exactly. A fix deletes its entry; none may be added (specs/021 T028, checked in review). python: engine errors lack the kind their exception class says (PR-13). wasm: engine options are read by serde_json and not by the engine: it keeps the last of two equal keys, has its own messages and other limits (finding F3, PR-09).",
  "capi": {},
  "python": {
   "engine/limit-over-its-default": {
@@ -26,9 +26,25 @@
   "engine/text/duplicate-option": {
    "rc": 0
   },
+  "engine/text/limit-not-finite": {
+   "rc": 3,
+   "message": "options are not JSON: expected value at line 1 column 27"
+  },
+  "engine/text/limit-overflows": {
+   "rc": 3,
+   "message": "limit header_bytes must be an integer >= 0"
+  },
   "engine/text/not-json": {
    "rc": 3,
    "message": "options are not JSON: EOF while parsing an object at line 1 column 1"
+  },
+  "engine/text/too-deep": {
+   "rc": 3,
+   "message": "limit header_bytes must be an integer >= 0"
+  },
+  "engine/text/white-space": {
+   "rc": 3,
+   "message": "options are not JSON: EOF while parsing a value at line 1 column 2"
   }
  }
 }

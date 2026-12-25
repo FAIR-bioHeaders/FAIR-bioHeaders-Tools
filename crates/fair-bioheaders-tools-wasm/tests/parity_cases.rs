@@ -71,7 +71,7 @@
 //!   merge (new, again, a conflict, an identity entry, none, ledgers that
 //!   do not read or cannot be written back, entries that are not ledger
 //!   entries), and the migrate cases of the cross-binding table;
-//! - engine options, invalid arguments and genome names.
+//! - engine options (that table's too), invalid arguments and genome names.
 //!
 //! The divergence markers (`reference_raises`, `inexact`, `raised.exact`)
 //! are fields of the JSON, so they are compared like every other field; the
@@ -1626,6 +1626,19 @@ fn wasm_parity_cases() {
         // A successful engine_new's result is the engine's info.
         let (rc, json) = outcome(api::engine_new(options.as_bytes()).map(|e| api::info(&e)));
         let case = json!({"id": format!("engine/{i}"), "options": options});
+        cases.emit("engine_new", case, rc, json, None);
+    }
+    // The engine cases of the cross-binding table (its migrate cases are in
+    // `migrate_cases`).
+    let table = binding_table::data("cases.json");
+    for case in table["engine"].as_array().unwrap() {
+        let options = match case["text"].as_str() {
+            Some(text) => text.to_owned(),
+            None => case["options"].to_string(),
+        };
+        let (rc, json) = outcome(api::engine_new(options.as_bytes()).map(|e| api::info(&e)));
+        let id = format!("engine/table/{}", case["name"].as_str().unwrap());
+        let case = json!({"id": id, "options": options});
         cases.emit("engine_new", case, rc, json, None);
     }
     let sample =
@@ -4392,4 +4405,4 @@ const VITALSTATS_INPUTS: usize = 608;
 /// The successes of `combine-parity.json` and `convert-parity.json`.
 const COMBINE_WRITTEN: usize = 403;
 const CONVERT_WRITTEN: usize = 1129;
-const CASES: u64 = 44667;
+const CASES: u64 = 44703;

@@ -42,9 +42,19 @@ fn taken(rc: fh_rc, err: *mut fh_error) -> String {
 /// An engine of these options, `None` for a limit this ABI has no number
 /// for (a C caller cannot name one it does not know).
 fn engine_of(options: &Json) -> Option<Result<*mut fh_engine, Json>> {
+    for key in options
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key)
+    {
+        let known = ["profile", "limits", "raise_limits", "draft_lanes"];
+        assert!(known.contains(&&**key), "engine option {key}");
+    }
     let mut o = ptr::null_mut();
     assert_eq!(unsafe { fh_options_new(&mut o) }, FH_OK);
-    if let Some(id) = options["profile"].as_str() {
+    if !options["profile"].is_null() {
+        let id = options["profile"].as_str().unwrap();
         assert_eq!(
             unsafe { fh_options_set_profile(o, id.as_ptr(), id.len()) },
             FH_OK
@@ -114,12 +124,30 @@ fn migrate(table: &Json, case: &Json) -> Json {
             FH_MIGRATE_MIGRATED => "migrated",
             FH_MIGRATE_UNCHANGED => "unchanged",
             FH_MIGRATE_NEEDS_INPUT => "needs-input",
-            _ => "refused",
+            FH_MIGRATE_REFUSED => "refused",
+            other => panic!("status {other}"),
         };
-        json!({"rc": 0, "status": status})
+        let (mut p, mut n) = (ptr::null(), 0);
+        assert_eq!(
+            unsafe { fh_migrated_report_json(result, &mut p, &mut n) },
+            FH_OK
+        );
+        let report: Json =
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(p, n) }).unwrap();
+        assert_eq!(report["status"], status);
+        let output = unsafe { fh_migrated_output(result, &mut p, &mut n) } == FH_OK;
+        json!({
+            "rc": 0,
+            "status": status,
+            "applied": report["operationsApplied"],
+            "file": report["ledgerEntry"]["file"],
+            "output": output,
+        })
     } else {
         let document: Json = serde_json::from_str(&taken(rc, err)).unwrap();
         let error = &document["error"];
+        assert_eq!(document["status"], "usage-error");
+        assert_eq!(error["kind"], "usage");
         json!({
             "rc": rc,
             "code": error["code"],
@@ -139,6 +167,8 @@ fn the_table_through_the_c_abi() {
     let table = data("cases.json");
     let mut found = BTreeMap::new();
     let mut ran = 0;
+    // Without a form in C: an engine options text, and a limit with no number.
+    let mut skipped = 0;
     for case in table["migrate"].as_array().unwrap() {
         let name = format!("migrate/{}", case["name"].as_str().unwrap());
         let got = migrate(&table, case);
@@ -150,6 +180,7 @@ fn the_table_through_the_c_abi() {
     for case in table["engine"].as_array().unwrap() {
         let name = format!("engine/{}", case["name"].as_str().unwrap());
         if case["text"].is_string() {
+            skipped += 1;
             continue;
         }
         let got = match engine_of(&case["options"]) {
@@ -159,6 +190,7 @@ fn the_table_through_the_c_abi() {
                     unknown.contains(&&*name),
                     "{name}: name its limit in LIMITS"
                 );
+                skipped += 1;
                 continue;
             }
             Some(Ok(e)) => {
@@ -172,7 +204,7 @@ fn the_table_through_the_c_abi() {
             found.insert(name, got);
         }
     }
-    println!("{ran} cases");
+    assert_eq!(ran + skipped, table["count"], "cases");
     let known = &data("known-differences.json")["capi"];
     let found = serde_json::to_value(&found).unwrap();
     assert!(
