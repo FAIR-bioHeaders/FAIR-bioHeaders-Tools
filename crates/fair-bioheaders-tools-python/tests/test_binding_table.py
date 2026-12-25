@@ -19,9 +19,7 @@ from pathlib import Path
 
 import fair_bioheaders_tools as fht
 
-DATA = (
-    Path(__file__).resolve().parents[2] / "fair-bioheaders-tools/tests/data/binding"
-)
+DATA = Path(__file__).resolve().parents[2] / "fair-bioheaders-tools/tests/data/binding"
 #: The exception of each return code.
 EXCEPTIONS = {3: ValueError, 8: fht.ProfileError}
 
