@@ -1302,9 +1302,10 @@ not part of the API.
   `hash`, `end_hash`, `write`, `finish`), `MigratePhase` (`Write { output_bytes }`, `Done`).
 - `MigratePaths` (fields `input`, `output`, `report`, `ledgers`, `patch`; `new`),
   `check_paths`, `AtomicOutput` (`create`, `write_all`, `commit`).
-- `MigrateError` (`Usage`, `OutOfMemory`, `Engine`; `usage_code`, `engine_error`, `to_json`;
-  for bindings `bad_options`, `out_of_memory`, `out_of_memory_after`; `Display`,
-  `std::error::Error` and `From<EngineError>`) and the opaque `ErrorContext`.
+- `MigrateError` (`Usage`, `OutOfMemory`, `Engine`; `usage_code`, `engine_error`,
+  `out_of_memory_message`, `to_json`; for bindings `bad_options`, `out_of_memory`,
+  `out_of_memory_after`; `Display`, `std::error::Error` and
+  `From<EngineError>`) and the opaque `ErrorContext`.
 
 Not API (`#[doc(hidden)]`, public only for sibling crates and tests): `Migration::to_json_value`
 and `MigrateError::to_json_value` (the C ABI's `camelCase` document) and `migrate::vocabularies`
