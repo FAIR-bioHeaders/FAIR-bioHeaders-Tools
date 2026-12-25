@@ -616,7 +616,20 @@ impl MigrateOptions {
     /// record limits when they apply (`LIMIT.*`, M12). Runs under the
     /// engine's panic guard (M13.1).
     pub fn from_json(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
-        crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json))
+        MigrateOptions::from_json_in_steps(engine, json, &mut |_| true)
+    }
+
+    /// [`MigrateOptions::from_json`], calling `step` with the document's
+    /// members once they are read, before the options are built from them:
+    /// a binding that reserves room (Wasm) plans it from the values. When
+    /// `step` returns false the call is out of memory (the binding has its
+    /// own failure).
+    pub(crate) fn from_json_in_steps(
+        engine: &Engine,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
+        crate::engine::guard(|| MigrateOptions::from_json_unguarded(engine, json, step))
     }
 
     /// One member of the options document (`operations`, `edits` or
@@ -634,28 +647,49 @@ impl MigrateOptions {
         key: &str,
         json: &[u8],
     ) -> Result<MigrateOptions, MigrateError> {
+        MigrateOptions::from_part_json_in_steps(engine, key, json, &mut |_| true)
+    }
+
+    /// [`MigrateOptions::from_part_json`] in steps, as
+    /// [`MigrateOptions::from_json_in_steps`].
+    pub(crate) fn from_part_json_in_steps(
+        engine: &Engine,
+        key: &str,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
         crate::engine::guard(|| {
             let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
             if !matches!(key, "operations" | "edits" | "ledger") {
                 return Err(bad(format!("{key:?} is not a JSON-text option")));
             }
             let value = read_json(engine, json, key).map_err(|e| bad(e.message))?;
-            MigrateOptions::from_members(vec![(key.to_owned(), value)])
+            MigrateOptions::from_members(vec![(key.to_owned(), value)], step)
         })
     }
 
-    fn from_json_unguarded(engine: &Engine, json: &[u8]) -> Result<MigrateOptions, MigrateError> {
+    fn from_json_unguarded(
+        engine: &Engine,
+        json: &[u8],
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let document =
             read_json(engine, json, "the options document").map_err(|e| bad(e.message))?;
         let Value::Object(members) = document else {
             return Err(bad("the options document is a JSON object".into()));
         };
-        MigrateOptions::from_members(members)
+        MigrateOptions::from_members(members, step)
     }
 
     /// The options of an options document's members.
-    fn from_members(members: Vec<(String, Value)>) -> Result<MigrateOptions, MigrateError> {
+    fn from_members(
+        members: Vec<(String, Value)>,
+        step: Step<'_>,
+    ) -> Result<MigrateOptions, MigrateError> {
+        if !step(&members) {
+            return Err(MigrateError::out_of_memory("reading the options"));
+        }
         let bad = |message: String| MigrateError::usage(UsageCode::BadOptions, None, message);
         let mut options = MigrateOptions::default();
         for (key, value) in members {
@@ -698,6 +732,10 @@ impl MigrateOptions {
         Ok(options)
     }
 }
+
+/// Called with an options document's members between reading them and
+/// building the options; false stops the call.
+pub(crate) type Step<'a> = &'a mut dyn FnMut(&[(String, Value)]) -> bool;
 
 /// A document that did not read.
 struct ReadError {

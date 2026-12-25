@@ -28,15 +28,19 @@ compute room itself.
 
 ## BL-2 Options
 
-- `binding::options::engine(json: &[u8]) -> Result<EngineBuilder, Failure>`: the Wasm engine
+- `binding::options::engine(json, reserve) -> Result<EngineBuilder, Failure>`: the Wasm engine
   options (today `engine_new`, `crates/fair-bioheaders-tools-wasm/src/api.rs:232-284`); duplicate keys refused (F3).
-- `binding::options::migrate(engine, json) -> Result<(MigrateOptions, RoomPlan /* later calls */), Failure>`.
-- `binding::options::migrate_part(engine, key, json)`: PyO3's per-argument parts
+- `binding::options::migrate(engine, json, reserve) -> Result<Migrate { options, later }, Failure>`;
+  `later` is the `RoomPlan` of each later call of a stream.
+- `binding::options::migrate_part(engine, key, json, reserve)`: PyO3's per-argument parts
   (`MigrateOptions::from_part_json`).
-- `binding::options::ledger_entry(engine, json) -> Result<Option<LedgerEntry>, Failure>` (today
+- `binding::options::ledger_entry(engine, json, reserve) -> Result<Option<LedgerEntry>, Failure>` (today
   `ledger_entry`, `crates/fair-bioheaders-tools-wasm/src/api.rs:2369-2433`, Wasm only; PyO3 builds it from a dict).
-- Every reader is preceded by `RoomPlan::read_json(len, node_limit)` (research R-04); text over
-  `metadata_bytes` is refused before any room is planned.
+- `reserve` is a callback, `FnMut(&RoomPlan) -> Result<(), Failure>`: the Wasm module reserves the
+  room, a native binding passes `binding::room::no_reserve`. Every reader calls it twice: with
+  `RoomPlan::read_json(what, len, node_limit)` (research R-04) before it reads the text, and with a
+  plan made from the parsed values before it builds the options from them. What it returns as an
+  error is the call's failure. Text over `metadata_bytes` is refused before any room is planned.
 
 ## BL-3 Documents
 
@@ -44,6 +48,8 @@ compute room itself.
   `Count` pass, one fallible allocation of exactly that size, a `Text` pass; `FH_E_RANGE` when the
   allocation fails.
 - `binding::document::count(doc, style) -> u64`, for limits checked before writing (FR-017).
+- A document's own keys (`Sink::key`) take the binding's `KeyStyle`; keys of record content
+  (`Sink::content_key`) are never re-cased.
 - Each walker produces exactly the bytes the binding produced at the phase's start (checked by the
   `FH_WASM_CASES` diff, quickstart step 4, and by the C ABI and PyO3 suites), except for listed
   fixes.
@@ -62,6 +68,12 @@ compute room itself.
 When the document's room does not fit, the failure keeps code, reason and message; when the
 message's room does not fit, the message is its first KiB plus `" [cut: memory ran out]"`.
 `MigrateError::out_of_memory_message()` supplies the out-of-memory text (D4).
+
+`Failure` keeps the `MigrateError` and builds the M9.2 document from it on request, so a native
+binding that does not ask for the document does not pay for it. Until PR-08 adds its walker the
+document is `serde_json`'s tree. The text for a document that does not fit is the same for every
+binding: "the document of N bytes does not fit in memory; use a host with more memory" (the Wasm
+module says "the module's memory" today; PR-08 takes the shared text).
 
 ## BL-5 Room
 

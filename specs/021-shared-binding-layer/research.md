@@ -177,6 +177,21 @@ lowers each only as far as the oracle proves safe (plan "Over-reservations P12 k
 
 **Rationale**: it is a proof, not a tuning; the oracle (R-01) checks the constants.
 
+**Outcome (PR-06)**: `crates/fair-bioheaders-tools/tests/binding_room.rs` measures each reader's
+steps under a counting allocator against their plans, on this target's sizes, with inputs built to
+outgrow them. What it and the design found:
+
+- *A miss in the Wasm module's room* (unreleased: 0.10.0 has no `migrate`): a pointer of many short
+  tokens (`/` 200,000 times, or `/a` 500,000 times) takes two to three times the room reserved for
+  it, because the parsed pointer's token vector grows by 24 bytes a token and `options_room` charges
+  12 a byte. The module traps if memory ends there. `RoomPlan`'s second step charges the tokens;
+  PR-08 fixes the module by moving to it and adds the case to the room tests.
+- An error that quotes a long key of control characters takes up to six bytes a byte, in several
+  copies, so building needs a plan of its own from the parsed values, not a share of the reader's.
+- The node bound can be tightened to `(len + 1) / 2 + 1`: siblings are separated by a byte. Left for
+  PR-08, if the over-reservation matters there.
+- The room for reading the ledgers of the first call stays with the Wasm module until PR-08.
+
 ## R-05 Error mapping in one table
 
 **Decision**: `binding::failure::map(&MigrateError | &EngineError | &VerifyError | ...)` returns

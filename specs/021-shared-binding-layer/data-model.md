@@ -17,7 +17,7 @@ names; the move PRs may rename them in review.
 
 ### Sink (trait) and walkers
 
-- Events: `begin_object`, `key(&str)`, `end_object`, `begin_array`, `end_array`, `string(&str)`,
+- Events: `begin_object`, `key(&str)`, `content_key(&str)` (never re-cased), `end_object`, `begin_array`, `end_array`, `string(&str)`,
   `number_text(&str)` (the engine's exact number text), `bool`, `null`.
 - Implementations: `Count { bytes: u64, style }`, `Text { buf: Vec<u8>, style }` (buffer allocated
   fallibly at `Count`'s result; writing past it is a bug, `debug_assert`), `PyBuilder` (PyO3
