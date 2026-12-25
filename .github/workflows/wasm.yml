@@ -384,8 +384,8 @@ jobs:
     name: chicory (java ${{ matrix.java }})
     needs: build
     runs-on: ubuntu-24.04
-    # The job takes about 43 minutes on main (its memory sweeps), too close
-    # to 45 for shared runners that vary (Tools#336). Java 21 is the room
+    # Java 17 takes about 43 minutes (its memory sweeps), too close to 45
+    # for shared runners that vary (Tools#336). Java 21 is the room
     # oracle's lane (specs/021 R-01): its sweeps run on the room-oracle build
     # (compiled at run time) and the parity cases are replayed on it, which
     # took 102 minutes on its first run (Tools#392).

@@ -232,7 +232,8 @@ D1); waiting for stable `std` file identity on Windows (not on the 0.11.0 timeli
 - *Engine lane* in `.github/workflows/rust.yml`: job `test-windows` on `windows-2025`, needing a
   new `changes-engine` filter (`crates/fair-bioheaders-tools/**`,
   `crates/fair-bioheaders-tools-bundles/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-  `.github/workflows/rust.yml`, `deny.toml`), running `cargo test -p fair-bioheaders-tools
+  `.github/workflows/rust.yml`, `deny.toml`, and what the tests read outside the crates:
+  `examples/**`, `bioheaders/**`, `docs/TERMS.md`, `.gitattributes`), running `cargo test -p fair-bioheaders-tools
   --locked` with the pinned corpora. Checkout runs with `git config --global core.autocrlf false`
   and `core.symlinks true` first: the fixtures are byte-exact and some are symbolic links. The job
   joins `rust-ok` as gating once the triage PR is done (R-13).

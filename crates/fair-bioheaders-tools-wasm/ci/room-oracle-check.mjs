@@ -10,8 +10,10 @@
 // it. An entry listed as trapping (`"trap": true`) must have trapped under
 // the probe in some run, or it is no longer a trap. `--require node,java`
 // fails when a lane wrote nothing (it did not run the oracle); without it a
-// run of one lane checks no stale entries, since the other may see them.
-// Files from different oracle modules (left by an earlier run) are refused.
+// run of one lane checks neither stale entries nor traps, since the other may
+// see them. Files from different oracle modules (left by an earlier run) are
+// refused. Files an earlier run left with the same module cannot be told
+// apart, so empty the directory before running the lanes.
 //
 //   node ci/room-oracle-check.mjs <seen-dir> [--require node,java] [--baseline path]
 
@@ -74,12 +76,12 @@ if (modules.size > 1) {
   for (const [m, from] of modules) console.error(`  ${m}: ${from.join(", ")}`);
   process.exit(1);
 }
-// Only a run of both lanes can tell that no lane sees an entry.
+// Only a run of both lanes can tell that no lane sees an entry or its trap.
 const missing = ["node", "java"].filter((lane) => !files.some((f) => f.startsWith(`${lane}-`)));
 const baseline = JSON.parse(readFileSync(path, "utf8"));
 console.log(`room oracle: ${files.length} processes (${files.join(", ")}), ${seen.size} overrun entries seen, ${baseline.entries.length} in the baseline`);
 if (missing.length > 0) {
-  console.log(`the ${missing.join(" and ")} lane wrote nothing: stale entries are not checked (they need both lanes)`);
+  console.log(`the ${missing.join(" and ")} lane wrote nothing: stale entries and traps are not checked (they need both lanes)`);
 }
 for (const e of missing.length > 0 ? [] : baseline.entries) {
   if (!seen.has(key(e))) {

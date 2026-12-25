@@ -60,8 +60,8 @@ jobs:
         !.github/pull_request_template.md
 
   changes-engine:
-    # The Windows engine lane runs only when the engine or its build changes
-    # (specs/021 research R-08).
+    # The Windows engine lane runs only when the engine, its build or a file
+    # its tests read changes (specs/021 research R-08).
     uses: ./.github/workflows/changed-paths.yml
     with:
       paths: |
@@ -71,6 +71,11 @@ jobs:
         Cargo.lock
         rust-toolchain.toml
         deny.toml
+        examples/**
+        bioheaders/**
+        docs/TERMS.md
+        .gitattributes
+        .github/workflows/changed-paths.yml
         .github/workflows/rust.yml
 
   test:
@@ -191,6 +196,8 @@ jobs:
       - name: Tests (every failure is listed, for the triage)
         env:
           FH_REQUIRE_CORPUS: '1'
+          # The summary's patterns do not match coloured `error` lines.
+          CARGO_TERM_COLOR: never
         run: |
           set -o pipefail
           cargo test -p fair-bioheaders-tools --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/windows-tests.txt"
@@ -200,7 +207,7 @@ jobs:
           {
             echo "### Engine tests on Windows (not gating)"
             echo '```'
-            grep -E '^(test .* FAILED|test result:|error)' "$RUNNER_TEMP/windows-tests.txt" || echo "no test output"
+            grep -E "^(test .* FAILED|test result:|error)|process didn't exit successfully" "$RUNNER_TEMP/windows-tests.txt" || echo "no test output"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

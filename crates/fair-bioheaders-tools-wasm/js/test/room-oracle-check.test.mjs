@@ -55,7 +55,7 @@ test("both lanes: a trap entry that never trapped fails", () => {
 test("one lane: no entry is called stale, and --require fails", () => {
   const alone = check({ "node-x.json": node }, { a: false, b: true });
   assert.equal(alone.status, 0, alone.out);
-  assert.match(alone.out, /the java lane wrote nothing: stale entries are not checked/);
+  assert.match(alone.out, /the java lane wrote nothing: stale entries and traps are not checked/);
   const required = check({ "node-x.json": node }, { a: false, b: true }, ...BOTH);
   assert.equal(required.status, 1);
   assert.match(required.out, /the java lane wrote nothing: it did not run/);
