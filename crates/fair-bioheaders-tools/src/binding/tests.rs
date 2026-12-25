@@ -99,9 +99,8 @@ fn documents_are_counted_and_written_as_serde_json_writes_them() {
             doc.to_string(),
             "{what}"
         );
-        // Camel changes keys only: the values, in order, are the same.
-        let camel = parse(text(&Keys(&doc), KeyStyle::Camel));
-        assert_eq!(camel, recased(&doc), "{what}");
+        let camel = text(&Keys(&doc), KeyStyle::Camel);
+        assert_eq!(camel, recased(&doc).to_string(), "{what}");
     }
 }
 
@@ -116,7 +115,7 @@ fn recased(value: &Json) -> Json {
                 let mut key = parts.next().unwrap().to_owned();
                 for part in parts {
                     let mut chars = part.chars();
-                    key.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+                    key.extend(chars.next().into_iter().flat_map(char::to_uppercase));
                     key.push_str(chars.as_str());
                 }
                 (key, recased(v))
@@ -178,18 +177,28 @@ fn record_content_is_written_exactly() {
 
 #[test]
 fn a_document_that_changes_between_the_passes_is_not_returned() {
-    struct Grows(std::cell::Cell<u32>);
-    impl Walk for Grows {
+    /// A number of these digits in each pass.
+    struct Changes([usize; 2], std::cell::Cell<usize>);
+    impl Walk for Changes {
         fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
-            self.0.set(self.0.get() * 10);
-            sink.number_text(&self.0.get().to_string())
+            let pass = self.1.replace(self.1.get() + 1);
+            sink.number_text(&"1".repeat(self.0[pass]))
         }
     }
-    let result = std::panic::catch_unwind(|| write(&Grows(1.into()), KeyStyle::Snake));
-    // A debug build asserts; a release build returns the failure.
-    assert_eq!(result.is_err(), cfg!(debug_assertions));
-    if let Ok(written) = result {
-        assert_eq!(written.unwrap_err().code, code::INTERNAL);
+    let run = |digits| {
+        let doc = Changes(digits, 0.into());
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write(&doc, KeyStyle::Snake)
+        }))
+    };
+    assert_eq!(run([3, 3]).unwrap().unwrap(), b"111");
+    for digits in [[1, 2], [2, 1]] {
+        let result = run(digits);
+        // A debug build asserts; a release build returns the failure.
+        assert_eq!(result.is_err(), cfg!(debug_assertions), "{digits:?}");
+        if let Ok(written) = result {
+            assert_eq!(written.unwrap_err().code, code::INTERNAL);
+        }
     }
 }
 
@@ -256,6 +265,14 @@ fn failures_follow_the_table() {
         assert_eq!(failure.message, message);
         assert_eq!(failure.document(&engine).is_some(), document, "{message}");
     }
+    // The gzip decoder's: the text for the caller, not the error's own.
+    let memory = crate::gzip::DecoderMemory {
+        what: "x",
+        bytes: 9,
+    };
+    let failure = Failure::from(&EngineError::DecoderMemory(memory.clone()));
+    assert_eq!(failure.code, code::RANGE);
+    assert_eq!(failure.message, memory.out_of_memory_message());
     let m = |message: &str| message.to_owned();
     for (error, code) in [
         (EngineError::InvalidArgument { message: m("x") }, 3),
@@ -275,34 +292,69 @@ fn a_cut_message_is_its_first_kib_and_a_note() {
     assert_eq!(cut("x".repeat(1025)), format!("{}{note}", "x".repeat(1024)));
     // Whole characters, and nothing after the first that was dropped.
     assert_eq!(cut("é".repeat(600)), format!("{}{note}", "é".repeat(512)));
-    let parts = format_args!("{}{}{}", "x".repeat(1023), "é", "y").to_string();
-    assert_eq!(cut(parts), format!("{}{note}", "x".repeat(1023)));
+    // Written in pieces, as errors are.
+    let (x, e, y) = ("x".repeat(1023), "é", "y");
+    let cut = cut_text(&format_args!("{x}{e}{y}"));
+    assert_eq!(cut, format!("{x}{note}"));
 }
 
 /// T021: the text's length bounds the nodes, up to the reader's limit.
 #[test]
-fn a_read_plan_covers_a_node_a_byte_up_to_the_limit() {
+fn a_read_plan_covers_a_node_every_two_bytes_up_to_the_limit() {
     let bytes = |len, limit| RoomPlan::read_json("x", len, limit).bytes;
-    let node = bytes(0, 9) - bytes(0, 0).min(bytes(0, 9));
-    assert_eq!(node, 0, "an empty text plans one node whatever the limit");
+    assert_eq!(bytes(0, 9), bytes(0, 0), "one node, whatever the limit");
     let per_node = bytes(10, 5) - bytes(10, 4);
     assert!(per_node >= 4 * std::mem::size_of::<(String, Value)>());
-    let base = bytes(10, 0) - per_node;
-    for len in [10usize] {
-        for limit in 0..len as u64 + 5 {
-            let nodes = (len + 1).min(limit as usize + 1);
-            assert_eq!(bytes(len, limit), base + nodes * per_node, "{len} {limit}");
+    let per_byte = bytes(2, 0) - bytes(1, 0);
+    assert!(per_byte >= 10, "a repeated key's message: see READ_BYTE");
+    let fixed = bytes(0, 0) - per_node;
+    for len in [0, 1, 2, 3, 10, 11, 1000, 70_001] {
+        let most = len / 2 + len % 2 + 1;
+        for limit in [0, 1, 4, 5, 6, 7, 499, 500, 501, 20_000, 40_000, u64::MAX] {
+            let nodes = most.min(
+                usize::try_from(limit)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1),
+            );
+            let expected = fixed + len * per_byte + nodes * per_node;
+            assert_eq!(bytes(len, limit), expected, "{len} {limit}");
         }
     }
     assert_eq!(bytes(usize::MAX, u64::MAX), usize::MAX, "saturates");
     let plan = RoomPlan::read_json("x", 7, 3);
-    assert_eq!(
-        plan.basis,
-        Basis::PerByte {
-            len: 7,
-            node_limit: 3
+    let (len, node_limit) = (7, 3);
+    assert_eq!(plan.basis, Basis::PerByte { len, node_limit });
+    // The bound itself: no text of up to 7 of these bytes that reads has
+    // more values than it says, and some have as many.
+    fn values(value: &Value) -> usize {
+        1 + match value {
+            Value::Array(items) => items.iter().map(values).sum(),
+            Value::Object(items) => items.iter().map(|(_, item)| values(item)).sum(),
+            _ => 0,
         }
-    );
+    }
+    let limits = crate::yaml::YamlLimits {
+        nodes: 100,
+        depth: 100,
+        scalar_bytes: 100,
+    };
+    let mut reached = [false; 8];
+    for len in 1..=7u32 {
+        for mut n in 0..7usize.pow(len) {
+            let mut text = String::new();
+            for _ in 0..len {
+                text.push(char::from(b"[],0{}\""[n % 7]));
+                n /= 7;
+            }
+            let Ok(loaded) = crate::json::load(&text, limits) else {
+                continue;
+            };
+            let found = loaded.value.as_ref().map_or(0, values);
+            assert!(found <= text.len().div_ceil(2), "{text}");
+            reached[text.len()] |= found == text.len().div_ceil(2);
+        }
+    }
+    assert!(reached[1] && reached[3] && reached[5] && reached[7]);
 }
 
 /// The layer reads what `MigrateOptions` reads, with its errors.
@@ -322,6 +374,7 @@ fn migrate_options_read_as_the_engine_reads_them() {
         r#"{"operations":[{"op":"move","path":"/a","from":"/b"}]}"#,
         r#"{"operations":[{"op":"add","path":"a","value":1}]}"#,
         r#"{"operations":[{"op":"add","path":"/a","value":NaN}]}"#,
+        r#"{"label":NaN}"#,
         "[]",
         "{",
         "\u{feff}{}",
@@ -349,7 +402,8 @@ fn migrate_options_read_as_the_engine_reads_them() {
     }
     let empty = options::migrate(&engine, b"", &mut |_| panic!("no room")).unwrap();
     assert_eq!(empty.later.bytes, 0);
-    let part = options::migrate_part(&engine, "label", b"1", &mut no_reserve).unwrap_err();
+    let no_room = &mut |_: &RoomPlan| panic!("no room");
+    let part = options::migrate_part(&engine, "label", b"1", no_room).unwrap_err();
     assert_eq!(
         part.message,
         "bad-options: \"label\" is not a JSON-text option"
@@ -389,7 +443,7 @@ fn a_refused_room_stops_the_reader() {
 fn ledger_entries() {
     let engine = engine();
     let read = |t: &str| options::ledger_entry(&engine, t.as_bytes(), &mut no_reserve);
-    for none in ["", " \n", "null", " null "] {
+    for none in ["", " \n", "null", " null ", "\t\r\nnull\n"] {
         assert!(read(none).unwrap().is_none(), "{none:?}");
     }
     let entry = read(r#"{"file":null,"header_type":"FHR","old":"a","new":"b"}"#);
@@ -399,7 +453,16 @@ fn ledger_entries() {
     );
     for (json, message) in [
         ("[0,0]", "must be a ledger_entry object or null"),
+        ("\u{c}null", "must be a ledger_entry object or null"),
         ("{", "not a ledger_entry: "),
+        (
+            r#"{"file":NaN,"header_type":"FHR","old":"a","new":"b"}"#,
+            "not a ledger_entry: a number at file is not finite (R13)",
+        ),
+        (
+            r#"{"file":-Infinity,"header_type":"FHR","old":"a","new":"b"}"#,
+            "not a ledger_entry: a number at file is not finite (R13)",
+        ),
         (
             r#"{"old":"a","old":"b"}"#,
             "Duplicate JSON object key: 'old'",
@@ -427,7 +490,23 @@ fn engine_options() {
     assert_eq!(built.limit(LimitKind::HeaderBytes), Some(1000));
     assert_eq!(built.limit(LimitKind::YamlDepth), Some(128));
     assert!(read("").unwrap().build().is_ok() && read(" {} ").unwrap().build().is_ok());
+    let lanes = format!(r#"{{"draft_lanes":[{}0]}}"#, "0,".repeat(20_001));
+    let over = " ".repeat(LimitKind::MetadataBytes.default_value().unwrap() as usize + 1);
+    let binary = options::engine(b"{\xff}", &mut no_reserve).err().unwrap();
+    assert_eq!(binary.message, "options are not UTF-8");
+    let mut asked = 0;
+    let _ = options::engine(over.as_bytes(), &mut |_| {
+        asked += 1;
+        Ok(())
+    });
+    assert_eq!(asked, 0, "refused before any room");
     for (json, message) in [
+        (&*lanes, "options are over a limit: "),
+        (&*over, "options are over the metadata_bytes limit ("),
+        (
+            r#"{"profile":NaN}"#,
+            "options are not JSON: a number at profile is not finite (R13)",
+        ),
         // F3: `serde_json` kept the last of two.
         (
             r#"{"profile":"python","profile":"family-1"}"#,

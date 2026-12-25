@@ -45,7 +45,7 @@ compute room itself.
 ## BL-3 Documents
 
 - `binding::document::write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure>`: a
-  `Count` pass, one fallible allocation of exactly that size, a `Text` pass; `FH_E_RANGE` when the
+  counting pass, one fallible allocation of exactly that size, a writing pass; `FH_E_RANGE` when the
   allocation fails.
 - `binding::document::count(doc, style) -> u64`, for limits checked before writing (FR-017).
 - A document's own keys (`Sink::key`) take the binding's `KeyStyle`; keys of record content
@@ -74,6 +74,8 @@ binding that does not ask for the document does not pay for it. Until PR-08 adds
 document is `serde_json`'s tree. The text for a document that does not fit is the same for every
 binding: "the document of N bytes does not fit in memory; use a host with more memory" (the Wasm
 module says "the module's memory" today; PR-08 takes the shared text).
+
+`VerifyError` and `CombineError` get their mapping in the PR that moves their first binding.
 
 ## BL-5 Room
 

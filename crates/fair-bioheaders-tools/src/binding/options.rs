@@ -12,7 +12,7 @@
 use super::failure::{Failure, code};
 use super::room::{Reserve, RoomPlan};
 use crate::engine::{Engine, EngineBuilder, LimitKind};
-use crate::migrate::{LedgerEntry, MigrateOptions, document_limits};
+use crate::migrate::{LedgerEntry, MigrateOptions, ReadError, document_limits};
 use crate::value::Value;
 use crate::yaml::YamlLimits;
 
@@ -51,7 +51,9 @@ pub fn migrate_part(
     json: &[u8],
     reserve: Reserve<'_>,
 ) -> Result<Migrate, Failure> {
-    read_plan(engine, json, reserve)?;
+    if MigrateOptions::is_part(key) {
+        read_plan(engine, json, reserve)?;
+    }
     read_migrate(reserve, |step| {
         MigrateOptions::from_part_json_in_steps(engine, key, json, step)
     })
@@ -97,7 +99,14 @@ pub fn ledger_entry(
     reserve: Reserve<'_>,
 ) -> Result<Option<LedgerEntry>, Failure> {
     let bad = |m: &str| Failure::bad_argument(format!("entry: {m}"));
-    let trimmed = json.trim_ascii();
+    // JSON's white space, which is less than ASCII's.
+    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+    let first = json.iter().position(|b| !space(b)).unwrap_or(json.len());
+    let last = json
+        .iter()
+        .rposition(|b| !space(b))
+        .map_or(first, |i| i + 1);
+    let trimmed = &json[first..last];
     if trimmed.is_empty() || trimmed == b"null" {
         return Ok(None);
     }
@@ -120,9 +129,9 @@ pub fn ledger_entry(
     };
     const READ: &str = "read the ledger entry";
     reserve(&RoomPlan::read_json(READ, json.len(), limits.nodes))?;
-    let loaded = crate::json::load(text, limits)
-        .map_err(|e| bad(&format!("not a ledger_entry: {}", e.message)))?;
-    let Some(Value::Object(members)) = loaded.value else {
+    let value =
+        load(text, limits).map_err(|e| bad(&format!("not a ledger_entry: {}", e.message)))?;
+    let Some(Value::Object(members)) = value else {
         return Err(bad("must be a ledger_entry object or null"));
     };
     reserve(&RoomPlan::build_small(READ, &members))?;
@@ -191,12 +200,18 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
     const READ: &str = "read the engine options";
     reserve(&RoomPlan::read_json(READ, json.len(), limits.nodes))?;
     let text = std::str::from_utf8(json).map_err(|_| bad("options are not UTF-8".into()))?;
-    let loaded = crate::json::load(text, limits)
-        .map_err(|e| bad(format!("options are not JSON: {}", e.message)))?;
-    let Some(Value::Object(members)) = loaded.value else {
+    let value = load(text, limits).map_err(|e| {
+        let what = if e.over_limit {
+            "over a limit"
+        } else {
+            "not JSON"
+        };
+        bad(format!("options are {what}: {}", e.message))
+    })?;
+    let Some(Value::Object(members)) = value else {
         return Err(bad("options must be a JSON object".into()));
     };
-    reserve(&RoomPlan::build_small(READ, &members))?;
+    reserve(&RoomPlan::build_engine(READ, &members))?;
     for (key, value) in &members {
         match (key.as_str(), value) {
             ("profile", Value::String(id)) => builder = builder.profile(id),
@@ -236,6 +251,19 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
         }
     }
     Ok(builder)
+}
+
+/// `text` read by the engine's reader. A number that is not finite, which
+/// the reader gives as a null and a note, is refused.
+fn load(text: &str, limits: YamlLimits) -> Result<Option<Value>, ReadError> {
+    let loaded = crate::json::load(text, limits).map_err(ReadError::from)?;
+    match loaded.non_finite {
+        Some((path, _)) => Err(ReadError {
+            over_limit: false,
+            message: format!("a number at {path} is not finite (R13)"),
+        }),
+        None => Ok(loaded.value),
+    }
 }
 
 fn metadata_bytes(engine: &Engine) -> u64 {

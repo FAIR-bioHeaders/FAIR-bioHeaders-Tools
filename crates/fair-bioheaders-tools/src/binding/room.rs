@@ -19,7 +19,8 @@ use std::mem::size_of;
 /// What a plan's bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Basis {
-    /// A counting pass of the writer that then writes: exact.
+    /// A counting pass of the writer that then writes: exact. Made by the
+    /// binding, from `document::count`.
     Counted,
     /// A text's length and its reader's node limit.
     PerByte {
@@ -58,6 +59,9 @@ pub fn no_reserve(_: &RoomPlan) -> Result<(), Failure> {
 const BLOCK: usize = 32;
 /// Allocated whatever the input: error texts' fixed parts, small vectors.
 const FIXED: usize = 4096;
+/// What a failing engine build allocates whatever its options: at most
+/// about 4 KiB when measured, with room for a larger profile.
+const ENGINE_FIXED: usize = 64 << 10;
 /// The reader, per node: the largest is an object member, its slot in a
 /// growing vector, its place in the key index (at most four words) and
 /// three blocks (the container, the key, the value's text).
@@ -77,12 +81,14 @@ const LATER_FIXED: usize = 512 << 10;
 
 impl RoomPlan {
     /// Room to read `len` bytes of JSON text with the engine's reader, which
-    /// accepts at most `node_limit` nodes. Every value takes at least one
-    /// byte of text, so the text's length bounds the nodes too.
+    /// accepts at most `node_limit` nodes. The text's length bounds the
+    /// nodes too: a value takes at least one byte and what separates it from
+    /// the next another, so `len` bytes hold at most `(len + 1) / 2` whole
+    /// values, and one that is cut off.
     pub fn read_json(what: &'static str, len: usize, node_limit: u64) -> RoomPlan {
         let nodes = usize::try_from(node_limit.saturating_add(1))
             .unwrap_or(usize::MAX)
-            .min(len.saturating_add(1));
+            .min(len.div_ceil(2).saturating_add(1));
         RoomPlan {
             what,
             bytes: FIXED
@@ -127,8 +133,7 @@ impl RoomPlan {
     }
 
     /// Room to build a value from the few `members` of an engine's options or
-    /// a ledger entry, and an error that quotes one of their keys or texts
-    /// (the engine's own errors quote its profile and lanes).
+    /// a ledger entry, and an error that quotes one of their keys or texts.
     pub(super) fn build_small(what: &'static str, members: &[(String, Value)]) -> RoomPlan {
         let mut cost = Cost::default();
         for (key, value) in members {
@@ -153,6 +158,18 @@ impl RoomPlan {
             what,
             bytes: cost.total(),
             basis: Basis::Values,
+        }
+    }
+
+    /// [`RoomPlan::build_small`] for the engine's options, with room for an
+    /// error of the engine's build: it quotes the profile or a lane, and the
+    /// profile's description is already loaded when a lane or limit is
+    /// refused. A finished engine is not in it.
+    pub(super) fn build_engine(what: &'static str, members: &[(String, Value)]) -> RoomPlan {
+        let plan = RoomPlan::build_small(what, members);
+        RoomPlan {
+            bytes: plan.bytes.saturating_add(ENGINE_FIXED),
+            ..plan
         }
     }
 

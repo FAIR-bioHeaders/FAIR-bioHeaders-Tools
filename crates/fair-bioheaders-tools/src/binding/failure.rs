@@ -133,7 +133,8 @@ fn text_of(error: &dyn std::fmt::Display) -> String {
 }
 
 /// The first [`CUT_BYTES`] of `error`'s text (whole characters), and a note
-/// when that is not all of it.
+/// when that is not all of it. About 1 KiB, allocated infallibly: in the Wasm
+/// module it comes from the 64 KiB emergency block.
 pub(super) fn cut_text(error: &dyn std::fmt::Display) -> String {
     let mut cut = Cut {
         text: String::with_capacity(CUT_BYTES + CUT_NOTE.len()),

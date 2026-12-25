@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Documents as events (contract BL-3, research R-03). A document has one
-//! walker ([`Walk`]) that emits it into a [`Sink`]: [`Count`] measures the
-//! text, [`Text`] writes it into a buffer of that size, and the PyO3 crate
-//! builds objects. No tree of the whole document is made.
+//! walker ([`Walk`]) that emits it into a [`Sink`]: [`count`] measures the
+//! text, [`write()`] puts it into one buffer of that size, and the PyO3
+//! crate builds objects. No tree of the whole document is made.
 
 use super::failure::{Failure, code};
 use crate::value::Value;
@@ -264,7 +264,8 @@ pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
     Ok(out)
 }
 
-/// Record content: its keys are never re-cased.
+/// Record content: its keys are never re-cased. Each number's text is built
+/// for its event and dropped: a binding that reserves room adds the longest.
 impl Walk for Value {
     fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
         match self {
