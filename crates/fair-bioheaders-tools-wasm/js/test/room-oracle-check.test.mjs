@@ -16,12 +16,12 @@ import { fileURLToPath } from "node:url";
 const CHECK = fileURLToPath(new URL("../../ci/room-oracle-check.mjs", import.meta.url));
 const entry = (name, trapped = false) => ({ export: name, what: "a room", trapped });
 
-/** Run the check on `files` (name to content) against `entries` (name to trap). */
+/** Run the check on `files` (name to content, a string as it is) against `entries` (name to trap). */
 function check(files, entries, ...args) {
   const dir = mkdtempSync(join(tmpdir(), "room-oracle-check-"));
   const baseline = `${dir}-baseline`;
   try {
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(content));
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), typeof content === "string" ? content : JSON.stringify(content));
     writeFileSync(baseline, JSON.stringify({ version: 1, entries: Object.entries(entries).map(([name, trap]) => ({ export: name, what: "a room", trap })) }));
     const r = spawnSync(process.execPath, [CHECK, dir, "--baseline", baseline, ...args], { encoding: "utf8" });
     return { status: r.status, out: r.stdout + r.stderr };
@@ -70,6 +70,15 @@ test("files another build left are refused", () => {
   const before = check({ "node-x.json": [entry("a")], "java-x.json": java }, { a: false }, ...BOTH);
   assert.equal(before.status, 1);
   assert.match(before.out, /not what an oracle lane writes/);
+});
+
+test("a file no lane writes is refused with advice, not a stack trace", () => {
+  for (const bad of ['{"module": "m1", "entr', "null", '{"module": "m1", "entries": [null]}', '{"module": "m1", "entries": [{}]}']) {
+    const r = check({ "node-x.json": bad, "java-x.json": java }, { b: true }, ...BOTH);
+    assert.equal(r.status, 1, bad);
+    assert.match(r.out, /not what an oracle lane writes .*empty the directory/, bad);
+    assert.doesNotMatch(r.out, /Error:/, bad);
+  }
 });
 
 test("an empty directory fails", () => {

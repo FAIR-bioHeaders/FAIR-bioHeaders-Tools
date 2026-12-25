@@ -59,8 +59,14 @@ for (const lane of require) {
 const seen = new Map();
 const modules = new Map();
 for (const f of files) {
-  const part = JSON.parse(readFileSync(join(dir, f), "utf8"));
-  if (typeof part.module !== "string" || !Array.isArray(part.entries)) {
+  let part;
+  try {
+    part = JSON.parse(readFileSync(join(dir, f), "utf8"));
+  } catch {
+    // Not JSON, such as a file cut short: refused below.
+  }
+  const isEntry = (e) => typeof e?.export === "string" && typeof e.what === "string";
+  if (typeof part?.module !== "string" || !Array.isArray(part.entries) || !part.entries.every(isEntry)) {
     console.error(`${join(dir, f)}: not what an oracle lane writes ({"module", "entries"}): empty the directory and run the lanes again`);
     process.exit(1);
   }
