@@ -16,7 +16,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { FhCore } from "../index.js";
+import { FhCore, FhError } from "../index.js";
+import { ORACLE, check as oracleCheck, checkProbe, oracleCore, probeCrossings, setProbe, shouldProbe, violations } from "./room-oracle.js";
 
 // The most one strip stream feed may release: 1 MiB budget + one input step (Stripper::MAX_STEP_OUTPUT).
 const FEED_BOUND = 2 ** 20 + 1032 * 1024 + 64 * 1024;
@@ -64,7 +65,7 @@ function run(core, engines, c) {
         }
         return core.raw("fh_stream_finish", s.handle);
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "header_report":
@@ -105,7 +106,7 @@ function run(core, engines, c) {
         pieces.push(fin.data);
         return { ...fin, data: Buffer.concat(pieces) };
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "seqcol":
@@ -138,7 +139,7 @@ function run(core, engines, c) {
         }
         return core.raw("fh_seqcol_stream_finish", s.handle);
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "vital_stats_stream": {
@@ -167,7 +168,7 @@ function run(core, engines, c) {
         }
         return core.raw("fh_vital_stats_stream_finish", s.handle);
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "combine":
@@ -224,7 +225,7 @@ function run(core, engines, c) {
         pieces.push(fin.data);
         return { ...fin, data: Buffer.concat(pieces) };
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "convert":
@@ -256,7 +257,7 @@ function run(core, engines, c) {
         }
         return core.raw("fh_convert_stream_finish", s.handle);
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "migrate":
@@ -310,7 +311,7 @@ function run(core, engines, c) {
         pieces.push(fin.data);
         return { ...fin, data: Buffer.concat(pieces) };
       } finally {
-        core.rawVoid("fh_stream_free", s.handle);
+        if (!core.poisoned) core.rawVoid("fh_stream_free", s.handle);
       }
     }
     case "ledger_merge":
@@ -394,4 +395,65 @@ test("Wasm == native over every parity case", { skip: !MODULE || !CASES }, () =>
     assert.equal(lines.length, native.cases, "case count differs from the native receipt");
     assert.deepEqual(byCall, native.byCall, "per-call counts differ from the native receipt");
   }
+});
+
+// The room oracle over every parity case (specs/021 R-01, SC-002): the
+// cases replayed on the `room-oracle` build (FH_WASM_ORACLE_MODULE), the
+// same bytes required, and after each case no room overrun outside the
+// baseline (`room-oracle.js`).
+test("the room oracle over every parity case", { skip: !ORACLE || !CASES }, () => {
+  const t0 = performance.now();
+  const core = oracleCore();
+  const engines = new Map();
+  // FH_WASM_ORACLE_ONLY: a pattern of case ids to replay (a local bug hunt).
+  const only = process.env.FH_WASM_ORACLE_ONLY ? new RegExp(process.env.FH_WASM_ORACLE_ONLY) : null;
+  const lines = readFileSync(CASES, "utf8")
+    .split("\n")
+    .filter((l) => l.length > 0 && (only === null || only.test(JSON.parse(l).id)));
+  let overruns = 0;
+  let overran = 0;
+  let probed = 0;
+  const differ = [];
+  for (const line of lines) {
+    const c = JSON.parse(line);
+    // The engine is made before the crossings count (as each probe does).
+    if (c.engine !== undefined && c.call !== "engine_new" && !engines.has(c.engine)) {
+      engines.set(c.engine, core.raw("fh_engine_new", new TextEncoder().encode(c.engine)).handle);
+    }
+    oracleCheck(core, `the engine of parity case ${c.id}`);
+    setProbe(core, -1);
+    const got = run(core, engines, c);
+    const data = c.data_sha256 === null ? null : sha256(got.data);
+    if (got.rc !== c.rc || got.json !== c.json || data !== c.data_sha256) differ.push(c.id);
+    const found = oracleCheck(core, `parity case ${c.id}`);
+    overruns += found.length;
+    if (found.length > 0) overran += 1;
+    if (found.length > 0 && shouldProbe(found)) {
+      // Which crossings were infallible: each replayed on a fresh instance
+      // with memory ending there (the engine made first, outside the probe,
+      // as in the run above).
+      const result = probeCrossings((k) => {
+        const probe = oracleCore();
+        const own = new Map();
+        if (c.engine !== undefined && c.call !== "engine_new") {
+          const r = probe.raw("fh_engine_new", new TextEncoder().encode(c.engine));
+          own.set(c.engine, r.handle);
+          violations(probe);
+        }
+        setProbe(probe, k);
+        try {
+          run(probe, own, c);
+        } catch (e) {
+          // A host error after a refused block, or the trap (probe.poisoned).
+          if (!(e instanceof FhError)) throw e;
+          probe.trapMessage = String(e?.message ?? e);
+        }
+        return probe;
+      }, `parity case ${c.id}`);
+      probed += 1;
+      checkProbe(found, result, `parity case ${c.id}`);
+    }
+  }
+  console.log(`room oracle: ${lines.length} parity cases, ${overruns} baseline overruns in ${overran} cases (${probed} of them probed: the budget of room-oracle.js shouldProbe), ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  assert.deepEqual(differ.slice(0, 50), [], `${differ.length} cases differ on the oracle build`);
 });

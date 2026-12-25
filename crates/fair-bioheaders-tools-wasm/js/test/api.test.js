@@ -7,7 +7,7 @@
 // and FH_WASM_FAULT_MODULE (a build with the fault-injection feature). With
 // FH_WASM_REQUIRE=1 (CI) a missing input fails instead of skipping.
 
-import { test as nodeTest } from "node:test";
+import { afterEach, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +27,7 @@ import {
   PARENT_LINKS,
   WASM_INTERFACE,
 } from "../index.js";
+import { ORACLE, check as oracleCheck, checkProbe, checkSpentBlock, checkStep, crossings, oracleCore, oracleModule, probeCrossings, refusedIn, setProbe, track, violations } from "./room-oracle.js";
 
 const MODULE = process.env.FH_WASM_MODULE;
 const SPEC = process.env.FH_SPEC_34BBE21A;
@@ -87,6 +88,19 @@ test("a module of another minor (while the major is 0) or another major is refus
 });
 
 const load = () => FhCore.fromModule(new WebAssembly.Module(readFileSync(MODULE)));
+
+// The memory sweeps' module: with FH_WASM_ORACLE_MODULE, the room-oracle
+// build (specs/021 R-01), whose every step is also checked for room
+// overruns outside the baseline (`room-oracle.js`): after each step of
+// `sweepFree`, before each new instance and at the end of each test.
+const sweepModule = () => (ORACLE ? oracleModule() : new WebAssembly.Module(readFileSync(MODULE)));
+let made = 0;
+function sweepCore(module_) {
+  checkStep("the step before");
+  made += 1;
+  return track(FhCore.fromModule(module_), `step ${made}`);
+}
+afterEach(() => checkStep("the end of the test"));
 const corpus = (rel) => new Uint8Array(readFileSync(join(SPEC, "conformance", rel)));
 
 test("the module imports only the documented WASI functions", { skip: !MODULE }, () => {
@@ -656,14 +670,19 @@ function sweepFree(what, start, attempt, { coarse: up = 2 ** 20, fine = 2 ** 16,
   // it, and never traps. Calls that check no record keep an exact edge
   // (band 0). The fine pass starts 8 MiB below the coarse fit, well below
   // any band.
+  const step = (free) => {
+    const got = attempt(free);
+    checkStep(`${what}, ${free} bytes free`);
+    return got;
+  };
   let coarse = Infinity;
   for (let free = start; coarse === Infinity; free += up) {
-    if (attempt(free) === "result") coarse = free;
+    if (step(free) === "result") coarse = free;
   }
   let fits = Infinity;
   let range = 0;
   for (let free = Math.max(start, coarse - 2 ** 23); free <= Math.min(fits, coarse) + 2 ** 21; free += fine) {
-    if (attempt(free) === "result") {
+    if (step(free) === "result") {
       fits = Math.min(fits, free);
     } else {
       assert.ok(fits === Infinity || free <= fits + band, `${what}: FH_E_RANGE with ${free} bytes free, its result from ${fits}`);
@@ -722,7 +741,7 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
   // large metadata, dense metadata (many small nodes), restamp, a GFF3 that
   // is one line (its line 1 is held up to the header limit), plain and gzip,
   // and the third review's metadata.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
   const body = fastaBody(2 * 2 ** 20);
@@ -814,7 +833,7 @@ sweep("memory-1")("combine across the point where memory runs out: FH_E_RANGE or
     const opts = { metadataContainer, container };
     const reference = load().engine(engineOptions).combine(metadata, seq, opts);
     const attempt = (free) => {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine(engineOptions);
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
@@ -860,7 +879,7 @@ sweep("memory-2")("strip across the point where memory runs out: FH_E_RANGE or i
   // every step is FH_E_RANGE or that result (payload byte-identical), and
   // the instance stays usable. Before, the buffer was allocated infallibly
   // and grew by doubling for gzip: running out trapped.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const body = fastaBody(2 * 2 ** 20);
   const withHeader = new Uint8Array(file.length + body.length);
@@ -907,7 +926,7 @@ sweep("memory-2")("strip across the point where memory runs out: FH_E_RANGE or i
     let fits = Infinity;
     const reference = load().engine(engineOptions).strip(input, { container });
     for (let free = input.length; free <= fits + 2 ** 21; free += STEP) {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine(engineOptions);
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
@@ -959,9 +978,9 @@ test("a strip's rejection comes before its payload is reserved (review of #313)"
     ["a header over its limit", join(";~a: " + "x".repeat(1100000) + "\n>s\n"), "fasta", "rejected:LIMIT.header-bytes"],
     ["a sniffed metadata document", join("schema: x\n"), "auto", "error:3"],
   ];
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   for (const [what, input, container, expected] of cases) {
-    const core = FhCore.fromModule(module_);
+    const core = sweepCore(module_);
     const engine = core.engine();
     let toHold = 2 ** 32 - core.memoryBytes - 8 * 2 ** 20;
     while (toHold > 2 ** 16) {
@@ -1001,11 +1020,11 @@ test("a combine's rejection comes before its output is reserved (Tools#314)", { 
     ["a GFF3 line 1 that is no version line", gff3Meta, "gff3", "chr1\t.\tgene\n", "rejected:G1.bad-version-line"],
     ["a clean sequence", file, "fasta", ">s\n", "error:4"],
   ];
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   for (const [what, metadata, container, head, expected] of cases) {
     const plain = Buffer.concat([Buffer.from(head, "latin1"), big]);
     for (const [variant, seq] of [["plain", plain], ["gzip", gzipSync(plain)], ["bgzf", gzipMembers(plain, 65280)]]) {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       let toHold = 2 ** 32 - core.memoryBytes - 8 * 2 ** 20 - seq.length - metadata.length;
       while (toHold > 2 ** 16) {
@@ -1033,10 +1052,10 @@ test("a small plain strip needs only a little room (review of #313)", { skip }, 
   // the payload (plus the input, under 64 KiB, when sniffed), not 512 KiB:
   // with 192 KiB free a small FASTA strips, explicit and sniffed.
   const file = corpus("valid/fasta-lf.fhr.fasta");
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const reference = load().engine().strip(file, { container: "fasta" });
   for (const container of ["fasta", "auto"]) {
-    const core = FhCore.fromModule(module_);
+    const core = sweepCore(module_);
     const engine = core.engine();
     let toHold = 2 ** 32 - core.memoryBytes - 192 * 2 ** 10;
     while (toHold > 2 ** 16) {
@@ -1057,7 +1076,7 @@ test("text that only looks like exponents, and comments in a header phase, are n
   // value starts are charged for their expansion. So does a restamp of a
   // file with megabytes of comment, pragma or stray lines in its header
   // phase (re-review of #308: they cost nothing in a plain file).
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const BV = "schema: https://w3id.org/fair-bioheaders/fhr/v0.4.0\nschemaVersion: '2.0'\ngenome: Synthetic\ntaxon:\n  name: Homo sapiens\n  uri: https://identifiers.org/taxonomy:9606\nversion: 1.0.0\nassemblyAuthor:\n- name: A\ndateCreated: '2026-10-08'\nmasking: not-masked\n";
   const hex = Array.from({ length: 4500 }, (_, i) => `- name: ${createHash("sha256").update(String(i)).digest("hex")}\n`).join("");
   const yaml = (text) => [utf8(text), "metadata-yaml", fastaBody(1024), "fasta"];
@@ -1085,7 +1104,7 @@ test("text that only looks like exponents, and comments in a header phase, are n
     const opts = { metadataContainer, container };
     const reference = load().engine().combine(metadata, seq, opts);
     if (metadataContainer !== "metadata-yaml") assert.equal(reference.status, "written", what);
-    const core = FhCore.fromModule(module_);
+    const core = sweepCore(module_);
     let toHold = 2 ** 32 - core.memoryBytes - free;
     while (toHold > STEP) {
       const before = core.memoryBytes;
@@ -1552,7 +1571,7 @@ sweep("memory-3")("parent links across the point where memory runs out: FH_E_RAN
   // the instance stays usable: working room is reserved fallibly for the
   // call's tables, before each input is read, for the verdicts and for the
   // document, which is written into one buffer of its exact size.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
   const parent = devParent("parent-genome.fhr.fasta");
   const big = parentWithHeader(10, 20, 2 * 2 ** 20);
@@ -1602,7 +1621,7 @@ sweep("memory-3")("parent links across the point where memory runs out: FH_E_RAN
     const inputs = new Set([t, ...parents.map((p) => p.data)]);
     const start = [...inputs].reduce((n, b) => n + b.length, 0);
     const attempt = (free) => {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
@@ -1885,14 +1904,14 @@ test("FHGM: a closed lane needs no contracts' room, before or after an open run 
   // The contracts are compiled on the first open run; a closed lane reads
   // only the registry (parsed once), so with 512 KiB free it is its
   // result on a fresh instance, after closed runs and after an open one.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const c1 = fhgmCarrier(load().engine());
   for (const [what, warm] of [
     ["fresh", () => {}],
     ["after closed runs", (e) => e.fhgmCheckModels(c1, [])],
     ["after an open run", (e) => e.fhgmCheckModels(c1, [], { enabled: true })],
   ]) {
-    const core = FhCore.fromModule(module_);
+    const core = sweepCore(module_);
     const engine = core.engine();
     warm(engine);
     let toHold = 2 ** 32 - core.memoryBytes - 2 ** 19;
@@ -1913,7 +1932,7 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
   // failing-node room when a check fails), the K3 identities, the K4/K5 row
   // inventory (its rows, IDs and widest line), the kept snapshots, the
   // pointers, and the document, written into one buffer of its exact size.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const base = load().engine();
   const c1 = fhgmCarrier(base);
   const c2 = fhgmCarrier(base, { previous: c1 });
@@ -1981,7 +2000,7 @@ sweep("memory-4")("FHGM across the point where memory runs out: FH_E_RANGE or it
     if (opts === legacy) assert.equal(JSON.parse(reference.json).report.rules.B1, undefined);
     const start = [...new Set([data, ...predecessors])].reduce((n, b) => n + b.length, 0);
     const attempt = (free) => {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       let toHold = MAX - core.memoryBytes - free;
       const held = [];
@@ -2022,7 +2041,7 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
   // built from the module's emergency block, released when an allocation
   // fails, so it never meets full memory; the block is taken back after the
   // call once memory allows.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const parent = devParent("parent-genome.fhr.fasta");
   const target = fht("invalid/fht-v070-fasta-parent-mismatched.fht.fasta");
   const file = corpus("valid/fasta-lf.fhr.fasta");
@@ -2073,7 +2092,7 @@ test("with almost nothing left after the inputs, a call is FH_E_RANGE, never a t
   for (const [what, inputs, call] of calls) {
     const seen = {};
     for (let delta = -64; delta <= 1600; delta += 16) {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       const budget = inputs + Math.max(delta, 1 - inputs);
       const block = core.rawNumber("fh_alloc", budget);
@@ -2315,7 +2334,7 @@ sweep("memory-2")("a 64 KiB chunk with no memory left beside it: FH_E_RANGE from
   // Review of #318 (P2-2): a write's fallible 64 KiB output buffer took the
   // allocator's emergency block, and the failure that followed met full
   // memory and trapped. Now only allocations of at most 4 KiB take it.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const line = "ACGTNacgtn".repeat(6) + "\n";
   for (const chunk of [65536, 65400]) {
@@ -2323,7 +2342,7 @@ sweep("memory-2")("a 64 KiB chunk with no memory left beside it: FH_E_RANGE from
     const part = (i) => seq.subarray(i * chunk, (i + 1) * chunk);
     for (const free of [0, 64, 192, 4096]) {
       for (const what of ["combine", "strip"]) {
-        const core = FhCore.fromModule(module_);
+        const core = sweepCore(module_);
         const engine = core.engine();
         let s;
         let call;
@@ -2372,7 +2391,7 @@ const piecesOf = (input, chunk) => Array.from({ length: Math.ceil(input.length /
 // reference) or "range" (finish is FH_E_RANGE); afterwards the same instance
 // gives the reference again, whole and chunked.
 function seqcolAtEdge(module_, parts, input, reference, at, free, label) {
-  const core = FhCore.fromModule(module_);
+  const core = sweepCore(module_);
   const engine = core.engine();
   const s = engine.seqcolStream();
   parts.forEach((part, i) => {
@@ -2413,7 +2432,7 @@ sweep("memory-2")("a SeqCol stream fed a 64 KiB chunk of one long name with no m
   // (a 64-byte allocation) trapped. Now a step that leaves the block spent,
   // with memory too full to take it back, stops the reading as out of
   // memory.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   for (const chunk of [65536, 65400]) {
     const input = utf8(">" + "n".repeat(4 * chunk) + "\nACGT\n");
     const reference = load().engine().seqcol(input).json;
@@ -2431,7 +2450,7 @@ sweep("memory-2")("SeqCol streams of long names at every free-memory edge: FH_E_
   // around the emergency block and the room, up to 4 MiB, where the result
   // fits. Every attempt is the reference result byte for byte, whatever the
   // chunking, or FH_E_RANGE; the instance stays usable.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const frees = [];
   for (let free = 0; free <= 256; free += 16) frees.push(free);
   frees.push(4096, 2 ** 16, 2 ** 18 - 64, 2 ** 18, 2 ** 18 + 2 ** 16, 2 ** 20, 2 ** 22);
@@ -2464,7 +2483,7 @@ sweep("memory-3")("a SeqCol stream of names of at most 4 KiB with little memory 
   // first fix (room after a name past 4 KiB or an array growth) the later
   // records spent the released emergency block and the feed's result
   // trapped (free 1,152 to 1,272 in 8-byte steps).
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const first = utf8(">a\nA\n".repeat(130));
   const second = utf8((">" + "n".repeat(3000) + "\nA\n").repeat(21) + ">abcdefg\nA\n".repeat(40));
   const input = new Uint8Array([...first, ...second]);
@@ -2484,7 +2503,7 @@ sweep("memory-3")("SeqCol streams of short names at every free-memory edge: FH_E
   // 1,500 to 3,500 (main trapped from 1,992 to 2,112 for 4,000-byte names
   // and from 2,968 to 3,104 for 2,000-byte names), in 64-byte steps
   // elsewhere, then up to 1 MiB.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const frees = [];
   for (let free = 0; free <= 4096; free += free >= 1500 && free < 3500 ? 8 : 64) frees.push(free);
   for (let free = 8192; free <= 2 ** 20; free *= 2) frees.push(free);
@@ -2513,7 +2532,7 @@ sweep("memory-3")("a SeqCol stream whose last records spend the emergency block 
   // bytes free, the first fix from 1,064 to 1,184). Now the digester drops
   // the collection before building any error: finish gives the whole
   // input's not-UTF-8 document or FH_E_RANGE.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const latin1 = (text) => Uint8Array.from(Buffer.from(text, "latin1"));
   const first = latin1(">abcdefg\nA\n".repeat(3000));
   const second = latin1(">abcdefg\nA\n".repeat(1040) + ">x\nAC\xffGT\n");
@@ -2539,7 +2558,7 @@ sweep("memory-3")("SeqCol's finish and whole-input call across the point where m
   // than the stream's buffers it reuses; 40,000 whole), and the same ending
   // in a CR alone (the warning is allocated fallibly at finish). No trap
   // was found here on main either: this pins the paths.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   for (const [mode, count] of [["finish", 100_000], ["whole", 40_000]]) {
     const records = ">abcdefg\nAC\n".repeat(count);
     for (const [what, input] of [[`${count} names of 7 bytes`, utf8(records)], [`${count} names of 7 bytes and a CR alone`, utf8(records + ">x\rA\n")]]) {
@@ -2548,7 +2567,7 @@ sweep("memory-3")("SeqCol's finish and whole-input call across the point where m
       const attempt = (free) => {
         const label = `${what}, ${mode}, ${free} bytes free`;
         if (mode === "finish") return seqcolAtEdge(module_, parts, input, reference, parts.length, free, label);
-        const core = FhCore.fromModule(module_);
+        const core = sweepCore(module_);
         const engine = core.engine();
         const held = leaveOnly(core, input.length + free);
         let outcome;
@@ -2587,7 +2606,7 @@ sweep("memory-4")("a chunked vitalStats across the point where memory runs out: 
   // result fits it always fits. A feed that runs out finishes only that
   // stream (later calls FH_E_STATE, free works), a stream made before is
   // unharmed, and the instance stays usable.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const tiny = utf8(">s\nAN\n".repeat(400_000));
   const longHeader = utf8(`;~k: ${"v".repeat(900_000)}\n>s\nACGT\n`);
   const huge = new Uint8Array(12 * 2 ** 20).fill(0x47);
@@ -2607,7 +2626,7 @@ sweep("memory-4")("a chunked vitalStats across the point where memory runs out: 
   for (const [what, input, size, options] of shapes) {
     const reference = load().engine(options).vitalStats(input);
     const attempt = (free) => {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine(options);
       const before = engine.vitalStatsStream();
       const held = holdAllBut(core, free);
@@ -2674,7 +2693,7 @@ sweep("memory-4")("a chunked vitalStats across the point where memory runs out: 
 sweep("memory-4")("whole-input vitalStats across the point where memory runs out: FH_E_RANGE or its result, never a trap", { skip }, () => {
   // Interface 0.8: the whole-input call is one update of the same stream,
   // so it is FH_E_RANGE too when the module runs out (the input is held).
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const tiny = utf8(">s\nAN\n".repeat(400_000));
   for (const [what, input] of [
     ["many tiny records", tiny],
@@ -2684,7 +2703,7 @@ sweep("memory-4")("whole-input vitalStats across the point where memory runs out
     let fits = Infinity;
     const seen = { range: 0, result: 0 };
     for (let free = input.length; free <= Math.min(fits, 64 * 2 ** 20) + 2 ** 20; free += 2 ** 18) {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       const held = holdAllBut(core, free);
       let r;
@@ -3072,7 +3091,7 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
   // first (16 bytes held between making the engine and the stream gave the
   // second, every time); at #371, whose check allocates a little
   // differently, an instance gets either.
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const gff3Meta = corpus("valid/fhgff3-crlf.fhgff3.gff3");
   const body = fastaBody(2 * 2 ** 20);
@@ -3113,7 +3132,7 @@ sweep("memory-1")("a chunked combine across the point where memory runs out: FH_
     let attempts = 0;
     const attempt = (free) => {
       attempts += 1;
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine(engineOptions);
       const before = engine.combineStream(file, COMBINE);
       const held = holdAllBut(core, free);
@@ -3472,7 +3491,7 @@ function directiveGff3(byte = 0xff) {
 // finished (later calls FH_E_STATE, free works), the stream made before is
 // unharmed and the instance stays usable.
 function boundedSweep(shapes) {
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const minimums = {};
   for (const [label, data, opts, size, { kind, coarse: up = 2 ** 20, fine = 2 ** 14, past = 2 ** 18, repeat = 1 } = {}] of shapes) {
@@ -3509,7 +3528,7 @@ function boundedSweep(shapes) {
       const outcomes = new Set();
       for (let k = 0; k < repeat; k++) {
         attempts += 1;
-        const core = FhCore.fromModule(module_);
+        const core = sweepCore(module_);
         const engine = core.engine();
         const before = engine.convertStream({ from: "fasta", to: "metadata-yaml" });
         const held = holdAllBut(core, free);
@@ -3787,7 +3806,7 @@ function canon(value) {
 // trap, and the instance stays usable. A range failure's message is counted
 // in `messages` when given.
 function gzipDecoderRun(module_, c, free, want, messages) {
-  const core = FhCore.fromModule(module_);
+  const core = sweepCore(module_);
   const engine = core.engine();
   const state = c.make(engine);
   const held = leaveOnly(core, c.inputs + free);
@@ -3819,11 +3838,11 @@ function gzipDecoderRun(module_, c, free, want, messages) {
 // before the decoder) 64-byte steps from 40 to 120 KiB: FH_E_RANGE or the
 // result, never a trap, and the instance usable after.
 function gzipDecoderSweep(which) {
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const calls = gzipDecoderCalls().filter((_, i) => i % 2 === which);
   for (const c of calls) {
     const want = (() => {
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       return canon(c.call(engine, c.make(engine)));
     })();
@@ -4044,7 +4063,7 @@ sweep("memory-10")("a chunked migrate across the point where memory runs out: FH
   // stream made before is unharmed and the instance stays usable. No exact
   // edge: making the stream reads no record, but pass 1 does, and the heap
   // it leaves follows the CSPRNG-seeded hashing (Tools#371).
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const small = corpus("valid/fasta-lf.fhr.fasta");
   const file = migratable(load().engine(), 2 * 2 ** 20);
   const cases = [
@@ -4063,7 +4082,7 @@ sweep("memory-10")("a chunked migrate across the point where memory runs out: FH
     let attempts = 0;
     const attempt = (free) => {
       attempts += 1;
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       const before = engine.migrateStream();
       const held = holdAllBut(core, free);
@@ -4162,7 +4181,7 @@ sweep("memory-10")("a chunked migrate across the point where memory runs out: FH
 // step and BAND below it to `past` beyond it; past the first result plus
 // BAND, always the result.
 sweep("memory-11")("migrate's options, ledgers and entries across the point where memory runs out: FH_E_RANGE or the result, never a trap", { skip }, () => {
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const MiB = 2 ** 20;
   const b64 = (s) => createHash("sha256").update(s).digest("base64");
@@ -4218,7 +4237,7 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     let attempts = 0;
     const attempt = (free) => {
       attempts += 1;
-      const core = FhCore.fromModule(module_);
+      const core = sweepCore(module_);
       const engine = core.engine();
       const held = holdAllBut(core, free);
       let r;
@@ -4275,7 +4294,7 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
 // leave the heap's free blocks and test nothing). Every step is FH_E_RANGE
 // or the reference, never a trap, and the instance stays usable.
 sweep("memory-11")("a migrate stream's later calls across the point where memory runs out, held after the stream is made: FH_E_RANGE or the result, never a trap", { skip }, () => {
-  const module_ = new WebAssembly.Module(readFileSync(MODULE));
+  const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const b64 = (s) => createHash("sha256").update(s).digest("base64");
   // A ledger option as JSON text whose document has every delimiter escaped.
@@ -4322,7 +4341,7 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
       // 128 KiB steps from 0 to 6 MiB (where the old traps were), then
       // 1 MiB steps to 1 MiB past the first result.
       for (let free = 0; free <= Math.max(fits + 2 ** 20, 6 * 2 ** 20); free += free < 6 * 2 ** 20 ? 2 ** 17 : 2 ** 20) {
-        const core = FhCore.fromModule(module_);
+        const core = sweepCore(module_);
         const engine = core.engine();
         const s = engine.migrateStream(opts);
         if (from === "hash") s.hash(file);
@@ -4350,4 +4369,219 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
       console.log(`${what}, held after ${from}: its result from ${fits} bytes free beside the chunk (${range} range steps, ${(Date.now() - started) / 1000} s)`);
     }
   }
+});
+
+// Spec 021 T010 (SC-003): the P12 review cases as room-oracle cases. Each
+// runs on the room-oracle build with memory to spare; every room it
+// reserves must cover what the call allocates (no overrun outside the
+// baseline's bounds), and every crossing past a room is probed: none may
+// trap when memory ends there. Each case reported an overrun with its P12
+// fix reverted (the PR records it).
+test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip || !ORACLE }, () => {
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const MiB = 2 ** 20;
+  const b64 = (s) => createHash("sha256").update(s).digest("base64");
+  const ledgerOf = (n, tag = "") => {
+    const entries = [];
+    for (let i = 0; i < n; i++) entries.push({ file: `f${i}.fa`, header_type: "FHR", old: b64(`o${tag}${i}`), new: b64(`n${tag}${i}`) });
+    return JSON.stringify({ ledger_version: "1.0", entries });
+  };
+  const escapedLedger = (commas) => {
+    const document = JSON.stringify({ ledger_version: "1.0", entries: [{ file: ",".repeat(commas), header_type: "FHR", old: b64("a"), new: b64("b") }] });
+    const escaped = JSON.stringify(document).replace(/[,:{[]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+    return `[{"source":"l.json","document":${escaped}}]`;
+  };
+  const streamed = (opts) => (e) => {
+    const s = e.migrateStream(opts);
+    try {
+      s.hash(file);
+      if (s.endHash() === "write") s.write(file);
+      s.finish();
+    } finally {
+      s.free();
+    }
+  };
+  const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
+  const cases = [
+    // Round 1: the ledger option's and the entry's room.
+    ["round 1: a ledger option of 7,000 entries, streamed", streamed({ ledger: [{ source: "l.json", document: ledgerOf(7000) }] })],
+    ["round 1: a ledger of 7,000 entries merged", (e) => e.ledgerMerge(ledgerOf(7000), null)],
+    ["round 1: an entry with a 2 MiB file merged", (e) => e.ledgerMerge(null, { file: "f".repeat(2 * MiB), header_type: "FHR", old: b64("a"), new: b64("b") })],
+    // Round 2: a long ledger source name over many entries.
+    ["round 2: 40 ledgers of 200 entries, each named by 20,000 bytes", streamed({ ledger: Array.from({ length: 40 }, (_, k) => ({ source: `${"s".repeat(20000)}${k}.json`, document: ledgerOf(200, `L${k}-`) })) })],
+    ["round 2: a ledger of 3,000 entries named by 4,000 bytes", (e) => e.migrate(file, { ledger: [{ source: "s".repeat(4000), document: ledgerOf(3000) }] })],
+    // Round 3: escaped delimiters and the later calls' room.
+    ["round 3: 19,000 items added, a ledger of 19,010 escaped commas", streamed({ operations: [{ op: "add", path: "/x", value: Array(19000).fill(0) }], ledger: escapedLedger(19010) })],
+    // Round 4: a number whose source text is far longer than its canonical text.
+    ["round 4: an operation adding 1. and 900,000 zeros", streamed({ operations: `[{"op":"add","path":"/x","value":1.${"0".repeat(900000)}}]` })],
+    ["round 4: an edit setting 1. and 900,000 zeros", streamed({ edits: `[{"op":"set","path":"/x","value":1.${"0".repeat(900000)}}]` })],
+    // Round 5: the 1,000-digit edge numbers in the later calls.
+    ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
+  ];
+  for (const [what, call] of cases) {
+    const { traps } = probedOnTheOracle(what, (core) => {
+      // The engine first, outside the probe: fh_engine_new has its own test below.
+      const engine = core.engine();
+      return () => call(engine);
+    });
+    assert.deepEqual(traps, [], `${what}: crossings that trap when memory ends there`);
+  }
+});
+
+/**
+ * One call on the room-oracle build: `make(core)` prepares it on a fresh
+ * instance, unmeasured, and returns the call. Its overruns must be in the
+ * baseline, and each crossing is probed (`probeCrossings`). Returns the
+ * overruns and the crossings that trapped.
+ */
+function probedOnTheOracle(what, make) {
+  const replay = (k) => {
+    const core = oracleCore();
+    const call = make(core);
+    violations(core);
+    setProbe(core, k);
+    try {
+      call();
+    } catch (x) {
+      // An error the call reports, a host error after a refused block, or
+      // the trap (core.poisoned).
+      if (!(x instanceof FhError) || (k < 0 && x.code === 9)) throw x;
+      core.trapMessage = String(x?.message ?? x);
+    }
+    return core;
+  };
+  const found = oracleCheck(replay(-1), what);
+  const result = probeCrossings(replay, what);
+  checkProbe(found, result, what);
+  return { found, ...result };
+}
+
+// What a call allocates before its first reservation of room is measured
+// against no room at all (specs/021 R-01): fh_engine_new parses its options
+// with none reserved (F3, fixed in PR-09), so an options document nothing
+// reserved room for reports an overrun that grows with it.
+test("what a call allocates before its first reservation is an overrun (spec 021 F3)", { skip: skip || !ORACLE }, () => {
+  const overrun = (n) => {
+    const options = new TextEncoder().encode(`{"zzz":[${Array(n).fill(0).join(",")}]}`);
+    const { found } = probedOnTheOracle(`an options document of ${n} numbers`, (core) => () => core.raw("fh_engine_new", options));
+    return found.find((v) => v.export === "fh_engine_new" && v.what === "no room reserved yet")?.excess ?? 0;
+  };
+  const small = overrun(1000);
+  const large = overrun(20000);
+  assert.ok(small > 1000 && large > 10 * small, `excess ${small} for 1,000 numbers, ${large} for 20,000`);
+});
+
+// The emergency block (64 KiB, for small blocks at full memory) is spent by
+// the call that needs it and, with memory still full, not taken back. The
+// next call then has nothing to fall back on (Tools#320): one that allocates
+// a small block infallibly outside a room traps. The parity probes cannot
+// show it for a single call, whose replay starts with the block held, so
+// every result-returning export is called here in that state. Those that
+// trap are exactly the baseline's `spent_block` list.
+test("every export with the emergency block spent and memory full (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+  const file = corpus("valid/fasta-lf.fhr.fasta");
+  const text = (s) => new TextEncoder().encode(s);
+  const FASTA = CONTAINER.FASTA;
+  const GFF3 = CONTAINER.GFF3;
+  const yaml = oracleCore().engine().convert(file, { from: "fasta", to: "metadata-yaml" }).output;
+  const engineOf = (core) => core.raw("fh_engine_new", text("{}")).handle;
+  const none = [];
+  // Per export: what is made before memory is full (its handle comes
+  // first), and the arguments after the handle.
+  const made = (name, ...args) => (core, e) => core.raw(name, e, ...args).handle;
+  const fed = (make, ...calls) => (core, e) => {
+    const s = make(core, e);
+    for (const [name, ...args] of calls) assert.equal(core.raw(name, s, ...args).rc, 0, name);
+    return s;
+  };
+  const same = (core, e) => e;
+  const verify = made("fh_stream_new", 1, FASTA);
+  const strip = made("fh_strip_stream_new", FASTA);
+  const seqcol = made("fh_seqcol_stream_new");
+  const stats = made("fh_vital_stats_stream_new");
+  const combine = made("fh_combine_stream_new", CONTAINER.METADATA_YAML, yaml, FASTA);
+  const convert = made("fh_convert_stream_new", FASTA, CONTAINER.METADATA_JSON);
+  const migrate = made("fh_migrate_stream_new", FASTA, new Uint8Array(0));
+  const hashed = ["fh_combine_stream_hash", file];
+  const migrateHashed = ["fh_migrate_stream_hash", file];
+  const calls = {
+    fh_engine_new: [null, text("{}")],
+    fh_engine_info: [same],
+    fh_verify_bytes: [same, 1, FASTA, file],
+    fh_stream_new: [same, 1, FASTA],
+    fh_stream_feed: [verify, file],
+    fh_stream_finish: [fed(verify, ["fh_stream_feed", file])],
+    fh_gff3_header_report: [same, text("a.gff3"), text("##gff-version 3\n"), -2, none, none],
+    fh_strip_bytes: [same, FASTA, file],
+    fh_strip_stream_new: [same, FASTA],
+    fh_strip_stream_feed: [strip, file],
+    fh_strip_stream_finish: [fed(strip, ["fh_strip_stream_feed", file])],
+    fh_seqcol_bytes: [same, file],
+    fh_seqcol_stream_new: [same],
+    fh_seqcol_stream_feed: [seqcol, file],
+    fh_seqcol_stream_finish: [fed(seqcol, ["fh_seqcol_stream_feed", file])],
+    fh_vital_stats_bytes: [same, file],
+    fh_vital_stats_stream_new: [same],
+    fh_vital_stats_stream_feed: [stats, file],
+    fh_vital_stats_stream_finish: [fed(stats, ["fh_vital_stats_stream_feed", file])],
+    fh_combine_bytes: [same, CONTAINER.METADATA_YAML, yaml, FASTA, file],
+    fh_combine_stream_new: [same, CONTAINER.METADATA_YAML, yaml, FASTA],
+    fh_combine_stream_hash: [combine, file],
+    fh_combine_stream_hash_end: [fed(combine, hashed)],
+    fh_combine_stream_write: [fed(combine, hashed, ["fh_combine_stream_hash_end"]), file],
+    fh_combine_stream_finish: [fed(combine, hashed, ["fh_combine_stream_hash_end"], ["fh_combine_stream_write", file])],
+    fh_convert_bytes: [same, FASTA, file, CONTAINER.METADATA_JSON],
+    fh_convert_stream_new: [same, FASTA, CONTAINER.METADATA_JSON],
+    fh_convert_stream_feed: [convert, file],
+    fh_convert_stream_finish: [fed(convert, ["fh_convert_stream_feed", file])],
+    fh_migrate_bytes: [same, FASTA, file, none],
+    fh_migrate_stream_new: [same, FASTA, none],
+    fh_migrate_stream_hash: [migrate, file],
+    fh_migrate_stream_hash_end: [fed(migrate, migrateHashed)],
+    fh_migrate_stream_write: [fed(migrate, migrateHashed, ["fh_migrate_stream_hash_end"]), file],
+    fh_migrate_stream_finish: [fed(migrate, migrateHashed, ["fh_migrate_stream_hash_end"], ["fh_migrate_stream_write", file])],
+    fh_migrate_ledger_merge: [same, none, none],
+    fh_verify_parent_links: [same, GFF3, text("##gff-version 3\n"), none, 0],
+    fh_fhgm_check_models: [same, text("##gff-version 3\n"), none, FHGM.DRAFT, FHGM.ENABLED],
+  };
+  // No export that returns a result may be missing here.
+  const other = /^fh_(alloc|free|wasm_interface_.*|result_.*|(engine|stream)_free|container_for_name|test_.*)$/;
+  const exported = WebAssembly.Module.exports(oracleModule()).filter((x) => x.kind === "function" && /^fh_/.test(x.name) && !other.test(x.name));
+  assert.deepEqual(Object.keys(calls).sort(), exported.map((x) => x.name).sort(), "every result-returning export has a case");
+  const chunk = (n) => Math.max(16, (n + 4 + 15) & ~15);
+  const trapped = [];
+  for (const [name, [make, ...args]] of Object.entries(calls)) {
+    const flat = (first) => [...first, ...args].map((a) => (a === none ? new Uint8Array(0) : a));
+    // With memory to spare the case is a result (not an argument error).
+    const plain = oracleCore();
+    const ok = plain.raw(name, ...flat(make === null ? [] : [make(plain, engineOf(plain))]));
+    assert.equal(ok.rc, 0, `${name}: ${ok.json}`);
+    const core = oracleCore();
+    const engine = engineOf(core);
+    const handle = make === null ? [] : [make(core, engine)];
+    violations(core);
+    // Memory ends at the first block of an info call, which is served from
+    // the emergency block.
+    setProbe(core, 0);
+    assert.equal(core.raw("fh_engine_info", engine).rc, 0, name);
+    assert.ok(crossings(core).probed, name);
+    // The host's buffers fill the rest, but for this call's inputs.
+    const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
+    leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
+    let error;
+    try {
+      const r = core.raw(name, ...flat(handle));
+      assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
+      // It works in this state on main: a guard (T088) must not refuse it.
+      if (name === "fh_seqcol_stream_finish") assert.equal(r.rc, 0, r.json);
+    } catch (x) {
+      if (!(x instanceof FhError)) throw x;
+      assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
+      error = x.message;
+      assert.equal(refusedIn(error)?.export, name, `${name} trapped for another reason: ${error}`);
+      assert.match(error, /memory allocation of \d+ bytes failed/, name);
+    }
+    if (error !== undefined) trapped.push({ export: name, error });
+  }
+  checkSpentBlock(trapped);
 });

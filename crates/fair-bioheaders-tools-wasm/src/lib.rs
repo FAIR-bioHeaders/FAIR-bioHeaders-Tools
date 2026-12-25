@@ -18,3 +18,7 @@ pub mod api;
 
 #[cfg(target_arch = "wasm32")]
 mod abi;
+
+// After `abi`, so that no item before it moves (the release module is
+// byte-identical without the `room-oracle` feature).
+mod oracle;

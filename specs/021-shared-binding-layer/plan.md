@@ -27,7 +27,8 @@ into sinks: a counting pass sizes the exact buffer, a text pass writes it in `sn
 `camelCase`, and PyO3 builds Python objects from the same walk (R-03). Readers reserve room bounded
 per byte (R-04); stream later calls are sized from parsed values. A room oracle inside the Wasm
 allocator, landed first with a shrinking baseline, proves every reservation against the real
-peak (R-01). In parallel in scope (serially in time), one written file-safety contract with a
+peak, counting the engine's own rooms and probing each allocation past the proven room to tell
+a trap from `FH_E_RANGE` (R-01); the baseline has no entries at all by PR-11. In parallel in scope (serially in time), one written file-safety contract with a
 shared JSON case set binds the engine, JS, Java and the Python wrapper (R-09, R-11), the engine
 gets Windows file identity through the `same-file` crate and a Windows CI lane (R-07, R-08), and
 the decided fixes and every finding F1 to F14 land as tasks.
@@ -181,7 +182,7 @@ is working time including one review round and CI, assuming no large surprise.
 | PR | Title | Depends on | Review | Effort |
 | --- | --- | --- | --- | --- |
 | PR-01 | specs/021 documents (docs only) | — | Sonnet | 1 h |
-| PR-02 | Room oracle in the Wasm allocator, test exports, Node/Java gating, baseline | PR-01 | Fable | 1.5 d |
+| PR-02 | Room oracle in the Wasm allocator (engine rooms, probe), test exports, Node/Java gating, baseline, SC-003 rounds 1 to 4 | PR-01 | Fable | 1.5 d |
 | PR-03 | Windows engine lane, non-gating, with triage list | PR-02 | Sonnet | 0.5 d (+ triage reading) |
 | PR-04 | JSON reader: linear duplicate-key check; long-options test; FR-044 survey | PR-03 | Fable | 0.5 d |
 | PR-05 | `MigrateError::out_of_memory_message()` and its use in Wasm; specs/020 migrate.md "Public items" | PR-04 | Sonnet | 2 h |
@@ -189,8 +190,8 @@ is working time including one review round and CI, assuming no large surprise.
 | PR-07 | Cross-binding options and failure table, with a shrinking known-difference list | PR-06 | Sonnet | 0.5 d |
 | PR-08 | Wasm `migrate` onto the layer (options, ledger entry and merge, M9, M9.2, later room) | PR-07 | Fable (bug hunt) | 1.5 d |
 | PR-09 | Wasm engine options onto the layer (F3) | PR-08 | Fable | 0.5 d |
-| PR-10 | Wasm report, header report, combine/strip/convert documents onto the layer; combine room counts expanded zeros exactly (F14) | PR-09 | Fable (bug hunt) | 1.25 d |
-| PR-11 | Wasm parent links, FHGM, SeqCol, vital stats onto the layer; estimators deleted; oracle baseline empty | PR-10 | Fable (bug hunt) | 1 d |
+| PR-10 | Wasm report, header report, combine/strip/convert documents onto the layer; combine room counts expanded zeros exactly (F14) with SC-003's round-5 case | PR-09 | Fable (bug hunt) | 1.25 d |
+| PR-11 | Wasm parent links, FHGM, SeqCol, vital stats onto the layer; estimators deleted; oracle baseline empty (no entries, fallible ones included) | PR-10 | Fable (bug hunt) | 1 d |
 | PR-12 | C ABI onto the layer | PR-11 | Fable (bug hunt) | 1.5 d |
 | PR-13 | PyO3 onto the layer (`PyBuilder` sink) | PR-12 | Fable (bug hunt) | 1.5 d |
 | PR-14 | Host file-safety contract, case set (≥ 40), schema check, Rust runner (split by the `race` tag, new race hooks) with expected-fail list | PR-13 | Sonnet | 1.25 d |

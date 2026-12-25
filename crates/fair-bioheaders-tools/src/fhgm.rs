@@ -693,6 +693,7 @@ mod room {
                  use a host with more memory"
             ));
         }
+        crate::room_mark::reserved(bytes);
         Ok(())
     }
 

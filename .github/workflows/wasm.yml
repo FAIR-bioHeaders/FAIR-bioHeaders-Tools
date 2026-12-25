@@ -115,13 +115,16 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo clippy --target wasm32-wasip1 --lib --locked -- -D warnings
           cargo clippy --target wasm32-wasip1 --lib --locked --features fault-injection -- -D warnings
+          cargo clippy --all-targets --locked --features room-oracle -- -D warnings
+          cargo clippy --target wasm32-wasip1 --lib --locked --features room-oracle -- -D warnings
+          cargo clippy --target wasm32-wasip1 --lib --locked --features fault-injection,room-oracle -- -D warnings
       - name: Native tests and parity cases
         working-directory: ${{ env.CRATE }}
         env:
           FH_REQUIRE_CORPUS: '1'
           FH_WASM_CASES: ${{ github.workspace }}/target/wasm-parity/cases.jsonl
         run: cargo test --release --locked -- --nocapture
-      - name: Build the module (and a fault-injection build for the trap tests)
+      - name: Build the module (and a fault-injection build for the trap tests, and a room-oracle build, specs/021 R-01)
         working-directory: ${{ env.CRATE }}
         # No absolute paths in the module: the checkout and the cargo home
         # are remapped (release/ENGINE-RELEASE.md, crate README).
@@ -130,13 +133,16 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/target/wasm-out"
           cargo build --target wasm32-wasip1 --release --locked --features fault-injection
           cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-fault.wasm"
+          cargo build --target wasm32-wasip1 --release --locked --features room-oracle
+          cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm-oracle.wasm"
           cargo build --target wasm32-wasip1 --release --locked
           cp "$GITHUB_WORKSPACE/target/wasm32-wasip1/release/fhcore_wasm.wasm" "$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm.wasm"
-      - name: No SIMD or newer features, no unexpected imports, no fault-injection export
+      - name: No SIMD or newer features, no unexpected imports, no fault-injection or room-oracle export
         run: |
           w=target/wasm-out/fhcore_wasm.wasm
           wasm-tools validate --features "$WASM_FEATURES" "$w"
           wasm-tools validate --features "$WASM_FEATURES" target/wasm-out/fhcore_wasm-fault.wasm
+          wasm-tools validate --features "$WASM_FEATURES" target/wasm-out/fhcore_wasm-oracle.wasm
           wasm-tools print "$w" | grep -o '(import "[^"]*" "[^"]*"' | sort > "$RUNNER_TEMP/imports.txt"
           cat "$RUNNER_TEMP/imports.txt"
           for name in $(sed 's/.* "\([^"]*\)"$/\1/' "$RUNNER_TEMP/imports.txt"); do
@@ -154,6 +160,13 @@ jobs:
           wasm-tools print "$w" > "$RUNNER_TEMP/module.wat"
           if grep -q '(export "fh_test_panic"' "$RUNNER_TEMP/module.wat"; then echo "fault-injection export fh_test_panic in the release module"; exit 1; fi
           if grep -q '(export "fh_test_inflater"' "$RUNNER_TEMP/module.wat"; then echo "test-only export fh_test_inflater in the release module"; exit 1; fi
+          # The room oracle (specs/021 R-01) is test-only: no fh_test_room_* export in the
+          # release module, and its own build has them (so the lanes below test something).
+          if grep -q '(export "fh_test_room_' "$RUNNER_TEMP/module.wat"; then echo "room-oracle export fh_test_room_* in the release module"; exit 1; fi
+          wasm-tools print target/wasm-out/fhcore_wasm-oracle.wasm > "$RUNNER_TEMP/oracle.wat"
+          for name in fh_test_room_violations fh_test_room_report fh_test_room_probe fh_test_room_crossings; do
+            grep -q "(export \"$name\"" "$RUNNER_TEMP/oracle.wat" || { echo "the room-oracle build has no $name export"; exit 1; }
+          done
           leaks=$(grep -acE "$GITHUB_WORKSPACE|${CARGO_HOME:-$HOME/.cargo}|/home/runner" "$w" || true)
           if [ "$leaks" != 0 ]; then echo "absolute build paths in the module ($leaks lines)"; exit 1; fi
       - name: Size
@@ -315,10 +328,15 @@ jobs:
           if-no-files-found: error
 
   node:
-    name: node ${{ matrix.node }}
+    # Node 24 is the room oracle's lane (specs/021 R-01, SC-002): its memory
+    # sweeps run on the room-oracle build, every step checked, and the
+    # parity cases are replayed on it too; what it saw goes to the
+    # room-oracle job. Node 20 (the build job) and 22 sweep the release
+    # module.
+    name: node ${{ matrix.node }}${{ matrix.node == '24' && ' (room oracle)' || '' }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -345,7 +363,16 @@ jobs:
           FH_WASM_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-node-${{ matrix.node }}.json
           FH_WASM_NATIVE_RECEIPT: ${{ github.workspace }}/target/receipts/wasm-native-cases.json
           FH_WASM_REQUIRE: '1'
+          FH_WASM_ORACLE_MODULE: ${{ matrix.node == '24' && format('{0}/target/wasm-out/fhcore_wasm-oracle.wasm', github.workspace) || '' }}
+          FH_WASM_ORACLE_SEEN: ${{ matrix.node == '24' && format('{0}/target/oracle-seen', github.workspace) || '' }}
+          FH_WASM_ORACLE_REQUIRE: ${{ matrix.node == '24' && '1' || '' }}
         run: node --test test/*.test.js test/*.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: room-oracle-seen-node-${{ matrix.node }}
+          path: target/oracle-seen
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -358,8 +385,11 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     # The job takes about 43 minutes on main (its memory sweeps), too close
-    # to 45 for shared runners that vary (Tools#336).
-    timeout-minutes: 60
+    # to 45 for shared runners that vary (Tools#336). Java 21 is the room
+    # oracle's lane (specs/021 R-01): its sweeps run on the room-oracle build
+    # (compiled at run time) and the parity cases are replayed on it, which
+    # took 63 minutes on a developer machine.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -384,6 +414,9 @@ jobs:
           cache-dependency-path: ${{ env.CRATE }}/java/pom.xml
       - name: Parity and API tests (Chicory compiler)
         working-directory: ${{ env.CRATE }}/java
+        env:
+          ORACLE: ${{ matrix.java == '21' && format('{0}/target/wasm-out/fhcore_wasm-oracle.wasm', github.workspace) || '' }}
+          ORACLE_REQUIRE: ${{ matrix.java == '21' && 'true' || 'false' }}
         run: >
           mvn -B -ntp verify
           -Dfhcore.wasm="$GITHUB_WORKSPACE/target/wasm-out/fhcore_wasm.wasm"
@@ -392,6 +425,9 @@ jobs:
           -Dfhcore.receipt="$GITHUB_WORKSPACE/target/receipts/wasm-chicory-java-${{ matrix.java }}.json"
           -Dfhcore.nativeReceipt="$GITHUB_WORKSPACE/target/receipts/wasm-native-cases.json"
           -Dfhcore.require=true
+          -Dfhcore.oracleModule="$ORACLE"
+          -Dfhcore.oracleRequire="$ORACLE_REQUIRE"
+          -Dfhcore.oracleSeen="$GITHUB_WORKSPACE/target/oracle-seen"
       - name: The jar carries the module and its build-time translation
         working-directory: ${{ env.CRATE }}/java
         run: |
@@ -416,6 +452,36 @@ jobs:
           name: wasm-receipt-chicory-java-${{ matrix.java }}
           path: target/receipts/wasm-chicory-java-${{ matrix.java }}.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: room-oracle-seen-java-${{ matrix.java }}
+          path: target/oracle-seen
+          if-no-files-found: ignore
+
+  room-oracle:
+    # The room oracle's baseline (specs/021 R-01, SC-002) may only shrink:
+    # the Node and Chicory oracle lanes each wrote what they saw, and an
+    # entry neither saw is stale. Both lanes must have written something,
+    # whatever versions the matrices list: a run without the oracle fails.
+    name: room-oracle baseline
+    needs: [node, chicory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: room-oracle-seen-*
+          merge-multiple: true
+          path: target/oracle-seen
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Both oracle lanes ran, and the baseline has no stale entry
+        run: node "$CRATE/ci/room-oracle-check.mjs" "$GITHUB_WORKSPACE/target/oracle-seen" --require node,java
 
   wasm-ok:
     # The required check for the merge queue: one stable name that reports
@@ -425,7 +491,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # gh pr view (live draft state)
-    needs: [changes, build, deny, notices, packages, node, chicory]
+    needs: [changes, build, deny, notices, packages, node, chicory, room-oracle]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

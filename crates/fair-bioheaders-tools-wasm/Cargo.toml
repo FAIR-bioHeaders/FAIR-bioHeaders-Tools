@@ -29,6 +29,12 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Test-only fh_test_panic export; never in release artifacts.
 fault-injection = ["fair-bioheaders-tools/fault-injection"]
+# Test-only room oracle (specs/021 research R-01): the allocator measures
+# each reservation of room against what the call then allocates, read by
+# the fh_test_room_* exports, and the engine marks its own rooms for it;
+# never in release artifacts (wasm.yml refuses any fh_test_room_* export in
+# the release module; its code is identical with the feature off).
+room-oracle = ["fair-bioheaders-tools/room-oracle"]
 
 [dependencies]
 fair-bioheaders-tools = { path = "../fair-bioheaders-tools" }

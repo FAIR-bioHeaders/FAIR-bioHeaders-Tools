@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -107,7 +108,9 @@ class ParityTest {
                     }
                     return core.raw("fh_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "header_report":
@@ -157,7 +160,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "seqcol":
@@ -200,7 +205,9 @@ class ParityTest {
                     }
                     return core.raw("fh_seqcol_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "vital_stats_stream": {
@@ -238,7 +245,9 @@ class ParityTest {
                     }
                     return core.raw("fh_vital_stats_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "combine":
@@ -315,7 +324,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "convert":
@@ -356,7 +367,9 @@ class ParityTest {
                     }
                     return core.raw("fh_convert_stream_finish", s.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "migrate":
@@ -424,7 +437,9 @@ class ParityTest {
                     released.write(fin.data());
                     return new FhCore.Result(fin.rc(), fin.json(), released.toByteArray(), fin.handle());
                 } finally {
-                    core.call("fh_stream_free", s.handle());
+                    if (!core.poisoned()) {
+                        core.call("fh_stream_free", s.handle());
+                    }
                 }
             }
             case "ledger_merge":
@@ -549,5 +564,80 @@ class ParityTest {
             assertEquals(nat.get("cases").asInt(), n, "case count differs from the native receipt");
             assertEquals(nat.get("byCall"), JSON.valueToTree(byCall), "per-call counts differ from the native receipt");
         }
+    }
+
+    /**
+     * The room oracle over every parity case (specs/021 R-01, SC-002, T008): the cases replayed on
+     * the {@code room-oracle} build ({@code -Dfhcore.oracleModule}), the same bytes required, and
+     * after each case no overrun the baseline does not cover; a case that overran has its
+     * crossings probed ({@link RoomOracle#probeCrossings}).
+     */
+    @Test
+    void theRoomOracleOverEveryParityCase() throws Exception {
+        String cases = System.getProperty("fhcore.cases", "");
+        Assumptions.assumeTrue(RoomOracle.ON && !cases.isEmpty(), "set -Dfhcore.oracleModule and -Dfhcore.cases");
+        String only = System.getProperty("fhcore.oracleOnly", "");
+        FhCore core = RoomOracle.core();
+        Map<String, Integer> engines = new HashMap<>();
+        List<String> differ = new ArrayList<>();
+        int n = 0;
+        int overruns = 0;
+        try (BufferedReader in = Files.newBufferedReader(Path.of(cases), StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                JsonNode c = JSON.readTree(line);
+                String id = c.get("id").asText();
+                if (!only.isEmpty() && !java.util.regex.Pattern.compile(only).matcher(id).find()) {
+                    continue;
+                }
+                n++;
+                String call = c.get("call").asText();
+                // The engine is made before the crossings count (as each probe does).
+                if (c.has("engine") && !call.equals("engine_new") && !engines.containsKey(c.get("engine").asText())) {
+                    engines.put(c.get("engine").asText(),
+                            core.raw("fh_engine_new", (Object) utf8(c.get("engine").asText())).handle());
+                }
+                RoomOracle.check(core, "the engine of parity case " + id);
+                RoomOracle.probe(core, -1);
+                FhCore.Result got = run(core, engines, c);
+                String data = c.get("data_sha256").isNull() ? null : sha256(got.data());
+                String want = c.get("data_sha256").isNull() ? null : c.get("data_sha256").asText();
+                if (got.rc() != c.get("rc").asInt() || !got.json().equals(c.get("json").asText())
+                        || !java.util.Objects.equals(data, want)) {
+                    differ.add(id);
+                }
+                List<JsonNode> found = RoomOracle.check(core, "parity case " + id);
+                overruns += found.size();
+                if (!found.isEmpty() && RoomOracle.shouldProbe(found)) {
+                    RoomOracle.probeCrossings(found, k -> {
+                        try {
+                            FhCore probe = RoomOracle.core();
+                            Map<String, Integer> own = new HashMap<>();
+                            if (c.has("engine") && !call.equals("engine_new")) {
+                                own.put(c.get("engine").asText(),
+                                        probe.raw("fh_engine_new", (Object) utf8(c.get("engine").asText())).handle());
+                                RoomOracle.violations(probe);
+                            }
+                            RoomOracle.probe(probe, k);
+                            String error = null;
+                            try {
+                                run(probe, own, c);
+                            } catch (FhException e) {
+                                // A host error after a refused block, or the trap: probe.poisoned() says which.
+                                error = e.getMessage();
+                            }
+                            return new RoomOracle.Replay(probe, error);
+                        } catch (Exception e) {
+                            throw new RuntimeException(e);
+                        }
+                    }, "parity case " + id);
+                }
+            }
+        }
+        System.out.println("room oracle: " + n + " parity cases, " + overruns + " baseline overruns");
+        assertEquals(List.of(), differ.subList(0, Math.min(50, differ.size())), differ.size() + " cases differ on the oracle build");
     }
 }

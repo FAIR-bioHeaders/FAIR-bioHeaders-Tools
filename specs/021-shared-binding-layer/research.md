@@ -11,26 +11,85 @@ file can only reason about.
 ## R-01 The measuring-allocator oracle
 
 **Decision**: A test-only "room oracle" inside the Wasm module's own allocator
-(`crates/fair-bioheaders-tools-wasm/src/abi.rs:44`, `struct Allocator`), behind a new
-`room-oracle` Cargo feature that release builds never enable (checked as `fault-injection` is
-today: "Release library has no fault-injection export"). It records:
+(`crates/fair-bioheaders-tools-wasm/src/abi.rs:44`, `struct Allocator`, through
+`crates/fair-bioheaders-tools-wasm/src/oracle.rs`), behind a new `room-oracle` Cargo feature that
+release builds never enable (checked as `fault-injection` is today: "Release library has no
+fault-injection export", extended to `fh_test_room_*`). It records:
 
 - the live heap bytes, counting each allocation at the size dlmalloc really takes on wasm32
-  (request rounded up to dlmalloc's 8-byte alignment plus at least its chunk header, and never less
-  than its 16-byte minimum chunk; a `realloc` counted as old plus new
-  until the old block is freed, since that is its peak);
-- for each `reserve_room` call, a *segment*: the reserved bytes `b` and the live bytes `L0` at the
-  reservation, until the next reservation or the end of the export call;
-- a violation when, inside a segment, live bytes exceed `L0 + b`: the export, the reservation's
-  `what` text, `b`, and the excess.
+  (`max(16, round_up(size + 4, 16))`: wasi-libc's dlmalloc aligns to 16 on wasm32, measured on
+  wasm32-wasip1 with toolchain 1.100.0; plus the alignment when it is over 16); a growing `realloc`
+  is counted as old plus new until the old block is freed, since that is its peak; a shrinking
+  `realloc` works in place and only frees the tail, so it never counts as a crossing;
+- a *segment* for each reservation the Wasm crate makes (`reserve_room`, `reserve_migrate_room`,
+  `reserve_document_room`, `reserve_fhgm_room`, `start_room` and the strip-call room of
+  `reserve_strip_call`, all through `oracle::try_room`): the export, the reservation's `what`, the
+  reserved bytes `b` and the live bytes `L0` at the reservation, until the next reservation or
+  the export's stored result. Each export call opens a 0-byte segment first, `what` "no room
+  reserved yet", so what a call allocates before its first reservation is measured too; nothing
+  is measured between calls (the host's `fh_alloc` and `fh_free`, the emergency block taken back);
+- an *engine room*: the engine reserves rooms of its own (`combine::reserve_room`,
+  `combine::room::schema_fits`, the strip headroom, `strip::reserve_and_release`, the parent-link
+  and FHGM rooms) that the Wasm crate's hooks cannot see, so each marks its block while it is
+  held (`fair_bioheaders_tools::room_mark::reserved`, a hidden hook that is an empty inline
+  function without the engine's test-only `room-oracle` feature). A marked block taken and given
+  straight back raises the open segment's ceiling (the segment's `what` becomes "a room the
+  engine reserved" when it had no reservation of its own); any other block, a temporary of any
+  size, is measured like the rest;
+- a violation when, inside a segment, live bytes exceed the ceiling (`L0 + b`, raised by engine
+  rooms): the export, `what`, `b`, the ceiling and the excess. The excess is recorded when it
+  happens, so a later engine room cannot cover an earlier peak.
 
-Two test-only exports read it: `fh_test_room_violations` (count) and `fh_test_room_report` (JSON
-lines of the violations, then cleared). The Node parity replay (`js/test/parity.test.js`) and the
-eleven sweep parts (`js/test/api-memory-*.test.js`) load the oracle build and require zero new
-violations after every case and every step. A *known-violations baseline*
+The allocator cannot tell a fallible allocation (`try_reserve`, as FR-012's document buffers
+are) from an infallible one, and only an infallible one can trap. A *probe* tells them apart:
+`PROVEN` is the live bytes a reservation proved free, an allocation past it is a *crossing*, and
+`fh_test_room_probe(k)` refuses the k-th crossing as if memory ended there, and from then on
+every block that would take live bytes past where memory then ended (the larger of `PROVEN` and
+the live bytes), so a block retried after the emergency block is released meets the memory a
+real end of memory would leave. That end holds between calls too: a host buffer past it is
+refused (`fh_alloc` returns 0) and the emergency block is not taken back, since granting either
+would spend memory a real end never gave and make a later call trap falsely. The tests count a call's crossings on a fresh replay without the
+probe, then replay it once per chosen crossing: every crossing when there are at most 48 (the
+limit, `FH_WASM_ORACLE_PROBES` / `-Dfhcore.oracleProbes`); else 48 evenly
+spaced, the first and the last among them, and for each violation the crossing that first passed its ceiling and the two before it
+(the report's `at`), logged as sampled. A trap is an infallible block outside its room (a real
+miss); a replay that does not trap must report that its probe fired, or the replay took another
+path and the test fails; Probing replays a call
+many times, so each process probes the calls of each export and `what` up to a budget (8
+calls, `FH_WASM_ORACLE_PROBE_CASES` / `-Dfhcore.oracleProbeCases`) and every call that passes
+the largest excess probed so far for it; the T010 review cases are always probed.
+
+Four test-only exports read it: `fh_test_room_violations` (count), `fh_test_room_report` (JSON
+lines of the violations, then cleared), `fh_test_room_probe` and `fh_test_room_crossings`. The
+Node parity replay (`js/test/parity.test.js`), the eleven sweep parts
+(`js/test/api-memory-*.test.js`) and the Chicory parity and sweep tests load the oracle build and
+require no unlisted violation after every case and every step. A *known-violations baseline*
 (`crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json`, keyed by export and
-`what`) holds what the oracle finds on `main` at the phase's start; it may only shrink, and each move PR deletes
-the entries it fixes. The phase ends with the baseline empty (SC-002).
+`what`, each entry with `trap`, `max_excess` (a number per host, Node and Chicory, whose tests load larger inputs: the measured
+largest excess, on a used and on a fresh instance, and a small margin), `cause` and `fix_in`) holds what the oracle finds on `main` at the phase's start; it may
+only shrink, and each move PR deletes the entries it fixes. Both lanes write what they saw, and a
+CI job merges them: it fails when either lane wrote nothing (the oracle did not run), on an entry
+neither saw (stale), and on a `"trap": true` entry that never trapped.
+
+The probes start each call with the emergency block held. A call that spends it while memory
+stays full does not get it back (`rearm`), and the next call has nothing to fall back on
+(Tools#320). A test therefore calls every result-returning export in that state (38, the list
+checked against the module's exports); those that trap must be exactly the baseline's
+`spent_block` list. On `main` 37 of the 38 trap, all but `fh_seqcol_stream_finish`,
+which allocates nothing infallibly before its document's own check of the block (Tools#320), by when
+it can take the block back, and returns its result: it is one gap, in no export in particular, and one guard on entry fixes it (T088).
+
+The phase ends with the baseline empty (SC-002): no
+entries at all, fallible ones included, so each entry is removed either by fixing the
+allocation or by a room that covers the buffer.
+
+Release identity: without the feature every hook is an `#[inline(always)]` no-op, and the release
+module built with `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zlocation-detail=none` is byte-identical to the
+same build of the base; the code section is identical, and only panic `Location` line numbers
+in the data section may differ (the hooks add source lines). PR-02 checks this once, by hand,
+against its base built from the same path (Cargo's `-C metadata` depends on the package path);
+CI does not repeat it, because every later PR changes the release module on purpose. CI guards
+the feature boundary by refusing any `fh_test_room_*` export in the release module.
 
 A native twin is not the primary oracle: on a 64-bit host every pointer and length is twice the
 wasm32 size, so a native count over-states trees and would hide real under-counts of byte
@@ -40,7 +99,9 @@ buffers' headers. It is kept only as a fast `cargo test` pre-check of the sizing
 **Rationale**: the oracle must see the allocator the module really uses, including the emergency
 block (`EMERGENCY_BYTES` 64 KiB, released only for requests of at most 4 KiB) and the inflater
 hand-off, or it measures something else. A baseline lets the oracle land first and gate at once
-without first fixing every estimate.
+without first fixing every estimate. Engine-room detection and the probe were added in PR-02:
+without them the strict oracle reported 937 false violations over the parity cases (engine
+rooms it could not see, and fallible buffers charged as infallible).
 
 **Alternatives considered**: (a) native counting `#[global_allocator]` in a test binary: cheap but
 the wrong sizes (above); (b) gating on the sweeps alone: the sweeps find traps only at the memory
