@@ -1,0 +1,50 @@
+{
+ "about": "What a binding gives today where it differs from cases.json. The runners require these exactly. A fix deletes its entry; none may be added (specs/021 T028, checked in review). python: engine errors lack the kind their exception class says (PR-13). wasm: engine options are read by serde_json and not by the engine: it keeps the last of two equal keys, has its own messages and other limits (finding F3, PR-09).",
+ "capi": {},
+ "python": {
+  "engine/limit-over-its-default": {
+   "rc": 3,
+   "message": "limit yaml_depth = 100000 is above the specification value 64; use raise_limit"
+  },
+  "engine/limit-zero": {
+   "rc": 3,
+   "message": "limit header_bytes must be positive"
+  },
+  "engine/unknown-lane": {
+   "rc": 8,
+   "message": "draft lane \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\" is not available in profile \"family-1\""
+  },
+  "engine/unknown-profile": {
+   "rc": 8,
+   "message": "unknown profile \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\""
+  }
+ },
+ "wasm": {
+  "engine/text/duplicate-limit": {
+   "rc": 0
+  },
+  "engine/text/duplicate-option": {
+   "rc": 0
+  },
+  "engine/text/limit-not-finite": {
+   "rc": 3,
+   "message": "options are not JSON: expected value at line 1 column 27"
+  },
+  "engine/text/limit-overflows": {
+   "rc": 3,
+   "message": "limit header_bytes must be an integer >= 0"
+  },
+  "engine/text/not-json": {
+   "rc": 3,
+   "message": "options are not JSON: EOF while parsing an object at line 1 column 1"
+  },
+  "engine/text/too-deep": {
+   "rc": 3,
+   "message": "limit header_bytes must be an integer >= 0"
+  },
+  "engine/text/white-space": {
+   "rc": 3,
+   "message": "options are not JSON: EOF while parsing a value at line 1 column 2"
+  }
+ }
+}

@@ -1,0 +1,1235 @@
+{
+ "about": "One table for the C ABI, PyO3 and Wasm (specs/021 PR-07, FR-003, FR-006). A migrate case gives an input, engine options and either parts (operations, edits and ledger are JSON text; Python passes each alone) or a whole options text. An engine case gives typed options, or a text for a binding that reads JSON. part_message: the message where Python reads a part by itself, so it names the part and counts from its start. part_expect: the result where that changes more, because the limits apply to each part and operations are read before edits. Not here: same-file, which needs paths and is in each binding's migrate tests; unsupported-container, which the engine never gives; a ledger over metadata_bytes, whose options text is over it first; engine options over metadata_bytes (64 MiB), in the engine's binding tests. count is the number of cases.",
+ "count": 96,
+ "inputs": {
+  "record": {
+   "container": "fasta",
+   "text": ";~schema: https://raw.githubusercontent.com/FAIR-bioHeaders/FHR-Specification/main/fhr.json\n;~schemaVersion: '2.1'\n;~genome: Synthetic genome\n;~taxon:\n;~  name: Homo sapiens\n;~  uri: https://identifiers.org/taxonomy:9606\n;~version: 1.0.0\n;~metadataAuthor:\n;~- name: A. Person\n;~assemblyAuthor:\n;~- name: A. Person\n;~dateCreated: '2026-12-20'\n;~masking: not-masked\n;~checksum: t9fLCr1/dDavu5ZfWCDuiZHEgAwDZoF5V+8tnoWv57U=\n>c1\nACGT\n"
+  },
+  "current": {
+   "container": "fasta",
+   "text": ";~schema: https://w3id.org/fair-bioheaders/fhr/v1.0.0\n;~schemaVersion: '3.0'\n;~genome: Synthetic genome\n;~taxon:\n;~  name: Homo sapiens\n;~  uri: https://identifiers.org/taxonomy:9606\n;~version: 1.0.0\n;~metadataAuthor:\n;~- name: A. Person\n;~assemblyAuthor:\n;~- name: A. Person\n;~dateCreated: '2026-12-20'\n;~masking: not-masked\n;~checksum: eXEn42uGP7Aha1yawNUH8VgrRkxoPoml1nHR1R/KlPQ=\n>c1\nACGT\n"
+  }
+ },
+ "migrate": [
+  {
+   "name": "valid/defaults",
+   "input": "record",
+   "options": "",
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "valid/no-arguments",
+   "input": "record",
+   "parts": {},
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "valid/label-with-quotes-and-controls",
+   "input": "record",
+   "parts": {
+    "label": "a\"b\\c\n\u0001\u007f\u00e9\u2028 '"
+   },
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": "a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "output": true
+   }
+  },
+  {
+   "name": "valid/check",
+   "input": "record",
+   "parts": {
+    "check_only": true
+   },
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": null,
+    "output": false
+   }
+  },
+  {
+   "name": "valid/replace",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"replace\",\"path\":\"/genome\",\"value\":\"Renamed\"}]"
+   },
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 1,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "valid/set",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/genome\",\"value\":\"Edited\"}]"
+   },
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 1,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "valid/exact-number",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-n\",\"value\":123456789012345678901234567890.10}]"
+   },
+   "expect": {
+    "rc": 0,
+    "status": "needs-input",
+    "applied": 1,
+    "file": null,
+    "output": false
+   }
+  },
+  {
+   "name": "valid/ledger",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"l.json\", \"document\": \"{\\\"ledger_version\\\": \\\"1.0\\\", \\\"entries\\\": [{\\\"file\\\": \\\"g.fa\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\\", \\\"new\\\": \\\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\\\"}]}\"}]"
+   },
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "valid/empty-object",
+   "input": "record",
+   "options": "{}",
+   "expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 0,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "bad-options/not-json",
+   "input": "record",
+   "options": "{",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  },
+  {
+   "name": "bad-options/not-an-object",
+   "input": "record",
+   "options": "[]",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document is a JSON object"
+   }
+  },
+  {
+   "name": "bad-options/extra-data",
+   "input": "record",
+   "options": "{} {}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Extra data: line 1 column 4 (char 3)"
+   }
+  },
+  {
+   "name": "bad-options/unknown-key",
+   "input": "record",
+   "options": "{\"nope\":1}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "unknown option \"nope\""
+   }
+  },
+  {
+   "name": "bad-options/unknown-key-quoted",
+   "input": "record",
+   "options": "{\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "unknown option \"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\""
+   }
+  },
+  {
+   "name": "bad-options/duplicate-option",
+   "input": "record",
+   "options": "{\"label\":\"a\",\"label\":\"b\"}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Duplicate JSON object key: 'label'"
+   }
+  },
+  {
+   "name": "bad-options/duplicate-option-quoted",
+   "input": "record",
+   "options": "{\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1,\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":2}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Duplicate JSON object key: 'a\"b\\\\c\\n\\x01\\x7f\u00e9\\u2028 \\''"
+   }
+  },
+  {
+   "name": "bad-options/label-not-a-string",
+   "input": "record",
+   "options": "{\"label\":1}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "label has the wrong type"
+   }
+  },
+  {
+   "name": "bad-options/check-only-not-a-boolean",
+   "input": "record",
+   "options": "{\"check_only\":1}",
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "check_only has the wrong type"
+   }
+  },
+  {
+   "name": "bad-options/part-not-json",
+   "input": "record",
+   "parts": {
+    "operations": "["
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Expecting value: line 1 column 16 (char 15)"
+   },
+   "part_message": "operations: Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "name": "bad-options/part-extra-data",
+   "input": "record",
+   "parts": {
+    "edits": "[] []"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Expecting ',' delimiter: line 1 column 13 (char 12)"
+   },
+   "part_message": "edits: Extra data: line 1 column 4 (char 3)"
+  },
+  {
+   "name": "bad-options/duplicate-key-in-an-operation",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/a\",\"path\":\"/b\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Duplicate JSON object key: 'path'"
+   },
+   "part_message": "operations: Duplicate JSON object key: 'path'"
+  },
+  {
+   "name": "bad-options/duplicate-key-in-a-value",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":{\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1,\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":2}}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Duplicate JSON object key: 'a\"b\\\\c\\n\\x01\\x7f\u00e9\\u2028 \\''"
+   },
+   "part_message": "edits: Duplicate JSON object key: 'a\"b\\\\c\\n\\x01\\x7f\u00e9\\u2028 \\''"
+  },
+  {
+   "name": "bad-options/not-finite",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":[1,NaN]}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: a number at edits[0].value[1] is not finite (R13)"
+   },
+   "part_message": "edits: a number at [0].value[1] is not finite (R13)"
+  },
+  {
+   "name": "bad-options/overflows",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"add\",\"path\":\"/x-a\",\"value\":1e999}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: a number at operations[0].value is not finite (R13)"
+   },
+   "part_message": "operations: a number at [0].value is not finite (R13)"
+  },
+  {
+   "name": "bad-options/not-utf8-escape",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"\\ud800\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: Invalid \\uXXXX escape: line 1 column 45 (char 44)"
+   },
+   "part_message": "operations: Invalid \\uXXXX escape: line 1 column 31 (char 30)"
+  },
+  {
+   "name": "bad-options/edits-not-an-array",
+   "input": "record",
+   "parts": {
+    "edits": "{}"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "edits has the wrong type"
+   }
+  },
+  {
+   "name": "bad-options/ledger-not-an-array",
+   "input": "record",
+   "parts": {
+    "ledger": "{}"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "ledger has the wrong type"
+   }
+  },
+  {
+   "name": "bad-options/ledger-item-not-an-object",
+   "input": "record",
+   "parts": {
+    "ledger": "[1]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "each ledger item is {\"source\": NAME, \"document\": TEXT}"
+   }
+  },
+  {
+   "name": "bad-options/ledger-without-a-document",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\":\"l.json\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "each ledger item is {\"source\": NAME, \"document\": TEXT}"
+   }
+  },
+  {
+   "name": "bad-options/ledger-unknown-key",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\":\"l\",\"document\":\"\",\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "each ledger item is {\"source\": NAME, \"document\": TEXT}"
+   }
+  },
+  {
+   "name": "bad-options/edit-not-an-object",
+   "input": "record",
+   "parts": {
+    "edits": "[1]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "an edit is an object"
+   }
+  },
+  {
+   "name": "bad-options/edit-without-a-path",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"remove\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "an edit has a string \"path\""
+   }
+  },
+  {
+   "name": "bad-options/set-without-a-value",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/genome\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "a set edit has a \"value\""
+   }
+  },
+  {
+   "name": "bad-options/overlapping-edits",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/genome\",\"value\":\"a\"},{\"op\":\"remove\",\"path\":\"/genome\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": "/genome",
+    "message": "edits /genome and /genome overlap: give each value one edit (contracts/migrate.md M6.3)"
+   }
+  },
+  {
+   "name": "bad-options/too-many-operations",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "yaml_nodes": 50
+    }
+   },
+   "parts": {
+    "operations": "[{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "51 operations and edits are over the yaml_nodes limit (50)"
+   }
+  },
+  {
+   "name": "parts/each-under-metadata-bytes",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "metadata_bytes": 300
+    }
+   },
+   "parts": {
+    "operations": "[{\"op\":\"replace\",\"path\":\"/genome\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]",
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document is over the metadata_bytes limit (300 bytes)"
+   },
+   "part_expect": {
+    "rc": 0,
+    "status": "migrated",
+    "applied": 2,
+    "file": null,
+    "output": true
+   }
+  },
+  {
+   "name": "parts/each-under-the-node-limit",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "yaml_nodes": 30
+    }
+   },
+   "parts": {
+    "operations": "[{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"},{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"Synthetic genome\"}]",
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: FHR metadata exceeds 150 YAML nodes"
+   },
+   "part_expect": {
+    "rc": 0,
+    "status": "refused",
+    "applied": 0,
+    "file": null,
+    "output": false
+   }
+  },
+  {
+   "name": "parts/one-level-less",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "yaml_depth": 6
+    }
+   },
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":[[[[[[0]]]]]]}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: metadata is nested too deeply"
+   },
+   "part_expect": {
+    "rc": 0,
+    "status": "refused",
+    "applied": 0,
+    "file": null,
+    "output": false
+   }
+  },
+  {
+   "name": "parts/both-bad-edits-first",
+   "input": "record",
+   "parts": {
+    "edits": "[1]",
+    "operations": "[1]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "an edit is an object"
+   },
+   "part_expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 is not an object"
+   }
+  },
+  {
+   "name": "bad-options/over-metadata-bytes",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "metadata_bytes": 300
+    }
+   },
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document is over the metadata_bytes limit (300 bytes)"
+   },
+   "part_message": "edits is over the metadata_bytes limit (300 bytes)"
+  },
+  {
+   "name": "bad-options/too-deep",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "yaml_depth": 6
+    }
+   },
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":[[[[[[[[[[0]]]]]]]]]]}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: metadata is nested too deeply"
+   },
+   "part_message": "edits: metadata is nested too deeply"
+  },
+  {
+   "name": "bad-options/too-many-nodes",
+   "input": "record",
+   "engine": {
+    "limits": {
+     "yaml_nodes": 50
+    }
+   },
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/x-a\",\"value\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "the options document: FHR metadata exceeds 250 YAML nodes"
+   },
+   "part_message": "edits: FHR metadata exceeds 250 YAML nodes"
+  },
+  {
+   "name": "bad-options/operations-not-an-array",
+   "input": "record",
+   "parts": {
+    "operations": "{}"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "operations has the wrong type"
+   }
+  },
+  {
+   "name": "bad-operation/item-not-an-object",
+   "input": "record",
+   "parts": {
+    "operations": "[1]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 is not an object"
+   }
+  },
+  {
+   "name": "bad-operation/no-op",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"path\":\"/a\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 has no string \"op\""
+   }
+  },
+  {
+   "name": "bad-operation/no-path",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 (remove) has no string \"path\""
+   }
+  },
+  {
+   "name": "bad-operation/no-value",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"add\",\"path\":\"/x-a\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": "/x-a",
+    "message": "operation 0 (add) has no \"value\""
+   }
+  },
+  {
+   "name": "bad-operation/value-of-a-remove",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/genome\",\"value\":1}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 (remove): unknown member \"value\""
+   }
+  },
+  {
+   "name": "bad-operation/unknown-op",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\",\"path\":\"/a\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0: unknown op \"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\""
+   }
+  },
+  {
+   "name": "bad-operation/unknown-member",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/a\",\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": null,
+    "message": "operation 0 (remove): unknown member \"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\""
+   }
+  },
+  {
+   "name": "bad-operation/pointer-without-a-slash",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": "a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "\"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\" is not a JSON Pointer (RFC 6901): it must be empty or start with '/', and '~' must be followed by 0 or 1"
+   }
+  },
+  {
+   "name": "bad-operation/pointer-bad-escape",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '~2\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-operation",
+    "pointer": "/a\"b\\c\n\u0001\u007f\u00e9\u2028 '~2",
+    "message": "\"/a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '~2\" is not a JSON Pointer (RFC 6901): it must be empty or start with '/', and '~' must be followed by 0 or 1"
+   }
+  },
+  {
+   "name": "bad-options/edit-unknown-op",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\",\"path\":\"/a\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": null,
+    "message": "an edit is {\"op\": \"set\", \"path\", \"value\"} or {\"op\": \"remove\", \"path\"}"
+   }
+  },
+  {
+   "name": "bad-options/edit-pointer-without-a-slash",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"remove\",\"path\":\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-options",
+    "pointer": "a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "\"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\" is not a JSON Pointer (RFC 6901): it must be empty or start with '/', and '~' must be followed by 0 or 1"
+   }
+  },
+  {
+   "name": "unsupported-operation/move",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"move\",\"from\":\"/genome\",\"path\":\"/a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "unsupported-operation",
+    "pointer": "/a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "\"move\" is not supported: write the value with \"add\" (contracts/migrate.md M6.1)"
+   }
+  },
+  {
+   "name": "unsupported-operation/copy",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"copy\",\"from\":\"/genome\",\"path\":\"/x\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "unsupported-operation",
+    "pointer": "/x",
+    "message": "\"copy\" is not supported: write the value with \"add\" (contracts/migrate.md M6.1)"
+   }
+  },
+  {
+   "name": "pointer-not-found/operation",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "pointer-not-found",
+    "pointer": "/a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "pointer /a\"b\\c\n\u0001\u007f\u00e9\u2028 ': no such member"
+   }
+  },
+  {
+   "name": "pointer-not-found/edit",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"remove\",\"path\":\"/a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "pointer-not-found",
+    "pointer": "/a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "pointer /a\"b\\c\n\u0001\u007f\u00e9\u2028 ': it does not resolve"
+   }
+  },
+  {
+   "name": "pointer-not-found/parent",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/nope/a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\",\"value\":1}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "pointer-not-found",
+    "pointer": "/nope/a\"b\\c\n\u0001\u007f\u00e9\u2028 '",
+    "message": "pointer /nope/a\"b\\c\n\u0001\u007f\u00e9\u2028 ': its parent does not resolve"
+   }
+  },
+  {
+   "name": "pointer-not-found/index",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"remove\",\"path\":\"/metadataAuthor/7\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "pointer-not-found",
+    "pointer": "/metadataAuthor/7",
+    "message": "pointer /metadataAuthor/7: the array index does not exist"
+   }
+  },
+  {
+   "name": "reserved-pointer/root",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"replace\",\"path\":\"\",\"value\":{}}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "reserved-pointer",
+    "pointer": "",
+    "message": "the root pointer \"\" is reserved: migrate is not a record replacement"
+   }
+  },
+  {
+   "name": "reserved-pointer/operation",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"replace\",\"path\":\"/schemaVersion\",\"value\":\"9\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "reserved-pointer",
+    "pointer": "/schemaVersion",
+    "message": "/schemaVersion is reserved: migrate writes schemaVersion itself (A2)"
+   }
+  },
+  {
+   "name": "reserved-pointer/edit",
+   "input": "record",
+   "parts": {
+    "edits": "[{\"op\":\"set\",\"path\":\"/checksum\",\"value\":\"x\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "reserved-pointer",
+    "pointer": "/checksum",
+    "message": "/checksum is reserved for a file input: migrate recomputes the checksum (A6)"
+   }
+  },
+  {
+   "name": "test-failed/value",
+   "input": "record",
+   "parts": {
+    "operations": "[{\"op\":\"test\",\"path\":\"/genome\",\"value\":\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "test-failed",
+    "pointer": "/genome",
+    "message": "test failed: the value at /genome differs"
+   }
+  },
+  {
+   "name": "bad-ledger/not-json",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"l \\\"\\u00e9\\n.json\", \"document\": \"{\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-ledger",
+    "pointer": null,
+    "message": "l \"\u00e9\n.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  },
+  {
+   "name": "bad-ledger/version",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"l.json\", \"document\": \"{\\\"ledger_version\\\":\\\"9.0\\\",\\\"entries\\\":[]}\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-ledger",
+    "pointer": null,
+    "message": "l.json: ledger_version \"9.0\" is not supported (this engine reads 1.N, N digits)"
+   }
+  },
+  {
+   "name": "bad-ledger/digest",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"l.json\", \"document\": \"{\\\"ledger_version\\\": \\\"1.0\\\", \\\"entries\\\": [{\\\"file\\\": \\\"g.fa\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"x\\\\\\\"\\\\u0001\\\", \\\"new\\\": \\\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\\\"}]}\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "bad-ledger",
+    "pointer": null,
+    "message": "l.json: entry at line 1: old \"x\\\"\\u{1}\" is not a canonical checksum (FORMAT R4)"
+   }
+  },
+  {
+   "name": "ledger-conflict/one-document",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"a\\\"1.json\", \"document\": \"{\\\"ledger_version\\\": \\\"1.0\\\", \\\"entries\\\": [{\\\"file\\\": \\\"g\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\\", \\\"new\\\": \\\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\\\"}, {\\\"file\\\": \\\"h\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\\", \\\"new\\\": \\\"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=\\\"}]}\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "ledger-conflict",
+    "pointer": null,
+    "message": "ledger conflict for AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=: a\"1.json line 1 (file \"g\", AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -> BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=) and a\"1.json line 1 (file \"h\", AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -> CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=) give different new checksums. Decide which run is right (usually the later one), delete the other entry from its ledger file, and rerun"
+   }
+  },
+  {
+   "name": "ledger-conflict/two-documents",
+   "input": "record",
+   "parts": {
+    "ledger": "[{\"source\": \"a\\\"1.json\", \"document\": \"{\\\"ledger_version\\\": \\\"1.0\\\", \\\"entries\\\": [{\\\"file\\\": \\\"g.fa\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\\", \\\"new\\\": \\\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\\\"}]}\"}, {\"source\": \"b\\u00012.json\", \"document\": \"{\\\"ledger_version\\\": \\\"1.0\\\", \\\"entries\\\": [{\\\"file\\\": \\\"g.fa\\\", \\\"header_type\\\": \\\"FHR\\\", \\\"old\\\": \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\\", \\\"new\\\": \\\"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=\\\"}]}\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "ledger-conflict",
+    "pointer": null,
+    "message": "ledger conflict for AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=: a\"1.json line 1 (file \"g.fa\", AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -> BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=) and b\u00012.json line 1 (file \"g.fa\", AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -> CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=) give different new checksums. Decide which run is right (usually the later one), delete the other entry from its ledger file, and rerun"
+   }
+  },
+  {
+   "name": "already-current/operations",
+   "input": "current",
+   "parts": {
+    "operations": "[{\"op\":\"replace\",\"path\":\"/genome\",\"value\":\"x\"}]"
+   },
+   "expect": {
+    "rc": 3,
+    "code": "already-current",
+    "pointer": null,
+    "message": "the record is already current (FHR 3.0): the operations and edits would change it; migrate is not an editor, use combine"
+   }
+  },
+  {
+   "name": "no-target/python-profile",
+   "input": "record",
+   "engine": {
+    "profile": "python"
+   },
+   "parts": {},
+   "expect": {
+    "rc": 3,
+    "code": "no-target",
+    "pointer": null,
+    "message": "the python profile has no FHR 3.0 contract (Specification v1.0.0) to migrate to"
+   }
+  }
+ ],
+ "engine": [
+  {
+   "name": "valid/defaults",
+   "options": {},
+   "expect": {
+    "rc": 0
+   }
+  },
+  {
+   "name": "valid/every-option",
+   "options": {
+    "profile": "family-1",
+    "limits": {
+     "header_bytes": 1000
+    },
+    "raise_limits": {
+     "yaml_depth": 128
+    },
+    "draft_lanes": [
+     "fht"
+    ]
+   },
+   "expect": {
+    "rc": 0
+   }
+  },
+  {
+   "name": "unknown-profile",
+   "options": {
+    "profile": "no \"such\" \u0001\u007f\u00e9"
+   },
+   "expect": {
+    "rc": 8,
+    "message": "incompatible profile: unknown profile \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\""
+   }
+  },
+  {
+   "name": "unknown-lane",
+   "options": {
+    "draft_lanes": [
+     "no \"such\" \u0001\u007f\u00e9"
+    ]
+   },
+   "expect": {
+    "rc": 8,
+    "message": "incompatible profile: draft lane \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\" is not available in profile \"family-1\""
+   }
+  },
+  {
+   "name": "unknown-limit",
+   "options": {
+    "limits": {
+     "no \"such\" \u0001\u007f\u00e9": 1
+    }
+   },
+   "expect": {
+    "rc": 3,
+    "message": "unknown limit \"no \\\"such\\\" \\u{1}\\u{7f}\u00e9\""
+   }
+  },
+  {
+   "name": "unknown-raised-limit",
+   "options": {
+    "raise_limits": {
+     "nope": 1
+    }
+   },
+   "expect": {
+    "rc": 3,
+    "message": "unknown limit \"nope\""
+   }
+  },
+  {
+   "name": "limit-over-its-default",
+   "options": {
+    "limits": {
+     "yaml_depth": 100000
+    }
+   },
+   "expect": {
+    "rc": 3,
+    "message": "invalid argument: limit yaml_depth = 100000 is above the specification value 64; use raise_limit"
+   }
+  },
+  {
+   "name": "limit-zero",
+   "options": {
+    "limits": {
+     "header_bytes": 0
+    }
+   },
+   "expect": {
+    "rc": 3,
+    "message": "invalid argument: limit header_bytes must be positive"
+   }
+  },
+  {
+   "name": "raised-limit-under-its-default",
+   "options": {
+    "raise_limits": {
+     "yaml_depth": 1
+    }
+   },
+   "expect": {
+    "rc": 0
+   }
+  },
+  {
+   "name": "text/not-json",
+   "text": "{",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   }
+  },
+  {
+   "name": "text/not-an-object",
+   "text": "[]",
+   "expect": {
+    "rc": 3,
+    "message": "options must be a JSON object"
+   }
+  },
+  {
+   "name": "text/unknown-option",
+   "text": "{\"a\\\"b\\\\c\\n\\u0001\\u007f\u00e9\\u2028 '\":1}",
+   "expect": {
+    "rc": 3,
+    "message": "unknown option \"a\\\"b\\\\c\\n\\u{1}\\u{7f}\u00e9\\u{2028} '\""
+   }
+  },
+  {
+   "name": "text/duplicate-option",
+   "text": "{\"profile\":\"python\",\"profile\":\"family-1\"}",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: Duplicate JSON object key: 'profile'"
+   }
+  },
+  {
+   "name": "text/duplicate-limit",
+   "text": "{\"limits\":{\"header_bytes\":1,\"header_bytes\":1000}}",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: Duplicate JSON object key: 'header_bytes'"
+   }
+  },
+  {
+   "name": "text/profile-not-a-string",
+   "text": "{\"profile\":1}",
+   "expect": {
+    "rc": 3,
+    "message": "profile must be a string"
+   }
+  },
+  {
+   "name": "text/limits-not-an-object",
+   "text": "{\"limits\":[]}",
+   "expect": {
+    "rc": 3,
+    "message": "limits must be an object"
+   }
+  },
+  {
+   "name": "text/limit-not-an-integer",
+   "text": "{\"limits\":{\"header_bytes\":1.0}}",
+   "expect": {
+    "rc": 3,
+    "message": "limit header_bytes must be an integer >= 0"
+   }
+  },
+  {
+   "name": "text/limit-negative",
+   "text": "{\"limits\":{\"header_bytes\":-1}}",
+   "expect": {
+    "rc": 3,
+    "message": "limit header_bytes must be an integer >= 0"
+   }
+  },
+  {
+   "name": "text/lanes-not-an-array",
+   "text": "{\"draft_lanes\":\"fht\"}",
+   "expect": {
+    "rc": 3,
+    "message": "draft_lanes must be an array"
+   }
+  },
+  {
+   "name": "text/lane-not-a-string",
+   "text": "{\"draft_lanes\":[1]}",
+   "expect": {
+    "rc": 3,
+    "message": "a draft lane must be a string"
+   }
+  },
+  {
+   "name": "text/empty",
+   "text": "",
+   "expect": {
+    "rc": 0
+   }
+  },
+  {
+   "name": "text/white-space",
+   "text": "  ",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: Expecting value: line 1 column 3 (char 2)"
+   }
+  },
+  {
+   "name": "text/too-deep",
+   "text": "{\"limits\":{\"header_bytes\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+   "expect": {
+    "rc": 3,
+    "message": "options are over a limit: metadata is nested too deeply"
+   }
+  },
+  {
+   "name": "text/limit-overflows",
+   "text": "{\"limits\":{\"header_bytes\":1e999}}",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: a number at limits.header_bytes is not finite (R13)"
+   }
+  },
+  {
+   "name": "text/limit-not-finite",
+   "text": "{\"limits\":{\"header_bytes\":NaN}}",
+   "expect": {
+    "rc": 3,
+    "message": "options are not JSON: a number at limits.header_bytes is not finite (R13)"
+   }
+  }
+ ]
+}

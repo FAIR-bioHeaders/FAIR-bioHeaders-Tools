@@ -77,6 +77,21 @@ module says "the module's memory" today; PR-08 takes the shared text).
 
 `VerifyError` and `CombineError` get their mapping in the PR that moves their first binding.
 
+One table checks this in every binding: `crates/fair-bioheaders-tools/tests/data/binding/cases.json`,
+run by `tests/binding_table.rs` of the C ABI and Wasm crates and by `test_binding_table.py`; Node and
+Java replay it through the module. PyO3 reads `operations`, `edits` and `ledger` each alone, which
+stays (specs/020 T054a) and shows in the table:
+
+- a message about a part's text names the part and counts from its start (`part_message`);
+- `metadata_bytes`, the node limit and the depth limit apply to each part, and a part is one level
+  less deep than in a whole document, so PyO3 can accept options near a limit that the C ABI and
+  Wasm refuse, never the reverse (`part_expect`);
+- when two parts are bad, PyO3 reports the first of `operations`, `edits`, `ledger`, and the others
+  the first in the document (`part_expect`).
+
+Everything else that differs today is in `known-differences.json`, which the runners require
+exactly.
+
 ## BL-5 Room
 
 - `RoomPlan { what, bytes, basis }`; `basis` is `Counted`, `PerByte` or `Values` (data-model.md).
