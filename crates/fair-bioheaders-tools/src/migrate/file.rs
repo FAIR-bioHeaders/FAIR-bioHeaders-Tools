@@ -938,21 +938,23 @@ impl<'o> Core<'o> {
             return Err(state("the stream is not in its second pass"));
         };
         let m: &Migration = m;
+        // Nothing to write: no output buffer is made for it.
+        if chunk.is_empty() {
+            return Ok(0);
+        }
         // Per call, as `CombineStream::write` does (Wasm only), with the
         // output buffer that call takes.
-        if !chunk.is_empty() {
-            let buffer = match &mut **writing {
-                Writing::Sequence {
-                    stream,
-                    changed: false,
-                    ..
-                } => stream.write_buffer(chunk),
-                _ => 0,
-            };
-            let room = combine::STREAM_ROOM.saturating_add(buffer);
-            combine::reserve_room(room, "migrate in chunks")
-                .map_err(|e| from_combine(e).with_context(m))?;
-        }
+        let buffer = match &mut **writing {
+            Writing::Sequence {
+                stream,
+                changed: false,
+                ..
+            } => stream.write_buffer(chunk),
+            _ => 0,
+        };
+        let room = combine::STREAM_ROOM.saturating_add(buffer);
+        combine::reserve_room(room, "migrate in chunks")
+            .map_err(|e| from_combine(e).with_context(m))?;
         let written = (|| match &mut **writing {
             Writing::Sequence {
                 stream,
