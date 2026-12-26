@@ -1599,6 +1599,47 @@ impl Engine {
 mod tests {
     use super::*;
 
+    /// A growth of the YAML reader's tables that does not fit is the bounded
+    /// report's failure, in the target's header or the genome's, and never a
+    /// report built without what was read.
+    #[test]
+    fn a_header_report_that_runs_out_of_memory_is_no_report() {
+        use crate::combine::room::armed_everywhere;
+        use crate::yaml_flow::refuse::refusing;
+        let engine = Engine::new().unwrap();
+        let flow = format!("x-a: [{}1]", "1, ".repeat(300));
+        let target = format!("##gff-version 3\n#~{flow}\n");
+        let genome = format!(";~{flow}\n>s\nA\n");
+        let report = || engine.try_gff3_header_report("a.gff3", target.as_bytes(), None);
+        let parent = || {
+            let schema = crate::combine::room::SchemaRoom::arm();
+            let input = GenomeInput {
+                label: "g.fa",
+                container: Some(Container::Fasta),
+                bytes: genome.as_bytes(),
+            };
+            let read = read_parent_bounded(&engine, &input, Memory { bounded: true });
+            (read.is_ok(), schema.fault().is_some())
+        };
+        let (whole, growths) = armed_everywhere(|| refusing(0, report));
+        assert!(whole.is_ok() && growths > 5, "{growths}");
+        assert_eq!(format!("{whole:?}"), format!("{:?}", report()));
+        for nth in 1..=growths {
+            let (got, _) = armed_everywhere(|| refusing(nth, report));
+            let error = got.unwrap_err();
+            assert!(
+                matches!(&error, HeaderReportTryError::OutOfMemory(m) if *m == error.to_string()),
+                "{nth}: {error:?}"
+            );
+        }
+        let ((_, fault), growths) = armed_everywhere(|| refusing(0, parent));
+        assert!(!fault && growths > 5, "{growths}");
+        for nth in 1..=growths {
+            let ((_, fault), _) = armed_everywhere(|| refusing(nth, parent));
+            assert!(fault, "{nth}");
+        }
+    }
+
     #[test]
     fn container_names_follow_the_reference() {
         assert_eq!(container_for_name("genome.fa"), Some(Container::Fasta));

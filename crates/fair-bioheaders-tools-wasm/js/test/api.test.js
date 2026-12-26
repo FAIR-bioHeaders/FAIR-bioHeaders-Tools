@@ -4423,6 +4423,7 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     assert.fail("not a usage error");
   };
   // A record whose contract takes extension fields.
+  const quoting = load().engine();
   const extended = new TextDecoder().decode(engine.convert(corpus("valid/fasta-extension-fields.fhr.fasta"), { from: "fasta", to: "metadata-json" }).output).trimEnd();
   engine.free();
   const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
@@ -4501,6 +4502,11 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
       ["a quoted list of 200,000", `[${Array(200000).fill('"a"').join(",")}]`], ["a mapping of 100,000", `{${Array(100000).fill("a: 1").join(", ")}}`],
       ["a list over 200,000 lines", `[${Array(200000).fill("a").join(",\n")}]`], ["200,000 lists in an item", `- [${Array(200000).fill("[]").join(",")}]`],
       ["a list in a field", `a: [${Array(200000).fill("a").join(",")}]`], ["a list in a list", `a: [[${Array(200000).fill("a").join(",")}]]`],
+      ...["*a ", "&a ", "!a "].map((name) => [`100,000 of ${name}in a field`, `a: [${name.repeat(100000)}]`]),
+      ...["b: ['x']\n", "b: [1 # c\n]\n", "[1] ", "*a ", "&a", "\ufeff", "- \ufeff"].map((first) => [`a list after ${JSON.stringify(first)}`, `${first}[${Array(100000).fill("a").join(",")}]`]),
+      ["100,000 document markers in a list", `[${"\n---\n".repeat(100000)}`],
+      ["a directive of 200,000 words", `%A${" b".repeat(200000)}\na: 1`],
+      ["1,000,000 bytes of aliases", "*a ".repeat(333333)],
       ["20,000 pairs in lists", `a: {b: [[${Array(20000).fill("a: b").join(",")}]]}`],
     ].flatMap(([what, yaml]) => [
       [`queued: verify, ${what}`, (e) => e.verify(new TextEncoder().encode(`${yaml.replace(/^/gm, ";~")}\n>s\nACGT\n`), { container: "fasta" })],
@@ -4514,6 +4520,10 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
         const metadata = JSON.stringify({ ...JSON.parse(extended), [key]: value });
         const what = `${key.length > 20 ? "a key" : key} of ${n} ${JSON.stringify(c)}`;
         const options = { metadataContainer: "metadata-json", container: "fasta" };
+        // The report does quote the text: some message is as long.
+        const report = quoting.validate(metadata, { container: "metadata-json" });
+        const longest = Math.max(0, ...report.diagnostics.map((d) => d.message.length));
+        assert.ok(longest >= n || (key === "checksum" && report.outcome !== "valid"), `${what}: the longest message has ${longest} chars`);
         return [
           [`quoted: a combine, ${what}`, (e) => e.combine(metadata, file, options)],
           [`quoted: a combine stream, ${what}`, (e) => e.combineStream(metadata, options).free()],
@@ -4621,7 +4631,9 @@ test("the header report under the room oracle (spec 021 T039)", { skip: skip || 
     e.free();
     return bytes(target.replace(/#~checksum: .*/, `#~checksum: ${computed}`));
   })();
-  const READ = (r) => assert.notEqual(r.report?.genome_match ?? r.raised ?? r.diagnostic, null, "the genome was not read");
+  // The same target alone gives a report, so another outcome is the genome's.
+  assert.equal(load().engine().headerReport("a.gff3", linked).report.genome_link.ok, true);
+  const READ = (r) => assert.ok(r.status !== "report" || r.report.genome_match !== null, "the genome was not read");
   // Outermost flow collections: PyYAML's reading is checked whole before the
   // first node, in tables that grow past the node limit (T090).
   const flows = [

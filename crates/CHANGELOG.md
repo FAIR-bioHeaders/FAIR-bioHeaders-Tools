@@ -16,11 +16,13 @@ are released together from `core-vX.Y.Z` tags; see
   runs out.** It reserved no room and could trap. It now reserves what
   verify does, so a module with little memory left can refuse a report that
   it gave before (a header of 1,200 genome links takes about 12 MB).
-- **Two traps with memory nearly full are fixed in the Wasm module's verify,
-  validate, combine, convert, parent-link, FHGM and migrate calls:** a
+- **Two traps with memory nearly full are fixed in the Wasm module:** a
   record refused for a long text whose message escapes it (50,000 DEL
-  characters in `version`), and a one-line YAML list or mapping with many
-  items where a key could start (40,000 items). Both are now `FH_E_RANGE`.
+  characters in `version`), in combine and convert; and YAML whose tokens the
+  parser queues before its first event, such as a one-line list of 40,000
+  items where a key could start, in every call that reads YAML in reserved
+  room. Both are now `FH_E_RANGE`. The parser's queue is counted first
+  (`yaml_queue`), and such a text now needs that room free.
 - The memory estimate for a record counts the zeros of a number such as
   `9e999` exactly, where it could count none (specs/021 F14; no input reached
   it, as such a number is refused first), none for a fraction whose own digits

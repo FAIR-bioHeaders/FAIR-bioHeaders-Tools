@@ -468,8 +468,9 @@ the metadata, so about 0.5 GiB at the default limit.
   events' copies) grows fallibly: a growth that does not fit is
   `FH_E_RANGE`, not a trap (T090, Tools#336). A collection that may itself
   be a key (at a line's start, after `- `, or inside another) is also queued
-  whole by the parser before its first event, about 80 bytes a token while
-  the queue grows: those calls reserve that first, by its delimiters.
+  whole by the parser before its first event, up to about 80 bytes a token
+  and 160 a scalar: those calls count its tokens and reserve that first (the
+  engine's `yaml_queue`).
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine

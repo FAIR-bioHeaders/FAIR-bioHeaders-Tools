@@ -66,6 +66,8 @@ pub mod value;
 pub mod vitalstats;
 pub mod yaml;
 mod yaml_flow;
+#[doc(hidden)]
+pub mod yaml_queue;
 
 pub use combine::{CombineError, CombinePhase, CombineStream, CombineSummary, Combined};
 pub use convert::{ConvertStream, Converted};
