@@ -613,7 +613,8 @@ pub(crate) fn record_size(record: &Value) -> (usize, usize) {
         match value {
             Value::String(s) => *text = text.saturating_add(s.len()),
             Value::Number(n) => {
-                *text = text.saturating_add(n.expanded_digits().saturating_add(32));
+                // The mantissa too: nothing else charges its digits.
+                *text = text.saturating_add(n.text_bytes_bound().saturating_add(32));
             }
             Value::Array(items) => items.iter().for_each(|v| count(v, nodes, text)),
             Value::Object(entries) => {
@@ -632,8 +633,9 @@ pub(crate) fn record_size(record: &Value) -> (usize, usize) {
 }
 
 /// The number of YAML nodes in `value` (each scalar, sequence and mapping,
-/// and each mapping key), and the digits its numbers' exponents expand to
-/// ([`room::PER_EXPONENT_DIGIT`]).
+/// and each mapping key), and the zeros its numbers' exponents expand to
+/// ([`room::PER_EXPONENT_DIGIT`]; the callers charge the mantissas with the
+/// header's or the metadata's bytes).
 fn count_nodes(value: &Value) -> (usize, usize) {
     let mut count = 0usize;
     let mut expansion = 0usize;
@@ -641,7 +643,7 @@ fn count_nodes(value: &Value) -> (usize, usize) {
     while let Some(v) = stack.pop() {
         count += 1;
         match v {
-            Value::Number(n) => expansion = expansion.saturating_add(n.expanded_digits()),
+            Value::Number(n) => expansion = expansion.saturating_add(n.canonical_zeros()),
             Value::Array(items) => stack.extend(items.iter()),
             Value::Object(entries) => {
                 count += entries.len();
@@ -3675,11 +3677,22 @@ mod tests {
             )
             .unwrap();
         let (_, expansion) = count_nodes(&record);
-        // `1.5e300` is held as 15e299; past the cutoff nothing.
-        assert!(
-            (299 + 12 + 7..=300 + 12 + 7).contains(&expansion),
-            "{expansion}"
-        );
+        // `1.5e300` is held as 15e299, `2E-12` has 11 zeros after its
+        // point; past the cutoff nothing.
+        assert_eq!(expansion, 299 + 11 + 7);
+        // F14 (spec 021): a number written out at exactly 1,000 digits.
+        let edge = |text: &str| Value::Number(crate::value::Number::parse_json(text).unwrap());
+        assert_eq!(count_nodes(&edge("9e999")), (1, 999));
+        // A record's text holds each number as it is written out, a long
+        // mantissa included.
+        let digits = "7".repeat(900);
+        for text in ["9e999", "1e-1000", "7", &digits, &format!("0.{digits}")] {
+            let value = edge(text);
+            let Value::Number(n) = &value else {
+                unreachable!()
+            };
+            assert!(record_size(&value).1 >= n.json_text().len(), "{text}");
+        }
         // Re-review of #308 (N-2): the cutoff allows for normalization,
         // which moves the exponent by up to the mantissa's digits:
         // `10000e-1004` is held as 1e-1000 and expanded, so it is charged;
@@ -3703,11 +3716,20 @@ mod tests {
             "1e999",
             "1.5e300",
             "-25.00e-1001",
+            // Where the old count of a mantissa's digits was one too many.
+            "9e999",
+            "8e999",
+            "-9.9e998",
+            "9e998",
+            "-8e999",
+            "9.99e997",
+            "9e-1000",
+            "-9e-999",
         ] {
             let text = format!("[{number}]");
             let held = crate::value::Number::parse_json(number)
                 .unwrap()
-                .expanded_digits();
+                .canonical_zeros();
             let charged = text_estimate(text.as_bytes(), 1000).1;
             assert!(charged >= held, "{number}: {charged} < {held}");
         }

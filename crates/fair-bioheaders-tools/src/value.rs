@@ -138,39 +138,6 @@ impl DigitText<'_> {
                 .eq(other.head.bytes().chain(other.tail.bytes()))
     }
 
-    /// The bit length of the digits' value, for at most 1,000 digits,
-    /// computed without allocating (a value below 10^1000 has at most
-    /// 3,322 bits: 52 words).
-    fn short_bits(self) -> u64 {
-        const WORDS: usize = 53;
-        debug_assert!(self.len() <= 1000);
-        let mut words = [0u64; WORDS];
-        let mut used = 0;
-        let mut bytes = self.head.bytes().chain(self.tail.bytes()).peekable();
-        while bytes.peek().is_some() {
-            // Up to 19 digits at a time: words = words * 10^count + chunk.
-            let (mut chunk, mut scale) = (0u64, 1u64);
-            for b in bytes.by_ref().take(19) {
-                chunk = chunk * 10 + u64::from(b - b'0');
-                scale *= 10;
-            }
-            let mut carry = u128::from(chunk);
-            for word in &mut words[..used] {
-                let t = u128::from(*word) * u128::from(scale) + carry;
-                *word = t as u64;
-                carry = t >> 64;
-            }
-            if carry != 0 && used < WORDS {
-                words[used] = carry as u64;
-                used += 1;
-            }
-        }
-        match used {
-            0 => 0,
-            n => 64 * (n as u64 - 1) + u64::from(64 - words[n - 1].leading_zeros()),
-        }
-    }
-
     /// The digits' value.
     fn to_biguint(self) -> BigUint {
         if self.tail.is_empty() {
@@ -763,48 +730,6 @@ impl Number {
         out
     }
 
-    /// About how many digits [`Number::canonical`] adds to the mantissa's
-    /// (the zeros an exponent expands to): the exponent's size, or 0 when
-    /// the canonical text keeps the exponent (past 1,000 digits). No
-    /// allocation: the mantissa's digits are counted from its bits, at most
-    /// one too many (so a mantissa of more than 1,000 digits is never
-    /// expanded, and a shorter one's bits are counted on the stack).
-    pub(crate) fn expanded_digits(&self) -> usize {
-        // Nothing to expand (and every binary value is an integer).
-        if self.exponent == 0 {
-            return 0;
-        }
-        let &Digits::Lexeme { head, tail_end } = &self.digits else {
-            return 0;
-        };
-        let tail = tail_range(head, tail_end);
-        let digits = DigitText {
-            head: &self.lexeme[head.0..head.1],
-            tail: &self.lexeme[tail.0..tail.1],
-        };
-        if digits.is_empty() {
-            return 0;
-        }
-        let expanded = if self.exponent >= 0 {
-            // The count from the bits is the digits' or one more.
-            if digits.len() > 1000 {
-                false
-            } else {
-                let length =
-                    (digits.short_bits() as f64 * std::f64::consts::LOG10_2).floor() as i64 + 1;
-                length.saturating_add(self.exponent) <= 1000
-            }
-        } else {
-            // Not `-exponent`, which overflows for `i64::MIN` (Tools#334).
-            self.exponent >= -1000
-        };
-        if expanded {
-            usize::try_from(self.exponent.unsigned_abs()).unwrap_or(0)
-        } else {
-            0
-        }
-    }
-
     /// An upper bound of the bytes a copy of this number holds and its
     /// canonical text writes, without building that text: its source text
     /// ([`Number::lexeme`], which a copy keeps: `1.` and 900,000 zeros is
@@ -1263,8 +1188,7 @@ mod tests {
     /// more than `i64::MAX` less its digit count (`length + exponent`):
     /// `1e9223372036854775807`. A debug build panicked there; a release
     /// build wrapped and asked for about 2^63 bytes, aborting the process.
-    /// Its `expanded_digits` overflowed for `i64::MIN` only. These calls
-    /// are now total; for such `n` they are compared with the exact
+    /// These calls are now total; for such `n` they are compared with the exact
     /// expected results instead of the old implementation's.
     fn overflowed_before_334(n: &Number) -> bool {
         if n.exponent == 0 || n.is_zero() {
@@ -1510,17 +1434,6 @@ mod tests {
                 "{}",
                 at("overflows_binary64")
             );
-            if new.exponent == i64::MIN && !new.is_zero() {
-                // The old one overflowed (`-i64::MIN`): a panic in a debug
-                // build, 2^63 in a release build. Never expanded.
-                assert_eq!(new.expanded_digits(), 0, "{}", at("expanded_digits"));
-            } else {
-                agree(
-                    &at("expanded_digits"),
-                    || new.expanded_digits().to_string(),
-                    || old.expanded_digits().to_string(),
-                );
-            }
             if new.kind() == NumberKind::Int {
                 assert_eq!(new.int_text(), old.int_text(), "{}", at("int_text"));
             }
@@ -1685,27 +1598,6 @@ mod tests {
             .unwrap();
         assert_eq!(back, read);
         assert!(matches!(back.get("x-n"), Some(Value::Number(n)) if n.kind() == NumberKind::Int));
-    }
-
-    #[test]
-    fn short_bit_lengths_are_exact() {
-        let mut rng = Rng(1000);
-        for n in (0..=1000).step_by(7).chain([999, 1000]) {
-            for _ in 0..4 {
-                let digits = rng.digits(n);
-                let text = DigitText {
-                    head: &digits[..n / 3],
-                    tail: &digits[n / 3..],
-                };
-                assert_eq!(text.short_bits(), text.to_biguint().bits(), "{digits}");
-            }
-        }
-        let nines = "9".repeat(1000);
-        let all = DigitText {
-            head: &nines,
-            tail: "",
-        };
-        assert_eq!(all.short_bits(), all.to_biguint().bits());
     }
 
     #[test]
@@ -2004,7 +1896,7 @@ mod tests {
             assert_eq!(n.json_text(), text, "{lexeme}");
             assert_eq!(n.to_string(), text, "{lexeme}");
             assert_eq!(n.scientific(), text, "{lexeme}");
-            assert_eq!(n.expanded_digits(), 0, "{lexeme}");
+            assert_eq!(n.canonical_zeros(), 0, "{lexeme}");
             assert_eq!(n.is_integral(), *exponent >= 0, "{lexeme}");
             assert_eq!(n.to_bigint(), None, "{lexeme}");
             assert_eq!(n.as_i64(), None, "{lexeme}");
@@ -2063,7 +1955,7 @@ mod tests {
             "0.0e9223372036854775807",
         ] {
             let n = Number::parse_json(zero).unwrap();
-            assert_eq!((n.canonical(), n.expanded_digits()), ("0".to_owned(), 0));
+            assert_eq!((n.canonical(), n.canonical_zeros()), ("0".to_owned(), 0));
         }
     }
 
