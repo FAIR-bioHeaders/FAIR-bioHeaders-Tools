@@ -4507,6 +4507,7 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
       ["100,000 document markers in a list", `[${"\n---\n".repeat(100000)}`],
       ["a directive of 200,000 words", `%A${" b".repeat(200000)}\na: 1`],
       ["1,000,000 bytes of aliases", "*a ".repeat(333333)],
+      ["a list of 524,283 after 12 aliases", `${"*a ".repeat(12)}[${Array(524283).fill("a").join(",")}]`],
       ["20,000 pairs in lists", `a: {b: [[${Array(20000).fill("a: b").join(",")}]]}`],
     ].flatMap(([what, yaml]) => [
       [`queued: verify, ${what}`, (e) => e.verify(new TextEncoder().encode(`${yaml.replace(/^/gm, ";~")}\n>s\nACGT\n`), { container: "fasta" })],

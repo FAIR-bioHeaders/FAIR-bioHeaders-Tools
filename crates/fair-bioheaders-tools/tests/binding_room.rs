@@ -119,20 +119,16 @@ fn yaml_queue(over: &mut Vec<String>) {
         }
         PEAK.load(SeqCst) - start
     };
-    // The size of a token on this target, from two queues of empty scalars.
-    let slot = |n: usize| {
-        let text = format!("[{}]", vec!["[]"; n].join(","));
-        (taken(&text), queued(&text).slots())
-    };
-    let ((a, m), (b, n)) = (slot(1300), slot(2700));
-    assert_eq!((m, n), (4096, 8192));
-    let token = ((b - a) * 2).div_ceil((n - m) * 3) + 1;
+    // The size of a token on this target, from two queues of empty lists: of
+    // 3,901 tokens (4,096 slots) and 8,101 (8,192).
+    let lists = |n: usize| taken(&format!("[{}]", vec!["[]"; n].join(",")));
+    let token = ((lists(2700) - lists(1300)) * 2).div_ceil(4096 * 3) + 1;
     assert!((52..=160).contains(&token), "{token} bytes a token");
-    let room = |q: Queued, text: usize| {
+    let room = |slots: usize, q: Queued, text: usize| {
         // The parser's own state, and a line's 1,024 chars in the block
         // context, are in the fixed room of a read.
         let line = 2048 * token * 3 / 2 + 1024 * 16;
-        (q.slots() * token * 3 / 2 + q.scalars * 160).max(line) + text * 8 + (24 << 10)
+        (slots * token * 3 / 2 + q.scalars * 160).max(line) + text * 3 + (24 << 10)
     };
     let pieces = [
         "[",
@@ -226,17 +222,33 @@ fn yaml_queue(over: &mut Vec<String>) {
         ("{", "{}?"),
         ("a: {b: [[", "a: b,"),
     ];
-    let mut check = |text: &str| {
+    // `line`: whether many tokens stand before the collection on its line, for
+    // which `slots` has an allowance that would hide a miss elsewhere.
+    let mut check = |text: &str, line: bool| {
         let (took, count) = (taken(text), queued(text));
-        let room = room(count, text.len());
+        let slots = if line {
+            count.slots()
+        } else {
+            (count.tokens + 40).next_power_of_two()
+        };
+        let room = room(slots, count, text.len());
         if took > room {
             let shown: String = text.chars().take(60).collect();
             over.push(format!("queue of {shown:?}: {took} of {room}, {count:?}"));
         }
-        took > 4000 * token
+        took > 3000 * token
     };
     for (first, run) in found {
-        check(&format!("{first}{}", run.repeat(20_000)));
+        check(&format!("{first}{}", run.repeat(20_000)), false);
+    }
+    // Just under a doubling, with tokens before it on the line.
+    for before in ["", "*a ", "&a !t ", "'a' "] {
+        for n in [(1 << 14) - 5, (1 << 15) - 5, (1 << 17) - 5] {
+            for line in [1, 12, 200] {
+                let list = "a,".repeat(n);
+                check(&format!("{}[{list}]", before.repeat(line)), true);
+            }
+        }
     }
     let mut held = 0;
     let rounds = if by_hand.is_some() { 20_000 } else { 3_000 };
@@ -246,9 +258,10 @@ fn yaml_queue(over: &mut Vec<String>) {
         let mut text: String = (0..next(7)).map(|_| pieces[next(pieces.len())]).collect();
         text.push_str(["", "[", "[", "{", "a: [", "a: {", "\n["][next(7)]);
         let run: String = (0..=next(3)).map(|_| pieces[next(pieces.len())]).collect();
-        text.push_str(&run.repeat(4000));
+        // Not one length: each count is near a doubling sometimes.
+        text.push_str(&run.repeat(3000 + next(3000)));
         text.push_str(["", "]", "}", "]: 1", "\n"][next(5)]);
-        held += usize::from(check(&text));
+        held += usize::from(check(&text, false));
     }
     // The runs do queue, or this shows nothing.
     assert!(held > rounds / 50, "{held} of {rounds} texts were queued");

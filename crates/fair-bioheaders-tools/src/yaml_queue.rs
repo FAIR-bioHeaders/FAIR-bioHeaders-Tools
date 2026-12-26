@@ -15,9 +15,11 @@
 
 /// Tokens a read may hold at once: a few are no matter.
 const FEW: usize = 64;
+/// The chars, so at most the tokens, a key can wait for in the block context.
+const LINE: usize = 1024;
 /// Bytes of a token in the queue (saphyr-parser 0.4: 52 in Wasm).
 const TOKEN: usize = 56;
-/// Bytes of a scalar's own block (the parser gives each at least 129).
+/// Bytes of a scalar's own buffer (the parser gives each at least 129).
 const SCALAR: usize = 160;
 /// Beside the queue, what `yaml_flow`'s check of the collection holds: a
 /// token of its own and the text as chars (these grow fallibly), and the
@@ -29,7 +31,7 @@ const PER_TEXT_BYTE: usize = 7;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Queued {
     pub tokens: usize,
-    /// Those with a text of their own.
+    /// The buffers of those with a text of their own.
     pub scalars: usize,
 }
 
@@ -44,10 +46,13 @@ impl Queued {
         self.scalars = self.scalars.max(other.scalars);
     }
 
-    /// The slots of the queue: it grows by doubling.
+    /// The slots of the queue: it grows by doubling. Beside the tokens
+    /// counted, those before the collection on its line, where a key may
+    /// wait for up to [`LINE`] chars (a dozen aliases before a list of
+    /// 524,283 items took the queue past a doubling; review of PR-10).
     pub fn slots(self) -> usize {
         self.tokens
-            .saturating_add(8)
+            .saturating_add(LINE + 8)
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX)
     }
@@ -167,7 +172,8 @@ fn in_plain(last: Option<u8>) -> bool {
 const WORK: usize = 32;
 
 /// The tokens of `bytes`, whatever they are part of: each is one of these
-/// bytes, or a scalar (or a directive's word) after one.
+/// bytes, or a scalar (or a directive's word) after one, with up to two
+/// buffers.
 fn at_most(bytes: &[u8]) -> Queued {
     let marks = bytes
         .iter()
@@ -175,7 +181,7 @@ fn at_most(bytes: &[u8]) -> Queued {
         .count();
     Queued {
         tokens: marks.saturating_mul(5).saturating_add(1),
-        scalars: marks.saturating_add(1),
+        scalars: marks.saturating_add(1).saturating_mul(2),
     }
 }
 
@@ -291,6 +297,7 @@ fn collection(bytes: &[u8], mut at: usize) -> Collection {
                 (1, 1)
             }
             _ => {
+                let from = at;
                 while let Some(&c) = bytes.get(at) {
                     let ends = match c {
                         b'-' | b'.' => marker(bytes, at),
@@ -303,7 +310,9 @@ fn collection(bytes: &[u8], mut at: usize) -> Collection {
                     }
                     at += 1;
                 }
-                (1, 1)
+                // One of several words takes a buffer twice the size.
+                let words = bytes[from..at].iter().any(|b| is_space(Some(b)));
+                (1, 1 + usize::from(words))
             }
         };
         whole.add(tokens, scalars);
