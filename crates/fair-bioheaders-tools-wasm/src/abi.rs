@@ -298,10 +298,11 @@ fn begin_migrate(export: &'static str) -> bool {
 /// emergency block and memory is too full to take it back, so any small
 /// allocation of this one could meet full memory and trap (specs/021 T088).
 fn begin(export: &'static str) -> bool {
-    oracle::enter(export);
+    // Before the export's first segment opens: a block taken back is not
+    // the call's.
     let held = emergency_block_held();
-    if !held {
-        oracle::leave();
+    if held {
+        oracle::enter(export);
     }
     held
 }

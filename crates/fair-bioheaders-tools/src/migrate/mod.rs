@@ -463,12 +463,20 @@ impl MigrateError {
 
     /// The same error with the source the call had read (M9.2: `source`
     /// is filled when selection had run), whatever its kind.
+    /// In Wasm the copy needs room; without it the error has no context.
     pub(crate) fn with_context(mut self, m: &Migration) -> MigrateError {
-        {
-            let context = self.context_mut();
-            if context.0.is_none() {
-                context.0 = Some(Box::new(m.seen()));
-            }
+        let context = self.context_mut();
+        if context.0.is_none() {
+            context.0 = m.seen().map(Box::new);
+        }
+        self
+    }
+
+    /// [`MigrateError::with_context`] from the source's report.
+    fn with_report(mut self, report: &Report) -> MigrateError {
+        let context = self.context_mut();
+        if context.0.is_none() {
+            context.0 = Migration::read_from(report).map(Box::new);
         }
         self
     }
@@ -1114,27 +1122,32 @@ impl Migration {
         }
     }
 
-    /// What a source's report says before anything is decided: its
-    /// container, selection, `schema` and `schemaVersion` (M9.2 context).
     /// What an error document keeps of `self` (M9.2): the source read.
-    pub(crate) fn seen(&self) -> Migration {
+    /// `None` when there is no room for the copy (Wasm only).
+    pub(crate) fn seen(&self) -> Option<Migration> {
+        context_room([&self.source_schema, &self.source_schema_version].map(Option::as_ref))?;
         let mut seen = Migration::new(MigrateStatus::Refused);
         seen.container = self.container;
         seen.compression = self.compression;
         seen.source = self.source.clone();
         seen.source_schema = self.source_schema.clone();
         seen.source_schema_version = self.source_schema_version.clone();
-        seen
+        Some(seen)
     }
 
-    fn read_from(report: &Report) -> Migration {
+    /// What a source's report says before anything is decided: its
+    /// container, selection, `schema` and `schemaVersion` (M9.2 context).
+    /// `None` when there is no room for the copy (Wasm only).
+    fn read_from(report: &Report) -> Option<Migration> {
         let record = report.metadata.as_ref();
+        let member = |key| record.and_then(|r| r.get(key));
+        context_room([member("schema"), member("schemaVersion")])?;
         let mut m = Migration::new(MigrateStatus::Refused);
         m.container = (report.container != Container::Auto).then_some(report.container);
         m.source = report.selection.clone();
-        m.source_schema = record.and_then(|r| r.get("schema")).cloned();
-        m.source_schema_version = record.and_then(|r| r.get("schemaVersion")).cloned();
-        m
+        m.source_schema = member("schema").cloned();
+        m.source_schema_version = member("schemaVersion").cloned();
+        Some(m)
     }
 
     /// Whether a `LIMIT.*` diagnostic decided a refusal: exit 4, not 1
@@ -1192,6 +1205,15 @@ pub(crate) fn every_step(_: &CallStep<'_>) -> bool {
 pub(crate) struct Prepared {
     /// The merged ledger (M8.1).
     pub(crate) ledger: Ledger,
+}
+
+/// Reserve room (Wasm only) for an error's copy of the source it had read:
+/// `values`, which may be large, and the selection.
+fn context_room(values: [Option<&Value>; 2]) -> Option<()> {
+    let bytes = values.into_iter().flatten().fold(4096usize, |sum, v| {
+        sum.saturating_add(crate::binding::room::clone_bytes(v))
+    });
+    crate::combine::reserve_room(bytes, "keep the source an error names").ok()
 }
 
 /// M3.1 step 1: the options that are wrong on their own, decided before the
@@ -1395,7 +1417,7 @@ pub(crate) fn migrate_record(
     crate::engine::guard(|| {
         migrate_record_unguarded(engine, prepared, options, report, false, None)
     })
-    .map_err(|e| e.with_context(&Migration::read_from(report)))
+    .map_err(|e| e.with_report(report))
 }
 
 /// [`migrate_record`] of a file input whose held lines passed
@@ -1416,7 +1438,7 @@ pub(crate) fn migrate_record_held(
     crate::engine::guard(|| {
         migrate_record_unguarded(engine, prepared, options, report, false, Some(held))
     })
-    .map_err(|e| e.with_context(&Migration::read_from(report)))
+    .map_err(|e| e.with_report(report))
 }
 
 /// [`migrate_record`] of a file input's header block alone, read with
@@ -1432,7 +1454,7 @@ pub(crate) fn migrate_header_record(
     report: &Report,
 ) -> Result<Migration, MigrateError> {
     crate::engine::guard(|| migrate_record_unguarded(engine, prepared, options, report, true, None))
-        .map_err(|e| e.with_context(&Migration::read_from(report)))
+        .map_err(|e| e.with_report(report))
 }
 
 fn migrate_record_unguarded(

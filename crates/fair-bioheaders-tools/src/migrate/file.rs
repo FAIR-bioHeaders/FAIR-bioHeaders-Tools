@@ -75,7 +75,7 @@ fn reserve_record_room(record: &Value) -> Result<(), MigrateError> {
     .map_err(from_combine)
 }
 
-fn from_combine(error: CombineError) -> MigrateError {
+pub(super) fn from_combine(error: CombineError) -> MigrateError {
     match error {
         CombineError::OutOfMemory(message) => MigrateError::out_of_memory(message),
         CombineError::Engine(e) => MigrateError::from(e),
@@ -87,6 +87,25 @@ fn from_combine(error: CombineError) -> MigrateError {
             ),
         ),
     }
+}
+
+/// Room reserved (Wasm only) to write a metadata document: what the writer
+/// holds beside its output, to count that, then both. The record may hold
+/// edited values the input's own room does not cover.
+fn reserve_document_room(record: &Value, json: bool) -> Result<(), MigrateError> {
+    const WHAT: &str = "write the document";
+    if !combine::room::RESERVED {
+        return Ok(());
+    }
+    let working = crate::serialize::working_room(record);
+    combine::reserve_room(working, WHAT).map_err(from_combine)?;
+    // A document that cannot be written says so when it is.
+    let Ok(size) = crate::serialize::document_size(record, json) else {
+        return Ok(());
+    };
+    // It grows by doubling, and both blocks are held as it moves.
+    let room = working.saturating_add(size.saturating_mul(3));
+    combine::reserve_room(room, WHAT).map_err(from_combine)
 }
 
 fn from_verify(error: VerifyError) -> MigrateError {
@@ -611,7 +630,7 @@ impl<'o> Core<'o> {
         let decided = (|| {
             let verifier = h.verifier.take().expect("pass 1 reads the source");
             let report = verifier.try_finish().map_err(from_verify)?;
-            seen = Some(Migration::read_from(&report));
+            seen = Migration::read_from(&report);
             if report.container.kind().is_none() {
                 self.end_metadata(&mut h, report, compression)
             } else {
@@ -862,6 +881,7 @@ impl<'o> Core<'o> {
         let text = decompressed(&self.engine, &raw)?;
         let record = m.record.as_ref().expect("a migrated record");
         let json = report.container == Container::MetadataJson;
+        reserve_document_room(record, json)?;
         let written = if json {
             crate::serialize::json(record)
         } else {
@@ -1054,7 +1074,10 @@ impl<'o> Core<'o> {
                 Ok(m)
             }
         })();
-        finished.map_err(|e| e.with_context(&context))
+        finished.map_err(|e| match &context {
+            Some(context) => e.with_context(context),
+            None => e,
+        })
     }
 }
 

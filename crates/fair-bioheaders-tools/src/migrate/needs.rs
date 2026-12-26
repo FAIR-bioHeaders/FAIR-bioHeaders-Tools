@@ -100,7 +100,7 @@ pub(crate) fn target_needs(
         && crate::combine::room::schema_fits(|| {
             (!validator.is_valid(&instance)).then(|| {
                 let (nodes, text) = crate::schema::checked_size(root, record);
-                crate::combine::schema_room(nodes, text)
+                crate::combine::schema_room(nodes, text).saturating_add(quoted_room(record))
             })
         });
     if !fits {
@@ -113,6 +113,27 @@ pub(crate) fn target_needs(
     let warnings =
         crate::family::link_warnings_under(record, root, schemas.states_r14_by_pattern(file));
     (finish(engine, root, raw, record), warnings)
+}
+
+/// The room for the needs of a record that fails its schema, besides its
+/// check's: each quotes a value as Python's `repr` does, up to six times its
+/// length, and holds it in the validator's error (a message that grows), the
+/// need's message twice and its diagnostic's. The record may hold edited
+/// values, which the source's own room does not cover.
+fn quoted_room(value: &Value) -> usize {
+    let text = |s: &str| crate::yaml::py_repr_len(s).saturating_mul(6);
+    match value {
+        Value::String(s) => text(s),
+        Value::Array(items) => items
+            .iter()
+            .fold(0, |sum, item| sum.saturating_add(quoted_room(item))),
+        Value::Object(items) => items.iter().fold(0, |sum, (key, item)| {
+            sum.saturating_add(text(key))
+                .saturating_add(quoted_room(item))
+        }),
+        Value::Number(n) => n.text_bytes_bound().saturating_mul(6),
+        Value::Null | Value::Bool(_) => 0,
+    }
 }
 
 fn root_or_null() -> &'static Json {

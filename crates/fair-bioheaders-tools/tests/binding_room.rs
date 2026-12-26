@@ -504,6 +504,17 @@ fn ledgers(engine: &Engine, over: &mut Vec<String>) {
             let version = ledger(&[]).replace("\"1.0\"", &text);
             cases.push((format!("a version of {n} {what}"), version, String::new()));
         }
+        // Both a later version, which is kept to be said, and a conflict.
+        let label = format!("\"{}\"", "\u{7f}".repeat(n));
+        let one = entry(1, &label);
+        let conflict = one.replace(&digest(1_000_001), &digest(7));
+        let version = format!("1.{}", "7".repeat(n));
+        let both = ledger(&[one, conflict]).replacen("1.0", &version, 1);
+        cases.push((
+            format!("a later version and a conflict of {n}"),
+            both,
+            String::new(),
+        ));
         let later = ledger(&[]).replace("1.0", &format!("1.{}", "7".repeat(n)));
         cases.push((format!("a later version of {n}"), later, String::new()));
     }

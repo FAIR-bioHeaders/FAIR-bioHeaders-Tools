@@ -2482,6 +2482,9 @@ impl Restamp {
         container: Container,
     ) -> Result<Restamp, CombineError> {
         let stamp = Stamp::new(engine, record, container)?;
+        // Counting the header takes the writer's memory beside its output;
+        // a migration's record holds edited values no metadata room covers.
+        reserve_room(serialize::working_room(&stamp.record), "write the header")?;
         engine.reserve_header_room(&stamp)?;
         let header_room = engine.stream_header_room(&stamp);
         let keys = std::collections::hash_map::RandomState::new();
@@ -2516,8 +2519,11 @@ impl Restamp {
     /// End of pass 1: the checksum, and the final header checked as
     /// [`HashPass::finish`] checks it.
     pub(crate) fn finish(mut self) -> Result<FirstPass, CombineError> {
+        // Again the room the header took in the pass: the migration made
+        // since holds the record's values too.
         let lead = self.pass.lead.len().saturating_mul(room::PER_LEAD_BYTE);
-        reserve_room(lead, "restamp the header")?;
+        let room = self.header_room.saturating_add(lead);
+        reserve_room(room, "restamp the header")?;
         let hasher = self.pass.take_hasher()?;
         let seen = self.pass.seen();
         let stamp = self.pass.stamp.clone();

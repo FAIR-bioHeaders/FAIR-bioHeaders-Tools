@@ -312,6 +312,24 @@ pub(super) fn escaped_len(text: &str) -> usize {
     bytes
 }
 
+/// The start of `text`, whole characters: at most `bytes` bytes, and at most
+/// `escaped` in a JSON string.
+pub fn start_of(text: &str, bytes: usize, escaped: usize) -> &str {
+    let mut left = escaped;
+    let mut buffer = [0u8; 4];
+    let end = text
+        .char_indices()
+        .map(|(at, c)| (at + c.len_utf8(), escaped_len(c.encode_utf8(&mut buffer))))
+        .take_while(|&(end, len)| {
+            let fits = end <= bytes && len <= left;
+            left = left.saturating_sub(len);
+            fits
+        })
+        .last()
+        .map_or(0, |(end, _)| end);
+    &text[..end]
+}
+
 /// The bytes `doc`'s text takes in `style`, exactly: for a size limit
 /// checked before anything is written (FR-017), and for [`write`].
 pub fn count(doc: &impl Walk, style: KeyStyle) -> u64 {
@@ -356,11 +374,12 @@ fn text_in(doc: &impl Walk, form: Form) -> String {
 /// does not fit; `FH_E_INTERNAL` if a walker emitted different events the
 /// second time (a bug: the buffer never grows).
 pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
-    write_form(doc, style.into())
+    let form = style.into();
+    write_counted(doc, form, count_in(doc, form))
 }
 
-fn write_form(doc: &impl Walk, form: Form) -> Result<Vec<u8>, Failure> {
-    let bytes = count_in(doc, form);
+/// Write `doc`, which was counted to take `bytes`.
+fn write_counted(doc: &impl Walk, form: Form, bytes: u64) -> Result<Vec<u8>, Failure> {
     let mut out: Vec<u8> = Vec::new();
     let fits = usize::try_from(bytes)
         .ok()
@@ -426,8 +445,9 @@ fn write_form_in_room(
     let Ok(()) = doc.walk(&mut longest);
     let numbers = RoomPlan::number_text(what, longest.0);
     reserve(&numbers)?;
-    reserve(&RoomPlan::counted(what, count_in(doc, form), &numbers))?;
-    write_form(doc, form)
+    let bytes = count_in(doc, form);
+    reserve(&RoomPlan::counted(what, bytes, &numbers))?;
+    write_counted(doc, form, bytes)
 }
 
 /// The longest number's bytes, from its bound: nothing is built.

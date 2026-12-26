@@ -4398,18 +4398,31 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     const escaped = JSON.stringify(document).replace(/[,:{[]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
     return `[{"source":"l.json","document":${escaped}}]`;
   };
-  const streamed = (opts) => (e) => {
+  const engine = load().engine();
+  const migrated = engine.migrate(file).ledger_entry;
+  const inputs = { fasta: file, gfa: corpus("valid/gfa-crlf.fhr.gfa") };
+  for (const to of ["metadata-yaml", "metadata-json"]) inputs[to] = engine.convert(file, { from: "fasta", to }).output;
+  engine.free();
+  const streamed = (opts, input = file) => (e) => {
     const s = e.migrateStream(opts);
     try {
-      s.hash(file);
-      if (s.endHash() === "write") s.write(file);
+      s.hash(input);
+      if (s.endHash() === "write") s.write(input);
       s.finish();
     } finally {
       s.free();
     }
   };
   /** `call`, which must be a usage error (its document is measured too). */
-  const refused = (call) => (e) => assert.throws(() => call(e), (x) => x instanceof FhError && x.code === 3);
+  const refused = (call) => (e) => {
+    try {
+      call(e);
+    } catch (x) {
+      if (x instanceof FhError && x.code === 3) return;
+      throw x; // Out of memory, when a crossing is refused.
+    }
+    assert.fail("not a usage error");
+  };
   const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
   const cases = [
     // Round 1: the ledger option's and the entry's room.
@@ -4435,6 +4448,23 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
       JSON.stringify({ ledger_version: "1.0", entries: [{ file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("b") }] }),
       { file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("c") },
     ))],
+    // PR-08: a conflict only the returned entry has, found in a later call:
+    // it names the ledger and quotes both labels.
+    ...["x", "\u007f"].flatMap((c) => [["whole", (o) => (e) => e.migrate(file, o)], ["streamed", streamed]].map(([form, run]) => {
+      const text = c.repeat(100000);
+      const document = JSON.stringify({ ledger_version: "1.0", entries: [{ ...migrated, file: text, new: b64("other") }] });
+      return [`PR-08: a conflict of the returned entry, texts of 100,000 ${JSON.stringify(c)}, ${form}`, refused(run({ label: text, ledger: [{ source: text, document }] }))];
+    })),
+    // PR-08: the edited record is written again: its values take their
+    // room there, not only in the record (DEL is four bytes in YAML).
+    ...["fasta", "gfa", "metadata-yaml", "metadata-json"].flatMap((container) => [["x", 900000], ["\u007f", 200000], ["\u2028", 200000], ["a ", 200000]].map(([c, n]) => {
+      const input = inputs[container];
+      return [`PR-08: /genome set to ${n} of ${JSON.stringify(c)} in ${container}`, streamed({ edits: [{ op: "set", path: "/genome", value: c.repeat(n) }] }, input)];
+    })),
+    // Values the schema refuses, quoted in the needs, elsewhere in the record.
+    ...["/version", "/taxon/uri", "/metadataAuthor", "/documentation", "/masking", "/k"].flatMap((path) => ["\u2028", "\ue000", "1"].map((c) =>
+      [`PR-08: ${path} set to 200,000 of ${JSON.stringify(c)}`, streamed({ edits: [{ op: "set", path, value: c.repeat(200000) }] })])),
+    ["PR-08: 50 long keys, one in another, in metadata-yaml", streamed({ edits: `[{"op":"set","path":"/x","value":${`{"${"k".repeat(10000)}":`.repeat(50)}1.5${"}".repeat(50)}}]` }, inputs["metadata-yaml"])],
     // Round 5: the 1,000-digit edge numbers in the later calls.
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
   ];
@@ -4465,7 +4495,7 @@ function probedOnTheOracle(what, make) {
     } catch (x) {
       // An error the call reports, a host error after a refused block, or
       // the trap (core.poisoned).
-      if (!(x instanceof FhError) || (k < 0 && x.code === 9)) throw x;
+      if (!(x instanceof FhError) || (k < 0 && (x.code === 9 || x.code === 4))) throw x;
       core.trapMessage = String(x?.message ?? x);
     }
     return core;

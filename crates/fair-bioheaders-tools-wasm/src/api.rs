@@ -104,21 +104,21 @@ impl Failure {
     /// call's M9.2 error document, interface 0.12) when it has one: counted,
     /// then written into one buffer allocated fallibly. When memory for all
     /// of it cannot be had, the document is left out; then the message is cut
-    /// to its first KiB.
+    /// to its first KiB (less when escapes make it longer), so that the
+    /// emergency block serves it.
     pub fn to_json(&self) -> String {
         let whole = self.json_with(self.document.as_deref());
         whole.or_else(|| self.json_with(None)).unwrap_or_else(|| {
-            let mut end = self.message.len().min(1024);
-            while !self.message.is_char_boundary(end) {
-                end -= 1;
-            }
+            let start = layer::document::start_of(&self.message, 1024, CUT_ESCAPED);
             let cut = Failure {
                 code: self.code,
-                message: format!("{} [cut: memory ran out]", &self.message[..end]),
+                message: format!("{start} [cut: memory ran out]"),
                 reason: self.reason,
                 document: None,
             };
-            layer::document::text(&FailureHead(&cut))
+            let mut out = Vec::with_capacity(cut.json_bytes(None).unwrap_or(0));
+            layer::document::each_piece(&FailureHead(&cut), |p| out.extend_from_slice(p));
+            String::from_utf8(out).expect("JSON is UTF-8")
         })
     }
 
@@ -144,6 +144,9 @@ impl Failure {
 }
 
 const DOCUMENT_KEY: &[u8] = b",\"document\":";
+/// The most bytes a cut message takes in JSON: the emergency block serves
+/// blocks of at most 4 KiB.
+const CUT_ESCAPED: usize = 3 << 10;
 
 /// A [`Failure`] without its document.
 struct FailureHead<'a>(&'a Failure);

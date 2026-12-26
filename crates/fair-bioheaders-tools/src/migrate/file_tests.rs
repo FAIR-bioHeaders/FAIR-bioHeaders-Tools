@@ -1956,7 +1956,7 @@ fn every_error_document_names_the_source_once_selection_ran() {
     let engine = engine();
     let input = fasta_of(&fhr21());
     let report = verify_bytes(&engine, Container::Fasta, &input);
-    let seen = Migration::read_from(&report);
+    let seen = Migration::read_from(&report).unwrap();
     for e in [
         MigrateError::out_of_memory("no room").with_context(&seen),
         MigrateError::engine(EngineError::Internal {

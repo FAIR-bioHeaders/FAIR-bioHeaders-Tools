@@ -98,14 +98,7 @@ pub fn ledger_entry(
     reserve: Reserve<'_>,
 ) -> Result<Option<LedgerEntry>, Failure> {
     let bad = |m: &str| Failure::bad_argument(format!("entry: {m}"));
-    // JSON's white space, which is less than ASCII's.
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-    let first = json.iter().position(|b| !space(b)).unwrap_or(json.len());
-    let last = json
-        .iter()
-        .rposition(|b| !space(b))
-        .map_or(first, |i| i + 1);
-    let trimmed = &json[first..last];
+    let trimmed = json.trim_ascii();
     if trimmed.is_empty() || trimmed == b"null" {
         return Ok(None);
     }

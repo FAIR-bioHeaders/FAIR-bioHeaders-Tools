@@ -87,18 +87,21 @@ const READ_BYTE: usize = 12;
 const QUOTED: usize = 6;
 
 /// What a migration takes for its options, measured by
-/// `tests/binding_room.rs` (at most 3 a byte, 1.2 KiB an operation on 64
-/// bits) and by the Wasm module's room oracle.
+/// `tests/binding_room.rs` (at most 4 a byte, 1.2 KiB an operation on 64
+/// bits) and by the Wasm module's room oracle. What is written of the edited
+/// record is not in it: the engine reserves that by its counted size.
 ///
-/// Per byte written: the value in the record, the output and `changes`, one
-/// of them growing.
+/// Per byte: the value in the record, its check and `changes`, one of them
+/// growing.
 const LATER_BYTE: usize = 4;
 /// Per value, and per key: its slots in those copies.
 const LATER_NODE: usize = 4 * size_of::<(String, Value)>();
 /// Per operation or edit: its entry in `changes`, a growing list, and the
 /// blocks of its texts and values.
 const LATER_CHANGE: usize = 4 * size_of::<Change>() + LATER_NODE + 6 * BLOCK;
-/// Whatever the options: the input's framing, checks and diagnostics.
+/// Whatever the options, also none: the input's framing, checks and
+/// diagnostics. It is twice what the engine reserves for a chunk of its own,
+/// so a call needs that much free even with the default options.
 const LATER_FIXED: usize = 512 << 10;
 
 impl RoomPlan {
@@ -187,24 +190,26 @@ impl RoomPlan {
     ) -> RoomPlan {
         let mut bytes = FIXED.saturating_add(source.len());
         let mut add = |more: usize| bytes = bytes.saturating_add(more);
-        // The longest text a message quotes, and those of the at most five
-        // messages about keys this engine does not know: held together,
-        // joined, and quoted again.
+        // The longest text a message quotes, and those of the messages that
+        // say why the ledger is not rewritten, held together, joined, and
+        // quoted again: at most a later version's, an unknown top level
+        // key's, and those of four entries.
         let mut quoted = 0usize;
-        let mut foreign = [0usize; 5];
+        let (mut version, mut top) = (0usize, 0usize);
+        let (mut in_entries, mut found) = (0usize, 0usize);
+        let unknown = |key: &str| debug_len(key).saturating_add(128);
         let mut count = 0usize;
-        let mut unknown = |key: &str| {
-            if let Some(slot) = foreign.iter_mut().find(|slot| **slot == 0) {
-                *slot = 128 + debug_len(key);
-            }
-        };
         for (key, value) in members {
             // The line finder decodes the top level's texts.
             quoted = quoted.max(debug_len(key));
-            if !matches!(key.as_str(), "ledger_version" | "entries") {
-                unknown(key);
+            if top == 0 && !matches!(key.as_str(), "ledger_version" | "entries") {
+                top = unknown(key);
             }
             match value {
+                Value::String(text) if key == "ledger_version" => {
+                    version = unknown(text);
+                    quoted = quoted.max(debug_len(text));
+                }
                 Value::String(text) => quoted = quoted.max(debug_len(text)),
                 Value::Array(items) if key == "entries" => {
                     count = items.len();
@@ -213,8 +218,11 @@ impl RoomPlan {
                             continue;
                         };
                         let known = |k: &str| matches!(k, "file" | "header_type" | "old" | "new");
-                        if let Some((key, _)) = fields.iter().find(|(k, _)| !known(k)) {
-                            unknown(key);
+                        if found < 4 {
+                            if let Some((key, _)) = fields.iter().find(|(k, _)| !known(k)) {
+                                in_entries = in_entries.saturating_add(unknown(key));
+                                found += 1;
+                            }
                         }
                         for (key, value) in fields {
                             let Value::String(text) = value else { continue };
@@ -247,9 +255,9 @@ impl RoomPlan {
             .saturating_add(source.len())
             .saturating_add(quoted);
         add(source.len().max(conflict).saturating_mul(QUOTED));
-        add(foreign
-            .iter()
-            .fold(0usize, |sum, one| sum.saturating_add(*one))
+        add(version
+            .saturating_add(top)
+            .saturating_add(in_entries)
             .saturating_mul(2 * QUOTED));
         RoomPlan {
             what,
@@ -462,6 +470,11 @@ fn ledger_tables(n: usize) -> usize {
 
 /// The bytes `text` takes quoted by `{:?}`, counted without writing it.
 pub(crate) fn debug_len(text: &str) -> usize {
+    text_len(format_args!("{text:?}"))
+}
+
+/// The bytes `text` takes, counted without writing it.
+pub(crate) fn text_len(text: std::fmt::Arguments<'_>) -> usize {
     struct Length(usize);
     impl std::fmt::Write for Length {
         fn write_str(&mut self, piece: &str) -> std::fmt::Result {
@@ -470,7 +483,7 @@ pub(crate) fn debug_len(text: &str) -> usize {
         }
     }
     let mut length = Length(0);
-    let _ = write!(length, "{text:?}");
+    let _ = length.write_fmt(text);
     length.0
 }
 
@@ -487,7 +500,7 @@ fn pointer_bytes(text: &str) -> usize {
 }
 
 /// The heap a clone of `value` takes (its vectors at their exact size).
-fn clone_bytes(value: &Value) -> usize {
+pub(crate) fn clone_bytes(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) => 0,
         // The source text, and a binary value's digits (shorter than it).

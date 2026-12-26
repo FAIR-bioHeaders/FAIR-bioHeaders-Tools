@@ -1140,10 +1140,37 @@ fn header_bounded(
 // ---------------------------------------------------------------------------
 // JSON: `json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"`.
 
+/// Where the JSON writer puts its text.
+trait Text {
+    fn push(&mut self, c: char);
+    fn push_str(&mut self, text: &str);
+}
+
+impl Text for String {
+    fn push(&mut self, c: char) {
+        String::push(self, c);
+    }
+    fn push_str(&mut self, text: &str) {
+        String::push_str(self, text);
+    }
+}
+
+/// Counts the bytes written.
+struct Counted(usize);
+
+impl Text for Counted {
+    fn push(&mut self, c: char) {
+        self.0 = self.0.saturating_add(c.len_utf8());
+    }
+    fn push_str(&mut self, text: &str) {
+        self.0 = self.0.saturating_add(text.len());
+    }
+}
+
 /// `json` string encoding with `ensure_ascii=False`: `"`, `\\` and the C0
 /// controls are escaped (`\b \f \n \r \t` by name, others `\u00xx`);
 /// everything else, DEL and non-ASCII included, is written as is.
-fn json_string(out: &mut String, text: &str) {
+fn json_string(out: &mut impl Text, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
@@ -1161,8 +1188,8 @@ fn json_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-fn json_value(out: &mut String, value: &Value, level: usize) {
-    let newline = |out: &mut String, level: usize| {
+fn json_value<T: Text>(out: &mut T, value: &Value, level: usize) {
+    let newline = |out: &mut T, level: usize| {
         out.push('\n');
         out.push_str(&"  ".repeat(level));
     };
@@ -1213,6 +1240,61 @@ pub fn json(value: &Value) -> Result<String, SerializeError> {
     json_value(&mut out, value, 0);
     out.push('\n');
     Ok(out)
+}
+
+/// The bytes of [`json`]'s or [`yaml`]'s text, without writing it. It takes
+/// at most [`working_room`].
+pub(crate) fn document_size(value: &Value, as_json: bool) -> Result<usize, SerializeError> {
+    check_numbers(value, "")?;
+    if as_json {
+        let mut out = Counted(1);
+        json_value(&mut out, value, 0);
+        return Ok(out.0);
+    }
+    let everything = Bound {
+        bytes: usize::MAX,
+        lines: usize::MAX,
+        prefix: 0,
+    };
+    let mut emitter = Emitter::new(false, Some(everything));
+    emitter.count_only = true;
+    emitter.node(value, false, false);
+    emitter.indent = None;
+    emitter.write_indent();
+    Ok(emitter.counted)
+}
+
+/// At least the memory a writer takes beside its output, whatever the
+/// format: the keys on the way to a scalar (their characters, and the path a
+/// number's error would name) and that scalar's characters, all growing.
+/// Counted by recursion, without allocating.
+pub(crate) fn working_room(value: &Value) -> usize {
+    /// `path`: the path's length here; `held`: what its ancestors hold.
+    fn most(value: &Value, path: usize, held: usize) -> usize {
+        // The path is written at each level, in a text that grows.
+        let below = |path: usize, key: usize| {
+            held.saturating_add(path.saturating_mul(3))
+                .saturating_add(key.saturating_mul(8))
+                .saturating_add(128)
+        };
+        match value {
+            Value::Object(items) => items.iter().fold(held, |max, (key, item)| {
+                let path = path.saturating_add(key.len()).saturating_add(1);
+                max.max(most(item, path, below(path, key.len())))
+            }),
+            Value::Array(items) => {
+                let path = path.saturating_add(22);
+                let held = below(path, 0);
+                items
+                    .iter()
+                    .fold(held, |max, item| max.max(most(item, path, held)))
+            }
+            Value::String(text) => held.saturating_add(text.len().saturating_mul(8)),
+            Value::Number(n) => held.saturating_add(n.text_bytes_bound().saturating_mul(17)),
+            Value::Null | Value::Bool(_) => held,
+        }
+    }
+    most(value, 0, 4096)
 }
 
 #[cfg(test)]
@@ -1356,5 +1438,43 @@ mod tests {
                 .unwrap()
                 .contains(";~marker: \"a\\x3Eb\"\n")
         );
+    }
+
+    #[test]
+    fn a_document_is_counted_as_it_is_written() {
+        let long = "word ".repeat(60);
+        let deep = (0..40).fold(s(&long), |v, _| obj(vec![("k", v)]));
+        for value in [
+            obj(vec![]),
+            obj(vec![
+                (
+                    "a: b",
+                    s("\u{1}\u{7f}\u{85}\u{2028}\u{1f600} \"'\\\n\r\t\u{8}\u{c}"),
+                ),
+                ("yes", s("no")),
+                ("empty", s("")),
+                ("long", s(&long)),
+                ("lines", s("a\n\nb\n")),
+                (
+                    "list",
+                    Value::Array(vec![s("x"), Value::Null, Value::Array(vec![])]),
+                ),
+                (
+                    "n",
+                    Value::Number(Number::parse_decimal("1.50e300").unwrap()),
+                ),
+                ("t", Value::Bool(true)),
+            ]),
+            deep,
+        ] {
+            assert_eq!(
+                document_size(&value, true).unwrap(),
+                json(&value).unwrap().len()
+            );
+            assert_eq!(
+                document_size(&value, false).unwrap(),
+                yaml(&value).unwrap().len()
+            );
+        }
     }
 }

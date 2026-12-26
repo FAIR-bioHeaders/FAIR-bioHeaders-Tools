@@ -213,12 +213,20 @@ object. FR-011 stands (no scan an escape can shrink); FR-013, BL-5 and the data 
 
 - Each ledger is read in announced steps (`CallStep`), so its room is planned from its own text,
   then from its parsed values. No room is guessed for a ledger inside the options text.
-- `later_calls` was the module's formula. Measured (`tests/binding_room.rs`), a call takes at most
-  3 bytes a byte of text (12 were charged) and about 1.2 KiB an operation on 64 bits (2.8 KiB were
-  charged); it now charges 4 a byte and the slots' sizes. It also missed a case: an error quotes a
-  path at up to six times its length, in a message that grows, so the longest path is charged that.
+- `later_calls` was the module's formula. Measured (`tests/binding_room.rs`), a call holds at most
+  4 bytes a byte of text (12 were charged) in the record, its check and `changes`, and about 1.2 KiB
+  an operation on 64 bits (2.8 KiB were charged); it charges those and the slots' sizes. It also
+  missed a case: an error quotes a path at up to six times its length, in a message that grows, so
+  the longest path is charged that. It charges 512 KiB whatever the options, twice what the engine
+  reserves for a chunk.
+- What a later call makes from the edited record is not in `later_calls`, since no charge a byte
+  bounds it. The review of PR-08 found that 4 bytes a byte did not cover it. The engine
+  reserves it where it is made, by its counted size: the written document or header with the
+  writer's own memory, the needs of a record that fails its schema (each quotes a value several
+  times), and a conflict that only the returned entry has.
 - A conflict message was built from texts of its own (each entry's description); it is now
-  written in one piece.
+  counted, then written in one piece. An error's copy of the source it had read reserves its room
+  too; without it the error document has no `source`.
 
 ## R-05 Error mapping in one table
 

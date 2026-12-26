@@ -152,6 +152,26 @@ fn bad_ledger(source: &str, message: impl std::fmt::Display) -> MigrateError {
     MigrateError::usage(UsageCode::BadLedger, None, format!("{source}: {message}"))
 }
 
+/// The usage error of an entry that is refused, or out of memory. Its message
+/// names a ledger and quotes labels of any length, and may be written in a
+/// call long after the ledger was read: room (Wasm only) for it and the
+/// failure's copy is reserved first, by its counted size.
+fn refusal(code: UsageCode, text: std::fmt::Arguments<'_>) -> MigrateError {
+    let bytes = crate::binding::room::text_len(text);
+    let room = bytes.saturating_mul(2).saturating_add(4096);
+    if let Err(e) = crate::combine::reserve_room(room, "say why the ledger entry is refused") {
+        return super::file::from_combine(e);
+    }
+    let mut message = String::new();
+    if message.try_reserve_exact(bytes).is_err() {
+        return MigrateError::out_of_memory(
+            "memory ran out saying why the ledger entry is refused",
+        );
+    }
+    let _ = std::fmt::Write::write_fmt(&mut message, text);
+    MigrateError::usage(code, None, message)
+}
+
 /// Whether `v` is a `ledger_version` this engine reads: `1.` and a minor
 /// of ASCII digits.
 fn version_minor(v: &str) -> Option<&str> {
@@ -485,10 +505,9 @@ impl Ledger {
         if !crate::checksum::is_canonical_base64_digest(entry.old.as_bytes())
             || !crate::checksum::is_canonical_base64_digest(entry.new.as_bytes())
         {
-            return Err(MigrateError::usage(
+            return Err(refusal(
                 UsageCode::BadLedger,
-                None,
-                format!(
+                format_args!(
                     "{}: old and new must be canonical checksums (FORMAT R4)",
                     Described(entry, origin)
                 ),
@@ -502,10 +521,9 @@ impl Ledger {
         entry: &LedgerEntry,
         origin: &Origin,
     ) -> MigrateError {
-        MigrateError::usage(
+        refusal(
             UsageCode::LedgerConflict,
-            None,
-            format!(
+            format_args!(
                 "ledger conflict for {}: {} and {} give different new checksums. \
                  Decide which run is right (usually the later one), delete the other entry from its \
                  ledger file, and rerun",

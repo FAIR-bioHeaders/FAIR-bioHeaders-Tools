@@ -491,7 +491,7 @@ fn a_refused_room_stops_the_reader() {
 fn ledger_entries() {
     let engine = engine();
     let read = |t: &str| options::ledger_entry(&engine, t.as_bytes(), &mut no_reserve);
-    for none in ["", " \n", "null", " null ", "\t\r\nnull\n"] {
+    for none in ["", " \n", "null", " null ", "\t\r\nnull\n", "\u{c}null"] {
         assert!(read(none).unwrap().is_none(), "{none:?}");
     }
     let entry = read(r#"{"file":null,"header_type":"FHR","old":"a","new":"b"}"#);
@@ -501,7 +501,7 @@ fn ledger_entries() {
     );
     for (json, message) in [
         ("[0,0]", "must be a ledger_entry object or null"),
-        ("\u{c}null", "must be a ledger_entry object or null"),
+        ("\u{b}null", "must be a ledger_entry object or null"),
         ("{", "not a ledger_entry: "),
         (
             r#"{"file":NaN,"header_type":"FHR","old":"a","new":"b"}"#,
@@ -584,4 +584,16 @@ fn engine_options() {
         assert!(failure.message.starts_with(message), "{json}: {failure:?}");
         assert!(failure.error.is_none());
     }
+}
+
+#[test]
+fn the_start_of_a_text() {
+    use super::document::start_of;
+    assert_eq!(start_of("abc", 10, 10), "abc");
+    assert_eq!(start_of("abc", 2, 10), "ab");
+    // Whole characters, and what they take escaped.
+    assert_eq!(start_of("a\u{e9}\u{e9}", 4, 10), "a\u{e9}");
+    assert_eq!(start_of("a\u{1}\u{1}b", 10, 12), "a\u{1}");
+    assert_eq!(start_of("\u{1}", 10, 5), "");
+    assert_eq!(start_of("", 0, 0), "");
 }

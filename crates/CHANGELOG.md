@@ -12,9 +12,12 @@ are released together from `core-vX.Y.Z` tags; see
   Results and errors are the same bytes. Fixed on the way, in calls that no
   release has: a path of many short tokens (`/a` 500,000 times), or an edit's
   path that an error quotes at six times its length, trapped when memory ran
-  out and is now `FH_E_RANGE`; a ledger entry whose `file` is `NaN` or
-  `Infinity` was read as null and is now `bad-options`. Most calls with large
-  options need less memory than before.
+  out and is now `FH_E_RANGE`, as is a ledger conflict that names long texts;
+  a ledger entry whose `file` is `NaN` or `Infinity` was read as null and is
+  now `bad-options` (for `header_type`, `old` and `new`, which were refused
+  before, the message now says the number is not finite). Most calls with
+  large options need less memory than before; each call of a stream needs
+  512 KiB free (256 KiB before), also with the default options.
 
 - **A Wasm call that finds memory full is refused, not trapped** (specs/021
   PR-08): when an earlier call used the module's emergency block and memory
