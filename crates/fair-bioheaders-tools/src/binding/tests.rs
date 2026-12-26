@@ -5,7 +5,7 @@
 use super::document::{KeyStyle, Sink, Walk, count, file_text, tree, write, write_file_in_room};
 use super::failure::{Failure, code, cut_text};
 use super::options;
-use super::room::{Basis, RoomPlan, no_reserve};
+use super::room::{Basis, ENGINE_FIXED, RoomPlan, no_reserve};
 use crate::engine::{Container, Engine, EngineError, LimitKind, Operation};
 use crate::migrate::document::{ErrorDocument, MigrationDocument};
 use crate::migrate::{Ledger, LedgerEntry, MigrateError, MigrateOptions, ReadError};
@@ -542,15 +542,29 @@ fn engine_options() {
     let over = " ".repeat(LimitKind::MetadataBytes.default_value().unwrap() as usize + 1);
     let binary = options::engine(b"{\xff}", &mut no_reserve).err().unwrap();
     assert_eq!(binary.message, "options are not UTF-8");
-    let mut asked = 0;
-    let _ = options::engine(over.as_bytes(), &mut |_| {
-        asked += 1;
-        Ok(())
-    });
-    assert_eq!(asked, 0, "refused before any room");
+    // Options that are refused never need the engine's own room.
+    for (text, steps) in [
+        (&*over, 0),
+        (" [0,0]", 0),
+        ("{", 1),
+        (r#"{"zzz":0}"#, 2),
+        ("{}", 3),
+        ("", 1),
+    ] {
+        let mut asked = Vec::new();
+        let read = options::engine(text.as_bytes(), &mut |plan| {
+            asked.push(plan.bytes);
+            Ok(())
+        });
+        assert_eq!(asked.len(), steps);
+        let engine = asked.last().is_some_and(|&b| b >= ENGINE_FIXED);
+        assert_eq!(engine, read.is_ok(), "{asked:?}");
+    }
+    let long = format!(r#"{{"profile":"{}"}}"#, "x".repeat((1 << 20) + 1));
     for (json, message) in [
         (&*lanes, "options are over a limit: "),
         (&*over, "options are over the metadata_bytes limit ("),
+        (&*long, "options are over a limit: "),
         (
             r#"{"profile":NaN}"#,
             "options are not JSON: a number at profile is not finite (R13)",

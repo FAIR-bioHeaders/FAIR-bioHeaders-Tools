@@ -55,6 +55,11 @@ export declare class FhError extends Error {
   readonly document: Record<string, unknown> | null;
 }
 
+/**
+ * Options of `engine()`. The module reads their JSON as it reads other options: a key given twice
+ * (possible only in text passed to `raw`), or a text over the default `metadata_bytes`,
+ * `yaml_nodes`, `yaml_depth` or `scalar_bytes`, is an `FhError` with code 3.
+ */
 export interface EngineOptions {
   /**
    * The support profile; default `"family-1"` (raw-main reads as Specification v1.0.0,

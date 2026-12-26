@@ -3212,6 +3212,32 @@ class FhCoreTest {
     }
 
     @Test
+    void engineOptionsWithAKeyGivenTwiceOrOverTheLimitsAreRefused() throws Exception {
+        // Spec 021 F3: read by the engine's reader, as every other options document.
+        FhCore core = FhCore.load();
+        for (String text : List.of("{\"limits\":{\"header_bytes\":1000,\"header_bytes\":2000}}",
+                "{\"profile\":\"python\",\"profile\":\"family-1\"}")) {
+            FhException e = assertThrows(FhException.class, () -> core.engine(text), text);
+            assertEquals(3, e.code(), text);
+            assertTrue(e.getMessage().contains("Duplicate JSON object key"), e.getMessage());
+        }
+        FhException big = assertThrows(FhException.class,
+                () -> core.engine("{\"profile\":\"family-1\"" + " ".repeat(1 << 26) + "}"));
+        assertEquals(3, big.code());
+        assertTrue(big.getMessage().contains("over the metadata_bytes limit"), big.getMessage());
+        FhException many = assertThrows(FhException.class,
+                () -> core.engine("{\"draft_lanes\":[" + "\"\",".repeat(200_000) + "\"\"]}"));
+        assertEquals(3, many.code());
+        assertTrue(many.getMessage().contains("over a limit"), many.getMessage());
+        FhException scalar = assertThrows(FhException.class,
+                () -> core.engine("{\"profile\":\"" + "x".repeat((1 << 20) + 1) + "\"}"));
+        assertEquals(3, scalar.code());
+        assertTrue(scalar.getMessage().contains("over a limit"), scalar.getMessage());
+        core.engine(" {\"limits\":{\"header_bytes\":1000}}\n").close();
+        assertFalse(core.poisoned());
+    }
+
+    @Test
     void aChunkedMigrateAcrossThePointWhereMemoryRunsOutIsRangeOrItsResultNeverATrap() throws Exception {
         // As the JS host's sweep (api.test.js, memory-10): free memory beside the engine (and a
         // migrate stream made before) swept upward until the chunked migrate gives its result,

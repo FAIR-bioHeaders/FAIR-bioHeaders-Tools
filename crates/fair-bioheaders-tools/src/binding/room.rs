@@ -66,9 +66,11 @@ pub fn no_reserve(_: &RoomPlan) -> Result<(), Failure> {
 const BLOCK: usize = 32;
 /// Allocated whatever the input: error texts' fixed parts, small vectors.
 const FIXED: usize = 4096;
-/// What a failing engine build allocates whatever its options: at most
-/// about 4 KiB when measured, with room for a larger profile.
-const ENGINE_FIXED: usize = 64 << 10;
+/// What an engine's build allocates whatever its options: its schemas and
+/// profile. In the Wasm module 2.43 MiB when measured, nearly all of it kept
+/// by the engine, with room for a larger bundle; the room oracle's test of
+/// the engine options fails when that outgrows this.
+pub const ENGINE_FIXED: usize = 2816 << 10;
 /// The reader, per object member: its slot in a growing vector, its place in
 /// the key index (at most four words) and three blocks (the container, the
 /// key, the value's text).
@@ -350,10 +352,9 @@ impl RoomPlan {
         }
     }
 
-    /// [`RoomPlan::build_small`] for the engine's options, with room for an
-    /// error of the engine's build: it quotes the profile or a lane, and the
-    /// profile's description is already loaded when a lane or limit is
-    /// refused. A finished engine is not in it.
+    /// [`RoomPlan::build_small`] for the engine's options, with room for the
+    /// engine built from them, or an error of that: it quotes the profile or
+    /// a lane.
     pub(super) fn build_engine(what: &'static str, members: &[(String, Value)]) -> RoomPlan {
         let plan = RoomPlan::build_small(what, members);
         RoomPlan {

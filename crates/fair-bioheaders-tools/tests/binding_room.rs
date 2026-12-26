@@ -19,7 +19,7 @@ use fair_bioheaders_tools::binding::document::{
 };
 use fair_bioheaders_tools::binding::failure::{Failure, code};
 use fair_bioheaders_tools::binding::options;
-use fair_bioheaders_tools::binding::room::{RoomPlan, no_reserve};
+use fair_bioheaders_tools::binding::room::{ENGINE_FIXED, RoomPlan, no_reserve};
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -358,7 +358,7 @@ fn every_step_stays_within_its_plan() {
     case("60 arrays deep", deep("[", "]"));
     case("60 objects deep", deep(r#"{"":"#, "}"));
 
-    let mut worst = [(0.0f64, String::new()), (0.0, String::new())];
+    let mut worst = [(); 3].map(|()| (0.0f64, String::new()));
     let mut over = Vec::new();
     for (what, text) in &cases {
         for reader in ["migrate", "part", "engine", "entry"] {
@@ -388,15 +388,20 @@ fn every_step_stays_within_its_plan() {
                     drop(result);
                 }
                 "engine" => {
-                    // The second step's room holds an error of the build too,
-                    // not the engine: its profile's tables are the same size
-                    // whatever the options say.
+                    // The last step's room holds an error of the build too,
+                    // or the engine. That one is not measured here: its
+                    // tables' room is for wasm32, and the Wasm module's room
+                    // oracle measures them. An error is held to the rest of
+                    // the room.
                     let builds = options::engine(json, &mut no_reserve)
                         .is_ok_and(|builder| builder.build().is_ok());
                     let result = options::engine(json, &mut reserve).map(|builder| {
                         (!builds).then(|| builder.build().map_err(|error| Failure::from(&error)))
                     });
                     steps.close();
+                    if result.is_ok() {
+                        steps.done[steps.n - 1].0 -= ENGINE_FIXED;
+                    }
                     drop(result);
                 }
                 _ => {
@@ -518,7 +523,7 @@ fn ledgers(engine: &Engine, over: &mut Vec<String>) {
         let later = ledger(&[]).replace("1.0", &format!("1.{}", "7".repeat(n)));
         cases.push((format!("a later version of {n}"), later, String::new()));
     }
-    let mut worst = [(0.0f64, String::new()), (0.0, String::new())];
+    let mut worst = [(); 3].map(|()| (0.0f64, String::new()));
     let mut check = |what: String, steps: &Steps| {
         for (i, &(room, peak)) in steps.done[..steps.n].iter().enumerate() {
             let used = peak as f64 / room as f64;

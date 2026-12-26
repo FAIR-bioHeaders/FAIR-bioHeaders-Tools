@@ -1271,7 +1271,11 @@ Engine options (JSON object, all keys optional; empty input = defaults):
 to non-negative integers, as `fh_options_set_limit`/`fh_options_raise_limit`),
 `draft_lanes` (array of strings). Unknown keys or names are
 `FH_E_INVALID_ARGUMENT`; an unavailable profile or lane is
-`FH_E_INCOMPATIBLE`.
+`FH_E_INCOMPATIBLE`. The text is read as every other options document, under
+the default `metadata_bytes`, `yaml_nodes`, `yaml_depth` and `scalar_bytes`: a
+text over one of them, or a key given twice (which 0.11 accepted, keeping the
+last), is `FH_E_INVALID_ARGUMENT`. `fh_engine_new` is `FH_E_RANGE` when the
+memory for the text or the engine cannot be had.
 
 ## Result documents
 
@@ -1506,7 +1510,8 @@ call without poisoning the instance.
   failure document may carry `"document"` after its other keys (only a
   failed migrate call's; a host that ignores unknown keys is unaffected).
   Every 0.11 parity case is byte-identical, but for the `fh_engine_new`
-  cases (`wasm_interface` "0.12"); 915 migrate cases are added (`migrate`,
+  cases (`wasm_interface` "0.12", and what "Engine options" above says of a
+  key given twice, with the messages of some refused texts); 915 migrate cases are added (`migrate`,
   `migrate_stream`, `ledger_merge`). The 0.12 hosts refuse 0.11 (whose
   module lacks the exports) and 0.13; a 0.11 host refuses a 0.12 module by
   the same rule. The C ABI is unchanged by this minor (its migrate calls

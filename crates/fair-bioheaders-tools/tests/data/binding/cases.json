@@ -1,6 +1,6 @@
 {
  "about": "One table for the C ABI, PyO3 and Wasm (specs/021 PR-07, FR-003, FR-006). A migrate case gives an input, engine options and either parts (operations, edits and ledger are JSON text; Python passes each alone) or a whole options text. An engine case gives typed options, or a text for a binding that reads JSON. part_message: the message where Python reads a part by itself, so it names the part and counts from its start. part_expect: the result where that changes more, because the limits apply to each part and operations are read before edits. Not here: same-file, which needs paths and is in each binding's migrate tests; unsupported-container, which the engine never gives; a ledger over metadata_bytes, whose options text is over it first; engine options over metadata_bytes (64 MiB), in the engine's binding tests. count is the number of cases.",
- "count": 96,
+ "count": 102,
  "inputs": {
   "record": {
    "container": "fasta",
@@ -1204,7 +1204,7 @@
    "text": "  ",
    "expect": {
     "rc": 3,
-    "message": "options are not JSON: Expecting value: line 1 column 3 (char 2)"
+    "message": "options must be a JSON object"
    }
   },
   {
@@ -1229,6 +1229,53 @@
    "expect": {
     "rc": 3,
     "message": "options are not JSON: a number at limits.header_bytes is not finite (R13)"
+   }
+  },
+  {
+   "name": "text/limit-over-u64",
+   "text": "{\"limits\":{\"header_bytes\":18446744073709551616}}",
+   "expect": {
+    "rc": 3,
+    "message": "limit header_bytes must be an integer >= 0"
+   }
+  },
+  {
+   "name": "text/limit-negative-zero",
+   "text": "{\"limits\":{\"header_bytes\":-0}}",
+   "expect": {
+    "rc": 3,
+    "message": "limit header_bytes must be an integer >= 0"
+   }
+  },
+  {
+   "name": "text/limit-with-an-exponent",
+   "text": "{\"limits\":{\"header_bytes\":1e3}}",
+   "expect": {
+    "rc": 3,
+    "message": "limit header_bytes must be an integer >= 0"
+   }
+  },
+  {
+   "name": "text/limit-set-and-raised",
+   "text": "{\"limits\":{\"yaml_depth\":10},\"raise_limits\":{\"yaml_depth\":128}}",
+   "expect": {
+    "rc": 0
+   }
+  },
+  {
+   "name": "text/byte-order-mark",
+   "text": "\ufeff{}",
+   "expect": {
+    "rc": 3,
+    "message": "options must be a JSON object"
+   }
+  },
+  {
+   "name": "text/null",
+   "text": "null",
+   "expect": {
+    "rc": 3,
+    "message": "options must be a JSON object"
    }
   }
  ]
