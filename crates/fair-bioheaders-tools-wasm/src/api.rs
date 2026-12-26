@@ -1561,9 +1561,13 @@ fn migrate_room(plan: &RoomPlan) -> Result<(), layer::failure::Failure> {
 
 /// Room for the small blocks a call allocates before it plans any (its
 /// engine or stream, an argument's or a state error): false when it cannot
-/// be had.
+/// be had. Past what the emergency block serves: a smaller room would be had
+/// from that block at full memory, and the call's first large buffer would
+/// then take the rest of it, leaving nothing for the failure that follows.
 pub fn begin_call() -> bool {
-    room(&RoomPlan::call("begin the call")).is_ok()
+    let mut plan = RoomPlan::call("begin the call");
+    plan.bytes = plan.bytes.max(crate::abi::RELEASE_BYTES + 1);
+    room(&plan).is_ok()
 }
 
 /// Host misuse of a migrate stream's state: `FH_E_STATE`, plain text, no

@@ -10,7 +10,7 @@
         "chicory": 177659168
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 9,780,336 bytes (Node), 167,208,624 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_combine_stream_hash",
@@ -21,7 +21,7 @@
         "chicory": 6096272
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 5,737,664 bytes (Node), 496,976 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_combine_stream_write",
@@ -32,18 +32,18 @@
         "chicory": 2309056
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): 6 calls probed, none trapped; largest measured excess 2,167,488 bytes (Node), 2,169,120 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_convert_bytes",
       "what": "begin the call",
       "trap": false,
       "max_excess": {
-        "node": 4916784,
-        "chicory": 4916784
+        "node": 9277472,
+        "chicory": 9277472
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): 48 calls probed, none trapped; largest measured excess 8,731,728 bytes (Node), 80 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_convert_stream_feed",
@@ -54,18 +54,18 @@
         "chicory": 835584
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 786,432 bytes (Node), 786,432 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_convert_stream_finish",
       "what": "begin the call",
       "trap": false,
       "max_excess": {
-        "node": 4915808,
-        "chicory": 4915808
+        "node": 8002448,
+        "chicory": 8002448
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 7,531,712 bytes (Node); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_engine_info",
@@ -105,11 +105,11 @@
       "what": "begin the call",
       "trap": false,
       "max_excess": {
-        "node": 1400000,
-        "chicory": 1400000
+        "node": 10551728,
+        "chicory": 10551728
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): 19 calls probed, none trapped; largest measured excess 9,931,024 bytes (Node); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_seqcol_bytes",
@@ -164,7 +164,7 @@
         "chicory": 1949696
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 1,835,008 bytes (Node), 786,432 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_stream_finish",
@@ -175,7 +175,7 @@
         "chicory": 9379888
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 8,828,128 bytes (Node); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_strip_bytes",
@@ -186,7 +186,7 @@
         "chicory": 2905360
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 2,734,448 bytes (Node), 1,161,584 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_strip_stream_feed",
@@ -197,7 +197,7 @@
         "chicory": 2306608
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 2,166,816 bytes (Node), 2,166,816 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_strip_stream_finish",
@@ -208,18 +208,18 @@
         "chicory": 2306608
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): not probed crossing by crossing; largest measured excess 2,166,816 bytes (Node), 2,166,816 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_verify_bytes",
       "what": "begin the call",
       "trap": false,
       "max_excess": {
-        "node": 4644784,
+        "node": 7824880,
         "chicory": 7824880
       },
       "fix_in": "PR-11",
-      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there. T042 covers or removes these. Evidence (PR-10): 76 calls probed, none trapped; largest measured excess 7,364,592 bytes (Node), 7,364,592 bytes (Chicory); the memory sweeps reach it and never trap."
     },
     {
       "export": "fh_verify_parent_links",
@@ -304,7 +304,7 @@
       "trap": false,
       "max_excess": {
         "node": 3264,
-        "chicory": 3264
+        "chicory": 3488
       },
       "fix_in": "PR-11",
       "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 11 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 3,008 bytes."

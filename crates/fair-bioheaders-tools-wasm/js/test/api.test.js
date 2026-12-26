@@ -2337,10 +2337,13 @@ sweep("memory-2")("a 64 KiB chunk with no memory left beside it: FH_E_RANGE from
   const module_ = sweepModule();
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const line = "ACGTNacgtn".repeat(6) + "\n";
+  const outcomes = new Set();
   for (const chunk of [65536, 65400]) {
     const seq = utf8((">s1\n" + line.repeat(20000)).slice(0, 8 * chunk));
     const part = (i) => seq.subarray(i * chunk, (i + 1) * chunk);
-    for (const free of [0, 64, 192, 4096]) {
+    // From none, where the call is refused before it begins, to where it
+    // begins and runs out inside.
+    for (const free of [0, 64, 192, 4096, 8192, 16384, 32768, 65536, 98304]) {
       for (const what of ["combine", "strip"]) {
         const core = sweepCore(module_);
         const engine = core.engine();
@@ -2360,23 +2363,29 @@ sweep("memory-2")("a 64 KiB chunk with no memory left beside it: FH_E_RANGE from
         const held = leaveOnly(core, chunk + free); // the host's copy of the chunk takes it
         const label = `${what}, chunk ${chunk}, ${free} bytes free`;
         let ranOut = false;
+        let refused = false;
         try {
           call();
         } catch (e) {
           assert.ok(e instanceof FhError && e.code === 4, `${label}: ${e.code} ${e.message}`);
           assert.equal(core.poisoned, false, label);
           ranOut = true;
+          refused = /before the call began/.test(e.message);
+          outcomes.add(refused ? "refused" : "ran out");
           // The module's failure finished the stream.
-          if (/memory ran out/.test(e.message)) assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
+          if (!refused && /memory ran out/.test(e.message)) assert.throws(() => s.finish(), (x) => x instanceof FhError && x.code === 5, label);
         }
         if (free === 0) assert.ok(ranOut, `${label}: the call fit`);
         assert.equal(core.poisoned, false, label);
-        s.free();
         for (const [p, n] of held) core.rawVoid("fh_free", p, n);
+        // A call refused before it began took nothing: the same one goes on.
+        if (refused) call();
+        s.free();
         assert.equal(engine.verify(file).outcome, "valid", label);
       }
     }
   }
+  assert.deepEqual([...outcomes].sort(), ["ran out", "refused"]);
 });
 
 // The `chunk`-byte pieces of `input`.

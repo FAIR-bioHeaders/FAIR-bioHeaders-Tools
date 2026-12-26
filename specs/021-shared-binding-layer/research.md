@@ -429,3 +429,10 @@ and the zeros), which also ends its under-count of a long integer (32 bytes befo
 numbers cannot show F14 through a binding: a number of 1,000 digits before the point is over binary64,
 so R13 refuses it before the count, and with the rule put back the round-5 combine cases report no
 overrun. The unit test of FR-018 is the guard. No pinned sweep edge moved.
+
+Found on the way (PR-10 reviews): the room for checking a record did not count what a message's
+escapes add to a text it quotes (`escaped_room`), and nothing reserved the tokens `saphyr-parser`
+queues for a flow collection that may be a key (`yaml_queue`, held against the parser's own
+allocations by `tests/binding_room.rs`). Both trapped with memory nearly full, before this PR too.
+The room a call begins in must be larger than the allocator's emergency block serves: at full
+memory 4 KiB came from that block, and the call's next buffer took the rest of it.
