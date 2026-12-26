@@ -15,12 +15,14 @@
 //! - [`calls`]: `migrate` and the ledger merge, in steps that reserve room.
 //! - [`document`]: one walker per document, counted and then written.
 //! - [`failure`]: one table of codes, reasons and messages.
+//! - [`results`]: the walkers of the report family's documents.
 //! - [`room`]: upper bounds of what a call allocates.
 
 pub mod calls;
 pub mod document;
 pub mod failure;
 pub mod options;
+pub mod results;
 pub mod room;
 
 #[cfg(test)]

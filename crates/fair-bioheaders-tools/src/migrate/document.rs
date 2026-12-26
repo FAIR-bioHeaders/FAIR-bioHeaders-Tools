@@ -271,7 +271,7 @@ fn suggestion<S: Sink>(sink: &mut S, s: &Suggestion) -> Result<(), S::Error> {
 }
 
 /// A diagnostic in the flattened form of the Wasm reports (M9).
-fn diagnostic<S: Sink>(sink: &mut S, d: &Diagnostic) -> Result<(), S::Error> {
+pub(crate) fn diagnostic<S: Sink>(sink: &mut S, d: &Diagnostic) -> Result<(), S::Error> {
     sink.begin_object()?;
     text(sink, "severity", Some(d.severity.as_str()))?;
     text(sink, "code", Some(d.code))?;
@@ -295,7 +295,7 @@ fn ledger_entry<S: Sink>(sink: &mut S, e: &LedgerEntry) -> Result<(), S::Error> 
 }
 
 /// A member that is a string or null.
-fn text<S: Sink>(sink: &mut S, key: &str, text: Option<&str>) -> Result<(), S::Error> {
+pub(crate) fn text<S: Sink>(sink: &mut S, key: &str, text: Option<&str>) -> Result<(), S::Error> {
     sink.key(key)?;
     match text {
         Some(text) => sink.string(text),
@@ -304,7 +304,11 @@ fn text<S: Sink>(sink: &mut S, key: &str, text: Option<&str>) -> Result<(), S::E
 }
 
 /// A member that is an integer or null.
-fn number<S: Sink, N: TryInto<u64>>(sink: &mut S, key: &str, n: Option<N>) -> Result<(), S::Error> {
+pub(crate) fn number<S: Sink, N: TryInto<u64>>(
+    sink: &mut S,
+    key: &str,
+    n: Option<N>,
+) -> Result<(), S::Error> {
     sink.key(key)?;
     match n.and_then(|n| n.try_into().ok()) {
         Some(n) => sink.unsigned(n),
@@ -312,13 +316,17 @@ fn number<S: Sink, N: TryInto<u64>>(sink: &mut S, key: &str, n: Option<N>) -> Re
     }
 }
 
-fn flag<S: Sink>(sink: &mut S, key: &str, value: bool) -> Result<(), S::Error> {
+pub(crate) fn flag<S: Sink>(sink: &mut S, key: &str, value: bool) -> Result<(), S::Error> {
     sink.key(key)?;
     sink.bool(value)
 }
 
 /// A member that is record content, or null.
-fn value<S: Sink>(sink: &mut S, key: &str, value: Option<&Value>) -> Result<(), S::Error> {
+pub(crate) fn value<S: Sink>(
+    sink: &mut S,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<(), S::Error> {
     sink.key(key)?;
     match value {
         Some(value) => value.walk(sink),
@@ -326,7 +334,7 @@ fn value<S: Sink>(sink: &mut S, key: &str, value: Option<&Value>) -> Result<(), 
     }
 }
 
-fn list<S: Sink, T>(
+pub(crate) fn list<S: Sink, T>(
     sink: &mut S,
     key: &str,
     items: &[T],
