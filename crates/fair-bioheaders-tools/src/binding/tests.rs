@@ -557,8 +557,9 @@ fn engine_options() {
             Ok(())
         });
         assert_eq!(asked.len(), steps);
-        let engine = asked.last().is_some_and(|&b| b >= ENGINE_FIXED);
-        assert_eq!(engine, read.is_ok(), "{asked:?}");
+        // Only accepted options ask for it, once and last.
+        let engine = asked.iter().position(|&b| b >= ENGINE_FIXED);
+        assert_eq!(engine, read.is_ok().then(|| steps - 1), "{asked:?}");
     }
     let long = format!(r#"{{"profile":"{}"}}"#, "x".repeat((1 << 20) + 1));
     for (json, message) in [
