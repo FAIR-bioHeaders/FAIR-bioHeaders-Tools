@@ -76,9 +76,8 @@ After instantiation the host calls `_initialize()` once.
   parent-link call, the FHGM call, vitalStats whole and chunked, the
   combine stream, from 0.10 verify and convert, whole and chunked, and
   from 0.12 migrate, whole and chunked, and the ledger merge),
-  and, in every call, making a gzip/BGZF decoder (0.10, T088): for
-  `fh_gff3_header_report`, which reserves no working room, only that
-  construction is `FH_E_RANGE`, and the rest of the call can still trap.
+  the FHGFF3 header report (since specs/021 PR-10),
+  and, in every call, making a gzip/BGZF decoder (0.10, T088).
 - The module holds back an emergency block of 64 KiB (review of #315). An
   allocation of at most 4 KiB that fails releases it and is tried again,
   so a call that reports running out of memory builds its failure (the

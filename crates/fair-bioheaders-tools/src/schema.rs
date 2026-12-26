@@ -328,6 +328,7 @@ impl Schemas {
             fails.then(|| {
                 let (nodes, text) = checked_size(schema, record);
                 crate::combine::schema_room(nodes, text)
+                    .saturating_add(crate::combine::escaped_room(record))
             })
         }) {
             return Vec::new();

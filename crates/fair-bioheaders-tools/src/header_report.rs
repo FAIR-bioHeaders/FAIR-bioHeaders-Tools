@@ -199,8 +199,11 @@ impl From<EngineError> for HeaderReportError {
     }
 }
 
-/// Why [`Engine::try_gff3_header_report`] gives no report.
+/// Why [`Engine::try_gff3_header_report`] gives no report. For the Wasm
+/// module, as that call: not part of the stable API.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum HeaderReportTryError {
     /// As [`Engine::gff3_header_report`] fails.
     Report(HeaderReportError),
@@ -208,11 +211,34 @@ pub enum HeaderReportTryError {
     OutOfMemory(String),
 }
 
-impl<E: Into<HeaderReportError>> From<E> for HeaderReportTryError {
-    fn from(e: E) -> Self {
+impl From<HeaderReportError> for HeaderReportTryError {
+    fn from(e: HeaderReportError) -> Self {
+        HeaderReportTryError::Report(e)
+    }
+}
+
+impl From<EngineError> for HeaderReportTryError {
+    fn from(e: EngineError) -> Self {
         HeaderReportTryError::Report(e.into())
     }
 }
+
+impl std::fmt::Display for HeaderReportTryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HeaderReportTryError::Report(HeaderReportError::Engine(e)) => e.fmt(f),
+            HeaderReportTryError::Report(HeaderReportError::Limit(d)) => f.write_str(&d.message),
+            HeaderReportTryError::Report(HeaderReportError::Raised {
+                python_type,
+                message,
+                ..
+            }) => write!(f, "{python_type}: {message}"),
+            HeaderReportTryError::OutOfMemory(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for HeaderReportTryError {}
 
 /// The memory of a header report: bounded, each step's room is reserved
 /// before it (in Wasm only, where memory only grows).
@@ -236,10 +262,14 @@ impl Memory {
         if crate::strip::reserve_and_release(bytes) {
             return Ok(());
         }
-        Err(HeaderReportTryError::OutOfMemory(format!(
+        Err(self.exhausted(what, bytes))
+    }
+
+    fn exhausted(self, what: &str, bytes: usize) -> HeaderReportTryError {
+        HeaderReportTryError::OutOfMemory(format!(
             "memory ran out reserving room to {what} ({bytes} bytes) in the header report; use a \
              host with more memory"
-        )))
+        ))
     }
 
     /// [`Engine::scan_sequence`].
@@ -1352,7 +1382,16 @@ impl Engine {
         genome: Option<GenomeInput<'_>>,
     ) -> Result<HeaderReport, HeaderReportTryError> {
         let memory = Memory { bounded: true };
-        guard(|| self.gff3_header_report_inner(target_label, target, genome, memory))
+        // While armed, the tables of the YAML reader that grow with a text,
+        // past its nodes, grow fallibly (T090), and each check of a record
+        // reserves its room; one that does not fit is the call's failure,
+        // whatever the report built without it says.
+        let schema = crate::combine::room::SchemaRoom::arm();
+        let report = guard(|| self.gff3_header_report_inner(target_label, target, genome, memory));
+        match schema.fault() {
+            Some(bytes) => Err(memory.exhausted("read a record", bytes)),
+            None => report,
+        }
     }
 
     fn gff3_header_report_inner(

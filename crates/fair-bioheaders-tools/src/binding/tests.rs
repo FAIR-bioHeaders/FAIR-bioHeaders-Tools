@@ -136,7 +136,7 @@ fn documents_are_counted_and_written_as_serde_json_writes_them() {
 #[test]
 fn report_family_documents() {
     use super::results::{HeaderReportDocument, ReportDocument, StripDocument, WrittenDocument};
-    use crate::header_report::HeaderReportError;
+    use crate::header_report::{Check, GenomeMatch, HeaderReport, HeaderReportError};
     use serde_json::json;
     fn same(what: &str, doc: &impl Walk) -> Json {
         let value = tree(doc);
@@ -203,9 +203,43 @@ fn report_family_documents() {
     assert_eq!(same("not stripped", &doc).to_string(), stripped.to_string());
 
     let read = engine.gff3_header_report("a.gff3", b"##gff-version 3\n", None);
-    let headers = same("header report", &HeaderReportDocument(&read));
+    let headers = same("header report", &HeaderReportDocument::new(&read).unwrap());
     assert_eq!(headers["status"], "report");
     assert_eq!(headers["report"]["present"], false);
+    // Every key, in order, against a document written out here.
+    let check = |ok, message: &str| Check {
+        ok,
+        message: message.into(),
+    };
+    let full = Ok(HeaderReport {
+        present: true,
+        header_type: Some("FHGFF3".into()),
+        placement: check(Some(true), "p"),
+        yaml: check(Some(false), "y"),
+        checksum: check(None, "c"),
+        schema: check(Some(true), "s"),
+        genome_link: check(Some(true), "l"),
+        genome_match: Some(GenomeMatch::Matched),
+        genome_detail: "d".into(),
+        warnings: vec!["w".into()],
+        inexact: vec!["yaml", "schema"],
+        reference_raises: Some(("TypeError".into(), "m".into())),
+    });
+    let expected = json!({"status": "report", "report": {
+        "present": true, "header_type": "FHGFF3",
+        "placement": {"ok": true, "message": "p"}, "yaml": {"ok": false, "message": "y"},
+        "checksum": {"ok": null, "message": "c"}, "schema": {"ok": true, "message": "s"},
+        "genome_link": {"ok": true, "message": "l"}, "genome_match": GenomeMatch::Matched.as_str(),
+        "genome_detail": "d", "warnings": ["w"]},
+        "inexact": ["yaml", "schema"], "reference_raises": {"type": "TypeError", "message": "m"},
+        "raised": null, "diagnostic": null});
+    let found = same("full", &HeaderReportDocument::new(&full).unwrap());
+    assert_eq!(found.to_string(), expected.to_string());
+    let failed = Err(HeaderReportError::Engine(EngineError::Cancelled));
+    assert_eq!(
+        HeaderReportDocument::new(&failed).unwrap_err(),
+        &EngineError::Cancelled
+    );
     let raised = Err(HeaderReportError::Raised {
         python_type: "ValueError".into(),
         message: "a \"b\"".into(),
@@ -223,7 +257,7 @@ fn report_family_documents() {
     ] {
         let expected = json!({"status": status, "report": null, "inexact": [],
             "reference_raises": null, "raised": raised, "diagnostic": diagnostic});
-        let found = same(status, &HeaderReportDocument(&result));
+        let found = same(status, &HeaderReportDocument::new(&result).unwrap());
         assert_eq!(found.to_string(), expected.to_string());
     }
 }

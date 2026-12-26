@@ -75,7 +75,8 @@ binding that does not ask for the document does not pay for it. The text for a d
 binding: "the document of N bytes does not fit in memory; use a host with more memory" (the Wasm
 module's other documents say "the module's memory" until PR-10 and PR-11 move them).
 
-`VerifyError` and `CombineError` get their mapping in the PR that moves their first binding.
+`VerifyError` and `CombineError` stay mapped in each binding until T041 (PR-11), which moves the
+Wasm module's; PR-10 moved the documents only.
 
 One table checks this in every binding: `crates/fair-bioheaders-tools/tests/data/binding/cases.json`,
 run by `tests/binding_table.rs` of the C ABI and Wasm crates and by `test_binding_table.py`; Node and

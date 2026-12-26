@@ -33,11 +33,10 @@ use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
 use fair_bioheaders_tools::{
     Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic, Engine,
-    EngineError, GenomeInput, HeaderReportError, HeaderReportTryError, NotCheckedReason, Operation,
-    ParentDisposition, ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport,
-    ParentRow, Progress, ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError,
-    SeqColLevel1, StripBytesError, StripError, StripSummary, Stripper, Value, Verifier,
-    VerifyError, VitalStats, VitalStatsError,
+    EngineError, GenomeInput, HeaderReportTryError, NotCheckedReason, Operation, ParentDisposition,
+    ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress,
+    ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError,
+    StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
 use serde_json::{Value as Json, json};
@@ -279,7 +278,6 @@ pub fn container_for_name(name: &str) -> i32 {
 /// under the default limits, in room reserved first (Wasm only), as is the
 /// engine: memory that runs out is `FH_E_RANGE`.
 pub fn engine_new(options: &[u8]) -> Result<Engine, Failure> {
-    // Room for the small blocks of an error before the options are read.
     let builder = layer::options::engine(options, &mut room).map_err(plain)?;
     Ok(builder.build()?)
 }
@@ -451,12 +449,13 @@ pub fn header_report(
         }
     };
     let result = match engine.try_gff3_header_report(label, data, genome) {
-        Err(HeaderReportTryError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
-        Err(HeaderReportTryError::Report(HeaderReportError::Engine(e))) => return Err(e.into()),
-        Err(HeaderReportTryError::Report(e)) => Err(e),
         Ok(report) => Ok(report),
+        Err(HeaderReportTryError::Report(e)) => Err(e),
+        // Memory ran out: a condition of the host, with no document.
+        Err(e) => return Err(Failure::new(rc::RANGE, e.to_string())),
     };
-    document(&HeaderReportDocument(&result), "write the header report")
+    let report = HeaderReportDocument::new(&result).map_err(|e| Failure::from(e.clone()))?;
+    document(&report, "write the header report")
 }
 
 fn is_sequence(c: Container) -> bool {
@@ -1728,7 +1727,8 @@ pub fn migrate_stream_hash(stream: &mut MigrateStream, chunk: &[u8]) -> Result<S
         .live()?
         .hash(chunk)
         .map_err(|e| migrate_failure(&engine, layer::failure::Failure::migrate(e)))?;
-    progress_json("need-more")
+    migrate_room(&RoomPlan::call(ANSWER)).map_err(|f| migrate_failure(&engine, f))?;
+    Ok(json!({ "progress": "need-more" }).to_string())
 }
 
 /// `fh_migrate_stream_hash_end`: the end of pass 1. `{"progress":

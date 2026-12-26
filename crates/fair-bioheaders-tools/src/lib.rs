@@ -78,9 +78,11 @@ pub use fhgm::{
     ChecksumVerdict as FhgmChecksumVerdict, FhgmContract, FhgmError, FhgmOptions, FhgmReport,
     FhgmTryError, Verdict as FhgmVerdict, fhgm_bundle_json,
 };
+#[doc(hidden)]
+pub use header_report::HeaderReportTryError;
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,
-    HeaderReportError, HeaderReportTryError, ReferenceParent,
+    HeaderReportError, ReferenceParent,
 };
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{

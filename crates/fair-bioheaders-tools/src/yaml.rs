@@ -81,6 +81,137 @@ fn out_of_memory(bytes: usize, line: Option<u64>) -> LoadError {
     )
 }
 
+/// Bytes of one token in the parser's queue (saphyr 0.4: 52 in Wasm).
+const QUEUED_TOKEN: usize = 56;
+/// Beside the queue, what the check of the collection holds: a token of its
+/// own table and the text as chars (these grow fallibly).
+const CHECKED_TOKEN: usize = 32;
+const CHECKED_CHAR: usize = 5;
+/// The chars of a flow collection from which its check's tables matter
+/// beside the room reserved for the read.
+const LONG_FLOW: usize = 4 << 10;
+/// Bytes of a queued scalar's own text beside it (a block of the allocator).
+const QUEUED_SCALAR: usize = 32;
+
+/// The room the parser needs to queue tokens of `text` (0: a few at a time).
+/// A flow collection that starts where a key can (at a line's start, or
+/// after `-`, `?`, `:`, an anchor or a tag there, or inside another) may
+/// itself be a key, so the parser reads it to its end, and queues it, before
+/// it returns its first event: past `yaml_nodes`, which counts events (a
+/// one-line list of 40,000 items trapped in Wasm; review of PR-10). An upper
+/// estimate: the longest such collection by its brackets, or, where a quote
+/// or a comment may hide one, all the text from there.
+fn queue_room(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    // Past what may stand between a line's start, or a `:`, and a value.
+    let value_at = |mut at: usize| {
+        loop {
+            while matches!(bytes.get(at), Some(b' ' | b'\t' | b'-' | b'?' | b':')) {
+                at += 1;
+            }
+            if !matches!(bytes.get(at), Some(b'&' | b'!')) {
+                return at;
+            }
+            while !matches!(bytes.get(at), None | Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                at += 1;
+            }
+        }
+    };
+    let mut most = Queued::default();
+    let mut at = 0;
+    let mut line_start = true;
+    while at < bytes.len() {
+        let start = value_at(at);
+        if matches!(bytes.get(start), Some(b'[' | b'{')) {
+            let (queued, end) = Queued::longest(&bytes[start..], line_start);
+            most = most.max(queued);
+            at = start + end;
+        } else {
+            at = start;
+        }
+        // The next line, or the next `:` a value may follow on this one.
+        let Some(next) = memchr::memchr3(b'\n', b'\r', b':', &bytes[at..]) else {
+            break;
+        };
+        line_start = bytes[at + next] != b':';
+        at += next + 1;
+    }
+    most.bytes(text.len())
+}
+
+/// What the parser queues of a flow collection, at most.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Queued {
+    tokens: usize,
+    scalars: usize,
+}
+
+impl Queued {
+    /// Of the collection `bytes` starts with, whole when it may be a key
+    /// (`key`), else of the longest inside it; and where it ends.
+    fn longest(bytes: &[u8], key: bool) -> (Queued, usize) {
+        let (mut depth, mut opaque, mut nested) = (0usize, false, false);
+        let (mut most, mut whole, mut inner) =
+            (Queued::default(), Queued::default(), Queued::default());
+        let mut end = bytes.len();
+        for (at, b) in bytes.iter().enumerate() {
+            match b {
+                b'[' | b'{' => {
+                    depth += 1;
+                    nested |= depth > 1;
+                    if depth == 2 {
+                        inner = Queued::default();
+                    }
+                }
+                b']' | b'}' => depth = depth.saturating_sub(1),
+                b'"' | b'\'' | b'#' => opaque = true,
+                b',' | b':' | b'?' => {}
+                _ => continue,
+            }
+            // Each delimiter is a token, with a scalar before it; a `:` or
+            // `?` with a key's start too, and in a list with the start and
+            // end of the mapping its pair is.
+            for queued in [&mut whole, &mut inner] {
+                queued.tokens += if matches!(b, b':' | b'?') { 5 } else { 2 };
+                queued.scalars += 1;
+            }
+            if depth == 1 {
+                most = most.max(inner);
+            }
+            if depth == 0 && !opaque {
+                end = at + 1;
+                break;
+            }
+        }
+        // Never closed, or not known where: all of it.
+        if key || (nested && end == bytes.len()) {
+            most = whole;
+        }
+        (
+            if key || nested {
+                most
+            } else {
+                Queued::default()
+            },
+            end,
+        )
+    }
+
+    fn bytes(self, text: usize) -> usize {
+        if self.tokens == 0 {
+            return 0;
+        }
+        // The queue doubles: the old one is held while it is copied.
+        let queue = self.tokens.saturating_add(8).checked_next_power_of_two();
+        queue
+            .unwrap_or(usize::MAX)
+            .saturating_mul(QUEUED_TOKEN / 2 * 3)
+            .saturating_add(self.scalars.saturating_mul(QUEUED_SCALAR))
+            .saturating_add(self.tokens.saturating_mul(CHECKED_TOKEN))
+            .saturating_add(text.saturating_mul(CHECKED_CHAR))
+    }
+}
+
 /// A successfully loaded document.
 #[derive(Debug, Clone)]
 pub struct Loaded {
@@ -338,6 +469,23 @@ pub fn py_repr_len(text: &str) -> usize {
                 _ => 10,
             },
             c => c.len_utf8(),
+        })
+    })
+}
+
+/// The bytes escaping adds to `text` in a message that quotes it, as
+/// [`py_repr_len`] counts them (every quote mark counted), without recording
+/// the use of the printability table: for a room, not for a text.
+pub(crate) fn escapes_len(text: &str) -> usize {
+    text.chars().fold(0usize, |n, c| {
+        n.saturating_add(match c {
+            '\\' | '\n' | '\r' | '\t' | '\'' | '"' => 1,
+            c if table_printable(c) => 0,
+            c => match c as u32 {
+                0..=0xff => 4 - c.len_utf8(),
+                0x100..=0xffff => 6 - c.len_utf8(),
+                _ => 10 - c.len_utf8(),
+            },
         })
     })
 }
@@ -602,6 +750,17 @@ pub fn load(text: &str, limits: YamlLimits) -> Result<Loaded, LoadError> {
     let mut nodes: u64 = 0;
     let mut documents = 0u32;
     let mut scan = PyScan::new(text);
+    // Held while the document is built, so in one room with it.
+    let mut needed = 0;
+    if !crate::combine::room::schema_fits(|| match queue_room(text) {
+        0 => None,
+        queue => {
+            needed = queue.saturating_add(crate::combine::text_room(text, limits.nodes));
+            Some(needed)
+        }
+    }) {
+        return Err(out_of_memory(needed, None));
+    }
     let parser = Parser::new_from_str(text);
     for item in parser {
         let (event, span) = match item {
@@ -887,6 +1046,11 @@ fn step(
                         return Err(fail(Code::YamlSyntax, FLOW_MESSAGE, line));
                     }
                     Ok(read) => {
+                        // The tables of a long one may have taken what was
+                        // reserved for the rest of the read.
+                        if read.end.saturating_sub(at) >= LONG_FLOW {
+                            scan.reserve_rest(limits.nodes, line)?;
+                        }
                         // After an anchor, alias or tag this load refuses,
                         // nothing more is read.
                         scan.flow_until = if read.stopped { usize::MAX } else { read.end };
@@ -1079,6 +1243,8 @@ struct PyScan<'a> {
     /// nothing more (not even the char table its tab check would need, the
     /// table that may be what could not grow; Tools#336).
     out_of_memory: bool,
+    /// The room for building the document, once counted.
+    rest: Option<usize>,
 }
 
 impl<'a> PyScan<'a> {
@@ -1123,6 +1289,7 @@ impl<'a> PyScan<'a> {
             chars: None,
             regions: Vec::new(),
             out_of_memory: false,
+            rest: None,
         }
     }
 
@@ -1162,6 +1329,20 @@ impl<'a> PyScan<'a> {
             self.chars = Some(self.text.chars().collect());
         }
         self.chars.as_deref().expect("just built")
+    }
+
+    /// With the call's room armed, reserve again what building the document
+    /// takes ([`crate::combine::text_room`], counted once).
+    fn reserve_rest(&mut self, nodes: u64, line: Option<u64>) -> Result<(), LoadError> {
+        let text = self.text;
+        let rest = &mut self.rest;
+        if crate::combine::room::schema_fits(|| {
+            Some(*rest.get_or_insert_with(|| crate::combine::text_room(text, nodes)))
+        }) {
+            return Ok(());
+        }
+        self.out_of_memory = true;
+        Err(out_of_memory(self.rest.unwrap_or(0), line))
     }
 
     /// Build [`PyScan::chars`] (4 bytes a char of the whole text) if it is
@@ -1676,6 +1857,45 @@ pub(crate) fn pyyaml_block_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_queue_room_counts_the_longest_collection_that_may_be_a_key() {
+        let list = |n: usize| format!("[{}]", vec!["a"; n].join(","));
+        let long = list(1000);
+        // Where no key can start, or with no collection at all: nothing.
+        let field = format!("a: {long}");
+        for text in ["", "a: 1\nb: x[1]\n", "a: ['1', 2]\n", &field] {
+            assert_eq!(queue_room(text), 0, "{text}");
+        }
+        // 1,000 items: 1,000 scalars and 1,001 delimiters.
+        let room = queue_room(&long);
+        assert!(room >= 2001 * QUEUED_TOKEN, "{room}");
+        for before in [
+            "  ",
+            "- ",
+            "- - ",
+            "? ",
+            "&a ",
+            "!t ",
+            "--- ",
+            "a:\n  ",
+            "[1]\n",
+            "a: [1, ",
+            "a: {b: [2], c: ",
+            "a: &b [",
+            "a: ['\"', ",
+            "a: x\rb: [",
+        ] {
+            let text = format!("{before}{long}\n[1, 2]\n");
+            let found = queue_room(&text);
+            assert!(found >= room && found < room + 2000, "{before}: {found}");
+        }
+        // Many short ones cost as one; a quote may hide a bracket.
+        assert!(queue_room(&"- [1, 2]\n".repeat(1000)) < 1 << 16);
+        assert!(queue_room(&"a: [[1, 2]]\n".repeat(1000)) < 1 << 16);
+        assert!(queue_room(&format!("[\"]\", {}", &long[1..])) >= room);
+        assert!(queue_room(&format!("[{}", "a: b, ".repeat(1000))) >= 4000 * QUEUED_TOKEN);
+    }
 
     const LIMITS: YamlLimits = YamlLimits {
         nodes: 20_000,

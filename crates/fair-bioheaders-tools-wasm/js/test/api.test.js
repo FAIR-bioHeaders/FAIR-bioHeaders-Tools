@@ -4402,7 +4402,6 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
   const migrated = engine.migrate(file).ledger_entry;
   const inputs = { fasta: file, gfa: corpus("valid/gfa-crlf.fhr.gfa") };
   for (const to of ["metadata-yaml", "metadata-json"]) inputs[to] = engine.convert(file, { from: "fasta", to }).output;
-  engine.free();
   const streamed = (opts, input = file) => (e) => {
     const s = e.migrateStream(opts);
     try {
@@ -4423,6 +4422,9 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     }
     assert.fail("not a usage error");
   };
+  // A record whose contract takes extension fields.
+  const extended = new TextDecoder().decode(engine.convert(corpus("valid/fasta-extension-fields.fhr.fasta"), { from: "fasta", to: "metadata-json" }).output).trimEnd();
+  engine.free();
   const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
   const cases = [
     // Round 1: the ledger option's and the entry's room.
@@ -4467,26 +4469,58 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     ["PR-08: 50 long keys, one in another, in metadata-yaml", streamed({ edits: `[{"op":"set","path":"/x","value":${`{"${"k".repeat(10000)}":`.repeat(50)}1.5${"}".repeat(50)}}]` }, inputs["metadata-yaml"])],
     // Round 5: the 1,000-digit edge numbers in the later calls.
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
-    // T038: the same numbers in the records a combine reads, whole and
-    // streamed. Those that expand to 1,000 digits before the point are over
-    // binary64, so the read refuses them (R13) before their zeros are
-    // counted: the count itself is held by the engine's unit test.
-    ...["9e999", "8e999", "-9.9e998", "9.99e997", "9e-1000", "-9e-999", `0.${"7".repeat(900)}`].flatMap((n) => {
-      const metadata = new TextDecoder().decode(inputs["metadata-json"]).trimEnd().replace(/\}$/, `,"x-n":[${Array(2000).fill(n).join(",")}]}`);
+    // T038: numbers in the records a combine reads, whole and streamed. The
+    // record's contract takes `x-` fields, so the finite ones are written;
+    // those over binary64 are refused by the read (R13) before their zeros
+    // are counted: the count itself is held by the engine's unit test.
+    ...[
+      ["9e999", "R13.non-finite-number"], ["8e999", "R13.non-finite-number"], ["-9.9e998", "R13.non-finite-number"], ["9.99e997", "R13.non-finite-number"],
+      ["9e-1000"], ["-9e-999"], [`0.${"7".repeat(900)}`], ["1.5e-7"], ["1e300"], [`${"7".repeat(400)}e-900`],
+    ].flatMap(([n, code]) => {
+      const metadata = extended.replace(/\}$/, `,"x-n":[${Array(2000).fill(n).join(",")}]}`);
+      const as = (r) => assert.deepEqual([r.status, r.diagnostic?.code], code ? ["rejected", code] : ["written", undefined], n.slice(0, 12));
       return [
-        [`round 5: a combine with 2,000 of ${n.slice(0, 12)}`, (e) => e.combine(metadata, file, { metadataContainer: "metadata-json", container: "fasta" })],
+        [`round 5: a combine with 2,000 of ${n.slice(0, 12)}`, (e) => as(e.combine(metadata, file, { metadataContainer: "metadata-json", container: "fasta" }))],
         [`round 5: a streamed combine with 2,000 of ${n.slice(0, 12)}`, (e) => {
-          const s = e.combineStream(metadata, { metadataContainer: "metadata-json", container: "fasta" });
+          let s;
           try {
+            s = e.combineStream(metadata, { metadataContainer: "metadata-json", container: "fasta" });
             s.hash(file);
             if (s.endHash() === "write") s.write(file);
-            s.finish();
+            as(s.finish());
           } finally {
-            s.free();
+            s?.free();
           }
         }],
       ];
     }),
+    // PR-10 review: a flow collection that may itself be a key is queued by
+    // the YAML parser to its end before its first event, past `yaml_nodes`.
+    ...[
+      ["a list of 400,000", `[${Array(400000).fill("a").join(",")}]`], ["a list of 40,000", `[${Array(40000).fill("a").join(",")}]`], ["a list of 5,000", `[${Array(5000).fill("a").join(",")}]`],
+      ["a quoted list of 200,000", `[${Array(200000).fill('"a"').join(",")}]`], ["a mapping of 100,000", `{${Array(100000).fill("a: 1").join(", ")}}`],
+      ["a list over 200,000 lines", `[${Array(200000).fill("a").join(",\n")}]`], ["200,000 lists in an item", `- [${Array(200000).fill("[]").join(",")}]`],
+      ["a list in a field", `a: [${Array(200000).fill("a").join(",")}]`], ["a list in a list", `a: [[${Array(200000).fill("a").join(",")}]]`],
+      ["20,000 pairs in lists", `a: {b: [[${Array(20000).fill("a: b").join(",")}]]}`],
+    ].flatMap(([what, yaml]) => [
+      [`queued: verify, ${what}`, (e) => e.verify(new TextEncoder().encode(`${yaml.replace(/^/gm, ";~")}\n>s\nACGT\n`), { container: "fasta" })],
+      [`queued: validate, ${what}`, (e) => e.validate(yaml, { container: "metadata-yaml" })],
+      [`queued: a combine, ${what}`, (e) => e.combine(yaml, file, { metadataContainer: "metadata-yaml", container: "fasta" })],
+    ]),
+    // PR-10 review: a report that quotes a long text, escaped, in its
+    // messages (four bytes a byte for DEL), in every call that checks a record.
+    ...[["x", 300000], ["x", 1000000], ["\u007f", 50000], ["\u007f", 300000], ["\u0001", 200000], ["\u2028", 100000], ["\ue000", 100000], ["\\", 300000], ["\"", 300000]].flatMap(([c, n]) =>
+      [["version", [c.repeat(n)]], ["schema", c.repeat(n)], ["taxon", { name: "a", uri: c.repeat(n) }], ["masking", c.repeat(n)], ["checksum", c.repeat(n)], [c.repeat(n), 1]].flatMap(([key, value]) => {
+        const metadata = JSON.stringify({ ...JSON.parse(extended), [key]: value });
+        const what = `${key.length > 20 ? "a key" : key} of ${n} ${JSON.stringify(c)}`;
+        const options = { metadataContainer: "metadata-json", container: "fasta" };
+        return [
+          [`quoted: a combine, ${what}`, (e) => e.combine(metadata, file, options)],
+          [`quoted: a combine stream, ${what}`, (e) => e.combineStream(metadata, options).free()],
+          [`quoted: validate, ${what}`, (e) => e.validate(metadata, { container: "metadata-json" })],
+          [`quoted: convert, ${what}`, (e) => e.convert(metadata, { from: "metadata-json", to: "metadata-yaml" })],
+        ];
+      })),
   ];
   for (const [what, call] of cases) {
     const { traps } = probedOnTheOracle(what, (core) => {
@@ -4578,6 +4612,24 @@ test("the header report under the room oracle (spec 021 T039)", { skip: skip || 
   const lines = (n, f) => Array.from({ length: n }, (_, i) => `${f(i)}\n`).join("");
   const texts = [["x", 200000], ["\u007f", 200000], ["\u2028", 60000]];
   const genome = Buffer.from(corpus("valid/fasta-lf.fhr.fasta")).toString("utf8");
+  // A target whose genome link passes, so the genome is read and compared.
+  const linked = (() => {
+    const e = load().engine();
+    const stated = /;~checksum: (\S+)/.exec(genome)[1];
+    const target = valid.replace("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", stated);
+    const { computed } = e.verify(bytes(target), { container: "gff3" }).checksum;
+    e.free();
+    return bytes(target.replace(/#~checksum: .*/, `#~checksum: ${computed}`));
+  })();
+  const READ = (r) => assert.notEqual(r.report?.genome_match ?? r.raised ?? r.diagnostic, null, "the genome was not read");
+  // Outermost flow collections: PyYAML's reading is checked whole before the
+  // first node, in tables that grow past the node limit (T090).
+  const flows = [
+    ["a list of 400,000", `[${Array(400000).fill("a").join(",")}]`],
+    ["a list of 100,000 empty lists", `[${Array(100000).fill("[]").join(",")}]`],
+    ["a mapping of 100,000 equal keys", `{${Array(100000).fill("a: 1").join(", ")}}`],
+    ["60 lists around a list of 100,000", `${"[".repeat(60)}${Array(100000).fill("a").join(",")}${"]".repeat(60)}`],
+  ];
   const genomeOf = (data, label = "genome.fa") => ({ label, bytes: data });
   const cases = [
     ["a valid header", bytes(valid)],
@@ -4594,11 +4646,17 @@ test("the header report under the room oracle (spec 021 T039)", { skip: skip || 
     ["a header after a feature", bytes(`##gff-version 3\nc\ts\tgene\t1\t2\t.\t+\t.\tID=a\n#~a: 1\n`)],
     ["a cut gzip file", new Uint8Array(gzipSync(valid)).subarray(0, 200), undefined, "\u007f".repeat(4000)],
     ["a gzip file", new Uint8Array(gzipSync(valid))],
-    ["a genome", bytes(valid), genomeOf(bytes(genome))],
-    ["a gzip genome", bytes(valid), genomeOf(new Uint8Array(gzipSync(genome)), "genome.fa.gz")],
-    ["a genome with a header of 3,000 fields", bytes(valid), genomeOf(bytes(genome.replace(";~", `${lines(3000, (i) => `;~x-${i}: 1`)};~`)))],
-    ["a genome with no header", bytes(valid), genomeOf(bytes(">s\nACGT\n"), `${"\u007f".repeat(100000)}.fa`)],
-    ["a genome that does not decode", bytes(valid), genomeOf(new Uint8Array(gzipSync(genome)).subarray(0, 100), "genome.fa.gz")],
+    ...flows.flatMap(([what, flow]) => [
+      [`${what} in a field`, header(`#~x-a: ${flow}\n`)],
+      [`${what} as the header`, bytes(`##gff-version 3\n#~${flow}\n`)],
+      [`${what} in the genome's header`, linked, genomeOf(bytes(genome.replace(";~checksum:", `;~x-a: ${flow}\n;~checksum:`))), undefined, READ],
+      [`${what} as the genome's header`, linked, genomeOf(bytes(`;~${flow}\n>s\nACGT\n`)), undefined, READ],
+    ]),
+    ["a genome", linked, genomeOf(bytes(genome)), undefined, READ],
+    ["a gzip genome", linked, genomeOf(new Uint8Array(gzipSync(genome)), "genome.fa.gz"), undefined, READ],
+    ["a genome with a header of 3,000 fields", linked, genomeOf(bytes(genome.replace(";~", `${lines(3000, (i) => `;~x-${i}: 1`)};~`))), undefined, READ],
+    ["a genome with no header", linked, genomeOf(bytes(">s\nACGT\n"), `${"\u007f".repeat(100000)}.fa`), undefined, READ],
+    ["a genome that does not decode", linked, genomeOf(new Uint8Array(gzipSync(genome)).subarray(0, 100), "genome.fa.gz"), undefined, READ],
     ...texts.flatMap(([c, n]) => [
       [`an extension of ${n} ${JSON.stringify(c)}`, header(`#~x-a: ${JSON.stringify(c.repeat(n)).replaceAll("\u007f", "\\x7f").replaceAll("\u2028", "\\u2028")}\n`)],
       [`a version of ${n} ${JSON.stringify(c)}`, bytes(valid.replace(/#~version: .*/, () => `#~version: [${JSON.stringify(c.repeat(n)).replaceAll("\u007f", "\\x7f").replaceAll("\u2028", "\\u2028")}]`))],
@@ -4606,8 +4664,9 @@ test("the header report under the room oracle (spec 021 T039)", { skip: skip || 
     ]),
   ];
   const plain = load().engine();
-  for (const [what, data, other, label = "a.gff3"] of cases) {
+  for (const [what, data, other, label = "a.gff3", check] of cases) {
     const expected = plain.headerReport(label, data, other);
+    check?.(expected);
     let got;
     const { traps } = probedOnTheOracle(`a header report: ${what}`, (core) => {
       const engine = core.engine();

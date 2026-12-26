@@ -8,6 +8,7 @@
 //! number's text ([`Sink::number`]).
 
 use super::document::{Sink, Walk};
+use crate::engine::EngineError;
 use crate::header_report::{Check, GenomeMatch, HeaderReport, HeaderReportError};
 use crate::migrate::document::{diagnostic, flag, list, number, text, value};
 use crate::report::{ChecksumResult, Diagnostic, LayerResult, Provenance, Report, Selection};
@@ -146,30 +147,55 @@ fn checksums<S: Sink>(sink: &mut S, c: &ChecksumResult) -> Result<(), S::Error> 
 /// The GFF3 header report: `status` (`report`, `raised` or `limit`),
 /// `report`, `inexact`, `reference_raises` (the divergence marker: the
 /// reference raises where the engine reports), `raised` (with `exact`) and
-/// `diagnostic`. An engine error is a call's failure, with no document: the
-/// caller answers it before.
+/// `diagnostic`.
 #[derive(Clone, Copy, Debug)]
-pub struct HeaderReportDocument<'a>(pub &'a Result<HeaderReport, HeaderReportError>);
+pub struct HeaderReportDocument<'a>(HeaderOutcome<'a>);
 
-impl Walk for HeaderReportDocument<'_> {
-    fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
-        let report = self.0.as_ref().ok();
-        let (mut status, mut raised, mut limit) = ("report", None, None);
-        match self.0 {
-            Ok(_) | Err(HeaderReportError::Engine(_)) => {}
+#[derive(Clone, Copy, Debug)]
+enum HeaderOutcome<'a> {
+    Report(&'a HeaderReport),
+    Raised {
+        python_type: &'a str,
+        message: &'a str,
+        exact: bool,
+    },
+    Limit(&'a Diagnostic),
+}
+
+impl<'a> HeaderReportDocument<'a> {
+    /// The document of `result`; an engine error has none, as it is the
+    /// call's failure.
+    pub fn new(
+        result: &'a Result<HeaderReport, HeaderReportError>,
+    ) -> Result<HeaderReportDocument<'a>, &'a EngineError> {
+        Ok(HeaderReportDocument(match result {
+            Ok(report) => HeaderOutcome::Report(report),
             Err(HeaderReportError::Raised {
                 python_type,
                 message,
                 message_exact,
-            }) => {
-                status = "raised";
-                raised = Some((python_type, message, *message_exact));
-            }
-            Err(HeaderReportError::Limit(d)) => {
-                status = "limit";
-                limit = Some(&**d);
-            }
-        }
+            }) => HeaderOutcome::Raised {
+                python_type,
+                message,
+                exact: *message_exact,
+            },
+            Err(HeaderReportError::Limit(d)) => HeaderOutcome::Limit(d),
+            Err(HeaderReportError::Engine(e)) => return Err(e),
+        }))
+    }
+}
+
+impl Walk for HeaderReportDocument<'_> {
+    fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
+        let (status, report, raised, limit) = match self.0 {
+            HeaderOutcome::Report(report) => ("report", Some(report), None, None),
+            HeaderOutcome::Raised {
+                python_type,
+                message,
+                exact,
+            } => ("raised", None, Some((python_type, message, exact)), None),
+            HeaderOutcome::Limit(d) => ("limit", None, None, Some(d)),
+        };
         sink.begin_object()?;
         text(sink, "status", Some(status))?;
         optional(sink, "report", report, checks)?;

@@ -441,8 +441,7 @@ the metadata, so about 0.5 GiB at the default limit.
   call and stream (T088, Tools#310; before, the calls that reserve no
   working room trapped there: the chunked SeqCol's first gzip feed with
   under about 110 KiB free, and the FHGFF3 header report of a gzip target
-  or genome). That is the decoder's construction: the header report still
-  reserves no room for the rest of the call. zlib-rs asserts that its
+  or genome). zlib-rs asserts that its
   inflater's allocation succeeds (it has no fallible constructor), so the
   engine reserves a block of that allocation's exact layout and frees it
   just before, and the module's allocator hands that block to the
@@ -463,11 +462,14 @@ the metadata, so about 0.5 GiB at the default limit.
   too (events it keeps only for the nodes the limit lets through, and
   scalar text only for as many scalar tokens, building none past them). In
   the calls that reserve room for their record checks (combine, verify,
-  validate, convert, whole and chunked, the parent-link call and FHGM)
+  validate, convert, whole and chunked, the FHGFF3 header report, the
+  parent-link call and FHGM)
   everything the check allocates (its tables, each scalar's text, the
   events' copies) grows fallibly: a growth that does not fit is
-  `FH_E_RANGE`, not a trap (T090, Tools#336). The FHGFF3 header report,
-  which reserves no room for reading a record, grows them as before.
+  `FH_E_RANGE`, not a trap (T090, Tools#336). A collection that may itself
+  be a key (at a line's start, after `- `, or inside another) is also queued
+  whole by the parser before its first event, about 80 bytes a token while
+  the queue grows: those calls reserve that first, by its delimiters.
 - An input the module cannot allocate fails with `FH_E_RANGE` before the
   call and leaves the instance usable. So does a parent-link check whose
   working room or document does not fit (swept likewise), and a combine

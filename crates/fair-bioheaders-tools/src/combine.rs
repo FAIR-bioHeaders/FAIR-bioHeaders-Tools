@@ -431,6 +431,12 @@ pub(crate) mod room {
     pub(crate) const PER_CHECK_NODE: usize = 1 << 10;
     /// Per byte of the record's text while it is checked.
     pub(crate) const PER_CHECK_TEXT_BYTE: usize = 2;
+    /// Per byte that quoting the record's text adds to it (`\x7f` is three
+    /// more than the byte it stands for), while it is checked: a message
+    /// that grows by doubling, its copies, and the other messages that quote
+    /// the same text (a `taxon.uri` fails two rules, a checksum three). A
+    /// refused `version` of 50,000 DEL trapped (review of PR-10).
+    pub(crate) const PER_ESCAPED_BYTE: usize = 12;
 
     use std::cell::Cell;
 
@@ -592,6 +598,25 @@ pub(crate) fn check_room(record: &Value) -> usize {
     room::FIXED
         .saturating_add(nodes.saturating_mul(room::PER_CHECK_NODE))
         .saturating_add(text.saturating_mul(room::PER_CHECK_TEXT_BYTE))
+        .saturating_add(escaped_room(record))
+}
+
+/// The room for what a message that quotes `record`'s texts escapes: each
+/// byte a `repr` adds to a text ([`room::PER_ESCAPED_BYTE`]). Nothing for
+/// a text that is quoted as it is, whose own bytes the caller charges.
+pub(crate) fn escaped_room(record: &Value) -> usize {
+    fn added(value: &Value) -> usize {
+        let of = |items: &mut dyn Iterator<Item = usize>| items.fold(0, usize::saturating_add);
+        match value {
+            Value::String(s) => crate::yaml::escapes_len(s),
+            Value::Array(items) => of(&mut items.iter().map(added)),
+            Value::Object(entries) => of(&mut entries
+                .iter()
+                .map(|(key, v)| crate::yaml::escapes_len(key).saturating_add(added(v)))),
+            Value::Number(_) | Value::Null | Value::Bool(_) => 0,
+        }
+    }
+    added(record).saturating_mul(room::PER_ESCAPED_BYTE)
 }
 
 /// The room for checking a record against its schema when it fails it
@@ -670,6 +695,23 @@ fn text_estimate(text: &[u8], limit: usize) -> (usize, usize) {
     let mut count = NodeCount::default();
     count.feed(text);
     (count.estimate(limit), count.expansion(limit))
+}
+
+/// The room for reading metadata `text` whole, and holding its record.
+fn metadata_text_room(text: &[u8], node_limit: usize) -> usize {
+    let (nodes, expansion) = text_estimate(text, node_limit);
+    room::FIXED
+        .saturating_add(text.len().saturating_mul(room::PER_METADATA_BYTE))
+        .saturating_add(nodes.saturating_mul(room::PER_NODE))
+        .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+}
+
+/// [`metadata_text_room`] for the YAML reader.
+pub(crate) fn text_room(text: &str, node_limit: u64) -> usize {
+    metadata_text_room(
+        text.as_bytes(),
+        usize::try_from(node_limit).unwrap_or(usize::MAX),
+    )
 }
 
 /// [`text_estimate`] over text that arrives in pieces (an inflating pass),
@@ -1402,11 +1444,7 @@ impl Engine {
     /// [`Engine::held_header_room`] for a metadata file a bounded verify
     /// read holds whole (decoded, at most `metadata_bytes`).
     pub(crate) fn held_metadata_room(&self, text: &[u8]) -> usize {
-        let (nodes, expansion) = text_estimate(text, self.size_limit(LimitKind::YamlNodes));
-        room::FIXED
-            .saturating_add(text.len().saturating_mul(room::PER_METADATA_BYTE))
-            .saturating_add(nodes.saturating_mul(room::PER_NODE))
-            .saturating_add(expansion.saturating_mul(room::PER_EXPONENT_DIGIT))
+        metadata_text_room(text, self.size_limit(LimitKind::YamlNodes))
     }
 
     /// The room beside the output buffer (see [`room`]): the header (at most
