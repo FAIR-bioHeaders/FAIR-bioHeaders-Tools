@@ -3682,7 +3682,18 @@ mod tests {
         assert_eq!(expansion, 299 + 11 + 7);
         // F14 (spec 021): a number written out at exactly 1,000 digits.
         let edge = |text: &str| Value::Number(crate::value::Number::parse_json(text).unwrap());
-        assert_eq!(count_nodes(&edge("9e999")), (1, 999));
+        for (text, zeros) in [
+            ("9e999", 999),
+            ("8e999", 999),
+            ("-9.9e998", 997),
+            ("9e998", 998),
+            ("-8e999", 999),
+            ("9.99e997", 995),
+            ("9e-1000", 999),
+            ("-9e-999", 998),
+        ] {
+            assert_eq!(count_nodes(&edge(text)), (1, zeros), "{text}");
+        }
         // A record's text holds each number as it is written out, a long
         // mantissa included.
         let digits = "7".repeat(900);

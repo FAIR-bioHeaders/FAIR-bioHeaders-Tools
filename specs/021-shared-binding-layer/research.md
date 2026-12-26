@@ -420,3 +420,12 @@ mirrors `canonical_of` and is already tested against the built text.
 
 **Alternatives considered**: fixing `expanded_digits` by counting decimal digits exactly (a third
 copy of the rule).
+
+**Outcome (PR-10)**: `count_nodes` counts `canonical_zeros`; its callers charge the mantissa's digits
+with the header's or the metadata's bytes. `record_size` does not follow the decision literally:
+nothing else charges a number's digits there, and `canonical_zeros` is 0 for `0.` and 900 digits,
+where `expanded_digits` gave 900. It charges `Number::text_bytes_bound` (the source text, the digits
+and the zeros), which also ends its under-count of a long integer (32 bytes before). The edge
+numbers cannot show F14 through a binding: a number of 1,000 digits before the point is over binary64,
+so R13 refuses it before the count, and with the rule put back the round-5 combine cases report no
+overrun. The unit test of FR-018 is the guard. No pinned sweep edge moved.

@@ -7,6 +7,16 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The Wasm module writes its reports, header reports and its combine,
+  convert and strip results with the shared binding layer** (specs/021
+  PR-10). The documents are the same bytes. Every one of these calls now
+  reserves room for what it allocates before it starts, so memory that runs
+  out is `FH_E_RANGE`: the GFF3 header report was built with none and could
+  trap. The message for a document that does not fit in memory changed.
+- Combine's memory estimate counts the zeros of a number such as `9e999`
+  exactly, where it could count none (specs/021 F14; no input reached it, as
+  such a number is refused first), and all digits of a long number, where a
+  long integer was charged 32 bytes.
 - **The Wasm module reads its engine options with the engine's own reader**
   (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
   last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document

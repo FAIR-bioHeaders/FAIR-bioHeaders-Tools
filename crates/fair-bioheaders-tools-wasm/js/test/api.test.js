@@ -4467,10 +4467,12 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     ["PR-08: 50 long keys, one in another, in metadata-yaml", streamed({ edits: `[{"op":"set","path":"/x","value":${`{"${"k".repeat(10000)}":`.repeat(50)}1.5${"}".repeat(50)}}]` }, inputs["metadata-yaml"])],
     // Round 5: the 1,000-digit edge numbers in the later calls.
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
-    // T038: the same numbers in the records a combine reads, whole and streamed
-    // (some are refused, once they were written out).
+    // T038: the same numbers in the records a combine reads, whole and
+    // streamed. Those that expand to 1,000 digits before the point are over
+    // binary64, so the read refuses them (R13) before their zeros are
+    // counted: the count itself is held by the engine's unit test.
     ...["9e999", "8e999", "-9.9e998", "9.99e997", "9e-1000", "-9e-999", `0.${"7".repeat(900)}`].flatMap((n) => {
-      const metadata = new TextDecoder().decode(inputs["metadata-json"]).trimEnd().replace(/\}$/, `,"x":[${Array(2000).fill(n).join(",")}]}`);
+      const metadata = new TextDecoder().decode(inputs["metadata-json"]).trimEnd().replace(/\}$/, `,"x-n":[${Array(2000).fill(n).join(",")}]}`);
       return [
         [`round 5: a combine with 2,000 of ${n.slice(0, 12)}`, (e) => e.combine(metadata, file, { metadataContainer: "metadata-json", container: "fasta" })],
         [`round 5: a streamed combine with 2,000 of ${n.slice(0, 12)}`, (e) => {
