@@ -33,8 +33,8 @@
 
 use super::style;
 use super::{
-    Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
-    MigrateStatus, Migration, Prepared, UsageCode, paths,
+    CallSteps, Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
+    MigrateStatus, Migration, Prepared, UsageCode, every_step, paths,
 };
 use crate::combine::{self, CombineError, CombineStream, FirstPass, Restamp};
 use crate::diagnostics::Code;
@@ -75,7 +75,7 @@ fn reserve_record_room(record: &Value) -> Result<(), MigrateError> {
     .map_err(from_combine)
 }
 
-fn from_combine(error: CombineError) -> MigrateError {
+pub(super) fn from_combine(error: CombineError) -> MigrateError {
     match error {
         CombineError::OutOfMemory(message) => MigrateError::out_of_memory(message),
         CombineError::Engine(e) => MigrateError::from(e),
@@ -87,6 +87,25 @@ fn from_combine(error: CombineError) -> MigrateError {
             ),
         ),
     }
+}
+
+/// Room reserved (Wasm only) to write a metadata document: what the writer
+/// holds beside its output, to count that, then both. The record may hold
+/// edited values the input's own room does not cover.
+fn reserve_document_room(record: &Value, json: bool) -> Result<(), MigrateError> {
+    const WHAT: &str = "write the document";
+    if !combine::room::RESERVED {
+        return Ok(());
+    }
+    let working = crate::serialize::working_room(record);
+    combine::reserve_room(working, WHAT).map_err(from_combine)?;
+    // A document that cannot be written says so when it is.
+    let Ok(size) = crate::serialize::document_size(record, json) else {
+        return Ok(());
+    };
+    // It grows by doubling, and both blocks are held as it moves.
+    let room = working.saturating_add(size.saturating_mul(3));
+    combine::reserve_room(room, WHAT).map_err(from_combine)
 }
 
 fn from_verify(error: VerifyError) -> MigrateError {
@@ -311,9 +330,10 @@ impl<'o> Core<'o> {
         engine: &Engine,
         container: Container,
         options: Cow<'o, MigrateOptions>,
+        step: CallSteps<'_>,
     ) -> Result<Core<'o>, MigrateError> {
         // M3.1 step 1: the options alone, before the input is opened.
-        let prepared = super::prepare(engine, &options)?;
+        let prepared = super::prepare(engine, &options, step)?;
         let keys = std::collections::hash_map::RandomState::new();
         let metadata = matches!(container, Container::MetadataYaml | Container::MetadataJson);
         // The source read: `Validate` for a metadata input (M4), `Verify`
@@ -610,7 +630,7 @@ impl<'o> Core<'o> {
         let decided = (|| {
             let verifier = h.verifier.take().expect("pass 1 reads the source");
             let report = verifier.try_finish().map_err(from_verify)?;
-            seen = Some(Migration::read_from(&report));
+            seen = Migration::read_from(&report);
             if report.container.kind().is_none() {
                 self.end_metadata(&mut h, report, compression)
             } else {
@@ -861,6 +881,7 @@ impl<'o> Core<'o> {
         let text = decompressed(&self.engine, &raw)?;
         let record = m.record.as_ref().expect("a migrated record");
         let json = report.container == Container::MetadataJson;
+        reserve_document_room(record, json)?;
         let written = if json {
             crate::serialize::json(record)
         } else {
@@ -937,9 +958,26 @@ impl<'o> Core<'o> {
             return Err(state("the stream is not in its second pass"));
         };
         let m: &Migration = m;
-        // Per call, as `CombineStream::write` does (Wasm only).
-        if !chunk.is_empty() {
-            combine::reserve_room(combine::STREAM_ROOM, "migrate in chunks")
+        // Nothing to write: no output buffer is made for it.
+        if chunk.is_empty() {
+            return Ok(0);
+        }
+        // Per call, as `CombineStream::write` does (Wasm only), with the
+        // output buffer that call takes.
+        let buffer = match &mut **writing {
+            Writing::Sequence {
+                stream,
+                changed: false,
+                ..
+            } => stream.write_buffer(chunk),
+            _ => 0,
+        };
+        // Apart, not as one block: a later write's buffer fits where the
+        // first one's was, which was longer by the header. That call
+        // reserves its working room again, beside the buffer; the 256 bytes
+        // are for its error when that cannot be had.
+        for room in [combine::STREAM_ROOM, buffer.saturating_add(256)] {
+            combine::reserve_room(room, "migrate in chunks")
                 .map_err(|e| from_combine(e).with_context(m))?;
         }
         let written = (|| match &mut **writing {
@@ -1041,7 +1079,10 @@ impl<'o> Core<'o> {
                 Ok(m)
             }
         })();
-        finished.map_err(|e| e.with_context(&context))
+        finished.map_err(|e| match &context {
+            Some(context) => e.with_context(context),
+            None => e,
+        })
     }
 }
 
@@ -1586,8 +1627,20 @@ impl Engine {
         input: &[u8],
         options: &MigrateOptions,
     ) -> Result<Migration, MigrateError> {
+        self.migrate_bytes_in_steps(container, input, options, &mut every_step)
+    }
+
+    /// [`Engine::migrate_bytes`], telling `step` each step of
+    /// [`prepare`](super::prepare).
+    pub(crate) fn migrate_bytes_in_steps(
+        &self,
+        container: Container,
+        input: &[u8],
+        options: &MigrateOptions,
+        step: CallSteps<'_>,
+    ) -> Result<Migration, MigrateError> {
         crate::engine::guard(|| {
-            let mut core = Core::new(self, container, Cow::Borrowed(options))?;
+            let mut core = Core::new(self, container, Cow::Borrowed(options), step)?;
             core.hash(input)?;
             match core.end_hash()? {
                 MigratePhase::Done(m) => Ok(*m),
@@ -1686,7 +1739,7 @@ impl Engine {
                     ),
                 ));
             }
-            let mut core = Core::new(self, container, Cow::Borrowed(options))?;
+            let mut core = Core::new(self, container, Cow::Borrowed(options), &mut every_step)?;
             read_all(&mut file, input, |chunk| core.hash(chunk))?;
             #[cfg(test)]
             tests_hook::between_passes(input, paths.output.as_deref());
@@ -1763,9 +1816,20 @@ impl Engine {
         container: Container,
         options: MigrateOptions,
     ) -> Result<MigrateStream, MigrateError> {
+        self.migrate_stream_in_steps(container, options, &mut every_step)
+    }
+
+    /// [`Engine::migrate_stream`], telling `step` each step of
+    /// [`prepare`](super::prepare).
+    pub(crate) fn migrate_stream_in_steps(
+        &self,
+        container: Container,
+        options: MigrateOptions,
+        step: CallSteps<'_>,
+    ) -> Result<MigrateStream, MigrateError> {
         crate::engine::guard(|| {
             Ok(MigrateStream {
-                core: Core::new(self, container, Cow::Owned(options))?,
+                core: Core::new(self, container, Cow::Owned(options), step)?,
             })
         })
     }

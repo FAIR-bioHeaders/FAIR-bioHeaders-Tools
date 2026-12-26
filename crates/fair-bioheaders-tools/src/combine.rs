@@ -2482,6 +2482,9 @@ impl Restamp {
         container: Container,
     ) -> Result<Restamp, CombineError> {
         let stamp = Stamp::new(engine, record, container)?;
+        // Counting the header takes the writer's memory beside its output;
+        // a migration's record holds edited values no metadata room covers.
+        reserve_room(serialize::working_room(&stamp.record), "write the header")?;
         engine.reserve_header_room(&stamp)?;
         let header_room = engine.stream_header_room(&stamp);
         let keys = std::collections::hash_map::RandomState::new();
@@ -2516,8 +2519,11 @@ impl Restamp {
     /// End of pass 1: the checksum, and the final header checked as
     /// [`HashPass::finish`] checks it.
     pub(crate) fn finish(mut self) -> Result<FirstPass, CombineError> {
+        // Again the room the header took in the pass: the migration made
+        // since holds the record's values too.
         let lead = self.pass.lead.len().saturating_mul(room::PER_LEAD_BYTE);
-        reserve_room(lead, "restamp the header")?;
+        let room = self.header_room.saturating_add(lead);
+        reserve_room(room, "restamp the header")?;
         let hasher = self.pass.take_hasher()?;
         let seen = self.pass.seen();
         let stamp = self.pass.stamp.clone();
@@ -2880,6 +2886,16 @@ impl CombineStream {
         result.map(|()| consumed)
     }
 
+    /// The output buffer a [`CombineStream::write`] of `chunk` takes beside
+    /// its working room, for a caller that reserves room for the whole call.
+    pub(crate) fn write_buffer(&mut self, chunk: &[u8]) -> usize {
+        let Phase::Writing(pair) = &mut self.phase else {
+            return 0;
+        };
+        let (pass, first) = &mut **pair;
+        output_bound(pass, first, chunk, self.budget)
+    }
+
     /// End of pass 2: the rest of the output is appended to `out`, and the
     /// summary returned once the second pass is known to be the first's.
     pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<CombineSummary, CombineError> {
@@ -2915,6 +2931,21 @@ fn presize(
     rest: &[u8],
     budget: usize,
 ) -> Result<(), CombineError> {
+    let bytes = output_bound(pass, first, rest, budget);
+    if pass.writer().bytes.try_reserve_exact(bytes).is_err() {
+        pass.writer().out_of_memory = true;
+        return Err(stream_out_of_memory());
+    }
+    Ok(())
+}
+
+/// The size [`presize`] gives.
+fn output_bound(
+    pass: &mut WritePass<OutputBuffer>,
+    first: &FirstPass,
+    rest: &[u8],
+    budget: usize,
+) -> usize {
     let header = if pass.pump.writer_mut().lead_done {
         0
     } else {
@@ -2924,15 +2955,7 @@ fn presize(
             .saturating_add(pass.pump.writer_mut().lead.len())
     };
     let body = crate::strip::presize_bound(pass.pump.compressed_with(rest), budget, rest.len());
-    let output = &mut pass.writer().bytes;
-    if output
-        .try_reserve_exact(header.saturating_add(body))
-        .is_err()
-    {
-        pass.writer().out_of_memory = true;
-        return Err(stream_out_of_memory());
-    }
-    Ok(())
+    header.saturating_add(body)
 }
 
 /// Move what a call released into `out` (the buffers are swapped when `out`

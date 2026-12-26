@@ -73,7 +73,10 @@ moved the SeqCol collection onto its own engine limit,
   usable: the collection's allocations are fallible and the collection is
   dropped before any error is built; a call in which the allocator's
   emergency block was released, with memory then too full to take it back
-  (64 KiB in one piece), stops the same way (Tools#320). Only a small allocation elsewhere
+  (64 KiB in one piece), stops the same way (Tools#320). A later call that
+  finds memory still that full is refused before it starts, with
+  `FH_E_RANGE`: its streams and handles stay usable, and the same call works
+  once memory is free. Only a small allocation elsewhere
   meeting full memory can still trap. wasm32 memory is at most 4 GiB
   (Node) and under 2 GiB on Chicory, so a collection near the 2 GiB
   default can run out of memory first, which is the clean `FH_E_RANGE`
@@ -239,7 +242,8 @@ moved the SeqCol collection onto its own engine limit,
   a usage error built with memory nearly full: `reason` is authoritative);
   memory that runs out is `FH_E_RANGE`, never a trap, also for a large
   options document, ledger or entry (room in proportion to them is
-  reserved before they are read). The chunked form takes the input twice, as `migrate_path` reads
+  reserved before they are read, and each document is written into one
+  buffer of its exact size). The chunked form takes the input twice, as `migrate_path` reads
   its file twice: pass 1 (`hash`, then `hash_end`: `write` with the
   output's size, or `done` with the document for every other status and
   for a check) and pass 2 (`write`, pieces of about 1 MiB, then `finish`).

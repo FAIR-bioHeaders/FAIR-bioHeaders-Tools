@@ -7,6 +7,7 @@
 
 use crate::engine::{Engine, EngineError};
 use crate::migrate::MigrateError;
+use crate::migrate::document::ErrorDocument;
 use std::fmt::Write as _;
 
 /// The `FH_E_*` codes of `fhcore.h`, which the Wasm module returns too and
@@ -86,10 +87,9 @@ impl Failure {
         Failure::new(code::STATE, message)
     }
 
-    /// The M9.2 error document, for a failed migrate call. A tree for now:
-    /// its walker comes with the first binding that moves (specs/021 PR-08).
-    pub fn document(&self, engine: &Engine) -> Option<serde_json::Value> {
-        self.error.as_ref().map(|e| e.to_json_value(engine))
+    /// The M9.2 error document, for a failed migrate call.
+    pub fn document<'a>(&'a self, engine: &'a Engine) -> Option<ErrorDocument<'a>> {
+        self.error.as_ref().map(|e| ErrorDocument::new(e, engine))
     }
 }
 

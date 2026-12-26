@@ -11,12 +11,16 @@
 //! counted, not address space: fragmentation is the oracle's to find. One
 //! test, so nothing else allocates meanwhile.
 
+use fair_bioheaders_tools::Container;
 use fair_bioheaders_tools::Engine;
-use fair_bioheaders_tools::binding::document::{KeyStyle, Sink, Walk, write};
+use fair_bioheaders_tools::binding::calls;
+use fair_bioheaders_tools::binding::document::{
+    KeyStyle, MigrationDocument, Sink, Walk, write, write_in_room,
+};
 use fair_bioheaders_tools::binding::failure::{Failure, code};
 use fair_bioheaders_tools::binding::options;
 use fair_bioheaders_tools::binding::room::{RoomPlan, no_reserve};
-use fair_bioheaders_tools::migrate::MigrateError;
+use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
@@ -68,7 +72,7 @@ static ALLOCATOR: Counting = Counting;
 
 /// The steps of one call: each plan's room, and the most its step took.
 struct Steps {
-    done: [(usize, usize); 4],
+    done: [(usize, usize); 8],
     n: usize,
     start: usize,
 }
@@ -359,7 +363,7 @@ fn every_step_stays_within_its_plan() {
     for (what, text) in &cases {
         for reader in ["migrate", "part", "engine", "entry"] {
             let mut steps = Steps {
-                done: [(0, 0); 4],
+                done: [(0, 0); 8],
                 n: 0,
                 start: 0,
             };
@@ -413,9 +417,329 @@ fn every_step_stays_within_its_plan() {
         }
     }
     println!("{} texts; nearest to its room: {worst:#?}", cases.len());
+    ledgers(&engine, &mut over);
+    later_calls(&engine, &mut over);
     assert!(over.is_empty(), "{} over their room: {over:#?}", over.len());
 
     without_a_large_block();
+}
+
+/// Each step of a ledger merge, and of a migrate stream made with ledgers.
+fn ledgers(engine: &Engine, over: &mut Vec<String>) {
+    let digest = |i: usize| format!("{i:0>42}A=");
+    let entry = |i: usize, file: &str| {
+        let (old, new) = (digest(i), digest(i + 1_000_000));
+        format!(r#"{{"file":{file},"header_type":"FHR","old":"{old}","new":"{new}"}}"#)
+    };
+    let ledger = |entries: &[String]| {
+        format!(
+            r#"{{"ledger_version":"1.0","entries":[{}]}}"#,
+            entries.join(",")
+        )
+    };
+    // What `{:?}` makes longest, plain text, and escapes that decode short.
+    let texts = |n: usize| ["\u{7f}", "x", "\\u002c"].map(|c| format!("\"{}\"", c.repeat(n)));
+    // A ledger's text and an entry's.
+    let mut cases: Vec<(String, String, String)> = Vec::new();
+    for n in [0, 1, 3, 4, 5, 7, 8, 14, 15, 28, 29, 57, 113, 1793, 28_673] {
+        let many: Vec<String> = (0..n).map(|i| entry(i, "null")).collect();
+        cases.push((format!("{n} entries"), ledger(&many), entry(n, r#""f""#)));
+        let mut twice = many.clone();
+        twice.extend(many.iter().cloned());
+        cases.push((format!("{n} entries twice"), ledger(&twice), "null".into()));
+        let junk = |item: &str| ledger(&vec![item.to_owned(); n]);
+        cases.push((format!("{n} zeros"), junk("0"), String::new()));
+        cases.push((format!("{n} empty entries"), junk("{}"), String::new()));
+        cases.push((
+            format!("{n} top level"),
+            format!("{{\"a\":[{}]}}", vec!["0"; n].join(",")),
+            String::new(),
+        ));
+    }
+    for n in [1, 100, 5000, 100_000] {
+        for text in texts(n) {
+            let what = &text[..text.len().min(7)];
+            let one = entry(1, &text);
+            let conflict = one.replace(&digest(1_000_001), &digest(7));
+            let both = ledger(&[one.clone(), conflict.clone()]);
+            cases.push((
+                format!("a label of {n} {what}"),
+                ledger(std::slice::from_ref(&one)),
+                entry(2, &text),
+            ));
+            cases.push((format!("a conflict in it, {n} {what}"), both, String::new()));
+            cases.push((
+                format!("a conflict of {n} {what}"),
+                ledger(std::slice::from_ref(&one)),
+                conflict,
+            ));
+            for key in ["old", "header_type", "zzz"] {
+                let bad = |i: usize| {
+                    let zeros = "0".repeat(i);
+                    format!(r#"{{"{key}":{text},"old{zeros}":"","header_type":0}}"#)
+                };
+                cases.push((
+                    format!("{key} is {n} {what}"),
+                    ledger(&[bad(1)]),
+                    String::new(),
+                ));
+            }
+            // Keys this engine does not know, at the top and in entries.
+            let unknown: Vec<String> = (0..6)
+                .map(|i| {
+                    let named = format!(
+                        "{},\"{i}{}:0}}",
+                        entry(i, "null").trim_end_matches('}'),
+                        &text[1..]
+                    );
+                    named
+                })
+                .collect();
+            let foreign = ledger(&unknown).replacen('{', &format!("{{{text}:0,"), 1);
+            cases.push((
+                format!("unknown keys of {n} {what}"),
+                foreign,
+                entry(9, "null"),
+            ));
+            let version = ledger(&[]).replace("\"1.0\"", &text);
+            cases.push((format!("a version of {n} {what}"), version, String::new()));
+        }
+        // Both a later version, which is kept to be said, and a conflict.
+        let label = format!("\"{}\"", "\u{7f}".repeat(n));
+        let one = entry(1, &label);
+        let conflict = one.replace(&digest(1_000_001), &digest(7));
+        let version = format!("1.{}", "7".repeat(n));
+        let both = ledger(&[one, conflict]).replacen("1.0", &version, 1);
+        cases.push((
+            format!("a later version and a conflict of {n}"),
+            both,
+            String::new(),
+        ));
+        let later = ledger(&[]).replace("1.0", &format!("1.{}", "7".repeat(n)));
+        cases.push((format!("a later version of {n}"), later, String::new()));
+    }
+    let mut worst = [(0.0f64, String::new()), (0.0, String::new())];
+    let mut check = |what: String, steps: &Steps| {
+        for (i, &(room, peak)) in steps.done[..steps.n].iter().enumerate() {
+            let used = peak as f64 / room as f64;
+            let side = usize::from(what.starts_with("stream"));
+            if used > worst[side].0 {
+                worst[side] = (used, format!("{what}, step {i} ({peak} of {room})"));
+            }
+            if peak > room {
+                over.push(format!("{what}, step {i}: {peak} over {room}"));
+            }
+        }
+    };
+    let quote = |text: &str| {
+        let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    };
+    let new = || Steps {
+        done: [(0, 0); 8],
+        n: 0,
+        start: 0,
+    };
+    let first = ledger(&(0..5).map(|i| entry(i, "null")).collect::<Vec<_>>());
+    for (what, text, new_entry) in &cases {
+        let new_entry =
+            options::ledger_entry(engine, new_entry.as_bytes(), &mut no_reserve).unwrap();
+        let mut steps = new();
+        let result = calls::ledger_merge(engine, text.as_bytes(), new_entry, &mut |plan| {
+            steps.next(plan)
+        });
+        steps.close();
+        drop(result);
+        check(format!("merge: {what}"), &steps);
+        // The same ledger as an option, after one that has some entries.
+        for name in ["l", &"\u{7f}".repeat(what.len() * 50)] {
+            let json = format!(
+                r#"{{"ledger":[{{"source":"a","document":{}}},{{"source":"{name}","document":{}}}]}}"#,
+                quote(&first),
+                quote(text)
+            );
+            let options = options::migrate(engine, json.as_bytes(), &mut no_reserve).unwrap();
+            let mut steps = new();
+            let result = calls::migrate_stream(engine, Container::Fasta, options, &mut |plan| {
+                steps.next(plan)
+            });
+            steps.close();
+            drop(result);
+            check(format!("stream: {what}"), &steps);
+        }
+    }
+    println!("{} ledgers; nearest to its room: {worst:#?}", cases.len());
+}
+
+/// Each call of a migrate stream, against the room it reserves for the
+/// options (their values are in the record, the changes and the needs) and
+/// each document's against its own.
+fn later_calls(engine: &Engine, over: &mut Vec<String>) {
+    let input = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/example.fhr.fasta"
+    ))
+    .unwrap();
+    let mut cases: Vec<(String, String)> = vec![("no options".into(), String::new())];
+    let long = [
+        ("1.0…", format!("1.{}", "0".repeat(300_000))),
+        ("9…", "9".repeat(300_000)),
+        ("a string", format!("\"{}\"", "x".repeat(300_000))),
+        ("a DEL string", format!("\"{}\"", "\u{7f}".repeat(300_000))),
+        (
+            "a control string",
+            format!("\"{}\"", "\\u0001".repeat(50_000)),
+        ),
+        ("9e-1000", "9e-1000".into()),
+        ("0", "0".into()),
+        ("deep", format!("{}0{}", "[".repeat(50), "]".repeat(50))),
+        (
+            "deep objects",
+            format!("{}0{}", "{\"k\":".repeat(50), "}".repeat(50)),
+        ),
+    ];
+    for n in [1usize, 5, 1025, 3000] {
+        for (what, value) in &long {
+            let value = if value.len() > 1000 && n > 1 {
+                continue;
+            } else {
+                value
+            };
+            let ops: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"op":"add","path":"/x{i}","value":{value}}}"#))
+                .collect();
+            cases.push((
+                format!("{n} adds of {what}"),
+                format!(r#"{{"operations":[{}]}}"#, ops.join(",")),
+            ));
+            let sets: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"op":"set","path":"/y{i}","value":{value}}}"#))
+                .collect();
+            cases.push((
+                format!("{n} sets of {what}"),
+                format!(r#"{{"edits":[{}]}}"#, sets.join(",")),
+            ));
+            let items = vec![value.as_str(); n].join(",");
+            cases.push((
+                format!("{n} items of {what}"),
+                format!(r#"{{"operations":[{{"op":"add","path":"/x","value":[{items}]}}]}}"#),
+            ));
+            let keys: Vec<String> = (0..n).map(|i| format!("\"k{i}\":{value}")).collect();
+            cases.push((
+                format!("{n} members of {what}"),
+                format!(
+                    r#"{{"edits":[{{"op":"set","path":"/x","value":{{{}}}}}]}}"#,
+                    keys.join(",")
+                ),
+            ));
+            // The same value replaced and tested over and over.
+            let again: Vec<String> = (0..n / 3)
+                .map(|_| format!(r#"{{"op":"replace","path":"/genome","value":{value}}},{{"op":"test","path":"/genome","value":{value}}}"#))
+                .collect();
+            if n > 1 {
+                cases.push((
+                    format!("{n} replaces by {what}"),
+                    format!(r#"{{"operations":[{}]}}"#, again.join(",")),
+                ));
+            }
+        }
+    }
+    for n in [1000, 200_000] {
+        for c in ["x", "\u{7f}", "/", "/a"] {
+            let path = format!("/{}", c.repeat(n));
+            cases.push((
+                format!("a label of {n} {c:?}"),
+                format!(r#"{{"label":"{path}"}}"#),
+            ));
+            cases.push((
+                format!("a path of {n} {c:?} removed"),
+                format!(r#"{{"operations":[{{"op":"remove","path":"{path}"}}]}}"#),
+            ));
+            cases.push((
+                format!("a path of {n} {c:?} set"),
+                format!(r#"{{"edits":[{{"op":"set","path":"{path}","value":1}}]}}"#),
+            ));
+        }
+    }
+    let mut used: Vec<(f64, String)> = Vec::new();
+    for (what, json) in &cases {
+        let options = options::migrate(engine, json.as_bytes(), &mut no_reserve);
+        // A value too deep for the reader is only read.
+        let Ok(options) = options else { continue };
+        let later = options.later;
+        let mut steps = Steps {
+            done: [(0, 0); 8],
+            n: 0,
+            start: 0,
+        };
+        let whole = calls::migrate_bytes(engine, Container::Fasta, &input, &options, &mut |plan| {
+            steps.next(plan)
+        });
+        steps.close();
+        drop(whole);
+        for &(room, peak) in &steps.done[..steps.n] {
+            used.push((
+                peak as f64 / room as f64,
+                format!("{what}, whole: {peak} of {room}"),
+            ));
+            if peak > room {
+                over.push(format!("later: {what}, whole: {peak} over {room}"));
+            }
+        }
+        let mut stream =
+            match calls::migrate_stream(engine, Container::Fasta, options, &mut no_reserve) {
+                Ok((stream, _)) => stream,
+                Err(_) => continue,
+            };
+        let mut steps = Steps {
+            done: [(0, 0); 8],
+            n: 0,
+            start: 0,
+        };
+        let mut out = Vec::new();
+        let failed = (|| {
+            steps.next(&later).unwrap();
+            stream.hash(&input)?;
+            steps.next(&later).unwrap();
+            let done = match stream.end_hash()? {
+                MigratePhase::Done(m) => m,
+                _ => {
+                    steps.next(&later).unwrap();
+                    stream.write(&input, &mut out)?;
+                    steps.next(&later).unwrap();
+                    Box::new(stream.finish(&mut out)?)
+                }
+            };
+            steps.close();
+            let text = write_in_room(
+                &MigrationDocument::new(&done, engine),
+                KeyStyle::Snake,
+                "x",
+                &mut |plan| steps.next(plan),
+            );
+            steps.close();
+            drop(text);
+            Ok::<_, MigrateError>(())
+        })()
+        .map_err(Failure::migrate);
+        steps.close();
+        drop(failed);
+        for (i, &(room, peak)) in steps.done[..steps.n].iter().enumerate() {
+            used.push((
+                peak as f64 / room as f64,
+                format!("{what}, call {i}: {peak} of {room}"),
+            ));
+            if peak > room {
+                over.push(format!("later: {what}, call {i}: {peak} over {room}"));
+            }
+        }
+    }
+    used.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!(
+        "{} later calls; nearest to their room: {:#?}",
+        used.len(),
+        &used[..used.len().min(4)]
+    );
 }
 
 /// What the layer does when a block it asks for cannot be had.

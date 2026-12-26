@@ -7,6 +7,24 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The Wasm module's `migrate` reads its options, writes its documents and
+  plans its memory with the code the other bindings use** (specs/021 PR-08).
+  Results and errors are the same bytes. Fixed on the way, in calls that no
+  release has: a path of many short tokens (`/a` 500,000 times), or an edit's
+  path that an error quotes at six times its length, trapped when memory ran
+  out and is now `FH_E_RANGE`, as is a ledger conflict that names long texts;
+  a ledger entry whose `file` is `NaN` or `Infinity` was read as null and is
+  now `bad-options` (for `header_type`, `old` and `new`, which were refused
+  before, the message now says the number is not finite). Most calls with
+  large options need less memory than before; each call of a stream needs
+  512 KiB free (256 KiB before), also with the default options.
+
+- **A Wasm call that finds memory full is refused, not trapped** (specs/021
+  PR-08): when an earlier call used the module's emergency block and memory
+  is still too full to take it back, every call that returns a result gives
+  `FH_E_RANGE` before it touches anything. Its streams and handles stay
+  usable, and the same call works once memory is free.
+
 - **`MigrateError::out_of_memory_message`** (specs/021 PR-05): the message of
   an out-of-memory error without the `out of memory: ` that `Display` puts
   before it, `None` for any other error. The Wasm module uses it; what the

@@ -12,10 +12,12 @@
 //! reserves the room the layer plans (Wasm only) and hands the result back.
 //!
 //! - [`options`]: options text to engine values, with the engine's reader.
+//! - [`calls`]: `migrate` and the ledger merge, in steps that reserve room.
 //! - [`document`]: one walker per document, counted and then written.
 //! - [`failure`]: one table of codes, reasons and messages.
 //! - [`room`]: upper bounds of what a call allocates.
 
+pub mod calls;
 pub mod document;
 pub mod failure;
 pub mod options;

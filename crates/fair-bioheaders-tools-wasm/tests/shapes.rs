@@ -842,9 +842,9 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
             "Wasm",
             &wasm,
             &[
-                "exact_document(&m.to_json_value(engine))",
-                "e.to_json_value(engine)",
-                "merged.rewrite_json()",
+                "MigrationDocument::new(m, engine)",
+                "ErrorDocument::new(&error, engine)",
+                "layer::calls::ledger_merge(engine, ",
             ][..],
         ),
     ] {
@@ -941,7 +941,7 @@ fn migrate_documents_and_ledgers_are_the_engines_on_every_binding() {
     let f = api::migrate_bytes(&engine, 1, &base, bad).unwrap_err();
     assert_eq!(
         f.document.as_deref(),
-        Some(&e.to_json_value(&engine)),
+        Some(e.to_json(&engine).as_str()),
         "usage error document"
     );
     assert_eq!(f.reason, e.usage_code().map(|c| c.as_str()));

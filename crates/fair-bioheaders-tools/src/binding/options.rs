@@ -32,10 +32,9 @@ const LATER: &str = "migrate with these options";
 /// `check_only`, `label`; an empty text is the defaults.
 pub fn migrate(engine: &Engine, json: &[u8], reserve: Reserve<'_>) -> Result<Migrate, Failure> {
     if json.is_empty() {
-        return Ok(Migrate {
-            options: MigrateOptions::default(),
-            later: RoomPlan::none(LATER),
-        });
+        let options = MigrateOptions::default();
+        let later = RoomPlan::later_calls(LATER, &options);
+        return Ok(Migrate { options, later });
     }
     read_plan(engine, json, reserve)?;
     read_migrate(reserve, |step| {
@@ -64,7 +63,7 @@ pub fn migrate_part(
 fn read_plan(engine: &Engine, json: &[u8], reserve: Reserve<'_>) -> Result<(), Failure> {
     let limits = document_limits(engine);
     if json.len() as u64 <= metadata_bytes(engine) {
-        reserve(&RoomPlan::read_json(READ, json.len(), limits.nodes))?;
+        reserve(&RoomPlan::read_json(READ, json, limits.nodes))?;
     }
     Ok(())
 }
@@ -99,14 +98,7 @@ pub fn ledger_entry(
     reserve: Reserve<'_>,
 ) -> Result<Option<LedgerEntry>, Failure> {
     let bad = |m: &str| Failure::bad_argument(format!("entry: {m}"));
-    // JSON's white space, which is less than ASCII's.
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
-    let first = json.iter().position(|b| !space(b)).unwrap_or(json.len());
-    let last = json
-        .iter()
-        .rposition(|b| !space(b))
-        .map_or(first, |i| i + 1);
-    let trimmed = &json[first..last];
+    let trimmed = json.trim_ascii();
     if trimmed.is_empty() || trimmed == b"null" {
         return Ok(None);
     }
@@ -128,7 +120,7 @@ pub fn ledger_entry(
         scalar_bytes: cap,
     };
     const READ: &str = "read the ledger entry";
-    reserve(&RoomPlan::read_json(READ, json.len(), limits.nodes))?;
+    reserve(&RoomPlan::read_json(READ, json, limits.nodes))?;
     let value =
         load(text, limits).map_err(|e| bad(&format!("not a ledger_entry: {}", e.message)))?;
     let Some(Value::Object(members)) = value else {
@@ -198,7 +190,7 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
         scalar_bytes: default(LimitKind::ScalarBytes),
     };
     const READ: &str = "read the engine options";
-    reserve(&RoomPlan::read_json(READ, json.len(), limits.nodes))?;
+    reserve(&RoomPlan::read_json(READ, json, limits.nodes))?;
     let text = std::str::from_utf8(json).map_err(|_| bad("options are not UTF-8".into()))?;
     let value = load(text, limits).map_err(|e| {
         let what = if e.over_limit {

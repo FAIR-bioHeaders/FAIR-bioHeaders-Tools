@@ -38,7 +38,7 @@ compute room itself.
   `ledger_entry`, `crates/fair-bioheaders-tools-wasm/src/api.rs:2369-2433`, Wasm only; PyO3 builds it from a dict).
 - `reserve` is a callback, `FnMut(&RoomPlan) -> Result<(), Failure>`: the Wasm module reserves the
   room, a native binding passes `binding::room::no_reserve`. Every reader calls it twice: with
-  `RoomPlan::read_json(what, len, node_limit)` (research R-04) before it reads the text, and with a
+  `RoomPlan::read_json(what, text, node_limit)` (research R-04) before it reads the text, and with a
   plan made from the parsed values before it builds the options from them. What it returns as an
   error is the call's failure. Text over `metadata_bytes` is refused before any room is planned.
 
@@ -70,10 +70,9 @@ message's room does not fit, the message is its first KiB plus `" [cut: memory r
 `MigrateError::out_of_memory_message()` supplies the out-of-memory text (D4).
 
 `Failure` keeps the `MigrateError` and builds the M9.2 document from it on request, so a native
-binding that does not ask for the document does not pay for it. Until PR-08 adds its walker the
-document is `serde_json`'s tree. The text for a document that does not fit is the same for every
+binding that does not ask for the document does not pay for it. The text for a document that does not fit is the same for every
 binding: "the document of N bytes does not fit in memory; use a host with more memory" (the Wasm
-module says "the module's memory" today; PR-08 takes the shared text).
+module's other documents say "the module's memory" until PR-10 and PR-11 move them).
 
 `VerifyError` and `CombineError` get their mapping in the PR that moves their first binding.
 
@@ -95,7 +94,8 @@ exactly.
 ## BL-5 Room
 
 - `RoomPlan { what, bytes, basis }`; `basis` is `Counted`, `PerByte` or `Values` (data-model.md).
-- No plan is computed from raw text other than its length (FR-011).
+- A plan from raw text uses its length and the count of its `[`, `,` and `:` only, and only of the
+  very text the reader is about to read (FR-011, research R-04 "Amended in PR-08").
 - Each value copied per entry or per change is counted once per copy (FR-015).
 - Constants are stated per target (`size_of` on wasm32) and checked by the room oracle (research
   R-01); the oracle's baseline must have no entries by PR-11, fallible ones included.

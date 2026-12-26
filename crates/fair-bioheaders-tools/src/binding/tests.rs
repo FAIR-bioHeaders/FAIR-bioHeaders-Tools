@@ -2,12 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::document::{KeyStyle, Sink, Walk, count, write};
+use super::document::{KeyStyle, Sink, Walk, count, file_text, tree, write, write_file_in_room};
 use super::failure::{Failure, code, cut_text};
 use super::options;
 use super::room::{Basis, RoomPlan, no_reserve};
 use crate::engine::{Container, Engine, EngineError, LimitKind, Operation};
-use crate::migrate::{Ledger, LedgerEntry, MigrateError, MigrateOptions};
+use crate::migrate::document::{ErrorDocument, MigrationDocument};
+use crate::migrate::{Ledger, LedgerEntry, MigrateError, MigrateOptions, ReadError};
 use crate::value::Value;
 use serde_json::Value as Json;
 
@@ -83,6 +84,32 @@ fn documents_are_counted_and_written_as_serde_json_writes_them() {
         .verify_bytes(Operation::Verify, Container::Fasta, &input)
         .unwrap();
     let parse = |t: String| serde_json::from_str::<Json>(&t).unwrap();
+    // The walkers against themselves: as a value, as text and as a file.
+    fn same(what: &str, doc: &impl Walk) {
+        let value = tree(doc);
+        assert_eq!(text(doc, KeyStyle::Snake), value.to_string(), "{what}");
+        assert_eq!(super::document::text(doc), value.to_string(), "{what}");
+        let camel = text(doc, KeyStyle::Camel);
+        assert_eq!(camel, recased(&value).to_string(), "{what}");
+        let file = serde_json::to_string_pretty(&value).unwrap() + "\n";
+        assert_eq!(file_text(doc), file, "{what}");
+        let mut plans = Vec::new();
+        let written = write_file_in_room(doc, "x", &mut |plan| {
+            plans.push(*plan);
+            Ok(())
+        });
+        assert_eq!(written.unwrap(), file.as_bytes(), "{what}");
+        assert_eq!(plans.len(), 2, "{what}");
+        assert!(plans[1].bytes >= file.len(), "{what}");
+    }
+    same("M9", &MigrationDocument::new(&migrated, &engine));
+    same("M9.2", &ErrorDocument::new(&usage, &engine));
+    same("ledger", &ledger.rewrite().unwrap());
+    same("no entries", &Ledger::default().rewrite().unwrap());
+    assert_eq!(
+        Ledger::default().to_json(),
+        "{\n  \"ledger_version\": \"1.0\",\n  \"entries\": []\n}\n"
+    );
     for (what, doc) in [
         ("M9", migrated.to_json_value(&engine)),
         ("M9.2", usage.to_json_value(&engine)),
@@ -94,6 +121,7 @@ fn documents_are_counted_and_written_as_serde_json_writes_them() {
         ),
         ("scalar", serde_json::json!("x")),
     ] {
+        same(what, &Keys(&doc));
         assert_eq!(
             text(&Keys(&doc), KeyStyle::Snake),
             doc.to_string(),
@@ -298,63 +326,80 @@ fn a_cut_message_is_its_first_kib_and_a_note() {
     assert_eq!(cut, format!("{x}{note}"));
 }
 
-/// T021: the text's length bounds the nodes, up to the reader's limit.
+/// T021: the text's delimiters bound the nodes, up to the reader's limit.
 #[test]
-fn a_read_plan_covers_a_node_every_two_bytes_up_to_the_limit() {
-    let bytes = |len, limit| RoomPlan::read_json("x", len, limit).bytes;
-    assert_eq!(bytes(0, 9), bytes(0, 0), "one node, whatever the limit");
-    let per_node = bytes(10, 5) - bytes(10, 4);
-    assert!(per_node >= 4 * std::mem::size_of::<(String, Value)>());
-    let per_byte = bytes(2, 0) - bytes(1, 0);
+fn a_read_plan_covers_every_value_up_to_the_limit() {
+    let bytes = |text: &str, limit| RoomPlan::read_json("x", text.as_bytes(), limit).bytes;
+    let fixed = bytes("", 0) - (bytes("[,,,,", 1) - bytes("[,,,,", 0));
+    let per_byte = bytes("  ", 9) - bytes(" ", 9);
+    let per_item = bytes(",", 9) - bytes(" ", 9);
+    let per_member = bytes(":", 9) - bytes(" ", 9);
     assert!(per_byte >= 10, "a repeated key's message: see READ_BYTE");
-    let fixed = bytes(0, 0) - per_node;
-    for len in [0, 1, 2, 3, 10, 11, 1000, 70_001] {
-        let most = len / 2 + len % 2 + 1;
-        for limit in [0, 1, 4, 5, 6, 7, 499, 500, 501, 20_000, 40_000, u64::MAX] {
-            let nodes = most.min(
-                usize::try_from(limit)
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(1),
-            );
-            let expected = fixed + len * per_byte + nodes * per_node;
-            assert_eq!(bytes(len, limit), expected, "{len} {limit}");
+    assert!(per_item >= 4 * std::mem::size_of::<Value>());
+    assert!(per_member >= 4 * std::mem::size_of::<(String, Value)>());
+    // Its members, and its other values with one cut off.
+    for (text, members, items) in [
+        ("", 0, 2),
+        ("0", 0, 2),
+        ("[0,0", 0, 4),
+        (r#"{"a":[]}"#, 1, 3),
+        (r#"{"a":0,"b":0}"#, 2, 3),
+    ] {
+        for limit in [0, 1, 2, 3, 4, 20_000, u64::MAX] {
+            let most = usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1)
+                .saturating_mul(per_member);
+            let nodes = most.min(members * per_member + items * per_item);
+            let expected = fixed + text.len() * per_byte + nodes;
+            assert_eq!(bytes(text, limit), expected, "{text} {limit}");
         }
     }
-    assert_eq!(bytes(usize::MAX, u64::MAX), usize::MAX, "saturates");
-    let plan = RoomPlan::read_json("x", 7, 3);
-    let (len, node_limit) = (7, 3);
-    assert_eq!(plan.basis, Basis::PerByte { len, node_limit });
-    // The bound itself: no text of up to 7 of these bytes that reads has
-    // more values than it says, and some have as many.
-    fn values(value: &Value) -> usize {
-        1 + match value {
-            Value::Array(items) => items.iter().map(values).sum(),
-            Value::Object(items) => items.iter().map(|(_, item)| values(item)).sum(),
-            _ => 0,
-        }
-    }
-    let limits = crate::yaml::YamlLimits {
-        nodes: 100,
-        depth: 100,
-        scalar_bytes: 100,
+    // An escaped delimiter in a string takes nothing away.
+    let (plain, escaped) = (r#"["a",1]"#, r#"["\u002c",1]"#);
+    assert!(bytes(escaped, 9) > bytes(plain, 9));
+    let plan = RoomPlan::read_json("x", b"[0,0", 3);
+    let (len, values, node_limit) = (4, 4, 3);
+    let basis = Basis::PerByte {
+        len,
+        values,
+        node_limit,
     };
-    let mut reached = [false; 8];
-    for len in 1..=7u32 {
-        for mut n in 0..7usize.pow(len) {
+    assert_eq!(plan.basis, basis);
+    // The bound itself: no text of up to 7 of these bytes has more values
+    // than it says, read whole or up to where it fails (`nodes` counts
+    // both), and some have as many.
+    let mut reached = false;
+    for len in 0..=7u32 {
+        for mut n in 0..8usize.pow(len) {
             let mut text = String::new();
             for _ in 0..len {
-                text.push(char::from(b"[],0{}\""[n % 7]));
-                n /= 7;
+                text.push(char::from(b"[],0{}\":"[n % 8]));
+                n /= 8;
             }
-            let Ok(loaded) = crate::json::load(&text, limits) else {
-                continue;
+            let Basis::PerByte { values, .. } =
+                RoomPlan::read_json("x", text.as_bytes(), u64::MAX).basis
+            else {
+                unreachable!()
             };
-            let found = loaded.value.as_ref().map_or(0, values);
-            assert!(found <= text.len().div_ceil(2), "{text}");
-            reached[text.len()] |= found == text.len().div_ceil(2);
+            // Refused for its nodes only when it holds more than the limit.
+            let limits = crate::yaml::YamlLimits {
+                nodes: values as u64,
+                depth: 100,
+                scalar_bytes: 100,
+            };
+            let over =
+                crate::json::load(&text, limits).is_err_and(|e| ReadError::from(e).over_limit);
+            assert!(!over, "{text}: more than {values} values");
+            let fewer = crate::yaml::YamlLimits {
+                nodes: values as u64 - 2,
+                ..limits
+            };
+            reached |=
+                crate::json::load(&text, fewer).is_err_and(|e| ReadError::from(e).over_limit);
         }
     }
-    assert!(reached[1] && reached[3] && reached[5] && reached[7]);
+    assert!(reached, "a text whose values are all but the one cut off");
 }
 
 /// The layer reads what `MigrateOptions` reads, with its errors.
@@ -394,14 +439,17 @@ fn migrate_options_read_as_the_engine_reads_them() {
             (Err(a), Err(b)) => {
                 assert_eq!(a.message, b.to_string(), "{json}");
                 assert_eq!(a.reason, b.usage_code().map(|c| c.as_str()), "{json}");
-                assert_eq!(a.document(&engine), Some(b.to_json_value(&engine)));
+                assert_eq!(
+                    a.document(&engine).map(|d| tree(&d)),
+                    Some(b.to_json_value(&engine))
+                );
             }
             (a, b) => panic!("{json}: {a:?} and {b:?}"),
         }
         assert_eq!(plans.is_empty(), json.len() > 400, "{json}");
     }
     let empty = options::migrate(&engine, b"", &mut |_| panic!("no room")).unwrap();
-    assert_eq!(empty.later.bytes, 0);
+    assert!(empty.later.bytes > 0, "the engine's small blocks");
     let no_room = &mut |_: &RoomPlan| panic!("no room");
     let part = options::migrate_part(&engine, "label", b"1", no_room).unwrap_err();
     assert_eq!(
@@ -443,7 +491,7 @@ fn a_refused_room_stops_the_reader() {
 fn ledger_entries() {
     let engine = engine();
     let read = |t: &str| options::ledger_entry(&engine, t.as_bytes(), &mut no_reserve);
-    for none in ["", " \n", "null", " null ", "\t\r\nnull\n"] {
+    for none in ["", " \n", "null", " null ", "\t\r\nnull\n", "\u{c}null"] {
         assert!(read(none).unwrap().is_none(), "{none:?}");
     }
     let entry = read(r#"{"file":null,"header_type":"FHR","old":"a","new":"b"}"#);
@@ -453,7 +501,7 @@ fn ledger_entries() {
     );
     for (json, message) in [
         ("[0,0]", "must be a ledger_entry object or null"),
-        ("\u{c}null", "must be a ledger_entry object or null"),
+        ("\u{b}null", "must be a ledger_entry object or null"),
         ("{", "not a ledger_entry: "),
         (
             r#"{"file":NaN,"header_type":"FHR","old":"a","new":"b"}"#,
@@ -536,4 +584,16 @@ fn engine_options() {
         assert!(failure.message.starts_with(message), "{json}: {failure:?}");
         assert!(failure.error.is_none());
     }
+}
+
+#[test]
+fn the_start_of_a_text() {
+    use super::document::start_of;
+    assert_eq!(start_of("abc", 10, 10), "abc");
+    assert_eq!(start_of("abc", 2, 10), "ab");
+    // Whole characters, and what they take escaped.
+    assert_eq!(start_of("a\u{e9}\u{e9}", 4, 10), "a\u{e9}");
+    assert_eq!(start_of("a\u{1}\u{1}b", 10, 12), "a\u{1}");
+    assert_eq!(start_of("\u{1}", 10, 5), "");
+    assert_eq!(start_of("", 0, 0), "");
 }

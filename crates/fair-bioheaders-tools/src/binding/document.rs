@@ -8,7 +8,10 @@
 //! crate builds objects. No tree of the whole document is made.
 
 use super::failure::{Failure, code};
-use crate::value::Value;
+use super::room::{Reserve, RoomPlan};
+pub use crate::migrate::document::{ErrorDocument, LedgerDocument, MigrationDocument};
+use crate::value::{Number, Value};
+use std::fmt::Write as _;
 
 /// How a document's own keys are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,29 @@ pub trait Sink {
     fn string(&mut self, text: &str) -> Result<(), Self::Error>;
     /// A number, as its exact JSON text.
     fn number_text(&mut self, text: &str) -> Result<(), Self::Error>;
+    /// A number of record content. Its text is built and dropped.
+    fn number(&mut self, number: &Number) -> Result<(), Self::Error> {
+        self.number_text(&number.json_text())
+    }
+    /// An integer the document states.
+    fn unsigned(&mut self, n: u64) -> Result<(), Self::Error> {
+        let mut digits = [0u8; 20];
+        let mut left = n;
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (left % 10) as u8;
+            left /= 10;
+            if left == 0 {
+                break;
+            }
+        }
+        self.number_text(std::str::from_utf8(&digits[at..]).unwrap_or("0"))
+    }
+    /// A string, from a value's `Display`: in pieces where the sink can.
+    fn string_of(&mut self, text: &dyn std::fmt::Display) -> Result<(), Self::Error> {
+        self.string(&text.to_string())
+    }
     /// `true` or `false`.
     fn bool(&mut self, value: bool) -> Result<(), Self::Error>;
     /// `null`.
@@ -80,12 +106,60 @@ struct Writer<P> {
     style: KeyStyle,
     /// Whether the next key or value follows another in its container.
     comma: bool,
+    /// Two-space indentation, as a file is written, at this depth.
+    indent: Option<usize>,
+    /// Whether a key was just written: its value stays on its line.
+    keyed: bool,
+}
+
+impl<P> Writer<P> {
+    fn new(form: Form, put: P) -> Writer<P> {
+        Writer {
+            put,
+            style: form.style,
+            comma: false,
+            indent: form.file.then_some(0),
+            keyed: false,
+        }
+    }
+}
+
+/// How a document's text is laid out.
+#[derive(Clone, Copy)]
+struct Form {
+    style: KeyStyle,
+    /// Indented, with a final line feed.
+    file: bool,
+}
+
+const FILE: Form = Form {
+    style: KeyStyle::Snake,
+    file: true,
+};
+
+impl From<KeyStyle> for Form {
+    fn from(style: KeyStyle) -> Form {
+        Form { style, file: false }
+    }
 }
 
 impl<P: FnMut(&[u8])> Writer<P> {
     fn separate(&mut self) {
+        if std::mem::take(&mut self.keyed) {
+            return;
+        }
         if self.comma {
             (self.put)(b",");
+        }
+        self.new_line();
+    }
+
+    /// In a file, each member and item starts a line (the document's own
+    /// value, at depth 0, does not).
+    fn new_line(&mut self) {
+        if let Some(depth) = self.indent.filter(|&depth| depth > 0) {
+            (self.put)(b"\n");
+            (0..depth).for_each(|_| (self.put)(b"  "));
         }
     }
 
@@ -99,9 +173,18 @@ impl<P: FnMut(&[u8])> Writer<P> {
         self.separate();
         (self.put)(bracket);
         self.comma = false;
+        self.indent = self.indent.map(|depth| depth + 1);
     }
 
     fn close(&mut self, bracket: &[u8]) {
+        self.indent = self.indent.map(|depth| depth.saturating_sub(1));
+        // An empty container closes on its line.
+        if self.comma {
+            match self.indent {
+                Some(0) => (self.put)(b"\n"),
+                _ => self.new_line(),
+            }
+        }
         (self.put)(bracket);
         self.comma = true;
     }
@@ -144,8 +227,22 @@ impl<P: FnMut(&[u8])> Writer<P> {
             let mut buffer = [0u8; 4];
             style.each(key, |c| self.escaped(c.encode_utf8(&mut buffer)));
         }
-        (self.put)(b"\":");
-        self.comma = false;
+        (self.put)(if self.indent.is_some() {
+            b"\": "
+        } else {
+            b"\":"
+        });
+        self.keyed = true;
+    }
+}
+
+/// Text written into a [`Writer`]'s open string.
+struct Escaped<'a, P>(&'a mut Writer<P>);
+
+impl<P: FnMut(&[u8])> std::fmt::Write for Escaped<'_, P> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.escaped(text);
+        Ok(())
     }
 }
 
@@ -184,6 +281,15 @@ impl<P: FnMut(&[u8])> Sink for Writer<P> {
         self.comma = true;
         Ok(())
     }
+    fn string_of(&mut self, text: &dyn std::fmt::Display) -> Result<(), Self::Error> {
+        self.separate();
+        (self.put)(b"\"");
+        // A `Display` that fails is a bug; what it wrote is still its text.
+        let _ = write!(Escaped(self), "{text}");
+        (self.put)(b"\"");
+        self.comma = true;
+        Ok(())
+    }
     fn number_text(&mut self, text: &str) -> Result<(), Self::Error> {
         self.token(text.as_bytes());
         Ok(())
@@ -201,26 +307,66 @@ impl<P: FnMut(&[u8])> Sink for Writer<P> {
 /// The bytes `text` takes in a JSON string, without the quotes.
 pub(super) fn escaped_len(text: &str) -> usize {
     let mut bytes = 0usize;
-    Writer {
-        put: |piece: &[u8]| bytes = bytes.saturating_add(piece.len()),
-        style: KeyStyle::Snake,
-        comma: false,
-    }
-    .escaped(text);
+    let put = |piece: &[u8]| bytes = bytes.saturating_add(piece.len());
+    Writer::new(KeyStyle::Snake.into(), put).escaped(text);
     bytes
+}
+
+/// The start of `text`, whole characters: at most `bytes` bytes, and at most
+/// `escaped` in a JSON string.
+pub fn start_of(text: &str, bytes: usize, escaped: usize) -> &str {
+    let mut left = escaped;
+    let mut buffer = [0u8; 4];
+    let end = text
+        .char_indices()
+        .map(|(at, c)| (at + c.len_utf8(), escaped_len(c.encode_utf8(&mut buffer))))
+        .take_while(|&(end, len)| {
+            let fits = end <= bytes && len <= left;
+            left = left.saturating_sub(len);
+            fits
+        })
+        .last()
+        .map_or(0, |(end, _)| end);
+    &text[..end]
 }
 
 /// The bytes `doc`'s text takes in `style`, exactly: for a size limit
 /// checked before anything is written (FR-017), and for [`write`].
 pub fn count(doc: &impl Walk, style: KeyStyle) -> u64 {
-    let mut bytes = 0u64;
-    let mut sink = Writer {
-        put: |piece: &[u8]| bytes = bytes.saturating_add(piece.len() as u64),
-        style,
-        comma: false,
-    };
-    let Ok(()) = doc.walk(&mut sink);
+    count_in(doc, style.into())
+}
+
+fn count_in(doc: &impl Walk, form: Form) -> u64 {
+    let mut bytes = u64::from(form.file);
+    let put = |piece: &[u8]| bytes = bytes.saturating_add(piece.len() as u64);
+    let Ok(()) = doc.walk(&mut Writer::new(form, put));
     bytes
+}
+
+/// `doc`'s compact JSON text, given piece by piece to `put`: for a caller
+/// that writes it into a buffer of its own.
+pub fn each_piece(doc: &impl Walk, put: impl FnMut(&[u8])) {
+    let Ok(()) = doc.walk(&mut Writer::new(KeyStyle::Snake.into(), put));
+}
+
+/// `doc`'s compact JSON text, for a caller that needs no refusal.
+pub fn text(doc: &impl Walk) -> String {
+    text_in(doc, KeyStyle::Snake.into())
+}
+
+/// `doc` as a file's text: two-space indentation and a final line feed.
+pub fn file_text(doc: &impl Walk) -> String {
+    text_in(doc, FILE)
+}
+
+fn text_in(doc: &impl Walk, form: Form) -> String {
+    let mut out = Vec::new();
+    let put = |piece: &[u8]| out.extend_from_slice(piece);
+    let Ok(()) = doc.walk(&mut Writer::new(form, put));
+    if form.file {
+        out.push(b'\n');
+    }
+    String::from_utf8(out).expect("a walker's text is UTF-8")
 }
 
 /// `doc`'s compact JSON text in `style`: counted, then written into one
@@ -228,7 +374,12 @@ pub fn count(doc: &impl Walk, style: KeyStyle) -> u64 {
 /// does not fit; `FH_E_INTERNAL` if a walker emitted different events the
 /// second time (a bug: the buffer never grows).
 pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
-    let bytes = count(doc, style);
+    let form = style.into();
+    write_counted(doc, form, count_in(doc, form))
+}
+
+/// Write `doc`, which was counted to take `bytes`.
+fn write_counted(doc: &impl Walk, form: Form, bytes: u64) -> Result<Vec<u8>, Failure> {
     let mut out: Vec<u8> = Vec::new();
     let fits = usize::try_from(bytes)
         .ok()
@@ -242,18 +393,17 @@ pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
         ));
     };
     let mut over = false;
-    let mut sink = Writer {
-        put: |piece: &[u8]| {
-            if piece.len() <= size - out.len() {
-                out.extend_from_slice(piece);
-            } else {
-                over = true;
-            }
-        },
-        style,
-        comma: false,
+    let mut put = |piece: &[u8]| {
+        if piece.len() <= size - out.len() {
+            out.extend_from_slice(piece);
+        } else {
+            over = true;
+        }
     };
-    let Ok(()) = doc.walk(&mut sink);
+    let Ok(()) = doc.walk(&mut Writer::new(form, &mut put));
+    if form.file {
+        put(b"\n");
+    }
     if over || out.len() != size {
         debug_assert!(false, "a walker's two passes differ");
         return Err(Failure::new(
@@ -264,14 +414,184 @@ pub fn write(doc: &impl Walk, style: KeyStyle) -> Result<Vec<u8>, Failure> {
     Ok(out)
 }
 
-/// Record content: its keys are never re-cased. Each number's text is built
-/// for its event and dropped: a binding that reserves room adds the longest.
+/// [`write()`] for a binding that reserves room: first for the longest number,
+/// whose text each pass builds, found without building it; then for the
+/// document, once it is counted.
+pub fn write_in_room(
+    doc: &impl Walk,
+    style: KeyStyle,
+    what: &'static str,
+    reserve: Reserve<'_>,
+) -> Result<Vec<u8>, Failure> {
+    write_form_in_room(doc, style.into(), what, reserve)
+}
+
+/// [`write_in_room`], as a file's text ([`file_text`]).
+pub fn write_file_in_room(
+    doc: &impl Walk,
+    what: &'static str,
+    reserve: Reserve<'_>,
+) -> Result<Vec<u8>, Failure> {
+    write_form_in_room(doc, FILE, what, reserve)
+}
+
+fn write_form_in_room(
+    doc: &impl Walk,
+    form: Form,
+    what: &'static str,
+    reserve: Reserve<'_>,
+) -> Result<Vec<u8>, Failure> {
+    let mut longest = Longest(0);
+    let Ok(()) = doc.walk(&mut longest);
+    let numbers = RoomPlan::number_text(what, longest.0);
+    reserve(&numbers)?;
+    let bytes = count_in(doc, form);
+    reserve(&RoomPlan::counted(what, bytes, &numbers))?;
+    write_counted(doc, form, bytes)
+}
+
+/// The longest number's bytes, from its bound: nothing is built.
+struct Longest(usize);
+
+impl Sink for Longest {
+    type Error = std::convert::Infallible;
+
+    fn begin_object(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn key(&mut self, _: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn content_key(&mut self, _: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn end_object(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn begin_array(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn end_array(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn string(&mut self, _: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn string_of(&mut self, _: &dyn std::fmt::Display) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn number(&mut self, number: &Number) -> Result<(), Self::Error> {
+        self.0 = self.0.max(number.text_bytes_bound());
+        Ok(())
+    }
+    fn number_text(&mut self, _: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn bool(&mut self, _: bool) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn null(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// `doc` as a JSON value, for a binding that still works on one (the C ABI
+/// until specs/021 PR-12, PyO3 until PR-13). Its keys are `snake_case`.
+pub fn tree(doc: &impl Walk) -> serde_json::Value {
+    let mut tree = Tree::default();
+    let Ok(()) = doc.walk(&mut tree);
+    tree.done
+}
+
+/// Builds [`tree`].
+#[derive(Default)]
+struct Tree {
+    /// The containers that are open, each with the key it goes under.
+    open: Vec<(Option<String>, serde_json::Value)>,
+    /// The key the next value goes under.
+    key: Option<String>,
+    done: serde_json::Value,
+}
+
+impl Tree {
+    fn put(&mut self, value: serde_json::Value) {
+        match self.open.last_mut() {
+            Some((_, serde_json::Value::Object(members))) => {
+                members.insert(self.key.take().unwrap_or_default(), value);
+            }
+            Some((_, serde_json::Value::Array(items))) => items.push(value),
+            _ => self.done = value,
+        }
+    }
+
+    fn begin(&mut self, container: serde_json::Value) {
+        self.open.push((self.key.take(), container));
+    }
+
+    fn end(&mut self) {
+        if let Some((key, container)) = self.open.pop() {
+            self.key = key;
+            self.put(container);
+        }
+    }
+}
+
+impl Sink for Tree {
+    type Error = std::convert::Infallible;
+
+    fn begin_object(&mut self) -> Result<(), Self::Error> {
+        self.begin(serde_json::Map::new().into());
+        Ok(())
+    }
+    fn key(&mut self, key: &str) -> Result<(), Self::Error> {
+        self.key = Some(key.to_owned());
+        Ok(())
+    }
+    fn content_key(&mut self, key: &str) -> Result<(), Self::Error> {
+        self.key(key)
+    }
+    fn end_object(&mut self) -> Result<(), Self::Error> {
+        self.end();
+        Ok(())
+    }
+    fn begin_array(&mut self) -> Result<(), Self::Error> {
+        self.begin(Vec::<serde_json::Value>::new().into());
+        Ok(())
+    }
+    fn end_array(&mut self) -> Result<(), Self::Error> {
+        self.end();
+        Ok(())
+    }
+    fn string(&mut self, text: &str) -> Result<(), Self::Error> {
+        self.put(text.into());
+        Ok(())
+    }
+    fn number_text(&mut self, text: &str) -> Result<(), Self::Error> {
+        let number: serde_json::Number = text.parse().expect("a walker gives JSON numbers");
+        self.put(number.into());
+        Ok(())
+    }
+    fn unsigned(&mut self, n: u64) -> Result<(), Self::Error> {
+        self.put(n.into());
+        Ok(())
+    }
+    fn bool(&mut self, value: bool) -> Result<(), Self::Error> {
+        self.put(value.into());
+        Ok(())
+    }
+    fn null(&mut self) -> Result<(), Self::Error> {
+        self.put(serde_json::Value::Null);
+        Ok(())
+    }
+}
+
+/// Record content: its keys are never re-cased.
 impl Walk for Value {
     fn walk<S: Sink>(&self, sink: &mut S) -> Result<(), S::Error> {
         match self {
             Value::Null => sink.null(),
             Value::Bool(b) => sink.bool(*b),
-            Value::Number(n) => sink.number_text(&n.json_text()),
+            Value::Number(n) => sink.number(n),
             Value::String(s) => sink.string(s),
             Value::Array(items) => {
                 sink.begin_array()?;

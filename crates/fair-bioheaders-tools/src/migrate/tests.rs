@@ -208,7 +208,7 @@ fn run(
     report: &Report,
     options: &MigrateOptions,
 ) -> Result<Migration, MigrateError> {
-    let prepared = prepare(engine, options)?;
+    let prepared = prepare(engine, options, &mut every_step)?;
     migrate_record(engine, &prepared, options, report)
 }
 
@@ -600,7 +600,9 @@ fn too_many_operations_are_bad_options() {
             {"op":"test","path":"/a","value":1},{"op":"test","path":"/a","value":1}]"#,
     );
     assert_eq!(
-        prepare(&engine, &options).unwrap_err().usage_code(),
+        prepare(&engine, &options, &mut every_step)
+            .unwrap_err()
+            .usage_code(),
         Some(UsageCode::BadOptions)
     );
 }
@@ -1031,7 +1033,9 @@ fn a_ledger_conflict_is_found_on_read() {
         ..MigrateOptions::default()
     };
     assert_eq!(
-        prepare(&engine, &options).unwrap_err().usage_code(),
+        prepare(&engine, &options, &mut every_step)
+            .unwrap_err()
+            .usage_code(),
         Some(UsageCode::LedgerConflict)
     );
 }
@@ -2075,7 +2079,7 @@ fn a_check_without_room_is_out_of_memory() {
     let engine = engine();
     let report = metadata(&engine, &fhr21());
     let options = MigrateOptions::new();
-    let prepared = prepare(&engine, &options).unwrap();
+    let prepared = prepare(&engine, &options, &mut every_step).unwrap();
     let room = crate::combine::room::arm_for_test();
     crate::combine::room::growth_failed(1);
     let result = migrate_record(&engine, &prepared, &options, &report);
@@ -2512,7 +2516,8 @@ fn options_limits_saturate() {
     assert!(
         prepare(
             &engine,
-            &with_ops(r#"[{"op":"test","path":"/a","value":1}]"#)
+            &with_ops(r#"[{"op":"test","path":"/a","value":1}]"#),
+            &mut every_step,
         )
         .is_ok()
     );

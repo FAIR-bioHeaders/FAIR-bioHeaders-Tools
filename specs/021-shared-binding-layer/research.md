@@ -201,6 +201,33 @@ outgrow them. What it and the design found:
   it is measured by the room oracle once PR-08 uses it, not by this test.
 - The room for reading the ledgers of the first call stays with the Wasm module until PR-08.
 
+**Amended in PR-08**: the values of a text are bounded by its `[`, `,` and `:`, not by its length.
+By length alone a 10 MB ledger, which reads in about 270 MB before the layer, would reserve about
+950 MB. The count is a true bound: every value but the first follows one of those bytes in the text
+itself, and an escape can hide one only inside a string. It is taken from the very text the reader
+reads: a ledger inside an options document is counted when the ledger is read, decoded, never from
+the options text (P12's round 3 fault). A value of an array is charged less than a member of an
+object. FR-011 stands (no scan an escape can shrink); FR-013, BL-5 and the data model say so.
+
+**Outcome (PR-08)**: the module reads options, ledgers and entries through the layer.
+
+- Each ledger is read in announced steps (`CallStep`), so its room is planned from its own text,
+  then from its parsed values. No room is guessed for a ledger inside the options text.
+- `later_calls` was the module's formula. Measured (`tests/binding_room.rs`), a call holds at most
+  4 bytes a byte of text (12 were charged) in the record, its check and `changes`, and about 1.2 KiB
+  an operation on 64 bits (2.8 KiB were charged); it charges those and the slots' sizes. It also
+  missed a case: an error quotes a path at up to six times its length, in a message that grows, so
+  the longest path is charged that. It charges 512 KiB whatever the options, twice what the engine
+  reserves for a chunk.
+- What a later call makes from the edited record is not in `later_calls`, since no charge a byte
+  bounds it. The review of PR-08 found that 4 bytes a byte did not cover it. The engine
+  reserves it where it is made, by its counted size: the written document or header with the
+  writer's own memory, the needs of a record that fails its schema (each quotes a value several
+  times), and a conflict that only the returned entry has.
+- A conflict message was built from texts of its own (each entry's description); it is now
+  counted, then written in one piece. An error's copy of the source it had read reserves its room
+  too; without it the error document has no `source`.
+
 ## R-05 Error mapping in one table
 
 **Decision**: `binding::failure::map(&MigrateError | &EngineError | &VerifyError | ...)` returns

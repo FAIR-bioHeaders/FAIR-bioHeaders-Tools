@@ -4042,7 +4042,9 @@ test("ledgerMerge: an entry into a ledger, conflicts and bad ledgers (interface 
   // keys, and an entry that is not an object, are bad-options.
   const text = JSON.stringify(r.ledger_entry);
   const duplicate = `${text.slice(0, -1)},"old":${JSON.stringify(r.ledger_entry.old)}}`;
-  for (const entry of [{ ...r.ledger_entry, extra: 1 }, { file: "x" }, "[]", duplicate]) {
+  // A number that is not finite was once read as null (spec 021 PR-08).
+  const notFinite = ["NaN", "Infinity", "-Infinity", "1e999"].map((n) => `{"file":${n},"header_type":"FHR","old":${JSON.stringify(r.ledger_entry.old)},"new":${JSON.stringify(r.ledger_entry.new)}}`);
+  for (const entry of [{ ...r.ledger_entry, extra: 1 }, { file: "x" }, "[]", duplicate, ...notFinite]) {
     assert.throws(() => engine.ledgerMerge(ledger, entry), (e) => e instanceof FhError && e.code === 3 && e.reason === "bad-options", JSON.stringify(entry));
   }
   // A value that is not bytes, text or an object is the host's type error.
@@ -4221,6 +4223,11 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     ["fh_migrate_stream_new, 40 ledgers of 200 entries, each named by 20,000 bytes", streamed({ ledger: manyLedgers }), { fine: 2 ** 18 }],
     ["fh_migrate_ledger_merge, a ledger of 7,000 entries", (e) => ({ json: e.ledgerMerge(ledgerOf(7000), null) })],
     ["fh_migrate_ledger_merge, an entry with a 2 MiB file", (e) => ({ json: e.ledgerMerge(null, { file: "f".repeat(2 * MiB), header_type: "FHR", old: b64("a"), new: b64("b") }) })],
+    // Spec 021 PR-08: a pointer of many short tokens takes many times its
+    // text (a token's slot is 12 bytes in a growing vector); its room once
+    // counted the text alone.
+    ["fh_migrate_bytes, an operation's path of 200,000 slashes", whole({ operations: [{ op: "remove", path: "/".repeat(200000) }] }), { fine: 2 ** 18 }],
+    ["fh_migrate_stream_new, an edit's path of 500,000 /a", streamed({ edits: [{ op: "remove", path: "/a".repeat(500000) }] }), { fine: 2 ** 19 }],
     ["fh_migrate_ledger_merge, 2 MiB of [0,0,...] as the entry", (e) => ({ json: e.ledgerMerge(null, `[${"0,".repeat(MiB - 1)}0]`) })],
   ];
   for (const [what, call, { up = 2 ** 20, fine = 2 ** 16, past = 2 ** 20, from: start } = {}] of cases) {
@@ -4391,15 +4398,30 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     const escaped = JSON.stringify(document).replace(/[,:{[]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
     return `[{"source":"l.json","document":${escaped}}]`;
   };
-  const streamed = (opts) => (e) => {
+  const engine = load().engine();
+  const migrated = engine.migrate(file).ledger_entry;
+  const inputs = { fasta: file, gfa: corpus("valid/gfa-crlf.fhr.gfa") };
+  for (const to of ["metadata-yaml", "metadata-json"]) inputs[to] = engine.convert(file, { from: "fasta", to }).output;
+  engine.free();
+  const streamed = (opts, input = file) => (e) => {
     const s = e.migrateStream(opts);
     try {
-      s.hash(file);
-      if (s.endHash() === "write") s.write(file);
+      s.hash(input);
+      if (s.endHash() === "write") s.write(input);
       s.finish();
     } finally {
       s.free();
     }
+  };
+  /** `call`, which must be a usage error (its document is measured too). */
+  const refused = (call) => (e) => {
+    try {
+      call(e);
+    } catch (x) {
+      if (x instanceof FhError && x.code === 3) return;
+      throw x; // Out of memory, when a crossing is refused.
+    }
+    assert.fail("not a usage error");
   };
   const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
   const cases = [
@@ -4415,6 +4437,34 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     // Round 4: a number whose source text is far longer than its canonical text.
     ["round 4: an operation adding 1. and 900,000 zeros", streamed({ operations: `[{"op":"add","path":"/x","value":1.${"0".repeat(900000)}}]` })],
     ["round 4: an edit setting 1. and 900,000 zeros", streamed({ edits: `[{"op":"set","path":"/x","value":1.${"0".repeat(900000)}}]` })],
+    // PR-08: pointers of many short tokens, and a path and labels that an
+    // error quotes at six times their length.
+    ...["/", "/a"].flatMap((token) => ["operations", "edits"].map((kind) => {
+      const path = token.repeat(token === "/" ? 200000 : 500000);
+      return [`PR-08: a path of many ${token} in ${kind}`, refused((e) => e.migrate(file, { [kind]: [{ op: "remove", path }] }))];
+    })),
+    ["PR-08: an edit's path of 200,000 DEL, streamed", refused(streamed({ edits: [{ op: "set", path: `/x/${"\u007f".repeat(200000)}`, value: 1 }] }))],
+    ["PR-08: a conflict of two labels of 200,000 DEL", refused((e) => e.ledgerMerge(
+      JSON.stringify({ ledger_version: "1.0", entries: [{ file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("b") }] }),
+      { file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("c") },
+    ))],
+    // PR-08: a conflict only the returned entry has, found in a later call:
+    // it names the ledger and quotes both labels.
+    ...["x", "\u007f"].flatMap((c) => [["whole", (o) => (e) => e.migrate(file, o)], ["streamed", streamed]].map(([form, run]) => {
+      const text = c.repeat(100000);
+      const document = JSON.stringify({ ledger_version: "1.0", entries: [{ ...migrated, file: text, new: b64("other") }] });
+      return [`PR-08: a conflict of the returned entry, texts of 100,000 ${JSON.stringify(c)}, ${form}`, refused(run({ label: text, ledger: [{ source: text, document }] }))];
+    })),
+    // PR-08: the edited record is written again: its values take their
+    // room there, not only in the record (DEL is four bytes in YAML).
+    ...["fasta", "gfa", "metadata-yaml", "metadata-json"].flatMap((container) => [["x", 900000], ["\u007f", 200000], ["\u2028", 200000], ["a ", 200000]].map(([c, n]) => {
+      const input = inputs[container];
+      return [`PR-08: /genome set to ${n} of ${JSON.stringify(c)} in ${container}`, streamed({ edits: [{ op: "set", path: "/genome", value: c.repeat(n) }] }, input)];
+    })),
+    // Values the schema refuses, quoted in the needs, elsewhere in the record.
+    ...["/version", "/taxon/uri", "/metadataAuthor", "/documentation", "/masking", "/k"].flatMap((path) => ["\u2028", "\ue000", "1"].map((c) =>
+      [`PR-08: ${path} set to 200,000 of ${JSON.stringify(c)}`, streamed({ edits: [{ op: "set", path, value: c.repeat(200000) }] })])),
+    ["PR-08: 50 long keys, one in another, in metadata-yaml", streamed({ edits: `[{"op":"set","path":"/x","value":${`{"${"k".repeat(10000)}":`.repeat(50)}1.5${"}".repeat(50)}}]` }, inputs["metadata-yaml"])],
     // Round 5: the 1,000-digit edge numbers in the later calls.
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
   ];
@@ -4445,7 +4495,7 @@ function probedOnTheOracle(what, make) {
     } catch (x) {
       // An error the call reports, a host error after a refused block, or
       // the trap (core.poisoned).
-      if (!(x instanceof FhError) || (k < 0 && x.code === 9)) throw x;
+      if (!(x instanceof FhError) || (k < 0 && (x.code === 9 || x.code === 4))) throw x;
       core.trapMessage = String(x?.message ?? x);
     }
     return core;
@@ -4476,8 +4526,9 @@ test("what a call allocates before its first reservation is an overrun (spec 021
 // next call then has nothing to fall back on (Tools#320): one that allocates
 // a small block infallibly outside a room traps. The parity probes cannot
 // show it for a single call, whose replay starts with the block held, so
-// every result-returning export is called here in that state. Those that
-// trap are exactly the baseline's `spent_block` list.
+// every result-returning export is called here in that state. Each refuses
+// at once (T088); one that traps must be in the baseline's `spent_block` list,
+// which is empty.
 test("every export with the emergency block spent and memory full (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const text = (s) => new TextEncoder().encode(s);
@@ -4567,13 +4618,23 @@ test("every export with the emergency block spent and memory full (spec 021 R-01
     assert.ok(crossings(core).probed, name);
     // The host's buffers fill the rest, but for this call's inputs.
     const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
-    leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
+    const filled = leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
     let error;
     try {
       const r = core.raw(name, ...flat(handle));
       assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
       // It works in this state on main: a guard (T088) must not refuse it.
       if (name === "fh_seqcol_stream_finish") assert.equal(r.rc, 0, r.json);
+      else {
+        // The guard refused it before it touched anything: with memory free
+        // again the same call on the same handle gives its result.
+        assert.equal(r.rc, 4, `${name}: ${r.json}`);
+        assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
+        setProbe(core, -1);
+        for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
+        const again = core.raw(name, ...flat(handle));
+        assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
+      }
     } catch (x) {
       if (!(x instanceof FhError)) throw x;
       assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);
