@@ -7,6 +7,15 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **The Wasm module reads its engine options with the engine's own reader**
+  (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
+  last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document
+  already refused it; so is a text over the default `metadata_bytes`,
+  `yaml_nodes` or `yaml_depth`. Some messages about options that are not
+  JSON read differently; the codes are the same. `fh_engine_new` reserves
+  room for the text and for the engine (about 2.8 MiB) first, so memory
+  that runs out is `FH_E_RANGE` where it could trap.
+
 - **The Wasm module's `migrate` reads its options, writes its documents and
   plans its memory with the code the other bindings use** (specs/021 PR-08).
   Results and errors are the same bytes. Fixed on the way, in calls that no

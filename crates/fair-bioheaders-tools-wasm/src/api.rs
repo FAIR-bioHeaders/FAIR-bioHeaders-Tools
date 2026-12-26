@@ -29,12 +29,11 @@ use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
 use fair_bioheaders_tools::{
     ChecksumResult, Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic,
-    Engine, EngineBuilder, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult,
-    LimitKind, Location, NotCheckedReason, Operation, ParentDisposition, ParentInput,
-    ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress, Provenance,
-    ReferenceParent, Report, Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1,
-    StripBytesError, StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats,
-    VitalStatsError,
+    Engine, EngineError, GenomeInput, HeaderReport, HeaderReportError, LayerResult, Location,
+    NotCheckedReason, Operation, ParentDisposition, ParentInput, ParentLinkError,
+    ParentLinkOptions, ParentLinkReport, ParentRow, Progress, Provenance, ReferenceParent, Report,
+    Selection, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError, StripError,
+    StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
 use serde_json::{Map, Value as Json, json};
@@ -271,59 +270,20 @@ pub fn container_for_name(name: &str) -> i32 {
 /// Limit names are `LimitKind::as_str`. `limits` lowers (or sets) a bound
 /// and `raise_limits` raises one past its default, as
 /// `fh_options_set_limit` and `fh_options_raise_limit` do. Every key is
-/// optional; an unknown key or limit is `FH_E_INVALID_ARGUMENT`.
+/// optional; an unknown key or limit, or a key given twice, is
+/// `FH_E_INVALID_ARGUMENT`. The text is read with the engine's JSON reader
+/// under the default limits, in room reserved first (Wasm only), as is the
+/// engine: memory that runs out is `FH_E_RANGE`.
 pub fn engine_new(options: &[u8]) -> Result<Engine, Failure> {
-    let mut builder = EngineBuilder::new();
-    if !options.is_empty() {
-        let bad = |m: String| Failure::new(rc::INVALID_ARGUMENT, m);
-        let parsed: Json = serde_json::from_slice(options)
-            .map_err(|e| bad(format!("options are not JSON: {e}")))?;
-        let Json::Object(map) = parsed else {
-            return Err(bad("options must be a JSON object".into()));
-        };
-        for (key, value) in &map {
-            match key.as_str() {
-                "profile" => {
-                    let id = value
-                        .as_str()
-                        .ok_or_else(|| bad("profile must be a string".into()))?;
-                    builder = builder.profile(id);
-                }
-                "limits" | "raise_limits" => {
-                    let Json::Object(limits) = value else {
-                        return Err(bad(format!("{key} must be an object")));
-                    };
-                    for (name, n) in limits {
-                        let kind = LimitKind::ALL
-                            .into_iter()
-                            .find(|k| k.as_str() == name)
-                            .ok_or_else(|| bad(format!("unknown limit {name:?}")))?;
-                        let n = n
-                            .as_u64()
-                            .ok_or_else(|| bad(format!("limit {name} must be an integer >= 0")))?;
-                        builder = if key == "limits" {
-                            builder.limit(kind, n)
-                        } else {
-                            builder.raise_limit(kind, n)
-                        };
-                    }
-                }
-                "draft_lanes" => {
-                    let lanes = value
-                        .as_array()
-                        .ok_or_else(|| bad("draft_lanes must be an array".into()))?;
-                    for lane in lanes {
-                        let lane = lane
-                            .as_str()
-                            .ok_or_else(|| bad("a draft lane must be a string".into()))?;
-                        builder = builder.draft_lane(lane);
-                    }
-                }
-                other => return Err(bad(format!("unknown option {other:?}"))),
-            }
-        }
-    }
+    // Room for the small blocks of an error before the options are read.
+    room(&RoomPlan::call("read the engine options")).map_err(plain)?;
+    let builder = layer::options::engine(options, &mut room).map_err(plain)?;
     Ok(builder.build()?)
+}
+
+/// A failure of the layer that has no document.
+fn plain(failure: layer::failure::Failure) -> Failure {
+    Failure::new(failure.code, failure.message)
 }
 
 /// Engine identity: versions, capabilities and provenance (with the limits

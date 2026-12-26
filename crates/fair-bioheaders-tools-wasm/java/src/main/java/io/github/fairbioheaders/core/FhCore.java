@@ -884,7 +884,9 @@ public final class FhCore {
     /**
      * A new engine. {@code optionsJson}: {@code {"profile", "limits", "raise_limits",
      * "draft_lanes"}} (limit names as {@code LimitKind}, e.g. {@code header_bytes}); empty for
-     * the defaults ({@code family-1}).
+     * the defaults ({@code family-1}). A key given twice, or a text over the default
+     * {@code metadata_bytes}, {@code yaml_nodes} or {@code yaml_depth}, is an
+     * {@link FhException} with code 3.
      */
     public FhEngine engine(String optionsJson) {
         Result r = checked("fh_engine_new", (Object) optionsJson.getBytes(StandardCharsets.UTF_8));

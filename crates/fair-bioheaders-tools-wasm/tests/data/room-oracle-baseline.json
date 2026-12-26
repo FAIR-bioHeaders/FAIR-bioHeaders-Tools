@@ -189,17 +189,6 @@
       "cause": "Buffers allocated with no room reserved (largest overrun at a block of 16 bytes). Evidence: 5 parity calls probed: none traps when memory ends at a crossing. Largest measured excess: 14,976 bytes."
     },
     {
-      "export": "fh_engine_new",
-      "what": "no room reserved yet",
-      "trap": true,
-      "max_excess": {
-        "node": 2785376,
-        "chicory": 2785376
-      },
-      "fix_in": "PR-09",
-      "cause": "Real miss (F3): the options document is parsed by serde_json into a tree of infallible small blocks with no room reserved, so it grows with the document. PR-09 plans the read's room. Evidence: 10 parity calls probed: 10 trapped; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 2,621,520 bytes."
-    },
-    {
       "export": "fh_fhgm_check_models",
       "what": "no room reserved yet",
       "trap": false,

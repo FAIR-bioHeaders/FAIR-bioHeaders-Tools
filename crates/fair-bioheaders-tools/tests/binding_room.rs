@@ -388,9 +388,10 @@ fn every_step_stays_within_its_plan() {
                     drop(result);
                 }
                 "engine" => {
-                    // The second step's room holds an error of the build too,
-                    // not the engine: its profile's tables are the same size
-                    // whatever the options say.
+                    // The last step's room holds an error of the build too,
+                    // or the engine. That one is not measured here: its
+                    // tables' room is for wasm32, and the Wasm module's room
+                    // oracle measures them.
                     let builds = options::engine(json, &mut no_reserve)
                         .is_ok_and(|builder| builder.build().is_ok());
                     let result = options::engine(json, &mut reserve).map(|builder| {

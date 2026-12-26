@@ -4506,19 +4506,73 @@ function probedOnTheOracle(what, make) {
   return { found, ...result };
 }
 
-// What a call allocates before its first reservation of room is measured
-// against no room at all (specs/021 R-01): fh_engine_new parses its options
-// with none reserved (F3, fixed in PR-09), so an options document nothing
-// reserved room for reports an overrun that grows with it.
-test("what a call allocates before its first reservation is an overrun (spec 021 F3)", { skip: skip || !ORACLE }, () => {
-  const overrun = (n) => {
-    const options = new TextEncoder().encode(`{"zzz":[${Array(n).fill(0).join(",")}]}`);
-    const { found } = probedOnTheOracle(`an options document of ${n} numbers`, (core) => () => core.raw("fh_engine_new", options));
-    return found.find((v) => v.export === "fh_engine_new" && v.what === "no room reserved yet")?.excess ?? 0;
+test("engine options: a key given twice and a text over the limits are refused (spec 021 F3)", { skip }, () => {
+  const core = load();
+  const made = (text) => {
+    const r = core.raw("fh_engine_new", utf8(text));
+    return [r.rc, r.rc === 0 ? "" : JSON.parse(r.json).message];
   };
-  const small = overrun(1000);
-  const large = overrun(20000);
-  assert.ok(small > 1000 && large > 10 * small, `excess ${small} for 1,000 numbers, ${large} for 20,000`);
+  for (const text of [`{"limits":{"header_bytes":1000,"header_bytes":2000}}`, `{"profile":"python","profile":"family-1"}`]) {
+    const [rc, message] = made(text);
+    assert.equal(rc, 3, text);
+    assert.match(message, /^options are not JSON: Duplicate JSON object key/, text);
+  }
+  // Past metadata_bytes (64 MiB) the text is not read; past yaml_nodes it stops there.
+  const [big, why] = made(`{"profile":"family-1"${" ".repeat(2 ** 26)}}`);
+  assert.deepEqual([big, /^options are over the metadata_bytes limit/.test(why)], [3, true], why);
+  const [many, over] = made(`{"draft_lanes":[${Array(200000).fill('""').join(",")}]}`);
+  assert.deepEqual([many, /^options are over a limit/.test(over)], [3, true], over);
+  assert.equal(made(` {"limits":{"header_bytes":1000}}\n`)[0], 0);
+  assert.equal(core.poisoned, false);
+});
+
+// The oracle itself: what a call allocates before its first reservation of
+// room is measured against no room at all (specs/021 R-01). The header report
+// is built with none reserved (fixed in PR-10), so its overrun grows with
+// the file.
+test("what a call allocates before its first reservation is an overrun (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
+  const text = (s) => new TextEncoder().encode(s);
+  const none = new Uint8Array(0);
+  const overrun = (n) => {
+    const file = `##gff-version 3\n${Array.from({ length: n }, (_, i) => `##sequence-region s${i} 1 9\n`).join("")}`;
+    const { found } = probedOnTheOracle(`a header report of ${n} regions`, (core) => {
+      const { handle } = core.engine();
+      return () => core.raw("fh_gff3_header_report", handle, text("a.gff3"), text(file), -2, none, none);
+    });
+    return found.find((v) => v.export === "fh_gff3_header_report" && v.what === "no room reserved yet")?.excess ?? 0;
+  };
+  const small = overrun(10);
+  const large = overrun(500);
+  assert.ok(small > 1000 && large > 2 * small, `excess ${small} for 10 regions, ${large} for 500`);
+});
+
+// Spec 021 F3 (PR-09): the engine's options are read in a room planned from
+// their text and built in one planned from their values, an error and the
+// engine's own tables included. No crossing traps when memory ends there.
+test("engine options under the room oracle (spec 021 F3)", { skip: skip || !ORACLE }, () => {
+  const long = (c, n) => JSON.stringify(c.repeat(n));
+  const cases = [
+    ["no options", "", 0],
+    ["an empty object", "{}", 0],
+    ["a lane and limits", `{"draft_lanes":["fht"],"limits":{"header_bytes":1000},"raise_limits":{"yaml_depth":256}}`, 0],
+    ["100,000 numbers under an unknown key", `{"zzz":[${Array(100000).fill(0).join(",")}]}`, 3],
+    ["20,000 unknown keys", `{${Array.from({ length: 20000 }, (_, i) => `"k${i}":0`).join(",")}}`, 3],
+    ["5,000 lanes", `{"draft_lanes":[${Array(5000).fill('"fht"').join(",")}]}`, 0],
+    ["5,000 lanes and an unknown one", `{"draft_lanes":[${Array(5000).fill('"fht"').join(",")},"x"]}`, 8],
+    ["a limit given twice", `{"limits":{"header_bytes":1000,"header_bytes":2000}}`, 3],
+    ...["x", "\u007f", "\u2028"].flatMap((c) => [
+      [`an unknown profile of 200,000 ${JSON.stringify(c)}`, `{"profile":${long(c, 200000)}}`, 8],
+      [`an unknown lane of 200,000 ${JSON.stringify(c)}`, `{"draft_lanes":[${long(c, 200000)}]}`, 8],
+      [`an unknown key of 200,000 ${JSON.stringify(c)}`, `{${long(c, 200000)}:0}`, 3],
+      [`a key of 200,000 ${JSON.stringify(c)} given twice`, `{${long(c, 200000)}:0,${long(c, 200000)}:0}`, 3],
+    ]),
+  ];
+  for (const [what, text, code] of cases) {
+    const options = new TextEncoder().encode(text);
+    assert.equal(load().raw("fh_engine_new", options).rc, code, what);
+    const { found, traps } = probedOnTheOracle(what, (core) => () => core.raw("fh_engine_new", options));
+    assert.deepEqual([found, traps], [[], []], what);
+  }
 });
 
 // The emergency block (64 KiB, for small blocks at full memory) is spent by

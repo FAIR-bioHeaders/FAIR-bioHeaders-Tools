@@ -168,13 +168,13 @@ pub fn ledger_entry(
 ///
 /// Every key is optional; an unknown key or limit, or a key given twice, is
 /// `FH_E_INVALID_ARGUMENT`. Read under the default limits: there is no
-/// engine yet. The caller builds the engine: the second step's room
-/// holds an error of that too, but not the engine's own tables, whose size
-/// does not depend on the options.
+/// engine yet. The caller builds the engine: the last step's room holds the
+/// engine's own tables too, or the error of its build.
 pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failure> {
-    let mut builder = EngineBuilder::new();
+    const BUILD: &str = "build the engine";
     if json.is_empty() {
-        return Ok(builder);
+        reserve(&RoomPlan::build_engine(BUILD, &[]))?;
+        return Ok(EngineBuilder::new());
     }
     let bad = |m: String| Failure::new(code::INVALID_ARGUMENT, m);
     let default = |kind: LimitKind| kind.default_value().unwrap_or(u64::MAX);
@@ -203,7 +203,8 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
     let Some(Value::Object(members)) = value else {
         return Err(bad("options must be a JSON object".into()));
     };
-    reserve(&RoomPlan::build_engine(READ, &members))?;
+    reserve(&RoomPlan::build_engine(BUILD, &members))?;
+    let mut builder = EngineBuilder::new();
     for (key, value) in &members {
         match (key.as_str(), value) {
             ("profile", Value::String(id)) => builder = builder.profile(id),

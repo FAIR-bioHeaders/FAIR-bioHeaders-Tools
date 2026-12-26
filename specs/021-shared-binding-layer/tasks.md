@@ -117,8 +117,8 @@ lines in its description.
 
 ## Phase 9: User Story 2 (constitution III) — PR-09 Wasm engine options (F3)
 
-- [ ] T034 [US2] Replace `serde_json::from_slice` in `engine_new` (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`) with `binding::options::engine`, its read room planned first; duplicate keys `FH_E_INVALID_ARGUMENT`; delete the `fh_engine_new` oracle baseline entry (a real miss, F3)
-- [ ] T035 [P] [US2] Add duplicate-key and oversize engine-options tests to `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` and `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FhCoreTest.java`; note the change in `crates/CHANGELOG.md` and `crates/fair-bioheaders-tools-wasm/js/index.d.ts` docs
+- [X] T034 [US2] Replace `serde_json::from_slice` in `engine_new` (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`) with `binding::options::engine`, its read room planned first; duplicate keys `FH_E_INVALID_ARGUMENT`; delete the `fh_engine_new` oracle baseline entry (a real miss, F3)
+- [X] T035 [P] [US2] Add duplicate-key and oversize engine-options tests to `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` and `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/FhCoreTest.java`; note the change in `crates/CHANGELOG.md` and `crates/fair-bioheaders-tools-wasm/js/index.d.ts` docs
 
 ---
 

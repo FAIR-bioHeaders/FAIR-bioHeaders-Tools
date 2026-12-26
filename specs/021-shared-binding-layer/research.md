@@ -391,6 +391,11 @@ released Wasm 0.10 behaviour for a document with a duplicate key (accepted, last
 it is listed in `crates/CHANGELOG.md` as a fail-closed fix under constitution III; see the plan's
 risk 2.
 
+**Outcome (PR-09)**: the options text was the smaller part. Building the engine took about 2.4 MiB of
+infallible blocks with no room reserved, whatever the options say. The layer's last step now plans
+both (`RoomPlan::build_engine`: 2.75 MiB and the options' own texts). A first engine grows the
+module's memory by 2.8 MiB (2.5 MiB before); a later one by the same as before.
+
 ## R-16 Combine's expanded-zero count (F14)
 
 **Decision**: Combine's room (`record_size`, `combine.rs:615`; `count_nodes`, `combine.rs:643`)
