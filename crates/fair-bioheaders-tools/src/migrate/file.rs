@@ -972,9 +972,14 @@ impl<'o> Core<'o> {
             } => stream.write_buffer(chunk),
             _ => 0,
         };
-        let room = combine::STREAM_ROOM.saturating_add(buffer);
-        combine::reserve_room(room, "migrate in chunks")
-            .map_err(|e| from_combine(e).with_context(m))?;
+        // Apart, not as one block: a later write's buffer fits where the
+        // first one's was, which was longer by the header. That call
+        // reserves its working room again, beside the buffer; the 256 bytes
+        // are for its error when that cannot be had.
+        for room in [combine::STREAM_ROOM, buffer.saturating_add(256)] {
+            combine::reserve_room(room, "migrate in chunks")
+                .map_err(|e| from_combine(e).with_context(m))?;
+        }
         let written = (|| match &mut **writing {
             Writing::Sequence {
                 stream,
