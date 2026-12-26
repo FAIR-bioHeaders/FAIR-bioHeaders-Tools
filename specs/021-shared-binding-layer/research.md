@@ -393,8 +393,11 @@ risk 2.
 
 **Outcome (PR-09)**: the options text was the smaller part. Building the engine took about 2.4 MiB of
 infallible blocks with no room reserved, whatever the options say. The layer's last step now plans
-both (`RoomPlan::build_engine`: 2.75 MiB and the options' own texts). A first engine grows the
-module's memory by 2.8 MiB (2.5 MiB before); a later one by the same as before.
+both (`RoomPlan::build_engine`: 2.75 MiB and the options' own texts), after the options are checked.
+A first engine grows the module's memory by 2.8 MiB (2.5 MiB before); a second one by the same as
+before. The room is one block, and the hole a freed engine leaves (2.4 MiB) is smaller: a host that
+frees an engine and makes another while a later one lives grows once more, by 2.75 MiB, and then no
+further. Accepted: room in pieces that fit the hole would not promise the engine's largest blocks.
 
 ## R-16 Combine's expanded-zero count (F14)
 

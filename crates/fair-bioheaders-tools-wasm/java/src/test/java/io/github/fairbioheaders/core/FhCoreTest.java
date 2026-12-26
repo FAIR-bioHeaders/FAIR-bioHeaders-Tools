@@ -3229,6 +3229,10 @@ class FhCoreTest {
                 () -> core.engine("{\"draft_lanes\":[" + "\"\",".repeat(200_000) + "\"\"]}"));
         assertEquals(3, many.code());
         assertTrue(many.getMessage().contains("over a limit"), many.getMessage());
+        FhException scalar = assertThrows(FhException.class,
+                () -> core.engine("{\"profile\":\"" + "x".repeat((1 << 20) + 1) + "\"}"));
+        assertEquals(3, scalar.code());
+        assertTrue(scalar.getMessage().contains("over a limit"), scalar.getMessage());
         core.engine(" {\"limits\":{\"header_bytes\":1000}}\n").close();
         assertFalse(core.poisoned());
     }

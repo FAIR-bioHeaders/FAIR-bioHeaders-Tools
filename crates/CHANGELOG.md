@@ -10,11 +10,19 @@ are released together from `core-vX.Y.Z` tags; see
 - **The Wasm module reads its engine options with the engine's own reader**
   (specs/021 PR-09). A key given twice, which 0.10.0 accepted and kept the
   last of, is now `FH_E_INVALID_ARGUMENT`, as every other options document
-  already refused it; so is a text over the default `metadata_bytes`,
-  `yaml_nodes` or `yaml_depth`. Some messages about options that are not
-  JSON read differently; the codes are the same. `fh_engine_new` reserves
-  room for the text and for the engine (about 2.8 MiB) first, so memory
-  that runs out is `FH_E_RANGE` where it could trap.
+  already refused it. So is a text over the default `metadata_bytes` or
+  `yaml_nodes` (more than 19,998 draft lanes), and a number written as
+  `{"$serde_json::private::Number": "1000"}`, which was read by accident. An
+  unknown profile or lane over `scalar_bytes` (1 MiB) was `FH_E_INCOMPATIBLE`
+  and is now `FH_E_INVALID_ARGUMENT` too. Other refused options keep their
+  code, but the message may differ: for a text that is not JSON or not an
+  object, one over `yaml_depth`, and a limit of `1e999`; and an error found
+  while reading the text now comes before an unknown option or a wrong type.
+  `fh_engine_new` reserves room for the text and for the engine (2.75 MiB)
+  first, so memory that runs out is `FH_E_RANGE` where it could trap. The
+  module's memory grows about 0.4 MiB more than before for the first engine,
+  and up to 2.75 MiB more, once, in a host that frees an engine and makes
+  another while a later one is still in use.
 
 - **The Wasm module's `migrate` reads its options, writes its documents and
   plans its memory with the code the other bindings use** (specs/021 PR-08).

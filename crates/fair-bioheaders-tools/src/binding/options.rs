@@ -7,7 +7,8 @@
 //!
 //! Each reader plans its room and calls `reserve` before each step: once
 //! from the text's length, before it is read, and once from the parsed
-//! values, before the options are built from them.
+//! values, before the options are built from them. [`engine`] plans the
+//! engine's own tables last, also for an empty text.
 
 use super::failure::{Failure, code};
 use super::room::{Reserve, RoomPlan};
@@ -168,8 +169,8 @@ pub fn ledger_entry(
 ///
 /// Every key is optional; an unknown key or limit, or a key given twice, is
 /// `FH_E_INVALID_ARGUMENT`. Read under the default limits: there is no
-/// engine yet. The caller builds the engine: the last step's room holds the
-/// engine's own tables too, or the error of its build.
+/// engine yet. The caller builds the engine: the last step's room is for its
+/// tables, or the error of its build. Options refused here never need it.
 pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failure> {
     const BUILD: &str = "build the engine";
     if json.is_empty() {
@@ -189,9 +190,14 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
         depth: default(LimitKind::YamlDepth),
         scalar_bytes: default(LimitKind::ScalarBytes),
     };
+    // Refused before it is read: a hostile `[0,0,...]` costs nothing.
+    let text = std::str::from_utf8(json).map_err(|_| bad("options are not UTF-8".into()))?;
+    let not_an_object = || bad("options must be a JSON object".into());
+    if json.trim_ascii().first() != Some(&b'{') {
+        return Err(not_an_object());
+    }
     const READ: &str = "read the engine options";
     reserve(&RoomPlan::read_json(READ, json, limits.nodes))?;
-    let text = std::str::from_utf8(json).map_err(|_| bad("options are not UTF-8".into()))?;
     let value = load(text, limits).map_err(|e| {
         let what = if e.over_limit {
             "over a limit"
@@ -201,9 +207,9 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
         bad(format!("options are {what}: {}", e.message))
     })?;
     let Some(Value::Object(members)) = value else {
-        return Err(bad("options must be a JSON object".into()));
+        return Err(not_an_object());
     };
-    reserve(&RoomPlan::build_engine(BUILD, &members))?;
+    reserve(&RoomPlan::build_small(READ, &members))?;
     let mut builder = EngineBuilder::new();
     for (key, value) in &members {
         match (key.as_str(), value) {
@@ -243,6 +249,7 @@ pub fn engine(json: &[u8], reserve: Reserve<'_>) -> Result<EngineBuilder, Failur
             (other, _) => return Err(bad(format!("unknown option {other:?}"))),
         }
     }
+    reserve(&RoomPlan::build_engine(BUILD, &members))?;
     Ok(builder)
 }
 

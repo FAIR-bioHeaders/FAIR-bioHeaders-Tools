@@ -58,7 +58,7 @@ export declare class FhError extends Error {
 /**
  * Options of `engine()`. The module reads their JSON as it reads other options: a key given twice
  * (possible only in text passed to `raw`), or a text over the default `metadata_bytes`,
- * `yaml_nodes` or `yaml_depth`, is an `FhError` with code 3.
+ * `yaml_nodes`, `yaml_depth` or `scalar_bytes`, is an `FhError` with code 3.
  */
 export interface EngineOptions {
   /**

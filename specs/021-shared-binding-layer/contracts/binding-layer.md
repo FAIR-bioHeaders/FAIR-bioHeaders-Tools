@@ -29,7 +29,7 @@ compute room itself.
 ## BL-2 Options
 
 - `binding::options::engine(json, reserve) -> Result<EngineBuilder, Failure>`: the Wasm engine
-  options (today `engine_new`, `crates/fair-bioheaders-tools-wasm/src/api.rs:232-284`); duplicate keys refused (F3).
+  options (`engine_new`, since PR-09); duplicate keys refused (F3).
 - `binding::options::migrate(engine, json, reserve) -> Result<Migrate { options, later }, Failure>`;
   `later` is the `RoomPlan` of each later call of a stream.
 - `binding::options::migrate_part(engine, key, json, reserve)`: PyO3's per-argument parts
@@ -40,7 +40,8 @@ compute room itself.
   room, a native binding passes `binding::room::no_reserve`. Every reader calls it twice: with
   `RoomPlan::read_json(what, text, node_limit)` (research R-04) before it reads the text, and with a
   plan made from the parsed values before it builds the options from them. What it returns as an
-  error is the call's failure. Text over `metadata_bytes` is refused before any room is planned.
+  error is the call's failure. `engine` calls it a last time for the engine the binding then builds,
+  also when the text is empty (then its only call). Text over `metadata_bytes` is refused before any room is planned.
 
 ## BL-3 Documents
 

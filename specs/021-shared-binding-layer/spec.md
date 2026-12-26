@@ -318,7 +318,7 @@ filed.
   keep a second implementation of any of these.
 - **FR-002**: Options MUST be read with the engine's own reader and limits (duplicate keys
   refused, `metadata_bytes`, node and depth limits), in every binding. This includes the Wasm
-  engine options (`engine_new`), which today use `serde_json` (see Findings F3).
+  engine options (`engine_new`), which used `serde_json` until PR-09 (see Findings F3).
 - **FR-003**: Each usage error of an in-scope operation (`migrate`, engine options) MUST carry the same code (M6.5), pointer and message in every
   binding; the binding adds only its own transport (a return code, a Python exception, a Wasm
   failure).
@@ -573,9 +573,9 @@ and `value.rs` are under `crates/fair-bioheaders-tools/src/`; `__init__.py` is
   phase fixes strip, combine and the Python wrapper (and the case set pins the rule for every
   host).
 - **F2** JSON duplicate-key check is quadratic (`json.rs:343`), the likely cause of D6.
-- **F3** Wasm `engine_new` reads its options with `serde_json`
-  (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`), which keeps the last of duplicate keys
-  instead of refusing them, and reserves no room before reading.
+- **F3** (fixed in PR-09) Wasm `engine_new` read its options with `serde_json`
+  (`crates/fair-bioheaders-tools-wasm/src/api.rs:236`), which kept the last of duplicate keys
+  instead of refusing them, and reserved no room before reading.
 - **F4** Engine Windows identity is the canonical path, and the opened-input recheck is skipped
   (`opened_identity` returns `None`, `crates/fair-bioheaders-tools/src/migrate/paths.rs:121-133`),
   while `migrate.md` says it uses `GetFileInformationByHandle` (line 1241). Java on Windows

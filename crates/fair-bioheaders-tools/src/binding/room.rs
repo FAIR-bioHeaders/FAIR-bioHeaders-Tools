@@ -70,7 +70,7 @@ const FIXED: usize = 4096;
 /// profile. In the Wasm module 2.43 MiB when measured, nearly all of it kept
 /// by the engine, with room for a larger bundle; the room oracle's test of
 /// the engine options fails when that outgrows this.
-const ENGINE_FIXED: usize = 2816 << 10;
+pub const ENGINE_FIXED: usize = 2816 << 10;
 /// The reader, per object member: its slot in a growing vector, its place in
 /// the key index (at most four words) and three blocks (the container, the
 /// key, the value's text).

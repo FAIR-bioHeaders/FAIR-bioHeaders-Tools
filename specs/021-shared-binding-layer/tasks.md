@@ -37,7 +37,7 @@ lines in its description.
 
 ## Phase 1: Setup — PR-01 specs/021 documents
 
-- [ ] T001 Open PR-01 with `specs/021-shared-binding-layer/` (spec, plan, research, data model, contracts, quickstart, checklist, tasks); docs-only, so CI runs light
+- [X] T001 Open PR-01 with `specs/021-shared-binding-layer/` (spec, plan, research, data model, contracts, quickstart, checklist, tasks); docs-only, so CI runs light
 
 ---
 
@@ -45,15 +45,15 @@ lines in its description.
 
 **Purpose**: catch under-counts before any binding moves (research R-01).
 
-- [ ] T002 Add the `room-oracle` feature to `crates/fair-bioheaders-tools-wasm/Cargo.toml` (test-only, never in release builds)
-- [ ] T003 Count live bytes in `Allocator` in `crates/fair-bioheaders-tools-wasm/src/abi.rs` at dlmalloc's real cost (`max(16, round_up(size + 4, 16))`, plus the alignment when over 16; a growing `realloc` counted as old plus new, a shrinking one in place), including the emergency block and the inflater hand-off; count the engine's own rooms, marked through `fair_bioheaders_tools::room_mark` (a test-only `room-oracle` engine feature), as raising the ceiling; open a 0-byte segment at each export call; record each excess when it happens (research R-01)
-- [ ] T004 Record a segment at every `reserve_room`, `reserve_migrate_room`, `reserve_document_room` and `reserve_fhgm_room` call and the strip-call room of `reserve_strip_call` in `crates/fair-bioheaders-tools-wasm/src/api.rs`, and at `start_room` in `crates/fair-bioheaders-tools-wasm/src/abi.rs` (`what`, reserved bytes, live bytes at start, peak until the next reservation or the end of the export) through `oracle::try_room`, whose recording is behind `cfg(feature = "room-oracle")`
-- [ ] T005 Add the test exports `fh_test_room_violations`, `fh_test_room_report`, `fh_test_room_probe` and `fh_test_room_crossings` in `crates/fair-bioheaders-tools-wasm/src/abi.rs`; check that the release module built with `-Zlocation-detail=none` is byte-identical to its base's (identical code section; panic line numbers may differ), once, by hand, recorded in the PR
-- [ ] T006 Extend the release-module check in `.github/workflows/wasm.yml` ("no fault-injection export") to refuse any `fh_test_room_*` export, and build the oracle module beside the fault module; clippy with `room-oracle`, alone and with `fault-injection`; run the Node 24 and Java 21 lanes on the oracle build (each required to run it), and a `room-oracle` job that merges what both saw and runs `ci/room-oracle-check.mjs --require node,java`
-- [ ] T007 Check the oracle after every case in `crates/fair-bioheaders-tools-wasm/js/test/parity.test.js` and after every step of `sweepFree` in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (`FH_WASM_ORACLE_MODULE`)
-- [ ] T008 [P] Do the same in the Chicory parity test `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/ParityTest.java` and in every memory test of `FhCoreTest.java` (each step of `sweepFree`, and an `@AfterEach` check of every instance a test made with `RoomOracle.sweepCore()`); write what it saw for the stale check
-- [ ] T009 Write `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` from the first full run (`{"version":1,"entries":[...],"spent_block":[...]}`, each entry with `trap`, `max_excess`, `cause` and `fix_in`, data-model.md): an unlisted violation, an excess past `max_excess` or a trap under the probe not listed as one fails; a stale entry, or a `"trap": true` entry that never traps, fails the CI check
-- [ ] T010 Add the P12 review cases (ledger option and entry room; a `metadata_bytes`-long ledger source name over many entries; `\u002c`/`\u005b`/`\u007b`/`\u003a`-escaped options with a migrate stream's later calls; a number whose source text is far longer than its canonical text, such as `1.` and 900,000 zeros, in later calls; and the round-5 edge numbers `9e999`, `8e999`, `9.99e997`, `9e-1000` in later calls, kept as cases although they do not guard round 5's fix, which migrate cannot reach: see T038) as oracle cases in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js`, and record in the PR that each of rounds 1 to 4 reports a violation with its P12 fix reverted locally (SC-003)
+- [X] T002 Add the `room-oracle` feature to `crates/fair-bioheaders-tools-wasm/Cargo.toml` (test-only, never in release builds)
+- [X] T003 Count live bytes in `Allocator` in `crates/fair-bioheaders-tools-wasm/src/abi.rs` at dlmalloc's real cost (`max(16, round_up(size + 4, 16))`, plus the alignment when over 16; a growing `realloc` counted as old plus new, a shrinking one in place), including the emergency block and the inflater hand-off; count the engine's own rooms, marked through `fair_bioheaders_tools::room_mark` (a test-only `room-oracle` engine feature), as raising the ceiling; open a 0-byte segment at each export call; record each excess when it happens (research R-01)
+- [X] T004 Record a segment at every `reserve_room`, `reserve_migrate_room`, `reserve_document_room` and `reserve_fhgm_room` call and the strip-call room of `reserve_strip_call` in `crates/fair-bioheaders-tools-wasm/src/api.rs`, and at `start_room` in `crates/fair-bioheaders-tools-wasm/src/abi.rs` (`what`, reserved bytes, live bytes at start, peak until the next reservation or the end of the export) through `oracle::try_room`, whose recording is behind `cfg(feature = "room-oracle")`
+- [X] T005 Add the test exports `fh_test_room_violations`, `fh_test_room_report`, `fh_test_room_probe` and `fh_test_room_crossings` in `crates/fair-bioheaders-tools-wasm/src/abi.rs`; check that the release module built with `-Zlocation-detail=none` is byte-identical to its base's (identical code section; panic line numbers may differ), once, by hand, recorded in the PR
+- [X] T006 Extend the release-module check in `.github/workflows/wasm.yml` ("no fault-injection export") to refuse any `fh_test_room_*` export, and build the oracle module beside the fault module; clippy with `room-oracle`, alone and with `fault-injection`; run the Node 24 and Java 21 lanes on the oracle build (each required to run it), and a `room-oracle` job that merges what both saw and runs `ci/room-oracle-check.mjs --require node,java`
+- [X] T007 Check the oracle after every case in `crates/fair-bioheaders-tools-wasm/js/test/parity.test.js` and after every step of `sweepFree` in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js` (`FH_WASM_ORACLE_MODULE`)
+- [X] T008 [P] Do the same in the Chicory parity test `crates/fair-bioheaders-tools-wasm/java/src/test/java/io/github/fairbioheaders/core/ParityTest.java` and in every memory test of `FhCoreTest.java` (each step of `sweepFree`, and an `@AfterEach` check of every instance a test made with `RoomOracle.sweepCore()`); write what it saw for the stale check
+- [X] T009 Write `crates/fair-bioheaders-tools-wasm/tests/data/room-oracle-baseline.json` from the first full run (`{"version":1,"entries":[...],"spent_block":[...]}`, each entry with `trap`, `max_excess`, `cause` and `fix_in`, data-model.md): an unlisted violation, an excess past `max_excess` or a trap under the probe not listed as one fails; a stale entry, or a `"trap": true` entry that never traps, fails the CI check
+- [X] T010 Add the P12 review cases (ledger option and entry room; a `metadata_bytes`-long ledger source name over many entries; `\u002c`/`\u005b`/`\u007b`/`\u003a`-escaped options with a migrate stream's later calls; a number whose source text is far longer than its canonical text, such as `1.` and 900,000 zeros, in later calls; and the round-5 edge numbers `9e999`, `8e999`, `9.99e997`, `9e-1000` in later calls, kept as cases although they do not guard round 5's fix, which migrate cannot reach: see T038) as oracle cases in `crates/fair-bioheaders-tools-wasm/js/test/api.test.js`, and record in the PR that each of rounds 1 to 4 reports a violation with its P12 fix reverted locally (SC-003)
 
 **Checkpoint**: the oracle gates CI; the baseline lists what P12's estimates miss, if anything.
 
@@ -61,23 +61,23 @@ lines in its description.
 
 ## Phase 3: Foundational — PR-03 Windows engine lane, non-gating (US4 groundwork)
 
-- [ ] T011 Add a `changes-engine` path filter and a `test-windows` job (`windows-2025`, `cargo test -p fair-bioheaders-tools --locked`, pinned corpora, `git config --global core.autocrlf false` and `core.symlinks true` before checkout) to `.github/workflows/rust.yml`, with `continue-on-error: true` and outside `rust-ok`
-- [ ] T012 Create `specs/021-shared-binding-layer/windows-triage.md` listing each failing test, its cause and the PR that fixes it (research R-13)
+- [X] T011 Add a `changes-engine` path filter and a `test-windows` job (`windows-2025`, `cargo test -p fair-bioheaders-tools --locked`, pinned corpora, `git config --global core.autocrlf false` and `core.symlinks true` before checkout) to `.github/workflows/rust.yml`, with `continue-on-error: true` and outside `rust-ok`
+- [X] T012 Create `specs/021-shared-binding-layer/windows-triage.md` listing each failing test, its cause and the PR that fixes it (research R-13)
 
 ---
 
 ## Phase 4: User Story 5 (part) — PR-04 the 45,000-key slowdown (D6, F2)
 
-- [ ] T013 [US5] Add `crates/fair-bioheaders-tools/tests/long_options.rs`: 45,000 and 90,000 distinct keys through `json::load`, `MigrateOptions::from_json` and the Wasm native projection; the time limits of SC-008 asserted in `--release` only
-- [ ] T014 [US5] Replace the per-key scan in `Reader::object` (`crates/fair-bioheaders-tools/src/json.rs:343`) with a key index built once an object passes 16 members; keep the message `Duplicate JSON object key: <py_repr>`, the second occurrence and its line; extend `reads_exact_numbers_and_rejects_duplicates`
-- [ ] T015 [US5] Profile the remaining cost end to end and record each step over 10% in the PR description (FR-044); fix any other quadratic step on that path (member lookup in `crates/fair-bioheaders-tools/src/migrate/mod.rs` options and `migrate/ledger.rs` merge are the next suspects)
+- [X] T013 [US5] Add `crates/fair-bioheaders-tools/tests/long_options.rs`: 45,000 and 90,000 distinct keys through `json::load`, `MigrateOptions::from_json` and the Wasm native projection; the time limits of SC-008 asserted in `--release` only
+- [X] T014 [US5] Replace the per-key scan in `Reader::object` (`crates/fair-bioheaders-tools/src/json.rs:343`) with a key index built once an object passes 16 members; keep the message `Duplicate JSON object key: <py_repr>`, the second occurrence and its line; extend `reads_exact_numbers_and_rejects_duplicates`
+- [X] T015 [US5] Profile the remaining cost end to end and record each step over 10% in the PR description (FR-044); fix any other quadratic step on that path (member lookup in `crates/fair-bioheaders-tools/src/migrate/mod.rs` options and `migrate/ledger.rs` merge are the next suspects)
 
 ---
 
 ## Phase 5: User Story 5 (part) — PR-05 `out_of_memory_message()` (D4)
 
-- [ ] T016 [US5] Add `MigrateError::out_of_memory_message(&self) -> Option<&str>` in `crates/fair-bioheaders-tools/src/migrate/mod.rs` (the message without the `"out of memory: "` prefix; `None` for other variants), documented, with a unit test in `crates/fair-bioheaders-tools/src/migrate/tests.rs`; add it to the exhaustive "Public items" list of `specs/020-spec-v1-support/contracts/migrate.md` (the `MigrateError` item, line 1305)
-- [ ] T017 [US5] Use it instead of matching `OutOfMemory { message, .. }` in `crates/fair-bioheaders-tools-wasm/src/api.rs` (`migrate_failure`, line 1763: the only binding that reads the fields today; the C ABI at `crates/fair-bioheaders-tools-capi/src/lib.rs:5690` and PyO3 at `crates/fair-bioheaders-tools-python/src/migrate.rs:123` format the error with `Display` and take the accessor through `binding::failure` in PR-12 and PR-13) (FR-041); note it on Tools#383's follow-up for David
+- [X] T016 [US5] Add `MigrateError::out_of_memory_message(&self) -> Option<&str>` in `crates/fair-bioheaders-tools/src/migrate/mod.rs` (the message without the `"out of memory: "` prefix; `None` for other variants), documented, with a unit test in `crates/fair-bioheaders-tools/src/migrate/tests.rs`; add it to the exhaustive "Public items" list of `specs/020-spec-v1-support/contracts/migrate.md` (the `MigrateError` item, line 1305)
+- [X] T017 [US5] Use it instead of matching `OutOfMemory { message, .. }` in `crates/fair-bioheaders-tools-wasm/src/api.rs` (`migrate_failure`, line 1763: the only binding that reads the fields today; the C ABI at `crates/fair-bioheaders-tools-capi/src/lib.rs:5690` and PyO3 at `crates/fair-bioheaders-tools-python/src/migrate.rs:123` format the error with `Display` and take the accessor through `binding::failure` in PR-12 and PR-13) (FR-041); note it on Tools#383's follow-up for David
 
 ---
 
@@ -85,22 +85,22 @@ lines in its description.
 
 **Purpose**: the layer exists and is tested before any binding moves (contracts/binding-layer.md).
 
-- [ ] T018 Create `crates/fair-bioheaders-tools/src/binding/mod.rs` (`#[doc(hidden)]`, "not part of the stable API", no PyO3, C or Wasm types: FR-005) and export it from `crates/fair-bioheaders-tools/src/lib.rs`
-- [ ] T019 [P] Add `Sink`, `count`, `write` and `KeyStyle` in `crates/fair-bioheaders-tools/src/binding/document.rs`; move the `snake_case` to `camelCase` key map from `camel_document` (`crates/fair-bioheaders-tools-capi/src/lib.rs:5662`) into `KeyStyle::Camel`
-- [ ] T020 [P] Add `Failure` and the mapping table of contracts/binding-layer.md BL-4 in `crates/fair-bioheaders-tools/src/binding/failure.rs`, with the 1 KiB `Cut` writer moved from `crates/fair-bioheaders-tools-wasm/src/api.rs:1822-1842` (`VerifyError` and `CombineError` are mapped by the PRs that move their bindings)
-- [ ] T021 [P] Add `RoomPlan` and `read_json(len, node_limit)` in `crates/fair-bioheaders-tools/src/binding/room.rs`, with per-node and per-byte constants derived from `size_of` on `wasm32` (research R-04) and unit tests that a text of N bytes never plans fewer than the (N+1)/2 values it can hold, plus one, up to the limit
-- [ ] T022 [P] Add `options::engine`, `options::migrate`, `options::migrate_part` and `options::ledger_entry` in `crates/fair-bioheaders-tools/src/binding/options.rs`, reading with the engine's JSON reader and limits (BL-2)
-- [ ] T023 Add a test that walks a sample of every document through `count` and `write` and checks the counted length equals the written length, in `crates/fair-bioheaders-tools/src/binding/tests.rs`. (PR-06 samples the M9, M9.2, report and ledger documents through a walker over their trees; each document's own walker adds its sample in the PR that writes it)
+- [X] T018 Create `crates/fair-bioheaders-tools/src/binding/mod.rs` (`#[doc(hidden)]`, "not part of the stable API", no PyO3, C or Wasm types: FR-005) and export it from `crates/fair-bioheaders-tools/src/lib.rs`
+- [X] T019 [P] Add `Sink`, `count`, `write` and `KeyStyle` in `crates/fair-bioheaders-tools/src/binding/document.rs`; move the `snake_case` to `camelCase` key map from `camel_document` (`crates/fair-bioheaders-tools-capi/src/lib.rs:5662`) into `KeyStyle::Camel`
+- [X] T020 [P] Add `Failure` and the mapping table of contracts/binding-layer.md BL-4 in `crates/fair-bioheaders-tools/src/binding/failure.rs`, with the 1 KiB `Cut` writer moved from `crates/fair-bioheaders-tools-wasm/src/api.rs:1822-1842` (`VerifyError` and `CombineError` are mapped by the PRs that move their bindings)
+- [X] T021 [P] Add `RoomPlan` and `read_json(len, node_limit)` in `crates/fair-bioheaders-tools/src/binding/room.rs`, with per-node and per-byte constants derived from `size_of` on `wasm32` (research R-04) and unit tests that a text of N bytes never plans fewer than the (N+1)/2 values it can hold, plus one, up to the limit
+- [X] T022 [P] Add `options::engine`, `options::migrate`, `options::migrate_part` and `options::ledger_entry` in `crates/fair-bioheaders-tools/src/binding/options.rs`, reading with the engine's JSON reader and limits (BL-2)
+- [X] T023 Add a test that walks a sample of every document through `count` and `write` and checks the counted length equals the written length, in `crates/fair-bioheaders-tools/src/binding/tests.rs`. (PR-06 samples the M9, M9.2, report and ledger documents through a walker over their trees; each document's own walker adds its sample in the PR that writes it)
 
 ---
 
 ## Phase 7: User Story 2 (part) — PR-07 cross-binding table
 
-- [ ] T024 [US2] Write `crates/fair-bioheaders-tools/tests/data/binding/cases.json`: options documents (valid, each usage error of M6.5, duplicate keys, over `metadata_bytes`, deep nesting, pointers and labels with quotes and control characters) and expected code, reason, pointer and quoted text (FR-003, FR-006)
-- [ ] T025 [P] [US2] Run it through the C ABI in `crates/fair-bioheaders-tools-capi/tests/binding_table.rs`
-- [ ] T026 [P] [US2] Run it through PyO3 in `crates/fair-bioheaders-tools-python/tests/test_binding_table.py`
-- [ ] T027 [P] [US2] Run it through the Wasm native projection in `crates/fair-bioheaders-tools-wasm/tests/binding_table.rs`, and add its options cases to the parity case generation in `crates/fair-bioheaders-tools-wasm/tests/parity_cases.rs` (raising the `CASES` pin at line 4367) so the Node and Java parity replay compares them with native
-- [ ] T028 [US2] Record the differences found today in `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (may only shrink; empty at phase close)
+- [X] T024 [US2] Write `crates/fair-bioheaders-tools/tests/data/binding/cases.json`: options documents (valid, each usage error of M6.5, duplicate keys, over `metadata_bytes`, deep nesting, pointers and labels with quotes and control characters) and expected code, reason, pointer and quoted text (FR-003, FR-006)
+- [X] T025 [P] [US2] Run it through the C ABI in `crates/fair-bioheaders-tools-capi/tests/binding_table.rs`
+- [X] T026 [P] [US2] Run it through PyO3 in `crates/fair-bioheaders-tools-python/tests/test_binding_table.py`
+- [X] T027 [P] [US2] Run it through the Wasm native projection in `crates/fair-bioheaders-tools-wasm/tests/binding_table.rs`, and add its options cases to the parity case generation in `crates/fair-bioheaders-tools-wasm/tests/parity_cases.rs` (raising the `CASES` pin at line 4367) so the Node and Java parity replay compares them with native
+- [X] T028 [US2] Record the differences found today in `crates/fair-bioheaders-tools/tests/data/binding/known-differences.json` (may only shrink; empty at phase close)
 
 ---
 

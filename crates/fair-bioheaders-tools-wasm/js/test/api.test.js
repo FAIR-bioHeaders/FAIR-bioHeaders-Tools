@@ -4522,6 +4522,10 @@ test("engine options: a key given twice and a text over the limits are refused (
   assert.deepEqual([big, /^options are over the metadata_bytes limit/.test(why)], [3, true], why);
   const [many, over] = made(`{"draft_lanes":[${Array(200000).fill('""').join(",")}]}`);
   assert.deepEqual([many, /^options are over a limit/.test(over)], [3, true], over);
+  const [long, scalar] = made(`{"profile":"${"x".repeat(2 ** 20 + 1)}"}`);
+  assert.deepEqual([long, /^options are over a limit/.test(scalar)], [3, true], scalar);
+  const [deep, nested] = made(`{"profile":${"[".repeat(65)}${"]".repeat(65)}}`);
+  assert.deepEqual([deep, /^options are over a limit/.test(nested)], [3, true], nested);
   assert.equal(made(` {"limits":{"header_bytes":1000}}\n`)[0], 0);
   assert.equal(core.poisoned, false);
 });
@@ -4555,11 +4559,14 @@ test("engine options under the room oracle (spec 021 F3)", { skip: skip || !ORAC
     ["no options", "", 0],
     ["an empty object", "{}", 0],
     ["a lane and limits", `{"draft_lanes":["fht"],"limits":{"header_bytes":1000},"raise_limits":{"yaml_depth":256}}`, 0],
-    ["100,000 numbers under an unknown key", `{"zzz":[${Array(100000).fill(0).join(",")}]}`, 3],
-    ["20,000 unknown keys", `{${Array.from({ length: 20000 }, (_, i) => `"k${i}":0`).join(",")}}`, 3],
+    ["100,000 numbers, over the node limit", `{"zzz":[${Array(100000).fill(0).join(",")}]}`, 3],
+    ["20,000 keys, over the node limit", `{${Array.from({ length: 20000 }, (_, i) => `"k${i}":0`).join(",")}}`, 3],
     ["5,000 lanes", `{"draft_lanes":[${Array(5000).fill('"fht"').join(",")}]}`, 0],
+    ["19,998 lanes, the most there can be", `{"draft_lanes":[${Array(19998).fill('"fht"').join(",")}]}`, 0],
     ["5,000 lanes and an unknown one", `{"draft_lanes":[${Array(5000).fill('"fht"').join(",")},"x"]}`, 8],
     ["a limit given twice", `{"limits":{"header_bytes":1000,"header_bytes":2000}}`, 3],
+    ["an unknown profile at the scalar limit", `{"profile":${long("\u007f", 2 ** 20)}}`, 8],
+    ["a profile over the scalar limit", `{"profile":${long("\u007f", 2 ** 20 + 1)}}`, 3],
     ...["x", "\u007f", "\u2028"].flatMap((c) => [
       [`an unknown profile of 200,000 ${JSON.stringify(c)}`, `{"profile":${long(c, 200000)}}`, 8],
       [`an unknown lane of 200,000 ${JSON.stringify(c)}`, `{"draft_lanes":[${long(c, 200000)}]}`, 8],
