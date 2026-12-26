@@ -15,7 +15,9 @@
 //!   `FH_OK` or an `FH_E_*` code; its JSON is the result document, or the
 //!   failure (`{"error", "code", "message"}`); its data is a binary output
 //!   (a stripped payload, or a combine or convert output); its handle is a
-//!   created engine or stream.
+//!   created engine or stream. When memory is full and the module has no
+//!   reserve left, the call does nothing and returns one fixed `FH_E_RANGE`
+//!   result ([`begin`]).
 //!   Pointers returned by the result accessors stay valid until the result
 //!   is freed.
 //! - A panic traps (Wasm aborts on panic) after writing its message to
@@ -222,6 +224,14 @@ struct Output {
     handle: u32,
 }
 
+/// A result as the accessors read it.
+struct OutputRef<'a> {
+    rc: i32,
+    json: &'a [u8],
+    data: &'a [u8],
+    handle: u32,
+}
+
 thread_local! {
     static TABLE: RefCell<BTreeMap<u32, Object>> = const { RefCell::new(BTreeMap::new()) };
     static NEXT: Cell<u32> = const { Cell::new(1) };
@@ -259,6 +269,28 @@ fn emit(result: Result<(String, Vec<u8>, u32), Failure>) -> u32 {
     oracle::leave();
     rearm();
     id
+}
+
+/// The result of a call that finds memory full and the emergency block spent
+/// ([`begin`]): a fixed handle to a fixed failure, since a result of its own
+/// would need memory. No other handle is ever `u32::MAX` ([`insert`]), and
+/// freeing it does nothing.
+const NO_ROOM: u32 = u32::MAX;
+static NO_ROOM_JSON: &[u8] = br#"{"error":"range","code":4,"message":"memory ran out before the call began; free results, streams or inputs, or use a host with more memory"}"#;
+const _: () = assert!(rc::RANGE == 4);
+
+/// Begin a call that returns a result: false when it must return
+/// [`NO_ROOM`] at once, having touched nothing (its handles stay usable, and
+/// the call may be made again once memory is free). An earlier call spent the
+/// emergency block and memory is too full to take it back, so any small
+/// allocation of this one could meet full memory and trap (specs/021 T088).
+fn begin(export: &'static str) -> bool {
+    oracle::enter(export);
+    let held = emergency_block_held();
+    if !held {
+        oracle::leave();
+    }
+    held
 }
 
 fn json_only(result: Result<String, Failure>) -> u32 {
@@ -352,9 +384,22 @@ pub extern "C" fn fh_wasm_interface_minor() -> u32 {
 
 // -------------------------------------------------------------- results
 
-fn with_output<T>(r: u32, f: impl FnOnce(&Output) -> T, absent: T) -> T {
+fn with_output<T>(r: u32, f: impl FnOnce(OutputRef<'_>) -> T, absent: T) -> T {
+    if r == NO_ROOM {
+        return f(OutputRef {
+            rc: rc::RANGE,
+            json: NO_ROOM_JSON,
+            data: &[],
+            handle: 0,
+        });
+    }
     TABLE.with(|t| match t.borrow().get(&r) {
-        Some(Object::Result(o)) => f(o),
+        Some(Object::Result(o)) => f(OutputRef {
+            rc: o.rc,
+            json: &o.json,
+            data: &o.data,
+            handle: o.handle,
+        }),
         _ => absent,
     })
 }
@@ -418,7 +463,9 @@ pub extern "C" fn fh_result_free(r: u32) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_engine_new(p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_engine_new");
+    if !begin("fh_engine_new") {
+        return NO_ROOM;
+    }
     let result = unsafe { bytes(p, n) }
         .and_then(api::engine_new)
         .map(|engine| {
@@ -442,7 +489,9 @@ pub extern "C" fn fh_engine_free(e: u32) {
 /// Versions, capabilities and provenance.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_engine_info(e: u32) -> u32 {
-    oracle::enter("fh_engine_info");
+    if !begin("fh_engine_info") {
+        return NO_ROOM;
+    }
     json_only(engine(e).map(|engine| api::info(&engine)))
 }
 
@@ -455,7 +504,9 @@ pub extern "C" fn fh_engine_info(e: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_verify_bytes");
+    if !begin("fh_verify_bytes") {
+        return NO_ROOM;
+    }
     json_only(
         engine(e).and_then(|engine| api::verify_bytes(&engine, op, c, unsafe { bytes(p, n) }?)),
     )
@@ -466,7 +517,9 @@ pub unsafe extern "C" fn fh_verify_bytes(e: u32, op: i32, c: i32, p: *const u8, 
 /// out is `FH_E_RANGE` and finishes the stream.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_new(e: u32, op: i32, c: i32) -> u32 {
-    oracle::enter("fh_stream_new");
+    if !begin("fh_stream_new") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::stream_new(&engine, op, c))
         .map(|stream| {
@@ -497,7 +550,9 @@ fn take_stream(s: u32) -> Result<Box<Verifier>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_stream_feed");
+    if !begin("fh_stream_feed") {
+        return NO_ROOM;
+    }
     let result = take_stream(s).and_then(|mut stream| {
         let chunk = unsafe { bytes(p, n) };
         let fed = chunk.and_then(|chunk| api::stream_feed(&mut stream, chunk));
@@ -513,7 +568,9 @@ pub unsafe extern "C" fn fh_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
 /// (later calls are `FH_E_STATE`) but must still be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_stream_finish");
+    if !begin("fh_stream_finish") {
+        return NO_ROOM;
+    }
     json_only(take_stream(s).and_then(|stream| api::stream_finish(*stream)))
 }
 
@@ -569,7 +626,9 @@ pub unsafe extern "C" fn fh_gff3_header_report(
     g_p: *const u8,
     g_n: usize,
 ) -> u32 {
-    oracle::enter("fh_gff3_header_report");
+    if !begin("fh_gff3_header_report") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let label = unsafe { text(label_p, label_n, "label") }?;
@@ -614,7 +673,9 @@ pub unsafe extern "C" fn fh_container_for_name(p: *const u8, n: usize) -> i32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_strip_bytes");
+    if !begin("fh_strip_bytes") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::strip_bytes(&engine, c, unsafe { bytes(p, n) }?))
         .map(|(json, data)| (json, data, 0));
@@ -626,7 +687,9 @@ pub unsafe extern "C" fn fh_strip_bytes(e: u32, c: i32, p: *const u8, n: usize) 
 /// Start a chunked strip; the stream is `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_strip_stream_new(e: u32, c: i32) -> u32 {
-    oracle::enter("fh_strip_stream_new");
+    if !begin("fh_strip_stream_new") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::strip_stream_new(&engine, c))
         .map(|stream| {
@@ -662,7 +725,9 @@ fn take_strip_stream(s: u32) -> Result<Box<api::StripStream>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_strip_stream_feed");
+    if !begin("fh_strip_stream_feed") {
+        return NO_ROOM;
+    }
     let result = take_strip_stream(s).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::strip_stream_feed(&mut stream, chunk));
@@ -679,7 +744,9 @@ pub unsafe extern "C" fn fh_strip_stream_feed(s: u32, p: *const u8, n: usize) ->
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_strip_stream_finish");
+    if !begin("fh_strip_stream_finish") {
+        return NO_ROOM;
+    }
     let result = take_strip_stream(s).and_then(|stream| api::strip_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
 }
@@ -693,7 +760,9 @@ pub extern "C" fn fh_strip_stream_finish(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_seqcol_bytes(e: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_seqcol_bytes");
+    if !begin("fh_seqcol_bytes") {
+        return NO_ROOM;
+    }
     json_only(engine(e).and_then(|engine| {
         let input = unsafe { bytes(p, n) }?;
         start_room()?;
@@ -723,7 +792,9 @@ fn start_room() -> Result<(), Failure> {
 /// Start a chunked SeqCol; the stream is `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_seqcol_stream_new(e: u32) -> u32 {
-    oracle::enter("fh_seqcol_stream_new");
+    if !begin("fh_seqcol_stream_new") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::seqcol_stream_new(&engine))
         .map(|stream| {
@@ -758,7 +829,9 @@ fn take_seqcol_stream(s: u32) -> Result<Box<api::SeqColStream>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_seqcol_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_seqcol_stream_feed");
+    if !begin("fh_seqcol_stream_feed") {
+        return NO_ROOM;
+    }
     let result = take_seqcol_stream(s).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::seqcol_stream_feed(&mut stream, chunk));
@@ -774,6 +847,8 @@ pub unsafe extern "C" fn fh_seqcol_stream_feed(s: u32, p: *const u8, n: usize) -
 /// finished but must still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
+    // Not `begin`: with the block spent this call still gives its result, and
+    // checks the block itself before the document (`api::computed_json`'s caller).
     oracle::enter("fh_seqcol_stream_finish");
     json_only(take_seqcol_stream(s).and_then(|stream| api::seqcol_stream_finish(*stream)))
 }
@@ -785,7 +860,9 @@ pub extern "C" fn fh_seqcol_stream_finish(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_vital_stats_bytes(e: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_vital_stats_bytes");
+    if !begin("fh_vital_stats_bytes") {
+        return NO_ROOM;
+    }
     json_only(engine(e).and_then(|engine| api::vital_stats_bytes(&engine, unsafe { bytes(p, n) }?)))
 }
 
@@ -793,7 +870,9 @@ pub unsafe extern "C" fn fh_vital_stats_bytes(e: u32, p: *const u8, n: usize) ->
 /// `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_vital_stats_stream_new(e: u32) -> u32 {
-    oracle::enter("fh_vital_stats_stream_new");
+    if !begin("fh_vital_stats_stream_new") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::vital_stats_stream_new(&engine))
         .map(|stream| {
@@ -829,7 +908,9 @@ fn take_vital_stats_stream(s: u32) -> Result<Box<api::VitalStatsStream>, Failure
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_vital_stats_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_vital_stats_stream_feed");
+    if !begin("fh_vital_stats_stream_feed") {
+        return NO_ROOM;
+    }
     let result = take_vital_stats_stream(s).and_then(|mut stream| {
         let fed = unsafe { bytes(p, n) }
             .and_then(|chunk| api::vital_stats_stream_feed(&mut stream, chunk));
@@ -845,7 +926,9 @@ pub unsafe extern "C" fn fh_vital_stats_stream_feed(s: u32, p: *const u8, n: usi
 /// then finished but must still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_vital_stats_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_vital_stats_stream_finish");
+    if !begin("fh_vital_stats_stream_finish") {
+        return NO_ROOM;
+    }
     json_only(take_vital_stats_stream(s).and_then(|stream| api::vital_stats_stream_finish(*stream)))
 }
 
@@ -870,7 +953,9 @@ pub unsafe extern "C" fn fh_combine_bytes(
     seq_p: *const u8,
     seq_n: usize,
 ) -> u32 {
-    oracle::enter("fh_combine_bytes");
+    if !begin("fh_combine_bytes") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let meta = unsafe { bytes(meta_p, meta_n) }?;
@@ -899,7 +984,9 @@ pub unsafe extern "C" fn fh_combine_stream_new(
     meta_n: usize,
     seq_c: i32,
 ) -> u32 {
-    oracle::enter("fh_combine_stream_new");
+    if !begin("fh_combine_stream_new") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let meta = unsafe { bytes(meta_p, meta_n) }?;
@@ -950,7 +1037,9 @@ fn put_combine_stream(s: u32, stream: Box<api::CombineStream>) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_combine_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_combine_stream_hash");
+    if !begin("fh_combine_stream_hash") {
+        return NO_ROOM;
+    }
     let result = take_combine_stream(s, api::CombineCall::Hash).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::combine_stream_hash(&mut stream, chunk));
@@ -966,7 +1055,9 @@ pub unsafe extern "C" fn fh_combine_stream_hash(s: u32, p: *const u8, n: usize) 
 /// computed and the stamped header validated; pass 2 follows.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_combine_stream_hash_end(s: u32) -> u32 {
-    oracle::enter("fh_combine_stream_hash_end");
+    if !begin("fh_combine_stream_hash_end") {
+        return NO_ROOM;
+    }
     let result = take_combine_stream(s, api::CombineCall::HashEnd).and_then(|mut stream| {
         let ended = api::combine_stream_hash_end(&mut stream);
         if ended.is_ok() {
@@ -986,7 +1077,9 @@ pub extern "C" fn fh_combine_stream_hash_end(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_combine_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_combine_stream_write");
+    if !begin("fh_combine_stream_write") {
+        return NO_ROOM;
+    }
     let result = take_combine_stream(s, api::CombineCall::Write).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::combine_stream_write(&mut stream, chunk));
@@ -1004,7 +1097,9 @@ pub unsafe extern "C" fn fh_combine_stream_write(s: u32, p: *const u8, n: usize)
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_combine_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_combine_stream_finish");
+    if !begin("fh_combine_stream_finish") {
+        return NO_ROOM;
+    }
     let result = take_combine_stream(s, api::CombineCall::Finish)
         .and_then(|stream| api::combine_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
@@ -1026,7 +1121,9 @@ pub unsafe extern "C" fn fh_convert_bytes(
     n: usize,
     to_c: i32,
 ) -> u32 {
-    oracle::enter("fh_convert_bytes");
+    if !begin("fh_convert_bytes") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::convert_bytes(&engine, from_c, unsafe { bytes(p, n) }?, to_c))
         .map(|(json, data)| (json, data, 0));
@@ -1040,7 +1137,9 @@ pub unsafe extern "C" fn fh_convert_bytes(
 /// is `fh_result_handle` of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_convert_stream_new(e: u32, from_c: i32, to_c: i32) -> u32 {
-    oracle::enter("fh_convert_stream_new");
+    if !begin("fh_convert_stream_new") {
+        return NO_ROOM;
+    }
     let result = engine(e)
         .and_then(|engine| api::convert_stream_new(&engine, from_c, to_c))
         .map(|stream| {
@@ -1076,7 +1175,9 @@ fn take_convert_stream(s: u32) -> Result<Box<api::ConvertStream>, Failure> {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_convert_stream_feed");
+    if !begin("fh_convert_stream_feed") {
+        return NO_ROOM;
+    }
     let result = take_convert_stream(s).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::convert_stream_feed(&mut stream, chunk));
@@ -1094,7 +1195,9 @@ pub unsafe extern "C" fn fh_convert_stream_feed(s: u32, p: *const u8, n: usize) 
 /// freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_convert_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_convert_stream_finish");
+    if !begin("fh_convert_stream_finish") {
+        return NO_ROOM;
+    }
     let result = take_convert_stream(s).and_then(|stream| api::convert_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
 }
@@ -1120,7 +1223,9 @@ pub unsafe extern "C" fn fh_migrate_bytes(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    oracle::enter("fh_migrate_bytes");
+    if !begin("fh_migrate_bytes") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let input = unsafe { bytes(p, n) }?;
@@ -1143,7 +1248,9 @@ pub unsafe extern "C" fn fh_migrate_stream_new(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    oracle::enter("fh_migrate_stream_new");
+    if !begin("fh_migrate_stream_new") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let options = unsafe { bytes(opts_p, opts_n) }?;
@@ -1190,7 +1297,9 @@ fn put_migrate_stream(s: u32, stream: Box<api::MigrateStream>) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_migrate_stream_hash");
+    if !begin("fh_migrate_stream_hash") {
+        return NO_ROOM;
+    }
     let result = take_migrate_stream(s, api::MigrateCall::Hash).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::migrate_stream_hash(&mut stream, chunk));
@@ -1208,7 +1317,9 @@ pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) 
 /// `fh_migrate_stream_finish` returns the document again).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
-    oracle::enter("fh_migrate_stream_hash_end");
+    if !begin("fh_migrate_stream_hash_end") {
+        return NO_ROOM;
+    }
     let result = take_migrate_stream(s, api::MigrateCall::HashEnd).and_then(|mut stream| {
         let ended = api::migrate_stream_hash_end(&mut stream);
         if ended.is_ok() {
@@ -1229,7 +1340,9 @@ pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
-    oracle::enter("fh_migrate_stream_write");
+    if !begin("fh_migrate_stream_write") {
+        return NO_ROOM;
+    }
     let result = take_migrate_stream(s, api::MigrateCall::Write).and_then(|mut stream| {
         let fed =
             unsafe { bytes(p, n) }.and_then(|chunk| api::migrate_stream_write(&mut stream, chunk));
@@ -1248,7 +1361,9 @@ pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize)
 /// still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_finish(s: u32) -> u32 {
-    oracle::enter("fh_migrate_stream_finish");
+    if !begin("fh_migrate_stream_finish") {
+        return NO_ROOM;
+    }
     let result = take_migrate_stream(s, api::MigrateCall::Finish)
         .and_then(|stream| api::migrate_stream_finish(*stream));
     emit(result.map(|(json, data)| (json, data, 0)))
@@ -1270,7 +1385,9 @@ pub unsafe extern "C" fn fh_migrate_ledger_merge(
     entry_p: *const u8,
     entry_n: usize,
 ) -> u32 {
-    oracle::enter("fh_migrate_ledger_merge");
+    if !begin("fh_migrate_ledger_merge") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let ledger = unsafe { bytes(ledger_p, ledger_n) }?;
@@ -1347,7 +1464,9 @@ pub unsafe extern "C" fn fh_verify_parent_links(
     d_n: usize,
     flags: u32,
 ) -> u32 {
-    oracle::enter("fh_verify_parent_links");
+    if !begin("fh_verify_parent_links") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let target = unsafe { bytes(t_p, t_n) }?;
@@ -1451,7 +1570,9 @@ pub unsafe extern "C" fn fh_fhgm_check_models(
     contract: i32,
     flags: u32,
 ) -> u32 {
-    oracle::enter("fh_fhgm_check_models");
+    if !begin("fh_fhgm_check_models") {
+        return NO_ROOM;
+    }
     let result = (|| {
         let engine = engine(e)?;
         let data = unsafe { bytes(p, n) }

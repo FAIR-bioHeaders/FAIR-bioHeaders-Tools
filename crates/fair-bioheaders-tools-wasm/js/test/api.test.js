@@ -4476,8 +4476,9 @@ test("what a call allocates before its first reservation is an overrun (spec 021
 // next call then has nothing to fall back on (Tools#320): one that allocates
 // a small block infallibly outside a room traps. The parity probes cannot
 // show it for a single call, whose replay starts with the block held, so
-// every result-returning export is called here in that state. Those that
-// trap are exactly the baseline's `spent_block` list.
+// every result-returning export is called here in that state. Each refuses
+// at once (T088); one that traps must be in the baseline's `spent_block` list,
+// which is empty.
 test("every export with the emergency block spent and memory full (spec 021 R-01)", { skip: skip || !ORACLE }, () => {
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const text = (s) => new TextEncoder().encode(s);
@@ -4567,13 +4568,23 @@ test("every export with the emergency block spent and memory full (spec 021 R-01
     assert.ok(crossings(core).probed, name);
     // The host's buffers fill the rest, but for this call's inputs.
     const inputs = args.filter((a) => a instanceof Uint8Array).reduce((n, a) => n + chunk(a.length), 0);
-    leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
+    const filled = leaveOnly(core, inputs > 0 ? inputs - 4 : 0);
     let error;
     try {
       const r = core.raw(name, ...flat(handle));
       assert.ok(r.rc === 0 || r.rc === 4, `${name}: ${r.rc} ${r.json}`);
       // It works in this state on main: a guard (T088) must not refuse it.
       if (name === "fh_seqcol_stream_finish") assert.equal(r.rc, 0, r.json);
+      else {
+        // The guard refused it before it touched anything: with memory free
+        // again the same call on the same handle gives its result.
+        assert.equal(r.rc, 4, `${name}: ${r.json}`);
+        assert.match(JSON.parse(r.json).message, /^memory ran out before the call began/, name);
+        setProbe(core, -1);
+        for (const [p, size] of filled) core.rawVoid("fh_free", p, size);
+        const again = core.raw(name, ...flat(handle));
+        assert.deepEqual([again.rc, again.handle === 0], [0, ok.handle === 0], `${name}: ${again.json}`);
+      }
     } catch (x) {
       if (!(x instanceof FhError)) throw x;
       assert.equal(x.code, 9, `${name} was not entered: ${x.message}`);

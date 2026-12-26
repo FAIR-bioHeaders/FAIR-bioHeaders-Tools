@@ -290,7 +290,7 @@
     {
       "export": "fh_migrate_stream_hash",
       "what": "no room reserved yet",
-      "trap": true,
+      "trap": false,
       "max_excess": {
         "node": 560,
         "chicory": 560
@@ -598,7 +598,7 @@
     {
       "export": "fh_vital_stats_stream_feed",
       "what": "no room reserved yet",
-      "trap": true,
+      "trap": false,
       "max_excess": {
         "node": 736,
         "chicory": 736
@@ -640,154 +640,5 @@
       "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held (spent_block lists the exports that trap once it is spent). Evidence: 38 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 1,888 bytes."
     }
   ],
-  "spent_block": [
-    {
-      "export": "fh_combine_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_combine_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_combine_stream_hash",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_combine_stream_hash_end",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_combine_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_combine_stream_write",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_convert_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_convert_stream_feed",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_convert_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_convert_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_engine_info",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_engine_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_fhgm_check_models",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_gff3_header_report",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_ledger_merge",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_stream_hash",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_stream_hash_end",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_migrate_stream_write",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_seqcol_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_seqcol_stream_feed",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_seqcol_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_stream_feed",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_strip_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_strip_stream_feed",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_strip_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_strip_stream_new",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_verify_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_verify_parent_links",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_vital_stats_bytes",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_vital_stats_stream_feed",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_vital_stats_stream_finish",
-      "fix_in": "PR-08"
-    },
-    {
-      "export": "fh_vital_stats_stream_new",
-      "fix_in": "PR-08"
-    }
-  ]
+  "spent_block": []
 }
