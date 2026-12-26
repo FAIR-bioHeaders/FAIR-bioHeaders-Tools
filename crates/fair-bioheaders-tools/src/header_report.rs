@@ -34,7 +34,10 @@
 //! genome path (`_parent`: the name's suffix, after one `.gz`/`.bgz`).
 
 use crate::diagnostics::Code;
-use crate::engine::{Engine, EngineError, InputSource, guard, open_source};
+use crate::engine::{
+    Engine, EngineError, InputSource, PER_DIRECTIVE_BYTE, VERIFY_ROOM, VerifyError, guard,
+    open_source,
+};
 use crate::report::Diagnostic;
 use crate::schema;
 use crate::selection::Choice;
@@ -195,6 +198,93 @@ impl From<EngineError> for HeaderReportError {
         HeaderReportError::Engine(e)
     }
 }
+
+/// Why [`Engine::try_gff3_header_report`] gives no report.
+#[derive(Clone, Debug)]
+pub enum HeaderReportTryError {
+    /// As [`Engine::gff3_header_report`] fails.
+    Report(HeaderReportError),
+    /// Memory ran out: a condition of the host, not of the input.
+    OutOfMemory(String),
+}
+
+impl<E: Into<HeaderReportError>> From<E> for HeaderReportTryError {
+    fn from(e: E) -> Self {
+        HeaderReportTryError::Report(e.into())
+    }
+}
+
+/// The memory of a header report: bounded, each step's room is reserved
+/// before it (in Wasm only, where memory only grows).
+#[derive(Clone, Copy)]
+struct Memory {
+    bounded: bool,
+}
+
+impl Memory {
+    /// Whether rooms are reserved at all.
+    fn reserves(self) -> bool {
+        self.bounded && crate::combine::room::RESERVED
+    }
+
+    /// Reserve and release the room for a step.
+    fn room(self, what: &str, bytes: impl FnOnce() -> usize) -> Result<(), HeaderReportTryError> {
+        if !self.reserves() {
+            return Ok(());
+        }
+        let bytes = bytes();
+        if crate::strip::reserve_and_release(bytes) {
+            return Ok(());
+        }
+        Err(HeaderReportTryError::OutOfMemory(format!(
+            "memory ran out reserving room to {what} ({bytes} bytes) in the header report; use a \
+             host with more memory"
+        )))
+    }
+
+    /// [`Engine::scan_sequence`].
+    fn scan(
+        self,
+        engine: &Engine,
+        container: Container,
+        input: &[u8],
+    ) -> Result<Result<Box<crate::checksum::Scan>, Diagnostic>, HeaderReportTryError> {
+        if !self.bounded {
+            return Ok(engine.scan_sequence(container, input)?);
+        }
+        engine
+            .try_scan_sequence(container, input)
+            .map_err(|e| match e {
+                VerifyError::Engine(e) => e.into(),
+                VerifyError::OutOfMemory(m) => HeaderReportTryError::OutOfMemory(m),
+            })
+    }
+
+    /// Room for a framing failure's messages, which name the file, and for
+    /// the gzip decoder that looks for a later fault.
+    fn failure_room(self, d: &Diagnostic, label: &str) -> Result<(), HeaderReportTryError> {
+        self.room("report a framing failure", || {
+            let text = d.message.len().saturating_add(label.len());
+            VERIFY_ROOM.saturating_add(text.saturating_mul(PER_QUOTED_BYTE))
+        })
+    }
+
+    /// Room to read the header block of `scan`.
+    fn header_room(
+        self,
+        engine: &Engine,
+        kind: crate::framing::Kind,
+        scan: &crate::checksum::Scan,
+    ) -> Result<(), HeaderReportTryError> {
+        self.room("read the header block", || {
+            engine.held_header_room(kind, &scan.header)
+        })
+    }
+}
+
+/// Per byte of a text a Python message quotes: its `repr` (four bytes a byte
+/// at most), in a message that grows, beside its copy in the report.
+const PER_QUOTED_BYTE: usize = 16;
 
 /// The container the reference reads a genome path as: the suffix of the
 /// name (after removing one `.gz` or `.bgz`), lower-cased, among the FASTA,
@@ -851,6 +941,30 @@ fn read_parent(engine: &Engine, genome: &GenomeSource<'_>) -> Result<Parent, Hea
     parent_of(view)
 }
 
+/// [`read_parent`] of bytes, in bounded memory.
+fn read_parent_bounded(
+    engine: &Engine,
+    genome: &GenomeInput<'_>,
+    memory: Memory,
+) -> Result<Parent, HeaderReportTryError> {
+    let kind = genome.container.and_then(|c| Some((c, c.kind()?)));
+    let Some((container, kind)) = kind else {
+        return Ok(parent_of(unsupported_parent())?);
+    };
+    let view = match memory.scan(engine, container, genome.bytes)? {
+        Ok(scan) => {
+            memory.header_room(engine, kind, &scan)?;
+            reference_parent(engine, genome.label, Some(kind), Ok(&scan), false)
+        }
+        Err(d) => {
+            memory.failure_room(&d, genome.label)?;
+            let fault = framing_failure_needs_gzip_check(&d) && gzip_fault(genome.bytes)?;
+            reference_parent(engine, genome.label, Some(kind), Err(&d), fault)
+        }
+    };
+    Ok(parent_of(view)?)
+}
+
 /// The reference's `_parent` tuple of a view, or what it raises. An unread
 /// reason that is not exactly the reference's raises inexactly, so a caller
 /// that must behave as the reference falls back.
@@ -890,8 +1004,25 @@ fn genome_match(
     engine: &Engine,
     metadata: &Value,
     genome: &GenomeInput<'_>,
-) -> Result<(GenomeMatch, String), HeaderReportError> {
-    let parent = read_parent(engine, &GenomeSource::from(*genome))?;
+    memory: Memory,
+) -> Result<(GenomeMatch, String), HeaderReportTryError> {
+    let parent = if memory.bounded {
+        read_parent_bounded(engine, genome, memory)?
+    } else {
+        read_parent(engine, &GenomeSource::from(*genome))?
+    };
+    memory.room("compare the genome", || {
+        // The detail quotes the label, and a reason, checksum or SeqCol ID
+        // of one record.
+        let (_, text) = parent
+            .metadata
+            .as_ref()
+            .map_or((0, 0), crate::combine::record_size);
+        let text = text
+            .saturating_add(genome.label.len())
+            .saturating_add(parent.reason.as_ref().map_or(0, String::len));
+        VERIFY_ROOM.saturating_add(text.saturating_mul(4))
+    })?;
     let label = genome.label;
     let annotates: Vec<&Value> = match metadata.get("derivedFrom") {
         Some(Value::Array(items)) => items
@@ -1197,7 +1328,31 @@ impl Engine {
         target: &[u8],
         genome: Option<GenomeInput<'_>>,
     ) -> Result<HeaderReport, HeaderReportError> {
-        guard(|| self.gff3_header_report_inner(target_label, target, genome))
+        let memory = Memory { bounded: false };
+        guard(|| self.gff3_header_report_inner(target_label, target, genome, memory)).map_err(|e| {
+            match e {
+                HeaderReportTryError::Report(e) => e,
+                HeaderReportTryError::OutOfMemory(message) => {
+                    EngineError::Internal { message }.into()
+                }
+            }
+        })
+    }
+
+    /// [`Engine::gff3_header_report`] in bounded memory: what the read keeps
+    /// grows fallibly, and in Wasm each step reserves its room first, so
+    /// memory that runs out is [`HeaderReportTryError::OutOfMemory`]. The
+    /// report is the same whenever memory suffices. For the Wasm module: not
+    /// part of the stable API.
+    #[doc(hidden)]
+    pub fn try_gff3_header_report(
+        &self,
+        target_label: &str,
+        target: &[u8],
+        genome: Option<GenomeInput<'_>>,
+    ) -> Result<HeaderReport, HeaderReportTryError> {
+        let memory = Memory { bounded: true };
+        guard(|| self.gff3_header_report_inner(target_label, target, genome, memory))
     }
 
     fn gff3_header_report_inner(
@@ -1205,7 +1360,8 @@ impl Engine {
         target_label: &str,
         target: &[u8],
         genome: Option<GenomeInput<'_>>,
-    ) -> Result<HeaderReport, HeaderReportError> {
+        memory: Memory,
+    ) -> Result<HeaderReport, HeaderReportTryError> {
         let no_header = "no header";
         let mut report = HeaderReport {
             present: false,
@@ -1221,10 +1377,11 @@ impl Engine {
             inexact: Vec::new(),
             reference_raises: None,
         };
-        let scan = match self.scan_sequence(Container::Gff3, target)? {
+        let scan = match memory.scan(self, Container::Gff3, target)? {
             Ok(scan) => scan,
-            Err(d) if is_limit(&d) => return Err(HeaderReportError::Limit(Box::new(d))),
+            Err(d) if is_limit(&d) => return Err(HeaderReportError::Limit(Box::new(d)).into()),
             Err(d) => {
+                memory.failure_room(&d, target_label)?;
                 report.present = true;
                 let (message, mut exact) = framing_message(&d.message, target_label);
                 if exact && !d.message.starts_with("Invalid gzip input") && gzip_fault(target)? {
@@ -1252,6 +1409,7 @@ impl Engine {
         report.present = true;
         report.placement = Check::pass("");
         let prefix = crate::framing::Kind::Gff3.prefix();
+        memory.header_room(self, crate::framing::Kind::Gff3, &scan)?;
         let record = match read_header(self, &scan.header, prefix) {
             Ok(record) => record,
             Err(failure) => {
@@ -1268,7 +1426,7 @@ impl Engine {
                         }
                         message
                     }
-                    ReadFailure::Limit(d) => return Err(HeaderReportError::Limit(d)),
+                    ReadFailure::Limit(d) => return Err(HeaderReportError::Limit(d).into()),
                 };
                 report.yaml = Check::fail(collapse(&message));
                 let reason = "the header cannot be read";
@@ -1279,6 +1437,14 @@ impl Engine {
             }
         };
         report.yaml = Check::pass("");
+        // Every message quotes a text of the record or of a directive.
+        let quoting = || {
+            let (_, text) = crate::combine::record_size(&record);
+            crate::combine::check_room(&record)
+                .saturating_add(text.saturating_mul(PER_QUOTED_BYTE))
+                .saturating_add(scan.directive_bytes().saturating_mul(PER_DIRECTIVE_BYTE))
+        };
+        memory.room("check the record", quoting)?;
         if record.has_python_number_difference() {
             // The reference judges (and prints) Python's float or int, not
             // this exact number (`python-number`, as in FHGM): the schema
@@ -1319,6 +1485,12 @@ impl Engine {
                 return Ok(report);
             }
         };
+        if memory.reserves() && !self.schemas().accepts(&file, &record) {
+            memory.room("report the schema errors", || {
+                let (nodes, text) = crate::combine::record_size(&record);
+                quoting().saturating_add(crate::combine::schema_room(nodes, text))
+            })?;
+        }
         let mut errors = self
             .schemas()
             .python_errors(&file, &record)
@@ -1375,7 +1547,7 @@ impl Engine {
         }
         if let Some(genome) = genome {
             if report.genome_link.ok == Some(true) {
-                let (status, detail) = genome_match(self, &record, &genome)?;
+                let (status, detail) = genome_match(self, &record, &genome, memory)?;
                 report.genome_match = Some(status);
                 report.genome_detail = detail;
             }

@@ -80,7 +80,7 @@ pub use fhgm::{
 };
 pub use header_report::{
     Check, GenomeInput, GenomeMatch, GenomeReferenceResult, GenomeSource, HeaderReport,
-    HeaderReportError, ReferenceParent,
+    HeaderReportError, HeaderReportTryError, ReferenceParent,
 };
 pub use jsonld::ContextDiagnostic;
 pub use microdata::{

@@ -33,10 +33,11 @@ use fair_bioheaders_tools::migrate::MigrateStream as EngineMigrateStream;
 use fair_bioheaders_tools::migrate::{MigrateError, MigratePhase, MigrateStatus, Migration};
 use fair_bioheaders_tools::{
     Claim, ClaimVerdict, CombineError, Combined, Container, Converted, Diagnostic, Engine,
-    EngineError, GenomeInput, HeaderReportError, NotCheckedReason, Operation, ParentDisposition,
-    ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport, ParentRow, Progress,
-    ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError, SeqColLevel1, StripBytesError,
-    StripError, StripSummary, Stripper, Value, Verifier, VerifyError, VitalStats, VitalStatsError,
+    EngineError, GenomeInput, HeaderReportError, HeaderReportTryError, NotCheckedReason, Operation,
+    ParentDisposition, ParentInput, ParentLinkError, ParentLinkOptions, ParentLinkReport,
+    ParentRow, Progress, ReferenceParent, Report, SeqCol, SeqColDigester, SeqColError,
+    SeqColLevel1, StripBytesError, StripError, StripSummary, Stripper, Value, Verifier,
+    VerifyError, VitalStats, VitalStatsError,
 };
 use fair_bioheaders_tools::{FhgmContract, FhgmError, FhgmOptions, FhgmReport, FhgmTryError};
 use serde_json::{Value as Json, json};
@@ -449,10 +450,12 @@ pub fn header_report(
             })
         }
     };
-    let result = engine.gff3_header_report(label, data, genome);
-    if let Err(HeaderReportError::Engine(e)) = result {
-        return Err(e.into());
-    }
+    let result = match engine.try_gff3_header_report(label, data, genome) {
+        Err(HeaderReportTryError::OutOfMemory(m)) => return Err(Failure::new(rc::RANGE, m)),
+        Err(HeaderReportTryError::Report(HeaderReportError::Engine(e))) => return Err(e.into()),
+        Err(HeaderReportTryError::Report(e)) => Err(e),
+        Ok(report) => Ok(report),
+    };
     document(&HeaderReportDocument(&result), "write the header report")
 }
 

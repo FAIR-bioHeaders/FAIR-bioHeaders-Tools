@@ -800,6 +800,24 @@ impl Engine {
         stream.finish_scan()
     }
 
+    /// [`Engine::scan_sequence`] in bounded memory ([`Verifier::bounded`]).
+    pub(crate) fn try_scan_sequence(
+        &self,
+        container: Container,
+        input: &[u8],
+    ) -> Result<Result<Box<Scan>, Diagnostic>, VerifyError> {
+        let mut stream = self.stream(Operation::Verify, container).bounded();
+        for chunk in input.chunks(FEED_CHUNK) {
+            if stream.try_feed(chunk)? == Progress::Complete {
+                break;
+            }
+        }
+        if stream.out_of_memory || !stream.room(VERIFY_ROOM) {
+            return Err(verify_out_of_memory());
+        }
+        stream.finish_scan_checked()
+    }
+
     /// Whether this engine's profile carries FHT in FASTA (R17).
     pub(crate) fn fht_available(&self) -> bool {
         self.inner.selector.shared_fht_available()
@@ -1133,7 +1151,7 @@ pub const VERIFY_ROOM: usize = 256 << 10;
 /// the values in messages that grow by doubling (review of #322). Measured
 /// in Node: four 64 KiB directive lines of invalid UTF-8 quoted in warnings
 /// trap without it and fit with 2 bytes a byte; 4 leaves a margin.
-const PER_DIRECTIVE_BYTE: usize = 4;
+pub(crate) const PER_DIRECTIVE_BYTE: usize = 4;
 
 /// [`EngineError::State`] for [`Verifier::feed`] or [`Verifier::finish`] of
 /// a bounded stream.
@@ -1599,19 +1617,30 @@ impl Verifier {
 
     /// End of input for [`Engine::scan_sequence`]: the raw scan instead of a
     /// report.
-    fn finish_scan(mut self) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
+    fn finish_scan(self) -> Result<Result<Box<Scan>, Diagnostic>, EngineError> {
         if self.bounded {
             return Err(bounded_misuse());
         }
+        self.finish_scan_checked().map_err(|e| match e {
+            VerifyError::Engine(e) => e,
+            VerifyError::OutOfMemory(message) => EngineError::Internal { message },
+        })
+    }
+
+    /// [`Verifier::finish_scan`] of either kind of stream.
+    fn finish_scan_checked(mut self) -> Result<Result<Box<Scan>, Diagnostic>, VerifyError> {
         if matches!(self.state, StreamState::Poisoned) {
-            return Err(EngineError::State {
+            return Err(VerifyError::Engine(EngineError::State {
                 message: "the stream failed internally and cannot be used".into(),
-            });
+            }));
         }
         let result = catch_unwind(AssertUnwindSafe(|| {
             self.check_cancel()?;
             if self.failure.is_none() {
                 self.transport_push(None)?;
+            }
+            if self.out_of_memory {
+                return Err(verify_out_of_memory());
             }
             if let Some(failure) = self.failure.take() {
                 return Ok(Err(failure));
@@ -1619,18 +1648,21 @@ impl Verifier {
             match std::mem::replace(&mut self.body, Body::Undecided(Vec::new())) {
                 Body::Sequence { mut scan, .. } => {
                     scan.finish();
+                    if self.bounded && scan.out_of_memory() {
+                        return Err(verify_out_of_memory());
+                    }
                     Ok(Ok(scan))
                 }
-                _ => Err(EngineError::Internal {
+                _ => Err(VerifyError::Engine(EngineError::Internal {
                     message: "a sequence stream ended without a framed body".into(),
-                }),
+                })),
             }
         }));
         match result {
             Ok(r) => r,
-            Err(payload) => Err(EngineError::Internal {
+            Err(payload) => Err(VerifyError::Engine(EngineError::Internal {
                 message: panic_message(&payload),
-            }),
+            })),
         }
     }
 

@@ -3,179 +3,69 @@
   "entries": [
     {
       "export": "fh_combine_bytes",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 10391616,
         "chicory": 177659168
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 167,772,704 bytes). Evidence: 1 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 167,208,624 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_combine_bytes",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1200,
-        "chicory": 1200
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 8 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 944 bytes."
-    },
-    {
-      "export": "fh_combine_stream_finish",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1088,
-        "chicory": 1088
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 8 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 832 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_combine_stream_hash",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 6096272,
         "chicory": 6096272
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 4,194,320 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 5,737,664 bytes."
-    },
-    {
-      "export": "fh_combine_stream_hash",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 560,
-        "chicory": 560
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 14 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 304 bytes."
-    },
-    {
-      "export": "fh_combine_stream_hash_end",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1168,
-        "chicory": 1168
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 16 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 912 bytes."
-    },
-    {
-      "export": "fh_combine_stream_new",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1200,
-        "chicory": 1200
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 8 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 944 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_combine_stream_write",
-      "what": "a room the engine reserved",
-      "trap": false,
-      "max_excess": {
-        "node": 835584,
-        "chicory": 835584
-      },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 1,048,592 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 786,432 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_combine_stream_write",
-      "what": "no room reserved yet",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 2309056,
         "chicory": 2309056
       },
-      "fix_in": "PR-10",
-      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 2,173,216 bytes). Evidence: 19 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 2,173,216 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_convert_bytes",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 4916784,
         "chicory": 4916784
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 524,304 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 4,627,551 bytes."
-    },
-    {
-      "export": "fh_convert_bytes",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1040,
-        "chicory": 1040
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 9 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 784 bytes (the Java memory tests, whose inputs are the largest)."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_convert_stream_feed",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 835584,
         "chicory": 835584
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 1,048,592 bytes). Evidence: 6 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 786,432 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_convert_stream_feed",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 752,
-        "chicory": 752
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 10 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 496 bytes (the Java memory tests, whose inputs are the largest)."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_convert_stream_finish",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 4915808,
         "chicory": 4915808
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 16,777,232 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 4,626,639 bytes."
-    },
-    {
-      "export": "fh_convert_stream_finish",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 720,
-        "chicory": 720
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 464 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_convert_stream_new",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1456,
-        "chicory": 1456
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 22 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 1,200 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_engine_info",
@@ -212,14 +102,14 @@
     },
     {
       "export": "fh_gff3_header_report",
-      "what": "no room reserved yet",
-      "trap": true,
+      "what": "begin the call",
+      "trap": false,
       "max_excess": {
-        "node": 157632,
-        "chicory": 157632
+        "node": 1400000,
+        "chicory": 1400000
       },
-      "fix_in": "PR-10",
-      "cause": "Real miss: the header report and its document are built with no room reserved; blocks over 4 KiB (a 10,240-byte one in header-report/4) cannot take the emergency block, and many small ones outgrow it (header-report/1067). Evidence: 10 parity calls probed: 3 trapped; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 148,352 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_seqcol_bytes",
@@ -267,146 +157,69 @@
     },
     {
       "export": "fh_stream_feed",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 1949696,
         "chicory": 1949696
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 2,097,168 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 1,835,008 bytes."
-    },
-    {
-      "export": "fh_stream_feed",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1168,
-        "chicory": 1168
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 9 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 912 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_stream_finish",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 9379888,
         "chicory": 9379888
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 16,777,232 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 8,828,128 bytes."
-    },
-    {
-      "export": "fh_stream_finish",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 720,
-        "chicory": 720
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 464 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_stream_finish",
-      "what": "write the report",
-      "trap": false,
-      "max_excess": {
-        "node": 590816,
-        "chicory": 590816
-      },
-      "fix_in": "PR-10",
-      "cause": "Under-count of the report room's estimate. PR-10 writes the report through the layer's counted size. Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 556,050 bytes."
-    },
-    {
-      "export": "fh_stream_new",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1456,
-        "chicory": 1456
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 19 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 1,200 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_strip_bytes",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 2905360,
         "chicory": 2905360
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 524,304 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 2,734,448 bytes."
-    },
-    {
-      "export": "fh_strip_bytes",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 2228304,
-        "chicory": 2228304
-      },
-      "fix_in": "PR-10",
-      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 64 bytes). Evidence: 12 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 2,097,216 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_strip_stream_feed",
-      "what": "no room reserved yet",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 2306608,
         "chicory": 2306608
       },
-      "fix_in": "PR-10",
-      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 2,170,912 bytes). Evidence: 12 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 2,170,912 bytes (the Java memory tests, whose inputs are the largest)."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_strip_stream_finish",
-      "what": "no room reserved yet",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 2306608,
         "chicory": 2306608
       },
-      "fix_in": "PR-10",
-      "cause": "Buffers allocated with no room reserved (largest overrun at a block of 2,170,912 bytes). Evidence: 12 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 2,170,912 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_strip_stream_new",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1488,
-        "chicory": 1488
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 13 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 1,232 bytes."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_verify_bytes",
-      "what": "a room the engine reserved",
+      "what": "begin the call",
       "trap": false,
       "max_excess": {
         "node": 4644784,
         "chicory": 7824880
       },
-      "fix_in": "PR-10",
-      "cause": "The engine's buffers grow past the room it reserved for itself (largest overrun at a block of 524,304 bytes). Evidence: the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap; not probed crossing by crossing. Largest measured excess: 7,364,592 bytes (the Java memory tests, whose inputs are the largest)."
-    },
-    {
-      "export": "fh_verify_bytes",
-      "what": "no room reserved yet",
-      "trap": false,
-      "max_excess": {
-        "node": 1040,
-        "chicory": 1040
-      },
-      "fix_in": "PR-10",
-      "cause": "Small blocks (its result document, error or handle) allocated with no room reserved; together under 4 KiB, so at full memory they take the emergency block while it is held; a call that finds it spent is refused before it starts (T088). Evidence: 9 parity calls probed: none traps when memory ends at a crossing; the JS memory sweeps, which allow FH_E_RANGE or the result at every free size, reach it and never trap. Largest measured excess: 784 bytes (the Java memory tests, whose inputs are the largest)."
+      "fix_in": "PR-11",
+      "cause": "The engine's own buffers (what a read keeps, or an output) grow fallibly past the rooms reserved: FH_E_RANGE when memory ends there, never a trap (probed, and reached by the memory sweeps). Everything the call allocates infallibly is in a reserved room since PR-10. T042 covers or removes these."
     },
     {
       "export": "fh_verify_parent_links",

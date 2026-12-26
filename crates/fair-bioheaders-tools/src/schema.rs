@@ -1340,6 +1340,13 @@ impl Schemas {
         Some(found.into_iter().map(|r| r.error).collect())
     }
 
+    /// Whether `record` is valid against `file` (false when not bundled).
+    pub(crate) fn accepts(&self, file: &str, record: &Value) -> bool {
+        self.compiled
+            .get(file)
+            .is_some_and(|(validator, _)| validator.is_valid(&record.to_json()))
+    }
+
     /// The compiled validator and document of the bundled schema `file`.
     pub(crate) fn compiled(&self, file: &str) -> Option<(&Validator, &Json)> {
         self.compiled.get(file).map(|(v, j)| (v.as_ref(), j))
