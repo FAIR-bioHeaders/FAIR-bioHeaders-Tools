@@ -2880,6 +2880,16 @@ impl CombineStream {
         result.map(|()| consumed)
     }
 
+    /// The output buffer a [`CombineStream::write`] of `chunk` takes beside
+    /// its working room, for a caller that reserves room for the whole call.
+    pub(crate) fn write_buffer(&mut self, chunk: &[u8]) -> usize {
+        let Phase::Writing(pair) = &mut self.phase else {
+            return 0;
+        };
+        let (pass, first) = &mut **pair;
+        output_bound(pass, first, chunk, self.budget)
+    }
+
     /// End of pass 2: the rest of the output is appended to `out`, and the
     /// summary returned once the second pass is known to be the first's.
     pub fn finish(&mut self, out: &mut Vec<u8>) -> Result<CombineSummary, CombineError> {
@@ -2915,6 +2925,21 @@ fn presize(
     rest: &[u8],
     budget: usize,
 ) -> Result<(), CombineError> {
+    let bytes = output_bound(pass, first, rest, budget);
+    if pass.writer().bytes.try_reserve_exact(bytes).is_err() {
+        pass.writer().out_of_memory = true;
+        return Err(stream_out_of_memory());
+    }
+    Ok(())
+}
+
+/// The size [`presize`] gives.
+fn output_bound(
+    pass: &mut WritePass<OutputBuffer>,
+    first: &FirstPass,
+    rest: &[u8],
+    budget: usize,
+) -> usize {
     let header = if pass.pump.writer_mut().lead_done {
         0
     } else {
@@ -2924,15 +2949,7 @@ fn presize(
             .saturating_add(pass.pump.writer_mut().lead.len())
     };
     let body = crate::strip::presize_bound(pass.pump.compressed_with(rest), budget, rest.len());
-    let output = &mut pass.writer().bytes;
-    if output
-        .try_reserve_exact(header.saturating_add(body))
-        .is_err()
-    {
-        pass.writer().out_of_memory = true;
-        return Err(stream_out_of_memory());
-    }
-    Ok(())
+    header.saturating_add(body)
 }
 
 /// Move what a call released into `out` (the buffers are swapped when `out`

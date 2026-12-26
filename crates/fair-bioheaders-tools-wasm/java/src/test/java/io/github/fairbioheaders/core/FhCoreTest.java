@@ -3547,4 +3547,51 @@ class FhCoreTest {
             }
         }
     }
+
+    /**
+     * A call that finds memory full and the module's 64 KiB emergency block spent by an earlier
+     * one is refused before it touches anything (specs/021 T088): {@code FH_E_RANGE}, its handle
+     * usable, and the same call gives its result once memory is free. Every export is covered
+     * under Node; here, those whose arguments need no copy into the full memory.
+     */
+    @Test
+    void aCallWithTheEmergencyBlockSpentIsRefusedAndWorksLater() throws Exception {
+        Assumptions.assumeTrue(RoomOracle.ON, "set -Dfhcore.oracleModule");
+        byte[] file = corpus("valid/fasta-lf.fhr.fasta");
+        byte[] none = {};
+        String[] exports = {"fh_engine_info", "fh_stream_new", "fh_stream_finish", "fh_vital_stats_stream_new",
+            "fh_migrate_stream_hash_end"};
+        for (String export : exports) {
+            FhCore core = RoomOracle.core();
+            int engine = core.raw("fh_engine_new", (Object) "{}".getBytes(StandardCharsets.UTF_8)).handle();
+            Object[] args = {engine};
+            if (export.equals("fh_stream_new")) {
+                args = new Object[] {engine, FhCore.OP_VERIFY, FhCore.C_FASTA};
+            } else if (export.equals("fh_stream_finish")) {
+                int stream = core.raw("fh_stream_new", engine, FhCore.OP_VERIFY, FhCore.C_FASTA).handle();
+                assertEquals(0, core.raw("fh_stream_feed", stream, file).rc());
+                args = new Object[] {stream};
+            } else if (export.equals("fh_migrate_stream_hash_end")) {
+                int stream = core.raw("fh_migrate_stream_new", engine, FhCore.C_FASTA, none).handle();
+                assertEquals(0, core.raw("fh_migrate_stream_hash", stream, file).rc());
+                args = new Object[] {stream};
+            }
+            RoomOracle.violations(core);
+            // Memory ends at the first block of an info call, which takes the emergency block.
+            RoomOracle.probe(core, 0);
+            assertEquals(0, core.raw("fh_engine_info", engine).rc(), export);
+            assertTrue(RoomOracle.probed(core), export);
+            List<long[]> held = leaveOnly(core, 0);
+            FhCore.Result refused = core.raw(export, args);
+            assertEquals(4, refused.rc(), export + ": " + refused.json());
+            assertTrue(refused.json().contains("memory ran out before the call began"), refused.json());
+            assertFalse(core.poisoned(), export);
+            for (long[] h : held) {
+                core.call("fh_free", h[0], h[1]);
+            }
+            RoomOracle.probe(core, -1);
+            FhCore.Result later = core.raw(export, args);
+            assertEquals(0, later.rc(), export + ": " + later.json());
+        }
+    }
 }

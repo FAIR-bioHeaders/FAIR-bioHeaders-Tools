@@ -44,9 +44,10 @@ names; the move PRs may rename them in review.
 | --- | --- |
 | `what` | the reservation's purpose text, as in today's messages ("read the migrate options") |
 | `bytes` | the reserved upper bound |
-| `basis` | `Counted` (exact, from `document::count`), `PerByte { len, node_limit }` (reader bound), `Values` (from parsed values) |
+| `basis` | `Counted` (exact, from `document::count`), `PerByte { len, values, node_limit }` (reader bound), `Values` (from parsed values) |
 
-Rule: no `RoomPlan` is built from a scan of raw text other than its length (FR-011).
+Rule: a `RoomPlan` built from raw text uses only its length and the count of its `[`, `,` and `:`,
+and only of the text the reader is about to read (FR-011, research R-04).
 
 ## Room oracle (test-only)
 

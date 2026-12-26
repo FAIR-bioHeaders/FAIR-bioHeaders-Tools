@@ -279,6 +279,19 @@ const NO_ROOM: u32 = u32::MAX;
 static NO_ROOM_JSON: &[u8] = br#"{"error":"range","code":4,"message":"memory ran out before the call began; free results, streams or inputs, or use a host with more memory"}"#;
 const _: () = assert!(rc::RANGE == 4);
 
+/// [`begin`] for a migrate call, which reserves room for its first small
+/// blocks too.
+fn begin_migrate(export: &'static str) -> bool {
+    if !begin(export) {
+        return false;
+    }
+    let room = api::begin_migrate();
+    if !room {
+        oracle::leave();
+    }
+    room
+}
+
 /// Begin a call that returns a result: false when it must return
 /// [`NO_ROOM`] at once, having touched nothing (its handles stay usable, and
 /// the call may be made again once memory is free). An earlier call spent the
@@ -1223,7 +1236,7 @@ pub unsafe extern "C" fn fh_migrate_bytes(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    if !begin("fh_migrate_bytes") {
+    if !begin_migrate("fh_migrate_bytes") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1248,7 +1261,7 @@ pub unsafe extern "C" fn fh_migrate_stream_new(
     opts_p: *const u8,
     opts_n: usize,
 ) -> u32 {
-    if !begin("fh_migrate_stream_new") {
+    if !begin_migrate("fh_migrate_stream_new") {
         return NO_ROOM;
     }
     let result = (|| {
@@ -1297,7 +1310,7 @@ fn put_migrate_stream(s: u32, stream: Box<api::MigrateStream>) {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin("fh_migrate_stream_hash") {
+    if !begin_migrate("fh_migrate_stream_hash") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Hash).and_then(|mut stream| {
@@ -1317,7 +1330,7 @@ pub unsafe extern "C" fn fh_migrate_stream_hash(s: u32, p: *const u8, n: usize) 
 /// `fh_migrate_stream_finish` returns the document again).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
-    if !begin("fh_migrate_stream_hash_end") {
+    if !begin_migrate("fh_migrate_stream_hash_end") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::HashEnd).and_then(|mut stream| {
@@ -1340,7 +1353,7 @@ pub extern "C" fn fh_migrate_stream_hash_end(s: u32) -> u32 {
 /// `(p, n)` must be a host-written buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize) -> u32 {
-    if !begin("fh_migrate_stream_write") {
+    if !begin_migrate("fh_migrate_stream_write") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Write).and_then(|mut stream| {
@@ -1361,7 +1374,7 @@ pub unsafe extern "C" fn fh_migrate_stream_write(s: u32, p: *const u8, n: usize)
 /// still be freed (`fh_stream_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn fh_migrate_stream_finish(s: u32) -> u32 {
-    if !begin("fh_migrate_stream_finish") {
+    if !begin_migrate("fh_migrate_stream_finish") {
         return NO_ROOM;
     }
     let result = take_migrate_stream(s, api::MigrateCall::Finish)
@@ -1385,7 +1398,7 @@ pub unsafe extern "C" fn fh_migrate_ledger_merge(
     entry_p: *const u8,
     entry_n: usize,
 ) -> u32 {
-    if !begin("fh_migrate_ledger_merge") {
+    if !begin_migrate("fh_migrate_ledger_merge") {
         return NO_ROOM;
     }
     let result = (|| {

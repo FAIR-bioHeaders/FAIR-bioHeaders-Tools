@@ -4042,7 +4042,9 @@ test("ledgerMerge: an entry into a ledger, conflicts and bad ledgers (interface 
   // keys, and an entry that is not an object, are bad-options.
   const text = JSON.stringify(r.ledger_entry);
   const duplicate = `${text.slice(0, -1)},"old":${JSON.stringify(r.ledger_entry.old)}}`;
-  for (const entry of [{ ...r.ledger_entry, extra: 1 }, { file: "x" }, "[]", duplicate]) {
+  // A number that is not finite was once read as null (spec 021 PR-08).
+  const notFinite = ["NaN", "Infinity", "-Infinity", "1e999"].map((n) => `{"file":${n},"header_type":"FHR","old":${JSON.stringify(r.ledger_entry.old)},"new":${JSON.stringify(r.ledger_entry.new)}}`);
+  for (const entry of [{ ...r.ledger_entry, extra: 1 }, { file: "x" }, "[]", duplicate, ...notFinite]) {
     assert.throws(() => engine.ledgerMerge(ledger, entry), (e) => e instanceof FhError && e.code === 3 && e.reason === "bad-options", JSON.stringify(entry));
   }
   // A value that is not bytes, text or an object is the host's type error.
@@ -4221,6 +4223,11 @@ sweep("memory-11")("migrate's options, ledgers and entries across the point wher
     ["fh_migrate_stream_new, 40 ledgers of 200 entries, each named by 20,000 bytes", streamed({ ledger: manyLedgers }), { fine: 2 ** 18 }],
     ["fh_migrate_ledger_merge, a ledger of 7,000 entries", (e) => ({ json: e.ledgerMerge(ledgerOf(7000), null) })],
     ["fh_migrate_ledger_merge, an entry with a 2 MiB file", (e) => ({ json: e.ledgerMerge(null, { file: "f".repeat(2 * MiB), header_type: "FHR", old: b64("a"), new: b64("b") }) })],
+    // Spec 021 PR-08: a pointer of many short tokens takes many times its
+    // text (a token's slot is 12 bytes in a growing vector); its room once
+    // counted the text alone.
+    ["fh_migrate_bytes, an operation's path of 200,000 slashes", whole({ operations: [{ op: "remove", path: "/".repeat(200000) }] }), { fine: 2 ** 18 }],
+    ["fh_migrate_stream_new, an edit's path of 500,000 /a", streamed({ edits: [{ op: "remove", path: "/a".repeat(500000) }] }), { fine: 2 ** 19 }],
     ["fh_migrate_ledger_merge, 2 MiB of [0,0,...] as the entry", (e) => ({ json: e.ledgerMerge(null, `[${"0,".repeat(MiB - 1)}0]`) })],
   ];
   for (const [what, call, { up = 2 ** 20, fine = 2 ** 16, past = 2 ** 20, from: start } = {}] of cases) {
@@ -4401,6 +4408,8 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
       s.free();
     }
   };
+  /** `call`, which must be a usage error (its document is measured too). */
+  const refused = (call) => (e) => assert.throws(() => call(e), (x) => x instanceof FhError && x.code === 3);
   const many = (n, count) => `[{"op":"add","path":"/x","value":[${Array(count).fill(n).join(",")}]}]`;
   const cases = [
     // Round 1: the ledger option's and the entry's room.
@@ -4415,6 +4424,17 @@ test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip 
     // Round 4: a number whose source text is far longer than its canonical text.
     ["round 4: an operation adding 1. and 900,000 zeros", streamed({ operations: `[{"op":"add","path":"/x","value":1.${"0".repeat(900000)}}]` })],
     ["round 4: an edit setting 1. and 900,000 zeros", streamed({ edits: `[{"op":"set","path":"/x","value":1.${"0".repeat(900000)}}]` })],
+    // PR-08: pointers of many short tokens, and a path and labels that an
+    // error quotes at six times their length.
+    ...["/", "/a"].flatMap((token) => ["operations", "edits"].map((kind) => {
+      const path = token.repeat(token === "/" ? 200000 : 500000);
+      return [`PR-08: a path of many ${token} in ${kind}`, refused((e) => e.migrate(file, { [kind]: [{ op: "remove", path }] }))];
+    })),
+    ["PR-08: an edit's path of 200,000 DEL, streamed", refused(streamed({ edits: [{ op: "set", path: `/x/${"\u007f".repeat(200000)}`, value: 1 }] }))],
+    ["PR-08: a conflict of two labels of 200,000 DEL", refused((e) => e.ledgerMerge(
+      JSON.stringify({ ledger_version: "1.0", entries: [{ file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("b") }] }),
+      { file: "\u007f".repeat(200000), header_type: "FHR", old: b64("a"), new: b64("c") },
+    ))],
     // Round 5: the 1,000-digit edge numbers in the later calls.
     ...["9e999", "8e999", "9.99e997", "9e-1000"].map((n) => [`round 5: 2,000 of ${n} added`, streamed({ operations: many(n, 2000) })]),
   ];

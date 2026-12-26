@@ -45,6 +45,7 @@ fn migrate(table: &Json, case: &Json) -> Json {
         }
         Err(failure) => {
             let document = failure.document.expect("an M9.2 document");
+            let document: Json = serde_json::from_str(&document).unwrap();
             let error = &document["error"];
             let (code, message) = (error["code"].as_str(), error["message"].as_str());
             assert_eq!(document["status"], "usage-error");

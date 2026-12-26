@@ -201,6 +201,25 @@ outgrow them. What it and the design found:
   it is measured by the room oracle once PR-08 uses it, not by this test.
 - The room for reading the ledgers of the first call stays with the Wasm module until PR-08.
 
+**Amended in PR-08**: the values of a text are bounded by its `[`, `,` and `:`, not by its length.
+By length alone a 10 MB ledger, which reads in about 270 MB before the layer, would reserve about
+950 MB. The count is a true bound: every value but the first follows one of those bytes in the text
+itself, and an escape can hide one only inside a string. It is taken from the very text the reader
+reads: a ledger inside an options document is counted when the ledger is read, decoded, never from
+the options text (P12's round 3 fault). A value of an array is charged less than a member of an
+object. FR-011 stands (no scan an escape can shrink); FR-013, BL-5 and the data model say so.
+
+**Outcome (PR-08)**: the module reads options, ledgers and entries through the layer.
+
+- Each ledger is read in announced steps (`CallStep`), so its room is planned from its own text,
+  then from its parsed values. No room is guessed for a ledger inside the options text.
+- `later_calls` was the module's formula. Measured (`tests/binding_room.rs`), a call takes at most
+  3 bytes a byte of text (12 were charged) and about 1.2 KiB an operation on 64 bits (2.8 KiB were
+  charged); it now charges 4 a byte and the slots' sizes. It also missed a case: an error quotes a
+  path at up to six times its length, in a message that grows, so the longest path is charged that.
+- A conflict message was built from texts of its own (each entry's description); it is now
+  written in one piece.
+
 ## R-05 Error mapping in one table
 
 **Decision**: `binding::failure::map(&MigrateError | &EngineError | &VerifyError | ...)` returns

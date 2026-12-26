@@ -91,6 +91,7 @@
 //! the API (T054a item 9: private until a consumer needs them); read them
 //! from [`Migration::to_json`].
 
+pub(crate) mod document;
 mod file;
 mod ledger;
 mod limits;
@@ -508,7 +509,7 @@ impl MigrateError {
     /// The M9.2 error document (`snake_case`): every top-level key of the
     /// M9 document, `status` `usage-error` or `error`, and `error`.
     pub fn to_json(&self, engine: &Engine) -> String {
-        self.to_json_value(engine).to_string()
+        crate::binding::document::text(&document::ErrorDocument::new(self, engine))
     }
 
     /// [`MigrateError::to_json`] as a JSON value, for a binding that
@@ -516,33 +517,7 @@ impl MigrateError {
     /// trip. Not part of the stable API.
     #[doc(hidden)]
     pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
-        let (code, pointer, message) = match self {
-            MigrateError::Usage {
-                code,
-                pointer,
-                message,
-                ..
-            } => (Some(code.as_str()), pointer.clone(), message.clone()),
-            _ => (None, None, self.to_string()),
-        };
-        let status = if matches!(self, MigrateError::Usage { .. }) {
-            "usage-error"
-        } else {
-            "error"
-        };
-        let mut document = match self.context() {
-            ErrorContext(Some(seen)) => seen.document(engine),
-            ErrorContext(None) => Migration::new(MigrateStatus::Refused).document(engine),
-        };
-        document["status"] = status.into();
-        document["error"] = serde_json::json!({
-            "kind": self.kind().as_str(),
-            "code": code,
-            "pointer": pointer,
-            // The message alone: `code` already names the usage code.
-            "message": message,
-        });
-        document
+        crate::binding::document::tree(&document::ErrorDocument::new(self, engine))
     }
 }
 
@@ -1009,46 +984,6 @@ impl Change {
         change.to = to;
         change
     }
-
-    fn to_json(&self) -> serde_json::Value {
-        use serde_json::json;
-        let value = |v: &Option<Value>| v.as_ref().map_or(serde_json::Value::Null, Value::to_json);
-        let mut out = serde_json::Map::new();
-        out.insert("kind".into(), self.kind.as_str().into());
-        match self.kind {
-            ChangeKind::Operation => {
-                out.insert("op".into(), json!(self.op.map(OperationName::as_str)));
-                out.insert("pointer".into(), json!(self.pointer));
-                out.insert("from".into(), value(&self.from));
-                out.insert("to".into(), value(&self.to));
-            }
-            ChangeKind::MarkerEscaped => {
-                out.insert("pointer".into(), json!(self.pointer));
-                out.insert("count".into(), json!(self.count));
-            }
-            ChangeKind::BlockScalarRequoted => {
-                out.insert("pointer".into(), json!(self.pointer));
-                out.insert("indicator".into(), json!(self.indicator));
-            }
-            ChangeKind::CommentRemoved => {
-                out.insert("line".into(), json!(self.line));
-                out.insert("text".into(), json!(self.text));
-            }
-            ChangeKind::HeaderRewritten | ChangeKind::DocumentRewritten => {
-                out.insert("lines_before".into(), json!(self.lines_before));
-                out.insert("lines_after".into(), json!(self.lines_after));
-                out.insert("bytes_before".into(), json!(self.bytes_before));
-                out.insert("bytes_after".into(), json!(self.bytes_after));
-            }
-            ChangeKind::BomRemoved => {}
-            _ => {
-                out.insert("pointer".into(), json!(self.pointer));
-                out.insert("from".into(), value(&self.from));
-                out.insert("to".into(), value(&self.to));
-            }
-        }
-        serde_json::Value::Object(out)
-    }
 }
 
 /// One operation of a suggestion (M7): `value` when migrate can compute it,
@@ -1098,48 +1033,6 @@ pub struct Need {
     pub default: Option<usize>,
     /// The alternatives as `bioheaders migrate` options.
     pub cli: Vec<String>,
-}
-
-impl Need {
-    fn to_json(&self) -> serde_json::Value {
-        let suggestions: Vec<serde_json::Value> = self
-            .suggestions
-            .iter()
-            .map(|s| {
-                let operations: Vec<serde_json::Value> = s
-                    .operations
-                    .iter()
-                    .map(|o| {
-                        let mut m = serde_json::Map::new();
-                        m.insert("op".into(), o.op.as_str().into());
-                        m.insert("path".into(), o.path.clone().into());
-                        if let Some(v) = &o.value {
-                            m.insert("value".into(), v.to_json());
-                        }
-                        if let Some(h) = &o.value_hint {
-                            m.insert("value_hint".into(), h.clone().into());
-                        }
-                        serde_json::Value::Object(m)
-                    })
-                    .collect();
-                serde_json::json!({
-                    "operations": operations,
-                    "mechanical": s.mechanical,
-                    "lossy": s.lossy,
-                    "review": s.review,
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "pointer": self.pointer,
-            "reason": self.reason.as_str(),
-            "code": self.code,
-            "message": self.message,
-            "suggestions": suggestions,
-            "default": self.default,
-            "cli": self.cli,
-        })
-    }
 }
 
 /// The result of one migration (M9).
@@ -1221,18 +1114,6 @@ impl Migration {
         }
     }
 
-    /// The source record's `schema` and `schemaVersion` values, as the
-    /// document's `source.schema` and `source.schema_version` write them:
-    /// for a binding that sizes the document before building it (Wasm).
-    /// Not part of the stable API.
-    #[doc(hidden)]
-    pub fn source_record_values(&self) -> [Option<&Value>; 2] {
-        [
-            self.source_schema.as_ref(),
-            self.source_schema_version.as_ref(),
-        ]
-    }
-
     /// What a source's report says before anything is decided: its
     /// container, selection, `schema` and `schemaVersion` (M9.2 context).
     /// What an error document keeps of `self` (M9.2): the source read.
@@ -1268,7 +1149,7 @@ impl Migration {
 
     /// The M9 document, `snake_case` (the file form).
     pub fn to_json(&self, engine: &Engine) -> String {
-        self.document(engine).to_string()
+        crate::binding::document::text(&document::MigrationDocument::new(self, engine))
     }
 
     /// [`Migration::to_json`] as a JSON value, for a binding that re-keys
@@ -1276,76 +1157,34 @@ impl Migration {
     /// Not part of the stable API.
     #[doc(hidden)]
     pub fn to_json_value(&self, engine: &Engine) -> serde_json::Value {
-        self.document(engine)
-    }
-
-    fn document(&self, engine: &Engine) -> serde_json::Value {
-        use serde_json::json;
-        let provenance = engine.provenance();
-        let diagnostics = |list: &[Diagnostic]| -> Vec<serde_json::Value> {
-            list.iter().map(diagnostic_json).collect()
-        };
-        let value = |v: &Option<Value>| v.as_ref().map_or(serde_json::Value::Null, Value::to_json);
-        json!({
-            "report_version": REPORT_VERSION,
-            "operation": "migrate",
-            "status": self.status.as_str(),
-            "container": self.container.map(Container::as_str),
-            "compression": self.compression.map(Compression::as_str),
-            "source": self.source.as_ref().map(|s| json!({
-                "header_type": s.header_type,
-                "release": s.release,
-                "rule": s.rule,
-                "schema": value(&self.source_schema),
-                "schema_version": value(&self.source_schema_version),
-            })),
-            "target": self.target.as_ref().map(|t| json!({
-                "header_type": t.header_type,
-                "release": t.release,
-                "schema": t.schema,
-                "schema_version": t.schema_version,
-            })),
-            "checksum": {
-                "before": self.checksum_before,
-                "verified": self.checksum_verified,
-                "after": self.checksum_after,
-            },
-            "changes": self.changes.iter().map(Change::to_json).collect::<Vec<_>>(),
-            "operations_applied": self.operations_applied,
-            "needs": self.needs.iter().map(Need::to_json).collect::<Vec<_>>(),
-            "source_warnings": diagnostics(&self.source_warnings),
-            "warnings": diagnostics(&self.warnings),
-            "diagnostics": diagnostics(&self.diagnostics),
-            "ledger_entry": self.ledger_entry.as_ref().map(LedgerEntry::to_json),
-            "output_bytes": self.output_bytes,
-            "error": null,
-            "provenance": {
-                "engine_version": provenance.engine_version,
-                "abi_version": provenance.abi_version,
-                "bundle_id": provenance.bundle_id,
-                "bundle_manifest_sha256": provenance.bundle_manifest_sha256,
-                "spec_commit": provenance.spec_commit,
-                "profile_id": provenance.profile_id,
-                "profile_sha256": provenance.profile_sha256,
-            },
-        })
+        crate::binding::document::tree(&document::MigrationDocument::new(self, engine))
     }
 }
 
-/// A diagnostic in the flattened `snake_case` form of the Wasm
-/// `api::diagnostic` (M9).
-fn diagnostic_json(d: &Diagnostic) -> serde_json::Value {
-    serde_json::json!({
-        "severity": d.severity.as_str(),
-        "code": d.code,
-        "rule": d.rule,
-        "layer": d.layer.as_str(),
-        "message": d.message,
-        "header_line": d.location.header_line,
-        "byte_offset": d.location.byte_offset,
-        "byte_len": d.location.byte_len,
-        "json_pointer": d.location.json_pointer,
-    })
+/// A step of a call, before it takes its memory.
+pub(crate) enum CallStep<'a> {
+    /// Read a ledger's text (at most `metadata_bytes`, `nodes` values).
+    ReadLedger {
+        source: &'a str,
+        text: &'a [u8],
+        nodes: u64,
+    },
+    /// Build a ledger from its parsed members and merge it into `into`.
+    BuildLedger {
+        source: &'a str,
+        members: &'a [(String, Value)],
+        into: &'a Ledger,
+    },
+    /// Migrate: every option is read.
+    Migrate,
+}
+
+/// Told each [`CallStep`]; false ends the call.
+pub(crate) type CallSteps<'a> = &'a mut dyn FnMut(&CallStep<'_>) -> bool;
+
+/// For a caller that reserves no room.
+pub(crate) fn every_step(_: &CallStep<'_>) -> bool {
+    true
 }
 
 /// What [`prepare`] decided from the options alone (M3.1 step 1).
@@ -1359,7 +1198,16 @@ pub(crate) struct Prepared {
 /// input is opened (P9 calls this first): too many operations and edits,
 /// the root pointer and `/schemaVersion`, overlapping edits, and the
 /// ledgers (read and merged; a conflict is `ledger-conflict`).
-pub(crate) fn prepare(engine: &Engine, options: &MigrateOptions) -> Result<Prepared, MigrateError> {
+///
+/// `step` is told before each step that takes memory in proportion to the
+/// options: each ledger's reading and building, and last the migration. When
+/// it returns false the call is out of memory (the binding has its own
+/// failure).
+pub(crate) fn prepare(
+    engine: &Engine,
+    options: &MigrateOptions,
+    step: CallSteps<'_>,
+) -> Result<Prepared, MigrateError> {
     let count = (options.operations.len() + options.edits.len()) as u64;
     let nodes = engine.limit(LimitKind::YamlNodes).unwrap_or(u64::MAX);
     if count > nodes {
@@ -1405,11 +1253,10 @@ pub(crate) fn prepare(engine: &Engine, options: &MigrateOptions) -> Result<Prepa
                 ),
             ));
         }
-        ledger.merge(Ledger::from_json_with(
-            engine,
-            source.document.as_bytes(),
-            &source.source,
-        )?)?;
+        ledger.merge_text(source.document.as_bytes(), &source.source, cap, step)?;
+    }
+    if !step(&CallStep::Migrate) {
+        return Err(MigrateError::out_of_memory(String::new()));
     }
     Ok(Prepared { ledger })
 }

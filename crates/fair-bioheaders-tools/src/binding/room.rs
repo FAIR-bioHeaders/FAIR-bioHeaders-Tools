@@ -4,28 +4,35 @@
 
 //! Memory plans: upper bounds of what a call allocates, for a binding that
 //! reserves room before it allocates (Wasm; contract BL-5, research R-04).
-//! A plan is made from a text's length or from parsed values, never from a
-//! scan of raw text, which an escape could shrink (FR-011).
+//! A plan is made from parsed values, or from the length and the delimiters of
+//! the very text a reader is about to read, which no escape can shrink
+//! (FR-011).
 //!
 //! The bounds count a growing vector or string at four times its items: it
 //! doubles, from a first size of four items (eight bytes), and while it
 //! moves both blocks are held.
 
 use super::failure::Failure;
-use crate::migrate::{Edit, LedgerSource, MigrateOptions, PatchOperation};
+use crate::migrate::{
+    CallStep, Change, Edit, Ledger, LedgerEntry, LedgerSource, MigrateOptions, PatchOperation,
+};
 use crate::value::Value;
+use std::fmt::Write as _;
 use std::mem::size_of;
 
 /// What a plan's bytes come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Basis {
-    /// A counting pass of the writer that then writes: exact. Made by the
-    /// binding, from `document::count`.
+    /// A counting pass of the writer that then writes: exact, but for
+    /// the text of a number each pass builds.
     Counted,
-    /// A text's length and its reader's node limit.
+    /// A text's length, the most values it can hold and its reader's node
+    /// limit.
     PerByte {
         /// The text's bytes.
         len: usize,
+        /// The most values the text holds, by its `[`, `,` and `:`.
+        values: usize,
         /// The most nodes the reader accepts.
         node_limit: u64,
     },
@@ -62,39 +69,212 @@ const FIXED: usize = 4096;
 /// What a failing engine build allocates whatever its options: at most
 /// about 4 KiB when measured, with room for a larger profile.
 const ENGINE_FIXED: usize = 64 << 10;
-/// The reader, per node: the largest is an object member, its slot in a
-/// growing vector, its place in the key index (at most four words) and
-/// three blocks (the container, the key, the value's text).
-const READ_NODE: usize = 4 * size_of::<(String, Value)>() + 4 * size_of::<usize>() + 3 * BLOCK;
+/// The reader, per object member: its slot in a growing vector, its place in
+/// the key index (at most four words) and three blocks (the container, the
+/// key, the value's text).
+const READ_MEMBER: usize = 4 * size_of::<(String, Value)>() + 4 * size_of::<usize>() + 3 * BLOCK;
+/// The reader, per value of an array: its slot in a growing vector and two
+/// blocks (the container, the value's text).
+const READ_ITEM: usize = 4 * size_of::<Value>() + 2 * BLOCK;
 /// The reader, per byte of text: decoded strings, which grow as they are
 /// read (4), or, when the reader fails, the message. The longest is a
 /// repeated key's, at most half the text: its two copies, its `repr` (4
 /// bytes a byte) and two messages that hold it, one growing: 10 a byte.
 const READ_BYTE: usize = 12;
 
-/// What later calls of a stream take for its options, per node and per byte
-/// written (as the Wasm module has charged since specs/020 P12; PR-08
-/// lowers them as far as the room oracle proves safe).
-const LATER_NODE: usize = 256;
-const LATER_BYTE: usize = 12;
+/// A text in a message: quoted once, in a message that grows (four times),
+/// beside the failure's copy and its document's.
+const QUOTED: usize = 6;
+
+/// What a migration takes for its options, measured by
+/// `tests/binding_room.rs` (at most 3 a byte, 1.2 KiB an operation on 64
+/// bits) and by the Wasm module's room oracle.
+///
+/// Per byte written: the value in the record, the output and `changes`, one
+/// of them growing.
+const LATER_BYTE: usize = 4;
+/// Per value, and per key: its slots in those copies.
+const LATER_NODE: usize = 4 * size_of::<(String, Value)>();
+/// Per operation or edit: its entry in `changes`, a growing list, and the
+/// blocks of its texts and values.
+const LATER_CHANGE: usize = 4 * size_of::<Change>() + LATER_NODE + 6 * BLOCK;
+/// Whatever the options: the input's framing, checks and diagnostics.
 const LATER_FIXED: usize = 512 << 10;
 
 impl RoomPlan {
-    /// Room to read `len` bytes of JSON text with the engine's reader, which
-    /// accepts at most `node_limit` nodes. The text's length bounds the
-    /// nodes too: a value takes at least one byte and what separates it from
-    /// the next another, so `len` bytes hold at most `(len + 1) / 2` whole
-    /// values, and one that is cut off.
-    pub fn read_json(what: &'static str, len: usize, node_limit: u64) -> RoomPlan {
-        let nodes = usize::try_from(node_limit.saturating_add(1))
-            .unwrap_or(usize::MAX)
-            .min(len.div_ceil(2).saturating_add(1));
+    /// Room to read the JSON `text` with the engine's reader, which accepts
+    /// at most `node_limit` nodes. Every value but the first follows a `[`,
+    /// a `,` or a `:` of the text itself, so their count (one more for a
+    /// value that is cut off) bounds the nodes of any text: one inside a
+    /// string only raises it, and an escape can hide one only there. It must
+    /// be the very text the reader reads: a text inside a string of it, whose
+    /// delimiters may be escaped, is counted when it is read in turn.
+    pub fn read_json(what: &'static str, text: &[u8], node_limit: u64) -> RoomPlan {
+        let len = text.len();
+        let (mut members, mut items) = (0usize, 2usize);
+        for b in text {
+            members += usize::from(*b == b':');
+            items += usize::from(matches!(b, b'[' | b','));
+        }
+        let most = usize::try_from(node_limit.saturating_add(1)).unwrap_or(usize::MAX);
+        let nodes = members
+            .saturating_mul(READ_MEMBER)
+            .saturating_add(items.saturating_mul(READ_ITEM))
+            .min(most.saturating_mul(READ_MEMBER));
         RoomPlan {
             what,
             bytes: FIXED
                 .saturating_add(len.saturating_mul(READ_BYTE))
-                .saturating_add(nodes.saturating_mul(READ_NODE)),
-            basis: Basis::PerByte { len, node_limit },
+                .saturating_add(nodes),
+            basis: Basis::PerByte {
+                len,
+                values: members.saturating_add(items),
+                node_limit,
+            },
+        }
+    }
+
+    /// Room to begin a call: its small blocks (a handle, a short message).
+    pub fn call(what: &'static str) -> RoomPlan {
+        RoomPlan {
+            what,
+            bytes: FIXED,
+            basis: Basis::Values,
+        }
+    }
+
+    /// Room for a text whose bytes are counted (`None`: too many to say).
+    pub fn text(what: &'static str, bytes: Option<usize>) -> RoomPlan {
+        RoomPlan {
+            what,
+            bytes: bytes.unwrap_or(usize::MAX).saturating_add(FIXED),
+            basis: Basis::Counted,
+        }
+    }
+
+    /// Room for a step of a call that reads ledgers or migrates.
+    pub(super) fn step(what: &'static str, step: &CallStep<'_>, later: &RoomPlan) -> RoomPlan {
+        match step {
+            // Messages name the source.
+            CallStep::ReadLedger {
+                source,
+                text,
+                nodes,
+            } => {
+                let plan = RoomPlan::read_json(what, text, *nodes);
+                let name = source.len().saturating_mul(QUOTED);
+                RoomPlan {
+                    bytes: plan.bytes.saturating_add(name),
+                    ..plan
+                }
+            }
+            CallStep::BuildLedger {
+                source,
+                members,
+                into,
+            } => RoomPlan::build_ledger(what, source, members, into),
+            CallStep::Migrate => *later,
+        }
+    }
+
+    /// Room to build a ledger's entries from its parsed `members` and to
+    /// merge them into `into`, beside both.
+    fn build_ledger(
+        what: &'static str,
+        source: &str,
+        members: &[(String, Value)],
+        into: &Ledger,
+    ) -> RoomPlan {
+        let mut bytes = FIXED.saturating_add(source.len());
+        let mut add = |more: usize| bytes = bytes.saturating_add(more);
+        // The longest text a message quotes, and those of the at most five
+        // messages about keys this engine does not know: held together,
+        // joined, and quoted again.
+        let mut quoted = 0usize;
+        let mut foreign = [0usize; 5];
+        let mut count = 0usize;
+        let mut unknown = |key: &str| {
+            if let Some(slot) = foreign.iter_mut().find(|slot| **slot == 0) {
+                *slot = 128 + debug_len(key);
+            }
+        };
+        for (key, value) in members {
+            // The line finder decodes the top level's texts.
+            quoted = quoted.max(debug_len(key));
+            if !matches!(key.as_str(), "ledger_version" | "entries") {
+                unknown(key);
+            }
+            match value {
+                Value::String(text) => quoted = quoted.max(debug_len(text)),
+                Value::Array(items) if key == "entries" => {
+                    count = items.len();
+                    for item in items {
+                        let Value::Object(fields) = item else {
+                            continue;
+                        };
+                        let known = |k: &str| matches!(k, "file" | "header_type" | "old" | "new");
+                        if let Some((key, _)) = fields.iter().find(|(k, _)| !known(k)) {
+                            unknown(key);
+                        }
+                        for (key, value) in fields {
+                            let Value::String(text) = value else { continue };
+                            if !known(key) {
+                                continue;
+                            }
+                            // The entry's text, and `old` and `new` as keys
+                            // of both ledgers.
+                            let copies = if matches!(key.as_str(), "old" | "new") {
+                                3
+                            } else {
+                                1
+                            };
+                            add(copies * (text.len() + BLOCK));
+                            quoted = quoted.max(debug_len(text));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The new ledger's list and maps, the lines of its entries, and the
+        // keys and larger tables of the merge.
+        add(count.saturating_mul(4 * size_of::<usize>() + 2 * size_of::<(String, String)>()));
+        add(ledger_tables(count));
+        add(ledger_tables(count.saturating_add(into.len())));
+        // A conflict quotes the name and the label of two entries.
+        let conflict = into
+            .quoted()
+            .saturating_add(source.len())
+            .saturating_add(quoted);
+        add(source.len().max(conflict).saturating_mul(QUOTED));
+        add(foreign
+            .iter()
+            .fold(0usize, |sum, one| sum.saturating_add(*one))
+            .saturating_mul(2 * QUOTED));
+        RoomPlan {
+            what,
+            bytes,
+            basis: Basis::Values,
+        }
+    }
+
+    /// Room to add `entry` to `ledger`, or to say why it cannot be.
+    pub(super) fn insert_entry(
+        what: &'static str,
+        ledger: &Ledger,
+        entry: Option<&LedgerEntry>,
+    ) -> RoomPlan {
+        let (texts, label) = entry.map_or((0, 0), |e| {
+            let label = e.file.as_deref().map_or(0, debug_len);
+            (e.old.len().saturating_add(e.new.len()), label)
+        });
+        RoomPlan {
+            what,
+            bytes: FIXED
+                .saturating_add(ledger_tables(ledger.len().saturating_add(1)))
+                .saturating_add(texts.saturating_mul(QUOTED))
+                .saturating_add(label.saturating_add(ledger.quoted()).saturating_mul(QUOTED)),
+            basis: Basis::Values,
         }
     }
 
@@ -179,18 +359,19 @@ impl RoomPlan {
     /// when the stream is made, and take none. From the values, so an
     /// escaped text cannot shrink it.
     pub fn later_calls(what: &'static str, options: &MigrateOptions) -> RoomPlan {
-        let mut nodes = 1usize;
+        let mut changes = 0usize;
+        let mut nodes = 0usize;
         let mut bytes = 0usize;
-        // The longest pointer: resolving one copies its parent's tokens.
+        // The longest pointer: resolving one copies its parent's tokens, and
+        // an error or a diagnostic quotes one.
         let mut longest = 0usize;
         let mut add = |path: &str, value: Option<&Value>| {
             let (n, b) = value.map_or((0, 0), written);
-            nodes = nodes.saturating_add(8).saturating_add(n);
-            bytes = bytes
-                .saturating_add(64)
-                .saturating_add(super::document::escaped_len(path))
-                .saturating_add(b);
-            longest = longest.max(pointer_bytes(path));
+            changes = changes.saturating_add(1);
+            nodes = nodes.saturating_add(n);
+            bytes = bytes.saturating_add(path.len()).saturating_add(b);
+            let quoted = debug_len(path).saturating_mul(QUOTED);
+            longest = longest.max(pointer_bytes(path).saturating_mul(2).saturating_add(quoted));
         };
         for op in &options.operations {
             match op {
@@ -207,29 +388,44 @@ impl RoomPlan {
             }
         }
         if let Some(label) = &options.label {
-            bytes = bytes.saturating_add(super::document::escaped_len(label));
+            bytes = bytes.saturating_add(label.len());
         }
         RoomPlan {
             what,
             bytes: LATER_FIXED
                 .saturating_add(bytes.saturating_mul(LATER_BYTE))
                 .saturating_add(nodes.saturating_mul(LATER_NODE))
-                .saturating_add(longest.saturating_mul(2)),
+                .saturating_add(changes.saturating_mul(LATER_CHANGE))
+                .saturating_add(longest),
             basis: Basis::Values,
         }
     }
 
-    /// No room: nothing of the caller's is held.
-    pub(super) fn none(what: &'static str) -> RoomPlan {
+    /// Room to build and drop the text of a number of at most `bound` bytes
+    /// (`Number::text_bytes_bound`): its digits and its canonical text, each
+    /// growing, and that text with `.0`.
+    pub(super) fn number_text(what: &'static str, bound: usize) -> RoomPlan {
         RoomPlan {
             what,
-            bytes: 0,
+            bytes: FIXED.saturating_add(bound.saturating_mul(9)),
             basis: Basis::Values,
+        }
+    }
+
+    /// Room for a document of `bytes` bytes, counted, beside `numbers`.
+    pub(super) fn counted(what: &'static str, bytes: u64, numbers: &RoomPlan) -> RoomPlan {
+        RoomPlan {
+            what,
+            bytes: usize::try_from(bytes)
+                .unwrap_or(usize::MAX)
+                .saturating_add(BLOCK)
+                .saturating_add(numbers.bytes),
+            basis: Basis::Counted,
         }
     }
 }
 
-/// A sum, and the longest text a message may quote.
+/// A sum, and the longest a text is that a message may quote.
 #[derive(Default)]
 struct Cost {
     bytes: usize,
@@ -242,17 +438,40 @@ impl Cost {
     }
 
     fn quoted(&mut self, text: &str) {
-        self.quoted = self.quoted.max(text.len());
+        self.quoted = self.quoted.max(debug_len(text));
     }
 
-    /// An error quotes one text with `{:?}`, at most six bytes a byte, in a
-    /// message that grows (four times), beside its copy as the error's
-    /// pointer and the failure's own copy of the message.
+    /// An error quotes one text with `{:?}` in a message that grows (four
+    /// times), beside its copy as the error's pointer and the failure's own
+    /// copy of the message.
     fn total(self) -> usize {
         FIXED
             .saturating_add(self.bytes)
-            .saturating_add(self.quoted.saturating_mul(6 * 5 + 1))
+            .saturating_add(self.quoted.saturating_mul(QUOTED))
     }
+}
+
+/// The tables of a ledger of `n` entries, as they grow to that: the list,
+/// and two maps of at most 16/7 slots an entry, one byte more a slot, the
+/// smaller table still held.
+fn ledger_tables(n: usize) -> usize {
+    let map = 4 * (size_of::<(String, usize)>() + 1);
+    n.saturating_mul(4 * Ledger::ENTRY + 2 * map)
+        .saturating_add(4 * Ledger::ENTRY + 8 * map + 8 * BLOCK)
+}
+
+/// The bytes `text` takes quoted by `{:?}`, counted without writing it.
+pub(crate) fn debug_len(text: &str) -> usize {
+    struct Length(usize);
+    impl std::fmt::Write for Length {
+        fn write_str(&mut self, piece: &str) -> std::fmt::Result {
+            self.0 = self.0.saturating_add(piece.len());
+            Ok(())
+        }
+    }
+    let mut length = Length(0);
+    let _ = write!(length, "{text:?}");
+    length.0
 }
 
 /// A parsed `Pointer` of `text`: its copy, and its tokens in a growing

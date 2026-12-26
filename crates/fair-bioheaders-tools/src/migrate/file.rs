@@ -33,8 +33,8 @@
 
 use super::style;
 use super::{
-    Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
-    MigrateStatus, Migration, Prepared, UsageCode, paths,
+    CallSteps, Change, ChangeKind, Compression, Ledger, MigrateError, MigrateOptions, MigratePaths,
+    MigrateStatus, Migration, Prepared, UsageCode, every_step, paths,
 };
 use crate::combine::{self, CombineError, CombineStream, FirstPass, Restamp};
 use crate::diagnostics::Code;
@@ -311,9 +311,10 @@ impl<'o> Core<'o> {
         engine: &Engine,
         container: Container,
         options: Cow<'o, MigrateOptions>,
+        step: CallSteps<'_>,
     ) -> Result<Core<'o>, MigrateError> {
         // M3.1 step 1: the options alone, before the input is opened.
-        let prepared = super::prepare(engine, &options)?;
+        let prepared = super::prepare(engine, &options, step)?;
         let keys = std::collections::hash_map::RandomState::new();
         let metadata = matches!(container, Container::MetadataYaml | Container::MetadataJson);
         // The source read: `Validate` for a metadata input (M4), `Verify`
@@ -937,9 +938,19 @@ impl<'o> Core<'o> {
             return Err(state("the stream is not in its second pass"));
         };
         let m: &Migration = m;
-        // Per call, as `CombineStream::write` does (Wasm only).
+        // Per call, as `CombineStream::write` does (Wasm only), with the
+        // output buffer that call takes.
         if !chunk.is_empty() {
-            combine::reserve_room(combine::STREAM_ROOM, "migrate in chunks")
+            let buffer = match &mut **writing {
+                Writing::Sequence {
+                    stream,
+                    changed: false,
+                    ..
+                } => stream.write_buffer(chunk),
+                _ => 0,
+            };
+            let room = combine::STREAM_ROOM.saturating_add(buffer);
+            combine::reserve_room(room, "migrate in chunks")
                 .map_err(|e| from_combine(e).with_context(m))?;
         }
         let written = (|| match &mut **writing {
@@ -1586,8 +1597,20 @@ impl Engine {
         input: &[u8],
         options: &MigrateOptions,
     ) -> Result<Migration, MigrateError> {
+        self.migrate_bytes_in_steps(container, input, options, &mut every_step)
+    }
+
+    /// [`Engine::migrate_bytes`], telling `step` each step of
+    /// [`prepare`](super::prepare).
+    pub(crate) fn migrate_bytes_in_steps(
+        &self,
+        container: Container,
+        input: &[u8],
+        options: &MigrateOptions,
+        step: CallSteps<'_>,
+    ) -> Result<Migration, MigrateError> {
         crate::engine::guard(|| {
-            let mut core = Core::new(self, container, Cow::Borrowed(options))?;
+            let mut core = Core::new(self, container, Cow::Borrowed(options), step)?;
             core.hash(input)?;
             match core.end_hash()? {
                 MigratePhase::Done(m) => Ok(*m),
@@ -1686,7 +1709,7 @@ impl Engine {
                     ),
                 ));
             }
-            let mut core = Core::new(self, container, Cow::Borrowed(options))?;
+            let mut core = Core::new(self, container, Cow::Borrowed(options), &mut every_step)?;
             read_all(&mut file, input, |chunk| core.hash(chunk))?;
             #[cfg(test)]
             tests_hook::between_passes(input, paths.output.as_deref());
@@ -1763,9 +1786,20 @@ impl Engine {
         container: Container,
         options: MigrateOptions,
     ) -> Result<MigrateStream, MigrateError> {
+        self.migrate_stream_in_steps(container, options, &mut every_step)
+    }
+
+    /// [`Engine::migrate_stream`], telling `step` each step of
+    /// [`prepare`](super::prepare).
+    pub(crate) fn migrate_stream_in_steps(
+        &self,
+        container: Container,
+        options: MigrateOptions,
+        step: CallSteps<'_>,
+    ) -> Result<MigrateStream, MigrateError> {
         crate::engine::guard(|| {
             Ok(MigrateStream {
-                core: Core::new(self, container, Cow::Owned(options))?,
+                core: Core::new(self, container, Cow::Owned(options), step)?,
             })
         })
     }

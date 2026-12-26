@@ -340,8 +340,10 @@ filed.
   written into one buffer of exactly that size, allocated fallibly; no whole-document tree is
   needed to size it.
 - **FR-013**: Reading untrusted text MUST be preceded by room bounded per byte of the text and per
-  node, with the node count bounded by the text's length and the reader's node limit, so the bound
-  holds for any text.
+  node, with the node count bounded by the reader's node limit and by the `[`, `,` and `:` of the
+  very text it reads (every value but the first follows one, and an escape can hide one only
+  inside a string, where it separates nothing), so the bound holds for any text. *Amended in
+  PR-08*: the length alone refused calls that fit before.
 - **FR-014**: A measuring oracle MUST check, in tests, that the reserved room is at least the peak
   allocation of the call, for every parity case and every sweep step, and MUST fail the build when
   it is not. The rooms the engine reserves itself count as room (marked by the engine
