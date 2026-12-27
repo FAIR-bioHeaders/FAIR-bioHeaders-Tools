@@ -93,7 +93,7 @@ impl Walk for ProvenanceDocument<'_> {
     }
 }
 
-fn layer<S: Sink>(sink: &mut S, l: &LayerResult) -> Result<(), S::Error> {
+pub(super) fn layer<S: Sink>(sink: &mut S, l: &LayerResult) -> Result<(), S::Error> {
     let LayerResult {
         layer,
         status,
@@ -110,7 +110,7 @@ fn layer<S: Sink>(sink: &mut S, l: &LayerResult) -> Result<(), S::Error> {
     sink.end_object()
 }
 
-fn selected<S: Sink>(sink: &mut S, s: &Selection) -> Result<(), S::Error> {
+pub(super) fn selected<S: Sink>(sink: &mut S, s: &Selection) -> Result<(), S::Error> {
     let Selection {
         header_type,
         release,
@@ -129,7 +129,7 @@ fn selected<S: Sink>(sink: &mut S, s: &Selection) -> Result<(), S::Error> {
     sink.end_object()
 }
 
-fn checksums<S: Sink>(sink: &mut S, c: &ChecksumResult) -> Result<(), S::Error> {
+pub(super) fn checksums<S: Sink>(sink: &mut S, c: &ChecksumResult) -> Result<(), S::Error> {
     let ChecksumResult {
         stated,
         computed,

@@ -355,6 +355,11 @@ pub fn text(doc: &impl Walk) -> String {
     text_in(doc, KeyStyle::Snake.into())
 }
 
+/// [`text`], with the document's own keys in `camelCase`.
+pub(crate) fn camel_text(doc: &impl Walk) -> String {
+    text_in(doc, KeyStyle::Camel.into())
+}
+
 /// `doc` as a file's text: two-space indentation and a final line feed.
 pub fn file_text(doc: &impl Walk) -> String {
     text_in(doc, FILE)

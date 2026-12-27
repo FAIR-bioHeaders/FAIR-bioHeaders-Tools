@@ -333,57 +333,6 @@ impl Report {
     /// A derived JSON view with exact numbers (logging and differentials
     /// only; wrappers must not use it for verdicts or metadata).
     pub fn to_json(&self) -> String {
-        let layers: Vec<serde_json::Value> = self
-            .layers
-            .iter()
-            .map(|l| {
-                serde_json::json!({
-                    "layer": l.layer.as_str(),
-                    "status": l.status.as_str(),
-                    "notRunReason": l.not_run_reason.as_ref().map(|r| r.to_string()),
-                })
-            })
-            .collect();
-        let diagnostics: Vec<serde_json::Value> = self
-            .diagnostics
-            .iter()
-            .map(|d| {
-                serde_json::json!({
-                    "severity": d.severity.as_str(),
-                    "code": d.code,
-                    "rule": d.rule,
-                    "layer": d.layer.as_str(),
-                    "message": d.message,
-                    "headerLine": d.location.header_line,
-                    "byteOffset": d.location.byte_offset,
-                    "byteLen": d.location.byte_len,
-                    "jsonPointer": d.location.json_pointer,
-                })
-            })
-            .collect();
-        let value = serde_json::json!({
-            "outcome": self.outcome.as_str(),
-            "layers": layers,
-            "diagnostics": diagnostics,
-            "selection": self.selection.as_ref().map(|s| serde_json::json!({
-                "headerType": s.header_type, "release": s.release, "schemaFile": s.schema_file,
-                "schemaSha256": s.schema_sha256, "rule": s.rule, "draft": s.draft,
-            })),
-            "checksum": self.checksum.as_ref().map(|c| serde_json::json!({
-                "stated": c.stated, "computed": c.computed, "matches": c.matches,
-                "coveredBytes": c.covered_bytes,
-            })),
-            "metadata": self.metadata.as_ref().map(Value::to_json),
-            "provenance": {
-                "engineVersion": self.provenance.engine_version,
-                "abiVersion": self.provenance.abi_version,
-                "bundleId": self.provenance.bundle_id,
-                "bundleManifestSha256": self.provenance.bundle_manifest_sha256,
-                "specCommit": self.provenance.spec_commit,
-                "profileId": self.provenance.profile_id,
-                "profileSha256": self.provenance.profile_sha256,
-            },
-        });
-        value.to_string()
+        crate::binding::document::camel_text(&crate::binding::views::ReportView(self))
     }
 }
