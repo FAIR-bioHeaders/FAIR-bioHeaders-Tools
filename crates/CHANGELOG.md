@@ -7,6 +7,9 @@ are released together from `core-vX.Y.Z` tags; see
 
 ## Unreleased
 
+- **A chunked SeqCol in the Wasm module returns `FH_E_RANGE` when memory runs
+  out holding the FHR header** (specs/021 PR-11). Its buffer grew infallibly,
+  so a gzip input with a long header line could trap.
 - **The Wasm module writes its reports, header reports and its combine,
   convert and strip results with the shared binding layer** (specs/021
   PR-10). The documents are the same bytes. Each of these calls now

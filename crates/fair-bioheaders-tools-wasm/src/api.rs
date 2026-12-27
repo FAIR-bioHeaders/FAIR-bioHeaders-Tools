@@ -871,7 +871,8 @@ pub fn seqcol_stream_new(engine: &Engine) -> Result<SeqColStream, Failure> {
             })
     };
     let buffer = reserve()?;
-    let mut stripper = stripper;
+    // Its header block grows fallibly too, as in every other stream.
+    let mut stripper = stripper.fallible();
     let mut primed = reserve()?;
     // An empty feed hands `primed` to the strip stage.
     stripper.feed(&[], &mut primed).map_err(|e| match e {

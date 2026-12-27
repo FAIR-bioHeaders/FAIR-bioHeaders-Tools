@@ -4394,6 +4394,35 @@ sweep("memory-11")("a migrate stream's later calls across the point where memory
 // baseline's bounds), and every crossing past a room is probed: none may
 // trap when memory ends there. Each case reported an overrun with its P12
 // fix reverted (the PR records it).
+// A stream's header block, one line longer than a piece the gzip decoder
+// gives, grows past any room: fallibly in every kind of stream (SeqCol's
+// stripper grew it infallibly, a trap found with a larger probe budget).
+test("a long header line in every chunked read under the room oracle", { skip: skip || !ORACLE }, () => {
+  const text = `;~a: ${Array.from({ length: 1500 }, (_, i) => createHash("sha256").update(String(i)).digest("base64")).join("")}\n>s\nACGT\n`;
+  const input = new Uint8Array(gzipSync(text));
+  const kinds = {
+    verify: (e) => e.stream({ container: "fasta" }),
+    strip: (e) => e.stripStream({ container: "fasta" }),
+    seqcol: (e) => e.seqcolStream(),
+    "vital stats": (e) => e.vitalStatsStream(),
+  };
+  for (const [what, open] of Object.entries(kinds)) {
+    const { traps } = probedOnTheOracle(`a long header line, ${what} in chunks`, (core) => {
+      const engine = core.engine();
+      return () => {
+        const s = open(engine);
+        try {
+          s.feed(input);
+          s.finish();
+        } finally {
+          s.free();
+        }
+      };
+    });
+    assert.deepEqual(traps, [], `${what}: crossings that trap when memory ends there`);
+  }
+});
+
 test("the P12 review cases under the room oracle (spec 021 T010)", { skip: skip || !ORACLE }, () => {
   const file = corpus("valid/fasta-lf.fhr.fasta");
   const MiB = 2 ** 20;
